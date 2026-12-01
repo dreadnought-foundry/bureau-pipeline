@@ -778,9 +778,9 @@ def test_the_nudge_loop_leaves_a_limit_parked_card_alone():
     and this In Progress card is requeued to Todo with a dead-run strike sixty
     minutes after a death that was never the card's — straight back into the
     wall it died on."""
-    # The sweep reads the real clock, so the reset is a day from now: a fixed
-    # date went stale on 2026-12-01 and the window read as reset.
-    parked = card(bodies=[marker(reset=datetime.now(UTC) + timedelta(days=1))])
+    # A reset still ahead of the real clock main() reads — a fixed date went
+    # red the day it passed.
+    parked = card(bodies=[marker(reset=datetime.now(UTC) + timedelta(days=30))])
     with patch.multiple(reconcile, **_full_sweep_mocks([parked])), patch.object(
         reconcile.linear_ops, "count_comments"
     ) as count, patch.object(reconcile.linear_ops, "cmd_state") as cmd_state, patch.object(
