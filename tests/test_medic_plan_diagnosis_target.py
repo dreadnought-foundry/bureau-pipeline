@@ -101,7 +101,7 @@ def target_cli(branch: str, log_text: str | None, *, workflow: str = "Agent Plan
                 "--head-sha", "a1b2c3d4e5f6a1b2c3d4", "--default-branch", "main",
                 "--snapshot", str(Path(raw) / "snap.json")]
         if log_text is not None:
-            path = Path(raw) / "medic-diagnosis-log.txt"
+            path = Path(raw) / "medic-target-log.txt"
             path.write_text(log_text, encoding="utf-8")
             argv += ["--log", str(path)]
         finder = (mock.patch.object(linear_ops, "find_open", side_effect=search_error)
@@ -567,9 +567,17 @@ class TheEpicIsNeverMovedTest(unittest.TestCase):
                 self.assertEqual([], r.called("hold.py"))
                 receipts = [b for t, b, act in r.comments if act == "medic-next-step"]
                 self.assertEqual(1, len(receipts), r.comments)
-                self.assertTrue(_first_line(receipts[0]).endswith(" moved=no"), receipts[0])
-                self.assertIn("In Progress", receipts[0])
+                # The step passes ` moved=no` and the epic's lane, read once.
+                (rendered,) = r.called("medic_next_step.py", "receipt")
+                self.assertIn("--moved-no", rendered)
+                self.assertEqual(["In Progress"], r.flag(rendered, "--lane"))
+                self.assertEqual([], r.flag(rendered, "--moved-to"))
                 self.assertEqual(1, len(r.called("linear_ops.py", "state-of")))
+                if r.ctx["steps.verdict.outputs.step"] != "fix-path":
+                    # `fix-path` moves nothing by design and its line never
+                    # carries it (medic_next_step.receipt); every other does.
+                    self.assertTrue(_first_line(receipts[0]).endswith(" moved=no"), receipts[0])
+                    self.assertIn("In Progress", receipts[0])
 
     def test_requeue_once_is_not_a_move(self):
         r = run_job(cls="transient-infrastructure")

@@ -366,6 +366,12 @@ def _deliver(kind, target="", *, report="the report", found="", find_rc=0,
         "github.event.workflow_run.head_branch": branch,
         "github.event.workflow_run.head_sha": head_sha,
         "github.event.repository.default_branch": "main",
+        # DRE-9487: what a plan run's delivery reads — the step, the resume
+        # and the attempt check. None of these runs is a plan run.
+        "steps.verdict.outputs.step": "",
+        "steps.resume.outputs.resumed": "",
+        "steps.current.outputs.current": "",
+        "steps.current.outputs.latest": "",
     }
     env = {k: _render(str(v), values) for k, v in (step.get("env") or {}).items()}
     with tempfile.TemporaryDirectory() as raw:
