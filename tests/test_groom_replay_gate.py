@@ -6,9 +6,9 @@ DRE-7971 writes and the verified proposal a replay leaves behind:
   * `reach` — does a pull request touch the verify step? It reads the changed
     paths with `git diff --name-only <base>...<head>`, and answers true when
     it cannot (fail open);
-  * `judge` — where did each case end on the change, and did any case that
-    passes on `main` fail? That case, `regressed`, fails the run — and so,
-    failing closed (DRE-8741), does a case that passes on `main` and that the
+  * `judge` — where did each case end on the change, and did any case
+    steady on `main` (DRE-9503) fail? That case, `regressed`, fails the run —
+    and so, failing closed (DRE-8741), does a case steady on `main` that the
     replay did not check, and a run that checked no case at all;
   * `record-main` — the only writer of each case's `main` block.
 
@@ -496,7 +496,7 @@ def test_a_passing_case_whose_record_is_unverified_fails_closed_naming_the_reaso
         f"{TAG} c-planning expect=off-planning main=pass head=not-verified "
         f"search=none not judged — UNCHECKED: unverified ({reason})")
     assert lines[-2] == f"{TAG} 3 cases — 0 pass, 1 fail, 2 not judged, 0 regressed"
-    assert lines[-1] == (f"{TAG} failed closed — 1 case passes on main and was "
+    assert lines[-1] == (f"{TAG} failed closed — 1 case is steady on main and was "
                          f"not checked: c-planning (DRE-101, unverified ({reason}))")
     assert doc["unchecked"] == ["c-planning"] and doc["regressed"] == []
     assert doc["cases"][0]["result"] == "not judged"
@@ -539,7 +539,7 @@ def test_a_passing_case_unchecked_on_a_rate_limit_is_named_infrastructure(
     assert limited in lines
     # Before the existing failed-closed lines, which are unchanged.
     assert lines[-2] == limited
-    assert lines[-1] == (f"{TAG} failed closed — 1 case passes on main and was "
+    assert lines[-1] == (f"{TAG} failed closed — 1 case is steady on main and was "
                          f"not checked: c-planning (DRE-101, unverified ({LIMITED}))")
     assert doc["rate_limited"] == ["c-planning"]
     assert doc["unchecked"] == ["c-planning"] and doc["regressed"] == []
@@ -572,7 +572,7 @@ def test_only_a_rate_limited_lookup_is_named_infrastructure(reason, tmp_path, ca
 
 
 def test_a_rate_limited_case_that_never_passed_on_main_is_not_named(tmp_path, capsys):
-    """Only an unchecked case — one that passes on `main` — is listed."""
+    """Only an unchecked case — one steady on `main` — is listed."""
     proposal = _proposal(tmp_path, {"DRE-101": "cancel", "DRE-102": "not-verified"},
                          reasons={"DRE-102": LIMITED})
     code, lines, doc = _judge(tmp_path, proposal, capsys)
@@ -582,7 +582,7 @@ def test_a_rate_limited_case_that_never_passed_on_main_is_not_named(tmp_path, ca
 
 
 def test_an_unverified_record_on_a_case_that_never_passed_fails_nothing(tmp_path, capsys):
-    """The ratchet holds: only a case that passes on `main` fails closed."""
+    """The ratchet holds: only a case steady on `main` fails closed."""
     proposal = _proposal(tmp_path, {"DRE-101": "cancel", "DRE-102": "not-verified",
                                     "DRE-103": "not-verified"},
                          reasons={"DRE-102": gva.STEP_FAILED, "DRE-103": gva.STEP_FAILED})
@@ -612,7 +612,7 @@ def test_a_passing_case_left_unjudged_any_other_way_fails_closed_too(
     code, lines, doc = _judge(tmp_path, proposal, capsys)
     assert code == 1
     assert _line(lines, "c-planning").endswith(f" not judged — UNCHECKED: {why}")
-    assert lines[-1] == (f"{TAG} failed closed — 1 case passes on main and was "
+    assert lines[-1] == (f"{TAG} failed closed — 1 case is steady on main and was "
                          f"not checked: c-planning (DRE-101, {why})")
     assert doc["unchecked"] == ["c-planning"]
 
@@ -620,7 +620,7 @@ def test_a_passing_case_left_unjudged_any_other_way_fails_closed_too(
 def test_an_excluded_verdict_fails_closed_wherever_the_card_ended(tmp_path, capsys):
     """The verdict decides, not the list: an `excluded` record on a card the
     proposal left on Planning is not judged, so never regressed — and, since
-    the case passes on `main`, it fails the gate unchecked."""
+    the case is steady on `main`, it fails the gate unchecked."""
     proposal = _proposal(tmp_path, {"DRE-101": "planning", "DRE-102": "cancel"})
     doc = json.loads(proposal.read_text())
     for row in doc["outcomes"]["now"] + doc["sequence"]:
@@ -649,7 +649,7 @@ def test_a_run_that_checked_no_case_fails_saying_so(ends, no_record, tmp_path, c
     for case_id in ("c-planning", "c-cancel", "c-none"):
         assert " not judged" in _line(lines, case_id)
     assert lines[-3] == f"{TAG} 3 cases — 0 pass, 0 fail, 3 not judged, 0 regressed"
-    assert lines[-2].startswith(f"{TAG} failed closed — 1 case passes on main and "
+    assert lines[-2].startswith(f"{TAG} failed closed — 1 case is steady on main and "
                                 "was not checked: c-planning (DRE-101, ")
     assert lines[-1] == (f"{TAG} failed closed — no case was checked: the replay "
                          "judged none of the 3 cases")
@@ -682,7 +682,7 @@ def test_one_checked_case_beside_an_unchecked_passing_one_still_fails(tmp_path, 
     lines = capsys.readouterr().out.strip().splitlines()
     assert code == 1
     assert _line(lines, "c-planning").endswith(" pass")
-    assert lines[-1] == (f"{TAG} failed closed — 1 case passes on main and was not "
+    assert lines[-1] == (f"{TAG} failed closed — 1 case is steady on main and was not "
                          "checked: c-kept (DRE-104, unverified (agent step failed))")
     doc = json.loads(out.read_text())
     assert doc["checked"] == 1 and doc["unchecked"] == ["c-kept"]
@@ -699,9 +699,23 @@ def test_a_regressed_case_beside_an_unchecked_one_says_both(tmp_path, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert code == 1
     assert _line(lines, "c-planning").endswith(" fail — REGRESSED")
-    assert lines[-1].startswith(f"{TAG} failed closed — 1 case passes on main")
+    assert lines[-1].startswith(f"{TAG} failed closed — 1 case is steady on main")
     doc = json.loads(out.read_text())
     assert doc["regressed"] == ["c-planning"] and doc["unchecked"] == ["c-kept"]
+
+
+def test_two_unchecked_cases_are_named_steady_on_main(tmp_path, capsys):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True),
+             _case("c-kept", "DRE-104", "off-planning", True)]
+    proposal = _proposal(tmp_path, {"DRE-101": "excluded", "DRE-104": "not-verified"},
+                         reasons={"DRE-104": gva.STEP_FAILED})
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases))])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 1
+    assert any(line.startswith(f"{TAG} failed closed — 2 cases are steady on main "
+                               "and were not checked: c-planning (DRE-101, ")
+               for line in lines), lines
 
 
 def test_the_gate_fails_closed_over_the_cases_file_as_it_ships(tmp_path, capsys):
@@ -950,6 +964,73 @@ def test_record_main_counts_on_from_a_block_with_no_count(tmp_path):
                       "--cases", str(path)]) == 0
     assert [c["main"]["passes_in_a_row"]
             for c in json.loads(path.read_text())["cases"]] == [1, 2]
+
+
+# A re-run of a week (groom-week.yml's dispatch) reads the block the week's
+# pull request already wrote; it is one Sunday, so it counts once.
+A_WEEK_LATER = "2026-11-08T15:00:00Z"
+SAME_WEEK = "2026-11-04T18:00:00Z"
+
+
+def _record_main(tmp_path, path, ended: dict, at: str) -> dict:
+    proposal = _proposal(tmp_path, ended, reasons={"DRE-101": gva.STEP_FAILED})
+    assert gate.main(["record-main", "--proposal", str(proposal), "--at", at,
+                      "--cases", str(path)]) == 0
+    return json.loads(path.read_text())["cases"][0]["main"]
+
+
+@pytest.mark.parametrize("again", [AT, SAME_WEEK], ids=["same-at", "later-that-week"])
+def test_record_main_twice_in_one_week_counts_one_pass(again, tmp_path):
+    path = _cases_file(tmp_path, [_case("c-planning", "DRE-101", "off-planning", None)])
+    first = _record_main(tmp_path, path, {"DRE-101": "cancel"}, AT)
+    assert first == {"ended": "cancel", "at": AT, "passes": True, "passes_in_a_row": 1}
+    second = _record_main(tmp_path, path, {"DRE-101": "cancel"}, again)
+    assert second == dict(first, at=again)
+    assert not grc.steady({"main": second})
+
+
+def test_record_main_a_week_apart_counts_twice(tmp_path):
+    path = _cases_file(tmp_path, [_case("c-planning", "DRE-101", "off-planning", None)])
+    assert _record_main(tmp_path, path, {"DRE-101": "cancel"}, AT)["passes_in_a_row"] == 1
+    main = _record_main(tmp_path, path, {"DRE-101": "cancel"}, A_WEEK_LATER)
+    assert main["passes_in_a_row"] == 2
+    assert grc.steady({"main": main})
+
+
+@pytest.mark.parametrize("where,passes,count", [
+    ("planning", False, 0),
+    ("excluded", None, 3),
+    ("not-verified", None, 3),
+], ids=["fails", "excluded", "unverified"])
+def test_a_second_reading_in_the_week_still_fails_or_keeps(where, passes, count,
+                                                           tmp_path):
+    """A fail is new information even inside a week; not judged keeps."""
+    path = _cases_file(tmp_path, [_case("c-planning", "DRE-101", "off-planning", True,
+                                        in_a_row=2)])
+    assert _record_main(tmp_path, path, {"DRE-101": "cancel"}, AT)["passes_in_a_row"] == 3
+    assert _record_main(tmp_path, path, {"DRE-101": where}, SAME_WEEK) == {
+        "ended": where, "at": SAME_WEEK, "passes": passes, "passes_in_a_row": count}
+
+
+@pytest.mark.parametrize("earlier,at,same", [
+    (AT, AT, True),
+    (AT, SAME_WEEK, True),
+    (SAME_WEEK, AT, True),
+    (A_WEEK_LATER, AT, True),
+    (AT, A_WEEK_LATER, False),
+    (None, AT, False),
+    ("not a time", AT, False),
+    (AT, "not a time", False),
+])
+def test_same_reading_is_the_same_scorecard_week_or_an_earlier_one(earlier, at, same):
+    assert gate.same_reading(earlier, at) is same
+
+
+def test_in_a_row_counts_no_pass_twice_for_one_reading():
+    assert gate.in_a_row(1, True, same_reading=True) == 1
+    assert gate.in_a_row(1, False, same_reading=True) == 0
+    assert gate.in_a_row(1, None, same_reading=True) == 1
+    assert gate.in_a_row(1, True) == 2
 
 
 NOT_STEADY = " — not steady: 1 of 2 passes in a row"
