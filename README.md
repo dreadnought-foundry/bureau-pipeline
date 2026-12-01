@@ -958,12 +958,16 @@ labels the card `needs-human` under a `review-cap-spent` hold stamp bound to the
 head, posts one `🚨 review-nudge-cap` question — Finding, Question and
 Recommendation, built from the standing verdicts, how many re-triggers were
 spent over how long and the gate's hold note — posts the same question on the
-pull request as a fix-loop blocker, and parks the card `In Review` →
-`Green Light`. The way back is a new head: a person pushes a fix, or writes an
-**Operator decision** on the pull request, which starts the fix agent once on
-their words and the fix it pushes is that head; the holds lane then lifts the
-hold and returns the card to `In Review`, and the new commit re-arms the
-budget. `REVIEW_NUDGE_CAP=0` parks the card on the first stale sweep.
+pull request as a fix-loop blocker, and holds the card `In Review` for the
+operator — it moves no lane (DRE-9459). The stop is the operator's to clear,
+so the card no longer goes to `Green Light`, the CEO's queue, as it did
+before DRE-9459. The way back is a new head: a person pushes a fix, or writes
+an **Operator decision** on the pull request, which starts the fix agent once
+on their words and the fix it pushes is that head; the holds lane then lifts
+the hold, which moves nothing because the card is already `In Review`, and the
+new commit re-arms the budget. A card parked in `Green Light` before DRE-9459
+is returned to `In Review` on that lift. `REVIEW_NUDGE_CAP=0` holds the card on
+the first stale sweep.
 
 Before that question goes on an approved head (DRE-9191), the sweep looks at
 what is red. When every check that is not green was stopped rather than failed

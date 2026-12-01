@@ -41,14 +41,17 @@ Each candidate is scoped with `hygiene.in_scope` like every other lane's.
    the live `repo:` label decides, never the stamp's qualifier (DRE-6173).
    These lifts leave a card in a lane nothing resumes, so each takes a third
    write after the label and the receipt (`RETURNS`): a `review-cap-spent`
-   card in Green Light (DRE-6181) and a `fix-dispute` or `unfixable-check`
+   card in Green Light (DRE-6181, parked before DRE-9459) and a `fix-dispute` or `unfixable-check`
    card in Triage (DRE-6179) go to In Review, the lane their open pull
    request says they are in; a `no-route` card in Triage (DRE-6177, left
    there by the Triage lane, DRE-6190) goes to Planning, whose exit routes it
    afresh. A card in any other lane is two writes and no move. A
-   `review-cap-spent` proof record the sweep held In Review for the operator
-   (DRE-6841) is that case, and needs no `RETURNS` pairing: it is already in
-   the lane a new head resumes. The label is off before the move, so the run
+   `review-cap-spent` card the sweep held In Review for the operator — a
+   proof record since DRE-6841, a code pull request's card since DRE-9459 —
+   is that case, and needs no `RETURNS` pairing: it is already in the lane a
+   new head resumes. The `review-cap-spent` pairing stays for a card the
+   sweep parked in Green Light before DRE-9459, which still comes back to In
+   Review on a new head. The label is off before the move, so the run
    the move fires is not refused for it.
 4. **A `manual` hold** — `epic-rereview-twice`, `plan-critic-bound`, `manual`,
    or the label with no stamp — is a person's, and nothing here lifts it

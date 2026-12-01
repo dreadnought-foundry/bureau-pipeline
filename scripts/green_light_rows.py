@@ -67,10 +67,8 @@ DRE-5275 wrote on Green Light's `entrance` in `config/lane-contract.json`.
      a press only the CEO can make (DRE-5925), whose shell posts its own 🙋
      question the same way AND runs `linear_ops.py proof-waiting` first, the
      hold that keeps the dispatcher off the card — or `code_owner_hold.py#park`,
-     or the sweep's park on a spent review budget,
-     `reconcile.py#hand_review_nudge_to_person` (DRE-6181), or the sweep's ask
-     for a build agent's blocker it cannot act on, `blocker_ask.py#resolve`
-     (DRE-6459), reached from the resolver alone and reconciled by rule 6, or
+     or the sweep's ask for a build agent's blocker it cannot act on,
+     `blocker_ask.py#resolve` (DRE-6459), reached from the resolver alone and reconciled by rule 6, or
      `medic.yml#Ask a person about the diagnosis`, the medic's park on a
      diagnosis only a person can settle (DRE-7794), whose shell echoes its own
      🙋 question the same way, through `linear_ops.py comment`, or
@@ -194,29 +192,27 @@ QUESTION_SITE = _unit_of_function(planning_escalation.escalate)
 #: The merge gate's code-owner park — a python `agent-escalation` site.
 CODE_OWNER_SITE = _unit_of_function(code_owner_hold.park)
 
-#: The sweep's park on a spent review budget (DRE-6181) — the other python
-#: `agent-escalation` site. A literal: importing the sweep here would read its
-#: environment at import, and a renamed function fails rule 2 by name.
-REVIEW_CAP_SITE = "reconcile.py#hand_review_nudge_to_person"
-
 #: The sweep's ask for a build agent's blocker it cannot act on (DRE-6459) — a
-#: python `agent-escalation` site, reached through the resolver. A literal, for
-#: the reason REVIEW_CAP_SITE is one: the module imports the pipeline's writers.
+#: python `agent-escalation` site, reached through the resolver. A literal:
+#: the module imports the pipeline's writers, and importing the sweep here
+#: would read its environment at import, and a renamed function fails rule 2
+#: by name. The sweep's review cap is no site: since DRE-9459 it holds the
+#: card In Review for the operator and writes no Green Light.
 BLOCKER_ASK_SITE = "blocker_ask.py#resolve"
 
 #: The sweep's park on a pull request the critic declined to review for size
 #: (DRE-9328) — a python `agent-escalation` site, reached from the
-#: crashed-review pass. A literal, for the reason REVIEW_CAP_SITE is one.
+#: crashed-review pass. A literal, for the reason BLOCKER_ASK_SITE is one.
 REVIEW_TOO_LARGE_SITE = "reconcile.py#_report_review_too_large"
 
 #: The sweep's question about an epic grown past the size the CEO approved
 #: (DRE-6414) — the only unit an `epic-growth` row comes from. A literal, for
-#: the reason REVIEW_CAP_SITE is one.
+#: the reason BLOCKER_ASK_SITE is one.
 EPIC_GROWTH_SITE = "reconcile.py#ask_epic_growth_question"
 
 #: The release train's notice of a surface it deferred with no re-arm minute
 #: (DRE-5234) — the only unit a `deferred-release` row comes from. A literal,
-#: for the reason REVIEW_CAP_SITE is one, and because DRE-5235 lands the
+#: for the reason BLOCKER_ASK_SITE is one, and because DRE-5235 lands the
 #: module after the kind.
 DEFERRED_RELEASE_SITE = "release_deferral.py#file_deferral"
 
@@ -630,14 +626,13 @@ def _gate_problems(record: dict, writes_here: list, root: str, lane: str) -> lis
                         "parked proof card with no hold on it is one the "
                         "dispatcher could chase"
                     )
-        elif where not in (CODE_OWNER_SITE, REVIEW_CAP_SITE, BLOCKER_ASK_SITE,
+        elif where not in (CODE_OWNER_SITE, BLOCKER_ASK_SITE,
                            REVIEW_TOO_LARGE_SITE):
             out.append(
                 f"{where} is declared an 'agent-escalation' arrival, and the "
                 f"only agent-escalation sites are "
                 f"{', '.join(AGENT_ESCALATION_STEPS)}, {CODE_OWNER_SITE}, "
-                f"{REVIEW_CAP_SITE}, {BLOCKER_ASK_SITE} and "
-                f"{REVIEW_TOO_LARGE_SITE}"
+                f"{BLOCKER_ASK_SITE} and {REVIEW_TOO_LARGE_SITE}"
             )
     return out
 

@@ -938,11 +938,13 @@ jobs:
           # the announce comment below, `|| true` — Linear bookkeeping must
           # never cost the fix run.
           #
-          # DRE-6247: except a live review-cap park. That hold is not stale —
-          # the sweep parked the card in Green Light under a `review-cap-spent`
-          # stamp, and the new head this run pushes is what lifts it; the
-          # hygiene lane pages only the cards carrying the label, so taking it
-          # off here would strand the card there for good. `hold.py reason`
+          # DRE-6247: except a live review-cap hold. That hold is not stale —
+          # the sweep holds the card In Review for the operator under a
+          # `review-cap-spent` stamp (DRE-9459; a card parked before that sits
+          # in Green Light under it), and the new head this run pushes is what
+          # lifts it; the hygiene lane pages only the cards carrying the label,
+          # so taking it off here would leave the stamp live with nothing to
+          # lift it. The reason is read, never the lane. `hold.py reason`
           # prints the hold's reason (nothing when the label is off) and exits
           # 0 in every case; a read that fails anyway prints nothing and the
           # label comes off exactly as before.
@@ -997,7 +999,7 @@ jobs:
       # (DRE-2813's lesson, from the other direction).
       #
       # The card side is deliberately absent: the Announce step above already
-      # cleared `needs-human` (bar a live review-cap park, which it leaves for
+      # cleared `needs-human` (bar a live review-cap hold, which it leaves for
       # the new head to lift — DRE-6247), and the release out of the parked lane belongs
       # to whichever restart the operator actually gets, which is why the next
       # step does it rather than this one.
