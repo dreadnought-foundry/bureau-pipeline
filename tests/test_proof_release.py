@@ -603,7 +603,7 @@ class NewestTagReads(unittest.TestCase):
         identity, so a reader that reuses one ref object stays exact."""
         names = [f"x-v1.0.{n}" for n in range(proof_release.NEWEST_BY_VERSION + 2)]
         shared = _annotated("x-v1.0.0", "t-shared")
-        kept = proof_release._candidates("x-v*", [(name, shared) for name in names])
+        kept = proof_release._candidates("x-v", [(name, shared) for name in names])
         self.assertEqual([name for name, _ in kept],
                          names[-proof_release.NEWEST_BY_VERSION:])
 
@@ -657,22 +657,38 @@ class NewestTagReads(unittest.TestCase):
                          "x-vnext")
         self.assertIn(f"repos/{REPO}/git/tags/t-next", read.asked)
 
-    def test_more_unversioned_names_than_the_bound_read_unknown(self):
-        limit = proof_release.UNVERSIONED_LIMIT
+    def test_hundreds_of_suffixed_names_still_answer_the_newest(self):
+        """Tags are never deleted, so a bound that refused a series would
+        refuse it forever. Past UNVERSIONED_LIMIT the suffixed names with the
+        highest numbers have their dates read — `1.10.0-rc1` above every
+        `1.9.x`, though it sorts first by name — and the series answers."""
+        versions = []
+        for i in range(100):
+            version = f"1.{i // 10}.{i % 10}"
+            versions += [f"{version}-rc1", f"{version}-rc2", version]
+        versions.append("1.10.0-rc1")
+        _, table = _series("x-v", versions)
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-v1.10.0-rc1")
+        self.assertLessEqual(len(read.asked), 1 + proof_release.NEWEST_BY_VERSION
+                             + proof_release.UNVERSIONED_LIMIT)
+
+    def test_past_the_bound_a_release_still_answers_over_its_candidates(self):
+        """Each release's candidates are cut before it, so with hundreds of
+        them the newest release still answers, read as a known reading."""
         read, merge = portals("behind")
-        listing = read.table[f"repos/{REPO}/git/matching-refs/tags/portico-portals-v"]
-        for n in range(limit + 1):
-            name = "portico-portals-v" + "abcdefghijklmnopqrstuvwxyz"[n % 26] * (n // 26 + 1)
-            listing.append(_annotated(name, f"u{n}"))
-            read.table[f"repos/{REPO}/git/tags/u{n}"] = {
-                "tagger": {"date": "2026-10-01T00:00:00Z"}}
+        versions = []
+        for i in range(200):
+            version = f"1.{i // 10}.{i % 10}"
+            versions += [f"{version}-rc1", f"{version}-rc2", version]
+        _, table = _series("portico-portals-v", versions)
+        read.table.update(table)
+        read.table[f"repos/{REPO}/compare/portico-portals-v1.19.9...{SHA}"] = {
+            "status": "behind"}
         got = proof_release.reading(REPO, [merge], read=read)
-        self.assertEqual(got.state, "unknown")
-        self.assertEqual(len(got.lines), 1)
-        self.assertTrue(got.lines[0].startswith(
-            "unknown — portals: its tags in portico-portals-v* could not be "
-            f"read: portico-portals-v* holds {limit + 1} tags with no version"),
-            got.lines[0])
+        self.assertEqual(got.state, "ready", got.lines)
+        self.assertIn("portico-portals-v1.19.9", got.lines[0])
 
     def test_a_failed_date_read_in_a_long_series_reads_unknown(self):
         read, merge = portals("behind")
