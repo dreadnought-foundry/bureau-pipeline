@@ -77,6 +77,7 @@ ACTS = {
     "hygiene-triage-alarm": "hyg-triage-aged",
     "hygiene-blocker-owner-notice": "hyg-blocker-owner",
     "hygiene-hand-step-class": "hyg-hand-step",
+    "hygiene-hold-end": "hyg-hold-ended",
 }
 
 
