@@ -33,7 +33,7 @@ end; one card whose thread could not be read makes it short.
 `settle` follows the hold-deadline alert's shape (`hold_deadline.settle`):
 
 * one or more cards listed, complete or not: raise `NOTICE` at `WARN` through
-  `pipeline_notice.raise_notice`, under the fixed `TITLE`, handed `FALLBACK`.
+  `pipeline_notice.raise_notice`, under the fixed `TITLE`, handed `fallback(listed)`.
   The door answers `raised` for a new alert and `repeat` for the one already
   open, so there is never more than one;
 * none listed on a complete read: resolve `NOTICE`;
@@ -53,7 +53,7 @@ Until DRE-9460 this alert filed no fallback card, and on every run from
 `WORKFLOW_REFUSED`, "This workflow may not raise console notices." The list
 reached nobody: DRE-9279, held `fix-dispute` and answered `unrepairable`, sat
 eight days unannounced, and the hygiene summary's per-card alarm does not read
-a `fix-dispute` card. So the raise is handed `FALLBACK`, the precedent
+a `fix-dispute` card. So the raise is handed a fallback card, the precedent
 Channel Watch set on the same refusal (DRE-9162, `channel_hold.FALLBACK`).
 When the door refuses, cannot be reached, or the job has no OIDC token or no
 URL, the client files one card titled `TITLE` in
@@ -63,8 +63,8 @@ step, and it never lands in Triage, so the repair never takes it as an
 arrival. Its description carries the same lines the alert would have.
 
 The run comes every 15 minutes, so the card is not commented on every run.
-On the refused path, with the card open, `FALLBACK.unchanged` reads it once
-(`unchanged_on`): its newest pipeline-authored entry carrying the client's
+On the refused path, with the card open, the fallback's `unchanged` reads it
+(`unchanged_on`, `listed_on`): its newest pipeline-authored entry carrying the client's
 `pipeline_notice.DOOR_NOTE` — its newest such comment, else its description —
 and the set of cards that entry lists. The same set posts nothing (the
 client's `fallback-unchanged`); a card added or gone posts one comment with the
@@ -89,8 +89,8 @@ The word is the client's outcome (`OUTCOME_WORDS`): `raised`, `repeat` or
 operator's card or commented on it, `fallback-unchanged` when the open card
 already listed the same cards and nothing was posted, `lost` when nothing could
 be filed; `resolved`, `not-open` or `resolve-refused` for a resolve; or
-`unread` for a run that called the door not at all. The client's own `pipeline-notice:` line follows
-the closing line whenever the door was called. `config/proof-reach.json`
+`unread` for a run that called the door not at all. The client's own
+`pipeline-notice:` line follows the closing line whenever the door was called. `config/proof-reach.json`
 declares the tag, and `config/notice-writers.json` the alert.
 
 ## Usage
@@ -108,8 +108,8 @@ import io
 import re
 import sys
 from dataclasses import dataclass
-from typing import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 import board_snapshot
@@ -325,6 +325,8 @@ def unchanged_on(idents) -> Callable[[str], bool]:
 
 
 def fallback(listed: list[Unrepaired]) -> pipeline_notice.Fallback:
+    """The card a refused raise is filed as: `TITLE`, for the operator, asked
+    before each comment whether it already lists these cards."""
     return pipeline_notice.Fallback(
         title=TITLE, lane=pipeline_notice.DEFAULT_LANE, labels=FALLBACK_LABELS,
         unchanged=unchanged_on(u.ident for u in listed))

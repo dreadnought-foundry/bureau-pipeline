@@ -372,6 +372,8 @@ def _repo_slug(fallback: Fallback) -> str:
     return repository.rsplit("/", 1)[-1].lower()
 
 
+#: The outcome of a raise whose open fallback card already says it (DRE-9460).
+UNCHANGED = "fallback-unchanged"
 #: The opening of the line every fallback card's description and comment ends
 #: in: a reader tells the client's entries on a card from anything else by it.
 DOOR_NOTE = "_The console door was not reached ("
@@ -397,10 +399,6 @@ def _file_card(notice: str, fallback: Fallback, body: str, missed: DoorMissed) -
         return _lost(notice, failed)
     _line(f"fallback-card {missed.reason} kind={_kind(notice)} card={card}")
     return "fallback-card"
-
-
-#: The outcome of a raise whose open fallback card already says it.
-UNCHANGED = "fallback-unchanged"
 
 
 def _already_says(fallback: Fallback, card: str) -> bool:
