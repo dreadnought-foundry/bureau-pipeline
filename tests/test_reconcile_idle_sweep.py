@@ -8,9 +8,9 @@ decides, before the board is read:
   * the WIP cap is 0 → idle, no request at all (the held repo's pass that
     runs after the check spends its own, DRE-7755);
   * no card of this repo is in motion (In Progress / In Review / Hand-work)
-    and none waits in Backlog → idle, decided by ONE request
-    (`reconcile.IDLE_QUERY`, `first: 1`, ids only) — or none, when the read
-    door answers it;
+    and none waits in Backlog → idle, decided by ONE read of those lanes
+    (the read door's Linear copy, `door_reads.linear_board`, since DRE-9308)
+    — or none, when the read door answers it;
   * otherwise → the pass runs exactly as before.
 
 Idle skips promotion and this repo's work-lane phases and says so in ONE
@@ -65,13 +65,22 @@ GITHUB_BACKSTOPS = (
 )
 
 
+#: The idle check's lanes: off the door it is one read of them, through the
+#: read door's Linear copy (DRE-9308).
+IDLE = tuple(reconcile.IDLE_LANES)
+#: How many cards one page of a paged board read carries, as Linear's does.
+PAGE = 100
+
+
 class TeamBoard:
     """Linear for the whole team: other repos busy, the demo as configured.
-    Answers the idle check by its label and lanes, the way Linear filters."""
+    Answers a board read by its lanes, a page of `PAGE` at a time, the way
+    Linear filters and pages."""
 
     def __init__(self, *cards):
         self.cards = list(cards)
         self.queries: list[str] = []
+        self.lanes: list[tuple | None] = []
 
     @property
     def requests(self) -> int:
@@ -80,26 +89,15 @@ class TeamBoard:
     def gql(self, query, variables=None):
         self.queries.append(query)
         v = variables or {}
-        if query == reconcile.IDLE_QUERY:
-            # Filtered the way Linear filters: `eq` is an exact match, and
-            # `containsIgnoreCase` matches any label whose name contains the
-            # needle in any case. The page is `first:` long, and says whether
-            # there is more.
-            def match(name):
-                if "label" in v:
-                    return name == v["label"]
-                return v["needle"].lower() in name.lower()
-            hits = [c for c in self.cards
-                    if c["state"]["name"] in v["states"]
-                    and any(match(n["name"]) for n in c["labels"]["nodes"])]
-            first = getattr(reconcile, "IDLE_PAGE", 1)
-            return {"issues": {
-                "nodes": [{"id": c["id"], "labels": c["labels"]} for c in hits[:first]],
-                "pageInfo": {"hasNextPage": len(hits) > first}}}
+        self.lanes.append(tuple(v["states"]) if "states" in v else None)
         q = " ".join(query.split())
         if "state: {name: {in: $states}}" in q:
             nodes = [c for c in self.cards if c["state"]["name"] in v["states"]]
-            return {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}
+            start = int(v.get("after") or 0)
+            more = len(nodes) > start + PAGE
+            return {"issues": {"nodes": nodes[start:start + PAGE],
+                               "pageInfo": {"hasNextPage": more,
+                                            "endCursor": str(start + PAGE) if more else None}}}
         if reconcile.QUEUE_STATE_FILTER in q:
             nodes = [c for c in self.cards if c["state"]["name"] == "Backlog"]
             return {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}
@@ -164,16 +162,12 @@ def _lines(capsys, prefix):
     return [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(prefix)]
 
 
-def _lane_reads(board: TeamBoard) -> list[tuple]:
-    return [q for q in board.queries if q != reconcile.IDLE_QUERY]
-
-
 def test_an_idle_demo_pass_spends_two_requests_and_says_so_once(capsys):
     board = TeamBoard(*_busy_elsewhere())
     _pass(board)
-    assert board.queries[0] == reconcile.IDLE_QUERY
+    assert board.lanes[0] == IDLE
     assert board.requests == 2  # the check and the one board read
-    assert not any(reconcile.QUEUE_STATE_FILTER in q for q in board.queries)  # no promotion read
+    assert tuple(reconcile.QUEUE_LANES) not in board.lanes  # no promotion read
     out = capsys.readouterr().out
     idle = [ln for ln in out.splitlines() if ln.startswith("idle:")]
     assert len(idle) == 1 and DEMO in idle[0]
@@ -218,9 +212,8 @@ def test_a_demo_card_in_motion_runs_the_pass_as_before(capsys):
         _pass(board, stub=stubs)
     out = capsys.readouterr().out
     assert not [ln for ln in out.splitlines() if ln.startswith("idle:")]
-    assert board.queries[0] == reconcile.IDLE_QUERY
-    assert any("state: {name: {in: $states}}" in q and q != reconcile.IDLE_QUERY
-               for q in board.queries)  # the board read happened
+    assert board.lanes[0] == IDLE
+    assert tuple(reconcile.BOARD_READ_LANES) in board.lanes  # the board read happened
     assert "promotion: WIP cap 3" in out
 
 
@@ -233,7 +226,7 @@ def _busy(board) -> bool:
 def test_a_demo_card_waiting_in_backlog_is_not_idle():
     board = TeamBoard(*_busy_elsewhere(), card("DRE-91", "Backlog", labels=(f"repo:{DEMO}",)))
     assert _busy(board)
-    assert board.queries == [reconcile.IDLE_QUERY]
+    assert board.lanes == [IDLE]
 
 
 def test_a_demo_card_in_planning_does_not_make_the_pass_busy():
@@ -256,7 +249,7 @@ def test_a_wip_cap_of_zero_is_idle_and_the_check_asks_nothing(monkeypatch, capsy
     board = TeamBoard(*_busy_elsewhere(),
                       card("DRE-90", "In Progress", labels=(f"repo:{DEMO}",)))
     _pass(board)
-    assert reconcile.IDLE_QUERY not in board.queries
+    assert IDLE not in board.lanes
     assert board.requests == 2  # the fleet phases' read, and hold_pass's one
     out = capsys.readouterr().out
     assert "idle: agent-bureau-demo — the WIP cap is 0" in out
@@ -293,7 +286,8 @@ def test_a_busy_pass_at_a_cap_above_zero_asks_the_lift_once(capsys):
     with mock.patch.object(reconcile, "rereview_watch_scope",
                            return_value=(set(), lambda e: None)):
         _pass(board, stub=stubs)
-    assert board.queries[:2] == [reconcile.IDLE_QUERY, reconcile.repo_held_epics.HELD_QUERY]
+    assert board.lanes[0] == IDLE
+    assert board.queries[1] == reconcile.repo_held_epics.HELD_QUERY
     assert board.queries.count(reconcile.repo_held_epics.HELD_QUERY) == 1
     assert "sweep-spend: lift_wip_cap_holds 1 request(s)" in capsys.readouterr().out
 
@@ -323,7 +317,7 @@ def test_with_the_door_on_the_idle_check_costs_no_linear_request(monkeypatch, ca
     # critic's item 2). The outage alarm's
     # open-card lookup (DRE-6576) is gone: the outage is a console alert since
     # DRE-7455, so there is no card to look up.
-    assert reconcile.IDLE_QUERY not in board.queries
+    assert IDLE not in board.lanes
     assert board.requests == 2
     assert "idle: agent-bureau-demo — no card of this repo is in motion" in capsys.readouterr().out
 
@@ -375,17 +369,19 @@ def test_an_idle_pass_still_files_the_card_a_new_dependabot_pr_needs(monkeypatch
     assert board.queries == []  # no board read
 
 
-def test_the_idle_check_is_one_small_page_that_fails_open():
-    """One request, a bounded page, ids and label names only. The label match
-    is case-insensitive and owner-blind, as routing's is (`card_repo`): the
-    query asks for any label CONTAINING the slug, and the sweep keeps the
-    cards whose repo is exactly this one."""
-    q = " ".join(reconcile.IDLE_QUERY.split())
-    assert "issues(first: $first," in q
-    assert "labels: {name: {containsIgnoreCase: $needle}}" in q
-    assert "nodes { id labels { nodes { name } } }" in q
-    assert "pageInfo { hasNextPage }" in q
-    assert 1 < reconcile.IDLE_PAGE <= 100
+def test_the_idle_check_is_one_read_of_the_idle_lanes_through_the_copy(monkeypatch):
+    """Off the door, one read of the idle lanes through the read door's Linear
+    copy (DRE-9308), the whole team's, read to the end. The label match is
+    case-insensitive and owner-blind, as routing's is (`card_repo`): the
+    sweep keeps the cards whose repo is exactly this one."""
+    asked = []
+
+    def board(lanes, **kw):
+        asked.append((tuple(lanes), kw))
+        return []
+    monkeypatch.setattr(reconcile.door_reads, "linear_board", board)
+    assert reconcile.sweep_idle() is not None
+    assert asked == [(IDLE, {})]
     # Hand-work counts as in motion (DRE-5322): a person's card there is owed
     # the move to review and the idle alarm, which an idle pass skips.
     # Todo left it when it began retiring (DRE-7129): the drain and the epic
@@ -423,15 +419,20 @@ def test_a_longer_slug_that_contains_this_one_is_another_repos_work(monkeypatch)
     assert not _busy(board)
 
 
-def test_a_full_page_of_near_misses_is_not_proof_of_idle(monkeypatch):
-    """Every card on the page is another repo's, and Linear says there is
-    more: this repo's card could be on the next page. Unknown is not idle."""
+@pytest.mark.parametrize("ours, busy", [(False, False), (True, True)])
+def test_a_full_page_of_near_misses_is_read_on_to_the_end(monkeypatch, ours, busy):
+    """Every card on the first page is another repo's, and Linear says there
+    is more: the copy reads on to the end (DRE-9308), so this repo's card on
+    the next page is found, and a board with none of them is idle, not
+    unknown."""
     monkeypatch.setattr(reconcile, "REPO_SLUG", "agent-bureau")
-    page = getattr(reconcile, "IDLE_PAGE", 1)
-    board = TeamBoard(*[card(f"DRE-{200 + n}", "In Progress", labels=(f"repo:{DEMO}",))
-                        for n in range(page + 1)])
-    assert _busy(board)
-    assert len(board.queries) == 1  # still one request: it fails open, it does not page
+    cards = [card(f"DRE-{200 + n}", "In Progress", labels=(f"repo:{DEMO}",))
+             for n in range(PAGE + 1)]
+    if ours:
+        cards.append(card("DRE-400", "Backlog", labels=("repo:agent-bureau",)))
+    board = TeamBoard(*cards)
+    assert _busy(board) is busy
+    assert board.lanes == [IDLE, IDLE]  # two pages of one read
 
 
 def test_an_idle_pass_still_hands_the_watcher_this_repos_planning_epic():
