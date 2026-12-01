@@ -904,6 +904,42 @@ class TestTheStepClause:
         _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
         assert routed_line(body).endswith(f"{STEP}not read")
 
+    @pytest.mark.parametrize("receipts", [(), "look-alike"])
+    def test_a_card_wearing_its_class_label_with_no_pipeline_receipt_is_not_read(self,
+                                                                                  receipts):
+        """Classed, its receipt not in view — a comment write that failed after
+        the label landed, or a rotated key — is `not read`, never `not classed
+        yet`, as `reconcile.step_clause` says it."""
+        if receipts == "look-alike":
+            receipts = [step_receipt("machine, kind variable", user="user-dana")]
+        cards, nodes = hand_case(receipts=receipts)
+        cards[0]["labels"]["nodes"].append({"name": "hand-step:machine"})
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(f"{STEP}not read")
+
+    def test_an_unreadable_class_receipt_reads_its_own_row(self):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind Deploy Now")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert placement_row("unreadable receipt")["bucket"] == "operator"
+        assert routed_line(body).endswith(step_of("unreadable receipt"))
+
+    @pytest.mark.parametrize("case", ["deploy", "none", "partial", "label", "look-alike",
+                                      "unreadable"])
+    def test_the_clause_is_the_one_reconcile_writes_for_the_pipelines_user(self, case):
+        """One function writes the clause, so the age alarm and this notice
+        never tell one card two different things (DRE-9295)."""
+        import reconcile
+
+        receipts = {"deploy": [step_receipt("machine, kind deploy")],
+                    "look-alike": [step_receipt("machine, kind deploy", user="user-dana")],
+                    "unreadable": [step_receipt("machine, kind Deploy Now")]}.get(case, [])
+        cards, nodes = hand_case(receipts=receipts, partial=case == "partial")
+        if case == "label":
+            cards[0]["labels"]["nodes"].append({"name": "hand-step:person"})
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(reconcile.step_clause(cards[0], author=VIEWER))
+        assert not hasattr(lane, "step_clause") and not hasattr(lane, "class_receipts")
+
     def test_the_viewer_is_read_once_a_pass(self):
         cards, nodes = hand_case(receipts=[step_receipt("machine, kind deploy")])
         other = board_card("DRE-130", "Hand-work", blocks=("DRE-221",), entered=ago(60))
