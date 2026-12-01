@@ -445,7 +445,9 @@ class FailureTest(unittest.TestCase):
         with mock.patch.object(sys, "stderr", err):
             status, out = world.run(NOON)
         self.assertEqual(0, status, out + err.getvalue())
-        skipped = [line for line in _lines(out) if line.startswith("proof-overdue: DRE-1 · ")]
+        # Beside the line naming the card before it is read (DRE-9470).
+        skipped = [line for line in _lines(out) if line.startswith("proof-overdue: DRE-1 · ")
+                   and line != "proof-overdue: DRE-1 · reading"]
         self.assertEqual(1, len(skipped), out)
         self.assertIn("rate limit", skipped[0])
         self.assertIn("next pass", skipped[0])
@@ -546,6 +548,48 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(1, status)
         self.assertEqual(([], [], []), (world.posted, world.raised, world.resolved))
         self.assertIn("could not be read", out)
+
+
+class ReadingLineTest(unittest.TestCase):
+    """DRE-9470: a sweep cut in the middle of a card named nothing, because a
+    card's line was printed only once it was read. Each card is named first."""
+
+    def test_each_card_is_named_before_it_is_read(self):
+        world = World({"DRE-1": ("In Review", RuntimeError("GitHub answered 502")),
+                       "DRE-2": ("In Review", _diag("DRE-2")),
+                       "DRE-3": ("In Review", None)})
+        _, out = world.run(NOON)
+        lines = _lines(out)
+        reading = [line for line in lines if line.endswith(" · reading")]
+        self.assertEqual(["proof-overdue: DRE-1 · reading", "proof-overdue: DRE-2 · reading",
+                          "proof-overdue: DRE-3 · reading"], reading)
+        self.assertLess(lines.index("proof-overdue: DRE-1 · reading"),
+                        lines.index("proof-overdue: DRE-1 · could not be read — "
+                                    "GitHub answered 502"))
+        self.assertLess(lines.index("proof-overdue: DRE-1 · could not be read — "
+                                    "GitHub answered 502"),
+                        lines.index("proof-overdue: DRE-2 · reading"))
+        for ident in ("DRE-1", "DRE-2", "DRE-3"):
+            with self.subTest(card=ident):
+                naming = [line for line in lines if f" {ident} " in line]
+                self.assertEqual(f"proof-overdue: {ident} · reading", naming[0])
+
+    def test_a_card_whose_read_never_answers_is_already_named(self):
+        world = World({"DRE-1": ("In Review", None)})
+
+        def stuck(card, **_):
+            raise KeyboardInterrupt("the step's limit")
+
+        out = io.StringIO()
+        with self.assertRaises(KeyboardInterrupt):
+            with mock.patch.object(proof_overdue, "reading", stuck), redirect_stdout(out):
+                sweep_mod.sweep(SLUG, now=NOON, live=True, linear=world, gh=lambda a: "")
+        self.assertEqual("proof-overdue: DRE-1 · reading", _lines(out.getvalue())[-1])
+
+    def test_an_unread_list_names_no_card(self):
+        world = World({}, list_error=RuntimeError("Linear answered 500"))
+        _, out = world.run(NOON)
+        self.assertNotIn("· reading", out)
 
 
 # --------------------------------------------------------------------------- #
@@ -807,6 +851,32 @@ class StepRunTest(unittest.TestCase):
         text = self.summary.read_text(encoding="utf-8")
         self.assertNotIn('step="Proof overdue / sweep"', text)
         self.assertRegex(text, r'proof-step-limit: cut step="Proof overdue / act" limit=[12]s')
+
+    def _sweep_reads(self, *cards):
+        lines = "\\n".join(f"proof-overdue: {card} · reading" for card in cards)
+        (self.scripts / "proof_overdue_sweep.py").write_text(_FAKE.format(
+            line=lines, exit_var="SWEEP_EXIT", sleep_var="SWEEP_SLEEP"), encoding="utf-8")
+
+    def test_a_cut_sweep_names_the_card_it_was_reading_in_the_summary(self):
+        """DRE-9470: the summary of a cut pass lifts the log's last `reading`
+        line, so it names the card the sweep was stopped on."""
+        self._ship_act()
+        self._sweep_reads("DRE-8632", "DRE-8638")
+        done = self._run(sweep_sleep=30, short=True)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn("proof-step-limit: cut", text)
+        self.assertIn("proof-overdue: DRE-8638 · reading", text)
+        self.assertNotIn("proof-overdue: DRE-8632 · reading", text)
+
+    def test_a_pass_that_ends_by_itself_lifts_no_reading_line(self):
+        self._ship_act()
+        self._sweep_reads("DRE-8632", "DRE-8638")
+        done = self._run()
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertNotIn("proof-step-limit: cut", text)
+        self.assertNotIn("· reading", text)
 
     def test_a_failed_sweep_inside_the_budget_stays_red(self):
         self._ship_act()

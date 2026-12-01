@@ -518,6 +518,57 @@ def test_condition_3_a_failed_top_up_read_stays_unknown_never_eligible(monkeypat
     assert refusal and "could not be read to the end" in refusal[0]
 
 
+def test_each_card_read_is_named_before_its_read_and_none_it_defers(monkeypatch, capsys):
+    """DRE-9470: a pass cut in the middle of a card named nothing, because a
+    card's line was printed only once it was decided. Each card the pass
+    reads is named first, and a card refused or held on the lane read, or
+    deferred, costs no read and gets no such line."""
+    board = Board(hand=[lane_card("DRE-5931", entered=900),
+                        lane_card("DRE-5932", entered=800),
+                        lane_card("DRE-5933", entered=700),
+                        lane_card("DRE-5934", labels=("needs-human",), entered=950),
+                        lane_card("DRE-5935", repo="portico")],
+                  details={"DRE-5931": detail(epic_state="Green Light")})
+    h = Harness(monkeypatch, board)
+    h.sweep()
+    lines = _lines(capsys)
+    assert h.fired == [("DRE-5932", REPO, "first proof run", "proof-execute")]
+    reading = [line for line in lines if line.endswith(" — reading")]
+    assert reading == ["proof-dispatch: DRE-5931 — reading",
+                       "proof-dispatch: DRE-5932 — reading"]
+
+    def at(start: str) -> int:
+        found = [n for n, line in enumerate(lines) if line.startswith(start)]
+        assert len(found) == 1, (start, lines)
+        return found[0]
+
+    order = [at("proof-dispatch: DRE-5931 — reading"),
+             at("proof-dispatch: DRE-5931 — condition 2"),
+             at("proof-dispatch: DRE-5932 — reading"),
+             at("proof-dispatch: DRE-5932 — eligible: first proof run"),
+             at("proof-dispatch: DRE-5933 — deferred — one dispatch per pass")]
+    assert order == sorted(order), lines
+    # Each card's reading line is the first line naming it.
+    for ident in ("DRE-5931", "DRE-5932"):
+        assert _about(lines, ident)[0] == f"proof-dispatch: {ident} — reading"
+    for ident in ("DRE-5933", "DRE-5934", "DRE-5935"):
+        assert not any(line.endswith(" — reading") for line in _about(lines, ident)), ident
+
+
+def test_a_card_read_is_named_before_a_read_that_never_answers(monkeypatch, capsys):
+    """A pass cut while a card is read: its line is already printed."""
+    board = Board(hand=[lane_card("DRE-5930")])
+
+    def stuck(ident):
+        raise KeyboardInterrupt("the step's limit")
+
+    board.card = stuck
+    h = Harness(monkeypatch, board)
+    with pytest.raises(KeyboardInterrupt):
+        h.sweep()
+    assert _lines(capsys)[-1] == "proof-dispatch: DRE-5930 — reading"
+
+
 def test_condition_4_needs_human_holds(monkeypatch, capsys):
     board = Board(hand=[lane_card("DRE-5930", labels=("needs-human",))])
     h = Harness(monkeypatch, board)
@@ -1690,7 +1741,7 @@ LIMIT = "--limit 80"
 SHORT = "--limit 1"
 
 
-def _run_step(tmp_path, stubs=(), *, sleep=0, exit_code=0, short=False):
+def _run_step(tmp_path, stubs=(), *, sleep=0, exit_code=0, short=False, lines=()):
     """The step's script in bash, with `python3` faked on PATH: the limit
     script itself runs on the real interpreter, from this checkout, and the
     phase it runs is the fake — it prints, then sleeps `sleep` seconds and
@@ -1707,7 +1758,8 @@ def _run_step(tmp_path, stubs=(), *, sleep=0, exit_code=0, short=False):
         "fi\n"
         f"touch {marker}\necho 'linear-budget: fixture'\n"
         "echo 'proof-dispatch: eligible 0, dispatched 0'\n"
-        f"sleep {sleep}\nexit {exit_code}\n")
+        + "".join(f"echo '{line}'\n" for line in lines)
+        + f"sleep {sleep}\nexit {exit_code}\n")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     gh = bin_dir / "gh"
     gh.write_text("#!/bin/sh\necho 'gh: not in this test' >&2\nexit 1\n")
@@ -1769,6 +1821,32 @@ def test_a_phase_past_its_limit_is_cut_and_the_step_stays_green(tmp_path):
     # The look-back could not read, so the alarm said UNKNOWN and raised nothing.
     assert "proof-step-limit: alarm UNKNOWN (" in text
     assert "proof-dispatch: eligible 0" in text
+
+
+READING_LINES = ("proof-dispatch: DRE-8632 — reading",
+                 "proof-dispatch: DRE-8632 — unchecked — its repo: label names portico",
+                 "proof-dispatch: DRE-8638 — reading")
+
+
+def test_a_cut_pass_names_the_card_it_was_reading_in_the_summary(tmp_path):
+    """DRE-9470: the summary of a cut pass lifts the log's last `reading`
+    line, so it names the card the pass was stopped on."""
+    done, _, summary = _run_step(tmp_path, stubs=(proof_dispatch.STUBS[0],), sleep=30,
+                                 short=True, lines=READING_LINES)
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = summary.read_text(encoding="utf-8")
+    assert f'proof-step-limit: cut step="{STEP}" limit=1s' in text
+    assert "proof-dispatch: DRE-8638 — reading" in text
+    assert "proof-dispatch: DRE-8632 — reading" not in text
+
+
+def test_a_pass_that_ends_by_itself_lifts_no_reading_line(tmp_path):
+    done, _, summary = _run_step(tmp_path, stubs=(proof_dispatch.STUBS[0],),
+                                 lines=READING_LINES)
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = summary.read_text(encoding="utf-8")
+    assert "proof-step-limit: cut" not in text
+    assert "— reading" not in text
 
 
 def test_a_phase_that_fails_inside_its_limit_stays_red(tmp_path):

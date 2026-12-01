@@ -1583,8 +1583,8 @@ def _said(refusal: _Refused) -> str:
     return refusal.line.removeprefix("re-run: ")
 
 
-def _say(identifier: str, text: str) -> None:
-    print(f"{PREFIX} {identifier} — {text}")
+def _say(identifier: str, text: str, *, flush: bool = False) -> None:
+    print(f"{PREFIX} {identifier} — {text}", flush=flush)
 
 
 def _condition(n: int, name: str, why: str, bucket: str = "refused") -> _Refused:
@@ -3912,6 +3912,10 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
             tally.deferred += 1
             continue
         read += 1
+        # Named before it is read, so a pass cut in the middle of this card's
+        # read says which card it was (DRE-9470); the step's PYTHONUNBUFFERED
+        # and the flush write it at once.
+        _say(ident, "reading", flush=True)
         try:
             reason, count = decide(card)
         except _Refused as refusal:

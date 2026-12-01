@@ -33,50 +33,93 @@ medic would re-run each one — a second full sweep — and then file a
 "Pipeline failure" card. A cut pass is a stopped process, like a job-limit
 death: the next full sweep runs the pass again.
 
-## The alarm (`--alarm`, `Dispatch proof runs` only)
+## The two alarms (DRE-9470)
 
-An 80 s limit cuts every dispatch pass that meets a long wait, and while the
-wait is steady no proof run is dispatched. That is accepted, and told. After a
-cut pass the script reads this repo's previous completed runs of the calling
-workflow (`GITHUB_WORKFLOW_REF`), at most `LOOK_BACK_RUNS` of them, as
-`GH_READ_TOKEN`, and takes the first `LOOK_BACK_PASSES` whose step of the same
-name ran — a card-scoped pass, whose dispatch step was `skipped`, is passed
-over. A previous pass counts as cut when that step ran for at least the
-limit; no clean pass in the 83 sweeps read on 2026-11-03 ran past 31 s. It
-prints
+A limit cuts every pass that meets a long wait, and a repo whose passes wait
+most of the time is a repo whose proofs are not being dispatched, or whose
+overdue proofs are not being told. That is accepted, and told, by two alarms,
+each with its own console notice:
 
-    proof-step-limit: dispatch cut on <k> of the last <m> full passes
+* `run --alarm`, on `Dispatch proof runs` only, after the dispatch's own
+  command: key `proof-dispatch-cut:<repo slug>`. The cut line's name is the
+  workflow step's name here, so the look-back reads past runs by it, and a
+  past pass counts as cut when that step ran for at least this pass's limit
+  (80 s); no clean pass in the 83 sweeps read on 2026-11-03 ran past 31 s.
+* the `alarm` subcommand, in its own step, `Proof overdue alarm`, run after
+  `Proof overdue` and never inside it — there it would spend the act's share
+  of the step's one budget and lengthen the very step its look-back measures:
+  key `proof-overdue-cut:<repo slug>`. It judges this pass from the step's log
+  (`--log`): cut when the log holds a `proof-step-limit: cut` line, the
+  sweep's or the act's, and clean otherwise. No log (no proof-run stub) reads
+  nothing and raises nothing. Its look-back reads past runs by the workflow
+  step's own name (`--step "Proof overdue"`), kept apart from the names in
+  the cut lines (`Proof overdue / sweep`, `Proof overdue / act`), and a past
+  pass counts as cut when the step ran its whole budget (`--budget`, 120 s),
+  whichever command was cut. `--key-prefix` takes only the two keys.
 
-and when this pass and the three before it were all cut it raises one WARN
-console notice, key `proof-dispatch-cut:<repo slug>` (console kind
-`pipeline_notice:proof-dispatch-cut:<repo slug>`), naming the four runs with
-their PT start times. A dispatch pass that ends by itself resolves the notice,
-as `read_fallback_alert.settle` resolves its own.
+Each reads this repo's previous completed runs of the calling workflow
+(`GITHUB_WORKFLOW_REF`), at most `LOOK_BACK_RUNS` of them, as `GH_READ_TOKEN`,
+newest first, their `gh run view` calls at most `READS_AT_ONCE` at a time,
+and stops once it has the passes it needs. A card-scoped pass, whose proof
+steps were `skipped`, is passed over.
 
-The look-back and the notice call share one `ALARM_TIMEOUT` (15 s). One that
-fails, or does not answer in time, or a notice the door did not take, prints
+* After a cut pass it reads up to `WINDOW` full passes, this one included
+  (12), and prints
+
+      proof-step-limit: <dispatch|overdue> cut on <k> of the last <m> full passes
+
+  and raises one WARN console notice when at least `RAISE_AT` of them (8)
+  were cut, naming the cut runs with their PT start times. Fewer than 12
+  passes found still raise on 8 cut among them.
+* After a pass that ended by itself it reads back to the first cut pass, at
+  most `CLEAN_TO_RESOLVE - 1` full passes (2), and prints
+
+      proof-step-limit: <dispatch|overdue> ended by itself on <j> full passes in a row
+
+  and resolves the notice when `j` reaches `CLEAN_TO_RESOLVE` (3), as
+  `read_fallback_alert.settle` resolves its own. A healthy repo pays two run
+  reads for it. One lucky pass no longer clears a repo cut on most.
+
+The look-back and the notice call share one `ALARM_TIMEOUT` (15 s), and no
+read is started in its last `NOTICE_RESERVE` seconds (5), which are kept for
+the notice call. A cut pass is judged on the passes read before then: 8 cut
+among them still raise. A clean pass whose two previous passes were not both
+read resolves nothing. A run list that does not answer, a read that fails, a
+clean pass short of its two, a notice call that fails or does not answer in
+time, or a notice the door did not take, prints
 
     proof-step-limit: alarm UNKNOWN (<reason>)
 
-raises nothing and never changes the step's status.
+raises nothing and never changes the step's status: `run` keeps its child's,
+and `alarm` always exits 0.
 
 ## The vendor boundary (`standards/vendor-boundaries.md`)
 
+The same answers hold for both keys.
+
 * Q1, the actor: the reconcile reusable already raises notices
-  (`read-fallback:`, `standing-defect:`), and the console door admits it.
+  (`read-fallback:`, `standing-defect:`), and the console door admits it;
+  `Proof overdue alarm` runs in the same job as the same actor.
 * Q2, the credentials: the look-back goes out as `GH_READ_TOKEN`, the pool
-  App the sweep's reads ride; the job already holds `id-token: write`, which
-  the notice client needs. A token that cannot read Actions is `alarm UNKNOWN`.
+  App the sweep's reads ride, in both steps; the job already holds
+  `id-token: write`, which the notice client needs. A token that cannot read
+  Actions is `alarm UNKNOWN`.
 * Q3, a retry: a re-run raises the same key and the door answers `repeat`.
 * Q4, the limits: the door refuses a key outside `^[A-Za-z0-9_.:-]{1,120}$`,
-  and `proof-dispatch-cut:<slug>` is inside it.
-* Q5, a crash mid-flow: a cut before the alarm leaves the notice as the last
-  pass left it, and the next pass settles it.
+  and `proof-dispatch-cut:<slug>` and `proof-overdue-cut:<slug>` are inside
+  it. Each alarm makes at most one run list and `LOOK_BACK_RUNS` run views per
+  pass, four at a time, all as the read token.
+* Q5, a crash mid-flow: a cut before the dispatch's alarm, or a job stopped
+  between `Proof overdue` and `Proof overdue alarm`, leaves the notice as the
+  last pass left it, and the next full pass settles it.
 
 ## Usage
 
     python3 scripts/proof_step_limit.py run --step <name> \\
         (--limit <seconds> | --until <epoch seconds>) [--alarm] -- <command…>
+    python3 scripts/proof_step_limit.py alarm \\
+        --key-prefix (proof-dispatch-cut | proof-overdue-cut) --step <workflow step> \\
+        --budget <seconds> --log <the step's log>
 """
 from __future__ import annotations
 
@@ -89,25 +132,71 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 TAG = "proof-step-limit:"
 #: Seconds between the SIGTERM and the SIGKILL.
 KILL_GRACE = 5
-#: The alarm's whole budget: the look-back and the notice call together.
+#: One alarm's whole budget: the look-back and the notice call together. The
+#: job holds two alarms, so its 10 minutes count this twice, and 20 s is the
+#: most that still fits (tests/test_proof_step_limit.py). A 12-pass look-back
+#: read four at a time took 6 to 9 s on bureau-pipeline's Reconcile history
+#: of 2026-11-30 and 12-01 (DRE-9470), inside the 10 s it is given here.
 ALARM_TIMEOUT = 15
-#: How far back the look-back reads, and how many passes that ran it takes.
-LOOK_BACK_RUNS = 20
-LOOK_BACK_PASSES = 3
-NOTICE_PREFIX = "proof-dispatch-cut"
+#: The seconds of `ALARM_TIMEOUT` kept for the notice call: no read is started
+#: in them, and one still running is given up, so the notice is still said.
+NOTICE_RESERVE = 5
+#: The full passes the look-back judges, this one included, and how many of
+#: them cut raise the notice. A repo cut on most passes is cut on some passes
+#: that happen to begin on cards that cost nothing, so "four in a row" almost
+#: never held where 46 of 59 passes were cut (DRE-9470); 8 of 12 is two in
+#: three. Fewer passes found still raise on 8 cut among them.
+WINDOW = 12
+RAISE_AT = 8
+#: The passes in a row, this one included, that must end by themselves before
+#: the notice resolves: one lucky pass no longer clears a repo cut on most.
+CLEAN_TO_RESOLVE = 3
+#: The `gh run view` calls in flight at once, newest first: a run view
+#: answered in about a second, and 21 of them were the most a 12-pass
+#: look-back needed on the measured history.
+READS_AT_ONCE = 4
+#: How far back the look-back lists: the 11 earlier full passes plus the
+#: card-scoped runs between them, at most 21 runs on the measured history, and
+#: the runs still in progress.
+LOOK_BACK_RUNS = 30
 SEVERITY = "WARN"
 CARD = "DRE-9101"
+ALARM_CARD = "DRE-9470"
+DISPATCH_PREFIX = "proof-dispatch-cut"
+OVERDUE_PREFIX = "proof-overdue-cut"
+#: What each key says; nothing in the overdue alarm says "dispatch".
+WORDS = {
+    DISPATCH_PREFIX: {
+        "noun": "dispatch",
+        "title": "{slug}'s proof dispatch was cut on {k} of the last {m} sweeps",
+        "first": "`{step}` was cut at its {limit} s limit on {k} of the last {m} full "
+                 "{slug} sweeps",
+        "cost": "A cut pass stops at the card it was reading and dispatches none of the "
+                "proofs after it; each run's step summary names that card.",
+    },
+    OVERDUE_PREFIX: {
+        "noun": "overdue",
+        "title": "{slug}'s overdue-proof pass ran out of time on {k} of the last {m} sweeps",
+        "first": "`{step}` ran out its {limit} s budget on {k} of the last {m} full "
+                 "{slug} sweeps",
+        "cost": "A pass that runs out of time posts no overdue comment for the cards it "
+                "did not reach and no daily note, and the act after it is cut short or "
+                "never started; each run's step summary names the card the sweep was "
+                "reading.",
+    },
+}
 _PT = ZoneInfo("America/Los_Angeles")
 
 
-def notice_key(repo_slug: str) -> str:
-    return f"{NOTICE_PREFIX}:{repo_slug}"
+def notice_key(key_prefix: str, repo_slug: str) -> str:
+    return f"{key_prefix}:{repo_slug}"
 
 
 def _say(text: str) -> None:
@@ -173,6 +262,12 @@ class _Unknown(Exception):
     """The alarm could not read or say what it needed; the reason is printed."""
 
 
+class _Late(_Unknown):
+    """A read not answered before the look-back's cut-off, `NOTICE_RESERVE`
+    seconds before the alarm's timeout. A cut pass is judged on the passes
+    read before it; a clean one that has not read its two is UNKNOWN."""
+
+
 def _left(deadline: float) -> float:
     left = deadline - time.monotonic()
     if left <= 0:
@@ -180,28 +275,33 @@ def _left(deadline: float) -> float:
     return left
 
 
-def _gh(deadline: float, *args: str):
-    """One `gh` read as GH_READ_TOKEN, its JSON answer, inside the deadline."""
+def _gh(cutoff: float, *args: str):
+    """One `gh` read as GH_READ_TOKEN, its JSON answer, before the cut-off."""
+    what = f"gh {' '.join(args[:2])}"
+    left = cutoff - time.monotonic()
+    if left <= 0:
+        raise _Late(f"{what} was not started: the look-back's "
+                    f"{ALARM_TIMEOUT - NOTICE_RESERVE:g} s were spent")
     env = dict(os.environ)
     token = os.environ.get("GH_READ_TOKEN")
     if token:
         env["GH_TOKEN"] = token
     try:
         done = subprocess.run(["gh", *args], capture_output=True, text=True, env=env,  # nosec B603 B607
-                              timeout=_left(deadline), check=False)
+                              timeout=left, check=False)
     except subprocess.TimeoutExpired as e:
-        raise _Unknown(f"gh {' '.join(args[:2])} did not answer within "
-                       f"{ALARM_TIMEOUT:g} s") from e
+        raise _Late(f"{what} did not answer within the look-back's "
+                    f"{ALARM_TIMEOUT - NOTICE_RESERVE:g} s") from e
     except OSError as e:
         raise _Unknown(f"gh could not run: {e}") from e
     if done.returncode != 0:
         said = (done.stderr or done.stdout).strip().splitlines()
-        raise _Unknown(f"gh {' '.join(args[:2])} exited {done.returncode}"
+        raise _Unknown(f"{what} exited {done.returncode}"
                        + (f": {said[-1][:200]}" if said else ""))
     try:
         return json.loads(done.stdout)
     except ValueError as e:
-        raise _Unknown(f"gh {' '.join(args[:2])} answered no JSON") from e
+        raise _Unknown(f"{what} answered no JSON") from e
 
 
 def _within(deadline: float, call):
@@ -257,14 +357,85 @@ def _step_seconds(view: dict, step: str) -> float | None:
     return None
 
 
-def look_back(step: str, limit: int, deadline: float) -> tuple[dict, list[tuple[dict, bool]]]:
-    """This run, and up to `LOOK_BACK_PASSES` previous `(run, cut)` whose
-    `step` ran, newest first."""
+def _view(repo: str, run: dict, cutoff: float):
+    """One run's `gh run view`, started now on a thread of its own: a call
+    that answers its view, or raises `_Unknown`."""
+    answer: dict = {}
+
+    def work():
+        try:
+            answer["value"] = _gh(cutoff, "run", "view", str(run.get("databaseId")),
+                                  "--repo", repo, "--json", "jobs")
+        except BaseException as e:  # noqa: BLE001 — handed to the caller below
+            answer["error"] = e
+
+    worker = threading.Thread(target=work, daemon=True, name="proof-step-limit-read")
+    worker.start()
+
+    def result():
+        # `_gh` ends its own `gh` at the cut-off; the second is the margin
+        # for the thread to say so.
+        worker.join(max(0.0, cutoff - time.monotonic()) + 1)
+        if worker.is_alive():
+            raise _Late(f"gh run view {run.get('databaseId')} did not answer within "
+                        f"the look-back's {ALARM_TIMEOUT - NOTICE_RESERVE:g} s")
+        if "error" in answer:
+            error = answer["error"]
+            raise error if isinstance(error, _Unknown) else _Unknown(
+                f"gh run view failed: {type(error).__name__}: {error}")
+        return answer["value"]
+
+    return result
+
+
+def _passes(repo: str, runs: list[dict], step: str, threshold: float, cutoff: float, *,
+            want: int, stop_at_cut: bool) -> tuple[list[tuple[dict, bool]], _Unknown | None]:
+    """Up to `want` earlier full passes `(run, cut)`, newest first, and why
+    the reading stopped short of them (None when it did not).
+
+    The views are read in the listing's order, at most `READS_AT_ONCE` — and
+    never more than the passes still wanted — at a time, and none is started
+    past the cut-off. A run whose `step` did not run is a card-scoped pass,
+    read and passed over. With `stop_at_cut` the reading ends at the first
+    cut pass."""
+    passes: list[tuple[dict, bool]] = []
+    flight: deque = deque()
+    queued = deque(runs)
+    while True:
+        wanted = want - len(passes)
+        while queued and len(flight) < min(READS_AT_ONCE, wanted) and time.monotonic() < cutoff:
+            run = queued.popleft()
+            flight.append((run, _view(repo, run, cutoff)))
+        if not flight:
+            if queued:
+                return passes, _Late(f"the look-back's {ALARM_TIMEOUT - NOTICE_RESERVE:g} s "
+                                     f"were spent with {len(passes)} earlier full pass(es) read")
+            return passes, None
+        run, result = flight.popleft()
+        try:
+            view = result()
+        except _Unknown as e:
+            return passes, e
+        seconds = _step_seconds(view if isinstance(view, dict) else {}, step)
+        if seconds is None:
+            continue
+        passes.append((run, seconds >= threshold))
+        if len(passes) >= want or (stop_at_cut and passes[-1][1]):
+            return passes, None
+
+
+def look_back(step: str, threshold: float, deadline: float, *, want: int,
+              stop_at_cut: bool = False) -> tuple[dict, list[tuple[dict, bool]], _Unknown | None]:
+    """This run; up to `want` previous `(run, cut)` whose `step` ran, newest
+    first, a pass counting cut when its `step` ran `threshold` seconds or
+    more; and why the reading stopped short. A run list that does not
+    answer raises `_Unknown`."""
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
     if not repo:
         raise _Unknown("no REPO")
+    cutoff = deadline - NOTICE_RESERVE
     this = str(os.environ.get("GITHUB_RUN_ID") or "")
-    runs = _gh(deadline, "run", "list", "--repo", repo, "--workflow", _workflow(),
+    runs = _gh(cutoff, "run", "list", "--repo", repo, "--workflow", _workflow(),
                "--limit", str(LOOK_BACK_RUNS),
                "--json", "databaseId,status,conclusion,createdAt")
     if not isinstance(runs, list):
@@ -272,19 +443,10 @@ def look_back(step: str, limit: int, deadline: float) -> tuple[dict, list[tuple[
     current = next((r for r in runs if str(r.get("databaseId")) == this), None)
     if current is None:
         raise _Unknown(f"this run ({this or 'no GITHUB_RUN_ID'}) is not in the listing")
-    passes: list[tuple[dict, bool]] = []
-    for run in runs:
-        if run is current or run.get("status") != "completed":
-            continue
-        view = _gh(deadline, "run", "view", str(run.get("databaseId")), "--repo", repo,
-                   "--json", "jobs")
-        seconds = _step_seconds(view if isinstance(view, dict) else {}, step)
-        if seconds is None:
-            continue
-        passes.append((run, seconds >= limit))
-        if len(passes) == LOOK_BACK_PASSES:
-            break
-    return current, passes
+    earlier = [r for r in runs if r is not current and r.get("status") == "completed"]
+    passes, stopped = _passes(repo, earlier, step, threshold, cutoff, want=want,
+                              stop_at_cut=stop_at_cut)
+    return current, passes, stopped
 
 
 def _run_line(repo: str, run: dict) -> str:
@@ -293,47 +455,86 @@ def _run_line(repo: str, run: dict) -> str:
     return f"- run {run_id}, started {_pt(run['createdAt'])}: {server}/{repo}/actions/runs/{run_id}"
 
 
-def title(repo_slug: str, passes: int) -> str:
-    return f"{repo_slug}'s proof runs have not been dispatched for {passes} sweeps in a row"
+def _count(n: int) -> str:
+    return {2: "two", 3: "three", 4: "four", 5: "five"}.get(n, str(n))
 
 
-def body(repo_slug: str, repo: str, runs: list[dict], step: str, limit: int) -> str:
+def title(key_prefix: str, repo_slug: str, cut: int, read: int) -> str:
+    return WORDS[key_prefix]["title"].format(slug=repo_slug, k=cut, m=read)
+
+
+def body(key_prefix: str, repo_slug: str, repo: str, runs: list[dict], read: int,
+         step: str, limit: int) -> str:
+    words = WORDS[key_prefix]
+    first = words["first"].format(step=step, limit=limit, k=len(runs), m=read, slug=repo_slug)
     named = "\n".join(_run_line(repo, run) for run in runs)
-    return (f"`{step}` was cut at its {limit} s limit on each of the last {len(runs)} full "
-            f"{repo_slug} sweeps ({CARD}):\n\n{named}\n\nA cut pass dispatches nothing, so "
-            "no proof run is started while this stands. This alert resolves on the first "
-            "dispatch pass that ends by itself.")
+    return (f"{first} ({ALARM_CARD}):\n\n{named}\n\n{words['cost']} This alert resolves when "
+            f"{_count(CLEAN_TO_RESOLVE)} {words['noun']} passes in a row end by themselves.")
 
 
-def alarm_after_cut(step: str, limit: int, repo_slug: str) -> None:
+def alarm_after_cut(key_prefix: str, step: str, limit: int, repo_slug: str) -> None:
+    """A cut pass: raise the notice when `RAISE_AT` of the last `WINDOW` full
+    passes, this one included, were cut, or of as many as were read."""
     deadline = time.monotonic() + ALARM_TIMEOUT
+    noun = WORDS[key_prefix]["noun"]
     try:
-        current, passes = look_back(step, limit, deadline)
-        cut = 1 + sum(1 for _, was_cut in passes if was_cut)
-        _say(f"dispatch cut on {cut} of the last {1 + len(passes)} full passes")
-        if len(passes) < LOOK_BACK_PASSES or cut < 1 + LOOK_BACK_PASSES:
+        current, passes, stopped = look_back(step, limit, deadline, want=WINDOW - 1)
+        runs = [current] + [run for run, was_cut in passes if was_cut]
+        read = 1 + len(passes)
+        _say(f"{noun} cut on {len(runs)} of the last {read} full passes")
+        if len(runs) < RAISE_AT:
+            # Out of time with fewer than `RAISE_AT` cut is a judgement on the
+            # passes read; a read that failed is not.
+            if stopped is not None and not isinstance(stopped, _Late):
+                raise stopped
             return
         import pipeline_notice  # noqa: PLC0415 — the console only when it is told
         repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
-        runs = [current] + [run for run, _ in passes]
         outcome = _within(deadline, lambda: pipeline_notice.raise_notice(
-            notice_key(repo_slug), severity=SEVERITY, title=title(repo_slug, len(runs)),
-            body=body(repo_slug, repo, runs, step, limit), fallback=None))
+            notice_key(key_prefix, repo_slug), severity=SEVERITY,
+            title=title(key_prefix, repo_slug, len(runs), read),
+            body=body(key_prefix, repo_slug, repo, runs, read, step, limit), fallback=None))
         if outcome == "lost":
             raise _Unknown("notice lost")
     except _Unknown as e:
         _say(f"alarm UNKNOWN ({e})")
 
 
-def alarm_after_clean(repo_slug: str) -> None:
+def alarm_after_clean(key_prefix: str, step: str, limit: int, repo_slug: str) -> None:
+    """A pass that ended by itself: resolve the notice when the
+    `CLEAN_TO_RESOLVE - 1` full passes before it ended by themselves too."""
     deadline = time.monotonic() + ALARM_TIMEOUT
+    noun = WORDS[key_prefix]["noun"]
     try:
+        _, passes, stopped = look_back(step, limit, deadline, want=CLEAN_TO_RESOLVE - 1,
+                                       stop_at_cut=True)
+        clean = 1
+        for _, was_cut in passes:
+            if was_cut:
+                break
+            clean += 1
+        _say(f"{noun} ended by itself on {clean} full passes in a row")
+        if clean < CLEAN_TO_RESOLVE:
+            if any(was_cut for _, was_cut in passes):
+                return
+            raise stopped or _Unknown(f"{len(passes)} earlier full pass(es) found of the "
+                                      f"{CLEAN_TO_RESOLVE - 1} it needs")
         import pipeline_notice  # noqa: PLC0415 — the console only when it is told
-        outcome = _within(deadline, lambda: pipeline_notice.resolve_notice(notice_key(repo_slug)))
+        outcome = _within(deadline, lambda: pipeline_notice.resolve_notice(
+            notice_key(key_prefix, repo_slug)))
         if outcome == "resolve-refused":
             raise _Unknown("notice resolve-refused")
     except _Unknown as e:
         _say(f"alarm UNKNOWN ({e})")
+
+
+def _log_cut(path: str) -> bool | None:
+    """Whether the step's log holds a `cut` line; None when there is no log."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return any(line.startswith(f"{TAG} cut ") for line in f)
+    except FileNotFoundError:
+        return None
 
 
 def _repo_slug() -> str:
@@ -356,13 +557,40 @@ def _parser() -> argparse.ArgumentParser:
     bound.add_argument("--limit", type=int, help="seconds the command may run")
     bound.add_argument("--until", type=int, help="the epoch second the command must end by")
     run.add_argument("--alarm", action="store_true",
-                     help="tell a dispatch cut pass after pass (Dispatch proof runs only)")
+                     help="tell a dispatch cut on most passes (Dispatch proof runs only)")
     run.add_argument("argv", nargs=argparse.REMAINDER)
+    alarm = commands.add_parser("alarm", help="judge a step's pass from its log, and tell "
+                                              "a step cut on most passes")
+    alarm.add_argument("--key-prefix", required=True, choices=sorted(WORDS),
+                       help="the notice's key, before `:<repo slug>`")
+    alarm.add_argument("--step", required=True,
+                       help="the workflow step whose past runs the look-back reads")
+    alarm.add_argument("--budget", required=True, type=int,
+                       help="seconds at or past which a past run of the step counts cut")
+    alarm.add_argument("--log", required=True,
+                       help="this pass's log: cut when it holds a `proof-step-limit: cut` line")
     return parser
+
+
+def alarm_command(args) -> int:
+    """The `alarm` subcommand: this pass judged from its step's log. No log
+    reads nothing and raises nothing. Always 0 — the alarm never changes a
+    step's status."""
+    cut = _log_cut(args.log)
+    if cut is None:
+        _say(f"no {args.log} — nothing read, nothing raised")
+        return 0
+    if cut:
+        alarm_after_cut(args.key_prefix, args.step, args.budget, _repo_slug())
+    else:
+        alarm_after_clean(args.key_prefix, args.step, args.budget, _repo_slug())
+    return 0
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "alarm":
+        return alarm_command(args)
     command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not command:
         _parser().error("run needs a command after --")
@@ -377,10 +605,12 @@ def main(argv=None) -> int:
     if cut:
         _print_cut(args.step, limit)
     if args.alarm:
+        # The cut line's name is the workflow step's own here, so the
+        # look-back reads past runs by it.
         if cut:
-            alarm_after_cut(args.step, limit, _repo_slug())
+            alarm_after_cut(DISPATCH_PREFIX, args.step, limit, _repo_slug())
         else:
-            alarm_after_clean(_repo_slug())
+            alarm_after_clean(DISPATCH_PREFIX, args.step, limit, _repo_slug())
     return status
 
 

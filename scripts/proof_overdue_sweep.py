@@ -349,6 +349,9 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         return 1
     failures, overdue, skipped = [], [], []
     for card in cards:
+        # Named before it is read, so a sweep cut in the middle of this
+        # card's read says which card it was (DRE-9470).
+        print(f"{TAG} {card} · reading", flush=True)
         try:
             got = proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
         except Exception as error:  # noqa: BLE001 — named on its own line
