@@ -6129,8 +6129,10 @@ def hand_review_nudge_to_person(
     and blocker are `review_cap_question`'s proof-record variant.
 
     `rerun_jobs` names the jobs the cap re-ran once on this head and found
-    still not green (`review_cap_rerun`, DRE-9191); the question's Finding
-    says so. Empty, the question is as it was.
+    still not green (`review_cap_rerun`, DRE-9191) — or, beside a Verify run
+    the sweep already re-ran at the head, the jobs re-run this pass and that
+    Verify run (DRE-9529); the question's Finding says so. Empty, the
+    question is as it was.
     """
     if proof_record_owned_by_proof_run(card, pr, tag, critic):
         return
@@ -6253,7 +6255,9 @@ class CapRerun(NamedTuple):
     """`review_cap_rerun`'s answer (DRE-9191). `handled`: the cap re-ran the
     head's runs or waits on them, and this pass writes nothing more on the
     card. Otherwise the question goes, and `rerun_jobs` names each job the
-    cap re-ran once on this head that is still not green, for its Finding."""
+    cap re-ran once on this head that is still not green, for its Finding —
+    and, for a Verify run the sweep already re-ran at the head (DRE-9529),
+    that Verify run beside the jobs the cap re-ran this pass."""
 
     handled: bool
     rerun_jobs: tuple = ()
@@ -6402,8 +6406,8 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
     `verify-no-verdict-rerun @<head>` receipt on the pull request — is not
     re-run again here (DRE-9529). Its checks count as covered, so every
     other rule above still decides: the re-runnable CI runs beside it are
-    re-run once, with no note, and then it is `_CAP_ASK`, the question as
-    before.
+    re-run once, with no note, and the question goes in the same pass, its
+    `rerun_jobs` naming each job re-run beside it and the Verify run.
 
     Once per head, on its own count: the note carries
     `review-nudge-cap-rerun @<head>`, read off the card, and neither of
@@ -6526,11 +6530,15 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         else:
             went_ci[run_id] = rerun[run_id]
     if verify_spent is not None:
+        # The question goes this pass, so its Finding names what the cap just
+        # re-ran beside the Verify run, and the Verify run itself.
         beside = (f" — re-ran {', '.join(f'run {i}' for i in went_ci)} beside it"
                   if went_ci else "")
-        return ask(f"the Verify run {verify_spent} was re-run once at this head "
-                   f"({VERIFY_NO_VERDICT_RERUN_KEY}) and still has no "
-                   f"verdict{beside}")
+        ask(f"the Verify run {verify_spent} was re-run once at this head "
+            f"({VERIFY_NO_VERDICT_RERUN_KEY}) and still has no verdict{beside}")
+        named = [job for jobs in went_ci.values() for job in jobs]
+        named.append(f"the Verify run {verify_spent}")
+        return CapRerun(False, tuple(dict.fromkeys(named)))
     if not went_ci and went_verify is None:
         return ask("no re-run went through")
     ran = [f"{', '.join(f'`{j}`' for j in jobs)} (run {run_id})"
@@ -15812,7 +15820,9 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
     the fix loop's readers read past (`is_fix_loop_word`). A new commit
     re-arms it. A receipt GitHub refused is on `_write_failures`, and the
     run's own attempt number bounds the repeat: a run past attempt
-    `VERIFY_MEDIC_ATTEMPTS` is never re-run here. A refused re-run goes on
+    `VERIFY_MEDIC_ATTEMPTS` is never re-run here, so a run re-run from that
+    attempt is not re-run again, and one re-run from an earlier attempt is
+    re-run at most until it passes it. A refused re-run goes on
     `_write_failures`, posts nothing, and is tried again next pass. Paced at
     `VERIFY_NO_VERDICT_SWEEP_CAP` per sweep, oldest pull request first, the
     deferred tail — refused re-runs included — logged. `now` is the clock,
@@ -15860,13 +15870,14 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
               f"which ended at {dead_run.pacific(ended)} with no verdict"
               + ("" if posted else
                  " (its receipt did not post — the run's attempt number "
-                 "stops a second re-run)"))
+                 f"bounds the repeat: no run past attempt "
+                 f"{VERIFY_MEDIC_ATTEMPTS} is re-run)"))
     # A refused re-run spent a slot and re-ran nothing: it waits too.
     deferred = len(eligible) - reran
-    if len(eligible) > VERIFY_NO_VERDICT_SWEEP_CAP and deferred > 0:
-        print(f"{step}: {deferred} eligible PR(s) deferred past the per-sweep "
-              f"re-run cap ({VERIFY_NO_VERDICT_SWEEP_CAP}), refused re-runs "
-              "included — the next sweep picks them up oldest-first")
+    if deferred > 0:
+        print(f"{step}: {deferred} eligible PR(s) deferred — past the per-sweep "
+              f"re-run cap ({VERIFY_NO_VERDICT_SWEEP_CAP}) or refused — the "
+              "next sweep picks them up oldest-first")
 
 
 # The fleet-outage backstop (DRE-3435, the sweep half of epic DRE-3420).

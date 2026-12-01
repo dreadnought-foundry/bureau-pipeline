@@ -979,7 +979,8 @@ holds, asks and parks nothing. That count is once per head and its own, apart
 from the approved-but-red sweep's canceled-check re-run. While a run it re-ran
 is still going the sweep writes nothing; once they have all finished, a check
 still not green sends the question as above, and its Finding names each job
-re-run once at the cap. A proof record at the cap is unchanged.
+re-run once at the cap. A Verify run the sweep already re-ran is the one
+exception, below. A proof record at the cap is unchanged.
 
 A Verify run that ended with no verdict does not wait for the cap (DRE-9529).
 On every sweep, for each open card pull request that is not a draft, not
@@ -994,9 +995,11 @@ creation time. The pull request gets one `verify-no-verdict-rerun @<head>`
 comment, at most three are re-run per sweep, oldest first, and a new commit
 re-arms it. The fix loop's backstops, which read the worker bot's newest
 comment, read past that one. This step leaves a run past attempt 3 alone, so
-a comment GitHub refused cannot become a re-run every sweep. The cap does not re-run a
-Verify run carrying that comment again: it still re-runs the canceled CI runs
-beside it once, then asks the question as above.
+a comment GitHub refused cannot become a re-run every sweep. The cap does not
+re-run a Verify run carrying that comment again: it still re-runs the canceled
+CI runs beside it once, then asks the question in the same pass rather than
+after they finish, and its Finding names each job it re-ran and the Verify
+run.
 
 A draft pull request spends neither budget (DRE-6423): the critic skips drafts
 by design (DRE-5801) and the merge gate never merges one, so the sweep
