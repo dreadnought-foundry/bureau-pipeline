@@ -26,8 +26,9 @@ tag IS the receipt"):
      tagger date of an annotated tag, the commit date of a lightweight one.
      For `record: channel` that is the moving tag itself. Only the dates of
      each glob's highest versions are read (`NEWEST_BY_VERSION`), and of
-     the names with no version whose numbers rank highest
-     (`UNVERSIONED_LIMIT`), so the reads do not grow with the series. A tag
+     a bounded number of names with no version (`UNVERSIONED_LIMIT`) —
+     those with no numbers at all, a moving `latest`, first, then those whose
+     numbers rank highest — so the reads do not grow with the series. A tag
      cut below those versions is not read: the ordering holds while version
      order follows creation order within a series, which is measured, not
      enforced. Likewise a name with no version below those whose numbers
@@ -88,7 +89,9 @@ WHY_LIMIT = 200
 #: of turn AMONG them — `new-v2` after `new-v10` — is still decided by date.
 NEWEST_BY_VERSION = 3
 #: How many of a glob's names with no version have their dates read: those
-#: whose numbers rank highest, `1.10.0-rc1` above `1.9.9-rc2`. A bound, not a
+#: with no numbers at all first — a moving `latest` has nothing to rank it by
+#: and is the newest by construction — then those whose numbers rank highest,
+#: `1.10.0-rc1` above `1.9.9-rc2`. A bound, not a
 #: refusal — tags are never deleted, so a series that refused past it would
 #: refuse forever. A name with no version below them is not read, as a tag
 #: below NEWEST_BY_VERSION is not.
@@ -259,23 +262,25 @@ def _version(rest: str) -> tuple | None:
 
 def _candidates(prefix: str, refs: list) -> list:
     """The `(name, ref)` pairs of one glob whose dates are read: the
-    NEWEST_BY_VERSION highest versions, and the UNVERSIONED_LIMIT names with
-    no version whose numbers rank highest. Those numbers only choose which
-    dates are read — the dates decide, so `1.0.1-rc3` never outranks the
-    `1.0.1` cut after it."""
+    NEWEST_BY_VERSION highest versions, and UNVERSIONED_LIMIT names with no
+    version: first those with no numbers at all — a `latest`, which nothing
+    can rank — then those whose numbers rank highest. Those numbers only
+    choose which dates are read — the dates decide, so `1.0.1-rc3` never
+    outranks the `1.0.1` cut after it."""
     versioned, unversioned = [], []
     for index, (name, _) in enumerate(refs):
         rest = name[len(prefix):]
         version = _version(rest)
         if version is None:
             numbers = tuple(int(n) for n in re.findall(r"\d+", rest))
-            unversioned.append((numbers, index))
+            # no numbers — a moving `latest` — has no rank, so it is read first
+            unversioned.append((not numbers, numbers, index))
         else:
             versioned.append((version, name, index))
     versioned.sort(key=lambda entry: entry[:2], reverse=True)
     unversioned.sort(reverse=True)
     keep = {index for _, _, index in versioned[:NEWEST_BY_VERSION]}
-    keep.update(index for _, index in unversioned[:UNVERSIONED_LIMIT])
+    keep.update(index for _, _, index in unversioned[:UNVERSIONED_LIMIT])
     # in the listing's order, so a tie on date between these answers the
     # first of them listed
     return [pair for index, pair in enumerate(refs) if index in keep]

@@ -242,7 +242,8 @@ def deployed_since(repo: str, since: datetime, *, read: Callable) -> tuple | Non
     """`(tag, time)` of the newest release in `repo` dated after `since`, or
     None: the newest tag of each surface its `release.json` declares
     (`proof_release.newest_tag`, which dates only each glob's highest
-    versions and its names with no version, DRE-9465), dated as git's creator
+    versions and a bounded number of its names with no version, those with
+    no numbers first, DRE-9465), dated as git's creator
     date (`proof_release._tag_date`). No release record, no release to read."""
     data = proof_release._release_json(repo, read)
     if data is None:
