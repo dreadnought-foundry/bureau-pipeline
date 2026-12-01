@@ -487,6 +487,23 @@ class TestTheAlarmSaysWhy:
         assert second.endswith(" — its step: pipeline, "
                                f"{_sentence(_row(STEP_KIND, 'machine, kind variable'))}.")
 
+    def test_an_author_counts_only_the_receipts_that_author_wrote(self):
+        """`hygiene_blockers` reads the clause with the pipeline's own user as
+        `author` (DRE-9293): another author's newer receipt changes nothing,
+        and with none of the author's in view the label and window rules hold."""
+        card = _overdue_card(_class_receipt("machine, kind deploy", "deploy"),
+                             _class_receipt("machine, kind variable", "environment variable"))
+        newest, older = card["comments"]["nodes"][0], card["comments"]["nodes"][1]
+        newest["user"], older["user"] = {"id": "user-dana"}, {"id": "user-fleet"}
+        deploy = _sentence(_row(STEP_KIND, "machine, kind deploy"))
+        variable = _sentence(_row(STEP_KIND, "machine, kind variable"))
+        assert reconcile.step_clause(card) == f" — its step: pipeline, {variable}"
+        assert reconcile.step_clause(card, author="user-fleet") == \
+            f" — its step: operator, {deploy}"
+        assert reconcile.step_clause(card, author="user-sam") == " — its step: not classed yet"
+        card["labels"]["nodes"].append({"name": "hand-step:machine"})
+        assert reconcile.step_clause(card, author="user-sam") == " — its step: not read"
+
     def test_the_lead_hold_waits_reads_is_todays(self):
         card = _overdue_card(_class_receipt("machine, kind deploy", "deploy"))
         _, second = _alarmed(card)
