@@ -56,7 +56,8 @@ The rule (engineering standard: "commit the failing test FIRST"):
            design record (`.html`/`.md`/`.png`/`.jpg`/`.jpeg`/`.svg`/`.pen`/
            `.json` under `console/design/` or a root `design/`, DRE-3763, or
            under a root `architecture/`, DRE-5311) + plain-text evidence
-           (`.txt`/`.log`) under a root `architecture/` only, DRE-7330;
+           (`.txt`/`.log`) under a root `architecture/` only, DRE-7330 +
+           a learnings record (`.jsonl`) under a root `.mulch/`, DRE-9544;
     ops  = `.github/` + `config/` + `agents.yaml` + `models.json`
            (the frozen catalog snapshot — data derived from the
            vendor's model list, added by DRE-3879 on the CEO's signed answer
@@ -330,6 +331,16 @@ _DESIGN_RECORD_SUFFIXES = (
 # outside `architecture/`.
 _ARCHITECTURE_RECORD_PREFIX = "architecture/"
 _ARCHITECTURE_TEXT_RECORD_SUFFIXES = (".txt", ".log")
+# A learnings record is a `.jsonl` under a root `.mulch/` (DRE-9544).
+# dreadnought-foundry/agent-bureau#4764, the learnings sweep `make mulch-sync`
+# opens on `bot/mulch-sync`, was one commit appending two lines to
+# `.mulch/expertise/architecture.jsonl`; the path was code, and no RED test can
+# precede a line of notes. The same two limits apply: the ROOT `.mulch/` only,
+# so a `.mulch/` inside application source stays code, and the extension
+# decides, so `mulch.config.yaml` — a setting the tool reads — and every other
+# format there stay code, as does `.jsonl` anywhere else.
+_MULCH_RECORD_PREFIX = ".mulch/"
+_MULCH_RECORD_SUFFIXES = (".jsonl",)
 _OPS_PREFIXES = (".github/", "config/")
 # Root-level DATA files, matched by EXACT path — never a prefix, a suffix or a
 # directory, so `console/models.json` and `models.json.bak` stay code.
@@ -1094,10 +1105,17 @@ def is_design_record(path: str) -> bool:
 
     Under `architecture/` only, plain text — `.txt` and `.log`, a saved email
     or a log excerpt kept as evidence — is a record too (DRE-7330); the same
-    extensions under the two design folders stay code."""
+    extensions under the two design folders stay code.
+
+    A `.jsonl` learnings record under a root `.mulch/` is a record too
+    (DRE-9544); every other format there stays code."""
     lowered = path.lower()
     if path.startswith(_ARCHITECTURE_RECORD_PREFIX) and lowered.endswith(
         _ARCHITECTURE_TEXT_RECORD_SUFFIXES
+    ):
+        return True
+    if path.startswith(_MULCH_RECORD_PREFIX) and lowered.endswith(
+        _MULCH_RECORD_SUFFIXES
     ):
         return True
     return (
