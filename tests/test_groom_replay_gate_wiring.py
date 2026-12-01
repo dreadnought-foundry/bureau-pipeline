@@ -24,9 +24,10 @@ What this file holds shut:
     `check-ref` and `${{ github.sha }}` would not;
   * on a `pull_request` run the door is never asked and no token is minted,
     so the problem search says `linear`; on `schedule` it says `door`;
-  * on a Dependabot head, which gets GitHub's empty Dependabot secrets store,
-    `replay` and `judge` both skip on the one condition, and every other head
-    runs them as before (DRE-9533).
+  * on a run Dependabot triggers, which gets GitHub's empty Dependabot
+    secrets store, `replay` and `judge` both skip on the one condition, and
+    every other run, a person's push to a `dependabot/` head included, runs
+    them as before (DRE-9533).
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_groom_replay_gate_wiring.py -q
 """
@@ -74,9 +75,9 @@ REACHED = ("needs.reach.outputs.reached == 'true' && "
            "needs.reach.outputs.cases != '0'")
 #: DRE-9533: a Dependabot-triggered run gets the empty Dependabot secrets
 #: store, so `secrets: inherit` passes no `LINEAR_API_KEY` and the replay dies
-#: before it starts. The head branch or the actor names that run.
-NOT_DEPENDABOT = ("!startsWith(github.head_ref, 'dependabot/') && "
-                  "github.actor != 'dependabot[bot]'")
+#: before it starts. GitHub keys that store to the triggering actor, not the
+#: head branch, so the actor alone names that run, as in qa-review.yml.
+NOT_DEPENDABOT = "github.actor != 'dependabot[bot]'"
 CONDITION = f"{REACHED} && {NOT_DEPENDABOT}"
 GATE_SET = "tests/fixtures/groom-replay-cases/gate-set.json"
 
@@ -161,13 +162,8 @@ def _format(fmt: str, *args) -> str:
     return re.sub(r"\{(\d+)\}", lambda m: _text(args[int(m.group(1))]), fmt)
 
 
-def _starts_with(text, prefix) -> bool:
-    return _text(text).lower().startswith(_text(prefix).lower())  # ignoring case
-
-
 #: The status functions as they read on a run nobody canceled.
-_FUNCTIONS = {"format": _format, "startsWith": _starts_with,
-              "cancelled": lambda: False,
+_FUNCTIONS = {"format": _format, "cancelled": lambda: False,
               "always": lambda: True, "success": lambda: True}
 
 
@@ -293,8 +289,6 @@ def test_the_evaluator_reads_the_operators_as_github_does():
     assert evaluate("a != '' && 'yes' || 'no'", ctx) == "no"
     assert evaluate("b != '' && 'yes' || 'no'", ctx) == "yes"
     assert evaluate("format('g-{0}', n)", ctx) == "g-3"
-    assert evaluate("startsWith(b, 'X')", ctx) is True
-    assert evaluate("!startsWith(a, 'x')", ctx) is True
     assert evaluate("${{ !cancelled() && b == 'X' }}", ctx) is True
     with pytest.raises(AssertionError):
         evaluate("c == ''", ctx)
@@ -403,18 +397,16 @@ def test_replay_and_judge_run_only_when_reached_with_cases():
 
 
 # --------------------------------------------------------------------------
-# a Dependabot head (DRE-9533)
+# a Dependabot-triggered run (DRE-9533)
 # --------------------------------------------------------------------------
 DEPENDABOT_HEAD = "dependabot/github_actions/actions-minor-patch-c0ffee"
 
 
 @pytest.mark.parametrize("head, actor", [
     (DEPENDABOT_HEAD, "dependabot[bot]"),        # the bump as Dependabot opens it
-    (DEPENDABOT_HEAD, "someone"),                # a person pushes to its branch
-    ("agent/DRE-1-x", "dependabot[bot]"),        # Dependabot's own actor
-    ("Dependabot/npm_and_yarn/x", "someone"),    # GitHub ignores case
+    ("agent/DRE-1-x", "dependabot[bot]"),        # Dependabot's actor, any head
 ])
-def test_on_a_dependabot_head_replay_and_judge_both_skip(head, actor):
+def test_on_a_dependabot_run_replay_and_judge_both_skip(head, actor):
     # Reached with cases, so only the Dependabot clause can skip them: the
     # empty Dependabot secrets store passes no LINEAR_API_KEY to groomer.yml.
     jobs, ctx = _jobs(), _ctx(head=head, actor=actor)
@@ -428,9 +420,14 @@ def test_on_a_dependabot_head_replay_and_judge_both_skip(head, actor):
     ("agent/DRE-9533-x", "dreadnought-bot[bot]"),
     ("repair/DRE-9533-x", "dreadnought-bot[bot]"),
     ("bot/whatever", "github-actions[bot]"),
-    ("feature/dependabot-notes", "someone"),     # names it, does not start with it
+    ("feature/dependabot-notes", "someone"),
+    # Another actor pushes to a Dependabot head: the fix agent answering a
+    # review, or a person amending the pins. GitHub keys the secrets store to
+    # the actor, so the secrets are present and the gate still replays.
+    (DEPENDABOT_HEAD, "dreadnought-bot[bot]"),
+    (DEPENDABOT_HEAD, "someone"),
 ])
-def test_on_every_other_head_replay_and_judge_run_as_before(head, actor):
+def test_on_every_other_run_replay_and_judge_run_as_before(head, actor):
     jobs, ctx = _jobs(), _ctx(head=head, actor=actor)
     assert job_runs(jobs["replay"]["if"], ctx, needs_failed=False) is True
     assert job_runs(jobs["judge"]["if"], ctx, needs_failed=False) is True
