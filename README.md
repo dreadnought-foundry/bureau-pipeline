@@ -981,6 +981,20 @@ is still going the sweep writes nothing; once they have all finished, a check
 still not green sends the question as above, and its Finding names each job
 re-run once at the cap. A proof record at the cap is unchanged.
 
+A Verify run that ended with no verdict does not wait for the cap (DRE-9529).
+On every sweep, for each open card pull request that is not a draft, not
+conflicted and not a proof record, the newest Verify run at the head is re-run
+once (`gh run rerun <id> --failed`) when it failed, timed out or was canceled
+and no Verifier verdict is bound to the head. It waits for the medic first —
+attempt 3, or 20 minutes after the newest attempt ended — and, when an
+annotation of the failed job names a GitHub rate limit or could not be read,
+for an hour after that attempt ended, so the installation's allowance has
+reset. Every time is read off the newest attempt's jobs, never the run's
+creation time. The pull request gets one `verify-no-verdict-rerun @<head>`
+comment, at most three are re-run per sweep, oldest first, and a new commit
+re-arms it. The cap does not re-run a Verify run carrying that comment again:
+if it is still without a verdict at the cap, the question goes as above.
+
 A draft pull request spends neither budget (DRE-6423): the critic skips drafts
 by design (DRE-5801) and the merge gate never merges one, so the sweep
 re-triggers nothing, holds nothing — not even a draft already at the cap — and
