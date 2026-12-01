@@ -948,6 +948,8 @@ def test_a_malformed_call_exits_2(capsys, argv):
 # home the reader accepted, each model once.
 
 FABLE_52 = "claude-fable-5-2"
+# The top rungs the render tests list: the renderer's own input, not a ladder.
+TOP_A, TOP_B = "claude-rung-a-1", "claude-rung-b-1"
 
 
 def _home_file(tmp_path: Path, monkeypatch, doc: dict) -> None:
@@ -957,14 +959,26 @@ def _home_file(tmp_path: Path, monkeypatch, doc: dict) -> None:
     monkeypatch.setenv(model_home.FILE_ENV, str(home))
 
 
+def _tops(doc: dict) -> list[str]:
+    return [group["models"][0] for group in doc["groups"].values()]
+
+
 def _three_group_home() -> dict:
     sys.path.insert(0, str(ROOT / "tests"))
     import model_fixture
 
     doc = model_fixture.fixture_home()
     assert list(doc["groups"]) == ["workhorse", "advisory", "judgement"]
+    tops = _tops(doc)
+    assert len(set(tops)) == 3, "not vacuous: three distinct top rungs"
     # A project's own model is not a ladder: one no group leads with.
-    return model_fixture.with_project(doc, "bureau-pipeline", "workhorse", "claude-sonnet-5")
+    return model_fixture.with_project(doc, "bureau-pipeline", "workhorse",
+                                      _project_model(doc))
+
+
+def _project_model(doc: dict) -> str:
+    tops = _tops(doc)
+    return next(m for g in doc["groups"].values() for m in g["models"] if m not in tops)
 
 
 def _trial_models(argv, capsys):
@@ -977,43 +991,51 @@ def test_trial_models_lists_the_candidate_then_each_groups_top_rung(tmp_path, mo
     _home_file(tmp_path, monkeypatch, doc)
     rc, out, err = _trial_models(["--candidate", FABLE_52], capsys)
     assert rc == 0, err
-    tops = [group["models"][0] for group in doc["groups"].values()]
-    assert tops == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+    tops = _tops(doc)
     assert json.loads(out) == [FABLE_52, *tops]
-    assert "claude-sonnet-5" not in json.loads(out), "a project's model is not a ladder"
+    assert doc["projects"]["bureau-pipeline"]["workhorse"] == _project_model(doc)
+    assert _project_model(doc) not in json.loads(out), "a project's model is not a ladder"
 
 
 def test_a_candidate_that_is_also_a_top_rung_is_listed_once(tmp_path, monkeypatch, capsys):
-    _home_file(tmp_path, monkeypatch, _three_group_home())
-    rc, out, err = _trial_models(["--candidate", "claude-sonnet-5-5"], capsys)
+    doc = _three_group_home()
+    tops = _tops(doc)
+    _home_file(tmp_path, monkeypatch, doc)
+    rc, out, err = _trial_models(["--candidate", tops[1]], capsys)
     assert rc == 0, err
-    assert json.loads(out) == ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"]
+    assert json.loads(out) == [tops[1], tops[0], tops[2]]
 
 
 def test_a_model_leading_two_groups_is_listed_once(tmp_path, monkeypatch, capsys):
     doc = _three_group_home()
-    doc["groups"]["judgement"]["models"].insert(0, "claude-opus-5-5")
+    tops = _tops(doc)
+    judgement = doc["groups"]["judgement"]["models"]
+    if tops[0] in judgement:
+        judgement.remove(tops[0])
+    judgement.insert(0, tops[0])
     _home_file(tmp_path, monkeypatch, doc)
     rc, out, err = _trial_models([], capsys)
     assert rc == 0, err
-    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5"]
+    assert json.loads(out) == [tops[0], tops[1]]
 
 
 def test_with_no_candidate_only_the_top_rungs_are_listed(tmp_path, monkeypatch, capsys):
-    _home_file(tmp_path, monkeypatch, _three_group_home())
+    doc = _three_group_home()
+    _home_file(tmp_path, monkeypatch, doc)
     rc, out, err = _trial_models([], capsys)
     assert rc == 0, err
-    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+    assert json.loads(out) == _tops(doc)
 
 
 def test_a_rung_the_reader_set_aside_is_not_a_top_rung(tmp_path, monkeypatch, capsys):
     doc = _three_group_home()
+    tops = _tops(doc)
     doc["groups"]["judgement"]["models"].insert(0, "claude-unpriced-9")
     _home_file(tmp_path, monkeypatch, doc)
     rc, out, err = _trial_models([], capsys)
     assert rc == 0, err
     assert "claude-unpriced-9" in err, "the reader says it set the rung aside"
-    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+    assert json.loads(out) == tops
 
 
 def test_with_no_home_set_the_defaults_top_rungs_are_listed(monkeypatch, capsys):
@@ -1081,8 +1103,8 @@ def _result(model: str, outcome: str, job: str | None, summary: str = "") -> dic
 
 THREE_TRIALS = [
     _result(FABLE_52, "passed", "111"),
-    _result("claude-opus-5-5", "passed", "222"),
-    _result("claude-sonnet-5-5", "passed", "333"),
+    _result(TOP_A, "passed", "222"),
+    _result(TOP_B, "passed", "333"),
 ]
 
 
@@ -1117,44 +1139,44 @@ def test_the_body_lists_every_trial_with_its_own_job_link(tmp_path, capsys):
 
 
 def test_a_model_that_is_the_candidate_and_a_top_rung_appears_once():
-    trials = [_result("claude-opus-5-5", "passed", "111"),
-              _result("claude-opus-5-5", "passed", "111"),
-              _result("claude-sonnet-5-5", "passed", "333")]
-    body = ccp.pr_body(dict(FOUND, model="claude-opus-5-5"), trials=trials)
+    trials = [_result(TOP_A, "passed", "111"),
+              _result(TOP_A, "passed", "111"),
+              _result(TOP_B, "passed", "333")]
+    body = ccp.pr_body(dict(FOUND, model=TOP_A), trials=trials)
     rows = [line for line in body.splitlines()
-            if line.startswith("|") and "`claude-opus-5-5`" in line]
+            if line.startswith("|") and f"`{TOP_A}`" in line]
     assert len(rows) == 1, rows
 
 
 def test_a_failed_top_rung_is_named_with_its_job_link_above_the_list():
     trials = [THREE_TRIALS[0], THREE_TRIALS[1],
-              _result("claude-sonnet-5-5", "failed", "333",
-                      "claude-sonnet-5-5: failed — api_death, 1 turns, 3s")]
+              _result(TOP_B, "failed", "333",
+                      f"{TOP_B}: failed — api_death, 1 turns, 3s")]
     body = ccp.pr_body(PIN_52, trials=trials)
     table = body.index("| Model |")
-    failed_at = body.index("`claude-sonnet-5-5`")
+    failed_at = body.index(f"`{TOP_B}`")
     assert failed_at < table, "the failed model is named above the trial list"
     named = body[failed_at:table].splitlines()[0]
     assert f"{RUN}/job/333" in named
     assert "failed" in named
     assert "draft" in body[:table].lower()
     # The models that passed are not named as failures.
-    assert "`claude-opus-5-5`" not in body[:table]
+    assert f"`{TOP_A}`" not in body[:table]
 
 
 def test_a_degraded_top_rung_is_named_too():
-    trials = [THREE_TRIALS[0], _result("claude-opus-5-5", "degraded", "222"),
+    trials = [THREE_TRIALS[0], _result(TOP_A, "degraded", "222"),
               THREE_TRIALS[2]]
     body = ccp.pr_body(PIN_52, trials=trials)
     above = body[:body.index("| Model |")]
-    assert "`claude-opus-5-5`" in above and f"{RUN}/job/222" in above
+    assert f"`{TOP_A}`" in above and f"{RUN}/job/222" in above
 
 
 def test_a_trial_with_no_job_link_says_so_beside_the_run_link():
-    trials = [THREE_TRIALS[0], _result("claude-opus-5-5", "passed", None)]
+    trials = [THREE_TRIALS[0], _result(TOP_A, "passed", None)]
     body = ccp.pr_body(PIN_52, trials=trials)
     (row,) = [line for line in body.splitlines()
-              if line.startswith("|") and "`claude-opus-5-5`" in line]
+              if line.startswith("|") and f"`{TOP_A}`" in line]
     assert "run link (job link unavailable)" in row
     assert RUN in row
     (ok,) = [line for line in body.splitlines()
@@ -1198,12 +1220,12 @@ def test_render_trials_writes_the_same_list_with_no_pin(tmp_path, capsys):
 
 
 def test_render_trials_names_a_failure_above_the_list(tmp_path, capsys):
-    trials = [THREE_TRIALS[1], _result("claude-sonnet-5-5", "failed", "333")]
+    trials = [THREE_TRIALS[1], _result(TOP_B, "failed", "333")]
     rc, out, _ = _run(["render", "trials", "--trials", _trials_file(tmp_path, trials)],
                       FakeHTTP({}), capsys)
     assert rc == 0
     above = out[:out.index("| Model |")]
-    assert "`claude-sonnet-5-5`" in above and f"{RUN}/job/333" in above
+    assert f"`{TOP_B}`" in above and f"{RUN}/job/333" in above
 
 
 @pytest.mark.parametrize("content", ["not json", '{"model": "x"}', '["x"]'])

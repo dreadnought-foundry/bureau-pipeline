@@ -1092,6 +1092,8 @@ def test_a_written_at_that_is_not_one_plain_line_never_reaches_the_output(tmp_pa
 # an operator names, and writes nothing.
 
 FABLE_52 = "claude-fable-5-2"
+# The top rungs the gather and pull request tests hand in: their own input.
+TOP_A, TOP_B = "claude-rung-a-1", "claude-rung-b-1"
 RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/46599164815"
 PIN_TRIAL_GUARD = "!inputs.pin_trial_ref"
 # Every job that may write a card, a notice, a branch, a pull request or the
@@ -1164,10 +1166,10 @@ def _result(model: str, outcome: str, job: str) -> dict:
 
 
 def test_the_results_are_gathered_into_one_list_in_the_models_order(tmp_path):
-    models = [FABLE_52, "claude-opus-5-5", "claude-sonnet-5-5"]
+    models = [FABLE_52, TOP_A, TOP_B]
     results = {FABLE_52: _result(FABLE_52, "passed", "1"),
-               "claude-opus-5-5": _result("claude-opus-5-5", "passed", "2"),
-               "claude-sonnet-5-5": _result("claude-sonnet-5-5", "failed", "3")}
+               TOP_A: _result(TOP_A, "passed", "2"),
+               TOP_B: _result(TOP_B, "failed", "3")}
     proc, out, _ = _gather(tmp_path, dict(reversed(results.items())), models, FABLE_52)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     gathered = json.loads((tmp_path / "trials.json").read_text())
@@ -1179,27 +1181,27 @@ def test_the_results_are_gathered_into_one_list_in_the_models_order(tmp_path):
 
 
 def test_the_candidates_failure_is_read_from_the_list(tmp_path):
-    models = [FABLE_52, "claude-opus-5-5"]
+    models = [FABLE_52, TOP_A]
     results = {FABLE_52: _result(FABLE_52, "degraded", "1"),
-               "claude-opus-5-5": _result("claude-opus-5-5", "passed", "2")}
+               TOP_A: _result(TOP_A, "passed", "2")}
     proc, out, _ = _gather(tmp_path, results, models, FABLE_52)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["candidate_outcome"] == "degraded"
 
 
 def test_a_leg_that_uploaded_nothing_is_listed_as_missing_never_passed(tmp_path):
-    models = [FABLE_52, "claude-opus-5-5"]
+    models = [FABLE_52, TOP_A]
     proc, out, _ = _gather(tmp_path, {FABLE_52: _result(FABLE_52, "passed", "1")},
                            models, FABLE_52)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     gathered = json.loads((tmp_path / "trials.json").read_text())
-    assert gathered[1]["model"] == "claude-opus-5-5"
+    assert gathered[1]["model"] == TOP_A
     assert gathered[1]["outcome"] == "missing"
     assert gathered[1]["job_url"] == RUN
 
 
 def test_a_hand_started_run_has_no_candidate_outcome(tmp_path):
-    models = ["claude-opus-5-5", "claude-sonnet-5-5"]
+    models = [TOP_A, TOP_B]
     results = {m: _result(m, "passed", str(i)) for i, m in enumerate(models)}
     proc, out, _ = _gather(tmp_path, results, models, "")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -1257,20 +1259,20 @@ def _open_pin_pr(tmp_path: Path, trials: list[dict]):
 
 def test_a_failed_top_rung_opens_the_pull_request_as_a_draft_naming_it(tmp_path):
     trials = [_result(FABLE_52, "passed", "1"),
-              _result("claude-opus-5-5", "passed", "2"),
-              _result("claude-sonnet-5-5", "failed", "3")]
+              _result(TOP_A, "passed", "2"),
+              _result(TOP_B, "failed", "3")]
     create, body = _open_pin_pr(tmp_path, trials)
     assert "--draft" in create
     above = body[:body.index("| Model |")]
-    assert "`claude-sonnet-5-5`" in above and f"{RUN}/job/3" in above
+    assert f"`{TOP_B}`" in above and f"{RUN}/job/3" in above
     for trial in trials:
         assert trial["job_url"] in body
 
 
 def test_every_trial_passed_opens_the_pull_request_ready(tmp_path):
     trials = [_result(FABLE_52, "passed", "1"),
-              _result("claude-opus-5-5", "passed", "2"),
-              _result("claude-sonnet-5-5", "passed", "3")]
+              _result(TOP_A, "passed", "2"),
+              _result(TOP_B, "passed", "3")]
     create, body = _open_pin_pr(tmp_path, trials)
     assert "--draft" not in create
     for trial in trials:
