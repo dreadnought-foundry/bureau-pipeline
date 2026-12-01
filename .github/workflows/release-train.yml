@@ -549,14 +549,16 @@ jobs:
       # annotated EVERY release-train run with the Node 20 deprecation notice.
       # v6.0.0 is the first release whose manifest declares node24 (its release
       # notes call the runtime its breaking change, and it needs runner
-      # v2.327.1+, which the hosted runners are long past); v6.3.0 is the
-      # newest (DRE-4336, moved by hand from v6.2.4 after Dependabot's grouped
-      # PR #452 was refused for its other half). The two majors crossed change
+      # v2.327.1+, which the hosted runners are long past); v6.3.1 is the
+      # newest (DRE-9532, moved by hand from v6.3.0 after Dependabot's grouped
+      # PR #1551 was refused for our own tests recording the old pins, as
+      # DRE-4336 moved it from v6.2.4 after #452). The two majors crossed change
       # nothing we pass — v5.0.0's break was invalid BOOLEAN input handling and
       # this step passes none, and v6's was the runtime itself. v6.3.0 adds one
       # optional input, `translate-env-variables`, which this step does not
-      # pass. `role-to-assume`, `role-session-name` and `aws-region` are
-      # unchanged inputs at v6.3.0.
+      # pass, and v6.3.1's `action.yml` is byte-identical to v6.3.0's.
+      # `role-to-assume`, `role-session-name` and `aws-region` are unchanged
+      # inputs at v6.3.1.
       - name: Assume the caller's release identity
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
