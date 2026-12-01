@@ -1192,6 +1192,16 @@ def test_the_gate_says_the_trials_are_the_ones_listed_above():
     assert body.index("| Model |") < body.index("## The gate")
 
 
+def test_the_gate_claims_only_the_models_it_trialled():
+    """`trial-models` lists no project's own model (the card: "not a ladder"),
+    so the gate must not tell its reader every model the fleet runs passed."""
+    gate = " ".join(_section(ccp.pr_body(PIN_52, trials=THREE_TRIALS), "## The gate").split())
+    assert "a model the fleet runs today" not in gate
+    assert "before it reaches any agent" not in gate
+    assert "the top rung of every ladder" in gate
+    assert "A project's own model is not trialled" in gate
+
+
 def test_a_pipe_in_a_summary_does_not_split_its_row():
     trials = [_result(FABLE_52, "passed", "111", "a | b"), THREE_TRIALS[1]]
     body = ccp.pr_body(PIN_52, trials=trials)
