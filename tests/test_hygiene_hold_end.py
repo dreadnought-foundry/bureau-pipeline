@@ -371,6 +371,21 @@ class TestTheBlockerNotice:
         items, _ = plan([card], nodes)
         assert items == []  # the newest names DRE-7099, still open
 
+    def test_a_newer_unreadable_notice_of_the_stay_ends_nothing(self):
+        # `hold_waits` takes the newest notice of the stay, readable or not,
+        # and an end line ends every notice older than it — so a readable
+        # notice is not judged while a newer one the lane cannot read stands.
+        entered = ago(24 * 13)
+        readable = notice_body("DRE-7096", "Intake", entered, HELD, ago(200))
+        unreadable = notice_body("DRE-7096", "Intake", entered, (), ago(100))
+        card = board_card("DRE-7096", "Intake", entered=entered, comments=[
+            comment(readable, ago(200)), comment(unreadable, ago(100))])
+        assert hold_waits.receipt_of(card["comments"]["nodes"][0], card).group \
+            == hold_waits.UNREADABLE
+        items, fake = plan([card], CLOSED)
+        assert items == []
+        assert fake.asked == []
+
     def test_a_card_in_another_lane_is_not_this_lanes(self):
         card, _, _ = blocker_case("Queued")
         items, fake = plan([card], CLOSED)
@@ -460,6 +475,17 @@ class TestTheProofAlarm:
         card["comments"]["nodes"].insert(0, comment(body, NOW))
         again, _ = plan([card], now=NOW + timedelta(hours=1))
         assert again == []
+
+    def test_the_ended_alarm_is_no_longer_listed_by_hold_waits(self):
+        card = proof_case()
+        items, _ = plan([card])
+        _, body = the_end(items, "DRE-8001")
+        doc = {"taken_at": iso(NOW), "lanes": {hygiene.HAND_WORK: [card]}}
+        before = hold_waits.read(doc, context(FakeLinear()), viewer=lambda: VIEWER)
+        assert [(h.kind, h.card) for h in before.holds] == [(hold_waits.OVERDUE, "DRE-8001")]
+        card["comments"]["nodes"].insert(0, comment(body, NOW))
+        after = hold_waits.read(doc, context(FakeLinear()), viewer=lambda: VIEWER)
+        assert after.holds == []
 
     def test_a_newer_alarm_after_the_run_receipt_is_not_ended(self):
         later = comment(alarm_body("DRE-8001", 96), ago(5))

@@ -1604,6 +1604,7 @@ class TestTheActRegistry:
             "hygiene-triage-return": "plan.yml",
             "hygiene-review-move": "reconcile.py",
             "hygiene-hold-clear": "reconcile.py",
+            "hygiene-hold-end": "reconcile.py",
         })
         assert {n: r["next_actor"] for n, r in rows.items()} == expected
 
