@@ -2855,18 +2855,30 @@ def placed_clause(group: str, ident: str) -> str:
     return f" — placed: {row['bucket']}, {row['who']}: {_why(row)}"
 
 
-def step_clause(card: dict) -> str:
+def class_receipts(card: dict, *, author: str | None = None) -> list:
+    """The card's `hyg-hand-step` class receipts in its window, read through
+    `hold_waits.receipt_of` — an unreadable one as its `unreadable receipt`
+    group. Given `author`, only the comments whose `user.id` is that author
+    count (DRE-9293)."""
+    import hold_waits  # noqa: PLC0415 — it imports hygiene_hand_step, which imports this module
+
+    nodes = [n for n in linear_ops.window_nodes(card.get("comments"))
+             if author is None or ((n or {}).get("user") or {}).get("id") == author]
+    return [r for r in (hold_waits.receipt_of(n, card) for n in nodes)
+            if r is not None and r.kind == hold_waits.HAND_STEP]
+
+
+def step_clause(card: dict, *, author: str | None = None) -> str:
     """` — its step: <bucket>, <why>` off the group of the card's newest
-    `hyg-hand-step` class receipt in its window (DRE-9295). With none in view,
+    `hyg-hand-step` class receipt in its window (DRE-9295) — `author`'s
+    newest, when given (DRE-9293). With none in view,
     ` — its step: not read` for a card that wears its class label or whose
     window is partial — its receipt may lie beyond the window — and ` — its
     step: not classed yet` only for a whole window and no class label."""
     import hold_waits  # noqa: PLC0415 — it imports hygiene_hand_step, which imports this module
     import hygiene_hand_step  # noqa: PLC0415 — it imports this module
 
-    found = [r for r in (hold_waits.receipt_of(n, card)
-                         for n in linear_ops.window_nodes(card.get("comments")))
-             if r is not None and r.kind == hold_waits.HAND_STEP]
+    found = class_receipts(card, author=author)
     if not found:
         marks = {(lbl.get("name") or "").lower()
                  for lbl in (card.get("labels") or {}).get("nodes", [])}

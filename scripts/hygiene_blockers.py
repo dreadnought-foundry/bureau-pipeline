@@ -16,19 +16,53 @@ card qualifies when all three hold:
 
 For each such card the lane plans one `hyg-blocker-owner` comment on the
 blocker itself. It names the card's owner — the assignee, or the creator when
-nobody is assigned — as plain text, never an `@mention`; lists every open card
-it holds up, directly and through chains of `blocks` relations, each with its
+nobody is assigned, as this lane's own `CARDS_QUERY` returned them and never
+inferred from a title, a body, an epic or a label; lists every open card it
+holds up, directly and through chains of `blocks` relations, each with its
 identifier, title, lane and wait; and says the two ways on: finish or cancel
-the blocker, or remove the relation. Hygiene writes as the fleet's own Linear
-user, so the comment is by a user who is never the person it names; whether
-Linear also notifies that person is their own setting, and nothing here reads
-or changes it.
+the blocker, or remove the relation.
+
+**A person owner is mentioned (DRE-9293).** The notice opens with the owner's
+Linear profile URL, the user's `url` exactly as the read returned it, written
+bare: Linear renders a profile URL in comment markdown as a mention of that
+user, and the mention is what notifies them. Plain `@<displayName>` text is
+never written — a comment created through the API does not turn it into a
+mention. One line, `routed to: <name>`, says in plain text where it went.
+Hygiene writes as the fleet's own Linear user, never as the person mentioned,
+and a fleet identity is never mentioned, so the writer never mentions itself.
+Linear notifies on creation, and the core's (tag, cause) key posts the notice
+once per stay, so a person is mentioned once per blocker per stay; whether a
+mention reaches them is their own notification setting, which nothing here
+reads or changes. A person whose read carries no single bare `https://` URL
+is named in plain text, as before, and that is said on stderr.
 
 **An owner who is not a person is never addressed.** A user whose `app` is
-true, whose `name` or `displayName` is a `display_name` in
-`config/linear-identities.json`, or who has neither, or an owner the read did
-not return, reads `NO_OWNER` in place of a name. The card still gets its one
-notice with the same list, and a `Left` row with the same words.
+true, whose `active` is not true, whose `name` or `displayName` is a
+`display_name` in `config/linear-identities.json`, or who has neither, or an
+owner the read did not return, is no person. An `Intake` blocker with no
+person owner opens `NO_OWNER` in place of a name and is a `Left` row with the
+same words: a deliberate hold, its reason stated. A `Hand-work` blocker with
+none opens on its identifier and is routed `ROUTED_TO_STEP`, with no `Left`
+row: it already stands in `Hand-work`, under its own hand-step hold, and its
+notice rides on that step.
+
+**A Hand-work notice names its step.** Whoever its `routed to:` line names,
+that line ends with `reconcile.step_clause` (DRE-9295) — the one function the
+Hand-work age alarm writes it with, read with `author` set to the pipeline's
+own user: ` — its step: <bucket>, <why>`, the
+`hold_placement.placement("hyg-hand-step", <group>)` row for the group the
+card's newest `hyg-hand-step` receipt that user wrote names in its cause, its
+`unreadable receipt` row when that cause does not read. `viewer { id }` is
+read once a pass through `ctx.linear`, and only when a `Hand-work` blocker
+carries a class receipt, so a look-alike anyone else posts counts for nothing.
+With none of the pipeline's in view it ends ` — its step: not read` on a card
+that wears its class label or whose window Linear cut short, and ` — its step:
+not classed yet` otherwise. A viewer read that fails or names nobody plans
+nothing that pass, like any failed read.
+
+The notice's first line, its cause and its `evidence:` line are what they were
+before DRE-9293: the first line and the cause are the core's idempotency key,
+and `scripts/hold_waits.py` groups by them.
 
 **The lane reads for itself.** The board read carries no owner and no state
 for a card a relation names, and a held card in `Queued` is not on the board
@@ -58,7 +92,8 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import check_linear_identities
@@ -86,6 +121,15 @@ BLOCKS = "blocks"
 MAY_BE_SHORT = "Some cards this one holds up could not be read, so this list may be short."
 NO_OWNER = "no owner to tell"
 
+#: The line that says where a notice went (DRE-9293), and where a `Hand-work`
+#: blocker with no person owner goes.
+ROUTED = "routed to: "
+ROUTED_TO_STEP = "no person owner, so it rides on its own Hand-work step"
+
+#: Who the reading key is — the pipeline's own Linear user, the author of
+#: every class receipt the step clause counts.
+VIEWER_QUERY = "query { viewer { id } }"
+
 #: How much of a held card's title the notice quotes.
 TITLE_CHARS = 120
 
@@ -98,8 +142,8 @@ CARDS_QUERY = """query($numbers: [Float!], $after: String) {
        nodes {
          identifier title createdAt state { name }
          history(last: %d) { nodes { createdAt toState { name } } }
-         assignee { id name displayName app }
-         creator { id name displayName app }
+         assignee { id name displayName app url active }
+         creator { id name displayName app url active }
          relations(first: %d) { pageInfo { hasNextPage } nodes { type relatedIssue { identifier } } }
        }
        pageInfo { hasNextPage endCursor } } }""" % (PAGE, PAGE, PAGE)
@@ -262,17 +306,45 @@ def not_people() -> frozenset:
     return frozenset(str(r["display_name"]).casefold() for r in rows if r.get("display_name"))
 
 
-def owner(card: dict, machines: frozenset) -> str | None:
-    """The name to address: the assignee's, or the creator's when nobody is
-    assigned. None when that user is not a person, or was not read."""
+class Owner(NamedTuple):
+    """A person to tell: the name a reader sees, and the profile URL that
+    mentions them — None when the read gave no URL fit to write."""
+
+    name: str
+    url: str | None
+
+
+def _profile(url) -> bool:
+    """One bare `https://` link, as the read returned it — nothing else is
+    written where a mention goes."""
+    return (isinstance(url, str) and url.startswith("https://")
+            and url.split() == [url])
+
+
+def owner(card: dict, machines: frozenset) -> Owner | None:
+    """The person to address: the assignee, or the creator when nobody is
+    assigned, off this lane's own read of the card. None when that user is
+    not an active person, or was not read."""
     user = card.get("assignee") or card.get("creator")
-    if not isinstance(user, dict) or user.get("app"):
+    if not isinstance(user, dict) or user.get("app") or user.get("active") is not True:
         return None
     names = [" ".join(str(v).split()) for v in (user.get("name"), user.get("displayName")) if v]
     names = [n for n in names if n]
     if not names or any(n.casefold() in machines for n in names):
         return None
-    return names[0]
+    url = user.get("url")
+    return Owner(names[0], url if _profile(url) else None)
+
+
+def pipeline_user(ctx: hygiene.Context) -> str:
+    """The pipeline's own Linear user id — one `ctx.linear` read. A viewer
+    Linear does not name raises: with no author to vouch for a class receipt,
+    none is read."""
+    data = ctx.linear(VIEWER_QUERY, {}) or {}
+    me = (data.get("viewer") or {}).get("id")
+    if not me:
+        raise ValueError("Linear named no viewer for the pipeline's key")
+    return me
 
 
 def standing() -> set:
@@ -291,11 +363,14 @@ def _title(card: dict) -> str:
     return text if len(text) <= TITLE_CHARS else text[:TITLE_CHARS - 1].rstrip() + "…"
 
 
-def notes(ident: str, lane: str, since: datetime, who: str | None, held: list,
-          short: bool, now: datetime) -> list:
-    """The lines a person reads under the receipt's evidence."""
+def notes(ident: str, lane: str, since: datetime, opener: str | None, held: list,
+          short: bool, now: datetime, routed: str | None = None) -> list:
+    """The lines a person reads under the receipt's evidence. `opener` leads
+    the first line — a profile URL, a name or `NO_OWNER` — and `routed`, when
+    given, is the `routed to:` line's text."""
     n = len(held)
-    lines = [f"{who or NO_OWNER} — {ident} has waited in {lane} since {_day(since)} "
+    lead = f"{opener} — " if opener else ""
+    lines = [f"{lead}{ident} has waited in {lane} since {_day(since)} "
              f"({_wait(since, now)}) and holds up {n} open card{'' if n == 1 else 's'}:"]
     for held_ident, card, via in held:
         state = _lane(card) or "a lane the read did not give"
@@ -304,28 +379,45 @@ def notes(ident: str, lane: str, since: datetime, who: str | None, held: list,
                      + (f", held through {via}" if via else ""))
     lines += ["", f"Two ways on: finish or cancel {ident}, or remove the relation from "
                   "any card it does not really hold up."]
+    if routed is not None:
+        lines.append(f"{ROUTED}{routed}")
     if short:
         lines.append(MAY_BE_SHORT)
     return lines
 
 
 def notice(card: dict, lane: str, since: datetime, evidence: str, read: dict,
-           machines: frozenset, ctx: hygiene.Context) -> list:
-    """The one action for a qualifying blocker, and its `Left` row when there
-    is no owner to tell — or nothing, when it holds no open card up."""
+           machines: frozenset, ctx: hygiene.Context, me: str | None = None) -> list:
+    """The one action for a qualifying blocker, and its `Left` row when an
+    `Intake` blocker has no owner to tell — or nothing, when it holds no open
+    card up. `me` is the pipeline's own user, read when a `Hand-work` blocker
+    carries a class receipt — None only when none does, so no receipt counts
+    either way."""
     ident = card["identifier"]
     direct = [h for h in blocks(read[ident]) if read.get(h) is not None and not _closed(read[h])]
     if not direct:
         return []
     held, short = held_up(ident, read)
     who = owner(read[ident], machines)
+    hand = lane == hygiene.HAND_WORK
+    step = reconcile.step_clause(card, author=me) if hand else ""
+    if who is not None:
+        if who.url is None:
+            print(f"hygiene: blockers — {ident}'s owner {who.name} has no profile url on the "
+                  "read, so the notice names them in plain text and mentions nobody",
+                  file=sys.stderr)
+        opener, routed = who.url or who.name, f"{who.name}{step}"
+    elif hand:
+        opener, routed = None, f"{ROUTED_TO_STEP}{step}"
+    else:
+        opener, routed = NO_OWNER, None
     cause = f"{ident} in {lane} since {_day(since)}"
     proof = [evidence, *(f"relation {h} blocked by {ident}" for h in direct)]
     body = hygiene.receipt(ACT, cause, proof, ctx.now,
-                           notes(ident, lane, since, who, held, short, ctx.now))
+                           notes(ident, lane, since, opener, held, short, ctx.now, routed))
     out: list = [hygiene.Action(lane=lane, target=ident, act=ACT, cause=cause,
                                 evidence=proof, writes=[hygiene.linear_comment(card, body)])]
-    if who is None:
+    if who is None and not hand:
         out.append(hygiene.Left(
             lane=lane, target=ident, why=NO_OWNER,
             recommendation=(f"a person takes {ident} — finish or cancel it, or remove the "
@@ -360,6 +452,9 @@ def plan(board: hygiene.Board, ctx: hygiene.Context) -> list:
         return []
     try:
         machines = not_people()
+        classed = any(lane == hygiene.HAND_WORK and reconcile.class_receipts(card)
+                      for card, lane, *_ in found)
+        me = pipeline_user(ctx) if classed else None
         read = read_chains(ctx, [card["identifier"] for card, *_ in found])
     except hygiene.Forbidden:
         raise  # a refused read is a lane bug, never a skipped pass
@@ -372,5 +467,5 @@ def plan(board: hygiene.Board, ctx: hygiene.Context) -> list:
             print(f"hygiene: blockers — {card['identifier']} skipped this pass, Linear "
                   "did not answer for it", file=sys.stderr)
             continue
-        out += notice(card, lane, since, evidence, read, machines, ctx)
+        out += notice(card, lane, since, evidence, read, machines, ctx, me)
     return out
