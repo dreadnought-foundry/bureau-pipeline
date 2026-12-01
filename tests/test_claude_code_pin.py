@@ -68,7 +68,7 @@ FULL_RUN = {"contextWindow": 1_000_000, "maxOutputTokens": 128_000}
 # The real vendor pairs, read off each release's base-action/action.yml.
 V234 = ("v1.0.234", "2.1.282", "9171db3e57d6a3140a37ddc2ba92788584e0ead6")
 V235 = ("v1.0.235", "2.1.283", "b" * 40)
-V236 = ("v1.0.236", "2.1.284", "8ce9314fa9a404564fa7e954cd84f25bcba2b829")
+V236 = ("v1.0.236", "2.1.284", "9eb012b6d0900c2b9eede65ee1758cec4d2973e9")
 V237 = ("v1.0.237", "2.1.285", "c" * 40)
 
 
@@ -347,7 +347,7 @@ def test_latest_supporting_finds_2_1_284_and_v1_0_236(tmp_path, capsys):
     assert pin["answer"] == "found"
     assert pin["model"] == SONNET_55
     assert pin["to"] == {"claude_code": "2.1.284", "action": "v1.0.236",
-                         "sha": "8ce9314fa9a404564fa7e954cd84f25bcba2b829"}
+                         "sha": "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"}
     assert pin["from"] == {"claude_code": "2.1.282", "action": "v1.0.234",
                            "sha": "9171db3e57d6a3140a37ddc2ba92788584e0ead6"}
     assert pin["limits"] == FULL

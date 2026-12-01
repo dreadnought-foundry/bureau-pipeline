@@ -863,7 +863,7 @@ jobs:
       - name: Verifier run
         id: verifier
         if: steps.scope.outputs.in_scope == 'true'
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         # A crash here (is_error / no verdict) must NOT fail-close into a false
         # FAIL — that would churn good PRs into the fix loop. The gate below
         # detects it and we retry; on a double-crash we post a NEUTRAL status.
@@ -1080,7 +1080,7 @@ jobs:
         # would start against an executable the install step never produced,
         # and buy a second identical death for the price of a first.
         if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         continue-on-error: true
         # A shadow replay's agent (DRE-7194) holds no Linear key: it posts
         # nothing, and the card's thread holds the verdicts it is replaying.
