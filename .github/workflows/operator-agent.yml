@@ -2,10 +2,14 @@
 #
 # Every card waiting on a person across the fleet — in Hand-work, or in
 # Queued or Intake with a hold or an operator-step mark — is read in turns,
-# one window of the ring each run, and each gets at most one decision a pass:
-# `do`, `studio`, `ceo` or `done-already`. It is modeled on medic.yml, whose
-# diagnosis agent reads untrusted text with a literal turn ceiling and writes
-# its choices file beside its answer, and on the Triage Repair
+# one window of the ring each clock hour, so two runs in the same hour read
+# the same window, and each gets at most one decision a pass: `do`, `studio`,
+# `ceo` or `done-already`. The ring advances with the clock, not with the
+# number of hand starts: `select` runs with no `--hour`, so a card waiting in
+# the ring is read only by a hand start made in its window's hour. It is
+# modeled on medic.yml, whose diagnosis agent reads untrusted text with a
+# literal turn ceiling and writes its choices file beside its answer, and on
+# the Triage Repair
 # (triage-repair.yml, scripts/triage_repair.py, DRE-8647), whose wiring this
 # copies. This file wires the modules and decides nothing itself. Every
 # decision is in scripts/operator_rules.py, scripts/operator_decide.py,
