@@ -686,7 +686,8 @@ def test_the_refusal_is_read_by_the_one_shared_test(monkeypatch, capsys):
     source = Path(act.__file__).read_text(encoding="utf-8")
     assert "rate limit exceeded" not in source.lower()
     assert not [name for name, value in vars(act).items()
-                if isinstance(value, re.Pattern) and value.search(RUN_REFUSAL)]
+                if isinstance(value, re.Pattern)
+                and value.search("gh: API rate limit exceeded for installation ID 123249480")]
 
 
 def test_the_docstring_says_a_rate_limit_refusal_is_a_skip():
