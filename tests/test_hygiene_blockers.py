@@ -626,8 +626,7 @@ class TestTheOwner:
         assert "Dana Reyes" in text_of(body)
 
     def test_the_assignee_wins_over_the_creator(self):
-        other = {"id": "user-sam", "name": "Sam Ortiz", "displayName": "sam", "app": False}
-        cards, nodes, _ = main_case(assignee=other, creator=DANA)
+        cards, nodes, _ = main_case(assignee=SAM, creator=DANA)
         _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
         assert "Sam Ortiz" in text_of(body) and "Dana Reyes" not in text_of(body)
 
