@@ -379,7 +379,7 @@ class TestTheBlockerNotice:
 
     def test_a_card_another_leg_keeps_is_not_read(self):
         card, _, _ = blocker_case()
-        card["labels"]["nodes"] = [{"name": "repo:portico"}]
+        card["labels"]["nodes"] = [{"name": "repo:atlas"}]  # EveryBite's leg
         items, fake = plan([card], CLOSED)
         assert items == []
         assert fake.asked == []
@@ -393,7 +393,7 @@ class TestTheBlockerNotice:
 def proof_case(*, alarm_user=VIEWER, run_user=VIEWER, alarm_at=None, run_at=None,
                title="PROOF: the importer ships", lane_name=hygiene.HAND_WORK, extra=()):
     alarm_at = alarm_at or ago(200)
-    run_at = run_at or ago(20)
+    run_at = ago(20) if run_at is None else run_at
     comments = [comment(alarm_body("DRE-8001"), alarm_at, alarm_user)]
     if run_at is not False:
         comments.append(comment(proof_run_body(), run_at, run_user))
