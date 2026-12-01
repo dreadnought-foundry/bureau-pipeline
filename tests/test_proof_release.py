@@ -646,8 +646,8 @@ class NewestTagReads(unittest.TestCase):
                          "x-v1.0.20")
 
     def test_an_unversioned_name_within_the_bound_is_read_by_date(self):
-        """A name with no version is never dropped: its date is read, and a
-        newer one wins over every versioned tag."""
+        """A name with no version within UNVERSIONED_LIMIT has its date read,
+        and a newer one wins over every versioned tag."""
         refs, table = _series("x-v", _versions(50))
         refs.append(_annotated("x-vnext", "t-next"))
         table[f"repos/{REPO}/git/tags/t-next"] = {
@@ -656,6 +656,19 @@ class NewestTagReads(unittest.TestCase):
         self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
                          "x-vnext")
         self.assertIn(f"repos/{REPO}/git/tags/t-next", read.asked)
+
+    def test_a_name_with_no_numbers_is_read_before_the_suffixed_names(self):
+        """A name with no numbers — a moving `latest` — has nothing to rank it
+        by, so it is read first, never dropped first: with more suffixed names
+        than UNVERSIONED_LIMIT beside it, its newer date still answers."""
+        versions = [f"1.0.{n}-rc1" for n in range(proof_release.UNVERSIONED_LIMIT + 2)]
+        versions.append("latest")
+        _, table = _series("x-v", versions)
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-vlatest")
+        self.assertIn(f"repos/{REPO}/git/tags/t-x-vlatest", read.asked)
+        self.assertLessEqual(len(read.asked), 1 + proof_release.UNVERSIONED_LIMIT)
 
     def test_hundreds_of_suffixed_names_still_answer_the_newest(self):
         """Tags are never deleted, so a bound that refused a series would
