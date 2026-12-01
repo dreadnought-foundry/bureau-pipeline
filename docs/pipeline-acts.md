@@ -371,6 +371,7 @@ It ships console-first like every other row. The console's `ACTS` has to carry
 | `hygiene-triage-alarm` | `hyg-triage-aged` | hold | `operator` |
 | `hygiene-blocker-owner-notice` | `hyg-blocker-owner` | hold | `operator` |
 | `hygiene-hand-step-class` | `hyg-hand-step` | hold | `operator` |
+| `hygiene-hold-end` | `hyg-hold-ended` | recovery | `reconcile.py` |
 
 The hourly hygiene pass (`scripts/hygiene.py`) clears the mechanical rows a
 person clears by hand today. Every row is emitted from that one file, whose
@@ -380,7 +381,7 @@ trailer. A notice that lists what it found — the blocker-owner lane's
 (DRE-8648) — carries those lines behind one blank line after the evidence,
 and they are composed by the same `hygiene.receipt`. **Which** act a pass takes is decided by a lane module
 (`scripts/hygiene_<lane>.py`, a sibling card each); the core composes and posts
-all sixteen through one seam, which is why `tests/test_check_act_receipts.py`
+all seventeen through one seam, which is why `tests/test_check_act_receipts.py`
 counts a site composing a computed act name as composing the acts its own file
 declares.
 
@@ -388,7 +389,7 @@ Every row declares a `null` cadence and none is `dispatched`: what follows a
 gate re-dispatch is the gate's own run, timed by its own acts, and every other
 row hands the work to a person, the planner or the sweep. The kinds are copied
 from the console's `ACTS` (agent-bureau PR #3023, DRE-5367) — five holds and
-eleven recoveries — so they agree tag by tag. The idempotency key is the pair (tag,
+twelve recoveries — so they agree tag by tag. The idempotency key is the pair (tag,
 cause), applied by the core's write seam and never restated by a lane.
 
 `hygiene-triage-alarm` has two bounds. A card a planning exit parked in Triage
@@ -401,13 +402,23 @@ repair still running never alarms.
 
 `hygiene-blocker-owner-notice` (`scripts/hygiene_blockers.py`, DRE-8648) is
 said once on a card that has sat more than 48 hours in `Intake` or `Hand-work`
-while a `blocks` relation names an open card. It names the card's owner as
-plain text — the assignee, or the creator when nobody is assigned — lists every
-open card it holds up, directly and through chains of relations, and says the
-two ways on. An owner who is not a person reads `no owner to tell`, and the
-card is a left row in the summary too. The cause is `<card> in <lane> since
-<YYYY-MM-DD>`, so a card is told once per stay. The board read covers `Intake`
-for it, and the guard still never writes a card into that lane.
+while a `blocks` relation names an open card. It names the card's owner — the
+assignee, or the creator when nobody is assigned — by the Linear profile URL
+the lane's own read returned, which Linear renders as a mention (DRE-9293),
+with a `routed to: <name>` line in plain text; lists every open card it holds
+up, directly and through chains of relations; and says the two ways on. A
+`Hand-work` card's `routed to:` line ends with its step's placement, the
+clause the `hand-work-overdue` alarm writes (`reconcile.step_clause`, DRE-9295)
+read off pipeline-authored `hyg-hand-step` receipts only: ` — its step:
+<bucket>, <why>` off the newest, ` — its step: not read` with none in view on a
+card wearing its class label or whose comment window was cut short, or ` — its
+step: not classed yet`. An owner who is not an active
+person is mentioned by nobody: an `Intake` card reads `no owner to tell` and is
+a left row in the summary too, and a `Hand-work` card is routed to its own
+step with no left row. The first line, the cause `<card> in <lane> since
+<YYYY-MM-DD>` and the evidence line are unchanged, so a card is told once per
+stay. The board read covers `Intake` for it, and the guard still never writes
+a card into that lane.
 
 `hygiene-hand-step-class` (`scripts/hygiene_hand_step.py`, DRE-8650) marks
 an operator step in `Hand-work` as one a machine could do or one a person
@@ -421,6 +432,20 @@ one read per card the lane classes, because the board read's copy is cut at
 classed from the cut text. It is said once per card — the
 lane skips a card that already wears a class label — and it moves nothing and
 dispatches nothing: the operator still does every step.
+
+`hygiene-hold-end` (`scripts/hygiene_hold_end.py`, DRE-9294) ends a hold whose
+wait is over, once: a `hyg-blocker-owner` notice for the card's current stay
+in `Intake` or `Hand-work` whose every held-up card — read with
+`hygiene_blockers.read_cards`, never off the board — is closed, or a `PROOF:`
+card's pipeline-authored `hand-work-overdue` alarm in `Hand-work` followed by a
+pipeline-authored `🔬 proof-run:` receipt. The receipt names each held-up card
+and its state, or quotes the proof-run receipt's first line, and carries one
+`wait ended:` line naming the hold by `hold_placement.END_WORDS`, never by its
+tag, so `scripts/hold_waits.py` stops listing it. Its cause names the card, the
+hold and the hold's receipt time, so the (tag, cause) key ends each hold once.
+It writes only that comment. A hold it cannot decide — a held-up card the read
+did not answer, or a viewer that cannot be read — gets nothing on the card and
+is a left row in the summary, read again every pass until the read answers.
 
 The hourly **summary** the pass posts to its standing card is not one of these:
 it is a report about the pass, declared `not-an-act` in the `unconverted`
@@ -472,7 +497,10 @@ pipeline wrote itself. A named fix is a card an unmet row names by
 `fix: DRE-<n>`, or a card related to the proof as blocking it after its
 newest receipt (DRE-8156); a fix labelled for another repo in
 `config/repo-map.json` is read in that repo — its pull request and its
-release there. When neither names a fix — and the relations were read, each
+release there, with the sweep's organization-wide read-only token,
+`GH_SIBLING_READ_TOKEN` (DRE-9468), and a repo that token cannot see, or no
+such token at all, reads as unread, never as `not merged` — `cannot see` only
+on a 404, any other refused read in GitHub's own words. When neither names a fix — and the relations were read, each
 with its time, against receipts that all carry theirs — the budget's hold ends `— the record
 at <sha7> names no fix`, and while nothing follows that hold, no blocker is
 related after it and the record stays at that head, the card is named on its
@@ -532,7 +560,11 @@ gets one re-armed run once it is Done, merged and live, or once a new
 re-run `re-run of the record on its branch at <sha7>`, twice; then, every
 unmet row a plain `Not met.`, one fix card is filed and held on, as above. A
 waiting row beside them is held on its time first, then given one timed
-re-run, as the pull-request path decides the same mix.
+re-run, as the pull-request path decides the same mix. A `Hand-work` run that
+died or never started after an earlier run left the record is read the same
+way (DRE-9466): its record step posts the record's hold again, and the
+re-run's budgets, not that hold, decide whether it gets another run. A run
+in flight, or one that cannot be read, is still held on it.
 
 **An event hold in `Hand-work` is chased once** (DRE-7967). A hold on a
 first-run candidate whose needs half waits on an event — not a time, not a
@@ -877,7 +909,7 @@ The console must learn this act before this row merges, as for every row.
 | act name | `operator-agent` |
 | kind · state · next actor | `recovery` · `unchanged` · `operator` |
 | discharges | nothing |
-| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next hourly pass, which reads the card back as `apply-only` |
+| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next pass a person starts, which reads the card back as `apply-only` |
 | emitted by | `scripts/operator_agent_apply.py`, at the `pipeline_act.receipt("operator-agent", …)` call in `_post` |
 
 The operator agent decides a card waiting on a person (epic DRE-8738), and a
@@ -1027,6 +1059,35 @@ in the build.
 The console must learn this act before this row merges. The `act registry
 consumers` job refuses a row the console does not carry, and it knows an act
 by its tag or its name.
+
+## The row that closes a medic stop — `🩺 medic-stop-discharged` (DRE-9283)
+
+| Field | Value |
+| -- | -- |
+| tag | `medic-stop-discharged` |
+| act name | `medic-stop-discharged` |
+| kind · state · next actor | `recovery` · `unchanged` · `reconcile.py` |
+| discharges | `run-failure-diagnosed` — the medic's diagnosis, a hold nothing else discharges |
+| cadence | `null` — nothing is dispatched on it; it records that the card already moved on |
+| emitted by | `scripts/medic_discharge.py`, whose `body` `reconcile.discharge_medic_stops` composes through `pipeline_act.receipt` and posts |
+
+On every full sweep, `reconcile.discharge_medic_stops` reads this repo's cards
+in In Progress, Queued, In Review and Planning, and its Done cards completed in
+the last day — the first three lanes off the pass's own board read, the other
+two in one paged read of its own — and decides every `medic-next-step` receipt on their threads
+through `medic_discharge.decide`: an `ask-person` step or a first line ending
+` moved=no` keeps waiting, `requeue-once` and `send-to-planning` discharge as
+`re-ran` and `sent-to-planning`, and a `fix-path` stop discharges only when
+its pull request merged (`merged`) or took a new commit (`new-head`) after the
+receipt, or a later comment carries the trailer of a `dispatched` act emitted
+from `scripts/reconcile.py` or `scripts/stale_merge_ref.py`
+(`sweep-dispatched`). Each closed stop gets one card comment whose first line
+is `🩺 medic-stop-discharged: because=<condition> step=<step> run=<run id>`
+and whose trailer reads `discharges: run-failure-diagnosed`, at most
+`MEDIC_DISCHARGE_SWEEP_CAP` (10) a sweep, oldest receipt first; a receipt with
+the same `run=` already on the card is the live key that stops a second one,
+and a person's close carries no such line. The console learned the tag first
+(DRE-9272).
 
 ## Why this exists
 

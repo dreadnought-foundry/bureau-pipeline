@@ -411,7 +411,7 @@ API_DEATH_RUN = {"is_error": True, "subtype": "success", "num_turns": 1,
 
 def _score(tmp_path: Path, *, answer: str | None, execution: dict | None,
            model: str = "candidate-model", config: str = SYNTHETIC_CONFIG,
-           claude_outcome: str = "success"):
+           claude_outcome: str = "success", extra_env: dict | None = None):
     """Run the verify step's real `run:` block. Returns (proc, outputs)."""
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / CONFIG_FILE).write_text(config)
@@ -449,6 +449,7 @@ def _score(tmp_path: Path, *, answer: str | None, execution: dict | None,
         "GITHUB_STEP_SUMMARY": str(step_summary),
         "RUNNER_TEMP": str(tmp_path),
     })
+    env.update(extra_env or {})
     proc = subprocess.run(["bash", str(script)], cwd=tmp_path, env=env,
                           capture_output=True, text=True)
     outputs = dict(
@@ -579,3 +580,140 @@ def test_the_live_config_count_is_what_the_agent_is_asked_for(tmp_path):
                        config=(ROOT / CONFIG_FILE).read_text())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["outcome"] == "passed"
+
+
+# --------------------------------------------------------------------------- #
+# 5. One result file per trial, and a link to the trial's own job (DRE-9462)   #
+# --------------------------------------------------------------------------- #
+#
+# A pin raise trials every ladder's top rung beside the candidate, as a matrix
+# of calls to this workflow. A matrix job's outputs keep only one leg's values,
+# so each leg hands its result back as an artifact the caller names in
+# `result_artifact`, and each result links its OWN job rather than the run.
+
+UPLOAD_ACTION = "actions/upload-artifact"
+JOB_ID_EXPR = "${{ job.check_run_id }}"
+RESULT_KEYS = {"model", "outcome", "run_url", "job_url", "summary"}
+# The three outputs exactly as they stood before DRE-9462.
+OUTPUT_VALUES = {name: f"${{{{ jobs.trial.outputs.{name} }}}}" for name in CONTRACT_OUTPUTS}
+JOB_OUTPUT_VALUES = {name: f"${{{{ steps.verify.outputs.{name} }}}}"
+                     for name in CONTRACT_OUTPUTS}
+
+
+def _result_upload(doc: dict) -> dict:
+    uploads = [s for s in _steps(doc)
+               if str(s.get("uses", "")).split("@")[0] == UPLOAD_ACTION
+               and "result_artifact" in str(s.get("with", {}).get("name", ""))]
+    assert len(uploads) == 1, "one step uploads the trial's result file"
+    return uploads[0]
+
+
+def test_it_declares_an_optional_result_artifact_input_defaulting_empty():
+    spec = (_on(_doc())["workflow_call"].get("inputs") or {}).get("result_artifact")
+    assert spec is not None, "the caller names the result's artifact in `result_artifact`"
+    assert spec.get("type") == "string"
+    assert spec.get("required") is False
+    assert spec.get("default") == ""
+
+
+def test_the_three_contract_outputs_are_unchanged():
+    doc = _doc()
+    outputs = _on(doc)["workflow_call"]["outputs"]
+    assert set(outputs) == set(CONTRACT_OUTPUTS)
+    assert {name: outputs[name]["value"] for name in outputs} == OUTPUT_VALUES
+    assert _jobs(doc)["trial"]["outputs"] == JOB_OUTPUT_VALUES
+
+
+def test_the_result_is_uploaded_only_when_result_artifact_is_set():
+    step = _result_upload(_doc())
+    assert "inputs.result_artifact != ''" in str(step.get("if") or "")
+    assert "always()" in str(step.get("if") or ""), "a dead trial still reports"
+    assert step["with"]["name"] == "${{ inputs.result_artifact }}"
+    assert step["with"]["overwrite"] is True
+    # The file the score writes is the file uploaded: one expression in both.
+    verify = _step_by_id(_doc(), "verify")
+    path = step["with"]["path"]
+    assert path.startswith("${{ ") and path.endswith(" }}")
+    assert path[4:-3] in verify["env"]["RESULT_FILE"]
+
+
+def test_the_result_file_is_named_for_the_artifact_so_merged_results_never_collide():
+    # The caller downloads every leg's artifact with `merge-multiple: true`
+    # into ONE directory, so two legs writing one file name would overwrite.
+    verify = _step_by_id(_doc(), "verify")
+    result_file = verify["env"]["RESULT_FILE"]
+    assert "inputs.result_artifact" in result_file
+    assert "runner.temp" in result_file
+    assert "inputs.result_artifact != ''" in result_file, \
+        "no artifact named, no result file written"
+
+
+def test_the_job_id_is_read_from_the_job_context_and_not_the_api():
+    verify = _step_by_id(_doc(), "verify")
+    assert verify["env"]["BUREAU_JOB_ID"] == JOB_ID_EXPR
+    assert "permissions" not in _jobs(_doc())["trial"], "no new permission"
+    assert _doc()["permissions"] == {"contents": "read"}
+
+
+def test_the_death_receipt_name_carries_the_model():
+    # Every matrix leg has the same `github.job`, so parallel legs would
+    # collide on a name without the model in it.
+    uploads = [s for s in _steps(_doc())
+               if "death-receipt" in str(s.get("with", {}).get("name", ""))]
+    assert len(uploads) == 1
+    name = uploads[0]["with"]["name"]
+    assert "${{ inputs.model }}" in name
+    assert "${{ github.job }}" in name
+    assert "${{ github.run_attempt }}" in name
+
+
+def _scored_result(tmp_path: Path, *, job_id: str, result: bool = True,
+                   execution: dict | None = CLEAN_RUN, answer: str | None = None):
+    result_file = tmp_path / "pin-trial-candidate-model.json"
+    proc, out = _score(tmp_path, execution=execution,
+                       answer=f"prices={SYNTHETIC_PRICES}\n" if answer is None else answer,
+                       extra_env={"BUREAU_JOB_ID": job_id,
+                                  "RESULT_FILE": str(result_file) if result else ""})
+    return proc, out, result_file
+
+
+def test_the_result_file_carries_the_five_fields_and_the_jobs_own_link(tmp_path):
+    proc, out, result_file = _scored_result(tmp_path, job_id="98765")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(result_file.read_text())
+    assert set(result) == RESULT_KEYS
+    assert result["model"] == "candidate-model"
+    run = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/12345"
+    assert result["job_url"] == f"{run}/job/98765"
+    # The file says exactly what the three outputs say.
+    for name in CONTRACT_OUTPUTS:
+        assert result[name] == out[name], name
+    assert out["run_url"] == run, "run_url stays the run's link"
+
+
+def test_a_failed_trial_still_writes_its_result_file(tmp_path):
+    proc, out, result_file = _scored_result(tmp_path, job_id="98765",
+                                            execution=API_DEATH_RUN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(result_file.read_text())
+    assert result["outcome"] == "failed" == out["outcome"]
+
+
+def test_an_empty_job_id_falls_back_to_the_run_link(tmp_path):
+    proc, out, result_file = _scored_result(tmp_path, job_id="")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(result_file.read_text())
+    assert result["job_url"] == result["run_url"] == out["run_url"]
+
+
+def test_a_job_id_that_is_not_a_number_falls_back_to_the_run_link(tmp_path):
+    _, out, result_file = _scored_result(tmp_path, job_id="12/../evil")
+    assert json.loads(result_file.read_text())["job_url"] == out["run_url"]
+
+
+def test_no_result_artifact_writes_no_result_file(tmp_path):
+    proc, out, result_file = _scored_result(tmp_path, job_id="98765", result=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["outcome"] == "passed"
+    assert not result_file.exists()
+    assert not list(tmp_path.glob("pin-trial-*.json"))

@@ -1,0 +1,1685 @@
+"""The CI check that refuses any new direct Linear read (DRE-9164).
+
+`scripts/check_linear_reads.py` finds every function in `scripts/` that hands
+Linear a read itself, and every workflow step that does, and compares
+them with `config/linear-direct-reads.json`, read at the merge base. These
+tests pin, in order:
+
+  * this repo's own ledger: every site the scan finds is listed, each row in
+    the shape the card wrote, and the check passes on the branch;
+  * the sort of its 134 `move` rows (DRE-9306), the card's four tables read
+    row by row against the ledger — every fact about a row a build card
+    removes held only while that row stands, and every pending row asserted
+    pending only while the scan finds no site of its name;
+  * each transport the scanner recognizes, on throwaway `scripts/` trees — and
+    the shapes that are not sites (a mutation, a request to another host,
+    `linear_ops`'s own plumbing, a new caller of a listed site);
+  * which files the scan walks, and how a nested file's site is named;
+  * the workflow transport, on a throwaway workflow and on this repo's own;
+  * the four ledger rules, over throwaway git repositories;
+  * the Pipeline Tests job, the proof-reach declaration and the docstring.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "check_linear_reads.py"
+LEDGER = ROOT / "config" / "linear-direct-reads.json"
+TESTS_YML = ROOT / ".github" / "workflows" / "tests.yml"
+PROOF_REACH = ROOT / "config" / "proof-reach.json"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import check_linear_reads as clr  # noqa: E402
+
+THIS_CARD = "DRE-9164"
+SUMMARY = re.compile(
+    r"^linear-reads-check: (\d+) read site\(s\) found, (\d+) listed \((\d+) kept\), "
+    r"(\d+) pending, (\d+) new, (\d+) gone$", re.M)
+CHILDREN_ROWS = ("linear_ops.cmd_children", "linear_ops.cmd_child_descriptions",
+                 "linear_ops.cmd_children_json", "linear_ops.cmd_children_detail")
+NAMED_ROWS = ("check_linear_identities.viewer_of", "plan_initiative_context.block",
+              "harness.scenarios.lane_contract.board_states", "planner_score.collect",
+              "groomer.read_population", "hand_work_migration.read_population",
+              "groom_verify._card")
+ALARM_ROW = "alarm-repair.yml#repair/Assemble the alarm's context"
+#: The reads that decide or confirm a write, kept on Linear by name (DRE-9171).
+WRITE_READ_CARD = "DRE-9171"
+WRITE_READ_ROWS = ("linear_ops.get_issue", "linear_ops.landed",
+                   "linear_ops._clobbered_terminal_state", "linear_ops.find_open",
+                   "linear_ops.find_open_prefix", "linear_ops._comment_look")
+#: The reads that ask Linear who a key is, or what it has left, kept on Linear
+#: by name (DRE-9172): only Linear can answer either for a given key.
+VIEWER_CARD = "DRE-9172"
+VIEWER_ROWS = ("linear_ops.viewer_id", "operator_do._linear_user",
+               "planner_allowance.read", "check_linear_identities.viewer_of")
+#: A kept row whose function's docstring carries no reason opens with this.
+KEPT_OPENING = "Kept on Linear by name: only Linear can say"
+
+# ── the sort of the 134 `move` rows (DRE-9306) ───────────────────────────────
+#
+# On 2026-11-13, at `d8ae3bc`, the ledger held 134 `move` rows. DRE-9306 sorted
+# every one of them into the three tables below, wrote the two kept reads the
+# sweep keeps under names of their own, and the five rows of the read door's
+# Linear copy. These tables are the card's own, row by row.
+
+SORT_CARD = "DRE-9306"
+MOVE_SENTENCE = "Moves onto the read door under {card}: the door's {read} read answers it whole."
+KEPT_SENTENCE = "Kept on Linear by name: {reason}."
+WAIT_SENTENCE = "Waits for the console to serve {reads}."
+COPY_REASON = (
+    "The read door's Linear copy of its {read} read: a reader moved onto the door "
+    "reads Linear through it when the door cannot answer, and its run names that in a "
+    "read-fallback: line. DRE-9179 removes it with the fallback.")
+#: What the four children rows say before their sentence: their docstring's
+#: reason and the sentence after it (DRE-8898).
+CHILDREN_REASON = (
+    "It stays on Linear (DRE-8898): the door's node lists a card's children by internal "
+    "id, not identifier. The store holds a card's children, and the door names them by "
+    "internal id rather than identifier: that is the door's shape, not something the "
+    "store lacks.")
+
+#: The 40 rows the door already answers whole: the door read that answers
+#: each, and the build card that moves it. That card removes the row.
+MOVING = {
+    "reconcile.backlog_children": ("board", "DRE-9308"),
+    "reconcile.sweep_idle": ("board", "DRE-9308"),
+    "reconcile.report_intake_blockers": ("board", "DRE-9308"),
+    "reconcile._blocker_card": ("cards", "DRE-9308"),
+    "reconcile._redispatch_epic_start": ("cards", "DRE-9308"),
+    "reconcile._release_card": ("cards", "DRE-9308"),
+    "reconcile.card_parked_for_human": ("cards", "DRE-9308"),
+    "reconcile.merged_card_scope": ("dependents", "DRE-9308"),
+    "reconcile.advance_unblocked_epics": ("dependents", "DRE-9308"),
+    "linear_ops._comment_target": ("cards", "DRE-9310"),
+    "linear_ops._fetch_thread": ("cards", "DRE-9310"),
+    "linear_ops.cmd_description": ("cards", "DRE-9310"),
+    "linear_ops._redispatch_in_place": ("cards", "DRE-9310"),
+    "linear_ops.comment_count": ("cards", "DRE-9310"),
+    "linear_ops._linear_state_list": ("workflow-states", "DRE-9310"),
+    "proof_dispatch.states": ("cards", "DRE-9309"),
+    "proof_gap.epic_of": ("cards", "DRE-9309"),
+    "proof_record_stuck._one": ("cards", "DRE-9309"),
+    "switch_reason.read_states": ("cards", "DRE-9309"),
+    "hygiene.newest_summary_digest": ("cards", "DRE-9309"),
+    "planning_classify.roll_up_parent": ("cards", "DRE-9311"),
+    "planning_route._read_epic_wait": ("cards", "DRE-9311"),
+    "planning_route._read_returned_child": ("cards", "DRE-9311"),
+    "review_rerun._cmd_dispatch": ("cards", "DRE-9311"),
+    "dedupe_dispatch._one_off_card": ("cards", "DRE-9311"),
+    "agent_task_snapshot._from_linear": ("cards", "DRE-9311"),
+    "card_snapshot._from_linear": ("cards", "DRE-9311"),
+    "validate_card._fetch_card": ("cards", "DRE-9311"),
+    "alarm-repair.yml#repair/Assemble the alarm's context": ("cards", "DRE-9312"),
+    "alarm_repair.read_card": ("cards", "DRE-9312"),
+    "triage_repair._lineage": ("cards", "DRE-9312"),
+    "hold._read_card": ("cards", "DRE-9312"),
+    "medic_retry.card_facts": ("cards", "DRE-9312"),
+    "repair_card.read_card": ("cards", "DRE-9312"),
+    "groom_context.read_epics": ("board", "DRE-9313"),
+    "groom_readiness.read_named": ("cards", "DRE-9313"),
+    "groom_verify._card": ("cards", "DRE-9313"),
+    "groomer._drafts_to_post": ("cards", "DRE-9313"),
+    "groomer.hold_states": ("cards", "DRE-9313"),
+    "groom_lookups._search": ("search", "DRE-9313"),
+}
+
+TERMINAL = ("it runs only from an operator's terminal, which holds no GitHub Actions "
+            "token, and the door admits only a workflow's OIDC token")
+TRAILS = ("the console's store trails Linear by its sync's delay, and this read "
+          "decides a write")
+HOLDS = "the console's store holds cards, and "
+BOARD_ITSELF = ("it asserts what Linear itself holds — the lanes on Linear's own board, "
+                "and the cards in each — so the console's copy of the board cannot answer "
+                "for it")
+
+#: The 41 rows kept on Linear by name on this card: what follows
+#: `Kept on Linear by name:` in each one's reason.
+KEPT_BY_NAME = {
+    "backlog_cutover.read_population": TERMINAL,
+    "check_prose_blockers.live_identifiers": TERMINAL,
+    "check_prose_blockers.read_card": TERMINAL,
+    "classifier_cost.main": TERMINAL,
+    "hand_work_migration.current_lane": TERMINAL,
+    "hand_work_migration.read_operator_backlog": TERMINAL,
+    "hand_work_migration.read_population": TERMINAL,
+    "hand_work_migration.read_relations": TERMINAL,
+    "hand_work_migration.read_thread": TERMINAL,
+    "proof_shadow.__call__":
+        TERMINAL + (" — no workflow step runs `proof_shadow.py compare --linear-check`, the "
+                    "one command that reads Linear through it, and Proof Task runs only "
+                    "`proof_shadow.py push`, which makes no Linear read"),
+    "proof_shadow.read_cards":
+        TERMINAL + (" — no workflow step runs `proof_shadow.py compare --linear-check`, the "
+                    "one command that reads Linear through it, and Proof Task runs only "
+                    "`proof_shadow.py push`, which makes no Linear read"),
+    "rereview_watch._lane":
+        TERMINAL + (" — no workflow step runs `rereview_watch.py check`, the one command that "
+                    "calls it"),
+    "planner_score.collect": TERMINAL,
+    "planner_score.collect_month": TERMINAL,
+    "structural_repair.fetch_backlog": TERMINAL,
+    "repair_card.repair_cards":
+        TERMINAL + (" — no workflow step runs `repair_card.py settle`, and the sweep hands "
+                    "`settle` its own board (`reconcile._RepairSettleOps`)"),
+    "verify_scope.read_card":
+        TERMINAL + (" — the one workflow step that runs `verify_scope.py`, Verify's `Decide "
+                    "scope`, always passes `--snapshot`, which reads the job's card snapshot "
+                    "instead"),
+    "operator_do.read_card":
+        ("it runs in the Operator Agent's `do` job, which is granted no `id-token: write` "
+         "because a model session runs there, and the door admits only a workflow's OIDC token"),
+    "operator_agent_apply._linear_card":
+        ("one of its two callers, the receipt `do-post` posts, runs in the Operator Agent's "
+         "`do` job, which is granted no `id-token: write` because a model session runs there, "
+         "and the door admits only a workflow's OIDC token"),
+    "harness.scenarios.lane_contract.board_states": BOARD_ITSELF,
+    "lane_contract._live_board": BOARD_ITSELF,
+    "groom_context.read_initiatives": HOLDS + "Linear's initiatives are not cards",
+    "groomer.cycle_ids": HOLDS + "Linear's cycles are not cards",
+    "groomer.read_cycles": HOLDS + "Linear's cycles are not cards",
+    "name_roster._linear_users": HOLDS + "Linear's users are not cards",
+    "operator_do.project_status": HOLDS + "Linear's projects and their statuses are not cards",
+    "plan_initiative_context.block":
+        HOLDS + ("a card's project, its initiatives and its attachments are not on the card it"
+                 " holds"),
+    "ready_lane_writers.observed_default":
+        HOLDS + "the team's default lane is a team setting, not a card",
+    "release_linear._default_call":
+        HOLDS + ("Linear's releases are not cards; the release train's workflow holds no OIDC "
+                 "token either"),
+    "linear_ops._team_label_id": HOLDS + "the team's label ids are not on a card",
+    "answer_into_card._read_description":
+        TRAILS + " — it reads the description it then rewrites",
+    "groomer.accepted_draft": TRAILS + " — it reads the description it then rewrites",
+    "linear_ops._issue_has_children":
+        TRAILS + (" — the create seam reads the parent it files a child under, whose labels "
+                  "the child inherits"),
+    "linear_ops._issue_label_names":
+        TRAILS + (" — the create seam reads the parent it files a child under, whose labels "
+                  "the child inherits"),
+    "linear_ops.add_label": TRAILS + " — it reads the label ids it then adds or removes",
+    "linear_ops.remove_label": TRAILS + " — it reads the label ids it then adds or removes",
+    "linear_ops.cmd_oneoff": TRAILS + " — it reads the team id a create is sent with",
+    "linear_ops.create_card": TRAILS + " — it reads the team id a create is sent with",
+    "reconcile.card_state":
+        TRAILS + " — it is the live re-check before a promotion or a lane move",
+    "operator_agent_apply.blockers":
+        TRAILS + (" — `_studio` reads whether the blockedBy relation is already there before "
+                  "it writes it, and reads it back after `_add_blocked_by` to confirm it "
+                  "landed"),
+    "stacked_landing.card_state":
+        ("it runs on a pull_request event, whose token the door refuses for any card but the "
+         "one the branch names (review S7), and it reads other cards"),
+}
+
+CHILDREN = "a card's children by identifier"
+HISTORY = "a card's lane history"
+COMMENTS = "comment search"
+FORWARD = "a card's forward relations"
+
+
+def _reads(*reads: str) -> str:
+    return "; ".join(reads)
+
+
+#: The 53 rows that wait for a read the console does not serve yet: the reads
+#: each waits for, two or more joined with `; `.
+WAITING = {
+    "critic_score.read_card": CHILDREN,
+    "epic_cap._paged": CHILDREN,
+    "groom_readiness.read_epics": CHILDREN,
+    "linear_ops.cmd_child_descriptions": CHILDREN,
+    "linear_ops.cmd_children": CHILDREN,
+    "linear_ops.cmd_children_detail": CHILDREN,
+    "linear_ops.cmd_children_json": CHILDREN,
+    "proof_dispatch._epic_children": CHILDREN,
+    "proof_dispatch.card": CHILDREN,
+    "proof_overdue._epic_children": CHILDREN,
+    "proof_overdue_act.card": CHILDREN,
+    "reconcile._blocker_epic": CHILDREN,
+    "merge_sweep_gate.decide": CHILDREN,
+    "validate_card.cmd_check_children": CHILDREN,
+    "epic_todo_gate.lane_before_todo": HISTORY,
+    "linear_ops.lane_history": HISTORY,
+    "proof_overdue._lane_entry": HISTORY,
+    "rereview_watch._state_history": HISTORY,
+    "repo_held_epics._paged": HISTORY,
+    "reconcile._repo_held_read": HISTORY,
+    "epic_cap.read_epic": _reads(CHILDREN, HISTORY),
+    "mid_epic.read_epic": _reads(CHILDREN, HISTORY),
+    "proof_overdue.card": _reads(CHILDREN, HISTORY),
+    "reconcile._read_epic_records": _reads(CHILDREN, HISTORY),
+    "reconcile._read_one_epic_record": _reads(CHILDREN, HISTORY),
+    "planner_allowance.held_line": COMMENTS,
+    "reconcile._recent_urgent_moves": COMMENTS,
+    "shadow_replay.linear_critic_comments": COMMENTS,
+    "board_snapshot.read_board": _reads(CHILDREN, HISTORY, FORWARD),
+    "hygiene.linear": _reads(CHILDREN, HISTORY, FORWARD),
+    "break_glass.counts": "the closed lanes (Done, Canceled) on the board",
+    "break_glass.marker_provenance": "a card's label history, with who added each label",
+    "groom_context.read_closed_cards":
+        "the closed lanes (Done, Canceled) on the board, with when each card closed",
+    "groom_lookups._matched_work":
+        "when a card closed; a card's attachments; the parent of a card's parent",
+    "groom_priority.annotate": "a card's priority history; a comment's bot author",
+    "groom_verify.read_card":
+        "a card's attachments; a card's forward relations; a card's children by identifier",
+    "groom_verify_agent._read_card":
+        "a card's children by identifier; a card's lane history; a comment's bot author",
+    "groomer.read_population":
+        ("a card's project and cycle; a card's forward relations; a card's children by "
+         "identifier; when a card was archived"),
+    "linear_ops.find_by_pr_url": "a search of card descriptions for an exact text",
+    "linear_ops.repo_cards_by_title_prefix":
+        "a search of card titles by prefix, closed lanes included, with when each card closed",
+    "operator_agent_apply._receipt_url": "a comment's url",
+    "parts_cleanup.filed": "a search of card descriptions for an exact text",
+    "proof_dispatch._with_relation_times": "when a relation was made",
+    "proof_dispatch.blocking": "when a relation was made",
+    "proof_dispatch.lane": "when a relation was made",
+    "proof_dispatch.fix_card": _reads(CHILDREN, FORWARD),
+    "linear_ops.cmd_epics_in_flight":
+        "the whole team's board to every repo, not only to steward repos",
+    "plan_proof_reach.operator_cards":
+        "the whole team's board to every repo, not only to steward repos",
+    "proof_overdue._linear_lane_proofs":
+        "the Intake, Planning, Green Light and Triage lanes at repo scope",
+    "reconcile.advance_urgent_intake": "a card's priority history",
+    "reconcile.complete_inverse_relations": "a card's relations past their first page",
+    "reconcile._fetch_active_cards":
+        "the Green Light and Triage lanes, the whole team's, to every repo",
+    "proof_overdue.proofs":
+        "the board narrowed to the cards whose title opens with a given prefix",
+}
+
+#: The two new rows kept by name on this card, none of the 134: each pending
+#: until DRE-9308 gives its read the function its row names.
+NEW_KEPT = {
+    "reconcile._live_queued_card":
+        TRAILS + (" — it is the live re-check of one Queued card before a promotion, a "
+                  "prose-claim refusal and an agent-blocker resolve, the read "
+                  "`backlog_children` made for one card before DRE-9308 gave it this name"),
+    "reconcile._unrouted_watchdog_cards":
+        ("the console's store holds no card without a `repo:` label (design D1), and the door "
+         "serves this repo's work lanes alone, so the stranded watchdog reads the cards no "
+         "repo can route, with no label or a slug off the sweep's map, from Linear — the read "
+         "`_fetch_active_cards` made for it before DRE-9308 gave it this name"),
+}
+
+#: The five rows of the read door's Linear copy, each `move` with no card and
+#: pending until DRE-9297's second card lands its function in `door_reads`.
+COPY_ROWS = {
+    "door_reads.linear_cards": "cards",
+    "door_reads.linear_board": "board",
+    "door_reads.linear_dependents": "dependents",
+    "door_reads.linear_search": "search",
+    "door_reads.linear_workflow_states": "workflow-states",
+}
+
+#: The rows with no site yet, each admitted by its row alone (rule 2,
+#: pending) until a later card lands its read: `_comment_look` reads through
+#: `_fetch_thread` today (DRE-9310), DRE-9308 names the sweep's two kept
+#: reads, and DRE-9297's second card writes the door's Linear copies. Each is
+#: asserted pending only while the scan finds no site of its name.
+PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS)
+#: The sentence `_comment_look`'s reason carries while it is pending, and the
+#: one DRE-9310 writes in its place when the look sends its own read.
+LOOK_PENDING_SENTENCE = (
+    "It reads through `_fetch_thread` with `door=False` today, so this row is pending: "
+    "when part two moves `_fetch_thread`, the look keeps a read of its own under this "
+    "name rather than moving with it.")
+LOOK_OWN_READ_SENTENCE = (
+    "It reads the thread in its own body, so its read stays on Linear when DRE-9310 "
+    "moves `_fetch_thread` onto the read door's copy.")
+
+QUERY = '"query($id: String!) { issue(id: $id) { id title } }"'
+MUTATION = '"mutation($id: String!) { issueArchive(id: $id) { success } }"'
+
+#: A throwaway `linear_ops`: the transport and its plumbing, in the real one's
+#: shape — `_send` builds the `Request` with the key, `gql_paged` calls `gql`.
+FAKE_OPS = '''
+import urllib.request
+
+API = "https://api.linear.app/graphql"
+
+
+def api_key():
+    return "lin_api_test"
+
+
+def _send(payload):
+    req = urllib.request.Request(API, data=payload,
+                                 headers={"Authorization": api_key()})
+    with urllib.request.urlopen(req) as resp:
+        return resp.read()
+
+
+def gql(query, variables=None):
+    return _send(query.encode())
+
+
+def gql_paged(query, variables=None):
+    return [gql(query, variables)]
+
+
+def get_issue(identifier):
+    return gql("query($id: String!) { issue(id: $id) { id } }", {"id": identifier})
+'''
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def write(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+def site_names(root: Path) -> set[str]:
+    return set(clr.scan(root))
+
+
+def tree(tmp_path: Path, files: dict[str, str], with_ops: bool = True) -> Path:
+    if with_ops:
+        files = {"scripts/linear_ops.py": FAKE_OPS, **files}
+    write(tmp_path, files)
+    return tmp_path
+
+
+def ledger_text(names, kept: dict | None = None) -> str:
+    rows = [{"caller": n, "class": "move", "reason": clr.DEFAULT_REASON, "card": None}
+            for n in sorted(names)]
+    for row in rows:
+        if row["caller"] in (kept or {}):
+            row.update(kept[row["caller"]])
+    return json.dumps({"schema": clr.SCHEMA, "reads": rows}, indent=2) + "\n"
+
+
+def git(root: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    return subprocess.run(["git", "-C", str(root), *args], check=True,
+                          capture_output=True, text=True, env=env).stdout
+
+
+def commit_all(root: Path, message: str = "change") -> None:
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", message)
+
+
+def init_repo(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    git(root, "init", "-q", "-b", "main")
+    return root
+
+
+def run_check(root: Path, base: str | None = None) -> tuple[int, str]:
+    argv = [sys.executable, str(SCRIPT), "--root", str(root)]
+    if base:
+        argv += ["--base", base]
+    done = subprocess.run(argv, capture_output=True, text=True, cwd=root)
+    return done.returncode, done.stdout + done.stderr
+
+
+def summary(out: str) -> tuple[int, ...]:
+    m = SUMMARY.search(out)
+    assert m, f"no summary line in:\n{out}"
+    return tuple(int(x) for x in m.groups())
+
+
+def listed_repo(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
+    """A throwaway repo on `main` whose ledger lists every site it holds."""
+    root = init_repo(tmp_path / "repo")
+    tree(root, files or {})
+    (root / "config").mkdir(exist_ok=True)
+    (root / clr.LEDGER).write_text(ledger_text(site_names(root)))
+    commit_all(root, "base")
+    return root
+
+
+# ── this repo's own ledger ───────────────────────────────────────────────────
+
+
+def _rows(path: Path = LEDGER) -> dict[str, dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["schema"] == "linear-direct-reads/1"
+    return {row["caller"]: row for row in data["reads"]}
+
+
+@pytest.fixture(params=["as it stands", "with the 40 moving rows removed"])
+def rows(request) -> dict[str, dict]:
+    """The ledger, and the ledger as it stands once DRE-9297's build cards have
+    removed every row of the first table: a fact about a row one of them
+    removes holds only while that row stands, so no build card edits a test
+    here."""
+    rows = _rows()
+    if request.param == "as it stands":
+        return rows
+    return {caller: row for caller, row in rows.items() if caller not in MOVING}
+
+
+#: The eleven rows that were `kept` before the sort, which it leaves as they are.
+KEPT_BEFORE_THE_SORT = frozenset(
+    {"plan_initiative_context.fetch", *WRITE_READ_ROWS, *VIEWER_ROWS})
+
+#: The sentence each combined read's row gains, and where (DRE-9172).
+VIEWER_HALVES = {
+    "hygiene.linear": (
+        "Its two viewer reads, hygiene_green_light.pipeline_user and "
+        "hygiene_triage's pipeline_user, stay on Linear under DRE-9172 when the "
+        "rest moves."),
+    "linear_ops._fetch_thread": (
+        "Its viewer half, the viewer { id } it reads beside the card's comments, "
+        "stays on Linear under DRE-9172 when the card half moves, through viewer_id."),
+    "agent_task_snapshot._from_linear": (
+        "Its viewer half, the viewer { id } it reads beside the card, stays on "
+        "Linear under DRE-9172 when the card half moves, through linear_ops.viewer_id."),
+}
+
+
+def _sorted_row(caller: str) -> dict:
+    """The row DRE-9306's tables give `caller`: its class, its card, and its
+    reason — the four children rows' docstring reason first, then the sort's
+    sentence, then a viewer half, then the new-caller sentence."""
+    if caller in MOVING:
+        read, mover = MOVING[caller]
+        klass, card, sentence = "move", None, MOVE_SENTENCE.format(card=mover, read=read)
+    elif caller in KEPT_BY_NAME or caller in NEW_KEPT:
+        why = KEPT_BY_NAME.get(caller) or NEW_KEPT[caller]
+        klass, card, sentence = "kept", SORT_CARD, KEPT_SENTENCE.format(reason=why)
+    elif caller in WAITING:
+        klass, card, sentence = "move", None, WAIT_SENTENCE.format(reads=WAITING[caller])
+    else:
+        klass, card, sentence = "move", None, COPY_REASON.format(read=COPY_ROWS[caller])
+    parts = [CHILDREN_REASON] if caller in CHILDREN_ROWS else []
+    parts.append(sentence)
+    if caller in VIEWER_HALVES:
+        parts.append(VIEWER_HALVES[caller])
+    if clr.calls_into(caller):
+        parts.append(clr.NEW_CALLER_SENTENCE)
+    return {"caller": caller, "class": klass, "reason": " ".join(parts), "card": card}
+
+
+def _site_or_pending(sites: dict, caller: str):
+    """The scan's site, or for a pending row the function it names, or None
+    when the row names a function no file defines yet."""
+    if caller in sites:
+        return sites[caller]
+    path = "scripts/" + caller.split(".")[0] + ".py"
+    if not (ROOT / path).is_file():
+        return None
+    for node in ast.walk(ast.parse((ROOT / path).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.FunctionDef) and node.name == caller.split(".")[-1]:
+            return clr.Site(caller, path, node.lineno)
+    return None
+
+
+def _assert_pending_rows(out: str, sites: dict, rows: dict) -> None:
+    """Each row of `PENDING_ROWS` is pending while the scan finds no site of
+    its name, and listed once it does: never pending, counted kept where its
+    row is kept."""
+    found, listed, kept, pending, new, gone = summary(out)
+    assert (new, gone) == (0, 0), out
+    assert found == listed, out
+    lines = out.splitlines()
+    for caller in PENDING_ROWS:
+        assert caller in rows, caller
+        line = f"linear-reads-check: pending {caller}"
+        if caller in sites:
+            assert line not in lines, caller
+        else:
+            assert line in lines, caller
+    assert pending == sum(1 for caller in PENDING_ROWS if caller not in sites), out
+    assert kept == sum(1 for caller, row in rows.items()
+                       if row["class"] == "kept" and caller in sites), out
+
+
+def test_the_check_passes_on_this_branch_and_prints_its_summary():
+    code, out = run_check(ROOT)
+    assert code == 0, out
+    _assert_pending_rows(out, clr.scan(ROOT), _rows())
+
+
+def test_the_ledger_lists_every_site_the_scan_finds_and_nothing_else():
+    sites = clr.scan(ROOT)
+    rows = _rows()
+    assert set(rows) == set(sites) | {c for c in PENDING_ROWS if c not in sites}
+    assert set(PENDING_ROWS) <= set(rows)
+
+
+def test_the_sort_holds_the_134_move_rows_once_each():
+    tables = (MOVING, KEPT_BY_NAME, WAITING)
+    assert [len(t) for t in tables] == [40, 41, 53]
+    names = [caller for table in tables for caller in table]
+    assert len(set(names)) == 134
+    assert not set(names) & (set(NEW_KEPT) | set(COPY_ROWS) | KEPT_BEFORE_THE_SORT)
+    assert {read for read, _ in MOVING.values()} <= {
+        "board", "cards", "dependents", "search", "workflow-states"}
+    assert set(COPY_ROWS.values()) == {"board", "cards", "dependents", "search",
+                                       "workflow-states"}
+
+
+def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
+    for caller in [*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS]:
+        if caller in MOVING and caller not in rows:
+            continue  # its build card removed it with its read
+        assert rows.get(caller) == _sorted_row(caller), caller
+
+
+def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
+    sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
+    assert set(rows) - sorted_rows == KEPT_BEFORE_THE_SORT
+    assert len(KEPT_BEFORE_THE_SORT) == 11
+    for caller in KEPT_BEFORE_THE_SORT:
+        assert rows[caller]["class"] == "kept", caller
+        assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
+
+
+def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):
+    for caller in [*KEPT_BY_NAME, *NEW_KEPT]:
+        row = rows[caller]
+        assert (row["class"], row["card"]) == ("kept", SORT_CARD), caller
+        assert row["reason"].startswith("Kept on Linear by name: "), caller
+
+
+def test_every_waiting_row_names_the_console_reads_it_waits_for(rows):
+    for caller, reads in WAITING.items():
+        row = rows[caller]
+        assert (row["class"], row["card"]) == ("move", None), caller
+        sentence = WAIT_SENTENCE.format(reads=reads)
+        if row["reason"].startswith(clr.STAYS_MARK):
+            assert f". {sentence}" in row["reason"], caller
+        else:
+            assert row["reason"].startswith(sentence), caller
+        for read in reads.split("; "):
+            assert read in row["reason"], caller
+
+
+def test_every_moving_row_names_its_build_card_while_it_stands(rows):
+    for caller, (read, mover) in MOVING.items():
+        if caller not in rows:
+            continue
+        row = rows[caller]
+        assert (row["class"], row["card"]) == ("move", None), caller
+        assert row["reason"].startswith(MOVE_SENTENCE.format(card=mover, read=read)), caller
+
+
+def test_the_door_copy_rows_are_moves_with_no_card_and_the_cards_words(rows):
+    for caller, read in COPY_ROWS.items():
+        assert rows[caller] == {"caller": caller, "class": "move", "card": None,
+                                "reason": COPY_REASON.format(read=read)}, caller
+    assert COPY_REASON.format(read="cards") == (
+        "The read door's Linear copy of its cards read: a reader moved onto the door "
+        "reads Linear through it when the door cannot answer, and its run names that in "
+        "a read-fallback: line. DRE-9179 removes it with the fallback.")
+
+
+def test_no_row_is_kept_without_a_card_no_reason_is_empty_and_none_is_unsorted(rows):
+    for caller, row in rows.items():
+        assert set(row) == {"caller", "class", "reason", "card"}, caller
+        assert row["reason"].strip(), caller
+        assert row["class"] in ("move", "kept"), caller
+        if row["class"] == "kept":
+            assert row["card"], caller
+        assert clr.DEFAULT_REASON not in row["reason"], caller
+
+
+def test_every_row_carries_the_class_and_card_it_was_sorted_or_kept_with(rows):
+    for caller, row in rows.items():
+        if caller == "plan_initiative_context.fetch":
+            assert row == {"caller": caller, "class": "kept", "card": THIS_CARD,
+                           "reason": clr.KEPT_FETCH_REASON}
+        elif caller in WRITE_READ_ROWS:
+            assert (row["class"], row["card"]) == ("kept", WRITE_READ_CARD), caller
+        elif caller in VIEWER_ROWS:
+            assert (row["class"], row["card"]) == ("kept", VIEWER_CARD), caller
+        else:
+            expected = _sorted_row(caller)
+            assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller
+
+
+def test_a_writes_own_reads_are_kept_because_the_store_trails_linear():
+    # DRE-9171's six reads, as the scan names them: `_card_look`'s read is
+    # its inner `landed`. `_comment_look` reads through `_fetch_thread`, every
+    # thread read's site, so its row is pending until it sends its own.
+    sites = clr.scan(ROOT)
+    rows = _rows()
+    assert "linear_ops._card_look" not in sites
+    for caller in WRITE_READ_ROWS:
+        reason = rows[caller]["reason"]
+        assert reason.startswith(clr.stays_reason(ROOT, _site_or_pending(sites, caller))), caller
+        assert "store trails Linear" in reason, caller
+        assert ("decides a write" in reason) != ("confirms a write" in reason), caller
+        assert reason.endswith(" " + clr.NEW_CALLER_SENTENCE), caller
+
+
+def _assert_the_comment_look(rows: dict, sites: dict) -> None:
+    """Kept by name either way. While the scan finds no site of its name, its
+    reason says it reads through `_fetch_thread` and is pending; once the scan
+    finds one, it no longer calls itself pending."""
+    look = rows["linear_ops._comment_look"]
+    assert (look["class"], look["card"]) == ("kept", WRITE_READ_CARD)
+    if "linear_ops._comment_look" in sites:
+        assert "pending" not in look["reason"]
+    else:
+        assert "`_fetch_thread`" in look["reason"] and "`door=False`" in look["reason"]
+        assert "a read of its own under this name" in look["reason"]
+    if "linear_ops._fetch_thread" in rows:
+        assert rows["linear_ops._fetch_thread"]["class"] == "move"
+
+
+def test_the_comment_look_is_kept_by_name_though_it_reads_through_the_thread_site(rows):
+    # Part two moving `_fetch_thread` must leave the look a live read of its own.
+    _assert_the_comment_look(rows, clr.scan(ROOT))
+
+
+def test_a_keys_who_am_i_reads_are_kept_because_only_linear_can_say():
+    rows = _rows()
+    for caller in VIEWER_ROWS:
+        reason = rows[caller]["reason"]
+        assert "only Linear can say who a key is" in reason or \
+            "only Linear can say what a key has left" in reason, caller
+        assert "store holds the console's own key" in reason, caller
+    assert "what a key has left" in rows["planner_allowance.read"]["reason"]
+    # viewer_id keeps its docstring's opening and the sentence DRE-9164 ends it with.
+    viewer = rows["linear_ops.viewer_id"]["reason"]
+    assert viewer.startswith(
+        "It stays on Linear (DRE-8898): authorship is judged against this "
+        "process's own key, and the door's viewer is the console's. ")
+    assert viewer.endswith(" " + clr.NEW_CALLER_SENTENCE)
+
+
+def test_a_combined_reads_viewer_half_follows_the_sorts_sentence(rows):
+    for caller, sentence in VIEWER_HALVES.items():
+        if caller not in rows:
+            continue  # its build card removed it with its read
+        row = rows[caller]
+        assert (row["class"], row["card"]) == ("move", None), caller
+        opening = _sorted_row(caller)["reason"].split(" " + sentence)[0]
+        if caller == "agent_task_snapshot._from_linear":
+            expected = f"{opening} {sentence}"
+        else:
+            expected = f"{opening} {sentence} {clr.NEW_CALLER_SENTENCE}"
+        assert row["reason"] == expected, caller
+        assert opening.startswith(("Moves onto the read door under ",
+                                   "Waits for the console to serve ")), caller
+    assert "hygiene.linear" in rows
+    # Hygiene's two viewer reads ride on its one sender's row, never their own.
+    assert not any("pipeline_user" in caller for caller in rows)
+
+
+def test_kept_fetch_reason_is_the_cards_words():
+    assert clr.KEPT_FETCH_REASON == (
+        "Downloads an approved design file from Linear's upload host with the "
+        "pipeline's Linear key. The console's store holds no file bytes, so only "
+        "Linear can serve it.")
+
+
+#: The openings a row with no docstring reason may carry.
+SORT_OPENINGS = ("Moves onto the read door under ", "Kept on Linear by name: ",
+                 "Waits for the console to serve ",
+                 "The read door's Linear copy of its ")
+
+
+def test_every_reason_opens_with_its_docstring_reason_or_one_of_the_sorts(rows):
+    sites = clr.scan(ROOT)
+    stays = 0
+    for caller, row in rows.items():
+        if caller == "plan_initiative_context.fetch":
+            assert row["reason"] == clr.KEPT_FETCH_REASON
+            continue
+        site = _site_or_pending(sites, caller)
+        own = clr.stays_reason(ROOT, site) if site else None
+        if own:
+            stays += 1
+            assert own.startswith(clr.STAYS_MARK)
+            assert row["reason"].startswith(own), caller
+        else:
+            assert row["reason"].startswith(SORT_OPENINGS), caller
+    # get_issue, _clobbered_terminal_state, find_open, find_open_prefix,
+    # viewer_id, the four children reads, `landed` (the look `_card_look`
+    # returns) and the pending `_comment_look` carry the mark.
+    assert stays == 11
+    assert clr.DEFAULT_REASON == "Not yet moved to the door; part two of the switch-off decides."
+
+
+def test_rows_other_code_calls_end_with_the_new_caller_sentence_and_no_other_row_does(rows):
+    sentence = "A new caller of this function is not a new read site."
+    assert clr.NEW_CALLER_SENTENCE == sentence
+    for caller, row in rows.items():
+        if caller.startswith("linear_ops.") or caller == "hygiene.linear":
+            assert row["reason"].endswith(" " + sentence), caller
+            assert row["reason"].count(sentence) == 1, caller
+        else:
+            assert sentence not in row["reason"], caller
+    assert "hygiene.linear" in rows
+
+
+def test_a_linear_ops_row_without_a_docstring_reason_is_its_sentence_then_the_new_caller_one(rows):
+    for caller in ("linear_ops.comment_count", "linear_ops.lane_history",
+                   "linear_ops.add_label"):
+        if caller not in rows:
+            continue  # its build card removed it with its read
+        assert rows[caller]["reason"].endswith(
+            ". " + clr.NEW_CALLER_SENTENCE), caller
+        assert rows[caller]["reason"] == _sorted_row(caller)["reason"], caller
+    assert {"linear_ops.lane_history", "linear_ops.add_label"} <= set(rows)
+
+
+def test_the_ledger_names_the_shapes_the_card_names(rows):
+    for caller in NAMED_ROWS + ("plan_initiative_context.fetch",):
+        if caller in MOVING and caller not in rows:
+            continue  # its build card removed it with its read
+        assert caller in rows, caller
+
+
+def test_the_children_rows_say_the_store_holds_them_and_the_door_names_them_by_internal_id(rows):
+    for caller in CHILDREN_ROWS:
+        reason = rows[caller]["reason"]
+        assert reason.startswith(CHILDREN_REASON), caller
+        assert "store holds a card's children" in reason, caller
+        assert "the door names them by internal id" in reason, caller
+
+
+def test_the_ledgers_only_workflow_row_is_the_alarms_while_it_stands(rows):
+    assert [c for c in rows if "#" in c] in ([ALARM_ROW], [])
+    assert ALARM_ROW in MOVING
+
+
+def test_this_repos_workflows_hold_a_read_site_only_while_the_alarms_row_stands():
+    sites = clr.scan_workflows(ROOT)
+    expected = [(ALARM_ROW, ".github/workflows/alarm-repair.yml", 302)]
+    assert [(s.name, s.path, s.line) for s in sites] == (
+        expected if ALARM_ROW in _rows() else [])
+
+
+# ── transport 1: a call of gql / gql_paged, whatever it is read off ──────────
+
+
+def test_a_query_through_linear_ops_gql_is_a_site_and_a_mutation_is_not(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/reader.py": f"""
+            import linear_ops
+
+            def look(card):
+                return linear_ops.gql({QUERY}, {{"id": card}})
+
+            def archive(card):
+                return linear_ops.gql({MUTATION}, {{"id": card}})
+
+            def every_card():
+                return linear_ops.gql_paged("{{ issues {{ nodes {{ id }} }} }}")
+        """})
+    names = site_names(root)
+    assert {"reader.look", "reader.every_card"} <= names
+    assert "reader.archive" not in names
+
+
+def test_gql_or_linear_ops_gql_is_a_site(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/picker.py": f"""
+            import linear_ops
+
+            def block(card, *, gql=None):
+                return (gql or linear_ops.gql)({QUERY}, {{"id": card}})
+
+            def chosen(card, gql=None):
+                return (gql if gql else linear_ops.gql)({QUERY}, {{"id": card}})
+
+            def block_write(card, *, gql=None):
+                return (gql or linear_ops.gql)({MUTATION}, {{"id": card}})
+
+            def chosen_write(card, gql=None):
+                return (gql if gql else linear_ops.gql)({MUTATION}, {{"id": card}})
+        """})
+    names = site_names(root)
+    assert {"picker.block", "picker.chosen"} <= names
+    assert not {"picker.block_write", "picker.chosen_write"} & names
+
+
+SPELLINGS = {
+    "scripts/spellings.py": """
+        import linear_ops
+
+        def by_param(lops, card):
+            return lops.gql({doc}, {{"id": card}})
+
+        def by_ops(ops):
+            return ops.gql_paged({doc})
+
+        class Replacements:
+            def __init__(self, lops):
+                self.lops = lops
+
+            def _card(self, card):
+                return self.lops.gql({doc}, {{"id": card}})
+    """,
+    "scripts/aliased.py": """
+        import linear_ops as lops
+
+        def collect(card):
+            return lops.gql({doc}, {{"id": card}})
+    """,
+}
+
+
+def _spellings(doc: str) -> dict[str, str]:
+    return {k: v.replace("{doc}", doc).replace("{{", "{").replace("}}", "}")
+            for k, v in SPELLINGS.items()}
+
+
+def test_the_module_under_any_other_name_is_a_transport(tmp_path):
+    root = listed_repo(tmp_path)
+    write(root, _spellings(QUERY))
+    code, out = run_check(root)
+    assert code == 1, out
+    for name, rel in (("spellings.by_param", "scripts/spellings.py"),
+                      ("spellings.by_ops", "scripts/spellings.py"),
+                      ("spellings._card", "scripts/spellings.py"),
+                      ("aliased.collect", "scripts/aliased.py")):
+        assert re.search(rf"^linear-reads-check: new {re.escape(name)} — {rel}:\d+$", out, re.M), out
+    assert "Replacements" not in out
+
+
+def test_the_same_spellings_sending_a_mutation_are_not_sites(tmp_path):
+    root = tree(tmp_path, _spellings(MUTATION))
+    names = site_names(root)
+    assert not {n for n in names if n.split(".")[0] in ("spellings", "aliased")}
+
+
+def test_a_document_the_check_cannot_resolve_counts_as_a_read(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/handed.py": f"""
+            import linear_ops
+
+            def send(doc, variables=None):
+                return linear_ops.gql(doc, variables)
+
+            def built(n):
+                return linear_ops.gql(make_query(n))
+
+            def placeholder(op):
+                return linear_ops.gql(f"{{op}} {{{{ viewer {{{{ id }}}} }}}}")
+
+            WRITE = {MUTATION}
+            READ = {QUERY}
+
+            def constant_write(card):
+                return linear_ops.gql(WRITE, {{"id": card}})
+
+            def constant_read(card):
+                return linear_ops.gql(READ, {{"id": card}})
+
+            def local_write(card):
+                doc = {MUTATION}
+                return linear_ops.gql(doc, {{"id": card}})
+        """})
+    names = site_names(root)
+    assert {"handed.send", "handed.built", "handed.placeholder", "handed.constant_read"} <= names
+    assert not {"handed.constant_write", "handed.local_write"} & names
+
+
+#: Every spelling the critic sent on review of #1494 that the first scanner
+#: missed, plus their neighbors. `{doc}` is the document each one sends.
+RESOLVED_SPELLINGS = """
+    import functools
+    import subprocess
+    from functools import partial
+    from urllib.request import urlopen
+
+    import linear_ops
+    import linear_ops as lo
+    from linear_ops import gql as q
+    from linear_ops import gql_paged as pages
+
+    SEND = linear_ops.gql
+    HOST = "api.linear" + ".app"
+    URL = "https://" + HOST + "/graphql"
+
+    def aliased_import(card):
+        return q({doc}, {{"id": card}})
+
+    def aliased_paged():
+        return pages({doc})
+
+    def assigned_alias(card):
+        run = linear_ops.gql
+        return run({doc}, {{"id": card}})
+
+    def module_alias(card):
+        return SEND({doc}, {{"id": card}})
+
+    def default_alias(card, *, send=lo.gql_paged):
+        return send({doc}, {{"id": card}})
+
+    def partial_call():
+        return functools.partial(linear_ops.gql, {doc})()
+
+    def partial_bound(card):
+        ask = partial(lo.gql)
+        return ask({doc}, {{"id": card}})
+
+    def getattr_call(card):
+        return getattr(linear_ops, "gql")({doc}, {{"id": card}})
+
+    def subscript_call(card):
+        return vars(linear_ops)["gql_paged"]({doc}, {{"id": card}})
+"""
+
+
+def _resolved(doc: str) -> dict[str, str]:
+    return {"scripts/resolved.py": RESOLVED_SPELLINGS.replace("{doc}", doc)
+            .replace("{{", "{").replace("}}", "}")}
+
+
+RESOLVED_SITES = {f"resolved.{n}" for n in (
+    "aliased_import", "aliased_paged", "assigned_alias", "module_alias",
+    "default_alias", "partial_call", "partial_bound", "getattr_call",
+    "subscript_call")}
+
+
+def test_an_aliased_assigned_partial_or_getattr_transport_is_a_site(tmp_path):
+    names = site_names(tree(tmp_path, _resolved(QUERY)))
+    assert RESOLVED_SITES <= names, sorted(RESOLVED_SITES - names)
+
+
+def test_the_same_resolved_spellings_sending_a_mutation_are_not_sites(tmp_path):
+    names = site_names(tree(tmp_path, _resolved(MUTATION)))
+    assert not {n for n in names if n.startswith("resolved.")}, sorted(names)
+
+
+def test_an_aliased_import_is_refused_as_new_by_the_check(tmp_path):
+    root = listed_repo(tmp_path)
+    write(root, {"scripts/a.py": f"""
+        from linear_ops import gql as q
+
+        def peek():
+            return q({QUERY})
+    """})
+    code, out = run_check(root)
+    assert code == 1, out
+    assert re.search(r"^linear-reads-check: new a\.peek — scripts/a\.py:5$", out, re.M), out
+
+
+def test_a_getattr_off_linear_ops_by_a_name_the_check_cannot_read_is_a_site(tmp_path):
+    root = tree(tmp_path, {"scripts/dynamic.py": """
+        import linear_ops
+
+        def by_name(which, doc):
+            return getattr(linear_ops, which)(doc)
+
+        def door(lops):
+            via_door = getattr(lops, "card_via_door", None)
+            return via_door("DRE-1") if via_door else None
+    """})
+    names = site_names(root)
+    assert "dynamic.by_name" in names
+    assert "dynamic.door" not in names
+
+
+def test_anything_aimed_at_linears_host_is_a_site_however_it_is_sent(tmp_path):
+    root = tree(tmp_path, {"scripts/raw.py": """
+        import os
+        import subprocess
+        from urllib.request import urlopen
+
+        import linear_ops
+
+        HOST = "api.linear" + ".app"
+        URL = "https://api.linear.app/graphql"
+        _LINEAR_API_HOST = "api.linear.app"
+
+        def curl_literal():
+            return subprocess.run(["curl", "-s", "https://api.linear.app/graphql",
+                                   "-d", '{"query":"{ viewer { id } }"}'])
+
+        def curl_constant():
+            return subprocess.run(["curl", "-s", URL], check=True)
+
+        def curl_linear_ops_api():
+            return subprocess.check_output(["curl", "-s", linear_ops.API])
+
+        def shell():
+            return os.system("curl -s https://api.linear.app/graphql")
+
+        def built_host():
+            return urlopen("https://" + HOST + "/graphql")
+
+        def built_locally():
+            host = "api.linear" + ".app"
+            return urlopen(f"https://{host}/graphql")
+
+        def other_client(session):
+            return session.post("https://api.linear.app/graphql", json={})
+
+        def classify(line):
+            '''A log line naming api.linear.app is a Linear fault.'''
+            return _LINEAR_API_HOST in line
+
+        def elsewhere():
+            return subprocess.run(["curl", "-s", "https://example.com/graphql"])
+    """})
+    names = site_names(root)
+    expected = {f"raw.{n}" for n in (
+        "curl_literal", "curl_constant", "curl_linear_ops_api", "shell",
+        "built_host", "built_locally", "other_client")}
+    assert expected <= names, sorted(expected - names)
+    assert not {"raw.classify", "raw.elsewhere", "raw.<module>"} & names, sorted(names)
+    assert not {"linear_ops.<module>", "linear_ops._send"} & names
+
+
+def test_a_function_patched_in_as_gql_is_plumbing_and_a_closure_over_gql_is_a_site(tmp_path):
+    root = tree(tmp_path, {"scripts/seam.py": f"""
+        import linear_ops
+
+        def counting():
+            real = linear_ops.gql
+
+            def counted(query, variables=None):
+                return real(query, variables)
+
+            linear_ops.gql = counted
+            try:
+                return linear_ops.gql({QUERY})
+            finally:
+                linear_ops.gql = real
+
+        def forwarding():
+            real = linear_ops.gql
+
+            def forward(query):
+                return real(query)
+            return forward
+    """})
+    names = site_names(root)
+    assert {"seam.counting", "seam.forward"} <= names
+    assert not {"seam.counted", "seam.forwarding"} & names
+
+
+def test_a_message_naming_the_endpoint_by_its_constant_is_not_a_site_and_a_literal_is(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/linear_ops.py": FAKE_OPS + '''
+
+def _refusal():
+    return RuntimeError(f"linear error from {API}: refused, no request sent")
+''',
+        "scripts/loud.py": """
+            def complain():
+                raise RuntimeError("could not reach https://api.linear.app/graphql")
+        """})
+    names = site_names(root)
+    assert "linear_ops._refusal" not in names
+    assert "loud.complain" in names
+
+
+def test_an_inner_function_is_named_by_its_own_name(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/hygiene.py": """
+            def read_only_linear(gql):
+                def linear(query, variables=None):
+                    return gql(query, variables)
+                return linear
+        """})
+    names = site_names(root)
+    assert "hygiene.linear" in names
+    assert "hygiene.read_only_linear" not in names
+
+
+# ── transports 2 and 3: a request aimed at Linear, or carrying its key ───────
+
+
+def test_a_request_to_linear_ops_api_or_the_host_is_a_site(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/identities.py": """
+            import json
+            import urllib.request
+            from urllib.request import Request, urlopen
+
+            import linear_ops
+
+            VIEWER_QUERY = "{ viewer { id name admin } }"
+
+            def viewer_of(key):
+                payload = json.dumps({"query": VIEWER_QUERY}).encode()
+                req = urllib.request.Request(linear_ops.API, data=payload,
+                                             headers={"Authorization": key})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return json.loads(resp.read())
+
+            def by_host(key):
+                req = Request("https://api.linear.app/graphql", data=b"{}",
+                              headers={"Authorization": key})
+                return urlopen(req)
+
+            def elsewhere(key):
+                req = urllib.request.Request("https://example.com/graphql", data=b"{}",
+                                             headers={"Authorization": key})
+                return urllib.request.urlopen(req)
+        """})
+    names = site_names(root)
+    assert {"identities.viewer_of", "identities.by_host"} <= names
+    assert "identities.elsewhere" not in names
+    assert not {"linear_ops.gql", "linear_ops.gql_paged", "linear_ops._send"} & names
+
+
+def test_a_request_carrying_the_linear_key_is_a_site_whatever_its_url(tmp_path):
+    root = tree(tmp_path, {
+        "scripts/designs.py": """
+            import urllib.request
+
+            import linear_ops
+
+            def fetch_inline(url):
+                request = urllib.request.Request(
+                    url, headers={"Authorization": linear_ops.api_key()})
+                with urllib.request.urlopen(request, timeout=60) as resp:
+                    return resp.read()
+
+            def fetch(url, dest, *, opener=None):
+                key = linear_ops.api_key()
+                request = urllib.request.Request(url, headers={"Authorization": key})
+                opener = opener or urllib.request.build_opener().open
+                with opener(request, timeout=60) as resp:
+                    return resp.read()
+
+            def keyless(url):
+                request = urllib.request.Request(url)
+                with urllib.request.urlopen(request) as resp:
+                    return resp.read()
+        """})
+    names = site_names(root)
+    assert {"designs.fetch_inline", "designs.fetch"} <= names
+    assert "designs.keyless" not in names
+    assert "linear_ops._send" not in names
+
+
+# ── a new caller of a listed site ────────────────────────────────────────────
+
+
+def test_a_new_caller_of_a_listed_site_is_not_a_finding(tmp_path):
+    root = listed_repo(tmp_path, {
+        "scripts/hygiene.py": """
+            def read_only_linear(gql):
+                def linear(query, variables=None):
+                    return gql(query, variables)
+                return linear
+        """})
+    assert {"linear_ops.get_issue", "hygiene.linear"} <= site_names(root)
+    write(root, {
+        "scripts/new_reader.py": """
+            import linear_ops
+
+            def title(card):
+                return linear_ops.get_issue(card)["title"]
+        """,
+        "scripts/hygiene_new_leg.py": """
+            def check(ctx):
+                return ctx.linear("query { issues { nodes { id } } }")
+        """})
+    code, out = run_check(root)
+    assert code == 0, out
+    assert "linear-reads-check: new" not in out
+
+
+# ── which files the scan walks ───────────────────────────────────────────────
+
+
+def test_the_scan_walks_scripts_recursively_and_names_a_nested_file_by_its_path(tmp_path):
+    board = """
+        def board_states(gql):
+            return gql("query { workflowStates { nodes { id name } } }")
+    """
+    root = tree(tmp_path, {
+        "scripts/lane_contract.py": board,
+        "scripts/harness/scenarios/lane_contract.py": board,
+        # Never read: neither parses, so reading one would raise.
+        "scripts/__pycache__/stale.py": "def board_states(gql:\n",
+        "scripts/harness/__pycache__/stale.py": "def board_states(gql:\n",
+        "tests/test_reader.py": "def board_states(gql:\n",
+    }, with_ops=False)
+    assert site_names(root) == {"lane_contract.board_states",
+                                "harness.scenarios.lane_contract.board_states"}
+
+
+def test_a_nested_site_name_can_never_equal_a_top_level_one():
+    assert clr.module_name(Path("lane_contract.py")) == "lane_contract"
+    assert clr.module_name(Path("harness/scenarios/lane_contract.py")) == \
+        "harness.scenarios.lane_contract"
+
+
+# ── transport 6: a workflow step ─────────────────────────────────────────────
+
+WORKFLOW = """
+name: Throwaway
+on: push
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask Linear by hand
+        run: |
+          curl -s https://api.linear.app/graphql -d '{"query":"{ viewer { id } }"}'
+      - name: Inline read
+        run: |
+          python3 - <<'PY'
+          import linear_ops
+          print(linear_ops.gql("query { viewer { id } }"))
+          PY
+      - name: Inline write
+        run: |
+          python3 - <<'PY'
+          import linear_ops
+          linear_ops.gql("mutation { issueArchive(id: \\"x\\") { success } }")
+          PY
+      - name: Run a script
+        run: python3 scripts/linear_ops.py get DRE-1
+"""
+
+
+def test_a_workflow_run_block_that_talks_to_linear_is_a_site(tmp_path):
+    write(tmp_path, {".github/workflows/throwaway.yml": WORKFLOW})
+    sites = {s.name: s for s in clr.scan_workflows(tmp_path)}
+    assert set(sites) == {"throwaway.yml#sweep/Ask Linear by hand",
+                          "throwaway.yml#sweep/Inline read"}
+    assert sites["throwaway.yml#sweep/Ask Linear by hand"].path == \
+        ".github/workflows/throwaway.yml"
+    assert sites["throwaway.yml#sweep/Ask Linear by hand"].line == 10
+
+
+INLINE_WORKFLOW = """
+name: Inline
+on: push
+env:
+  LINEAR_GRAPHQL: https://api.linear.app/graphql
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    env:
+      ENDPOINT: https://api.linear.app/graphql
+    steps:
+      - name: Script step
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const r = await fetch("https://api.linear.app/graphql", {method: "POST"});
+      - name: Env-held URL
+        env:
+          URL: https://api.linear.app/graphql
+        run: |
+          curl -s "$URL" -d '{"query":"{ viewer { id } }"}'
+      - name: Elsewhere
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const r = await fetch("https://example.com/graphql");
+"""
+
+
+def test_a_workflow_step_talks_to_linear_through_with_or_env_too(tmp_path):
+    write(tmp_path, {".github/workflows/inline.yml": INLINE_WORKFLOW})
+    sites = {s.name: s for s in clr.scan_workflows(tmp_path)}
+    assert set(sites) == {"inline.yml#env", "inline.yml#sweep/env",
+                          "inline.yml#sweep/Script step",
+                          "inline.yml#sweep/Env-held URL"}
+    assert sites["inline.yml#sweep/Script step"].line == 16
+    assert sites["inline.yml#sweep/Env-held URL"].line == 19
+    assert sites["inline.yml#env"].line == 5
+    assert sites["inline.yml#sweep/env"].line == 10
+
+
+# ── the four ledger rules, over throwaway git repositories ───────────────────
+
+READER = f"""
+    import linear_ops
+
+    def look(card):
+        return linear_ops.gql({QUERY}, {{"id": card}})
+"""
+
+
+def feature(root: Path) -> None:
+    git(root, "checkout", "-q", "-b", "feature")
+
+
+def set_ledger(root: Path, names, kept=None) -> None:
+    (root / clr.LEDGER).write_text(ledger_text(names, kept))
+
+
+def test_a_row_added_beside_its_new_site_fails_as_new(tmp_path):
+    root = listed_repo(tmp_path)
+    feature(root)
+    write(root, {"scripts/reader.py": READER})
+    set_ledger(root, site_names(root))
+    commit_all(root)
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert re.search(r"^linear-reads-check: new reader\.look — scripts/reader\.py:5$", out, re.M)
+
+
+def test_a_row_alone_is_pending_and_the_site_lands_on_a_base_that_holds_it(tmp_path):
+    root = listed_repo(tmp_path)
+    feature(root)
+    set_ledger(root, site_names(root) | {"reader.look"})
+    commit_all(root, "the row alone")
+    code, out = run_check(root, "main")
+    assert code == 0, out
+    assert "linear-reads-check: pending reader.look" in out.splitlines()
+    assert summary(out)[3] == 1
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "-q", "--ff-only", "feature")
+    git(root, "checkout", "-q", "-b", "the-site")
+    write(root, {"scripts/reader.py": READER})
+    commit_all(root, "the site")
+    code, out = run_check(root, "main")
+    assert code == 0, out
+    assert summary(out)[3:] == (0, 0, 0)
+
+
+def test_a_rename_in_one_change_fails_as_new(tmp_path):
+    root = listed_repo(tmp_path, {"scripts/reader.py": READER})
+    feature(root)
+    write(root, {"scripts/reader.py": READER.replace("def look", "def peek")})
+    names = (site_names(root) - {"reader.look"}) | {"reader.peek"}
+    set_ledger(root, names)
+    commit_all(root, "rename")
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert re.search(r"^linear-reads-check: new reader\.peek — ", out, re.M)
+
+
+def test_deleting_a_site_with_its_row_passes_and_without_it_fails_as_gone(tmp_path):
+    root = listed_repo(tmp_path, {"scripts/reader.py": READER})
+    feature(root)
+    (root / "scripts" / "reader.py").unlink()
+    commit_all(root, "delete the site, keep the row")
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert "linear-reads-check: gone reader.look" in out.splitlines()
+    set_ledger(root, site_names(root))
+    commit_all(root, "and its row")
+    code, out = run_check(root, "main")
+    assert code == 0, out
+    assert summary(out)[5] == 0
+
+
+def test_removing_the_row_of_a_site_that_stays_fails_as_new(tmp_path):
+    root = listed_repo(tmp_path, {"scripts/reader.py": READER})
+    feature(root)
+    set_ledger(root, site_names(root) - {"reader.look"})
+    commit_all(root, "drop the row")
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert re.search(r"^linear-reads-check: new reader\.look — scripts/reader\.py:5$", out, re.M)
+
+
+def test_no_ledger_at_the_merge_base_is_judged_against_the_heads(tmp_path):
+    root = init_repo(tmp_path / "repo")
+    tree(root, {"scripts/reader.py": READER})
+    commit_all(root, "before the ledger")
+    base = git(root, "rev-parse", "HEAD").strip()
+    feature(root)
+    (root / "config").mkdir()
+    set_ledger(root, site_names(root))
+    commit_all(root, "the ledger")
+    code, out = run_check(root, "main")
+    assert code == 0, out
+    assert (f"linear-reads-check: no ledger at the merge base {base[:7]} — judged "
+            "against the head's ledger") in out.splitlines()
+
+
+def test_a_head_with_no_ledger_fails(tmp_path):
+    root = listed_repo(tmp_path)
+    feature(root)
+    (root / clr.LEDGER).unlink()
+    commit_all(root, "drop the ledger")
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert summary(out)
+
+
+@pytest.mark.parametrize("row", [
+    {"class": "kept", "card": None, "reason": "The store cannot serve it."},
+    {"class": "kept", "card": "DRE-1", "reason": ""},
+    {"class": "kept", "card": "DRE-1", "reason": "   "},
+])
+def test_a_kept_row_without_a_card_or_a_reason_fails(tmp_path, row):
+    root = listed_repo(tmp_path)
+    feature(root)
+    set_ledger(root, site_names(root), kept={"linear_ops.get_issue": row})
+    commit_all(root, "keep it")
+    code, out = run_check(root, "main")
+    assert code == 1, out
+    assert "linear-reads-check: invalid linear_ops.get_issue" in out
+
+
+def test_a_well_formed_kept_row_passes(tmp_path):
+    root = listed_repo(tmp_path)
+    feature(root)
+    set_ledger(root, site_names(root), kept={"linear_ops.get_issue": {
+        "class": "kept", "card": "DRE-1", "reason": "Decides a write."}})
+    commit_all(root, "keep it")
+    code, out = run_check(root, "main")
+    assert code == 0, out
+    assert summary(out)[2] == 1
+
+
+def test_with_no_base_the_merge_base_is_head(tmp_path):
+    root = listed_repo(tmp_path)
+    code, out = run_check(root)
+    assert code == 0, out
+    assert "no ledger at the merge base" not in out
+
+
+# ── a throwaway copy of this repo's scripts ──────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def real_copy(tmp_path_factory):
+    root = init_repo(tmp_path_factory.mktemp("real") / "repo")
+    shutil.copytree(ROOT / "scripts", root / "scripts",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / ".github" / "workflows", root / ".github" / "workflows")
+    (root / "config").mkdir()
+    shutil.copy(LEDGER, root / clr.LEDGER)
+    commit_all(root, "a copy of this repo's reads")
+    return root
+
+
+@pytest.fixture
+def scripts_copy(real_copy, tmp_path):
+    root = tmp_path / "copy"
+    shutil.copytree(real_copy, root)
+    return root
+
+
+@pytest.mark.parametrize("doc,expected", [(QUERY, 1), (MUTATION, 0)])
+def test_a_new_function_in_a_copy_of_the_scripts(scripts_copy, doc, expected):
+    write(scripts_copy, {"scripts/brand_new_reader.py": f"""
+        import linear_ops
+
+        def peek(card):
+            return linear_ops.gql({doc}, {{"id": card}})
+    """})
+    code, out = run_check(scripts_copy)
+    assert code == expected, out
+    new = [l for l in out.splitlines() if l.startswith("linear-reads-check: new ")]
+    if expected:
+        assert new == ["linear-reads-check: new brand_new_reader.peek — "
+                       "scripts/brand_new_reader.py:5"]
+    else:
+        assert new == []
+
+
+def test_a_new_caller_in_a_copy_of_the_scripts_is_not_a_finding(scripts_copy):
+    write(scripts_copy, {
+        "scripts/brand_new_caller.py": """
+            import linear_ops
+
+            def title(card):
+                return linear_ops.get_issue(card)["title"]
+        """,
+        "scripts/hygiene_brand_new.py": """
+            def leg(ctx):
+                return ctx.linear("query { issues { nodes { id } } }")
+        """})
+    code, out = run_check(scripts_copy)
+    assert code == 0, out
+    assert "linear-reads-check: new" not in out
+
+
+def _give_its_own_read(path: Path, function: str) -> None:
+    """Have `function` in `path` send Linear a read in its own body, right
+    after its docstring, as the card that lands its read will."""
+    text = path.read_text(encoding="utf-8")
+    node = next(n for n in ast.walk(ast.parse(text))
+                if isinstance(n, ast.FunctionDef) and n.name == function)
+    lines = text.splitlines(keepends=True)
+    indent = " " * node.body[0].col_offset
+    lines.insert(node.body[0].end_lineno, f'{indent}gql("query {{ viewer {{ id }} }}")\n')
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def test_the_comment_look_sending_its_own_read_is_listed_kept_and_no_longer_pending(
+        scripts_copy):
+    # DRE-9310 gives the look a read of its own and rewrites the one sentence
+    # of its reason that calls it pending; it edits no test in this file.
+    _give_its_own_read(scripts_copy / "scripts" / "linear_ops.py", "_comment_look")
+    ledger = scripts_copy / clr.LEDGER
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    for row in data["reads"]:
+        if row["caller"] == "linear_ops._comment_look":
+            assert LOOK_PENDING_SENTENCE in row["reason"]
+            row["reason"] = row["reason"].replace(LOOK_PENDING_SENTENCE, LOOK_OWN_READ_SENTENCE)
+    ledger.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    code, out = run_check(scripts_copy)
+    assert code == 0, out
+    sites = clr.scan(scripts_copy)
+    rows = _rows(ledger)
+    assert "linear_ops._comment_look" in sites
+    assert "linear-reads-check: pending linear_ops._comment_look" not in out.splitlines()
+    _assert_pending_rows(out, sites, rows)
+    _assert_the_comment_look(rows, sites)
+
+
+def test_the_sweeps_two_kept_reads_landing_are_listed_kept_and_no_longer_pending(scripts_copy):
+    # DRE-9308 gives each read the function its row names; it edits no test here.
+    with (scripts_copy / "scripts" / "reconcile.py").open("a", encoding="utf-8") as f:
+        f.write(textwrap.dedent('''
+
+
+            def _live_queued_card(identifier):
+                return linear_ops.gql("query($id: String!) { issue(id: $id) { id } }",
+                                      {"id": identifier})
+
+
+            def _unrouted_watchdog_cards():
+                return linear_ops.gql_paged("query { issues { nodes { id } } }")
+        '''))
+    code, out = run_check(scripts_copy)
+    assert code == 0, out
+    sites = clr.scan(scripts_copy)
+    assert set(NEW_KEPT) <= set(sites)
+    for caller in NEW_KEPT:
+        assert f"linear-reads-check: pending {caller}" not in out.splitlines()
+    _assert_pending_rows(out, sites, _rows(scripts_copy / clr.LEDGER))
+
+
+# ── the CI job ───────────────────────────────────────────────────────────────
+
+
+def _job() -> dict:
+    jobs = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))["jobs"]
+    assert "linear-reads-check" in jobs
+    return jobs["linear-reads-check"]
+
+
+def test_the_job_is_named_unnarrowed_and_carries_no_job_level_if():
+    job = _job()
+    assert job["name"] == "linear reads check"
+    assert "if" not in job
+    assert "continue-on-error" not in job
+    for step in job["steps"]:
+        assert "if" not in step and "continue-on-error" not in step, step
+
+
+def test_the_job_checks_out_full_history():
+    checkout = [s for s in _job()["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkout) == 1
+    assert checkout[0]["with"]["fetch-depth"] == 0
+
+
+def test_the_job_passes_base_only_on_a_pull_request_through_env():
+    runs = [s for s in _job()["steps"] if "check_linear_reads.py" in str(s.get("run", ""))]
+    assert len(runs) == 1
+    step = runs[0]
+    assert step["env"]["BASE_REF"] == "${{ github.base_ref }}"
+    run = step["run"]
+    assert "${{" not in run
+    assert re.search(r'if \[ -n "\$BASE_REF" \]', run)
+    assert '--base "origin/$BASE_REF"' in run
+    assert re.search(r"^\s*python3 scripts/check_linear_reads\.py\s*$", run, re.M)
+
+
+def test_the_jobs_comment_says_the_gate_the_runs_that_refuse_nothing_and_the_scope():
+    text = TESTS_YML.read_text(encoding="utf-8")
+    at = text.index("  linear-reads-check:")
+    comment = []
+    for line in reversed(text[:at].splitlines()):
+        if not line.strip().startswith("#"):
+            break
+        comment.append(line.strip().lstrip("#").strip())
+    said = " ".join(reversed(comment))
+    assert "pull-request run is the gate" in said
+    assert "refuse nothing" in said
+    assert "this repo alone" in said
+
+
+# ── proof reach and the docstring ────────────────────────────────────────────
+
+
+def test_proof_reach_declares_the_tag():
+    lines = json.loads(PROOF_REACH.read_text(encoding="utf-8"))["log_lines"]
+    rows = [r for r in lines if r["tag"] == "linear-reads-check:"]
+    assert len(rows) == 1
+    assert rows[0]["printed_by"] == "scripts/check_linear_reads.py"
+    assert rows[0]["constant"] == "TAG"
+    assert clr.TAG == "linear-reads-check:"
+
+
+def test_the_module_docstring_says_what_the_card_asks():
+    doc = " ".join(clr.__doc__.split())
+    for phrase in (
+        "innermost function or method",
+        "`groom_verify._card`",
+        "`hygiene.linear`",
+        "`lops`", "`ops`", "`self.lops`",
+        "`plan_initiative_context.fetch`",
+        "`api_key()`",
+        "plumbing is not a site",
+        "`<workflow file>#<job id>/<step name>`",
+        "`__pycache__` skipped",
+        "`harness.scenarios.lane_contract.board_states`",
+        "SCOPE: THIS REPO ALONE",
+        "agent-bureau's scripts and workflows are not scanned",
+        "A NEW CALLER OF A LISTED SITE IS NOT A FINDING",
+        "A Linear write is allowed",
+        "THE LEDGER IS READ AT THE MERGE BASE",
+        "Listed.", "Pending.", "Gone.", "No ledger at the merge base",
+    ):
+        assert phrase in doc, phrase

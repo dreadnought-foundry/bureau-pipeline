@@ -440,33 +440,261 @@ class TestAShortRead:
 
 # ── the door down ────────────────────────────────────────────────────────────
 
+#: The door's answer on every run from 2026-11-22 to 2026-12-01 (DRE-9460).
+REFUSED = pipeline_notice.DoorMissed(
+    "http-403", '{"error":{"code":"WORKFLOW_REFUSED","message":"This workflow '
+    'may not raise console notices."}}')
+LABELS = ["repo:bureau-pipeline", "agent:ops", "no-code"]
 
-class TestTheDoorDown:
-    def test_an_unreachable_door_is_lost_and_files_nothing(self, door, filed, capsys):
-        door(pipeline_notice.DoorMissed("unreachable", "connection refused"))
+
+class Filing:
+    """`linear_ops.find_open` and `create_card` over the board: a card the
+    fallback creates lands on the board in its lane, so the next run's search
+    finds it, and its description and thread read off the board. Comments go
+    through the board's own `cmd_comment`."""
+
+    def __init__(self, board: TriageRepairBoard):
+        self.board = board
+        self.searches: list[str] = []
+        self.created: list[dict] = []
+
+    def find_open(self, title):
+        self.searches.append(title)
+        return next((c.identifier for c in self.board.cards.values()
+                     if c.title == title and c.lane not in ("Done", "Canceled")), None)
+
+    def create_card(self, title, description, *, repo_slug, labels=(), lane="Planning"):
+        ident = f"DRE-{9500 + len(self.created)}"
+        self.created.append({"identifier": ident, "title": title,
+                             "description": description, "repo_slug": repo_slug,
+                             "labels": list(labels), "lane": lane})
+        card = self.board.add(ident, lane=lane, labels=tuple(labels),
+                              description=description, title=title)
+        card.comments = []
+        return {"identifier": ident, "url": f"https://linear.app/x/{ident}"}
+
+    def comments(self, ident: str) -> list[str]:
+        return [body for kind, card, body in self.board.events
+                if kind == "comment" and card == ident]
+
+
+@pytest.fixture
+def filing(monkeypatch):
+    def install(board):
+        fake = Filing(board)
+        monkeypatch.setattr(linear_ops, "find_open", fake.find_open)
+        monkeypatch.setattr(linear_ops, "create_card", fake.create_card)
+        return fake
+    return install
+
+
+def _listed_lines(text: str) -> list[str]:
+    return [ln.split(" — ", 1)[0] for ln in text.splitlines()
+            if re.match(r"^DRE-\d+ — ", ln)]
+
+
+class TestTheDoorRefuses:
+    """The door refused every raise from 2026-11-22 to 2026-12-01, and the
+    alert reached nobody (DRE-9460). A refused raise now files ONE card for
+    the operator, and comments on it only when the list changes."""
+
+    def test_a_refused_raise_files_one_card_for_the_operator(
+            self, door, filing, capsys):
+        # The body the console alert carries when the door takes it.
+        taken = door("raised")
+        run(five_card_board())
+        alert = taken.payloads[0]["body"]
+        capsys.readouterr()
+
+        door(REFUSED)
         board = five_card_board()
+        fake = filing(board)
         assert run(board) == 0
-        assert filed == []
-        assert board.events == []
+        [card] = fake.created
+        assert card["title"] == TITLE
+        assert card["lane"] == pipeline_notice.DEFAULT_LANE
+        assert card["labels"] == LABELS
+        assert card["repo_slug"] == "bureau-pipeline"
+        assert fake.searches == [TITLE]
+        # the same per-card lines the console alert would have carried
+        assert card["description"].startswith(alert + "\n\n")
+        assert _listed_lines(card["description"]) == ["DRE-101", "DRE-102", "DRE-104"]
+        assert "WORKFLOW_REFUSED" in card["description"]
         out = capsys.readouterr().out
         assert closing(out) == ("triage-unrepaired: 3 card(s) listed · complete=yes · "
-                                "outcome=lost")
-        assert f"pipeline-notice: lost unreachable kind={KIND}" in out.splitlines()
+                                "outcome=fallback-card")
+        assert (f"pipeline-notice: fallback-card http-403 kind={KIND} card=DRE-9500"
+                in out.splitlines())
 
-    def test_the_raise_is_handed_no_fallback(self, monkeypatch):
+    @pytest.mark.parametrize("missed", [
+        pipeline_notice.DoorMissed("unreachable", "connection refused"),
+        pipeline_notice.DoorMissed("no-token", "no ACTIONS_ID_TOKEN_REQUEST_URL"),
+        pipeline_notice.DoorMissed("no-url", "BUREAU_READ_URL is not set"),
+    ])
+    def test_a_door_that_cannot_be_reached_files_the_same_card(
+            self, door, filing, capsys, missed):
+        door(missed)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        assert [c["title"] for c in fake.created] == [TITLE]
+        assert closing(capsys.readouterr().out).endswith("outcome=fallback-card")
+
+    def test_an_unchanged_list_posts_nothing(self, door, filing, capsys):
+        door(REFUSED, REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        capsys.readouterr()
+        # The second run reads the card's description: the same three cards.
+        assert run(board, NOW + 15 * H / 60) == 0
+        assert len(fake.created) == 1
+        assert fake.comments("DRE-9500") == []
+        out = capsys.readouterr().out
+        assert closing(out) == ("triage-unrepaired: 3 card(s) listed · complete=yes · "
+                                "outcome=fallback-unchanged")
+        assert (f"pipeline-notice: fallback-unchanged http-403 kind={KIND} card=DRE-9500"
+                in out.splitlines())
+        # The clock moved; the cards did not. Still nothing on a third run.
+        run(board, NOW + 45 * H / 60)
+        assert fake.comments("DRE-9500") == [] and len(fake.created) == 1
+
+    def test_a_card_added_to_the_list_posts_one_comment(self, door, filing, capsys):
+        door(REFUSED, REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.cards["DRE-105"].comments.append(Comment(
+            _receipt(triage_repair.unrepairable_body("nothing a rewrite changes")),
+            _at(NOW + 5 * H / 60), FLEET_USER))
+        capsys.readouterr()
+        run(board, NOW + 15 * H / 60)
+        [comment] = fake.comments("DRE-9500")
+        assert _listed_lines(comment) == ["DRE-101", "DRE-102", "DRE-104", "DRE-105"]
+        assert closing(capsys.readouterr().out).endswith("outcome=fallback-card")
+        # The comment is now the newest entry, and it names the same four.
+        run(board, NOW + 30 * H / 60)
+        assert len(fake.comments("DRE-9500")) == 1
+        assert len(fake.created) == 1
+
+    def test_a_card_gone_from_the_list_posts_one_comment(self, door, filing, capsys):
+        door(REFUSED, REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.move("DRE-102", "Planning")
+        run(board, NOW + 15 * H / 60)
+        [comment] = fake.comments("DRE-9500")
+        assert _listed_lines(comment) == ["DRE-101", "DRE-104"]
+        run(board, NOW + 30 * H / 60)
+        assert len(fake.comments("DRE-9500")) == 1
+
+    def test_only_the_pipelines_own_list_is_read_off_the_card(self, door, filing):
+        """A comment carrying no door note — a person's, or a pipeline one
+        that is not this list (a routing verdict) — names no list, and the
+        description still decides. The authorship half of the guard is
+        `test_a_persons_comment_carrying_the_list_is_not_read`."""
+        door(REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        fallback = board.cards["DRE-9500"]
+        fallback.comments.append(Comment("DRE-101 — only this one", _at(NOW), PERSON_USER))
+        fallback.comments.append(Comment(
+            "🧭 routing-verdict: OPERATOR — DRE-777 — not a list", _at(NOW), FLEET_USER))
+        run(board, NOW + 15 * H / 60)
+        assert fake.comments("DRE-9500") == []
+
+    def test_the_newest_of_two_lists_decides(self, door, filing, capsys):
+        """Two changes leave two lists on the card. The newest names this
+        run's cards, the older one does not: nothing is posted. Read oldest
+        first, the card would be commented on every 15 minutes."""
+        door(REFUSED, REFUSED, REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.move("DRE-104", "Planning")
+        run(board, NOW + 15 * H / 60)
+        board.cards["DRE-105"].comments.append(Comment(
+            _receipt(triage_repair.unrepairable_body("nothing a rewrite changes")),
+            _at(NOW + 20 * H / 60), FLEET_USER))
+        run(board, NOW + 30 * H / 60)
+        older, newer = fake.comments("DRE-9500")
+        assert _listed_lines(older) == ["DRE-101", "DRE-102"]
+        assert _listed_lines(newer) == ["DRE-101", "DRE-102", "DRE-105"]
+        capsys.readouterr()
+        run(board, NOW + 45 * H / 60)
+        assert len(fake.comments("DRE-9500")) == 2
+        assert closing(capsys.readouterr().out).endswith("outcome=fallback-unchanged")
+
+    def test_a_persons_comment_carrying_the_list_is_not_read(self, door, filing):
+        """A comment from anyone outside the fleet that carries the door note
+        and names exactly this run's cards does not stand for the pipeline's
+        list: the card is still commented on when its list changes."""
+        door(REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.move("DRE-102", "Planning")
+        forged = (f"DRE-101 — a — b\nDRE-104 — c — d\n\n"
+                  f"{pipeline_notice.DOOR_NOTE}http-403)._")
+        assert triage_unrepaired.named(forged) == {"DRE-101", "DRE-104"}
+        board.cards["DRE-9500"].comments.append(Comment(forged, _at(NOW), PERSON_USER))
+        run(board, NOW + 15 * H / 60)
+        [comment] = fake.comments("DRE-9500")
+        assert _listed_lines(comment) == ["DRE-101", "DRE-104"]
+
+    def test_a_card_that_cannot_be_read_is_commented_on(
+            self, door, filing, capsys, monkeypatch):
+        door(REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        real = board.comment_records
+
+        def records(identifier, *, whole_thread=False):
+            if identifier == "DRE-9500":
+                raise linear_ops.LinearError("the thread read timed out")
+            return real(identifier, whole_thread=whole_thread)
+        board.comment_records = records
+        run(board, NOW + 15 * H / 60)
+        assert len(fake.comments("DRE-9500")) == 1
+
+    def test_a_failed_search_files_nothing_and_is_lost(self, door, capsys, monkeypatch):
+        door(REFUSED)
+
+        def down(title):
+            raise linear_ops.LinearError("search answered 500")
+        monkeypatch.setattr(linear_ops, "find_open", down)
+        monkeypatch.setattr(linear_ops, "create_card",
+                            lambda *a, **k: pytest.fail("a card was filed"))
+        board = five_card_board()
+        run(board)
+        assert board.events == []
+        out = capsys.readouterr().out
+        assert closing(out).endswith("outcome=lost")
+        assert f"pipeline-notice: lost search-failed kind={KIND}" in out.splitlines()
+
+    def test_the_raise_is_handed_the_operators_fallback(self, monkeypatch):
         calls = []
         monkeypatch.setattr(pipeline_notice, "raise_notice",
                             lambda key, **kw: calls.append((key, kw)) or "raised")
         run(five_card_board())
         [(key, kw)] = calls
         assert key == KEY
-        assert kw.get("fallback") is None
+        fallback = kw["fallback"]
+        assert fallback.title == TITLE
+        assert fallback.lane == pipeline_notice.DEFAULT_LANE
+        assert list(fallback.labels) == LABELS
+        assert fallback.dedupe_prefix is None
+        assert callable(fallback.unchanged)
 
-    def test_a_refused_resolve_is_named(self, door, capsys):
+    def test_a_refused_resolve_is_named_and_files_nothing(self, door, filed, capsys):
         door(pipeline_notice.DoorMissed("http-503", "down"))
         board = TriageRepairBoard()
         run(board)
         assert closing(capsys.readouterr().out).endswith("outcome=resolve-refused")
+        assert filed == []
 
     def test_a_client_that_throws_never_throws_out_of_the_run(self, monkeypatch, capsys):
         def boom(*a, **k):
@@ -476,10 +704,131 @@ class TestTheDoorDown:
         assert closing(capsys.readouterr().out).endswith("outcome=lost")
 
 
+class TestTheDoorsOwnPathsFileNothing:
+    """The door's own answers are unchanged, and none of them files, searches
+    for or comments on a fallback card."""
+
+    @pytest.mark.parametrize("answer", ["raised", "repeat"])
+    def test_a_raise_the_door_takes_files_nothing(self, door, filed, capsys, answer):
+        door(answer)
+        board = five_card_board()
+        run(board)
+        assert filed == []
+        assert board.events == []
+        assert closing(capsys.readouterr().out).endswith(f"outcome={answer}")
+
+    def test_a_complete_read_listing_nothing_resolves_and_files_nothing(
+            self, door, filed, capsys):
+        d = door("resolved")
+        board = TriageRepairBoard()
+        _place(board, "DRE-301", arrived=NOW - 5 * H, comments=[(PARK_NOTE, NOW - 5 * H)])
+        run(board)
+        assert d.payloads == [{"action": "resolve", "notice": KEY}]
+        assert filed == []
+        assert board.events == []
+
+    def test_a_short_read_listing_nothing_calls_no_door_and_files_nothing(
+            self, door, filed, capsys):
+        d = door()
+        board = TriageRepairBoard()
+        _place(board, "DRE-302", arrived=NOW - 5 * H)
+        _unreadable(board, "DRE-302")
+        run(board)
+        assert d.payloads == []
+        assert filed == []
+        assert closing(capsys.readouterr().out).endswith("outcome=unread")
+
+
+# ── DRE-9279: a fix-dispute card the repair gave up on ───────────────────────
+
+
+def _fix_dispute_why() -> str:
+    table = json.loads((ROOT / "config" / "triage-repair.json").read_text(encoding="utf-8"))
+    [row] = [r for r in table["rows"] if r["marker"].get("hold") == "fix-dispute"]
+    assert row["repair"] == "none"
+    return row["why"]
+
+
+class TestTheFixDisputeCard:
+    """DRE-9279: held `fix-dispute` by agent-fix.yml's Report step at
+    2026-11-22 11:43 AM PT, taken by the repair at 1:51 PM PT, answered
+    `unrepairable` at once — and then listed on every run while the door
+    refused, reaching nobody until the CEO's decision on 2026-11-30."""
+
+    ARRIVED = datetime(2026, 11, 22, 19, 43, tzinfo=UTC)   # 11:43 AM PT
+    TAKEN = datetime(2026, 11, 22, 21, 51, tzinfo=UTC)     # 1:51 PM PT
+    LATER = datetime(2026, 11, 23, 16, 0, tzinfo=UTC)
+
+    def _board(self) -> TriageRepairBoard:
+        board = TriageRepairBoard()
+        _place(board, "DRE-9279", arrived=self.ARRIVED,
+               title="deltasolv: the fix agent disagreed with the reviewer",
+               comments=[
+                   (_stamp("fix-dispute", SHA, ".github/workflows/agent-fix.yml"),
+                    self.ARRIVED),
+                   (_receipt(triage_repair.started_body("the card", bound=False)),
+                    self.TAKEN),
+                   (_receipt(triage_repair.unrepairable_body(_fix_dispute_why())),
+                    self.TAKEN + timedelta(minutes=1)),
+               ])
+        return board
+
+    def test_it_is_listed(self, door, capsys):
+        d = door("raised")
+        run(self._board(), self.LATER)
+        [line] = d.payloads[0]["body"].splitlines()
+        assert line.startswith("DRE-9279 — deltasolv: the fix agent disagreed with the "
+                               "reviewer — parked: held fix-dispute — repair: 🩹 "
+                               "triage-repair: unrepairable — ")
+        assert ("triage-unrepaired: DRE-9279 unrepairable in Triage since "
+                "2026-11-22 11:43 PT") in tagged(capsys.readouterr().out)
+
+    def test_with_the_door_refusing_it_reaches_the_fallback_card(
+            self, door, filing, capsys):
+        door(REFUSED)
+        board = self._board()
+        fake = filing(board)
+        run(board, self.LATER)
+        [card] = fake.created
+        assert card["title"] == TITLE and card["labels"] == LABELS
+        assert _listed_lines(card["description"]) == ["DRE-9279"]
+        assert "parked: held fix-dispute" in card["description"]
+        assert "triage-repair: unrepairable" in card["description"]
+        assert closing(capsys.readouterr().out) == (
+            "triage-unrepaired: 1 card(s) listed · complete=yes · outcome=fallback-card")
+
+
 # ── the declarations ─────────────────────────────────────────────────────────
 
 
+NOTICE_WRITERS_REASON = (
+    "a new notice (DRE-8609) — closed by the writer on the first complete Triage "
+    "Repair run that lists no card; since DRE-9460 a raise the console door does not "
+    "take files one fallback card, `Triage cards the repair could not fix`, in "
+    "Planning for the operator (`agent:ops`, `no-code`), commented on only when its "
+    "list of cards changes, because the door refused every raise from 2026-11-22 to "
+    "2026-12-01 and the list reached nobody")
+
+
 class TestTheDeclarations:
+    def test_every_outcome_word_is_declared_in_proof_reach(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
+        [row] = [e for e in doc["log_lines"] if e["tag"] == "triage-unrepaired:"]
+        words = triage_unrepaired.OUTCOME_WORDS
+        assert set(pipeline_notice.OUTCOMES) <= set(words)
+        assert {"fallback-card", "fallback-unchanged", "lost", "resolve-refused",
+                "unread"} <= set(words)
+        for word in words:
+            assert f"`{word}`" in row["when"], word
+
+    def test_the_module_says_when_it_files_a_fallback_card(self):
+        doc = triage_unrepaired.__doc__
+        flat = " ".join(doc.split())
+        assert "files no fallback card" not in flat
+        assert "It files no fallback" not in flat
+        assert "2026-11-22" in flat and "2026-12-01" in flat
+        assert "WORKFLOW_REFUSED" in flat
+
     def test_the_notice_writers_row(self):
         rows = {r["id"]: r for r in notice_writers.load()}
         assert rows["triage-unrepaired"] == {
@@ -489,9 +838,7 @@ class TestTheDeclarations:
             "title": TITLE,
             "disposition": "notice",
             "notice_key": KEY,
-            "reason": ("a new notice (DRE-8609) — closed by the writer on the first "
-                       "complete Triage Repair run that lists no card; it files no "
-                       "fallback card"),
+            "reason": NOTICE_WRITERS_REASON,
         }
 
     def test_notice_writers_check_passes(self):

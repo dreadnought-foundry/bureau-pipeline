@@ -17,7 +17,7 @@
     "review-cap-spent": {
       "lifts": "new-head",
       "why": "The review re-triggers were spent on one head; a pushed fix is a new head the review runs on again.",
-      "lift_sends": "Green Light to In Review"
+      "lift_sends": "nothing moves: the sweep holds the card In Review for the operator (DRE-9459), the lane the review resumes in; a card parked before that goes Green Light to In Review"
     },
     "dead-run-cap": {
       "lifts": "unpark-marker",
@@ -147,13 +147,13 @@
       "file": "scripts/reconcile.py",
       "scope": "hand_review_nudge_to_person",
       "anchor": "REVIEW_NUDGE_CAP_KEY",
-      "note": "The review lane's nudge cap is spent on this head; the card stays In Review with the label.",
+      "note": "The review lane's nudge cap is spent on this head; the card is held In Review for the operator with the label, and nothing moves on the lift (DRE-9459). A card parked in Green Light before DRE-9459 still goes Green Light to In Review on a new head.",
       "reasons": [
         {
           "reason": "review-cap-spent",
           "lifts": "new-head",
           "tried_first": {
-            "step": "Three review re-triggers on the head (REVIEW_NUDGE_CAP), then the evidence-built Green Light question, which lands with DRE-6181.",
+            "step": "Three review re-triggers on the head (REVIEW_NUDGE_CAP), then the evidence-built question for the operator, on the card and as a blocker on the pull request (DRE-6181, DRE-9459).",
             "receipt": "review-nudge-cap"
           }
         }

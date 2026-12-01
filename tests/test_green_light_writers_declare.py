@@ -15,9 +15,9 @@ contract's grammar — and the kind of each is the one its `arrivals` record
 declares. No count of writers is kept here. Each discovered unit whose kind is
 a decision kind, and each discovered unit no record declares, must have a case
 in `CASES`, keyed by its unit name; one with none FAILS NAMING IT. So a writer
-added later — DRE-6181's review-cap park, `reconcile.py#hand_review_nudge_to_person`,
-is the next one expected — fails here by name until its card adds one entry
-under that name, and touches no other.
+added later fails here by name until its card adds one entry under that name,
+and touches no other — as DRE-6181's review-cap park did, whose entry left
+again with DRE-9459, when the cap stopped writing Green Light.
 
 The kinds are read off `green_light_rows.kinds()`, the contract's vocabulary,
 and every one of them is classified below: held to the lines, or excluded
@@ -62,7 +62,7 @@ import green_light_rows  # noqa: E402
 import lane_contract  # noqa: E402
 import medic_next_step  # noqa: E402
 import planning_escalation  # noqa: E402
-import review_cap_question  # noqa: E402
+import review_too_large  # noqa: E402
 import step_shell  # noqa: E402
 from test_no_unplanned_ready_lane_writer import _Staged  # noqa: E402
 
@@ -235,22 +235,14 @@ def _code_owner_note() -> None:
     assert esc.recommendation is not None
 
 
-def _review_cap_question() -> None:
-    """`reconcile.py#hand_review_nudge_to_person` (DRE-6181): the sweep's park
-    on a spent review budget posts `review_cap_question.compose` over the
-    evidence it holds — here a merge-gate budget, the gate's hold note
-    quoted, and a review budget with no verdict on the head."""
-    head = "4f1c0de9a2b7e6d5c4b3a2918070605040302010"
-    base = dict(card="DRE-6181", pr_number=812, head=head, spent=3, hours=6.25,
-                cap=3)
-    for evidence in (
-        dict(tag=review_cap_question.GATE_NUDGE_KEY, critic="APPROVE",
-             verifier="FAIL", gate_note_line=f"⏸️ Merge gate: declined @{head} "
-             "— required check tests concluded failure"),
-        dict(tag=review_cap_question.REVIEW_NUDGE_KEY, critic="none",
-             verifier="none", gate_note_line=None),
-    ):
-        esc = assert_declares_the_lines(review_cap_question.compose(**base, **evidence))
+def _review_too_large_question() -> None:
+    """`reconcile.py#_report_review_too_large` (DRE-9328): the sweep's park on
+    a pull request the critic declined to review for size posts
+    `review_too_large.question` — with the measured size, and with none read."""
+    head = "3b11dec6" + "4f" * 16
+    for size in ("80 files, 84,730 changed lines", ""):
+        esc = assert_declares_the_lines(review_too_large.question(
+            card="DRE-9278", number=10, sha=head, size=size))
         assert esc.recommendation is not None
 
 
@@ -410,7 +402,7 @@ def _fix_design_question() -> None:
 CASES = {
     "planning_escalation.py#escalate": _question_notes,
     "code_owner_hold.py#park": _code_owner_note,
-    "reconcile.py#hand_review_nudge_to_person": _review_cap_question,
+    "reconcile.py#_report_review_too_large": _review_too_large_question,
     "reconcile.py#ask_epic_growth_question": _epic_growth_question,
     "blocker_ask.py#resolve": _blocker_ask_question,
     "agent-task.yml#Report result to Linear":

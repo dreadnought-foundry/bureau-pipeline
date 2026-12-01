@@ -22,13 +22,13 @@ This page is the version of that file a person reads.
 | `HYGIENE_LIVE` | `hygiene.yml`, `Decide dry run` | The scheduled hygiene run writes to the board. |
 | `TRIAGE_REPAIR_LIVE` | `triage-repair.yml`, `Decide dry run` | The scheduled Triage Repair run claims parked cards and has the planner repair them. |
 | `ALARM_REPAIR_LIVE` | `alarm-repair.yml`, `Decide dry run` | The scheduled Alarm Repair claims console alerts open for 2 hours and has an agent make one repair attempt on each alert's card. |
-| `OPERATOR_AGENT_LIVE` | `operator-agent.yml`, `Decide dry run` | The scheduled Operator Agent run posts a receipt on each card it routes studio, ceo or done-already and makes that outcome's write. |
-| `OPERATOR_AGENT_DO_LIVE` | `operator-agent.yml`, `Decide do dry run` | On a scheduled Operator Agent run that is live itself, the agent claims each do card it hands on (at most three a pass), runs the step's checked commands with a token for the one repository the plan names, posts the receipt, and closes each card whose receipt owes a close. Off, the model still plans and the plan is still checked, and the run prints `would run:` lines. A hand dispatch is do live only with both its `dry_run` and `do_dry_run` inputs unchecked. DRE-8927 turns it on (DRE-8928). |
+| `OPERATOR_AGENT_LIVE` | `operator-agent.yml`, `Decide dry run` | For the Operator Agent run that started every hour until DRE-9417, it posted a receipt on each card the run routed studio, ceo or done-already and made that outcome's write. The run has had no schedule since DRE-9417, so setting it to `true` now changes nothing, and a hand start is live only through its own `dry_run` input. |
+| `OPERATOR_AGENT_DO_LIVE` | `operator-agent.yml`, `Decide do dry run` | For the Operator Agent run that started every hour until DRE-9417, when that run was live itself, the agent claimed each do card it handed on (at most three a pass), ran the step's checked commands with a token for the one repository the plan names, posted the receipt, and closed each card whose receipt owed a close (DRE-8928). Off, the model still plans and the plan is still checked, and the run prints `would run:` lines. The run has had no schedule since DRE-9417, so setting it to `true` now changes nothing: a hand dispatch is do live only with both its `dry_run` and `do_dry_run` inputs unchecked. |
 | `NAME_GUARD_LIVE` | `proof-task.yml`, `Install the name guard` | Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster. The proof run's `Push the shadow record` and `Refresh the record pull request's body` steps read it too. `Report proof result to Linear` carries it for the proof run's escalation comment, which nothing guards until its reporter reads the switch (DRE-8170); `qa-review.yml`'s `Post verdict or neutral status` reads it too: the critic's comment goes through the name redaction seam and guard before it posts, and a comment the guard still refuses is held behind a neutral status. |
 
-`OPERATOR_AGENT_LIVE`'s companion, `OPERATOR_AGENT_LIVE_OFF_UNTIL`, names DRE-8747 until the switch is turned on (DRE-8830 sets it, DRE-8748 deletes it).
+`OPERATOR_AGENT_LIVE`'s companion, `OPERATOR_AGENT_LIVE_OFF_UNTIL`, is not set, so the sweep reads `OPERATOR_AGENT_LIVE is off — no reason given` and raises nothing. It once named DRE-8747 (DRE-8830 set it), and DRE-8748, the card that was to turn the switch on and delete the companion, was canceled on 2026-11-30. Leave it unset (DRE-9417): a companion naming only `Done` or `Canceled` cards reads as cleared, and the sweep would ask for the switch to be turned on, which changes nothing now the run has no schedule.
 
-`OPERATOR_AGENT_DO_LIVE`'s companion, `OPERATOR_AGENT_DO_LIVE_OFF_UNTIL`, names DRE-8927 until the `do` step is turned on. The Operator Agent leaves DRE-8927 alone, beside DRE-8748 and DRE-8830 (`config/operator-agent.json`), and no plan it writes may name either variable (`config/operator-do.json`'s `never`).
+`OPERATOR_AGENT_DO_LIVE`'s companion, `OPERATOR_AGENT_DO_LIVE_OFF_UNTIL`, is not set, so the sweep reads `OPERATOR_AGENT_DO_LIVE is off — no reason given` and raises nothing. DRE-8927, the card that was to turn the `do` step on and delete the companion, was canceled on 2026-11-30. Leave it unset (DRE-9417): a companion naming only `Done` or `Canceled` cards reads as cleared, and the sweep would ask for the switch to be turned on, which changes nothing now the run has no schedule. The Operator Agent leaves DRE-8927 alone, beside DRE-8748 and DRE-8830 (`config/operator-agent.json`), and no plan it writes may name either variable (`config/operator-do.json`'s `never`).
 
 `config/switches.json` is the source. If this table and the file disagree, the
 file is right.
@@ -53,8 +53,9 @@ that is on while its companion is still set is reported as stale.
 
 ## The step: `Read the switches`
 
-`Read the switches` is the last step of the `sweep` job in
-`.github/workflows/reconcile.yml`. It runs on every full pass, which means
+`Read the switches` is the last phase of the `sweep` job in
+`.github/workflows/reconcile.yml`; only `Settle the read-fallback alert`
+(DRE-9251) runs after it. It runs on every full pass, which means
 every scheduled Reconcile run, and never on a narrowed one. A failed `Sweep`
 or a failed phase before it does not skip it; a gate before `Sweep` that
 stops the job does (DRE-8000). The caller passes

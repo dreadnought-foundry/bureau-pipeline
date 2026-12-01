@@ -331,6 +331,9 @@ def _stale_verdict_driver(mp, verdicts):
     mp.setattr(reconcile, "branch_card", lambda _r: "DRE-1")
     mp.setattr(reconcile.linear_ops, "comment_bodies", lambda *_a, **_k: [])
     mp.setattr(reconcile, "critic_comment_bodies", lambda _p: verdicts)
+    # The re-test before the notice (DRE-9273) reads the pass's board read,
+    # which here holds no card: the body names that re-test as failed.
+    mp.setattr(reconcile, "active_cards", lambda *_a, **_k: [])
     _card_recorder(mp)
     reconcile._report_stale_verdict(
         {"number": 7, "headRefName": "agent/DRE-1-slug",
@@ -809,7 +812,7 @@ def _drive_proof_gap_filed(mp):
         repo_slug="bureau-pipeline", records=[])
 
 
-#: The hygiene agent's sixteen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650). The core composes every one of
+#: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of
 #: them through `hygiene.receipt` and posts it through its one comment seam,
 #: `hygiene.send`; WHICH act a pass takes is a lane module's decision, and the
 #: lanes are sibling cards. So each driver hands the real seam the receipt a
@@ -821,7 +824,7 @@ HYGIENE_ACTS = (
     "hygiene-card-close", "hygiene-proof-close", "hygiene-triage-return",
     "hygiene-review-move", "hygiene-card-cancel", "hygiene-cause-name",
     "hygiene-hold-clear", "hygiene-triage-alarm", "hygiene-blocker-owner-notice",
-    "hygiene-hand-step-class",
+    "hygiene-hand-step-class", "hygiene-hold-end",
 )
 
 

@@ -197,11 +197,11 @@ def declared_callers(monkeypatch):
 ESCALATE = ("scripts/planning_escalation.py", "escalate")
 CMD_EXIT = ("scripts/planning_route.py", "_cmd_exit")
 PARK = ("scripts/code_owner_hold.py", "park")
-REVIEW_CAP = ("scripts/reconcile.py", "hand_review_nudge_to_person")
 EPIC_GROWTH = ("scripts/reconcile.py", "ask_epic_growth_question")
 BLOCKER_ASK = ("scripts/blocker_ask.py", "resolve")
 RELEASED_EPIC = ("scripts/reconcile.py", "ask_cap_for_released_epic")
 DEFERRAL = ("scripts/release_deferral.py", "file_deferral")
+REVIEW_TOO_LARGE = ("scripts/reconcile.py", "_report_review_too_large")
 
 
 # --------------------------------------------------------------------------- #
@@ -267,13 +267,16 @@ class TestTheRepositoryPasses:
     def test_the_callers_found_are_exactly_the_ones_declared(self):
         contract = _contract()
         declared = _declared(contract)
-        assert set(declared) == {ESCALATE, CMD_EXIT, PARK, REVIEW_CAP, EPIC_GROWTH,
-                                 BLOCKER_ASK, RELEASED_EPIC, DEFERRAL}
+        # DRE-9459: the review cap writes no Green Light, so it is no caller.
+        assert set(declared) == {ESCALATE, CMD_EXIT, PARK, EPIC_GROWTH,
+                                 BLOCKER_ASK, RELEASED_EPIC, DEFERRAL,
+                                 REVIEW_TOO_LARGE}
         # The cause park writes no lane since DRE-6837, so it has no record.
         # The Triage repair's question is the eighth caller of the escalation
         # (DRE-7178), and the operator agent's apply the ninth (DRE-8746).
-        counts = {ESCALATE: 9, CMD_EXIT: 2, PARK: 2, REVIEW_CAP: 1, EPIC_GROWTH: 1,
-                  BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1}
+        counts = {ESCALATE: 9, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
+                  BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1,
+                  REVIEW_TOO_LARGE: 1}
         for (module, function), callers in declared.items():
             report = lane_callers.callers_of(module, function, str(ROOT))
             assert report.unread == frozenset(), (module, report.unread)
@@ -620,13 +623,19 @@ class TestTheAgentEscalationGate:
         assert _named(found, "agent-task.yml#Report result to Linear",
                       "agent-escalation"), found
 
-    def test_the_sweeps_review_cap_park_is_an_agent_escalation_site(self):
-        # DRE-6181: the sweep parks a card whose review budget is spent, with
-        # the question in the one Green Light format, like the code-owner park.
-        assert grl.REVIEW_CAP_SITE == "reconcile.py#hand_review_nudge_to_person"
-        record = next(r for r in grl.arrivals() if r["where"] == grl.REVIEW_CAP_SITE)
-        assert record["kind"] == "agent-escalation"
-        assert grl._gate_problems(record, [], str(ROOT), grl.lane_name()) == []
+    def test_the_sweeps_review_cap_is_no_agent_escalation_site(self):
+        # DRE-6181 parked a card whose review budget is spent in Green Light;
+        # since DRE-9459 the sweep holds it In Review for the operator, so the
+        # cap is neither a site nor a declared arrival, and a record declaring
+        # it is refused like any other unknown site.
+        unit = "reconcile.py#hand_review_nudge_to_person"
+        assert not hasattr(grl, "REVIEW_CAP_SITE")
+        assert unit not in {r["where"] for r in grl.arrivals()}
+        assert unit not in {unit for _, unit in grl.green_light_writes()}
+        record = {"kind": "agent-escalation", "writer": "reconcile.py",
+                  "where": unit}
+        found = grl._gate_problems(record, [], str(ROOT), grl.lane_name())
+        assert len(found) == 1 and unit in found[0], found
 
     def test_the_sweeps_blocker_ask_is_an_agent_escalation_site(self):
         # DRE-6459: the sweep asks, in the one Green Light format, a blocker it
@@ -637,6 +646,20 @@ class TestTheAgentEscalationGate:
         assert record["writer"] == "reconcile.py"
         assert record["callers"] == ["blocker_resolve.py#resolve_blocker"]
         assert grl.BLOCKER_ASK_SITE in {unit for _, unit in grl.green_light_writes()}
+        assert grl._gate_problems(record, [], str(ROOT), grl.lane_name()) == []
+
+    def test_the_sweeps_review_too_large_park_is_an_agent_escalation_site(self):
+        # DRE-9328: the sweep parks a card whose pull request the critic
+        # declined to review for size, with the question in the one Green
+        # Light format — reached from the crashed-review pass and nowhere else.
+        assert grl.REVIEW_TOO_LARGE_SITE == "reconcile.py#_report_review_too_large"
+        record = next(r for r in grl.arrivals()
+                      if r["where"] == grl.REVIEW_TOO_LARGE_SITE)
+        assert record["kind"] == "agent-escalation"
+        assert record["writer"] == "reconcile.py"
+        assert record["card"] == "DRE-9328"
+        assert record["callers"] == ["reconcile.py#recover_crashed_reviews"]
+        assert grl.REVIEW_TOO_LARGE_SITE in {unit for _, unit in grl.green_light_writes()}
         assert grl._gate_problems(record, [], str(ROOT), grl.lane_name()) == []
 
     def test_the_blocker_ask_with_no_record_fails_by_location(self):
@@ -660,8 +683,8 @@ class TestTheAgentEscalationGate:
         record = {"kind": "agent-escalation", "where": "zz.py#ask"}
         found = grl._gate_problems(record, [], str(ROOT), grl.lane_name())
         assert len(found) == 1, found
-        for site in (grl.CODE_OWNER_SITE, grl.REVIEW_CAP_SITE, grl.BLOCKER_ASK_SITE,
-                     *grl.AGENT_ESCALATION_STEPS):
+        for site in (grl.CODE_OWNER_SITE, grl.BLOCKER_ASK_SITE,
+                     grl.REVIEW_TOO_LARGE_SITE, *grl.AGENT_ESCALATION_STEPS):
             assert site in found[0], site
             assert grl._gate_problems({**record, "where": site}, [], str(ROOT),
                                       grl.lane_name()) == [], site

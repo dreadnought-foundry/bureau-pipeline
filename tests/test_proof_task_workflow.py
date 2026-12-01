@@ -51,6 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import step_shell  # noqa: E402 — a moved step's shell, where it now lives (DRE-3488)
 import proof_cause_park  # noqa: E402 — the cause question the step tells a cause file by
+import proof_browser  # noqa: E402 — the env names the local-run step hands `prepare`
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 PROOF_TASK = WORKFLOWS / "proof-task.yml"
@@ -1361,10 +1362,15 @@ class GitIdentityTest(unittest.TestCase):
 
 IDENTITY_RECORD_STEP = "Record the caller's proof identity"
 INSTALL_STEP = "Install Claude Code (asserted)"
-#: The four steps before the agent, in this order (DRE-6027).
-LOCAL_BEFORE = ("local_decl", "local_node", "local_node_setup", "local")
+#: The six steps before the agent, in this order (DRE-6027; the Python pair
+#: is DRE-9467's).
+LOCAL_BEFORE = ("local_decl", "local_node", "local_node_setup",
+                "local_python", "local_python_setup", "local")
 DECLARED = "steps.local_decl.outputs.declared == 'true'"
 NODE_DIR = "steps.local_decl.outputs.node_dir != ''"
+PYTHON_DIR = "steps.local_decl.outputs.python_dir != ''"
+#: The shared Python action's pin — the one sha this repo sets Python up at.
+SETUP_PYTHON_ACTION = ROOT / ".github" / "actions" / "setup-python-cached" / "action.yml"
 #: The agent's seven `PROOF_*` names, read off the `local` step's outputs.
 LOCAL_ENV = {
     "PROOF_LOCAL_STATUS": "${{ steps.local.outputs.status || 'none' }}",
@@ -1390,14 +1396,14 @@ class LocalRunStepsTest(unittest.TestCase):
     (proof_local.py, proof_browser.py, proof_session.py); these are the five
     steps that call them, the agent's env and the prompt's bullet."""
 
-    def test_four_steps_between_the_aws_record_and_the_install_in_order(self):
+    def test_six_steps_between_the_aws_record_and_the_install_in_order(self):
         after = _index(IDENTITY_RECORD_STEP)
         before = _index(INSTALL_STEP)
         at = [_by_id(step_id)[0] for step_id in LOCAL_BEFORE]
-        self.assertEqual(sorted(at), at, "local_decl, local_node, local_node_setup, local")
+        self.assertEqual(sorted(at), at, ", ".join(LOCAL_BEFORE))
         self.assertLess(after, at[0], "the local run holds the AWS session")
         self.assertLess(at[-1], before, "the agent finds the local run ready")
-        self.assertEqual(list(range(after + 1, after + 5)), at, "nothing between them")
+        self.assertEqual(list(range(after + 1, after + 7)), at, "nothing between them")
 
     def test_the_declaration_is_read_on_every_run(self):
         _i, step = _by_id("local_decl")
@@ -1454,8 +1460,10 @@ class LocalRunStepsTest(unittest.TestCase):
             _i, step = _by_id(step_id)
             self.assertNotIn("${{", str(step.get("run") or ""), step_id)
 
-    def test_no_setup_python_and_the_steps_run_the_runners_python3(self):
+    def test_setup_python_only_for_the_local_run_and_the_steps_run_the_runners_python3(self):
         for step in _steps():
+            if step.get("id") == "local_python_setup":
+                continue        # the consumer's Python, for `setup` and `start` only
             uses = str(step.get("uses") or "")
             self.assertNotIn("actions/setup-python", uses, step.get("name"))
             self.assertNotIn("setup-python-cached", uses, step.get("name"))
@@ -1464,9 +1472,13 @@ class LocalRunStepsTest(unittest.TestCase):
             run = str(step.get("run") or "")
             if not run:
                 continue
-            self.assertRegex(run, r"(^|\s)python3 \.bureau-pipeline/scripts/", step_id)
             # No interpreter of its own: never the venv, never a path.
             self.assertNotRegex(run, r"PROOF_PYTHON|/bin/python|proof-venv", step_id)
+            if step_id == "local_python":
+                # It reads one file and runs no interpreter at all.
+                self.assertNotRegex(run, r"(?m)^\s*python", step_id)
+                continue
+            self.assertRegex(run, r"(^|\s)python3 \.bureau-pipeline/scripts/", step_id)
 
     def test_the_agent_env_carries_the_seven_names_on_every_attempt(self):
         for _i, step in _agent_steps():
@@ -1496,6 +1508,78 @@ class LocalRunStepsTest(unittest.TestCase):
                         prompt.index("screenshot --signed-in"))
 
 
+class LocalRunPythonStepsTest(unittest.TestCase):
+    """DRE-9467: the local run's `setup` may need the consumer's Python — a
+    RunsOn machine answered `python3.14: not found` three runs in a row. The
+    workflow sets up the version the consumer's `python_dir` names, the way it
+    sets up the node, and the runner's own `python3` stays every other step's."""
+
+    def test_the_pair_comes_after_the_node_pair_and_before_the_local_run(self):
+        at = {step_id: _by_id(step_id)[0] for step_id in
+              ("local_node_setup", "local_python", "local_python_setup", "local")}
+        self.assertEqual(at["local_node_setup"] + 1, at["local_python"])
+        self.assertEqual(at["local_python"] + 1, at["local_python_setup"])
+        self.assertEqual(at["local_python_setup"] + 1, at["local"])
+        self.assertEqual("Resolve the consumer's Python for the local run",
+                         _by_id("local_python")[1]["name"])
+        self.assertEqual("Set up the consumer's Python for the local run",
+                         _by_id("local_python_setup")[1]["name"])
+        self.assertEqual("Stand up a local run of the released commit",
+                         _steps()[at["local_python_setup"] + 1]["name"])
+
+    def test_both_steps_never_fail_the_run_and_run_only_for_a_python_dir(self):
+        for step_id in ("local_python", "local_python_setup"):
+            _i, step = _by_id(step_id)
+            self.assertIs(step.get("continue-on-error"), True, step_id)
+            self.assertIn(DECLARED, step["if"], step_id)
+            self.assertIn(PYTHON_DIR, step["if"], step_id)
+        _i, setup = _by_id("local_python_setup")
+        self.assertIn("steps.local_python.outputs.version != ''", setup["if"])
+
+    def test_the_setup_step_is_setup_python_at_the_repos_pinned_sha(self):
+        _i, setup = _by_id("local_python_setup")
+        self.assertRegex(setup["uses"], r"^actions/setup-python@[0-9a-f]{40}$")
+        lines = [line.strip() for line in PROOF_TASK.read_text().splitlines()
+                 if line.strip().startswith(f"uses: {setup['uses']}")]
+        self.assertEqual(1, len(lines), lines)
+        self.assertRegex(lines[0], r" # v\d+\.\d+\.\d+$", "its version in a comment")
+        shared = re.search(r"uses: (actions/setup-python@[0-9a-f]{40} # v[\d.]+)",
+                           SETUP_PYTHON_ACTION.read_text())
+        self.assertEqual(f"uses: {shared.group(1)}", lines[0],
+                         "the sha this repo already pins")
+
+    def test_the_version_is_read_from_the_consumer_never_written_here(self):
+        _i, resolve = _by_id("local_python")
+        _i, setup = _by_id("local_python_setup")
+        self.assertEqual("${{ steps.local_decl.outputs.python_dir }}",
+                         resolve["env"]["PYTHON_DIR"])
+        self.assertIn('"$PYTHON_DIR/.python-version"', resolve["run"])
+        self.assertEqual("${{ steps.local_python.outputs.version }}",
+                         setup["with"]["python-version"])
+        for step in (resolve, setup):
+            body = {k: v for k, v in step.items() if k != "uses"}
+            self.assertNotRegex(yaml.safe_dump(body, allow_unicode=True), r"\d\.\d",
+                                f"{step['name']} writes a version number")
+
+    def test_the_setup_leaves_the_runners_python3_to_every_later_step(self):
+        _i, setup = _by_id("local_python_setup")
+        # setup-python's default puts its interpreter first on PATH as
+        # `python3` for every step after it; `false` puts nothing there.
+        self.assertIs(setup["with"].get("update-environment"), False)
+        self.assertNotIn("GITHUB_PATH", _source(), "no step reorders PATH for the job")
+        self.assertNotIn("GITHUB_ENV", str(_by_id("local_python")[1]["run"]))
+
+    def test_the_local_run_is_handed_the_interpreter_and_the_outcome(self):
+        _i, step = _by_id("local")
+        self.assertEqual({
+            "PROOF_PYTHON_VERSION": "${{ steps.local_python.outputs.version }}",
+            "PROOF_PYTHON_SETUP": "${{ steps.local_python_setup.outcome }}",
+            "PROOF_PYTHON_PATH": "${{ steps.local_python_setup.outputs.python-path }}",
+        }, step.get("env"))
+        for name in ("PROOF_PYTHON_VERSION", "PROOF_PYTHON_SETUP", "PROOF_PYTHON_PATH"):
+            self.assertEqual(name, getattr(proof_browser, name.replace("PROOF_", "ENV_")))
+
+
 class LocalRunStepExecutedTest(unittest.TestCase):
     """The read and stop steps' own scripts, run as written against the real
     modules: a repo with no declaration writes `declared=false`, and `stop`
@@ -1520,6 +1604,54 @@ class LocalRunStepExecutedTest(unittest.TestCase):
         done = self._run("local_decl")
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
         self.assertIn("declared=false", self.output.read_text().splitlines())
+
+    def _resolve_python(self, content) -> subprocess.CompletedProcess:
+        """The Python resolve step, run as written, over a `.python-version`
+        holding `content` (None: no file)."""
+        backend = self.tmp / "console" / "backend"
+        backend.mkdir(parents=True, exist_ok=True)
+        if content is not None:
+            (backend / ".python-version").write_text(content)
+        self.output.write_text("")
+        _i, step = _by_id("local_python")
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=self.tmp, env={**self.env, "PYTHON_DIR": "console/backend"},
+            capture_output=True, text=True, timeout=60)
+
+    def test_the_python_resolve_hands_on_the_declared_version(self):
+        for content, version in (("3.14\n", "3.14"), ("3.14", "3.14"),
+                                 ("3.13.2\n", "3.13.2"), ("3.14.x\n", "3.14.x"),
+                                 ("\n  3.14  \n", "3.14"),
+                                 ("3.14\nversion=9.9\n", "3.14")):
+            with self.subTest(content=content):
+                done = self._resolve_python(content)
+                self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                self.assertEqual([f"version={version}"],
+                                 self.output.read_text().splitlines())
+                self.assertEqual(1, len(done.stdout.splitlines()), done.stdout)
+                self.assertIn(version, done.stdout)
+
+    def test_the_python_resolve_hands_on_nothing_and_says_why(self):
+        for content, why in ((None, "is missing"), ("", "is empty"),
+                             ("\n  \n", "is empty"),
+                             ("3.14; rm -rf x\n", "names no version"),
+                             ("3\n", "names no version"),
+                             ("system\n", "names no version"),
+                             ("::add-path::/tmp\n", "names no version")):
+            with self.subTest(content=content):
+                done = self._resolve_python(content)
+                self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                self.assertEqual("", self.output.read_text(), "nothing is handed on")
+                lines = done.stdout.splitlines()
+                self.assertEqual(1, len(lines), done.stdout)
+                self.assertIn("console/backend/.python-version", lines[0])
+                self.assertIn(why, lines[0])
+                self.assertIn("nothing set up", lines[0])
+                # The consumer's value is never echoed: a log line can be a
+                # workflow command.
+                self.assertNotIn("rm -rf", done.stdout)
+                self.assertNotIn("::", done.stdout)
 
     def test_stop_deletes_a_login_file_left_at_the_agents_path(self):
         # The agent's PROOF_LOGIN_FILE is `${{ runner.temp }}/proof-login.json`;

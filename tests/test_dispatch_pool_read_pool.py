@@ -42,7 +42,8 @@ THE SEVEN READER-MINT SITES, in or out:
   |                      |      | writes ride `HARNESS_WORKER_TOKEN`            |
   | qa-review.yml        | yes  | the pick feeds `reader` only; the verdict     |
   |                      |      | comment and the check run keep the qa-bot     |
-  | reconcile.yml        | yes  | the pick feeds `reader` only; the sweep's     |
+  | reconcile.yml        | yes  | the pick feeds `reader` and `sibling_reader`, |
+  |                      |      | both read-only (DRE-9468); the sweep's        |
   |                      |      | receipts stay on `GH_TOKEN`                   |
   | agent-fix.yml        | no   | the same pick also mints `worker`, the fix    |
   |                      |      | agent's write-capable model token (DRE-4412)  |
@@ -104,8 +105,12 @@ MINT = "actions/create-github-app-token"
 #: mint fed by the same pick is write-capable until somebody proves otherwise —
 #: `worker` (verify, red-main-repair, agent-fix) and plan's `app_*` re-mints
 #: all author or push. Fail-closed on purpose: an unknown new mint id on a
-#: flagged site is a finding, not a pass.
-READ_MINT_IDS = frozenset({"reader"})
+#: flagged site is a finding, not a pass. `sibling_reader` is reconcile.yml's
+#: organization-wide read for the sibling repos a proof's fix sits in
+#: (DRE-9468): its read-only permissions, its owner and its unwidened
+#: neighbour are asserted by the workflow test in
+#: `tests/test_reconcile_workflow_spend_and_scope.py`.
+READ_MINT_IDS = frozenset({"reader", "sibling_reader"})
 
 
 def pool_env(**overrides) -> dict:
@@ -549,9 +554,12 @@ class TheSevenSitesTest(unittest.TestCase):
                     )
 
     def test_each_flagged_site_feeds_a_read_mint_and_only_a_read_mint(self):
+        expected = {"harness.yml": ["reader"], "qa-review.yml": ["reader"],
+                    "reconcile.yml": ["reader", "sibling_reader"]}
+        self.assertEqual(sorted(expected), sorted(READ_ONLY_SITES))
         for name in READ_ONLY_SITES:
             with self.subTest(workflow=name):
-                self.assertEqual(sorted(pool_fed_mints(name)), ["reader"])
+                self.assertEqual(sorted(pool_fed_mints(name)), expected[name])
 
     def test_the_four_excluded_sites_are_excluded_for_the_reason_the_card_gives(self):
         # verify and red-main-repair have no separate reading step at all:

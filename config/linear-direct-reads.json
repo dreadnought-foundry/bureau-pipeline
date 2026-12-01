@@ -1,0 +1,917 @@
+{
+  "schema": "linear-direct-reads/1",
+  "reads": [
+    {
+      "caller": "agent_task_snapshot._from_linear",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole. Its viewer half, the viewer { id } it reads beside the card, stays on Linear under DRE-9172 when the card half moves, through linear_ops.viewer_id.",
+      "card": null
+    },
+    {
+      "caller": "alarm-repair.yml#repair/Assemble the alarm's context",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "alarm_repair.read_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "answer_into_card._read_description",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the description it then rewrites.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "backlog_cutover.read_population",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "board_snapshot.read_board",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a card's forward relations.",
+      "card": null
+    },
+    {
+      "caller": "break_glass.counts",
+      "class": "move",
+      "reason": "Waits for the console to serve the closed lanes (Done, Canceled) on the board.",
+      "card": null
+    },
+    {
+      "caller": "break_glass.marker_provenance",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's label history, with who added each label.",
+      "card": null
+    },
+    {
+      "caller": "card_snapshot._from_linear",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "check_linear_identities.viewer_of",
+      "class": "kept",
+      "reason": "Kept on Linear by name: only Linear can say who a key is — the operator's identity check asks each key which user it belongs to, and the console's store holds the console's own key, never the one being checked.",
+      "card": "DRE-9172"
+    },
+    {
+      "caller": "check_prose_blockers.live_identifiers",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "check_prose_blockers.read_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "classifier_cost.main",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "critic_score.read_card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "dedupe_dispatch._one_off_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "door_reads.linear_board",
+      "class": "move",
+      "reason": "The read door's Linear copy of its board read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": null
+    },
+    {
+      "caller": "door_reads.linear_cards",
+      "class": "move",
+      "reason": "The read door's Linear copy of its cards read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": null
+    },
+    {
+      "caller": "door_reads.linear_dependents",
+      "class": "move",
+      "reason": "The read door's Linear copy of its dependents read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": null
+    },
+    {
+      "caller": "door_reads.linear_search",
+      "class": "move",
+      "reason": "The read door's Linear copy of its search read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": null
+    },
+    {
+      "caller": "door_reads.linear_workflow_states",
+      "class": "move",
+      "reason": "The read door's Linear copy of its workflow-states read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": null
+    },
+    {
+      "caller": "epic_cap._paged",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "epic_cap.read_epic",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "epic_todo_gate.lane_before_todo",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "groom_context.read_closed_cards",
+      "class": "move",
+      "reason": "Waits for the console to serve the closed lanes (Done, Canceled) on the board, with when each card closed.",
+      "card": null
+    },
+    {
+      "caller": "groom_context.read_epics",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's board read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groom_context.read_initiatives",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's initiatives are not cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "groom_lookups._matched_work",
+      "class": "move",
+      "reason": "Waits for the console to serve when a card closed; a card's attachments; the parent of a card's parent.",
+      "card": null
+    },
+    {
+      "caller": "groom_lookups._search",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's search read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groom_priority.annotate",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's priority history; a comment's bot author.",
+      "card": null
+    },
+    {
+      "caller": "groom_readiness.read_epics",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "groom_readiness.read_named",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groom_verify._card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groom_verify.read_card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's attachments; a card's forward relations; a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "groom_verify_agent._read_card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a comment's bot author.",
+      "card": null
+    },
+    {
+      "caller": "groomer._drafts_to_post",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groomer.accepted_draft",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the description it then rewrites.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "groomer.cycle_ids",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's cycles are not cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "groomer.hold_states",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "groomer.read_cycles",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's cycles are not cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "groomer.read_population",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's project and cycle; a card's forward relations; a card's children by identifier; when a card was archived.",
+      "card": null
+    },
+    {
+      "caller": "hand_work_migration.current_lane",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "hand_work_migration.read_operator_backlog",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "hand_work_migration.read_population",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "hand_work_migration.read_relations",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "hand_work_migration.read_thread",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "harness.scenarios.lane_contract.board_states",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it asserts what Linear itself holds — the lanes on Linear's own board, and the cards in each — so the console's copy of the board cannot answer for it.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "hold._read_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "hygiene.linear",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a card's forward relations. Its two viewer reads, hygiene_green_light.pipeline_user and hygiene_triage's pipeline_user, stay on Linear under DRE-9172 when the rest moves. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "hygiene.newest_summary_digest",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "lane_contract._live_board",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it asserts what Linear itself holds — the lanes on Linear's own board, and the cards in each — so the console's copy of the board cannot answer for it.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops._clobbered_terminal_state",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): the door serves no history, and the entry it reads back is seconds old. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read confirms a write — it reads the pipeline's own state change back out of the card's history, seconds after it landed, to see what it overwrote. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops._comment_look",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): it asks whether a write landed seconds ago, which a door answer trailing real time cannot say. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read confirms a write — whether a comment sent seconds ago landed, so a counted receipt whose answer was lost is never posted twice. It reads through `_fetch_thread` with `door=False` today, so this row is pending: when part two moves `_fetch_thread`, the look keeps a read of its own under this name rather than moving with it. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops._comment_target",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's cards read answers it whole. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops._fetch_thread",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's cards read answers it whole. Its viewer half, the viewer { id } it reads beside the card's comments, stays on Linear under DRE-9172 when the card half moves, through viewer_id. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops._issue_has_children",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — the create seam reads the parent it files a child under, whose labels the child inherits. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops._issue_label_names",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — the create seam reads the parent it files a child under, whose labels the child inherits. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops._linear_state_list",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's workflow-states read answers it whole. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops._redispatch_in_place",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's cards read answers it whole. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops._team_label_id",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and the team's label ids are not on a card. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops.add_label",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the label ids it then adds or removes. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops.cmd_child_descriptions",
+      "class": "move",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_children",
+      "class": "move",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_children_detail",
+      "class": "move",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_children_json",
+      "class": "move",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_description",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's cards read answers it whole. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_epics_in_flight",
+      "class": "move",
+      "reason": "Waits for the console to serve the whole team's board to every repo, not only to steward repos. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.cmd_oneoff",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the team id a create is sent with. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops.comment_count",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9310: the door's cards read answers it whole. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.create_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the team id a create is sent with. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops.find_by_pr_url",
+      "class": "move",
+      "reason": "Waits for the console to serve a search of card descriptions for an exact text. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.find_open",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): the door serves its fleet-wide search to the sweeps alone. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — its callers reuse the open card it finds or file a new one, so a card filed seconds earlier and missed on a trailing copy would be filed twice. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops.find_open_prefix",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): the door serves its fleet-wide search to the sweeps alone. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — whether to file the fleet-outage card, where two repos' sweeps can cross the threshold in the same minute and each file one. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops.get_issue",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): it is the write path's read, and `team { id }`, `state { id type }` and `project { id }` are not on the door's node; `fresh=True` is the DRE-2316 pre-write re-read, which must be live. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — decided on that trailing copy, a write can undo a change made moments earlier, the race DRE-2316 lost by 280 ms. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops.landed",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): it asks whether a create landed seconds ago, which a door answer trailing real time cannot say. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read confirms a write — whether a create sent seconds ago landed, so a write whose answer was lost is never sent twice. A new caller of this function is not a new read site.",
+      "card": "DRE-9171"
+    },
+    {
+      "caller": "linear_ops.lane_history",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.remove_label",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the label ids it then adds or removes. A new caller of this function is not a new read site.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "linear_ops.repo_cards_by_title_prefix",
+      "class": "move",
+      "reason": "Waits for the console to serve a search of card titles by prefix, closed lanes included, with when each card closed. A new caller of this function is not a new read site.",
+      "card": null
+    },
+    {
+      "caller": "linear_ops.viewer_id",
+      "class": "kept",
+      "reason": "It stays on Linear (DRE-8898): authorship is judged against this process's own key, and the door's viewer is the console's. Kept on Linear by name: only Linear can say who a key is, and the console's store holds the console's own key, never this process's, so the pipeline tells its own comments from everyone else's by asking Linear, at most once per key. A new caller of this function is not a new read site.",
+      "card": "DRE-9172"
+    },
+    {
+      "caller": "medic_retry.card_facts",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "merge_sweep_gate.decide",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "mid_epic.read_epic",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "name_roster._linear_users",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's users are not cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "operator_agent_apply._linear_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: one of its two callers, the receipt `do-post` posts, runs in the Operator Agent's `do` job, which is granted no `id-token: write` because a model session runs there, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "operator_agent_apply._receipt_url",
+      "class": "move",
+      "reason": "Waits for the console to serve a comment's url.",
+      "card": null
+    },
+    {
+      "caller": "operator_agent_apply.blockers",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — `_studio` reads whether the blockedBy relation is already there before it writes it, and reads it back after `_add_blocked_by` to confirm it landed.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "operator_do._linear_user",
+      "class": "kept",
+      "reason": "Kept on Linear by name: only Linear can say who a key is — the credentials step asks which user the key belongs to and whether that user is an admin or a guest, and the console's store holds the console's own key, never this one.",
+      "card": "DRE-9172"
+    },
+    {
+      "caller": "operator_do.project_status",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's projects and their statuses are not cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "operator_do.read_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs in the Operator Agent's `do` job, which is granted no `id-token: write` because a model session runs there, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "parts_cleanup.filed",
+      "class": "move",
+      "reason": "Waits for the console to serve a search of card descriptions for an exact text.",
+      "card": null
+    },
+    {
+      "caller": "plan_initiative_context.block",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and a card's project, its initiatives and its attachments are not on the card it holds.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "plan_initiative_context.fetch",
+      "class": "kept",
+      "reason": "Downloads an approved design file from Linear's upload host with the pipeline's Linear key. The console's store holds no file bytes, so only Linear can serve it.",
+      "card": "DRE-9164"
+    },
+    {
+      "caller": "plan_proof_reach.operator_cards",
+      "class": "move",
+      "reason": "Waits for the console to serve the whole team's board to every repo, not only to steward repos.",
+      "card": null
+    },
+    {
+      "caller": "planner_allowance.held_line",
+      "class": "move",
+      "reason": "Waits for the console to serve comment search.",
+      "card": null
+    },
+    {
+      "caller": "planner_allowance.read",
+      "class": "kept",
+      "reason": "Kept on Linear by name: only Linear can say what a key has left — one cheap request's rate-limit headers report the planner's own key's allowance, and the console's store holds the console's own key, never the planner's.",
+      "card": "DRE-9172"
+    },
+    {
+      "caller": "planner_score.collect",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "planner_score.collect_month",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "planning_classify.roll_up_parent",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "planning_route._read_epic_wait",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "planning_route._read_returned_child",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch._epic_children",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch._with_relation_times",
+      "class": "move",
+      "reason": "Waits for the console to serve when a relation was made.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch.blocking",
+      "class": "move",
+      "reason": "Waits for the console to serve when a relation was made.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch.card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch.fix_card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's forward relations.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch.lane",
+      "class": "move",
+      "reason": "Waits for the console to serve when a relation was made.",
+      "card": null
+    },
+    {
+      "caller": "proof_dispatch.states",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "proof_gap.epic_of",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue._epic_children",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue._lane_entry",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue._linear_lane_proofs",
+      "class": "move",
+      "reason": "Waits for the console to serve the Intake, Planning, Green Light and Triage lanes at repo scope.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue.card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue.proofs",
+      "class": "move",
+      "reason": "Waits for the console to serve the board narrowed to the cards whose title opens with a given prefix.",
+      "card": null
+    },
+    {
+      "caller": "proof_overdue_act.card",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "proof_record_stuck._one",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "proof_shadow.__call__",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `proof_shadow.py compare --linear-check`, the one command that reads Linear through it, and Proof Task runs only `proof_shadow.py push`, which makes no Linear read.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "proof_shadow.read_cards",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `proof_shadow.py compare --linear-check`, the one command that reads Linear through it, and Proof Task runs only `proof_shadow.py push`, which makes no Linear read.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "ready_lane_writers.observed_default",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and the team's default lane is a team setting, not a card.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "reconcile._blocker_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._blocker_epic",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._fetch_active_cards",
+      "class": "move",
+      "reason": "Waits for the console to serve the Green Light and Triage lanes, the whole team's, to every repo.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._live_queued_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it is the live re-check of one Queued card before a promotion, a prose-claim refusal and an agent-blocker resolve, the read `backlog_children` made for one card before DRE-9308 gave it this name.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "reconcile._read_epic_records",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._read_one_epic_record",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._recent_urgent_moves",
+      "class": "move",
+      "reason": "Waits for the console to serve comment search.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._redispatch_epic_start",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._release_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._repo_held_read",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "reconcile._unrouted_watchdog_cards",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds no card without a `repo:` label (design D1), and the door serves this repo's work lanes alone, so the stranded watchdog reads the cards no repo can route, with no label or a slug off the sweep's map, from Linear — the read `_fetch_active_cards` made for it before DRE-9308 gave it this name.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "reconcile.advance_unblocked_epics",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's dependents read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.advance_urgent_intake",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's priority history.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.backlog_children",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.card_parked_for_human",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.card_state",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it is the live re-check before a promotion or a lane move.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "reconcile.complete_inverse_relations",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's relations past their first page.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.merged_card_scope",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's dependents read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.report_intake_blockers",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "reconcile.sweep_idle",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "release_linear._default_call",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's releases are not cards; the release train's workflow holds no OIDC token either.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "repair_card.read_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "repair_card.repair_cards",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `repair_card.py settle`, and the sweep hands `settle` its own board (`reconcile._RepairSettleOps`).",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "repo_held_epics._paged",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "rereview_watch._lane",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `rereview_watch.py check`, the one command that calls it.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "rereview_watch._state_history",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's lane history.",
+      "card": null
+    },
+    {
+      "caller": "review_rerun._cmd_dispatch",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "shadow_replay.linear_critic_comments",
+      "class": "move",
+      "reason": "Waits for the console to serve comment search.",
+      "card": null
+    },
+    {
+      "caller": "stacked_landing.card_state",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs on a pull_request event, whose token the door refuses for any card but the one the branch names (review S7), and it reads other cards.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "structural_repair.fetch_backlog",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
+      "card": "DRE-9306"
+    },
+    {
+      "caller": "switch_reason.read_states",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "triage_repair._lineage",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "validate_card._fetch_card",
+      "class": "move",
+      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
+      "card": null
+    },
+    {
+      "caller": "validate_card.cmd_check_children",
+      "class": "move",
+      "reason": "Waits for the console to serve a card's children by identifier.",
+      "card": null
+    },
+    {
+      "caller": "verify_scope.read_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — the one workflow step that runs `verify_scope.py`, Verify's `Decide scope`, always passes `--snapshot`, which reads the job's card snapshot instead.",
+      "card": "DRE-9306"
+    }
+  ]
+}

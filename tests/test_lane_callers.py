@@ -772,7 +772,9 @@ class AProgramIsItsOwnMain(unittest.TestCase):
         self.assertEqual(report.unread, frozenset({"scripts/zz_program.py"}))
         self.assertNotIn("scripts/zz_program.py#main", report.callers)
 
-    def test_the_sweep_is_the_review_cap_parks_one_caller(self):
+    def test_the_sweep_is_the_review_caps_one_caller(self):
+        # DRE-9459: the cap writes no lane now, and its one caller is still
+        # the sweep's main().
         report = lane_callers.callers_of(
             "scripts/reconcile.py", "hand_review_nudge_to_person", root=str(ROOT))
         self.assertEqual(report.unread, frozenset())

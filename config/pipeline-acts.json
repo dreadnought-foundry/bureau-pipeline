@@ -576,6 +576,25 @@
       }
     },
     {
+      "name": "medic-stop-discharged",
+      "tag": "medic-stop-discharged",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "A medic stop closed itself: the medic's own step moved the card (`because=re-ran`, `because=sent-to-planning`), or a `fix-path` card was carried on after the medic's receipt by its pull request merging (`because=merged`), taking a new commit (`because=new-head`) or a sweep dispatch (`because=sweep-dispatched`). The first line names the condition, the medic's step and its run, so a reader can tell a stop that closed itself from one a person closed.",
+      "state": "unchanged",
+      "next_actor": "reconcile.py",
+      "discharges": "run-failure-diagnosed",
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is dispatched on this receipt — it records that the card already moved on, and scripts/reconcile.py's discharge_medic_stops posts it after the merge, head, sweep or medic step that moved the card, each timed by its own act.",
+      "why": "DRE-9283, fix-1 of the week ending 2026-11-07 (DRE-9269): 170 medic stops stood 1,488.3 hours, every one read as waiting on the operator because the diagnosis is a hold nothing discharged, though the medic had acted on most and a merge or a sweep had carried 154 on. `reconcile.discharge_medic_stops` reads this repo's cards on full sweeps and decides each `medic-next-step` receipt through `medic_discharge.decide`: an `ask-person` step or a ` moved=no` line keeps waiting, and a `fix-path` stop waits for a carrier after its receipt. The tag is a live key — a receipt with the same `run=` on the card is what stops a second discharge — so it may not be reworded. Shipped console-first: DRE-9272 (agent-bureau DRE-9317) added it to the console's ACTS.",
+      "emits": {
+        "file": "scripts/medic_discharge.py",
+        "anchor": "so this stop is not waiting on the operator",
+        "note": "The body is `medic_discharge.body`; `reconcile.discharge_medic_stops` composes it through `pipeline_act.receipt` and posts it. The anchor is the phrase that body names once, so it pins the wording the module owns rather than the sweep's call."
+      }
+    },
+    {
       "name": "retry-declined",
       "tag": "medic-retry-declined",
       "adopted": true,
@@ -1048,14 +1067,14 @@
       "tag": "hyg-blocker-owner",
       "adopted": true,
       "kind": "hold",
-      "means": "A card that has sat more than 48 hours in Intake or Hand-work while a blocks relation names an open card is told so once, on the card itself: the receipt names the card's owner — its assignee, or its creator when nobody is assigned — lists every open card it holds up, directly and through chains of relations, each with its title, lane and wait, and says the two ways on: finish or cancel it, or remove the relation. An owner who is not a person reads no owner to tell, and the card is a left row in the hygiene summary too.",
+      "means": "A card that has sat more than 48 hours in Intake or Hand-work while a blocks relation names an open card is told so once, on the card itself: the receipt opens on the card's owner — its assignee, or its creator when nobody is assigned, as the lane's own read of the card returns them — by that user's Linear profile URL, which Linear renders as a mention, and says routed to: <name> in plain text; it lists every open card it holds up, directly and through chains of relations, each with its title, lane and wait, and says the two ways on: finish or cancel it, or remove the relation. A Hand-work card's routed to: line ends with its step's placement, the clause the hand-work-overdue alarm writes, read off pipeline-authored hyg-hand-step receipts only — its step: <bucket>, <why> off the newest, its step: not read with none in view on a card wearing its class label or whose comment window was cut short, or its step: not classed yet. An owner who is not an active person is mentioned by nobody: an Intake card reads no owner to tell and is a left row in the hygiene summary too, and a Hand-work card is routed to its own Hand-work step with no left row, because it already stands under its own hand-step hold.",
       "state": "unchanged",
       "next_actor": "operator",
       "discharges": null,
       "subscriber": "hygiene.yml",
       "cadence_s": null,
       "cadence_why": "Null: the blocker is a person's to finish, cancel or unlink, and no workflow declares how long a person takes — scripts/hygiene.py reads it again on its next hourly pass and says nothing more while the card's stay in the lane is unchanged.",
-      "why": "DRE-8648, the hygiene agent's blocker-owner lane (scripts/hygiene_blockers.py) under epic DRE-8609; the core holds the one table of tags so every lane's receipt reads the same. A card parked in Intake or Hand-work can hold open work for weeks with nobody told — on 2026-11-01 DRE-8092 had sat in Intake for weeks blocking eight open cards, and reconcile.report_intake_blockers spoke only for a blocked card in flow, on its epic, never to the blocker's owner. A HOLD: the agent moves nothing, lifts nothing and removes no relation; the next step is a person's. Its idempotency key is (tag, cause), and the cause names the blocker, its lane and the date it entered that lane, so a card is told once per stay and again when it leaves the lane and comes back. The comment is a plain one by the fleet's user and is not an @mention: whether Linear also notifies the person it names is that person's own setting, and nothing here reads or changes it. It discharges nothing: a hold starts an obligation, it does not end one.",
+      "why": "DRE-8648, the hygiene agent's blocker-owner lane (scripts/hygiene_blockers.py) under epic DRE-8609; the core holds the one table of tags so every lane's receipt reads the same. A card parked in Intake or Hand-work can hold open work for weeks with nobody told — on 2026-11-01 DRE-8092 had sat in Intake for weeks blocking eight open cards, and reconcile.report_intake_blockers spoke only for a blocked card in flow, on its epic, never to the blocker's owner. A HOLD: the agent moves nothing, lifts nothing and removes no relation; the next step is a person's. Its idempotency key is (tag, cause), and the cause names the blocker, its lane and the date it entered that lane, so a card is told once per stay and again when it leaves the lane and comes back. Since DRE-9293 the comment mentions a person owner by the profile URL the read returned — plain @name text is never written, because a comment created through the API does not turn it into a mention — and Linear, not the pipeline, sends the notification. The comment is written by the fleet's own user, never as the person mentioned, and a fleet identity is never mentioned; Linear notifies on creation and the lane never edits a notice, so the (tag, cause) key mentions a person once per blocker per stay. Whether the mention reaches them is that person's own notification setting, and nothing here reads or changes it. It discharges nothing: a hold starts an obligation, it does not end one.",
       "emits": {
         "file": "scripts/hygiene.py",
         "anchor": "\"hyg-blocker-owner\""
@@ -1077,6 +1096,24 @@
       "emits": {
         "file": "scripts/hygiene.py",
         "anchor": "\"hyg-hand-step\""
+      }
+    },
+    {
+      "name": "hygiene-hold-end",
+      "tag": "hyg-hold-ended",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "A hold whose wait is over is ended once, on the card: a blocker notice for the card's current stay in Intake or Hand-work whose every held-up card now reads Done, Canceled or Duplicate, or a PROOF card's Hand-work age alarm followed by a pipeline-authored proof-run receipt. The receipt names each held-up card and its state, or quotes the proof-run receipt's first line, and carries one wait ended: line naming the hold by its words — the blocker notice, the Hand-work age alarm — and what ended it. A hold the lane cannot decide, a held-up card the read did not answer or a viewer that could not be read, gets no receipt at all and is a left row in the hygiene summary.",
+      "state": "unchanged",
+      "next_actor": "reconcile.py",
+      "discharges": null,
+      "subscriber": "hygiene.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is expected to follow an ended hold. The card stays where it stands and scripts/reconcile.py reads it at its own gates on the next ~15-minute pass, as it did while the hold stood; scripts/hold_waits.py stops listing the hold, and nothing speaks on this receipt's behalf.",
+      "why": "DRE-9294, the hygiene agent's hold-end lane (scripts/hygiene_hold_end.py) under epic DRE-9274's answer; the core holds the one table of tags so every lane's receipt reads the same. On 2026-11-12 two groups of scripts/hold_waits.py's read waited on something that had already happened, and nothing ended them: DRE-7096's blocker notice stood 258.5 hours although every card it held up was Done or Canceled, and seven PROOF cards' Hand-work age alarms stood 1,376.2 hours between them after their proof runs were dispatched. The receipt's wait ended: line is hold_placement.END_LINE, naming each hold by hold_placement.END_WORDS and never by its tag, because a registry tag in a body is read as that act's receipt; hold_waits.py reads the line, written by the pipeline's own user, as the end of the hold. Its idempotency key is (tag, cause), the cause naming the card, the hold and the hold's receipt time, so each hold is ended once. It writes only the comment: it moves no card, removes no relation and writes no label. Its state is unchanged because the registry's states name an obligation an act leaves open, and this act ends one rather than leaving any. It discharges nothing in this file, as hygiene-hold-clear's row gives it: the hold it ends is a notice or an alarm that announced a wait, and ending it answers no obligation a declared act left open — the blocker notice and the Hand-work age alarm both discharge nothing either.",
+      "emits": {
+        "file": "scripts/hygiene.py",
+        "anchor": "\"hyg-hold-ended\""
       }
     },
     {
@@ -1108,7 +1145,7 @@
       "discharges": null,
       "subscriber": "plan.yml",
       "cadence_s": null,
-      "cadence_why": "Null: the wait ends when no formal blocker of the epic still holds under the sweep's strict rule — each is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — and scripts/reconcile.py declares no bound on when that happens — a blocker is built and proved at its own pace — so there is no bound on the wait to read as stuck.",
+      "cadence_why": "Null: the wait ends when no formal blocker of the epic still holds under the sweep's strict rule — each is Done, Canceled or Duplicate, an In Progress epic that is built out, or the proof of an epic that is Done or built out, or its relation was removed while this hold stood (DRE-9223) — and scripts/reconcile.py declares no bound on when that happens — a blocker is built and proved at its own pace — so there is no bound on the wait to read as stuck.",
       "why": "DRE-6651. DRE-6589 reached Planning blocked by DRE-6587, In Progress, and the planner could only ask the CEO \"wait, or plan now?\" — a question the board already answered. `planning_route.py decide` reads an epic's formal `blocks` relations, its children and its lane history, and writes `wait=true` when it has no children, its history never moves it to In Progress (its green light) and a blocker still holds under the sweep's strict rule, `reconcile.epic_blockers_unmet(..., release_at_build_done=False)`, asked of the helpers it is built from (DRE-7962): a blocker that is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out does not hold. A failed read of the epic's relations, children or history writes `wait=false`; a failed built-out check or title-and-parent read of a blocker holds that blocker, as the sweep does. `plan.yml`'s `Epic waits on its blocker — Queued, no planner` step posts this receipt, `⏸️ epic-waits: …`, then moves the epic to Queued, and `Route — plan or activate` is skipped on `wait`, so no planner, no attempt boundary, no heartbeat and no critic follow. A HOLD: the auto-advance in `reconcile.py` returns the epic to Planning once no blocker holds under that same rule (DRE-6653, DRE-7831), so the epic it returns is planned, not parked again. The console learned the tag first (DRE-6672). It discharges nothing.",
       "emits": {
         "file": ".github/workflows/plan.yml",
@@ -1234,7 +1271,7 @@
       "discharges": null,
       "subscriber": "operator-agent.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's, and no workflow declares how long a person takes. A pass that died between the receipt and its apply is finished by the next hourly pass, which reads the card back as apply-only, so nothing waits on this receipt's silence. The claim and its apply are both scripts/operator_agent_apply.py's.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's, and no workflow declares how long a person takes. A pass that died between the receipt and its apply is finished by the next pass a person starts, which reads the card back as apply-only, so nothing waits on this receipt's silence. The claim and its apply are both scripts/operator_agent_apply.py's.",
       "why": "DRE-8746 (epic DRE-8738, the Operator Agent). `scripts/operator_agent_apply.py claim` posts `🛠️ operator-agent: <outcome> — <reason> · <HH:MM> PT`, written by `operator_decide.receipt_text`, for a `studio`, `ceo` or `done-already` decision that is not held; `apply` acts only under it, re-reads the card live and makes the one write the outcome names — a `blockedBy` relation to the studio host's go-live, `planning_escalation.escalate` into Green Light, or the close to Done. The receipt is the card's spent pass, which is why the tag is adopted: a pipeline-authored receipt carrying the card's fingerprint makes `claim` exit 3, and `select` reads an `apply-only` card back off it after a pass that died before its write, so the write is tried again under the same receipt. The tag is the bare act name, unlike `triage-repair-receipt`: that suffix exists only because a lift line carries the act's name, and this act lifts no hold. Its state is `unchanged` for the reason `hygiene-triage-return` gives: the moves it makes, into Green Light and Done, are ones the lane contract admits `operator_agent_apply.py` to make, and the receipt is the record of them. Nothing is discharged. DRE-8925 adds a `do` card's comments, written by DRE-8923's composers and posted through the same `_post`: `do-claim` posts `🛠️ operator-agent: do-claim — …` before the step's first command runs, and exits 3 when a claim or receipt with the card's fingerprint already stands; `do-post` posts the `🛠️ operator-agent: do — …` receipt after it, ending `close: <rule>`, `close: none named`, `failed:` or `continues:`; and `do-close` makes the close the receipt names — a `no-code` card through the console's outcome door (`scripts/console_outcome.py`), whose own `Outcome:` record is what the relay's lane guard reads, any other card by the same move to Done — or, when the close can never land, posts the one close-failure line `🛠️ operator-agent: do-close — …`. Each is the card's spent pass in the same way: `select` reads the newest one back and never runs the step twice. DRE-9049 adds the three Green Light outcomes: `repair` and `answer` return a row that was never a decision — a stopped run, or a question the facts answer — from Green Light to Planning, a move the lane contract admits `operator_agent_apply.py` to make beside the hygiene agent's and the Triage Repair's, so the state stays `unchanged`; `keep` leaves a genuine decision in Green Light and moves nothing, and the agent never approves.",
       "emits": {
         "file": "scripts/operator_agent_apply.py",
@@ -1552,6 +1589,27 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "held_verdict.reask_notice(pr[\"headRefOid\"], how, hold)",
+      "kind": "undeclared-act",
+      "means": "The evidence gate held the critic's verdict on this head — it named a finding and gave no evidence for it — so the sweep re-ran the review once, told why the last one was held, and says so as a hold, never as a crashed review (DRE-9230).",
+      "why": "Act-shaped — it is a recovery — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the existing `review-retried-after-crash` row is the crash this receipt exists to stop being called. Its body is written by scripts/held_verdict.py, and the `held-verdict-reask @<head sha>` marker it opens with is the per-head count the next sweep reads back before it would re-ask again, so a trailer is a change to that key; the card that declares the act owns both."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "linear_ops.cmd_comment(card, held_verdict.triage_line(number, sha, holds))",
+      "kind": "undeclared-act",
+      "means": "The evidence gate held the critic's verdict twice on the same head, so the sweep moved the card to Triage with one line naming the pull request, both runs and the held finding, and dispatched nothing more (DRE-9230).",
+      "why": "Act-shaped — a hold that ends with a person — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. Its body is written by scripts/held_verdict.py, and its `held-verdict-twice: PR #<n> @<head sha>:` marker is what keeps the sweep from moving and saying it twice, so a trailer is a change to that key; the card that declares the act owns both."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "linear_ops.cmd_comment(card, review_too_large.question(",
+      "kind": "undeclared-act",
+      "means": "The critic refused the pull request's head as too large to review, so the sweep asks the card once per head, in the Green Light format, whether the change is split into smaller pull requests or a person reviews it, moves it out of In Review, and re-dispatches nothing — a size refusal is not a crashed review (DRE-9328).",
+      "why": "Act-shaped — a hold that ends with a person — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the existing `reviewer-unavailable` row is the outage this question exists to stop being called. Its body is written by scripts/review_too_large.py, and its `review-too-large PR #<n> @<head sha>:` marker is what keeps the sweep from asking twice, so a trailer is a change to that key; the card that declares the act owns both."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "head_desync.resync_notice(number, head, tip, age)",
       "kind": "undeclared-act",
       "means": "GitHub never moved this pull request to its branch's newest commit, so the sweep closed and reopened it once for that commit and says so, naming both commits (DRE-6217).",
@@ -1838,6 +1896,13 @@
       "why": "It reports an OUTCOME of the work — a flake that passed on its re-run, or somebody else's merge turning main green — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself. The same class as the dependabot card's `cancel_note` two rows on, and as the merge→Done seam's `✅ Merged` line from the other end: its only reader is a person looking at the card, and the state change beside it is the machine-readable half. It carries its own idempotency key (repair_card.SETTLE_MARKER), read back off the card's own comments so a second sweep over a card whose cancel landed and whose comment did not writes nothing; a trailer beside that key would be a second grammar over a comment whose presence is load-bearing."
     },
     {
+      "file": "scripts/repair_card.py",
+      "anchor": "cmd_comment(card, superseded_note(",
+      "kind": "not-an-act",
+      "means": "The repair card a Red-Main Repair run filed records, beside its move to Canceled, that the run found main already green before it opened anything — naming the green run, its link and the time it finished in PT (DRE-9217).",
+      "why": "It reports an OUTCOME of the work — somebody else's merge turning main green while the repair agent worked — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself. The same class as `settle_note`, whose ending it is, written by the repair run itself instead of the next sweep: its only reader is a person looking at the card, and the state change beside it is the machine-readable half. It opens with the same idempotency key (repair_card.SETTLE_MARKER), so the sweep's settle pass reads the card as already said and never writes a second comment; a trailer beside that key would be a second grammar over a comment whose presence is load-bearing."
+    },
+    {
       "file": "scripts/mirror_check.py",
       "anchor": "comment_note(result, run_url)",
       "kind": "not-an-act",
@@ -1897,7 +1962,7 @@
       "file": "scripts/reconcile.py",
       "anchor": "🧹 Auto-advanced {QUEUE_LANE} → Planning",
       "kind": "undeclared-act",
-      "means": "A waiting epic advances on its own from Queued to Planning, where the planner is dispatched, because no blocker still holds it: each one is closed, or is a built-out epic or a proof of one (DRE-7831).",
+      "means": "A waiting epic advances on its own from Queued to Planning, where the planner is dispatched, because no blocker still holds it: each one is closed, or is a built-out epic or a proof of one (DRE-7831), or the relation its `⏸️ epic-waits:` hold named was removed (DRE-9223). Its first line says which: a blocker Done, Canceled or Duplicate, released, or a relation removed.",
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible."
     },
     {
@@ -2046,14 +2111,14 @@
       "file": "scripts/reconcile.py",
       "anchor": "cmd_comment(ident, review_question)",
       "kind": "not-an-act",
-      "means": "A review-lane nudge that has spent REVIEW_NUDGE_CAP on one head asks a person, on the card and once per head, the question `review_cap_question.compose` builds from the evidence in hand — what stands on the head, how many re-triggers were spent over how long, the gate's hold note — in the one Green Light format, before the card is parked In Review → Green Light (DRE-6181). On a proof-record pull request the question is the proof-record variant, for the operator, and the card is held `In Review`, not parked — not live until DRE-6841.",
+      "means": "A review-lane nudge that has spent REVIEW_NUDGE_CAP on one head asks a person, on the card and once per head, the question `review_cap_question.compose` builds from the evidence in hand — what stands on the head, how many re-triggers were spent over how long, the gate's hold note — in the one escalation format, and the card is held `In Review` for the operator under the hold, never parked in Green Light (DRE-6181, DRE-9459). On a proof-record pull request the question is the proof-record variant (DRE-6841).",
       "why": "A question is not an act: it asks a person to decide rather than announcing something the pipeline did, the same reason the planner's escalation note asks rather than announces. The act this park is — the hold — is said by the `🔒 hold:` stamp `hold.apply` posts just before it. Its key, `review-nudge-cap` with the PR number and the head sha, is the once-per-head key the sweep reads before posting it again."
     },
     {
       "file": "scripts/reconcile.py",
       "anchor": "_post_pr_note(number, review_blocker)",
       "kind": "not-an-act",
-      "means": "The same question on the pull request, posted once per head as a fix-loop blocker (`review_cap_question.pr_blocker`): its first line opens the 🛑 blocker prefix, so a person's Operator decision after it is read by the sweep's answered-blocker restart and by agent-fix.yml's comment-started run (DRE-6181). On a proof-record pull request the blocker is the proof-record variant and the card is held `In Review`, not parked — not live until DRE-6841.",
+      "means": "The same question on the pull request, posted once per head as a fix-loop blocker (`review_cap_question.pr_blocker`): its first line opens the 🛑 blocker prefix, so a person's Operator decision after it is read by the sweep's answered-blocker restart and by agent-fix.yml's comment-started run (DRE-6181). The card is held `In Review` for the operator, never parked in Green Light (DRE-9459). On a proof-record pull request the blocker is the proof-record variant (DRE-6841).",
       "why": "A question is not an act, for the reason the card-side question above gives: the hold is said by the stamp, and this comment only makes the decision that answers it reachable — without a blocker on the thread `fix_context.operator_decision` reads nothing. Its last line, `review-nudge-cap @<head>`, on a worker-bot comment, is the once-per-head key the sweep reads off the pull request before posting it again."
     },
     {
@@ -2083,6 +2148,20 @@
       "kind": "undeclared-act",
       "means": "At the merge-gate nudge cap, a head the critic approved whose only non-green checks were stopped rather than failed — a canceled CI job, a summary job red only because of one, a Verify run that finished without posting a verdict — has each of those runs re-run once, and the card says so under `review-nudge-cap-rerun @<head>`, naming the jobs and run ids, instead of being parked in Green Light with a question nobody can answer (DRE-9191).",
       "why": "Act-shaped — it reports a recovery — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. Its `review-nudge-cap-rerun @<head>` key is the once-per-head count the next sweep reads back before it would re-run that head again, and the run ids it names are what that sweep waits on, so a trailer is a change to that key; the card that declares the act owns both. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {STALE_VERDICT_LIFT_KEY} PR #{number} @{sha}: the \"",
+      "kind": "undeclared-act",
+      "means": "A standing `verdict-left-behind` notice — `stale-verdict-watchdog PR #<n> @<sha>:` — is answered on a later pass, once per notice key under `verdict-caught-up PR #<n> @<sha>:`, when that open pull request's verdict now binds its head (naming the verdict and the commit it was written at) or its head is no longer `<sha>` (naming the new head). It moves no card and changes no label, because the notice set none (DRE-9273).",
+      "why": "Act-shaped — it reports that a hold cleared — and the registry has no row for it. Declaring it as a `recovery` act that `discharges` `verdict-left-behind` is a REGISTRY change that ships console-first (docs/pipeline-acts.md): agent-bureau's console/backend/receipts.py first, then a bureau-pipeline card that moves this row into `acts`. Its key never repeats the notice's marker, so the notice's once-per-head check and routing_verdict's substring reader of `stale-verdict` still count one notice. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {UNLANDED_LIFT_KEY} {key}: the notice about \"",
+      "kind": "undeclared-act",
+      "means": "A standing `work-never-landed` notice is answered on a later pass, once per notice key: `unlanded-cleared branch <name>:` when a pull request now exists from the branch (naming it), the branch is no longer ahead of the default branch, or it is gone from the branch listing; `unlanded-cleared no branch:` when the card now has a card branch or a pull request (naming it). It moves no card, changes no label and opens no pull request (DRE-9273).",
+      "why": "Act-shaped — it reports that a hold cleared — and the registry has no row for it. Declaring it as a `recovery` act that `discharges` `work-never-landed` is a REGISTRY change that ships console-first (docs/pipeline-acts.md): agent-bureau's console/backend/receipts.py first, then a bureau-pipeline card that moves this row into `acts`. Its key never repeats the notice's marker, so each notice's once-per-key check and hold_deadline's reader still count one notice. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
     },
     {
       "file": "scripts/reconcile.py",

@@ -124,6 +124,8 @@ ALLOWED: dict[str, str] = {
     "tests/test_model_adoption.py::test_a_ladder_pinned_to_an_alias_resolves_through_its_dated_snapshot":
         _OWN_LADDERS,
     "tests/test_model_adoption.py::test_an_extra_entry_for_a_retired_id_is_allowed": _PRICE,
+    "tests/test_model_adoption.py::test_fable_5_2_is_priced_and_the_rule_adopts_it":
+        _FROZEN_LADDERS,
     "tests/test_model_adoption.py::test_load_prices_reads_the_committed_file": _PRICE,
     "tests/test_model_adoption.py::test_load_prices_rejects_an_entry_missing_a_side": _OWN_INPUT,
     "tests/test_model_adoption.py::test_the_newer_opus_with_no_declared_price_is_ask":

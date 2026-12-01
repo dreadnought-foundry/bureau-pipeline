@@ -61,13 +61,14 @@
     {
       "id": "product-identity",
       "held": "optional",
-      "held_for": ["portico"],
+      "held_for": ["portico", "deltasolv"],
       "what": "the product's own scripted proof identities, reached through the caller's `PROOF_ROLE_ARN`",
       "names": ["infra/scripts/proof-reader\\.ts", "proof-moderator", "mcp-token", "PROOF_ROLE_ARN", "hosted sign-in"],
-      "why": "briefs/proof.md: only a caller that provides `PROOF_ROLE_ARN` hands the run an AWS session, and portico is the one that does today",
+      "why": "briefs/proof.md: only a caller that provides `PROOF_ROLE_ARN` hands the run an AWS session; portico and deltasolv provide one (DeltaSolv's read-only proof role, DRE-9247)",
       "brief": "When no caller provides one, the Identities section records `aws: none`",
       "queries_declared_by": {
-        "portico": "infra/scripts/proof-reader.ts"
+        "portico": "infra/scripts/proof-reader.ts",
+        "deltasolv": "infra/lib/proof-role.ts"
       }
     },
     {
@@ -101,6 +102,12 @@
       "printed_by": "scripts/proof_overdue_sweep.py",
       "constant": "TAG",
       "when": "every full reconcile pass since DRE-8626, in the `Proof overdue` step's log, where the repo carries a proof-run stub: one line per overdue card, then the note line"
+    },
+    {
+      "tag": "proof-step-limit:",
+      "printed_by": "scripts/proof_step_limit.py",
+      "constant": "TAG",
+      "when": "since DRE-9101, on stdout in the `Dispatch proof runs`, `Close proof records that cannot merge` and `Proof overdue` steps' logs and summaries of a full reconcile pass: `cut step=\"<name>\" limit=<n>s` for each command stopped at its limit (beside a `::warning` annotation), and on the dispatch step, after a cut pass, `dispatch cut on <k> of the last <m> full passes`, or `alarm UNKNOWN (<reason>)` when the look-back or the notice call failed"
     },
     {
       "tag": "proof identity:",
@@ -166,7 +173,7 @@
       "tag": "pipeline-notice:",
       "printed_by": "scripts/pipeline_notice.py",
       "constant": "TAG",
-      "when": "every raise or resolve through the notice door's client since DRE-7451, one line on stdout per call: the door's outcome, the fallback card it filed, a refused resolve, or `lost`; `pipeline-notice-smoke.yml` prints four, in its `Resolve, raise, raise, resolve` step's log"
+      "when": "every raise or resolve through the notice door's client since DRE-7451, one line on stdout per call: the door's outcome, the fallback card it filed, the open fallback card that already said it (`fallback-unchanged`, since DRE-9460), a refused resolve, or `lost`; `pipeline-notice-smoke.yml` prints four, in its `Resolve, raise, raise, resolve` step's log"
     },
     {
       "tag": "repo-held:",
@@ -226,7 +233,7 @@
       "tag": "triage-unrepaired:",
       "printed_by": "scripts/triage_unrepaired.py",
       "constant": "TAG",
-      "when": "every Triage Repair run since DRE-8649, on stdout: one line per Triage card the repair could not fix (its card, its receipt word and when it arrived in Triage), then one closing line — the cards listed, whether every thread was read, and the console door's outcome, or unread when the door was not called"
+      "when": "every Triage Repair run since DRE-8649, on stdout: one line per Triage card the repair could not fix (its card, its receipt word and when it arrived in Triage), then one closing line — the cards listed, whether every thread was read, and the outcome: the door's `raised`, `repeat` or `escalated`; since DRE-9460, when the door did not take the raise, `fallback-card` (the operator's card filed or commented on) or `fallback-unchanged` (it already listed the same cards, nothing posted); `lost` when nothing could be filed; `resolved`, `not-open` or `resolve-refused` for a resolve; or `unread` when the door was not called"
     },
     {
       "tag": "design-parts:",
@@ -292,7 +299,7 @@
       "tag": "read-fallback-alert:",
       "printed_by": "scripts/read_fallback_alert.py",
       "constant": "TAG",
-      "when": "every full reconcile pass since DRE-8798, one line on stdout in the sweep step's log: the notice door's outcome (raised, repeat, escalated, resolved, not-open, resolve-refused or lost, or `door <mode>` when the read door is not on), the repo, and each reader, read and reason that fell back with its count; an idle pass says it was not settled, and the card-scoped, promote-only and close-only passes print none"
+      "when": "every full reconcile pass since DRE-8798, and since DRE-9251 one line on stdout in the `Settle the read-fallback alert` step's log, the sweep job's last step, and none in the Sweep step's: the notice door's outcome (raised, repeat, escalated, resolved, not-open, resolve-refused or lost, or `door <mode>` when the read door is not on), the repo, the count of fallbacks `from <p> process(es)`, and each reader, read and reason that fell back with its count. `<p>` counts the lines opening `read-door: served` in `$RUNNER_TEMP/sweep-read-lines.log`, the six door-reading steps' processes only (Sweep, Dispatch proof runs, Close proof records that cannot merge, Proof overdue, Reply to the CEO's Green Light comments, Read the switches); two processes print a `read-door: served` line into the run's log outside `<p>`, because neither writes that file: `bureau_read.py check-ref` in `Refuse a pipeline_ref the stub did not call`, before the Sweep step, and the Settle process itself, after its `read-fallback-alert:` line and last of all — so in mode on the log holds `<p>` plus 2. An idle pass, no settle file, or no lines file prints `not settled this pass — <why>` and makes no notice call, and the card-scoped, promote-only and close-only passes write no settle file"
     },
     {
       "tag": "no-code-in-build-lane:",
@@ -323,6 +330,18 @@
       "printed_by": "scripts/linear_ops.py",
       "constant": "DOOR_TAG",
       "when": "every process whose read-door mode was `on`, since DRE-8897, at exit on stderr after its `linear-read:` lines, whether or not it sent Linear a request: one line naming the reader, the reads the door served, each read and reason that fell back with its count (`-` for none), the bucket and the process token; never in `off` or `shadow`"
+    },
+    {
+      "tag": "linear-reads-check:",
+      "printed_by": "scripts/check_linear_reads.py",
+      "constant": "TAG",
+      "when": "every run of the Pipeline Tests job `linear reads check` since DRE-9164, on stdout: one summary line `<n> read site(s) found, <l> listed (<k> kept), <p> pending, <a> new, <g> gone`, then one `new <site> — <file>:<line>`, `gone <site>` or `pending <site>` line for each, and, on a run whose merge base has no ledger, `no ledger at the merge base <sha7> — judged against the head's ledger`"
+    },
+    {
+      "tag": "agent read lines:",
+      "printed_by": "scripts/read_token_broker.py",
+      "constant": "SUMMARY_TAG",
+      "when": "since DRE-9168, once on stdout wherever `python3 scripts/read_token_broker.py print-lines --file <path>` runs, after the filtered lines of a session's `BUREAU_READ_LINES_FILE`: `agent read lines: kept <k>, dropped <d>`, or `agent read lines: no file at <path>` when the session wrote none; in the run log of every workflow whose agent sessions read through the broker: Agent Plan (`plan.yml`) since DRE-9169; Agent Task (`agent-task.yml`) and Agent Fix (`agent-fix.yml`) since DRE-9252; Proof Task (`proof-task.yml`) and Verify (`verify.yml`) since DRE-9253; and Pipeline Medic (`medic.yml`), Alarm Repair (`alarm-repair.yml`) and Triage Repair (`triage-repair.yml`) since DRE-9255. tests/test_every_session_read_token_broker.py holds the list to every workflow with a model step that runs with `BUREAU_READ` set"
     },
     {
       "tag": "operator-agent:",

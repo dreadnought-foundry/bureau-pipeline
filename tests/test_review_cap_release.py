@@ -1,9 +1,10 @@
 """Both restarts an Operator decision can start leave a live review-cap hold
 alone (DRE-6247).
 
-When the review lane's re-trigger budget is spent the sweep parks the card in
-Green Light under a `review-cap-spent` stamp (DRE-6181), and the way back is a
-new head on the pull request. An **Operator decision** comment starts the fix
+When the review lane's re-trigger budget is spent the sweep holds the card In
+Review for the operator under a `review-cap-spent` stamp (DRE-9459; from
+DRE-6181 until then it parked it in Green Light), and the way back is a new
+head on the pull request. An **Operator decision** comment starts the fix
 agent once on the person's words, and the fix it pushes is that head. Two paths
 act on the decision, and before this card both would have broken the hold:
 
@@ -19,6 +20,9 @@ first, through `hold.reason_of`, and stand down on `review-cap-spent` alone.
 
 Every other reason — no label, a bare label (`manual`), `fix-dispute`, a spent
 `review-cap-spent` stamp — takes exactly the path it took on `main`.
+
+The sweep's note names the lane the card is actually in (DRE-9459): `In
+Review` for a card held there, `Green Light` for one parked before DRE-9459.
 
 Run: python3 -m pytest tests/test_review_cap_release.py -v
 """
@@ -66,12 +70,12 @@ def _stamp(reason: str, at: str) -> str:
     return hold.stamp_line(reason, at, "reconcile.py")
 
 
-def _issue(labels, bodies) -> dict:
+def _issue(labels, bodies, lane="In Review") -> dict:
     """A card as the Linear API answers it — the comment window newest-first,
     the order `linear_ops.window_nodes` reverses."""
     return {
         "issue": {
-            "state": {"name": "Green Light"},
+            "state": {"name": lane},
             "labels": {"nodes": [{"name": n} for n in labels]},
             "comments": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -81,12 +85,13 @@ def _issue(labels, bodies) -> dict:
     }
 
 
-def release(labels, bodies):
-    """Run `_release_card` with every Linear call patched. Returns the patched
-    `gql` (the reads) and the three writes."""
-    payload = _issue(labels, bodies)
+def release(labels, bodies, lane="In Review"):
+    """Run `_release_card` with every Linear call patched, the door off.
+    Returns the patched `gql` (the reads) and the three writes."""
+    payload = _issue(labels, bodies, lane)
     ops = reconcile.linear_ops
-    with mock.patch.object(ops, "gql", return_value=payload) as gql, \
+    with mock.patch.object(reconcile, "_door_card", return_value=None), \
+         mock.patch.object(ops, "gql", return_value=payload) as gql, \
          mock.patch.object(ops, "remove_label") as remove_label, \
          mock.patch.object(ops, "cmd_advance") as cmd_advance, \
          mock.patch.object(ops, "cmd_comment") as cmd_comment, \
@@ -103,32 +108,48 @@ LIVE_REVIEW_CAP = [
 
 
 class LiveReviewCapIsLeftAloneTest(unittest.TestCase):
-    """The sweep's release stands down on the park its own sweep wrote."""
+    """The sweep's release stands down on the hold its own sweep wrote."""
 
     def test_neither_label_nor_lane_is_written(self):
-        _, remove_label, cmd_advance, _, failures = release(
-            [hold.HOLD_LABEL, "repo:bureau-pipeline"], LIVE_REVIEW_CAP
-        )
-        remove_label.assert_not_called()
-        cmd_advance.assert_not_called()
-        self.assertEqual(failures, [])
+        for lane in ("In Review", "Green Light"):
+            with self.subTest(lane=lane):
+                _, remove_label, cmd_advance, _, failures = release(
+                    [hold.HOLD_LABEL, "repo:bureau-pipeline"], LIVE_REVIEW_CAP,
+                    lane,
+                )
+                remove_label.assert_not_called()
+                cmd_advance.assert_not_called()
+                self.assertEqual(failures, [])
 
-    def test_one_note_worded_for_the_park(self):
-        _, _, _, cmd_comment, _ = release([hold.HOLD_LABEL], LIVE_REVIEW_CAP)
+    def assert_one_note(self, lane) -> str:
+        _, _, _, cmd_comment, _ = release([hold.HOLD_LABEL], LIVE_REVIEW_CAP, lane)
         cmd_comment.assert_called_once()
         card, note = cmd_comment.call_args[0][:2]
         self.assertEqual(card, CARD)
         self.assertTrue(note.startswith("🔓"), note)
         self.assertIn(f"PR #{PR_NUMBER}", note)
         self.assertIn("fix agent is running on your decision", note)
-        self.assertIn("Green Light", note)
-        self.assertIn("back to In Review on its own", note)
         self.assertIn("new head", note)
         self.assertIn("Nothing more needed from you", note)
         # Not the caller's note — that one says the card is out of the queue,
         # which is exactly what is no longer true here.
         self.assertNotEqual(note, CALLER_NOTE)
         self.assertNotIn("out of your queue", note)
+        return note
+
+    def test_a_card_held_in_review_is_told_it_stays_in_review(self):
+        # DRE-9459: the sweep holds the card In Review for the operator.
+        note = self.assert_one_note("In Review")
+        self.assertIn("This card stays in the In Review lane under its hold", note)
+        self.assertNotIn("in In Review", note)
+        self.assertIn("the hold lifts on its own", note)
+        self.assertNotIn("Green Light", note)
+        self.assertNotIn("comes back", note)
+
+    def test_a_card_parked_in_green_light_before_is_told_as_before(self):
+        note = self.assert_one_note("Green Light")
+        self.assertIn("This card stays in Green Light under its hold", note)
+        self.assertIn("back to In Review on its own", note)
 
     def test_the_note_writes_no_hold_vocabulary(self):
         # The note is a person's answer, never a stamp or a lift line — a
@@ -145,6 +166,7 @@ class LiveReviewCapIsLeftAloneTest(unittest.TestCase):
         gql, _, _, _, _ = release([hold.HOLD_LABEL], LIVE_REVIEW_CAP)
         self.assertEqual(gql.call_count, 1)
         query = gql.call_args[0][0]
+        self.assertIn("state", query)
         self.assertIn("labels", query)
         self.assertIn("comments", query)
 
@@ -197,7 +219,8 @@ class EveryOtherReasonReleasesAsOnMainTest(unittest.TestCase):
 class UnreadableCardTest(unittest.TestCase):
     def test_a_linear_outage_is_recorded_not_raised(self):
         ops = reconcile.linear_ops
-        with mock.patch.object(ops, "gql", side_effect=RuntimeError("503")), \
+        with mock.patch.object(reconcile, "_door_card", return_value=None), \
+             mock.patch.object(ops, "gql", side_effect=RuntimeError("503")), \
              mock.patch.object(ops, "remove_label") as remove_label, \
              mock.patch.object(ops, "cmd_advance") as cmd_advance, \
              mock.patch.object(ops, "cmd_comment") as cmd_comment, \

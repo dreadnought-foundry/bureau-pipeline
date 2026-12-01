@@ -13,6 +13,8 @@ takes it:
     nothing but the fire and its receipt;
   * the mark read only off a pipeline-authored comment;
   * the dispatcher's own budgets, unchanged by an `overdue` receipt;
+  * a dispatch or record read GitHub refused for its rate limit, a skip
+    that leaves the rest of the pass unread (DRE-9499);
   * the dry run, the brief's two paragraphs, the docstring and the entry
     point.
 
@@ -23,6 +25,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -35,6 +38,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
+import gh_read_retry  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
 import plan_run  # noqa: E402
@@ -216,8 +220,8 @@ def test_the_contract_is_spelled_as_the_card_spells_it():
     assert act.DATE_REASON.format(at="2026-11-01 14:00 PT") == \
         "re-run after the proof-overdue date 2026-11-01 14:00 PT"
     assert act.DEPLOY_REASON.format(tag="v41") == "re-run after the proof-overdue deploy v41"
-    assert act.PRESS_REASON.format(mutation="createTask", day=DAY) == \
-        "sandbox press: createTask (proof-overdue of 2026-11-01)"
+    assert act.PRESS_REASON.format(mutation="recordLoop", day=DAY) == \
+        "sandbox press: recordLoop (proof-overdue of 2026-11-01)"
     assert act.SPLIT_REASON.format(n=2, day=DAY) == \
         "split: 2 row(s) cannot recur unattended (proof-overdue of 2026-11-01)"
     assert set(act.TAKES) == set(proof_overdue.ACTIONS.values())
@@ -327,13 +331,13 @@ def test_rerun_on_deploy_waits_for_a_release_newer_than_the_comment(monkeypatch,
 
 
 def test_sandbox_press_is_dispatched_at_once_on_an_agent_bureau_proof(monkeypatch, capsys):
-    world = World([told("press", "createTask")], repo="agent-bureau")
+    world = World([told("press", "recordLoop")], repo="agent-bureau")
     assert run(world, monkeypatch) == 0
-    _dispatched_once(world, "sandbox press: createTask (proof-overdue of 2026-11-01)")
+    _dispatched_once(world, "sandbox press: recordLoop (proof-overdue of 2026-11-01)")
     _second_pass_adds_nothing(world, monkeypatch, capsys)
 
 
-@pytest.mark.parametrize("repo, mutation", [(SLUG, "createTask"),
+@pytest.mark.parametrize("repo, mutation", [(SLUG, "recordLoop"),
                                             ("agent-bureau", "deleteEverything")])
 def test_sandbox_press_off_the_list_or_off_agent_bureau_stands_down(
         monkeypatch, capsys, repo, mutation):
@@ -357,10 +361,10 @@ def test_the_newest_comment_is_the_one_read(monkeypatch, capsys):
     thread = [told("unrepeatable", "x", 1500, day="2026-10-31"),
               overdue_receipt(1490, 1, reason="split: 1 row(s) cannot recur "
                                               "unattended (proof-overdue of 2026-10-31)"),
-              told("press", "createTask", 60)]
+              told("press", "recordLoop", 60)]
     world = World(thread, repo="agent-bureau")
     assert run(world, monkeypatch) == 0
-    _dispatched_once(world, "sandbox press: createTask (proof-overdue of 2026-11-01)", k=2)
+    _dispatched_once(world, "sandbox press: recordLoop (proof-overdue of 2026-11-01)", k=2)
 
 
 # --------------------------------------------------------------------------- #
@@ -449,7 +453,7 @@ class Recorder:
 
 def test_it_writes_only_the_fire_and_the_receipt(monkeypatch, capsys):
     for cls, waits_on, kw in (("unrepeatable", "x", {}),
-                              ("press", "createTask", {"repo": "agent-bureau"}),
+                              ("press", "recordLoop", {"repo": "agent-bureau"}),
                               ("release", "DRE-7001", {"states": {"DRE-7001": "Done"}})):
         world = World([told(cls, waits_on)], **kw)
         recorder = Recorder()
@@ -480,7 +484,7 @@ def test_a_copy_newer_than_the_pipelines_own_is_not_the_newest(monkeypatch, caps
     """A person's later copy names a press; the pipeline's comment, a date
     still to come, is the one read."""
     thread = [told("date", "2026-12-01T00:00:00+00:00", 120),
-              told("press", "createTask", 30, user=PERSON)]
+              told("press", "recordLoop", 30, user=PERSON)]
     world = World(thread, repo="agent-bureau")
     assert run(world, monkeypatch) == 0
     assert world.fired == [] and world.posted == []
@@ -504,7 +508,7 @@ def test_a_receipt_from_anyone_else_counts_for_nothing(monkeypatch, capsys):
     ("release", "stable", {}),
     ("date", "2026-11-01T10:00:00+00:00", {}),
     ("deploy", "make deploy", {"deploy": ("v41", NOW - timedelta(minutes=5))}),
-    ("press", "createTask", {"repo": "agent-bureau"}),
+    ("press", "recordLoop", {"repo": "agent-bureau"}),
     ("unrepeatable", "x", {}),
 ])
 def test_the_dry_run_is_would_lines_only(monkeypatch, capsys, cls, waits_on, kw):
@@ -534,6 +538,164 @@ def test_a_card_not_read_is_named_and_not_red(monkeypatch, capsys):
     assert run(world, monkeypatch) == 0
     assert world.fired == []
     assert any("could not be read" in line for line in _card_lines(_lines(capsys)))
+
+
+# --------------------------------------------------------------------------- #
+# a rate-limit refusal is a skip (DRE-9499)                                    #
+# --------------------------------------------------------------------------- #
+
+#: Run 46718218314's refusal of DRE-8310's dispatch, word for word.
+RUN_REFUSAL = ("redispatch DRE-8310: gh api repos/dreadnought-foundry/agent-bureau/dispatches "
+               "failed rc=1: gh: API rate limit exceeded for installation ID 123249480")
+SKIPPED_DISPATCH = ("skipped — GitHub refused the dispatch for its rate limit; it is tried "
+                    "on the next pass")
+SKIPPED_RECORD = ("skipped — GitHub refused the record read for its rate limit; it is tried "
+                  "on the next pass")
+LEFT = "left for the next pass — GitHub refused a call for its rate limit; nothing read"
+
+
+class Several(World):
+    """Several cards in one pass, in order, each with its own thread;
+    `refuse` maps a card to the text its dispatch is refused with."""
+
+    def __init__(self, threads, *, refuse=None, **kw):
+        super().__init__([], **kw)
+        self.threads, self.refuse = dict(threads), dict(refuse or {})
+
+    def proofs(self, slug):
+        self.reads.append(("proofs", slug))
+        return list(self.threads)
+
+    def thread_of(self, ident):
+        self.reads.append(("thread", ident))
+        return list(self.threads[ident]), VIEWER
+
+    def fire(self, card, repo, *, reason=None, event=None):
+        self.fired.append((card["identifier"], repo, reason, event))
+        error = self.refuse.get(card["identifier"])
+        return (False, error) if error else (True, "")
+
+
+def _line(ident: str, text: str) -> str:
+    return f"{act.LINE} · {ident} · {text}"
+
+
+def test_run_46718218314_replayed_is_a_skip_and_the_step_exits_0(monkeypatch, capsys):
+    assert gh_read_retry.is_rate_limit_refusal(RUN_REFUSAL)
+    world = Several({"DRE-8310": [told("unrepeatable", "x")],
+                     "DRE-8311": [told("unrepeatable", "x")]},
+                    repo="agent-bureau", refuse={"DRE-8310": RUN_REFUSAL})
+    assert run(world, monkeypatch) == 0
+    assert [f[0] for f in world.fired] == ["DRE-8310"]
+    assert world.posted == []
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert _line("DRE-8310", SKIPPED_DISPATCH) in lines, lines
+    assert _line("DRE-8311", LEFT) in lines, lines
+    assert "not confirmed" not in out.out + out.err
+    assert lines[-1].endswith(" · 2 left for the next pass (rate limit)"), lines[-1]
+
+
+def test_the_refusal_is_read_in_the_errors_whole_text(monkeypatch, capsys):
+    """Past `_why`'s first 300 characters (DRE-8696)."""
+    world = Several({"DRE-8310": [told("unrepeatable", "x")]},
+                    refuse={"DRE-8310": "x" * 400 + " " + RUN_REFUSAL})
+    assert run(world, monkeypatch) == 0
+    assert _line("DRE-8310", SKIPPED_DISPATCH) in _lines(capsys)
+
+
+@pytest.mark.parametrize("prefix", ["", "y" * 400 + " "])
+def test_a_record_read_refused_for_the_rate_limit_is_a_skip(monkeypatch, capsys, prefix):
+    """The step's own record read (`_unrecurring`), refused: no one-row split."""
+    world = World([told("unrepeatable", "x")])
+    asked = []
+
+    def gh(args):
+        asked.append(args)
+        raise RuntimeError(f"{prefix}gh: API rate limit exceeded for installation ID 123249480")
+    monkeypatch.setattr(linear_ops, "cmd_comment", world.post)
+    assert act.sweep(REPO, SLUG, live=True, now=NOW, linear=_Linear(world),
+                     run_state=world.run_state, fire=world.fire, read=lambda path: None,
+                     gh=gh, released=world.released, deployed=world.deployed) == 0
+    assert asked
+    assert world.fired == [] and world.posted == []
+    lines = _lines(capsys)
+    assert _line(CARD, SKIPPED_RECORD) in lines, lines
+    assert not any("the one row the comment names" in line for line in lines), lines
+    assert lines[-1].endswith(" · 1 left for the next pass (rate limit)"), lines[-1]
+
+
+def test_an_injected_record_read_refused_for_the_rate_limit_is_a_skip(monkeypatch, capsys):
+    world = World([told("unrepeatable", "x")])
+
+    def unrecurring(ident, issue, repo, *, forced):
+        raise RuntimeError("gh: API rate limit exceeded for installation ID 123249480")
+    world.unrecurring = unrecurring
+    assert run(world, monkeypatch) == 0
+    assert world.fired == [] and world.posted == []
+    assert _line(CARD, SKIPPED_RECORD) in _lines(capsys)
+
+
+def test_after_the_first_refusal_nothing_more_is_read_in_the_pass(monkeypatch, capsys):
+    world = Several({"DRE-8310": [told("unrepeatable", "x")],
+                     "DRE-8311": [told("release", "stable")],
+                     "DRE-8312": [told("deploy", "make deploy-console")]},
+                    deploy=("console-v41", NOW - timedelta(minutes=5)),
+                    refuse={"DRE-8310": RUN_REFUSAL})
+    assert run(world, monkeypatch) == 0
+    assert world.reads == [("proofs", SLUG), ("card", "DRE-8310"), ("thread", "DRE-8310"),
+                           ("run_state", "DRE-8310"), ("rows", "DRE-8310", False)]
+    assert [f[0] for f in world.fired] == ["DRE-8310"]
+    assert world.posted == []
+    lines = _lines(capsys)
+    assert _line("DRE-8310", SKIPPED_DISPATCH) in lines, lines
+    assert _line("DRE-8311", LEFT) in lines and _line("DRE-8312", LEFT) in lines, lines
+    assert lines[-1].endswith(" · 3 left for the next pass (rate limit)"), lines[-1]
+
+
+def test_a_dispatch_refused_for_any_other_reason_is_still_red(monkeypatch, capsys):
+    refusal = ("redispatch DRE-8310: gh api repos/dreadnought-foundry/bureau-pipeline/"
+               "dispatches failed rc=1: gh: Unprocessable Entity (HTTP 422)")
+    world = Several({"DRE-8310": [told("unrepeatable", "x")],
+                     "DRE-8311": [told("unrepeatable", "x")]},
+                    refuse={"DRE-8310": refusal})
+    assert run(world, monkeypatch) == 1
+    assert ("card", "DRE-8311") in world.reads
+    assert [f[0] for f in world.fired] == ["DRE-8310", "DRE-8311"]
+    assert [ident for ident, _ in world.posted] == ["DRE-8311"]
+    lines = _lines(capsys)
+    assert _line("DRE-8310", f"ERROR: the dispatch was not confirmed: {refusal}") in lines
+    assert not any("left for the next pass" in line for line in lines), lines
+
+
+def test_the_refusal_is_read_by_the_one_shared_test(monkeypatch, capsys):
+    """`gh_read_retry.is_rate_limit_refusal`, the sweep's own: answering False,
+    the run's refusal fails the step as it did on 2026-12-01."""
+    monkeypatch.setattr(gh_read_retry, "is_rate_limit_refusal", lambda text: False)
+    world = Several({"DRE-8310": [told("unrepeatable", "x")],
+                     "DRE-8311": [told("unrepeatable", "x")]},
+                    repo="agent-bureau", refuse={"DRE-8310": RUN_REFUSAL})
+    assert run(world, monkeypatch) == 1
+    assert [f[0] for f in world.fired] == ["DRE-8310", "DRE-8311"]
+    lines = _lines(capsys)
+    assert _line("DRE-8310", f"ERROR: the dispatch was not confirmed: {RUN_REFUSAL}") in lines
+    assert not any("skipped —" in line or "left for the next pass" in line
+                   for line in lines), lines
+    for module in (act, sweep_mod):
+        assert "gh_read_retry.is_rate_limit_refusal(" in Path(module.__file__).read_text()
+    source = Path(act.__file__).read_text(encoding="utf-8")
+    assert "rate limit exceeded" not in source.lower()
+    assert not [name for name, value in vars(act).items()
+                if isinstance(value, re.Pattern)
+                and value.search("gh: API rate limit exceeded for installation ID 123249480")]
+
+
+def test_the_docstring_says_a_rate_limit_refusal_is_a_skip():
+    failures = " ".join(act.__doc__.split("## Failures", 1)[1].split())
+    for words in ("`gh_read_retry.is_rate_limit_refusal`", "whole text", "dispatch",
+                  "record read", "left for the next pass", "run's state", "release",
+                  "deploy", "not confirmed", "receipt", "next pass is the retry"):
+        assert words in failures, words
 
 
 # --------------------------------------------------------------------------- #
@@ -582,11 +744,11 @@ def test_the_run_state_reader_reads_an_overdue_receipt_and_spends_no_first_run()
     body = pipeline_act.receipt(
         "proof-run-dispatched",
         "🔬 proof-run: dispatched a proof run at 2026-11-01 12:00 PT — "
-        "sandbox press: createTask (proof-overdue of 2026-11-01) (overdue 1 of 3)")
+        "sandbox press: recordLoop (proof-overdue of 2026-11-01) (overdue 1 of 3)")
     got = proof_run_state.receipt(body)
     assert got is not None
     assert got.count == "overdue 1 of 3"
-    assert got.reason == "sandbox press: createTask (proof-overdue of 2026-11-01)"
+    assert got.reason == "sandbox press: recordLoop (proof-overdue of 2026-11-01)"
     thread = [td.receipt(800), td.receipt(500, reason=got.reason, count=got.count)]
     reading = proof_run_state.reading(td.REPO, "DRE-5930", thread, td.VIEWER,
                                       read=lambda path: [], now=td.NOW)

@@ -67,11 +67,9 @@ TRUSTED = "${{ runner.temp }}/pipeline-trusted"
 #: The one directory the model reads cards from and writes answers to.
 AGENT_DIR = "${{ runner.temp }}/operator-agent"
 LINEAR_KEY = "${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}"
-#: The minutes other workflows' schedules already hold, each by name.
-TAKEN = {"0", "15", "30", "45",   # the sweep's */15
-         "4", "19", "34", "49",   # Triage Repair
-         "23",                    # Nightly Watch
-         "37"}                    # Hygiene
+#: The workflow's own name line, which a `green-light` `answer` quotes as
+#: evidence from a real repository file.
+NAME_LINE = "name: Operator Agent"
 
 
 def _doc() -> dict:
@@ -157,25 +155,6 @@ def _fill(template: str, temp: Path) -> str:
     return value
 
 
-def _minutes(field: str) -> set[str]:
-    """Every minute a cron's minute field fires on, as text."""
-    found: set[int] = set()
-    for part in field.split(","):
-        step = 1
-        if "/" in part:
-            part, every = part.split("/")
-            step = int(every)
-        if part == "*":
-            lo, hi = 0, 59
-        elif "-" in part:
-            lo, hi = (int(x) for x in part.split("-"))
-        else:
-            lo = int(part)
-            hi = lo if step == 1 else 59
-        found.update(range(lo, hi + 1, step))
-    return {str(m) for m in found}
-
-
 def _decision(card: str, outcome: str, action: str, held: str = "", **extra) -> dict:
     """One `decisions.json` entry: `Decision.to_json()` with the row's action."""
     fields = dict(card=card, repo="bureau-pipeline", lane="Hand-work", outcome=outcome,
@@ -218,26 +197,28 @@ class TestTheClock:
         assert "Triage Repair" in header and "DRE-8647" in header
         assert "triage-repair.yml" in header
 
-    def test_it_runs_once_an_hour_on_one_fixed_minute(self):
-        crons = [e["cron"] for e in _on(_doc())["schedule"]]
-        assert len(crons) == 1
-        minute, *rest = crons[0].split()
-        assert rest == ["*", "*", "*", "*"]
-        assert re.fullmatch(r"\d{1,2}", minute) and int(minute) < 60
+    def test_it_runs_only_when_a_person_starts_it(self):
+        """DRE-9417: the model-driven executor is retired (agent-bureau's
+        adr-machine-steps-as-code.md, section 4), so nothing starts the run on
+        a clock and spends a model run on it; a hand start is all that is left."""
+        on = _on(_doc())
+        assert "schedule" not in on, on.get("schedule")
+        assert "workflow_dispatch" in on
 
-    def test_its_minute_is_clear_of_every_other_schedule(self):
-        minute = _on(_doc())["schedule"][0]["cron"].split()[0]
-        assert minute not in TAKEN
-        for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path == WORKFLOW:
-                continue
-            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            for entry in (_on(doc) or {}).get("schedule") or []:
-                assert minute not in _minutes(entry["cron"].split()[0]), (path.name, entry)
+    def test_the_acts_registry_says_a_person_starts_the_next_pass(self):
+        row = next(r for r in json.loads(
+            (ROOT / "config" / "pipeline-acts.json").read_text())["acts"]
+            if r["name"] == "operator-agent")
+        docs = (ROOT / "docs" / "pipeline-acts.md").read_text(encoding="utf-8")
+        cadence = next(l for l in docs.split("`🛠️ operator-agent` (DRE-8746)", 1)[1]
+                       .splitlines() if l.startswith("| cadence |"))
+        for text in (row["cadence_why"], cadence):
+            assert "finished by the next pass a person starts" in text, text
+            assert "hourly" not in text and "scheduled" not in text, text
 
     def test_the_dispatch_input_defaults_to_a_dry_run(self):
         on = _on(_doc())
-        assert set(on) == {"schedule", "workflow_dispatch"}
+        assert set(on) == {"workflow_dispatch"}
         inputs = on["workflow_dispatch"]["inputs"]
         assert set(inputs) == {"dry_run", "do_dry_run"}
         assert inputs["dry_run"]["type"] == "boolean"
@@ -270,13 +251,49 @@ class TestTheClock:
                      "one board read", "whole-thread read", "20 cards"):
             assert fact in header, f"the header does not say {fact!r}"
 
-    def test_the_header_names_the_three_triggers_and_the_green_light_group(self):
+    def test_the_header_names_the_two_triggers_and_the_green_light_group(self):
+        """Since DRE-9417 the two triggers start nothing: a card either one put
+        first is read first by the next hand start within `TRIGGER_HOURS`."""
         header = " ".join(_header().replace("#", " ").split())
-        assert "three triggers" in header
-        for fact in ("hourly schedule", "`Hand-work`", "`🚨 hand-work-overdue:`",
-                     "next scheduled pass", "DRE-9046", "`Green Light`", "DRE-9048",
+        for fact in ("DRE-9417", "runs only when a person starts it", "two triggers",
+                     "`Hand-work`", "`🚨 hand-work-overdue:`", "start nothing",
+                     "read first by the next hand start made within `TRIGGER_HOURS` "
+                     "(two hours) of it", "waits its turn in the ring",
+                     "DRE-9046", "`Green Light`", "DRE-9048",
                      "DRE-9050", "`Planning`", "DRE-9051"):
             assert fact in header, fact
+        for gone in ("hourly schedule", "next scheduled pass", "three triggers"):
+            assert gone not in header, gone
+
+    def test_the_header_says_the_window_turns_with_the_clock_not_the_run(self):
+        """`select` is run with no `--hour`, so its window is the clock hour's:
+        two hand starts inside one hour read the same cards."""
+        header = " ".join(_header().replace("#", " ").split())
+        for fact in ("one window of the ring each clock hour",
+                     "two runs in the same hour read the same window",
+                     "The ring advances with the clock, not with the number of hand starts"):
+            assert fact in header, fact
+        assert "one window of the ring each run" not in header
+        select = next(line for line in _text().splitlines()
+                      if "scripts/operator_agent.py select " in line)
+        assert "--hour" not in select, select
+
+    def test_no_line_says_the_run_is_scheduled_or_hourly(self):
+        """Every line of the file that says `hourly` or `schedul…` is the kept
+        `schedule` branch of the two `Decide` steps or a comment saying that
+        branch can no longer fire."""
+        hits = [line.strip() for line in _text().splitlines()
+                if re.search(r"hourly|schedul|once an hour|next scheduled pass", line, re.I)]
+        code = [h for h in hits if not h.startswith("#")]
+        assert code == ['if [ "$EVENT" = "schedule" ]; then'] * 2, code
+        comments = [h for h in hits if h.startswith("#")]
+        assert comments, "the comments above the two `Decide` steps name the kept branch"
+        lines = _text().splitlines()
+        for comment in comments:
+            at = next(i for i, line in enumerate(lines) if line.strip() == comment)
+            step = next(line.strip() for line in lines[at:] if line.strip().startswith("- name:"))
+            assert step in ("- name: Decide dry run", "- name: Decide do dry run"), (comment, step)
+        assert "can no longer fire" in " ".join(_text().replace("#", " ").split())
 
     def test_the_header_names_the_reads_part_3_adds_and_where_they_move(self):
         q4 = " ".join(_header().split("Q4", 1)[1].split("Q5", 1)[0].replace("#", " ").split())
@@ -382,17 +399,49 @@ class TestDecideDryRun:
             "name": SWITCH,
             "reader": ".github/workflows/operator-agent.yml",
             "step": "Decide dry run",
-            "means": ("The scheduled Operator Agent run posts a receipt on each card it "
-                      "routes studio, ceo or done-already and makes that outcome's write, "
-                      "instead of printing what it would decide."),
+            "means": ("For the Operator Agent run that started every hour until DRE-9417, it "
+                      "posted a receipt on each card the run routed studio, ceo or "
+                      "done-already and made that outcome's write, instead of printing what "
+                      "it would decide. The run has had no schedule since DRE-9417, so "
+                      "setting it to true now changes nothing, and a hand start is live only "
+                      "through its own dry_run input."),
         }
         docs = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
         line = next(l for l in docs.splitlines()
                     if l.startswith(f"| `{SWITCH}` | `operator-agent.yml`, `Decide dry run` |"))
-        assert ("The scheduled Operator Agent run posts a receipt on each card it routes "
-                "studio, ceo or done-already and makes that outcome's write.") in line
+        assert ("For the Operator Agent run that started every hour until DRE-9417, it posted "
+                "a receipt on each card the run routed studio, ceo or done-already and made "
+                "that outcome's write. The run has had no schedule since DRE-9417, so setting "
+                "it to `true` now changes nothing, and a hand start is live only through its "
+                "own `dry_run` input.") in line
+        for text in (rows[SWITCH]["means"], line):
+            assert not re.search(r"hourly|scheduled", text), text
+        companion = next(l for l in docs.splitlines()
+                         if l.startswith("`OPERATOR_AGENT_LIVE`'s companion"))
         assert re.search(r"`OPERATOR_AGENT_LIVE_OFF_UNTIL`[^\n]*DRE-8747[^\n]*DRE-8830"
-                         r"[^\n]*DRE-8748", docs)
+                         r"[^\n]*DRE-8748", companion)
+        assert "was canceled on 2026-11-30" in companion
+        # The companion is not set, so the sweep's read is `no reason given`
+        # and raises nothing; a companion naming only Done or Canceled cards
+        # would read as cleared and alarm for a switch that changes nothing.
+        for fact in ("is not set", f"`{SWITCH} is off — no reason given`",
+                     "raises nothing", "Leave it unset (DRE-9417)", "reads as cleared",
+                     "changes nothing"):
+            assert fact in companion, fact
+        for gone in ("still names", "DRE-8748 deletes it"):
+            assert gone not in companion, gone
+
+    def test_an_unset_companion_raises_nothing_and_a_canceled_one_would(self):
+        """Why the companion stays unset: with it unset the reading never
+        clears, and with it naming the Done DRE-8747 it clears and the sweep
+        would ask for a switch that changes nothing to be turned on."""
+        now = operator_agent._when("2026-12-01T09:00:00Z")
+        unset = switch_reason.reading(SWITCH, {SWITCH: ""}, {}, now)
+        assert unset.line == f"{SWITCH} is off — no reason given"
+        assert not unset.cleared
+        named = switch_reason.reading(SWITCH, {SWITCH: "", f"{SWITCH}_OFF_UNTIL": "DRE-8747"},
+                                      {"DRE-8747": "Done"}, now)
+        assert named.cleared
 
     def test_the_check_passes_with_the_row(self):
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "switch_reason.py"),
@@ -710,32 +759,30 @@ class TestTheModelStep:
 
     def test_the_example_path_is_one_the_guard_reads(self, step):
         """The prompt's one example `path` opens `CHECKOUT_DIR/`, and the guard
-        turns a `green-light` `answer` quoting this file's own `cron:` line
+        turns a `green-light` `answer` quoting this file's own `name:` line
         through that path into a decision."""
         prompt = step["with"]["prompt"]
         found = re.findall(r'\{"path": "([^"]+)", "quote": "…"\}', prompt)
         assert len(found) == 1, found
         path = found[0]
         assert path.startswith(operator_decide.CHECKOUT_DIR + "/"), path
-        cron = next(line.strip().removeprefix("- ") for line in _text().splitlines()
-                    if line.strip().startswith("- cron:"))
-        assert cron.startswith("cron: ")
+        assert NAME_LINE in _text().splitlines()
         card = {"card": "DRE-77", "repo": "bureau-pipeline", "lane": "Green Light",
-                "title": "When does the Operator Agent run?",
-                "description": "Which minute of the hour does the pass start on?"}
+                "title": "What is the Operator Agent's workflow called?",
+                "description": "What name does the Operator Agent's workflow run under?"}
         answer = {"card": "DRE-77", "outcome": operator_decide.ANSWER,
-                  "step": "which minute of the hour the pass starts on",
-                  "answer": "It starts at 27 minutes past each hour.",
-                  "evidence": [{"path": path, "quote": cron}]}
+                  "step": "what name the Operator Agent's workflow runs under",
+                  "answer": "It is called Operator Agent.",
+                  "evidence": [{"path": path, "quote": NAME_LINE}]}
         decision = operator_decide.decide(card, answer, "card text",
                                           group=operator_decide.GREEN_LIGHT_GROUP)
         assert decision is not None
         assert decision.outcome == operator_decide.ANSWER
         assert decision.evidence == [{"path": ".github/workflows/operator-agent.yml",
-                                      "quote": cron}]
+                                      "quote": NAME_LINE}]
         # The same answer under a path the prompt says never to write is refused.
         for wrong in (str(WORKFLOW), "../" + path, "${{ runner.temp }}/x.yml"):
-            bad = {**answer, "evidence": [{"path": wrong, "quote": cron}]}
+            bad = {**answer, "evidence": [{"path": wrong, "quote": NAME_LINE}]}
             assert operator_decide.decide(card, bad, "card text",
                                           group=operator_decide.GREEN_LIGHT_GROUP) is None, wrong
 
@@ -1027,20 +1074,20 @@ class TestDecide:
 
     def test_the_real_decide_hands_on_green_light_rows_on_a_live_run(self, step, tmp_path):
         rows = [self._row("DRE-301", "Rerun the plan", "Status: the plan run died."),
-                self._row("DRE-302", "Which minute?", "Which minute does the pass start on?"),
+                self._row("DRE-302", "What is it called?",
+                          "What is the Operator Agent's workflow called?"),
                 self._row("DRE-303", "Check the banner", "Look at the banner.")]
         for row in rows:
             row.update(lane="Green Light", group=operator_decide.GREEN_LIGHT_GROUP)
-        cron = next(line.strip().removeprefix("- ") for line in _text().splitlines()
-                    if line.strip().startswith("- cron:"))
+        assert NAME_LINE in _text().splitlines()
         answers = {
             "DRE-301": {"card": "DRE-301", "outcome": "repair", "step": "the plan run",
                         "evidence": ["the plan run died."]},
             "DRE-302": {"card": "DRE-302", "outcome": "answer",
-                        "step": "Which minute does the pass start on?",
-                        "answer": "At 27 minutes past the hour.",
+                        "step": "What is the Operator Agent's workflow called?",
+                        "answer": "It is called Operator Agent.",
                         "evidence": [{"path": ".bureau-pipeline/.github/workflows/"
-                                              "operator-agent.yml", "quote": cron}]},
+                                              "operator-agent.yml", "quote": NAME_LINE}]},
             # A `do` on a Green Light row is no decision.
             "DRE-303": {"card": "DRE-303", "outcome": "do", "step": "look at it"},
         }

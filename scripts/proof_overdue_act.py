@@ -83,7 +83,22 @@ fourth, and the card's line says so.
 
 A card, thread or reading that cannot be read is named on its line and gets
 nothing; the next pass reads it again. The step exits non-zero only when a
-dispatch was not confirmed or its receipt did not land.
+dispatch was not confirmed or its receipt did not land; the pass still reads
+every card after it.
+
+A refusal for GitHub's rate limit is not red (DRE-9499). Two calls are read
+for one — the dispatch (`fire`) and the record read a `split` makes
+(`unrecurring_rows`) — with `gh_read_retry.is_rate_limit_refusal`, the
+sweep's own test, on the error's whole text (DRE-8696). A refused dispatch
+posts no receipt; a refused record read is not dispatched at all, with no
+one-row split in its place. Either card is named as skipped and tried on the
+next pass, and the pass reads nothing more: every card after it is named
+`left for the next pass` with no Linear or GitHub read, and the closing line
+counts them, the refused card with them. No retry: an empty hourly bucket
+does not refill in the minute a retry waits, and the next pass is the retry.
+The run's state, the release and the deploy keep their own handling: a run's
+state that cannot be read stands the card down, a release or deploy that
+cannot be read leaves it unread, and neither stops the pass.
 
 CLI (the step's own call):
 
@@ -100,6 +115,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_read_retry  # noqa: E402 — the rate-limit test, the sweep's own
 import linear_ops  # noqa: E402 — the receipt's one write
 import pipeline_act  # noqa: E402 — the receipt's composer
 import plan_proof_reach  # noqa: E402 — the sandbox presses, the one copy of the list
@@ -139,6 +155,10 @@ SPLIT = proof_overdue.ACTIONS["unrepeatable"]
 #: The five actions this step takes — each `proof_overdue.ACTIONS` value.
 TAKES = ("rerun-on-release", "rerun-on-date", "rerun-on-deploy", "sandbox-press", SPLIT)
 
+#: A call GitHub refused for its rate limit; then every card after it.
+SKIPPED = "skipped — GitHub refused the {call} for its rate limit; it is tried on the next pass"
+LEFT = "left for the next pass — GitHub refused a call for its rate limit; nothing read"
+
 _FIRST = re.compile(rf"^{re.escape(MARK)} (?P<day>\d{{4}}-\d{{2}}-\d{{2}}) · "
                     r"class=(?P<cls>\S+) · action=(?P<action>\S+) · "
                     r"waits-on=(?P<waits_on>.*) · age=(?P<age>[\d.]+)d$")
@@ -161,6 +181,19 @@ class Told(NamedTuple):
     action: str
     waits_on: str
     at: datetime | None
+
+
+class RateLimited(Exception):
+    """GitHub refused one of the step's calls for its rate limit (DRE-9499)."""
+
+    def __init__(self, call: str):
+        super().__init__(call)
+        self.call = call
+
+
+def _rate_limited(error) -> bool:
+    # The whole text, not `_why`'s first 300 characters (DRE-8696).
+    return gh_read_retry.is_rate_limit_refusal(str(error or ""))
 
 
 class LinearReads(proof_overdue.LinearReads):
@@ -241,8 +274,10 @@ def is_overdue(got) -> bool:
 def deployed_since(repo: str, since: datetime, *, read: Callable) -> tuple | None:
     """`(tag, time)` of the newest release in `repo` dated after `since`, or
     None: the newest tag of each surface its `release.json` declares
-    (`proof_release.newest_tag`), dated as git's creator date
-    (`proof_release._tag_date`). No release record, no release to read."""
+    (`proof_release.newest_tag`, which dates only each glob's highest
+    versions and a bounded number of its names with no version, those with
+    no numbers first, DRE-9465), dated as git's creator
+    date (`proof_release._tag_date`). No release record, no release to read."""
     data = proof_release._release_json(repo, read)
     if data is None:
         return None
@@ -285,7 +320,9 @@ class _Pass:
         self.linear, self.run_state, self.fire, self.read = linear, run_state, fire, read
         self.released, self.deployed, self.unrecurring = released, deployed, unrecurring
         self.failures: list = []
-        self.counts = {"dispatched": 0, "waiting": 0, "stood down": 0, "unread": 0}
+        self.counts = {"dispatched": 0, "waiting": 0, "stood down": 0, "unread": 0, "left": 0}
+        #: Set by the first rate-limit refusal; nothing more is read this pass.
+        self.refused = False
 
     def say(self, ident: str, text: str) -> None:
         print(f"{LINE} · {ident} · {text}")
@@ -344,6 +381,8 @@ class _Pass:
         action = SPLIT if forced else told.action
         try:
             reason, why = self.condition(action, told, issue, ident, forced=forced)
+        except RateLimited as refused:
+            return self.left(ident, refused.call)
         except Exception as error:  # noqa: BLE001
             self.say(ident, f"{action}: its condition could not be read — {_why(error)}; "
                             "nothing dispatched")
@@ -398,7 +437,12 @@ class _Pass:
                 return None, f"{waits_on} is no press on the sandbox list — stood down"
             return PRESS_REASON.format(mutation=ops[0], day=told.day), None
         if action == SPLIT:
-            n = self.unrecurring(ident, issue, self.repo, forced=forced)
+            try:
+                n = self.unrecurring(ident, issue, self.repo, forced=forced)
+            except Exception as error:  # noqa: BLE001 — sorted, then raised
+                if _rate_limited(error):
+                    raise RateLimited("record read") from error
+                raise
             return SPLIT_REASON.format(n=n, day=told.day), None
         return None, f"action={action} is none this step takes ({', '.join(TAKES)})"
 
@@ -408,6 +452,8 @@ class _Pass:
             print(f"would: dispatch {ident} — {reason} ({count})")
             return "dispatched"
         ok, error = self.fire(issue, self.repo, reason=reason, event=plan_run.PROOF_EVENT)
+        if not ok and _rate_limited(error):
+            return self.left(ident, "dispatch")
         if not ok:
             self.failures.append(f"{ident}: the dispatch was not confirmed: {error}")
             self.say(ident, f"ERROR: the dispatch was not confirmed: {error}")
@@ -425,6 +471,13 @@ class _Pass:
             return "dispatched"
         self.say(ident, f"dispatched: {reason} ({count})")
         return "dispatched"
+
+    def left(self, ident: str, call: str) -> str:
+        """GitHub refused `call` for its rate limit: the card is skipped, and
+        the pass reads nothing more."""
+        self.refused = True
+        self.say(ident, SKIPPED.format(call=call))
+        return "left"
 
 
 def sweep(repo: str, slug: str, *, live: bool | None = None, now: datetime | None = None,
@@ -455,12 +508,18 @@ def sweep(repo: str, slug: str, *, live: bool | None = None, now: datetime | Non
         print(f"{LINE} · the open PROOF cards of {slug} could not be read — {_why(error)}")
         return 0
     for ident in cards:
+        if one.refused:
+            one.say(ident, LEFT)
+            one.counts["left"] += 1
+            continue
         bucket = one.card(ident)
         one.counts[bucket] += 1
     verb = "dispatched" if live else "would dispatch"
+    left = (f" · {one.counts['left']} left for the next pass (rate limit)"
+            if one.counts["left"] else "")
     print(f"{LINE} · {slug} · {one.counts['dispatched']} {verb} · "
           f"{one.counts['waiting']} waiting · {one.counts['stood down']} stood down · "
-          f"{one.counts['unread']} not read · {len(one.failures)} failed")
+          f"{one.counts['unread']} not read · {len(one.failures)} failed{left}")
     for failure in one.failures:
         print(f"ERROR: {LINE} {failure}", file=sys.stderr)
     return 1 if one.failures else 0
@@ -478,10 +537,13 @@ def _released(issue: dict, ident: str, slug: str, repo: str, gh) -> proof_releas
 
 def _unrecurring(ident: str, issue: dict, repo: str, *, forced: bool, gh) -> int:
     """`unrecurring_rows`, or one — the row the comment names — when the
-    record cannot be read; the line says so."""
+    record cannot be read; the line says so. A read GitHub refused for its
+    rate limit is raised, never split on (DRE-9499)."""
     try:
         return unrecurring_rows(ident, issue, repo, forced=forced, gh=gh)
     except Exception as error:  # noqa: BLE001
+        if _rate_limited(error):
+            raise
         print(f"{LINE} · {ident} · its record could not be read — {_why(error)}; the "
               "split names the one row the comment names")
         return 1

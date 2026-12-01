@@ -33,9 +33,9 @@ end; one card whose thread could not be read makes it short.
 `settle` follows the hold-deadline alert's shape (`hold_deadline.settle`):
 
 * one or more cards listed, complete or not: raise `NOTICE` at `WARN` through
-  `pipeline_notice.raise_notice`, under the fixed `TITLE`. The door answers
-  `raised` for a new alert and `repeat` for the one already open, so there is
-  never more than one;
+  `pipeline_notice.raise_notice`, under the fixed `TITLE`, handed `fallback(listed)`.
+  The door answers `raised` for a new alert and `repeat` for the one already
+  open, so there is never more than one;
 * none listed on a complete read: resolve `NOTICE`;
 * none listed on a short read: call the door not at all (`UNREAD`).
 
@@ -46,11 +46,41 @@ line) and how long it has been in Triage — and ends in `SHORT_READ_LINE` on a
 short read. The run keeps no state of its own: the alert's open or resolved
 state at the door is the state.
 
-**It files no fallback card**, as the hold-deadline alert files none: a door
-that cannot be reached answers `lost`, nothing is filed, and the next run —
-15 minutes later — raises again. A card filed here would land in Triage as an
-arrival the repair takes, and one would be filed every 15 minutes while the
-door is down. The hygiene summary's per-card alarm stays as it is meanwhile.
+## When the door does not take it: one card for the operator (DRE-9460)
+
+Until DRE-9460 this alert filed no fallback card, and on every run from
+2026-11-22 to 2026-12-01 the door refused it — `http-403`,
+`WORKFLOW_REFUSED`, "This workflow may not raise console notices." The list
+reached nobody: DRE-9279, held `fix-dispute` and answered `unrepairable`, sat
+eight days unannounced, and the hygiene summary's per-card alarm does not read
+a `fix-dispute` card. So the raise is handed a fallback card, the precedent
+Channel Watch set on the same refusal (DRE-9162, `channel_hold.FALLBACK`).
+When the door refuses, cannot be reached, or the job has no OIDC token or no
+URL, the client files one card titled `TITLE` in
+`pipeline_notice.DEFAULT_LANE`, labeled `repo:bureau-pipeline`, `agent:ops`
+and `no-code`: those labels route it OPERATOR, to the person who owns the
+step, and it never lands in Triage, so the repair never takes it as an
+arrival. Its description carries the same lines the alert would have.
+
+The run comes every 15 minutes, so the card is not commented on every run.
+On the refused path, with the card open, the fallback's `unchanged` reads it
+(`unchanged_on`, `listed_on`): its newest pipeline-authored entry carrying the client's
+`pipeline_notice.DOOR_NOTE` — its newest such comment, else its description —
+and the set of cards that entry lists. The same set posts nothing (the
+client's `fallback-unchanged`); a card added or gone posts one comment with the
+new list. A card that cannot be read is commented on. A duplicate search that
+fails files nothing (`lost`), as the client's rule is. Once the console's door
+admits this workflow it answers `raised` or `repeat`, and the fallback stops
+on its own.
+
+Only the SET of identifiers is compared, on purpose: a run whose cards are
+the same but whose per-card detail moved — a `started` receipt turned
+`unrepairable`, an age past another day, a short read turned complete —
+posts nothing, so the card's per-card lines and `SHORT_READ_LINE` can be
+stale. That is the trade for a 15-minute cadence. And when Triage empties,
+the run resolves at the door and leaves the open card as it is, listing cards
+no longer stuck until a person closes it — Channel Watch's card has the same
+shape.
 
 **Its kind names no card.** `KIND`'s last `:` segment is not `DRE-<n>`, so
 DRE-8606's Alarm Repair (DRE-8633) reads no card off it and gives it no
@@ -63,10 +93,13 @@ Under `TAG`, on stdout, one per listed card and one closing line per run:
     triage-unrepaired: <DRE-n> <unfinished|unrepairable|started> in Triage since <YYYY-MM-DD HH:MM PT>
     triage-unrepaired: <n> card(s) listed · complete=<yes|no> · outcome=<word>
 
-The word is the client's outcome (`raised`, `repeat`, `escalated`, `lost`,
-`resolved`, `not-open` or `resolve-refused`), or `unread` for a run that
-called the door not at all. The client's own `pipeline-notice:` line follows
-the closing line whenever the door was called. `config/proof-reach.json`
+The word is the client's outcome (`OUTCOME_WORDS`): `raised`, `repeat` or
+`escalated` from the door; `fallback-card` when the refused raise filed the
+operator's card or commented on it, `fallback-unchanged` when the open card
+already listed the same cards and nothing was posted, `lost` when nothing could
+be filed; `resolved`, `not-open` or `resolve-refused` for a resolve; or
+`unread` for a run that called the door not at all. The client's own
+`pipeline-notice:` line follows the closing line whenever the door was called. `config/proof-reach.json`
 declares the tag, and `config/notice-writers.json` the alert.
 
 ## Usage
@@ -81,9 +114,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 import board_snapshot
@@ -112,6 +147,19 @@ RUNNING_HOURS = hygiene_triage.TRIAGE_REPAIR_RUNNING_HOURS
 UNREAD = "unread"
 #: The outcome when the client itself failed, as the client names a miss.
 LOST = "lost"
+#: Every word the closing line's outcome can be: the door's, the fallback's,
+#: the client's miss and refused resolve, and this module's own `unread`.
+OUTCOME_WORDS = ("raised", "repeat", "escalated", "fallback-card",
+                 pipeline_notice.UNCHANGED, LOST, "resolved", "not-open",
+                 "resolve-refused", UNREAD)
+
+#: The card a refused raise is filed as (DRE-9460), Channel Watch's shape
+#: (DRE-9162): `agent:ops` and `no-code` route it OPERATOR, never to a build
+#: and never into Triage.
+FALLBACK_LABELS = ("repo:bureau-pipeline", "agent:ops", "no-code")
+#: A listed card's line on the alert and its fallback card opens with its
+#: identifier and ` — `.
+_LISTED_LINE = re.compile(r"^(?P<ident>[A-Z][A-Z0-9]*-\d+) — ", re.MULTILINE)
 
 _PT = ZoneInfo("America/Los_Angeles")
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
@@ -250,6 +298,49 @@ def body(listed: list[Unrepaired], *, complete: bool, now: datetime) -> str:
     return "\n".join(lines)
 
 
+# ── the fallback card ────────────────────────────────────────────────────────
+
+
+def named(text: str) -> frozenset[str]:
+    """The cards a list names: the identifier opening each line."""
+    return frozenset(m.group("ident") for m in _LISTED_LINE.finditer(text or ""))
+
+
+def _description(card: str) -> str:
+    """The card's description, off `linear_ops.py description`'s own read (the
+    read door first, else Linear), which prints it: the print is taken."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        linear_ops.cmd_description(card)
+    return said.getvalue()
+
+
+def listed_on(card: str) -> frozenset[str]:
+    """The cards the open fallback card lists now: its newest pipeline-authored
+    comment carrying the client's door note, else its description. A read that
+    fails raises, and the client comments."""
+    for record in reversed(linear_ops.comment_records(card, whole_thread=True)):
+        text = triage_repair._body(record)
+        if triage_repair._pipeline(record) and pipeline_notice.DOOR_NOTE in text:
+            return named(text)
+    return named(_description(card))
+
+
+def unchanged_on(idents) -> Callable[[str], bool]:
+    """`Fallback.unchanged` for this run's list: True when the open card
+    already lists exactly these cards."""
+    wanted = frozenset(idents)
+    return lambda card: listed_on(card) == wanted
+
+
+def fallback(listed: list[Unrepaired]) -> pipeline_notice.Fallback:
+    """The card a refused raise is filed as: `TITLE`, for the operator, asked
+    before each comment whether it already lists these cards."""
+    return pipeline_notice.Fallback(
+        title=TITLE, lane=pipeline_notice.DEFAULT_LANE, labels=FALLBACK_LABELS,
+        unchanged=unchanged_on(u.ident for u in listed))
+
+
 def settle(listed: list[Unrepaired], *, complete: bool, now: datetime) -> str:
     """The one writer of `NOTICE`. Returns the outcome and prints one line per
     listed card, then the closing line, then the client's own line."""
@@ -262,7 +353,8 @@ def settle(listed: list[Unrepaired], *, complete: bool, now: datetime) -> str:
             if listed:
                 outcome = pipeline_notice.raise_notice(
                     NOTICE, severity=SEVERITY, title=TITLE,
-                    body=body(listed, complete=complete, now=now))
+                    body=body(listed, complete=complete, now=now),
+                    fallback=fallback(listed))
             elif complete:
                 outcome = pipeline_notice.resolve_notice(NOTICE)
             else:

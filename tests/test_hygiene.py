@@ -77,6 +77,7 @@ ACTS = {
     "hygiene-triage-alarm": "hyg-triage-aged",
     "hygiene-blocker-owner-notice": "hyg-blocker-owner",
     "hygiene-hand-step-class": "hyg-hand-step",
+    "hygiene-hold-end": "hyg-hold-ended",
 }
 
 
@@ -1603,6 +1604,7 @@ class TestTheActRegistry:
             "hygiene-triage-return": "plan.yml",
             "hygiene-review-move": "reconcile.py",
             "hygiene-hold-clear": "reconcile.py",
+            "hygiene-hold-end": "reconcile.py",
         })
         assert {n: r["next_actor"] for n, r in rows.items()} == expected
 

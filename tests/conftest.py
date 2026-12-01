@@ -58,6 +58,16 @@ def _reset_read_door() -> None:
         reset()
 
 
+def _no_ask_again_wait(monkeypatch) -> None:
+    """The read door's second ask waits up to ten seconds before it asks
+    (DRE-9250). Dozens of suites drive a stale or older-than-the-floor answer
+    on purpose, and none of them is about the wait, so none of them sleeps
+    for it. `tests/test_read_door_ask_again.py` records the waits it asserts."""
+    bureau_read = sys.modules.get("bureau_read")
+    if getattr(bureau_read, "_wait", None) is not None:
+        monkeypatch.setattr(bureau_read, "_wait", lambda _seconds: None)
+
+
 def _empty_epic_queue(monkeypatch) -> None:
     """The sweep's two epic-queue phases read Linear directly, not through the
     pass's board snapshot (DRE-5152): `epic_cap.labeled_elsewhere` in every
@@ -86,12 +96,39 @@ def _no_inherited_red_main_holds(monkeypatch) -> None:
         monkeypatch.setattr(inherited_red_main, "held_cards", lambda *a, **k: [])
 
 
+def _no_medic_stops(monkeypatch) -> None:
+    """The sweep's close of medic stops the card has moved on from (DRE-9283)
+    reads this repo's cards straight from Linear in every full sweep, as the
+    return of held cards does above. For the suites that run a whole
+    `reconcile.main()` and are not about it, no card is read, at no request.
+    `tests/test_medic_discharge.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "medic_discharge_cards", None) is not None:
+        monkeypatch.setattr(reconcile, "medic_discharge_cards", lambda *a, **k: [])
+
+
+def _no_archived_claims(monkeypatch) -> None:
+    """Before the sweep calls a prose claim a defect it asks Linear whether the
+    claimed card was archived after it closed (DRE-9319), one
+    `linear_ops.get_issue` per claim. The suites about the defect itself build
+    their claims from cards that exist only in the test, and under CI's key
+    that read is refused — an unread claim, which holds the card instead of
+    refusing it. For them no claim is archived, at no request.
+    `tests/test_prose_blocker_archived_history.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "archived_history", None) is not None:
+        monkeypatch.setattr(reconcile, "archived_history",
+                            lambda claims: (set(), None))
+
+
 def _no_ambient_event(monkeypatch) -> None:
     """The read door's client refuses to ask from a `pull_request` run (the
-    door refuses those tokens by design, S7) except for the one card its head
-    branch names (DRE-8812) — and the CI that runs this suite IS a
-    `pull_request` run, on an `agent/DRE-<n>-…` branch. A test that is about
-    the event or the branch sets it itself; no test inherits the runner's."""
+    door refuses those tokens by design, S7) except for the three reads of the
+    one card its head branch names: `/cards` for it (DRE-8812), and
+    `/workflow-states` and its `/dependents` (DRE-9170) — and the CI that runs
+    this suite IS a `pull_request` run, on an `agent/DRE-<n>-…` branch. A test
+    that is about the event or the branch sets it itself; no test inherits the
+    runner's."""
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
 
@@ -174,8 +211,11 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory):
     _no_model_home(monkeypatch)
     _own_runner_temp(monkeypatch, tmp_path_factory)
     _own_agent_notes(monkeypatch, tmp_path_factory)
+    _no_ask_again_wait(monkeypatch)
     _empty_epic_queue(monkeypatch)
     _no_inherited_red_main_holds(monkeypatch)
+    _no_medic_stops(monkeypatch)
+    _no_archived_claims(monkeypatch)
     _reset_sweep_board()
     _reset_linear_budget()
     _reset_workflow_states()

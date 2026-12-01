@@ -1261,7 +1261,9 @@ def _report_budget_at_exit() -> None:
     the SIGTERM handler below. A process that never touched Linear prints
     only the door line, and that only when its read door was on; one that did
     neither says nothing. Each is composed on its own, so a failure composing
-    one can never cost the others."""
+    one can never cost the others. Each is also copied to
+    `BUREAU_READ_LINES_FILE` when it is set (`bureau_read.copy_to_lines_file`,
+    DRE-9168), which never raises."""
     if _budget["reported"]:
         return
     try:
@@ -1275,6 +1277,7 @@ def _report_budget_at_exit() -> None:
                 print(door, file=sys.stderr, flush=True)
             except Exception:  # pragma: no cover
                 pass
+            bureau_read.copy_to_lines_file(door)
         return
     _budget["reported"] = True
     try:
@@ -1296,6 +1299,7 @@ def _report_budget_at_exit() -> None:
             print(line, file=sys.stderr, flush=True)
         except Exception:  # pragma: no cover
             pass
+        bureau_read.copy_to_lines_file(line)
 
 
 atexit.register(_report_budget_at_exit)
@@ -1868,6 +1872,11 @@ def get_issue(identifier: str, *, fresh: bool = False) -> dict:
     `fresh=True` bypasses `_card_read_once`'s memo: the caller needs the card
     as it is NOW, not as it was when the command began.
 
+    `archivedAt` is selected for `reconcile.archived_history` (DRE-9319):
+    Linear answers `issue(id:)` for an archived card too, and an archived
+    card drops off every relation page, so a prose blocker naming one is
+    told from a defect by this field. `null` when the card is not archived.
+
     It stays on Linear (DRE-8898): it is the write path's read, and
     `team { id }`, `state { id type }` and `project { id }` are not on the
     door's node; `fresh=True` is the DRE-2316 pre-write re-read, which must
@@ -1881,6 +1890,7 @@ def get_issue(identifier: str, *, fresh: bool = False) -> dict:
              labels { nodes { name } }
              children(first: 1) { nodes { id } }
              project { id }
+             archivedAt
            } }""",
         {"id": identifier},
     )
@@ -2045,35 +2055,102 @@ def card_via_door(identifier: str, *, comments: int | str = 50, relations: bool 
     max_age = _card_max_age()
     if max_age is None or _door_mode() != "on":
         return None
+    read = _cards_via_door([identifier], max_age=max_age, comments=comments,
+                           relations=relations, seen_after=seen_after, floor=floor)
+    return None if read is None else (read.nodes[0], read)
+
+
+def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
+                    relations: bool = False, seen_after=None, floor: bool = True,
+                    raise_skip: bool = False) -> bureau_read.DoorRead | None:
+    """The door's `cards` answer for `ids`, held to their floor, or None
+    after the read is named — `card_via_door`'s read, and
+    `door_reads.cards`', so the floor and its second ask are one path.
+
+    A stopped door is named here through `note_fallback`; a refusal or an
+    UNKNOWN is named by `bureau_read.cards` itself. `linear-hold` is None, as
+    a card read has no phase to skip, unless `raise_skip`, when it is raised
+    to a caller that has one. With `floor` an unreadable `seen_after` is None
+    after an `older-than-needed` fallback, and so is an answer whose `as_of`
+    is before the latest floor of the ids asked, or cannot be read — after
+    one second ask (DRE-9250) when the answer gave its age."""
+    label = ", ".join(ids)
     if not bureau_read.enabled():
         bureau_read.note_fallback("cards", bureau_read.disabled_reason() or "unavailable")
         return None
     wanted = None
     if floor:
-        wanted, readable = _card_floor(identifier, seen_after)
-        if not readable:
+        floors = [_card_floor(ident, seen_after) for ident in ids]
+        if not all(readable for _at, readable in floors):
             bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
             return None
-    try:
-        read = bureau_read.cards(
-            [identifier], max_age=max_age, comments=comments, relations=relations,
+        known = [at for at, _readable in floors if at is not None]
+        wanted = max(known) if known else None
+
+    def ask_door() -> bureau_read.DoorRead:
+        return bureau_read.cards(
+            ids, max_age=max_age, comments=comments, relations=relations,
             relations_max_age=bureau_read.RELATIONS_MAX_AGE if relations else None)
+
+    try:
+        read = ask_door()
     except bureau_read.ReadUnknown as e:
         if e.skip:
-            print(f"read-door: {identifier} unknown ({bureau_read.LINEAR_HOLD}) — read "
+            if raise_skip:
+                raise
+            print(f"read-door: {label} unknown ({bureau_read.LINEAR_HOLD}) — read "
                   "from Linear: a card read has no phase to skip", file=sys.stderr)
         return None
     except Exception as e:  # noqa: BLE001 — Linear on ANY door error
-        print(f"read-door: {identifier} unreadable ({type(e).__name__}: {e}) — read "
+        print(f"read-door: {label} unreadable ({type(e).__name__}: {e}) — read "
               "from Linear", file=sys.stderr)
         bureau_read.note_fallback("cards", "unavailable")
         return None
     if wanted is not None:
         as_of = _instant(read.as_of)
+        if as_of is not None and as_of < wanted and bureau_read.may_ask_again():
+            return _card_asked_again(ask_door, wanted, (wanted - as_of).total_seconds(),
+                                     raise_skip=raise_skip)
         if as_of is None or as_of < wanted:
             bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
             return None
-    return read.nodes[0], read
+    return read
+
+
+def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: bool = False
+                      ) -> bureau_read.DoorRead | None:
+    """`_cards_via_door`'s one second ask (DRE-9250): an answer `gap` seconds
+    older than the floor is asked once more, after the gap plus
+    `bureau_read.ASK_AGAIN_SLACK_SECONDS`, capped at
+    `bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS`. A second answer at or after the
+    floor is taken; any other falls back as the first would have, in one
+    `older-than-needed` line. A skip on the second ask is raised under
+    `raise_skip`, as on the first."""
+    def ask():
+        again = ask_door()
+        at = _instant(again.as_of)
+        if at is None or at < wanted:
+            return None, False
+        return again, True
+
+    try:
+        served = bureau_read.ask_again("cards", OLDER_THAN_NEEDED, gap, ask,
+                                       superseded="served")
+    except bureau_read.ReadUnknown as e:
+        if e.skip:
+            if raise_skip:
+                raise
+            print(f"read-door: unknown ({bureau_read.LINEAR_HOLD}) on the second ask "
+                  "— read from Linear: a card read has no phase to skip", file=sys.stderr)
+        return None  # named by `ask_again`, with the first answer's reason
+    except Exception as e:  # noqa: BLE001 — Linear on ANY door error
+        print(f"read-door: card unreadable on the second ask ({type(e).__name__}: {e}) "
+              "— read from Linear", file=sys.stderr)
+        bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
+        return None
+    if served is None:
+        bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
+    return served
 
 
 def state_id(team_id: str, name: str) -> str:

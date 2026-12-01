@@ -40,21 +40,31 @@
 #      agent step's allowed_bots admits, DRE-5123). The only GitHub calls are
 #      reads on the token minted for the card's repo (`contents: read`, that
 #      one repository), plus the model-home read token: nothing is pushed,
-#      dispatched or commented on GitHub. `select` also reads, on the
-#      read-only workflow token, whether a young card's repo is archived — the
-#      hygiene rule it defers to (DRE-8647); a read that token cannot make
-#      skips that card for the pass, never the run. Every job mints the OIDC
-#      token for the console's read door (`id-token: write`, DRE-8902), which
-#      serves each card's thread first; a card it does not serve reads Linear.
+#      dispatched or commented on GitHub. `select` also reads whether a young
+#      card's repo is archived — the hygiene rule it defers to (DRE-8647) — on
+#      the App's `dreadnought-foundry` installation token, hygiene.yml's
+#      per-owner mint (DRE-9271). It asks for no permission subset, so it
+#      carries the installation's own, and it is used read-only: for reads
+#      only, by the one step that makes no write. That step falls back to the
+#      workflow token when the mint fails, which reaches only this repo; a
+#      read its token cannot make (a repo under
+#      another owner) skips that card for the pass, never the run. Every job
+#      mints the OIDC token for the console's read door (`id-token: write`,
+#      DRE-8902), which serves each card's thread first; a card it does not
+#      serve reads Linear.
 #   Q2 secrets — a schedule run in THIS repo reads this repo's secrets store:
 #      the Claude credential CLAUDE_AUTH_MODE selects, given to the agent step
 #      and to the model selection's probe; LINEAR_PLANNER_KEY falling back to
 #      LINEAR_API_KEY, given to the `select`, `claim`, `apply` and planner
 #      context steps only and never to the agent step; and BUREAU_APP_ID /
-#      BUREAU_APP_PRIVATE_KEY, for the mints. The Claude call goes through
+#      BUREAU_APP_PRIVATE_KEY, for the mints — among them `select`'s
+#      `dreadnought-foundry` installation token, which falls back to the
+#      workflow token when the mint fails. The Claude call goes through
 #      claude-code-action, never a raw Messages API call (DRE-3074). The
 #      `unrepaired` job holds the same Linear key, the BUREAU_READ_URL
-#      variable and `id-token: write`, for the console's notice door.
+#      variable and `id-token: write`, for the console's notice door. It uses
+#      the key for a write as well as reads: when the door does not take a
+#      raise, it files the one fallback card or comments on it (DRE-9460).
 #   Q3 re-run — a re-run finds the claim and stops: `claim` exits 3 and posts
 #      nothing when any `🩹 triage-repair:` receipt stands on the card, and
 #      the leg ends green with no model run. `apply` acts only while the
@@ -68,7 +78,10 @@
 #      a run (`select`'s limit, oldest arrival first — 12 an hour against a
 #      few arrivals a day), one at a time. The `unrepaired` job adds one
 #      Triage board read, one whole-thread read per card in Triage and one
-#      door call a run, dry or live.
+#      door call a run, dry or live. A raise the door does not take adds one
+#      title search, a read of the open fallback card (its thread, and its
+#      description when no comment lists the cards) and at most one card or
+#      comment.
 #   Q5 our crash — a crash after the claim leaves the card in Triage with a
 #      `started` receipt; `apply` runs under `!cancelled()`, so a dead planner
 #      still reaches the `unfinished` receipt. A job killed outright leaves
@@ -152,14 +165,30 @@ jobs:
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "triage-repair: event=$EVENT dry_run=$dry_run"
 
+      # The hygiene rules' one GitHub read — is a young card's repo archived —
+      # reaches every dreadnought-foundry repo, where the workflow's own token
+      # reaches only this one and answered 404 for the rest (DRE-9271).
+      # hygiene.yml's per-owner mint: the whole installation, no repository
+      # list and no permission subset. A refused mint leaves `select` on the
+      # workflow token, never a failed run.
+      - name: Mint the read token (dreadnought-foundry's installation)
+        id: read_app
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+
       # Reads only. The log carries one `triage-repair: <CARD> → <action> —
       # <why>` line per card in scope.
       - name: Select the cards to repair
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
-          # The hygiene rules' one GitHub read, read-only (see the header).
-          GH_TOKEN: ${{ github.token }}
+          # The hygiene rules' one GitHub read, used for reads only (see the
+          # header); the workflow token when the mint produced none.
+          GH_TOKEN: ${{ steps.read_app.outputs.token || github.token }}
         run: python3 scripts/triage_repair.py select --out cards.json
 
       # A live run only. With no card worked the list is `[]` and the
@@ -398,6 +427,62 @@ jobs:
         if: steps.claim.outputs.claimed == 'true' && (matrix.action == 'repair' || matrix.action == 'escalate' || matrix.action == 'relabel')
         uses: ./.bureau-pipeline/.github/actions/install-claude-code
 
+      # The read token broker, started for the planner's session (DRE-9255,
+      # plan.yml's DRE-9169 step copied). This job sets `BUREAU_READ` at job
+      # level, so a `linear_ops` read the session made would ask the door; a
+      # model session is never handed the runner's OIDC request variables, so
+      # it would fall back with `reason=no-token`, in a line that reached only
+      # its transcript. The broker (scripts/read_token_broker.py, DRE-9168)
+      # holds the variables and mints door tokens only; it serves the one
+      # model step below — `repair` — which carries its URL, its secret and
+      # the lines file in `env:`. "Read token broker — print the session's
+      # read lines, and stop" directly after it prints the lines and ends it.
+      #
+      # Today the session's tools are Read/Glob/Grep/Write, with no Bash, so
+      # it runs no `linear_ops` and makes no door read: its lines file is
+      # absent and the print step logs `agent read lines: no file at <path>`.
+      # The wiring is here so a session handed more later reads through the
+      # broker, and tests/test_every_session_read_token_broker.py holds it.
+      # Both broker steps run the trusted copy (see the header): the
+      # planner's Write reaches the checkout, and the broker outlives it.
+      #
+      # The vendor boundary (standards/vendor-boundaries.md):
+      #   Q1 the actor — unchanged: the same repair job, the same identity.
+      #   Q2 the credentials — this step holds the job's OIDC request
+      #      variables, which this job's own `permissions:` already grants
+      #      (`id-token: write`, left as it is), and passes them to the broker
+      #      on its stdin. The model step receives only the broker's URL and
+      #      secret, as this step's outputs — the secret masked before it is
+      #      written, never echoed, and never put in $GITHUB_ENV, so no other
+      #      step holds it. With them a session obtains door tokens and
+      #      nothing else, and a door token cannot assume an AWS role: its
+      #      audience is the door's.
+      #   Q3 a re-run — starts its own broker, on a fresh port, on a fresh
+      #      runner; nothing of a previous attempt's broker survives it. Each
+      #      matrix leg is its own job and starts its own.
+      #   Q4 the limits — one token per door request, as today, so the door's
+      #      one-claim-per-`jti` rule still holds.
+      #   Q5 our crash — `continue-on-error`: a broker that fails to start
+      #      leaves its outputs empty, and the session falls back with
+      #      `no-token` exactly as before. The print-and-stop step runs under
+      #      `always()`, so those lines still reach the log.
+      - name: Read token broker — start it for the agent session
+        id: read_broker
+        if: steps.install_claude.outcome == 'success'
+        continue-on-error: true
+        env:
+          TRUSTED_PIPELINE: ${{ runner.temp }}/pipeline-trusted
+        run: |
+          python3 "$TRUSTED_PIPELINE"/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
+          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          import json, os, sys
+          state = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"::add-mask::{state['secret']}", flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"url={state['url']}\n")
+              out.write(f"secret={state['secret']}\n")
+          PY
+
       # THE PLANNER, through the vendor action (DRE-3074). NO LINEAR KEY: see
       # the header and DRE-2696's waiver in tests/test_agent_linear_key.py. It
       # writes files to one directory outside the checkout (`--add-dir`), and
@@ -410,6 +495,10 @@ jobs:
         env:
           # BACKGROUND TASKS OFF (DRE-5564) — see plan.yml's Plan epic step.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          # The read token broker (DRE-9255): see its start step above.
+          BUREAU_READ_TOKEN_BROKER: ${{ steps.read_broker.outputs.url }}
+          BUREAU_READ_TOKEN_BROKER_SECRET: ${{ steps.read_broker.outputs.secret }}
+          BUREAU_READ_LINES_FILE: ${{ runner.temp }}/agent-read-lines.log
         with:
           path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -534,6 +623,28 @@ jobs:
             the card to Planning, whose exit routes it afresh. When no key fits,
             or the choice is the CEO's, write question.md instead, as above.
 
+      # The planner session's read lines, into this job's log, and the broker
+      # stopped (DRE-9255, plan.yml's DRE-9169 step copied). Directly after
+      # `repair`, the job's one model step, so the session has finished
+      # writing, and before the trusted copy it runs from is removed. The
+      # lines file sits where the session can write, and the session reads
+      # text the pipeline does not trust, so it is NEVER printed raw — no
+      # cat, no echo. `print-lines` prints only the lines of the tags in
+      # bureau_read.LINES_FILE_TAGS that speak for this job's own reader, each
+      # unchanged, and drops every other line, a workflow command among them.
+      # A missing file — today's case, see the start step — prints one line
+      # saying so. Both commands exit 0 whatever they find; `always()` so a
+      # leg that ran no planner or a failed session still stops any broker,
+      # and `continue-on-error` so cleanup never changes the job's conclusion.
+      - name: Read token broker — print the session's read lines, and stop
+        if: always()
+        continue-on-error: true
+        env:
+          TRUSTED_PIPELINE: ${{ runner.temp }}/pipeline-trusted
+        run: |
+          python3 "$TRUSTED_PIPELINE"/scripts/read_token_broker.py print-lines --file "$RUNNER_TEMP/agent-read-lines.log" || true
+          python3 "$TRUSTED_PIPELINE"/scripts/read_token_broker.py stop --state-file "$RUNNER_TEMP/read-token-broker.json"
+
       # ALWAYS once the card is claimed, whatever the planner did: a dead or
       # half-done planner reaches the `unfinished` receipt here. `replan` and
       # `none` run no planner, so they have no directory to read; `none` posts
@@ -576,8 +687,14 @@ jobs:
   # `!cancelled()`. scripts/triage_unrepaired.py raises the one key on a list
   # (`repeat` while it is open), resolves it on a complete read that lists no
   # card, and calls the door not at all on a short read that lists none. It
-  # keeps no state: the alert's state at the door is the state. It files no
-  # fallback card — one filed here would land in Triage as an arrival.
+  # keeps no state: the alert's state at the door is the state. When the door
+  # does not take the raise — it refused every one from 2026-11-22 to
+  # 2026-12-01 (`http-403`, WORKFLOW_REFUSED) and the list reached nobody — it
+  # files ONE fallback card for the operator (DRE-9460, Channel Watch's
+  # precedent): `Triage cards the repair could not fix`, in Planning, labeled
+  # `repo:bureau-pipeline`, `agent:ops` and `no-code`, so it routes OPERATOR
+  # and never lands in Triage. An open one is commented on only when its list
+  # of cards changes.
   unrepaired:
     name: List the cards the repair could not fix
     needs: [select, repair]
@@ -610,9 +727,12 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Reads only on Linear — the Triage lane once, and each card's whole
-      # thread off the read door first — with the key the receipts were
-      # posted under, so the pipeline's own receipts read as its own.
+      # Reads Linear — the Triage lane once, and each card's whole thread off
+      # the read door first — with the key the receipts were posted under, so
+      # the pipeline's own receipts read as its own. When the door does not
+      # take a raise (DRE-9460), the same key makes a title search, reads the
+      # open fallback card (its thread, and its description when no comment
+      # lists the cards) and writes at most one card or one comment.
       - name: Raise or resolve the unrepaired-cards alert
         env:
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
