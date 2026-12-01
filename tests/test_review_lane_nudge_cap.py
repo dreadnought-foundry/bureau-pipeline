@@ -12,8 +12,8 @@ The cap is the CRASHED_REVIEW_RETRY_CAP shape: the card's own receipts are
 counted per tag AND per head sha, a new commit re-arms the budget, and at the
 cap nothing is dispatched — `needs-human` goes on with its `🔒 hold:` stamp,
 one `🚨 review-nudge-cap` question says what stands and the way back, and the
-card is parked In Review → Green Light (DRE-6181,
-tests/test_review_cap_green_light.py).
+card is held In Review for the operator — parked in Green Light from DRE-6181
+until DRE-9459 (tests/test_review_cap_green_light.py).
 
 The sweep is driven the way test_lane_fold_in_review.py drives it — the real
 `main()` — over a board that remembers what each sweep posted and labelled, so
@@ -220,11 +220,11 @@ class TestTheGateNudgeIsCapped:
             assert "merge gate re-triggered" in receipt
             assert reconcile.HOLD_LABEL not in board.labels
 
-        # Sweep 4: the budget for this head is spent — held, asked, parked.
+        # Sweep 4: the budget for this head is spent — held and asked.
         nudge, cmd_state, posted = board.sweep(pr)
         nudge.assert_not_called()
         cmd_state.assert_not_called()
-        assert board.state == "Green Light"  # DRE-6181: the CEO's queue
+        assert board.state == "In Review"  # DRE-9459: held for the operator
         assert reconcile.HOLD_LABEL in board.labels
         assert len(_stamps(posted)) == 1, posted
         notices = _cap_notices(posted)
@@ -237,11 +237,15 @@ class TestTheGateNudgeIsCapped:
         assert "declined" in notice
         assert len(board.pr_notes) == 1
 
-        # Sweep 5: held — the sweep does not even look the PR up.
+        # Sweep 5: held In Review (DRE-9459) — the held-card path looks the
+        # PR up once to read its head, finds the hold finished, and writes
+        # nothing.
         nudge, cmd_state, posted = board.sweep(pr)
         nudge.assert_not_called()
-        board.last_pr_for.assert_not_called()
+        cmd_state.assert_not_called()
+        board.last_pr_for.assert_called_once_with(IDENT)
         assert posted == []
+        assert len(board.pr_notes) == 1
 
     def test_the_notice_says_how_long_the_re_triggers_ran(self):
         board = _Board()
@@ -393,7 +397,7 @@ class TestTheReviewNudgeIsCapped:
         nudge, cmd_state, posted = board.sweep(pr)
         nudge.assert_not_called()
         cmd_state.assert_not_called()
-        assert board.state == "Green Light"
+        assert board.state == "In Review"
         assert reconcile.HOLD_LABEL in board.labels
         assert len(_cap_notices(posted)) == 1
         assert _cap_notices(posted)[0].startswith(
@@ -444,15 +448,15 @@ class TestTheNoticeIsPostedOncePerHead:
         for _ in range(4):
             board.sweep(pr)
         assert len(_cap_notices(board.comments)) == 1
-        # A person, nothing pushed: the label off, the card back In Review.
+        # A person, nothing pushed: the label off, the card still In Review.
         board.labels.remove(reconcile.HOLD_LABEL)
-        board.state = "In Review"
+        assert board.state == "In Review"
 
         nudge, _, posted = board.sweep(pr)
         nudge.assert_not_called()
         assert reconcile.HOLD_LABEL in board.labels
         assert len(_stamps(posted)) == 1  # re-held under its reason
-        assert board.state == "Green Light"  # and re-parked
+        assert board.state == "In Review"  # and still held there
         assert _cap_notices(posted) == []
         assert len(_cap_notices(board.comments)) == 1
         assert len(board.pr_notes) == 1
@@ -469,7 +473,7 @@ class TestTheCapIsOffAtZero:
         )
         nudge.assert_not_called()
         cmd_state.assert_not_called()
-        assert board.state == "Green Light"
+        assert board.state == "In Review"
         assert reconcile.HOLD_LABEL in board.labels
         assert len(_cap_notices(posted)) == 1
         assert "REVIEW_NUDGE_CAP is 0 — the cap is off" in capsys.readouterr().out
@@ -635,7 +639,7 @@ class TestReadyWithNoNoticeIsHeldAsToday:
         nudge.assert_not_called()
         assert len(_cap_notices(posted)) == 1
         assert reconcile.HOLD_LABEL in board.labels
-        assert board.state == "Green Light"
+        assert board.state == "In Review"
 
 
 class TestTheReceiptsCarryNoVerdictMarker:
@@ -700,7 +704,9 @@ class TestTheDocumentation:
         section = text[start:end]
         assert "REVIEW_NUDGE_CAP" in section
         assert "`needs-human`" in section
-        # DRE-6181: parked in Green Light, back on a new head.
+        # DRE-9459: held In Review for the operator, lifted on a new head;
+        # a card parked in Green Light before that comes back on it.
+        assert "holds the card `In Review` for the" in section
         assert "`Green Light`" in section
         assert "Operator decision" in section
         assert "new head" in section

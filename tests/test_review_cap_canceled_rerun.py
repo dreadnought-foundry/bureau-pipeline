@@ -1,6 +1,7 @@
 """A spent merge-gate budget re-runs a canceled job instead of asking (DRE-9191).
 
-At REVIEW_NUDGE_CAP the review lane parks the card in Green Light with a
+At REVIEW_NUDGE_CAP the review lane holds the card In Review for the
+operator (DRE-9459; it parked it in Green Light before) with a
 `review-nudge-cap` question: "Is the red check holding the merge to be fixed,
 or is the change dropped?" On 2026-11-03 agent-bureau #4663 (DRE-9005), head
 e911378, had the critic's APPROVE, and the only checks not green were a
@@ -477,7 +478,7 @@ class TestACanceledVerifyJob:
 
 
 class TestReplayTwoAFailedTestAsks:
-    def test_a_failed_shard_reruns_nothing_and_parks(self):
+    def test_a_failed_shard_reruns_nothing_and_asks(self):
         checks = _checks()
         checks[3] = _check(9004, "Console backend shard 2", "failure",
                            "2026-11-03T22:07:11Z")
@@ -491,7 +492,7 @@ class TestReplayTwoAFailedTestAsks:
         assert len(_questions(posted)) == 1, posted
         assert "re-run" not in _finding(_questions(posted)[0])
         assert len(board.pr_notes) == 1
-        assert board.state == "Green Light"
+        assert board.state == "In Review"  # held for the operator (DRE-9459)
 
 
 # --------------------------------------------------------------------------- #
@@ -520,7 +521,7 @@ class TestReplayThreeStillRedAfterTheRerunAsks:
         assert "re-run once at the cap" in finding, finding
         assert len(board.pr_notes) == 1
         assert _finding(board.pr_notes[0]) == finding
-        assert board.state == "Green Light"
+        assert board.state == "In Review"  # held for the operator (DRE-9459)
 
 
 # --------------------------------------------------------------------------- #
@@ -532,7 +533,7 @@ def _asked(board, github, posted):
     assert github.dispatched == []
     assert _notes(posted) == []
     assert len(_questions(posted)) == 1, posted
-    assert board.state == "Green Light"
+    assert board.state == "In Review"  # held for the operator (DRE-9459)
 
 
 class TestWhatStaysRed:
@@ -644,7 +645,7 @@ class TestTheGuards:
         assert _notes(posted) == []
         assert len(_questions(posted)) == 1
         assert "re-run" not in _finding(_questions(posted)[0])
-        assert board.state == "Green Light"
+        assert board.state == "In Review"  # held for the operator (DRE-9459)
 
 
 # --------------------------------------------------------------------------- #

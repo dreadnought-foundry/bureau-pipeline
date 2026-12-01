@@ -1,4 +1,5 @@
-"""A spent review budget parks the card in Green Light with a question (DRE-6181).
+"""A spent review budget holds the card In Review for the operator, with a
+question (DRE-6181, DRE-9459).
 
 At REVIEW_NUDGE_CAP the sweep used to label the card `needs-human`, leave it
 In Review and post a bare `🚨 review-nudge-cap` notice — a hold a person found
@@ -10,28 +11,34 @@ only by scanning Linear. `hand_review_nudge_to_person` now writes, in order:
      sweep already holds, in the one Green Light format (DRE-3893);
   3. the pull request blocker — `review_cap_question.pr_blocker(...)` over the
      same evidence, through `_post_pr_note`, so a person's Operator decision
-     has a blocker to answer (`fix_context.operator_decision`);
-  4. the park — `linear_ops.cmd_advance(ident, "Green Light", REVIEW_LANE)`.
+     has a blocker to answer (`fix_context.operator_decision`).
+
+No lane is written. From DRE-6181 to DRE-9459 a code pull request's card was
+then parked In Review → Green Light, the CEO's queue; the stop is the
+operator's, so the card now stays In Review under the hold, as a proof
+record's has since DRE-6841.
 
 Once per head: the key on a worker-bot comment of the pull request, with the
 label on the card, means nothing is written a second time.
 
 WHAT THIS PINS, one section per acceptance criterion of the card:
 
-  1. The order of the writes, and a second sweep over the same head writing
-     nothing; the read door's live lane gating the first write; a blocker
-     that did not post parking nothing; and a park that stopped after its
-     hold — the run died, or the blocker did not post — finished by the next
-     sweep, which writes only what is missing.
+  1. The order of the writes and no lane write among them, every Linear
+     write recorded (DRE-9459); a second sweep over the same head writing
+     nothing; the read door's live lane gating the first write; and a hold
+     that stopped part-way — the run died, or the blocker did not post —
+     finished by the next sweep, which writes only what is missing and
+     still moves nothing.
   2. The real `fix_context` readers over a REST thread holding the posted
      blocker and a person's decision: PROCEED with it, SKIP `no-blocker`
      without it.
   3. The question is `compose`'s return value over the evidence gathered —
      tag, head, verdicts, count, age, the gate's hold note when it declined —
      and, unpatched, a body `console_escalation` reads.
-  4. REVIEW_NUDGE_CAP=0 parks on the first stale sweep with `cap=0`.
-  5. The lane contract declares the park, and the two new comment sites are
-     declared `not-an-act`.
+  4. REVIEW_NUDGE_CAP=0 holds on the first stale sweep with `cap=0`.
+  5. The lane contract declares no Green Light arrival for the cap, its In
+     Review entrance says the card stays there, and the two comment sites
+     are declared `not-an-act`.
   6. A proof record the critic sent back at its head is the proof run's
      (DRE-6406): the sweep nudges nothing, holds nothing and parks nothing on
      it, in the loop and in the park itself.
@@ -44,8 +51,9 @@ WHAT THIS PINS, one section per acceptance criterion of the card:
      the operator, never parked in Green Light: the hold, the proof-record
      question on the card and its blocker on the pull request, and no lane
      move — DRE-6364's #844 replayed with the critic's verdict removed, and
-     with the gate's notes removed too. The same replay on a code branch
-     still parks, and a second sweep writes nothing.
+     with the gate's notes removed too. The same replay on a code branch is
+     held the same way with the code question (DRE-9459), and a second sweep
+     writes nothing.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_review_cap_green_light.py -v
 """
@@ -164,17 +172,60 @@ def _evidence(**over):
 
 
 class TestTheParkWritesInOrder:
-    def test_hold_stamp_question_blocker_then_the_move(self):
+    def test_hold_stamp_question_blocker_and_no_move(self):
         log = _Writes().run(_card(), _pr_with(_qa(GATE_NOTE)))
         assert [entry[0] for entry in log] == [
-            "label", "comment", "comment", "pr", "advance"], log
+            "label", "comment", "comment", "pr"], log
         assert log[0] == ("label", IDENT, reconcile.HOLD_LABEL)
         assert log[1] == ("comment", IDENT, STAMP)
         assert log[2] == ("comment", IDENT,
                           review_cap_question.compose(**_evidence()))
         assert log[3] == ("pr", NUMBER,
                           review_cap_question.pr_blocker(**_evidence()))
-        assert log[4] == ("advance", IDENT, "Green Light", reconcile.REVIEW_LANE)
+
+    def test_every_linear_write_is_recorded_and_none_moves_the_card(self):
+        # DRE-9459: every write the park makes goes through linear_ops, and
+        # each one is recorded here — the lane writers by name, and any other
+        # through the one request every write ends in. The old
+        # `cmd_advance(ident, "Green Light", REVIEW_LANE)` put back is an
+        # `advance` row, and this fails on it.
+        log: list = []
+        ops = reconcile.linear_ops
+        lane_writers = ("cmd_advance", "cmd_state", "set_state", "move",
+                        "cmd_move")
+        patches = [patch.object(ops, name, side_effect=lambda *a, _n=name, **k:
+                                log.append((_n,) + a))
+                   for name in lane_writers if hasattr(ops, name)]
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            stack.enter_context(patch.object(
+                ops, "add_label",
+                side_effect=lambda i, n: log.append(("label", i, n))))
+            stack.enter_context(patch.object(
+                ops, "cmd_comment",
+                side_effect=lambda i, b, *f: log.append(("comment", i, b))))
+            stack.enter_context(patch.object(
+                ops, "gql", side_effect=lambda *a, **k: log.append(("gql",) + a)
+                or {}))
+            stack.enter_context(patch.object(
+                reconcile, "_post_pr_note",
+                side_effect=lambda n, b: log.append(("pr", n, b)) or True))
+            stack.enter_context(patch.object(reconcile, "age_minutes",
+                                             return_value=375))
+            reconcile.hand_review_nudge_to_person(
+                _card(), _pr_with(_qa(GATE_NOTE)), reconcile.GATE_NUDGE_KEY,
+                "APPROVE", "FAIL")
+        assert [entry[0] for entry in log] == [
+            "label", "comment", "comment", "pr"], log
+        assert not [e for e in log if e[0] in lane_writers], log
+        assert not [e for e in log if "Green Light" in e[1:]], log
+
+    def test_the_hold_is_said_held_in_review_for_the_operator(self, capsys):
+        _Writes().run(_card(), _pr_with(_qa(GATE_NOTE)))
+        assert (f"review-nudge: {IDENT} PR #{NUMBER} is a code pull request at "
+                "the cap — held In Review for the operator, not parked"
+                ) in capsys.readouterr().out
 
     def test_the_stamp_is_the_live_hold_the_readers_see(self):
         log = _Writes().run(_card(), _pr_with())
@@ -191,26 +242,41 @@ class TestTheParkWritesInOrder:
         again = _card(
             labels=(reconcile.HOLD_LABEL,),
             extra=[{"body": b, "createdAt": "2026-09-30T01:00:00Z"} for b in bodies])
-        again["state"] = {"name": "Green Light"}
+        assert again["state"] == {"name": reconcile.REVIEW_LANE}
         log = _Writes().run(again, _pr_with(_qa(GATE_NOTE), _worker(blocker)))
         assert log == []
 
-    def test_held_and_asked_but_still_in_review_only_moves(self):
-        # The run died between the blocker and the move: everything is said,
-        # and the park is the one write left.
+    def test_held_and_asked_in_review_is_a_finished_hold(self, capsys):
+        # DRE-9459: everything is said and the card is where it is held —
+        # there is no park left to make.
         first = _Writes().run(_card(), _pr_with(_qa(GATE_NOTE)))
         bodies = [entry[2] for entry in first if entry[0] == "comment"]
         blocker = next(entry[2] for entry in first if entry[0] == "pr")
         stopped = _card(
             labels=(reconcile.HOLD_LABEL,),
             extra=[{"body": b, "createdAt": "2026-09-30T01:00:00Z"} for b in bodies])
+        capsys.readouterr()
         log = _Writes().run(stopped, _pr_with(_qa(GATE_NOTE), _worker(blocker)))
-        assert log == [("advance", IDENT, "Green Light", reconcile.REVIEW_LANE)]
+        assert log == []
+        assert (f"review-nudge: {IDENT} already held and asked for {HEAD} — "
+                "not repeating") in capsys.readouterr().out
 
-    def test_a_blocker_that_did_not_post_does_not_park(self):
-        # `_post_pr_note` records a failed post and answers False. Parked
-        # anyway, the card would leave the review lane with no blocker for a
-        # person's Operator decision to answer, and no sweep would retry it.
+    def test_a_card_parked_in_green_light_before_writes_nothing(self):
+        # A card parked before DRE-9459, held and asked: nothing is written,
+        # and it is the holds lane's to return on a new head.
+        first = _Writes().run(_card(), _pr_with(_qa(GATE_NOTE)))
+        bodies = [entry[2] for entry in first if entry[0] == "comment"]
+        blocker = next(entry[2] for entry in first if entry[0] == "pr")
+        parked = _card(
+            labels=(reconcile.HOLD_LABEL,),
+            extra=[{"body": b, "createdAt": "2026-09-30T01:00:00Z"} for b in bodies])
+        parked["state"] = {"name": "Green Light"}
+        log = _Writes().run(parked, _pr_with(_qa(GATE_NOTE), _worker(blocker)))
+        assert log == []
+
+    def test_a_blocker_that_did_not_post_moves_nothing(self):
+        # `_post_pr_note` records a failed post and answers False. The card
+        # stays held In Review, where the next sweep posts the blocker.
         log: list = []
         with patch.object(reconcile.linear_ops, "add_label",
                           side_effect=lambda i, n: log.append(("label", i, n))), \
@@ -235,18 +301,16 @@ class TestTheParkWritesInOrder:
         log = _Writes().run(_card(), _pr_with(quoted))
         assert [entry[0] for entry in log].count("pr") == 1
 
-    def test_a_lifted_label_with_the_head_unmoved_re_holds_and_re_parks(self):
+    def test_a_lifted_label_with_the_head_unmoved_re_holds(self):
         first = _Writes().run(_card(), _pr_with())
         bodies = [entry[2] for entry in first if entry[0] == "comment"]
         blocker = next(entry[2] for entry in first if entry[0] == "pr")
-        # A person took the label off and moved the card back; nothing pushed.
+        # A person took the label off; nothing pushed.
         back = _card(extra=[{"body": b, "createdAt": "2026-09-30T01:00:00Z"}
                             for b in bodies])
         log = _Writes().run(back, _pr_with(_worker(blocker)))
-        assert [entry[0] for entry in log] == [
-            "label", "comment", "advance"], log
+        assert [entry[0] for entry in log] == ["label", "comment"], log
         assert log[1] == ("comment", IDENT, STAMP)
-        assert log[2] == ("advance", IDENT, "Green Light", reconcile.REVIEW_LANE)
 
     def test_the_door_reading_a_card_that_left_writes_nothing(self, monkeypatch):
         monkeypatch.setattr(reconcile, "_door_sourced", {IDENT})
@@ -255,19 +319,19 @@ class TestTheParkWritesInOrder:
             log = _Writes().run(_card(), _pr_with())
         assert log == []
 
-    def test_the_door_reading_a_card_still_in_review_parks_it(self, monkeypatch):
+    def test_the_door_reading_a_card_still_in_review_holds_it(self, monkeypatch):
         monkeypatch.setattr(reconcile, "_door_sourced", {IDENT})
         live = {"state": {"name": reconcile.REVIEW_LANE}, "labels": {"nodes": []}}
         with patch.object(reconcile.linear_ops, "get_issue", return_value=live):
             log = _Writes().run(_card(), _pr_with())
         assert [entry[0] for entry in log] == [
-            "label", "comment", "comment", "pr", "advance"], log
+            "label", "comment", "comment", "pr"], log
 
 
 class TestAnUnfinishedParkIsFinished:
     """The whole sweep, twice: the first stops part-way after the hold, and
-    the next — which skips every other held card — finishes the park and
-    repeats nothing the first one wrote."""
+    the next — which skips every other held card — writes what is missing,
+    repeats nothing the first one wrote, and moves nothing (DRE-9459)."""
 
     def _spent_board(self):
         board = _Board()
@@ -280,8 +344,11 @@ class TestAnUnfinishedParkIsFinished:
         assert reconcile.held(board.card())
         assert reconcile.review_cap_park_unfinished(board.card()) == HEAD
 
-    def _parked_once(self, board):
-        assert board.state == "Green Light"
+    def _held_once(self, board):
+        """Held once, In Review: the hold, the question and the blocker each
+        written once, and no lane written."""
+        assert board.state == reconcile.REVIEW_LANE
+        assert reconcile.HOLD_LABEL in board.labels
         assert [b for b in board.comments if b.startswith("🔒 hold:")] == [STAMP]
         assert len([b for b in board.comments
                     if b.startswith(f"🚨 review-nudge-cap PR #{NUMBER} @{HEAD}:")]) == 1
@@ -304,17 +371,18 @@ class TestAnUnfinishedParkIsFinished:
         # The question only: the hold it died after is not written twice.
         assert len(posted) == 1, posted
         assert posted[0].startswith(f"🚨 review-nudge-cap PR #{NUMBER} @{HEAD}:")
-        self._parked_once(board)
+        self._held_once(board)
 
-    def test_a_blocker_that_did_not_post_is_posted_and_parked_next_sweep(self):
+    def test_a_blocker_that_did_not_post_is_posted_next_sweep_and_nothing_moves(self):
         board, pr = self._spent_board()
         board.refuse_pr_notes = 1
         board.sweep(pr)
         self._held_in_review(board)
         assert board.pr_notes == []
-        _, _, posted = board.sweep(pr)
+        _, cmd_state, posted = board.sweep(pr)
+        cmd_state.assert_not_called()
         assert posted == []  # the hold and the question are not repeated
-        self._parked_once(board)
+        self._held_once(board)
 
     def test_a_run_that_died_at_the_blocker_is_finished(self):
         board, pr = self._spent_board()
@@ -324,16 +392,22 @@ class TestAnUnfinishedParkIsFinished:
         self._held_in_review(board)
         board.die_on_pr_note = False
         board.sweep(pr)
-        self._parked_once(board)
+        self._held_once(board)
 
-    def test_a_parked_card_is_not_touched_again(self):
+    def test_a_held_card_is_not_touched_again(self):
         board, pr = self._spent_board()
         board.sweep(pr)
-        self._parked_once(board)
-        before = (list(board.comments), list(board.pr_notes), board.state)
-        _, _, posted = board.sweep(pr)
-        assert posted == []
-        assert (board.comments, board.pr_notes, board.state) == before
+        self._held_once(board)
+        assert reconcile.review_cap_park_unfinished(board.card()) == HEAD
+        before = (list(board.comments), list(board.pr_notes), board.state,
+                  list(board.labels))
+        for _ in range(2):
+            nudge, cmd_state, posted = board.sweep(pr)
+            nudge.assert_not_called()
+            cmd_state.assert_not_called()
+            assert posted == []
+        assert (board.comments, board.pr_notes, board.state,
+                board.labels) == before
 
     def test_a_new_head_leaves_the_unfinished_park_to_the_holds_lane(self):
         board, pr = self._spent_board()
@@ -435,47 +509,55 @@ class TestTheQuestionIsComposed:
 
 
 # --------------------------------------------------------------------------- #
-# 4. a cap of 0 parks on the first stale sweep                                 #
+# 4. a cap of 0 holds on the first stale sweep                                 #
 # --------------------------------------------------------------------------- #
 
 
 class TestTheCapIsOffAtZero:
-    def test_parks_on_the_first_stale_sweep_with_cap_zero(self, monkeypatch):
+    def test_holds_on_the_first_stale_sweep_with_cap_zero(self, monkeypatch):
         monkeypatch.setattr(reconcile, "REVIEW_NUDGE_CAP", 0)
         board = _Board()
         compose = MagicMock(wraps=review_cap_question.compose)
         with patch.object(reconcile.review_cap_question, "compose", compose):
-            nudge, _, _ = board.sweep(_pr(critic="APPROVE", verifier="FAIL"))
+            nudge, cmd_state, _ = board.sweep(_pr(critic="APPROVE", verifier="FAIL"))
         nudge.assert_not_called()
-        assert board.state == "Green Light"
+        cmd_state.assert_not_called()
+        assert board.state == reconcile.REVIEW_LANE
         assert reconcile.HOLD_LABEL in board.labels
         assert compose.call_args.kwargs["cap"] == 0
         assert compose.call_args.kwargs["spent"] == 0
 
 
 # --------------------------------------------------------------------------- #
-# 5. the contract and the act registry declare the park                        #
+# 5. the contract declares no Green Light arrival; the act registry the sites #
 # --------------------------------------------------------------------------- #
 
 
-class TestTheLaneContractDeclaresThePark:
-    def _green_light(self):
-        return lane_contract.lane(green_light_rows.lane_name())["clauses"]
+class TestTheLaneContractDeclaresNoPark:
+    """DRE-9459: the cap writes no Green Light, so no arrival declares it, and
+    the In Review entrance says a code pull request's card stays there."""
 
-    def test_the_sweep_is_a_green_light_writer(self):
-        assert "reconcile.py" in self._green_light()["writers"]["who"]
+    def test_no_arrival_record_names_the_cap(self):
+        assert [r for r in green_light_rows.arrivals()
+                if r.get("where") == UNIT] == []
+        assert not hasattr(green_light_rows, "REVIEW_CAP_SITE")
 
-    def test_the_arrival_record_names_the_park(self):
-        record = next(r for r in green_light_rows.arrivals() if r.get("where") == UNIT)
-        assert record["kind"] == "agent-escalation"
-        assert record["writer"] == "reconcile.py"
-        assert record["card"] == "DRE-6172"
-        assert "review-nudge-cap" in record["evidence"]
-
-    def test_the_discovery_finds_the_park_and_the_rows_check_is_green(self):
+    def test_the_discovery_finds_no_park_and_the_rows_check_is_green(self):
         units = {unit for _, unit in green_light_rows.green_light_writes(str(ROOT))}
-        assert UNIT in units
+        assert UNIT not in units
         assert green_light_rows.problems() == []
+
+    def test_the_in_review_entrance_says_the_card_stays(self):
+        text = " ".join(lane_contract.lane(reconcile.REVIEW_LANE)[
+            "clauses"]["entrance"]["text"].split())
+        assert ("Since DRE-9459 a code pull request's card whose review "
+                "re-trigger budget is spent is no longer parked in Green "
+                "Light: it stays here under the sweep's `review-cap-spent` "
+                "hold") in text
+        # The return a card parked before DRE-9459 still makes is kept.
+        assert ("only on a card the sweep parked there itself, before "
+                "DRE-9459, when the review lane's re-trigger budget was "
+                "spent") in text
 
 
 class TestTheTwoNewCommentSitesAreDeclared:
@@ -640,11 +722,11 @@ class TestTheParkItselfStandsDown:
         pr = {**_pr_with(), "headRefName": RECORD_BRANCH}
         assert _Writes().run(_card(), pr, critic="REQUEST_CHANGES") == []
 
-    def test_a_code_pull_request_on_the_same_path_still_parks(self):
+    def test_a_code_pull_request_on_the_same_path_is_still_asked(self):
         pr = {**_pr_with(), "headRefName": f"agent/{IDENT}-build"}
         log = _Writes().run(_held_card(), pr, critic="REQUEST_CHANGES")
-        assert log[-1] == ("advance", IDENT, "Green Light", reconcile.REVIEW_LANE)
-        assert ("pr", NUMBER) == log[-2][:2]
+        assert [entry[0] for entry in log] == ["comment", "pr"], log
+        assert ("pr", NUMBER) == log[-1][:2]
 
     def test_a_record_with_no_verdict_at_its_head_is_held_in_review(self):
         pr = {**_pr_with(), "headRefName": RECORD_BRANCH}
@@ -973,20 +1055,25 @@ class TestAProofRecordAtTheCapIsHeldInReview:
             assert "only the CEO can make" not in body
             assert "CEO" not in body
 
-    def test_the_same_replay_on_a_code_branch_still_parks(self, capsys):
+    def test_the_same_replay_on_a_code_branch_is_held_with_the_code_question(
+            self, capsys):
+        # DRE-9459: held In Review like the record, with the code question.
         pr = _pr_844(branch="agent/DRE-6364-fix")
         log = _replay_844(pr)
         assert [entry[0] for entry in log] == ["label", "comment", "comment",
-                                               "pr", "advance"], log
-        assert log[-1] == ("advance", "DRE-6364", "Green Light",
-                           reconcile.REVIEW_LANE)
+                                               "pr"], log
+        assert _lane_writes(log) == []
         evidence = dict(card="DRE-6364", pr_number=844, head=pr["headRefOid"],
                         tag=reconcile.GATE_NUDGE_KEY, critic="none",
                         verifier="none", spent=3, hours=375 / 60,
                         gate_note_line=reconcile.gate_hold_note_line(pr), cap=3)
         assert log[2][2] == review_cap_question.compose(**evidence)
         assert log[3][2] == review_cap_question.pr_blocker(**evidence)
-        assert HELD_LINE not in capsys.readouterr().out
+        for body in _written(log):
+            assert "Green Light" not in body and "CEO" not in body
+        out = capsys.readouterr().out
+        assert (f"review-nudge: DRE-6364 PR #844 is a code pull request at the "
+                f"cap — {HELD_LINE}") in out
 
     def test_a_second_sweep_over_the_held_record_writes_nothing(self, capsys):
         pr = _pr_844()
