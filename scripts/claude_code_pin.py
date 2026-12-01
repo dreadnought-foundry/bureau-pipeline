@@ -34,11 +34,27 @@ DRE-3898) calls it — `supports` before a trial, and `latest-supporting`,
         The Models API's numbers for the id, as JSON — or `{"unknown": why}`.
         `model-trial.yml` writes this to `$RUNNER_TEMP/model-limits.json` and
         scores full strength against it with `strength()`.
-    render pr-title|pr-body --pin FILE [--trial FILE]
+    render pr-title|pr-body --pin FILE [--trials FILE | --trial FILE]
         The pin-raise pull request's texts. The title names only the target
         release, so a rerun renders the same title and finds the open PR, and
         two models waiting on one release share one PR. `PR_TITLE_PREFIX` is
-        what "one pin raise in flight" dedupes on.
+        what "one pin raise in flight" dedupes on. `--trials` is the list
+        `model-adoption.yml` gathers from its pin trials, one row per model
+        with a link to that trial's own job (DRE-9462).
+    render trials --trials FILE
+        That same trial list alone — what a hand-started pin trial run
+        (`pin_trial_ref`) writes to its step summary.
+    trial-models [--candidate <model-id>]
+        The models a raised pin is trialled on, as a JSON list: the candidate
+        first when one is given, then the first model of every group in the
+        model home, each once (DRE-9462). A pin raise changes the Claude Code
+        every agent run executes, so the models the fleet runs today are the
+        ones a bad pin breaks first. The home is read ONCE
+        (`model_home.read()`): `read` gives the accepted document's groups,
+        `not set` the defaults in the code, and `unreadable` exits 1 with the
+        reader's reason and no list — never the defaults, which are not what
+        the fleet runs while a home exists. A project's own model is not a
+        ladder and is not listed.
     apply --pin FILE [--root DIR] [--date YYYY-MM-DD]
         The raise itself, as text edits to every place DRE-3417's #511 raise
         touched: the installer default (and a line in its history), every
@@ -87,6 +103,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_action_pins  # noqa: E402
 import github_output  # noqa: E402
+import model_home  # noqa: E402
 from model_adoption_actions import WHATS_NEW_NONE, _quiet, load_trial  # noqa: E402
 from model_adoption_actions import _trial as _trial_section  # noqa: E402
 from model_catalog import CATALOG_URL  # noqa: E402
@@ -96,8 +113,11 @@ from planning_classify import answered_model  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 #: The CLI, exactly as the adoption workflow (`model-adoption.yml`, DRE-3898) calls it.
-COMMANDS = ("supports", "latest-supporting", "limits", "render", "apply")
-RENDER_TARGETS = ("pr-title", "pr-body")
+COMMANDS = ("supports", "latest-supporting", "limits", "render", "apply", "trial-models")
+RENDER_TARGETS = ("pr-title", "pr-body", "trials")
+
+#: The one command whose process reads the model home (DRE-6940's check).
+READS_MODEL_HOME = ("trial-models",)
 
 #: What "one pin raise in flight" dedupes on: every pin-raise title opens with it.
 PR_TITLE_PREFIX = "Raise the Claude Code pin"
@@ -154,6 +174,10 @@ class ReadFailed(Exception):
 
 class Refused(ValueError):
     """A call or a pin record this module will not act on. Exit 2."""
+
+
+class HomeUnreadable(Exception):
+    """The model home could not be read, so no model is trialled. Exit 1."""
 
 
 def version_key(text: str) -> tuple[int, ...]:
@@ -622,7 +646,86 @@ def pr_title(pin) -> str:
     return f"{PR_TITLE_PREFIX} to {to['claude_code']} (claude-code-action {to['action']})"
 
 
-def pr_body(pin, trial=None) -> str:
+# --------------------------------------------------------------------------- #
+# The trials on a raised pin (DRE-9462)                                        #
+# --------------------------------------------------------------------------- #
+
+def trial_models(candidate: str | None = None) -> list[str]:
+    """The candidate, then the top rung of every group of the home the reader
+    accepted (set-aside rungs already gone), in the document's order, each
+    model once. Raises `HomeUnreadable` with the reader's reason."""
+    outcome = model_home.read()
+    state = outcome.get("state")
+    if state == model_home.READ:
+        groups = (outcome.get("document") or {}).get("groups") or {}
+    elif state == model_home.NOT_SET:
+        groups = model_home.render_defaults()["groups"]
+    else:
+        raise HomeUnreadable(model_home.one_line(outcome.get("reason")))
+    models = [candidate] if candidate else []
+    for group in groups.values():
+        rungs = group.get("models") if isinstance(group, Mapping) else None
+        if isinstance(rungs, list) and rungs:
+            models.append(str(rungs[0]))
+    return list(dict.fromkeys(models))
+
+
+def load_trials(path) -> list[dict]:
+    """The trial list `model-adoption.yml` gathers: one result per model, as
+    `model-trial.yml` writes it to its `result_artifact`."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise Refused(f"cannot read the trial list {path} ({exc})") from exc
+    if not isinstance(data, list) or not all(
+            isinstance(trial, Mapping) and trial.get("model") for trial in data):
+        raise Refused(f"{path} is not a list of trial results")
+    return [dict(trial) for trial in data]
+
+
+def _cell(value) -> str:
+    return " ".join(str(value or "").split()).replace("|", "\\|")
+
+
+def _trial_link(trial) -> str:
+    """The trial's own job; the run, said to be the run, when the job link
+    could not be read on the runner."""
+    job_url = _cell(trial.get("job_url"))
+    if "/job/" in job_url:
+        return f"[job]({job_url})"
+    run_url = job_url or _cell(trial.get("run_url"))
+    return f"{run_url} — run link (job link unavailable)" if run_url else "no link recorded"
+
+
+def trials_section(trials, candidate: str | None = None, *, draft: bool = False) -> str:
+    """Every trial as one row — model, outcome, its own job — each model once,
+    with every trial that did not pass named above the list."""
+    unique = list({str(trial.get("model")): trial for trial in reversed(trials)}.values())
+    unique.reverse()
+    lines = ["## Trials on this pin", ""]
+    missed = [trial for trial in unique if trial.get("outcome") != "passed"]
+    if missed:
+        lines.append("Not every trial passed, so this pull request is opened as a draft. "
+                     "It must not merge until each of these passes on this pin:"
+                     if draft else "Not every trial passed:")
+        lines.append("")
+        lines += [f"- `{_cell(trial.get('model'))}`: {_cell(trial.get('outcome')) or 'no outcome'}"
+                  f" — {_trial_link(trial)}" for trial in missed]
+        lines.append("")
+    lines += ["| Model | Outcome | Trial | Summary |", "|---|---|---|---|"]
+    for trial in unique:
+        model = _cell(trial.get("model"))
+        role = " (the candidate)" if candidate and model == candidate else ""
+        lines.append(f"| `{model}`{role} | {_cell(trial.get('outcome')) or 'no outcome'} "
+                     f"| {_trial_link(trial)} | {_cell(trial.get('summary'))} |")
+    return "\n".join(lines)
+
+
+def render_trials(trials) -> str:
+    return _quiet(trials_section(trials)) + "\n"
+
+
+def pr_body(pin, trial=None, trials=None) -> str:
     _require_found(pin)
     model, old, new = pin["model"], pin["from"], pin["to"]
     limits = pin.get("limits") if isinstance(pin.get("limits"), Mapping) else {}
@@ -676,15 +779,26 @@ def pr_body(pin, trial=None) -> str:
         "so no ladder can carry it on an older pin.",
         "- The tests that pin the vendor sha by value.",
     ])
+    if trials is not None:
+        trialled = (
+            "The trials are the ones listed above: `model-trial.yml` ran on this pin "
+            "for the candidate and for the top rung of every ladder in the model "
+            "home, so a release that breaks a model the fleet runs today fails "
+            "loudly before it reaches any agent. A model whose trial did not pass is "
+            "named above the list, and this raise must not merge until it passes."
+        )
+        trial_section = trials_section(trials, model, draft=True)
+    else:
+        trialled = (
+            "No trial list was supplied, so this raise is untrialled on the top rung "
+            "of every ladder and must not merge until `model-trial.yml` has run on "
+            "this pin for each of them."
+        )
+        trial_section = _trial_section(trial)
     gate = "\n".join([
         "## The gate",
         "",
-        "Whoever opens this pull request owes it a `model-trial.yml` run on this "
-        "pin against the current top rung of every ladder, reported in the trial "
-        "result above, so a release that breaks a model the fleet runs today fails "
-        "loudly before it reaches any agent. With no passed trial above, this raise "
-        "is untrialled and must not merge. The critic and the merge gate are the "
-        "rest of the review.",
+        f"{trialled} The critic and the merge gate are the rest of the review.",
         "",
         "This is the one sanctioned path for raising the Claude Code pin by "
         "automation (DRE-5121). Dependabot holds `claude-code-action` for every "
@@ -692,15 +806,17 @@ def pr_body(pin, trial=None) -> str:
         "here, trialled (DRE-3416's 2026-09-08 outage was an untrialled release).",
     ])
     body = "\n\n".join([WHATS_NEW_NONE, first, raise_table, why,
-                        _trial_section(trial), changes, gate])
+                        trial_section, changes, gate])
     return _quiet(body) + "\n"
 
 
-def render(target: str, pin, trial=None) -> str:
+def render(target: str, pin, trial=None, trials=None) -> str:
     if target == "pr-title":
         return pr_title(pin)
     if target == "pr-body":
-        return pr_body(pin, trial)
+        return pr_body(pin, trial, trials)
+    if target == "trials":
+        return render_trials(trials or [])
     raise Refused(f"unknown render target {target!r} — one of {list(RENDER_TARGETS)}")
 
 
@@ -993,7 +1109,8 @@ def _limits_opt(opts, model) -> tuple[dict | None, str]:
 
 def main(argv: list[str], http=None) -> int:
     """Exit 0 when a question was answered (yes, no or unknown alike) or a
-    text rendered or a raise applied; exit 2 on a malformed call or a refusal."""
+    text rendered or a raise applied or the trial models listed; exit 1 when
+    the model home is unreadable; exit 2 on a malformed call or a refusal."""
     if not argv or argv[0] not in COMMANDS:
         print(f"usage: claude_code_pin.py {{{'|'.join(COMMANDS)}}} …", file=sys.stderr)
         return 2
@@ -1025,14 +1142,33 @@ def main(argv: list[str], http=None) -> int:
                 got = {"model": model, "unknown": str(exc)}
             print(json.dumps(got))
             return 0
+        if cmd == "trial-models":
+            positional, opts = _options(rest, ("--candidate",))
+            candidate = opts.get("--candidate")
+            if positional or (candidate is not None and not _MODEL_ID.match(candidate)):
+                raise Refused("trial-models takes [--candidate <model id>]")
+            try:
+                models = trial_models(candidate)
+            except HomeUnreadable as exc:
+                print(f"::error::trial-models: the model home is unreadable — {exc}; "
+                      "nothing is trialled", file=sys.stderr)
+                return 1
+            print(json.dumps(models))
+            return 0
         if cmd == "render":
-            positional, opts = _options(rest, ("--pin", "--trial"))
+            positional, opts = _options(rest, ("--pin", "--trial", "--trials"))
             if len(positional) != 1 or positional[0] not in RENDER_TARGETS:
                 raise Refused(f"render needs one target of {list(RENDER_TARGETS)}")
+            trials = load_trials(opts["--trials"]) if "--trials" in opts else None
+            if positional[0] == "trials":
+                if trials is None:
+                    raise Refused("render trials needs --trials <trials.json>")
+                print(render("trials", None, trials=trials).rstrip("\n"))
+                return 0
             if "--pin" not in opts:
                 raise Refused("render needs --pin <pin.json>")
             text = render(positional[0], load_pin(opts["--pin"]),
-                          load_trial(opts.get("--trial")))
+                          load_trial(opts.get("--trial")), trials)
             print(text.rstrip("\n"))
             return 0
         # apply

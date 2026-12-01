@@ -49,6 +49,17 @@
 # after that merges. That is the path Sonnet 5.5 needed on 2026-09-28
 # (DRE-5116).
 #
+# EVERY MODEL THE FLEET RUNS, ON THE RAISED PIN (DRE-9462). A pin raise changes
+# the Claude Code every agent run executes, so the models already in use are
+# the ones a bad pin breaks first. `pin-trial` is a matrix over the list
+# `claude_code_pin.py trial-models` prints — the candidate, then the top rung
+# of every ladder in the model home, each once — and each leg hands its result
+# back as a `pin-trial-<model>` artifact, because a matrix job's outputs keep
+# only one leg's values. `pin-trial-results` gathers them into one list. The
+# candidate's own result decides the pull request as before; a top rung that
+# did not pass opens it as a draft, naming that model and its job. A home that
+# cannot be read trials nothing and opens nothing: the list job goes red.
+#
 # NOTHING HERE PUSHES TO `main`. The pin raise rides an `agent/*` branch and
 # an ordinary pull request authored by the bureau App, so the critic reviews it
 # on `pull_request` and the merge gate merges it on CI green plus a bound
@@ -58,6 +69,13 @@
 # every rendered text, previews the home write with `apply --check`, and writes
 # no card, no console alert, no home, no branch and no pull request. It is
 # what the PROOF card dispatches.
+#
+# `pin_trial_ref: <ref>` (workflow_dispatch) runs the pin trials alone, on that
+# ref, for the top rung of every ladder and no candidate — the candidate was
+# trialled on that pin by the run that opened its pull request. `classify`,
+# `trial`, `trial-failed`, `adopt`, `pin-raise` and `pin-pr` are skipped, so it
+# files no card, raises no notice, pushes no branch, opens no pull request and
+# writes no home. The trial list goes to the run's step summary.
 #
 # NO ${{ }} INSIDE A `run:` BLOCK (DRE-3484): every value arrives through
 # `env:`, which also lets tests/test_model_adoption_workflow.py execute the
@@ -115,6 +133,13 @@ on:
           card, branch or pull request.
         type: boolean
         default: false
+      pin_trial_ref:
+        description: >-
+          Trial the top rung of every ladder on this ref (a pin-raise branch)
+          and nothing else: no card, notice, branch, pull request or home
+          write. Empty: the ordinary run.
+        type: string
+        default: ""
 
 # One run at a time, and a queued one waits rather than cancelling a run that
 # may be between a push and its pull request.
@@ -136,6 +161,8 @@ jobs:
   # One catalog read, one classification, one summary table. The questions for
   # the CEO are filed here; the one adoption candidate is handed on.
   classify:
+    # It files the CEO's question cards, so a pin trial run never starts it.
+    if: ${{ !inputs.pin_trial_ref }}
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     outputs:
@@ -375,7 +402,7 @@ jobs:
   # on a failed trial: `outcome` is the answer.
   trial:
     needs: classify
-    if: needs.classify.outputs.route == 'trial'
+    if: ${{ !inputs.pin_trial_ref && needs.classify.outputs.route == 'trial' }}
     uses: ./.github/workflows/model-trial.yml
     with:
       model: ${{ needs.classify.outputs.candidate }}
@@ -385,11 +412,15 @@ jobs:
   # A failed trial — on the pinned Claude Code, or on a raised one — is no
   # adoption and ONE console alert saying so (DRE-7456), never silence and
   # never a CEO card.
+  # On a raised pin it is the CANDIDATE's own result that counts here, read
+  # out of the gathered list; a top rung that did not pass makes the pull
+  # request a draft instead (DRE-9462).
   trial-failed:
-    needs: [classify, trial, pin-trial]
+    needs: [classify, trial, pin-trial-results]
     if: >-
-      !cancelled() && (needs.trial.outputs.outcome == 'failed'
-      || (needs.pin-trial.outputs.outcome != '' && needs.pin-trial.outputs.outcome != 'passed'))
+      !cancelled() && !inputs.pin_trial_ref && (needs.trial.outputs.outcome == 'failed'
+      || (needs.pin-trial-results.outputs.candidate_outcome != ''
+      && needs.pin-trial-results.outputs.candidate_outcome != 'passed'))
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
@@ -408,9 +439,9 @@ jobs:
       - name: Write the trial-failure body
         env:
           CANDIDATE: ${{ needs.classify.outputs.candidate }}
-          SUMMARY: ${{ needs.pin-trial.outputs.summary || needs.trial.outputs.summary }}
-          TRIAL_RUN_URL: ${{ needs.pin-trial.outputs.run_url || needs.trial.outputs.run_url }}
-          ON_RAISED_PIN: ${{ needs.pin-trial.outputs.outcome != '' && 'true' || 'false' }}
+          SUMMARY: ${{ needs.pin-trial-results.outputs.candidate_summary || needs.trial.outputs.summary }}
+          TRIAL_RUN_URL: ${{ needs.pin-trial-results.outputs.candidate_job_url || needs.trial.outputs.run_url }}
+          ON_RAISED_PIN: ${{ needs.pin-trial-results.outputs.candidate_outcome != '' && 'true' || 'false' }}
         run: |
           python3 <<'PY'
           import os
@@ -473,7 +504,7 @@ jobs:
   # step of this job.
   adopt:
     needs: [classify, trial]
-    if: ${{ !cancelled() && needs.trial.outputs.outcome == 'passed' }}
+    if: ${{ !cancelled() && !inputs.pin_trial_ref && needs.trial.outputs.outcome == 'passed' }}
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
@@ -616,7 +647,7 @@ jobs:
   pin-raise:
     needs: [classify, trial]
     if: >-
-      !cancelled() && needs.classify.result == 'success'
+      !cancelled() && !inputs.pin_trial_ref && needs.classify.result == 'success'
       && (needs.classify.outputs.route == 'pin' || needs.trial.outputs.outcome == 'degraded')
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
@@ -765,23 +796,179 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The raise, trialled: the candidate on the Claude Code the branch installs.
-  # model-trial.yml installs Claude Code from its `pipeline_ref` checkout, so
-  # pointing it at the pin-raise branch is a trial on the raised pin.
-  pin-trial:
+  # The models the raise is trialled on (DRE-9462): the candidate, then the
+  # top rung of every ladder in the model home, each once. No model id is
+  # written here. A hand-started run (`pin_trial_ref`) has no candidate, and
+  # runs this job although `classify` and `pin-raise` were skipped. A home that
+  # cannot be read turns this job red: nothing is trialled, nothing is opened.
+  pin-trial-models:
     needs: [classify, pin-raise]
-    if: ${{ !cancelled() && needs.pin-raise.outputs.branch != '' }}
+    if: >-
+      !cancelled() && (inputs.pin_trial_ref != ''
+      || needs.pin-raise.outputs.branch != '')
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    outputs:
+      models: ${{ steps.models.outputs.models }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pipeline's Python tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      # The home the adoption reads (DRE-6943): every step here that runs
+      # model_adoption.py, model_adoption_actions.py or claude_code_pin.py
+      # holds this token — one rule for the file. A refused mint leaves it
+      # empty, the home unreadable, and the adoption deciding nothing.
+      - name: Mint the model-home read token
+        id: model_home
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: bureau-pipeline
+
+      - name: List the models to trial on the raised pin
+        id: models
+        env:
+          CANDIDATE: ${{ !inputs.pin_trial_ref && needs.classify.outputs.candidate || '' }}
+          BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
+        run: |
+          MODELS=$(python3 scripts/claude_code_pin.py trial-models ${CANDIDATE:+--candidate "$CANDIDATE"})
+          echo "models=$MODELS" >> "$GITHUB_OUTPUT"
+          line="Trialling on the raised pin: $MODELS"
+          echo "$line"
+          printf '\n%s\n' "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # The raise, trialled: every listed model on the Claude Code the branch
+  # installs, one model-trial.yml call per model. model-trial.yml installs
+  # Claude Code from its `pipeline_ref` checkout, so pointing it at the
+  # pin-raise branch — or the ref a hand-started run names — is a trial on the
+  # raised pin. Each leg uploads its result as `pin-trial-<model>`.
+  pin-trial:
+    needs: [classify, pin-raise, pin-trial-models]
+    if: ${{ !cancelled() && needs.pin-trial-models.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.pin-trial-models.outputs.models) }}
     uses: ./.github/workflows/model-trial.yml
     with:
-      model: ${{ needs.classify.outputs.candidate }}
-      pipeline_ref: ${{ needs.pin-raise.outputs.branch }}
+      model: ${{ matrix.model }}
+      pipeline_ref: ${{ inputs.pin_trial_ref || needs.pin-raise.outputs.branch }}
+      result_artifact: pin-trial-${{ matrix.model }}
     secrets: inherit
 
-  # A raise whose trial passed is opened for review. One that did not is a
-  # failed trial, and `trial-failed` records it.
+  # Every leg's result, gathered into one list in the listed order, and that
+  # list written to the run's step summary — where the operator of a
+  # hand-started run reads it. A leg that uploaded nothing is listed as
+  # `missing`, never as passed. It writes nothing anywhere else.
+  pin-trial-results:
+    needs: [classify, pin-trial-models, pin-trial]
+    if: ${{ !cancelled() && needs.pin-trial-models.result == 'success' }}
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    outputs:
+      trials: ${{ steps.gather.outputs.trials }}
+      candidate_outcome: ${{ steps.gather.outputs.candidate_outcome }}
+      candidate_summary: ${{ steps.gather.outputs.candidate_summary }}
+      candidate_job_url: ${{ steps.gather.outputs.candidate_job_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pipeline's Python tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      - name: Fetch every trial's result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pin-trial-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/pin-trials
+
+      - name: Gather the trial results into one list
+        id: gather
+        env:
+          MODELS: ${{ needs.pin-trial-models.outputs.models }}
+          CANDIDATE: ${{ !inputs.pin_trial_ref && needs.classify.outputs.candidate || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          sys.path.insert(0, "scripts")
+          from github_output import render
+
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          models = json.loads(os.environ["MODELS"])
+          candidate = os.environ.get("CANDIDATE") or ""
+          trials = []
+          for model in models:
+              path = tmp / "pin-trials" / f"pin-trial-{model}.json"
+              try:
+                  trial = json.loads(path.read_text())
+              except (OSError, ValueError):
+                  trial = None
+              if not isinstance(trial, dict) or trial.get("model") != model:
+                  trial = {"model": model, "outcome": "missing",
+                           "run_url": os.environ["RUN_URL"], "job_url": os.environ["RUN_URL"],
+                           "summary": f"{model}: no trial result was uploaded"}
+              trials.append({key: str(trial.get(key) or "") for key in
+                             ("model", "outcome", "run_url", "job_url", "summary")})
+          (tmp / "trials.json").write_text(json.dumps(trials, indent=2) + "\n")
+          mine = next((t for t in trials if candidate and t["model"] == candidate), None)
+          # A candidate leg that uploaded nothing decides nothing, as an empty
+          # trial output did before (DRE-9462): no pull request, no alert.
+          if mine is not None and mine["outcome"] == "missing":
+              mine = None
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(render([
+                  ("trials", json.dumps(trials)),
+                  ("candidate_outcome", mine["outcome"] if mine else ""),
+                  ("candidate_summary", mine["summary"] if mine else ""),
+                  ("candidate_job_url", mine["job_url"] if mine else ""),
+              ]))
+          print(json.dumps(trials, indent=2))
+          PY
+
+      # The home the adoption reads (DRE-6943): every step here that runs
+      # model_adoption.py, model_adoption_actions.py or claude_code_pin.py
+      # holds this token — one rule for the file. A refused mint leaves it
+      # empty, the home unreadable, and the adoption deciding nothing.
+      - name: Mint the model-home read token
+        id: model_home
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: bureau-pipeline
+
+      - name: Write the trial list to the run's summary
+        env:
+          BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
+        run: python3 scripts/claude_code_pin.py render trials --trials "$RUNNER_TEMP/trials.json" >> "$GITHUB_STEP_SUMMARY"
+
+  # A raise whose candidate passed on it is opened for review — as a draft
+  # when a top rung did not pass. One whose candidate did not pass is a failed
+  # trial, and `trial-failed` records it.
   pin-pr:
-    needs: [classify, pin-raise, pin-trial]
-    if: ${{ !cancelled() && needs.pin-trial.outputs.outcome == 'passed' }}
+    needs: [classify, pin-raise, pin-trial-results]
+    if: ${{ !cancelled() && !inputs.pin_trial_ref && needs.pin-trial-results.outputs.candidate_outcome == 'passed' }}
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
@@ -816,26 +1003,18 @@ jobs:
           name: model-adoption-pin
           path: ${{ runner.temp }}
 
-      - name: Record the trial on the raised pin
+      - name: Record the trials on the raised pin
         env:
-          TRIAL_MODEL: ${{ needs.classify.outputs.candidate }}
-          TRIAL_OUTCOME: ${{ needs.pin-trial.outputs.outcome }}
-          TRIAL_RUN_URL: ${{ needs.pin-trial.outputs.run_url }}
-          TRIAL_SUMMARY: ${{ needs.pin-trial.outputs.summary }}
+          TRIALS: ${{ needs.pin-trial-results.outputs.trials }}
         run: |
           python3 <<'PY'
           import json
           import os
 
-          trial = {
-              "model": os.environ.get("TRIAL_MODEL", ""),
-              "outcome": os.environ.get("TRIAL_OUTCOME", ""),
-              "run_url": os.environ.get("TRIAL_RUN_URL", ""),
-              "summary": os.environ.get("TRIAL_SUMMARY", ""),
-          }
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "trial.json"), "w") as fh:
-              json.dump(trial, fh)
-          print(json.dumps(trial, indent=2))
+          trials = json.loads(os.environ.get("TRIALS") or "[]")
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "trials.json"), "w") as fh:
+              json.dump(trials, fh)
+          print(json.dumps(trials, indent=2))
           PY
 
       # The trial passed, so an alert a failed trial of this candidate raised
@@ -877,7 +1056,11 @@ jobs:
             exit 0
           fi
           python3 scripts/claude_code_pin.py render pr-body --pin "$RUNNER_TEMP/pin.json" \
-            --trial "$RUNNER_TEMP/trial.json" > "$RUNNER_TEMP/pin-pr-body.md"
+            --trials "$RUNNER_TEMP/trials.json" > "$RUNNER_TEMP/pin-pr-body.md"
+          # The candidate passed to get here, so any trial that did not pass is
+          # a top rung's: the pull request opens as a draft, and its body
+          # names that model above the trial list (DRE-9462).
+          DRAFT=$(python3 -c 'import json, sys; print("true" if any(t.get("outcome") != "passed" for t in json.load(open(sys.argv[1]))) else "")' "$RUNNER_TEMP/trials.json")
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "$(python3 scripts/claude_code_pin.py render pr-title --pin "$RUNNER_TEMP/pin.json")" \
-            --body-file "$RUNNER_TEMP/pin-pr-body.md"
+            --body-file "$RUNNER_TEMP/pin-pr-body.md" ${DRAFT:+--draft}

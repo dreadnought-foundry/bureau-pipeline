@@ -630,8 +630,11 @@ def test_the_result_is_uploaded_only_when_result_artifact_is_set():
     assert "always()" in str(step.get("if") or ""), "a dead trial still reports"
     assert step["with"]["name"] == "${{ inputs.result_artifact }}"
     assert step["with"]["overwrite"] is True
+    # The file the score writes is the file uploaded: one expression in both.
     verify = _step_by_id(_doc(), "verify")
-    assert step["with"]["path"] in verify["env"]["RESULT_FILE"]
+    path = step["with"]["path"]
+    assert path.startswith("${{ ") and path.endswith(" }}")
+    assert path[4:-3] in verify["env"]["RESULT_FILE"]
 
 
 def test_the_result_file_is_named_for_the_artifact_so_merged_results_never_collide():
