@@ -853,10 +853,25 @@ def test_an_operators_hold_beside_the_records_still_holds_a_dead_run(
     capsys.readouterr()
     fired = list(card.fired)
     count = len(card.thread)
-    card.sweep(card.died + timedelta(hours=3))
+    when = card.died + timedelta(hours=3)
+    # The lane read names it held at no request, as before.
+    card.sweep(when)
     lines = _lines(capsys)
     assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
     assert any(f"held by {OPERATOR_HOLD}" in line for line in lines), lines
+
+    # The thread read reads the dead run past the record's hold, and the
+    # operator's still holds.
+    one = proof_dispatch._Pass(
+        REPO, SLUG, live=True, linear=_Linear(card), read=card.read,
+        find_pr=lambda ident: None, run_state=card.run_state, release=None,
+        fire=card.fire, voices=fake_voices, now=when,
+        find_record=card.find_record, read_record=lambda pr, head: None)
+    with pytest.raises(proof_dispatch._Refused) as refused:
+        one.first_run(card.lane_read("Hand-work")[0])
+    lines = _lines(capsys)
+    assert refused.value.line.startswith(f"condition 4 (hold): held by {OPERATOR_HOLD}")
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
     assert any(card.dead_line() in line and "read past" in line for line in lines), lines
 
 
@@ -885,3 +900,18 @@ def test_a_dead_or_never_started_re_run_over_rows_that_do_not_wait_gets_re_run_2
     # No time hold: nothing but the receipt is written.
     assert [proof_run_state.receipt(b) for b in card.bodies()[count:]] == [newest]
     assert any(reading in line and "eligible:" not in line for line in lines), lines
+
+
+def test_a_dead_run_with_no_record_on_its_branch_is_held_on_the_records_hold_as_before(
+        monkeypatch, capsys):
+    card = _dre_9094(monkeypatch)
+    card.github.branch = False
+    capsys.readouterr()
+    fired = list(card.fired)
+    count = len(card.thread)
+    card.sweep(card.died + timedelta(hours=3))
+    lines = _lines(capsys)
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    assert card.read_as[-1] == "dead"
+    assert any(f"condition 4 (hold): held by {card.holds()[-1]}" in line
+               for line in lines), lines
