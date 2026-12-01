@@ -9,7 +9,8 @@ one case per proposal and card a person removed it from — then the two
 stored proposals the replay runs them through:
 
   * `replay-set.json`, every case card, replayed on `main` each Sunday;
-  * `gate-set.json`, only the cards of cases that pass on `main`, at most
+  * `gate-set.json`, only the cards of cases steady on `main` — passing
+    `GATE_MIN_PASSES` Sundays in a row (DRE-9503) — at most
     `GATE_MAX_CARDS`, replayed on a pull request by the gate.
 
 The failures this file holds shut: a removal with no reason becoming a case;
@@ -168,6 +169,7 @@ def test_the_constants_are_the_contract():
     assert grc.SET_PATH == "tests/fixtures/groom-replay-cases/replay-set.json"
     assert grc.GATE_SET_PATH == "tests/fixtures/groom-replay-cases/gate-set.json"
     assert grc.GATE_MAX_CARDS == 50
+    assert grc.GATE_MIN_PASSES == 2
     assert grc.SEED_SOURCE == "seed"
     assert grc.SEEDS == ("DRE-7239",)
     assert grc.EXPECTS == ("off-planning", "off-cancel")
@@ -417,13 +419,15 @@ def test_passes_for_every_expect_and_every_list(expect, ended):
 # --------------------------------------------------------------------------
 # the stored sets
 # --------------------------------------------------------------------------
-def case(card, *, at, passes=None, repo="portico", title=None, pid=P):
+def case(card, *, at, passes=None, repo="portico", title=None, pid=P, in_a_row=None):
+    main = {"ended": None, "at": None, "passes": passes}
+    if in_a_row is not None:
+        main["passes_in_a_row"] = in_a_row
     return {"case": f"{pid}-{card}", "card": card, "proposal_id": pid,
             "standing_card": STANDING, "list": "planning",
             "decision": "not-doing", "reason": None, "reason_label": "words",
             "recorded_at": at, "source": "record", "expect": "off-planning",
-            "title": title or f"{repo}: {card}", "repo": repo,
-            "main": {"ended": None, "at": None, "passes": passes}}
+            "title": title or f"{repo}: {card}", "repo": repo, "main": main}
 
 
 THREE = [case("DRE-501", at="2026-10-01T00:00:00Z", repo="agent-bureau"),
@@ -477,13 +481,14 @@ def test_a_card_on_two_cases_is_one_row_in_the_replay_set():
     assert [r["identifier"] for r in rows] == ["DRE-501", "DRE-502", "DRE-503"]
 
 
-def test_the_gate_set_is_the_distinct_passing_cards_newest_first(tmp_path, capsys,
-                                                                 monkeypatch):
-    cases = [case("DRE-601", at="2026-10-01T00:00:00Z", passes=True),
+def test_the_gate_set_is_the_distinct_steady_cards_newest_first(tmp_path, capsys,
+                                                                monkeypatch):
+    cases = [case("DRE-601", at="2026-10-01T00:00:00Z", passes=True, in_a_row=2),
              case("DRE-602", at="2026-10-02T00:00:00Z", passes=False),
              case("DRE-603", at="2026-10-03T00:00:00Z", passes=None),
-             case("DRE-604", at="2026-10-04T00:00:00Z", passes=True),
-             case("DRE-601", at="2026-10-05T00:00:00Z", passes=True, pid=P2)]
+             case("DRE-604", at="2026-10-04T00:00:00Z", passes=True, in_a_row=3),
+             case("DRE-601", at="2026-10-05T00:00:00Z", passes=True, pid=P2,
+                  in_a_row=2)]
     rows = grc.gate_set(cases)["outcomes"]["now"]
     assert [r["identifier"] for r in rows] == ["DRE-601", "DRE-604"]
     assert [r["position"] for r in rows] == [1, 2]
@@ -498,6 +503,39 @@ def test_the_gate_set_is_the_distinct_passing_cards_newest_first(tmp_path, capsy
     assert " — gate 1 cards (1 over the ceiling) — " in out
     gate = json.loads(files.gate.read_text())
     assert [r["identifier"] for r in gate["outcomes"]["now"]] == ["DRE-601"]
+
+
+def test_the_gate_set_holds_a_case_only_once_it_passed_twice_in_a_row(tmp_path, capsys):
+    """bureau-pipeline #1532: one lucky Sunday put DRE-3701, a coin flip, in
+    the gate set (DRE-9503)."""
+    cases = [case("DRE-611", at="2026-10-01T00:00:00Z", passes=True, in_a_row=1),
+             case("DRE-612", at="2026-10-02T00:00:00Z", passes=True, in_a_row=2),
+             case("DRE-613", at="2026-10-03T00:00:00Z", passes=True),
+             case("DRE-614", at="2026-10-04T00:00:00Z", passes=None, in_a_row=2),
+             case("DRE-615", at="2026-10-05T00:00:00Z", passes=False, in_a_row=0)]
+    assert [r["identifier"] for r in grc.gate_set(cases)["outcomes"]["now"]] == ["DRE-612"]
+
+    files = Files(tmp_path, cases={"schema": grc.SCHEMA, "built_at": None,
+                                   "cases": [SEED] + cases})
+    rc, out = files.build(inputs({}), capsys)
+    assert rc == 0, out
+    assert " — gate 1 cards (0 over the ceiling) — " in out
+    gate = json.loads(files.gate.read_text())
+    assert [r["identifier"] for r in gate["outcomes"]["now"]] == ["DRE-612"]
+    # The counts are `record-main`'s: a build keeps each block as it was.
+    assert [c["main"] for c in files.read()["cases"][:-1]] == [c["main"] for c in cases]
+
+
+@pytest.mark.parametrize("main,steady", [
+    ({"passes": True, "passes_in_a_row": 2}, True),
+    ({"passes": True, "passes_in_a_row": 1}, False),
+    ({"passes": True}, False),
+    ({"passes": None, "passes_in_a_row": 2}, False),
+    ({"passes": False, "passes_in_a_row": 0}, False),
+    (None, False),
+])
+def test_steady_is_passing_on_main_and_twice_in_a_row(main, steady):
+    assert grc.steady({"main": main}) is steady
 
 
 def test_an_empty_gate_set_says_zero_cards_so_a_workflow_can_skip_it(tmp_path, capsys):
@@ -615,7 +653,7 @@ def test_a_build_with_no_decisions_keeps_the_seed_unchanged(tmp_path, capsys):
 
 def test_a_seed_whose_main_block_was_set_keeps_it(tmp_path, capsys):
     seeded = dict(SEED, main={"ended": "cancel", "at": "2026-10-26T12:00:00Z",
-                              "passes": True})
+                              "passes": True, "passes_in_a_row": 2})
     files = Files(tmp_path, cases={"schema": grc.SCHEMA, "built_at": None,
                                    "cases": [seeded]})
     files.build(inputs({}), capsys)
