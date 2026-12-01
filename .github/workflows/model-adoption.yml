@@ -892,6 +892,7 @@ jobs:
 
       # Every leg dead before its upload is no artifact at all: that is each
       # model's `missing` row in the next step, not a red step with no list.
+      # A fetch that fails after every leg succeeded is the next step's red.
       - name: Fetch every trial's result
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -906,6 +907,7 @@ jobs:
           MODELS: ${{ needs.pin-trial-models.outputs.models }}
           CANDIDATE: ${{ !inputs.pin_trial_ref && needs.classify.outputs.candidate || '' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIALS_RESULT: ${{ needs.pin-trial.result }}
         run: |
           python3 <<'PY'
           import json
@@ -933,11 +935,19 @@ jobs:
               trials.append({key: str(trial.get(key) or "") for key in
                              ("model", "outcome", "run_url", "job_url", "summary")})
           (tmp / "trials.json").write_text(json.dumps(trials, indent=2) + "\n")
+          # Every leg succeeded, so every leg uploaded: a `missing` row now is
+          # the fetch failing, which the step above lets through green. It
+          # decides nothing and leaves this run red for self-medic.yml.
+          if os.environ.get("TRIALS_RESULT") == "success" and any(
+                  t["outcome"] == "missing" for t in trials):
+              sys.exit("::error::every trial leg succeeded and a result was not downloaded"
+                       " — the trial results could not be fetched; nothing is decided")
           mine = next((t for t in trials if candidate and t["model"] == candidate), None)
           # A candidate leg that uploaded nothing decides nothing (DRE-9462):
           # no pull request and no `model_trial` alert, where the old
-          # `steps.verify` output could still raise one. The leg's failure
-          # leaves this run red, and self-medic.yml is what answers that.
+          # `steps.verify` output could still raise one. Only a failed leg gets
+          # here — a failed fetch after every leg succeeded exits above — and
+          # that leg's failure leaves this run red for self-medic.yml.
           if mine is not None and mine["outcome"] == "missing":
               mine = None
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
