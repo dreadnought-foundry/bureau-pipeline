@@ -997,11 +997,16 @@ class TestThePromoterRoutesOnTheVerdict:
         assert board.promote() == 0
 
     def test_the_backlog_query_still_fetches_the_comments_the_verdict_lives_in(self):
-        source = inspect.getsource(reconcile.backlog_children)
+        import door_reads
+        import linear_ops
+
         # The window is `linear_ops.COMMENT_WINDOW_GQL` — one definition, and
         # the fifty NEWEST comments, which is where a re-planned card's live
-        # verdict is (DRE-3250).
-        assert "COMMENT_WINDOW_GQL" in source
+        # verdict is (DRE-3250). The Backlog read is the read door's copy since
+        # DRE-9308, and the live re-check of one card keeps its own query.
+        assert linear_ops.COMMENT_WINDOW_GQL in door_reads._card_selection(
+            linear_ops.COMMENT_WINDOW, True)
+        assert linear_ops.COMMENT_WINDOW_GQL in reconcile._LIVE_QUEUED_QUERY
 
 
 # ===========================================================================

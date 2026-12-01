@@ -266,7 +266,11 @@ def test_an_unreadable_card_falls_open_exactly_as_the_gate_does(monkeypatch):
     real = fake.gql
 
     def flaky(query, variables=None):
-        if "relations(first: 50)" in query and (variables or {}).get("id") == MERGED:
+        # The gate's read of the card (`merge_sweep_gate.QUERY`), and each
+        # pass's scope read of its dependents — the read door's copy of its
+        # relations since DRE-9308.
+        if (("relations(first: 50)" in query or "relations(first: 100, after" in query)
+                and (variables or {}).get("id") == MERGED):
             fake.queries.append((query, variables or {}))
             raise linear_ops.LinearError("card read exploded")
         return real(query, variables)

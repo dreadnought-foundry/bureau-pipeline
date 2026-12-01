@@ -168,6 +168,15 @@ class FakeLinear:
     def gql(self, query, variables=None):
         v = variables or {}
         flat = " ".join(query.split())
+        if "$numbers" in query and "history(" not in query:
+            # The blocker's title and parent, through the read door's copy of
+            # its cards read, by number (DRE-9308).
+            ident = f"DRE-{v['numbers'][0]}"
+            self.card_reads.append(ident)
+            if ident in self.card_errors:
+                raise self.card_errors[ident]
+            found = self.cards.get(ident)
+            return {"issues": {"nodes": [found] if found else []}}
         if "$numbers" in query:
             return {"issues": {"nodes": [self.waiting],
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
