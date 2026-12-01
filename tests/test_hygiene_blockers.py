@@ -52,13 +52,26 @@ ACT = "hygiene-blocker-owner-notice"
 MAY_BE_SHORT = "Some cards this one holds up could not be read, so this list may be short."
 NO_OWNER = "no owner to tell"
 
-DANA = {"id": "user-dana", "name": "Dana Reyes", "displayName": "dana", "app": False}
+PROFILES = "https://linear.app/dreadnoughtfoundry/profiles"
+DANA_URL = f"{PROFILES}/dana-r2"
+DANA = {"id": "user-dana", "name": "Dana Reyes", "displayName": "dana", "app": False,
+        "url": DANA_URL, "active": True}
 FLEET = {"id": "user-fleet", "name": "Agent-Bureau", "displayName": "agent-bureau",
-         "app": False}
+         "app": False, "url": f"{PROFILES}/agent-bureau", "active": True}
 TOOLS = {"id": "user-tools", "name": "bureau-tools", "displayName": "bureau-tools",
-         "app": False}
+         "app": False, "url": f"{PROFILES}/bureau-tools", "active": True}
 APP = {"id": "user-app", "name": "Some Integration", "displayName": "integration",
-       "app": True}
+       "app": True, "url": f"{PROFILES}/integration", "active": True}
+SAM_URL = f"{PROFILES}/sam"
+SAM = {"id": "user-sam", "name": "Sam Ortiz", "displayName": "sam", "app": False,
+       "url": SAM_URL, "active": True}
+
+#: The pipeline's own Linear user — who the reading key is, `viewer { id }`.
+VIEWER = FLEET["id"]
+HAND_STEP_ACT = "hygiene-hand-step-class"
+ROUTED = "routed to: "
+STEP = " — its step: "
+NOT_CLASSED = " — its step: not classed yet"
 
 
 def load_lane():
@@ -143,14 +156,20 @@ def node(ident, lane_name, *, blocks=(), entered=None, created=None, assignee=No
 
 class FakeLinear:
     """`linear_ops.gql`, answering `CARDS_QUERY` from a map of nodes. Each
-    call records the identifiers it asked for, in the order asked."""
+    call records the identifiers it asked for, in the order asked. It answers
+    `VIEWER_QUERY` with `viewer`, counting those reads apart."""
 
-    def __init__(self, nodes, *, raises=None):
+    def __init__(self, nodes, *, raises=None, viewer=VIEWER):
         self.nodes = {n["identifier"]: n for n in nodes}
         self.asked: list = []
         self.raises = raises
+        self.viewer = viewer
+        self.viewer_reads = 0
 
     def __call__(self, query, variables=None):
+        if query == getattr(lane, "VIEWER_QUERY", None):
+            self.viewer_reads += 1
+            return {"viewer": {"id": self.viewer} if self.viewer else None}
         assert query == lane.CARDS_QUERY
         numbers = list((variables or {}).get("numbers") or [])
         self.asked.append(sorted(f"DRE-{int(n)}" for n in numbers))
@@ -184,9 +203,9 @@ class PagedLinear(FakeLinear):
                                                       if more and self.cursor else None)}}}
 
 
-def plan(cards, nodes, *, owner=HOME, raises=None, now=NOW, fake=None):
+def plan(cards, nodes, *, owner=HOME, raises=None, now=NOW, fake=None, viewer=VIEWER):
     assert lane is not None, f"{MODULE_PATH.name} does not exist yet"
-    fake = fake or FakeLinear(nodes, raises=raises)
+    fake = fake or FakeLinear(nodes, raises=raises, viewer=viewer)
     ctx = hygiene.make_context(owner, gh=lambda argv: "[]",
                                linear=hygiene.read_only_linear(fake),
                                now=now, summary_card="DRE-900")
@@ -331,8 +350,8 @@ class TestTheQuery:
                      'number: {in: $numbers}})',
                      "identifier title createdAt state { name }",
                      "history(last: 50) { nodes { createdAt toState { name } } }",
-                     "assignee { id name displayName app }",
-                     "creator { id name displayName app }",
+                     "assignee { id name displayName app url active }",
+                     "creator { id name displayName app url active }",
                      "relations(first: 50) { pageInfo { hasNextPage } nodes { type "
                      "relatedIssue { identifier } } }"):
             assert part in query, part
@@ -644,9 +663,330 @@ class TestTheOwner:
     def test_every_declared_identity_is_not_a_person(self):
         doc = json.loads((ROOT / "config" / "linear-identities.json").read_text())
         for row in doc["identities"]:
-            user = {"id": "u", "name": None, "displayName": row["display_name"], "app": False}
+            user = {"id": "u", "name": None, "displayName": row["display_name"], "app": False,
+                    "url": f"{PROFILES}/u", "active": True}
             cards, nodes, _ = main_case(assignee=user)
             assert_no_owner(plan(cards, nodes)[0], "DRE-100")
+
+    def test_an_inactive_person_is_no_owner_to_tell(self):
+        cards, nodes, _ = main_case(assignee={**DANA, "active": False}, creator=SAM)
+        assert_no_owner(plan(cards, nodes)[0], "DRE-100")
+
+    def test_a_person_the_read_gives_no_active_for_is_no_owner_to_tell(self):
+        user = {k: v for k, v in DANA.items() if k != "active"}
+        cards, nodes, _ = main_case(assignee=user)
+        assert_no_owner(plan(cards, nodes)[0], "DRE-100")
+
+
+# --------------------------------------------------------------------------- #
+# the mention (DRE-9293)                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def routed_line(body):
+    lines = [ln for ln in text_of(body).splitlines() if ln.startswith(ROUTED)]
+    assert len(lines) == 1, body
+    return lines[0]
+
+
+def note_lines(body):
+    """The lines a person reads under the evidence, before the trailer."""
+    return text_of(body).split("\n\n", 1)[1].splitlines()
+
+
+class TestTheMention:
+    def test_an_active_person_assignee_is_named_by_the_profile_url_the_read_gave(self):
+        cards, nodes, _ = main_case()
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-100")
+        text = text_of(body)
+        assert note_lines(body)[0].startswith(f"{DANA_URL} — DRE-100 has waited in Intake ")
+        assert text.count(DANA_URL) == 1
+        assert routed_line(body) == "routed to: Dana Reyes"
+        assert "@dana" not in text.lower() and "@" not in text
+        assert not lefts(items)
+
+    def test_with_nobody_assigned_the_creators_url_is_written(self):
+        cards, nodes, _ = main_case(assignee=None, creator=SAM)
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        assert note_lines(body)[0].startswith(f"{SAM_URL} — DRE-100 ")
+        assert routed_line(body) == "routed to: Sam Ortiz"
+        assert DANA_URL not in body
+
+    def test_the_url_is_the_one_in_the_lanes_own_read_and_nothing_else_moves_it(self):
+        # The blocker's title, description, epic and a label all name Sam; the
+        # lane's own read of the card names Dana as its assignee.
+        cards, nodes, _ = main_case()
+        cards[0]["title"] = f"Sam Ortiz owns this — {SAM_URL}"
+        cards[0]["description"] = f"Owner: @sam {SAM_URL}"
+        cards[0]["labels"]["nodes"].append({"name": "owner:sam"})
+        cards[0]["parent"] = {"identifier": "DRE-50", "state": {"name": "In Progress"},
+                              "title": f"Sam's epic {SAM_URL}"}
+        nodes[0]["title"] = f"Sam Ortiz owns this — {SAM_URL}"
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        assert note_lines(body)[0].startswith(f"{DANA_URL} — ")
+        assert SAM_URL not in body and "Sam Ortiz" not in body
+        assert routed_line(body) == "routed to: Dana Reyes"
+
+    def test_an_inactive_assignee_is_not_mentioned(self):
+        cards, nodes, _ = main_case(assignee={**DANA, "active": False}, creator=TOOLS)
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-100")
+        assert DANA_URL not in body and "Dana Reyes" not in body
+        assert note_lines(body)[0].startswith(f"{NO_OWNER} — DRE-100 ")
+        assert len(lefts(items)) == 1
+
+    def test_a_person_with_no_url_on_the_read_is_named_in_plain_text_and_said_on_stderr(
+            self, capsys):
+        cards, nodes, _ = main_case(assignee={**DANA, "url": None})
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-100")
+        assert note_lines(body)[0].startswith("Dana Reyes — DRE-100 has waited in Intake ")
+        assert routed_line(body) == "routed to: Dana Reyes"
+        assert PROFILES not in body
+        assert not lefts(items)
+        err = capsys.readouterr().err
+        assert "DRE-100" in err and "Dana Reyes" in err and "url" in err
+
+    @pytest.mark.parametrize("url", ["", "linear.app/dreadnoughtfoundry/profiles/dana",
+                                     f"{DANA_URL} extra", f"{DANA_URL}\nforged"])
+    def test_a_url_that_is_not_one_bare_https_link_is_not_written(self, url, capsys):
+        cards, nodes, _ = main_case(assignee={**DANA, "url": url})
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        assert note_lines(body)[0].startswith("Dana Reyes — DRE-100 ")
+        assert "url" in capsys.readouterr().err
+
+    def test_the_lines_after_the_opening_are_unchanged_but_for_the_routed_line(self):
+        cards, nodes, _ = main_case()
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        lines = note_lines(body)
+        assert lines[-1] == "routed to: Dana Reyes"
+        assert lines[-2].startswith("Two ways on: finish or cancel DRE-100")
+
+    def test_a_short_list_still_ends_with_the_may_be_short_line(self):
+        cards, nodes, _ = main_case()
+        nodes[0]["relations"]["pageInfo"]["hasNextPage"] = True
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        assert note_lines(body)[-2] == "routed to: Dana Reyes"
+        assert note_lines(body)[-1] == MAY_BE_SHORT
+
+    def test_an_intake_blocker_with_no_person_owner_keeps_todays_words(self):
+        cards, nodes, _ = main_case(assignee=None, creator=APP)
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-100")
+        assert note_lines(body)[0].startswith(f"{NO_OWNER} — DRE-100 has waited in Intake ")
+        assert ROUTED not in body
+        assert len(lefts(items)) == 1 and lefts(items)[0].why == NO_OWNER
+
+
+# --------------------------------------------------------------------------- #
+# a Hand-work blocker rides on its own step (DRE-9293)                         #
+# --------------------------------------------------------------------------- #
+
+
+def placement_row(group):
+    rows = json.loads((ROOT / "config" / "hold-placements.json").read_text())["rows"]
+    return next(r for r in rows if r["kind"] == "hyg-hand-step" and r["group"] == group)
+
+
+def step_of(group):
+    row = placement_row(group)
+    return f"{STEP}{row['bucket']}, {row['why'].rstrip('.')}"
+
+
+def step_receipt(group, *, user=VIEWER, at=None):
+    """A `hyg-hand-step` class receipt as `hygiene_hand_step` composes it,
+    written by `user` — the pipeline's own unless said otherwise."""
+    at = at or ago(40)
+    return {"body": hygiene.receipt(HAND_STEP_ACT, group, ["a phrase the card carries"], at),
+            "createdAt": iso(at), "user": None if user is None else {"id": user}}
+
+
+def hand_case(*, assignee=None, creator=TOOLS, receipts=(), partial=False):
+    entered = ago(50)
+    card = board_card("DRE-120", "Hand-work", blocks=("DRE-221",), entered=entered)
+    card["comments"]["nodes"] = sorted(receipts, key=lambda n: n["createdAt"], reverse=True)
+    card["comments"]["pageInfo"]["hasNextPage"] = partial
+    nodes = [node("DRE-120", "Hand-work", blocks=("DRE-221",), entered=entered,
+                  assignee=assignee, creator=creator),
+             node("DRE-221", "Queued", entered=ago(26))]
+    return [card], nodes
+
+
+class TestHandWorkRouting:
+    @pytest.mark.parametrize("who", ["app", "fleet", "identity", "unread", "inactive"])
+    def test_with_no_person_owner_it_rides_on_its_own_step_and_leaves_no_row(self, who):
+        doc = json.loads((ROOT / "config" / "linear-identities.json").read_text())
+        identity = {"id": "u", "name": None, "displayName": doc["identities"][0]["display_name"],
+                    "app": False, "url": f"{PROFILES}/u", "active": True}
+        owner = {"app": APP, "fleet": FLEET, "identity": identity, "unread": None,
+                 "inactive": {**DANA, "active": False}}[who]
+        cards, nodes = hand_case(assignee=owner, creator=None,
+                                 receipts=[step_receipt("machine, kind deploy")])
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-120")
+        text = text_of(body)
+        assert routed_line(body) == (f"{ROUTED}{lane.ROUTED_TO_STEP}"
+                                     f"{step_of('machine, kind deploy')}")
+        assert NO_OWNER not in text
+        assert PROFILES not in text
+        assert note_lines(body)[0].startswith("DRE-120 has waited in Hand-work ")
+        assert lefts(items) == []
+
+    def test_the_route_promises_nothing_of_the_operator_agent(self):
+        cards, nodes = hand_case(assignee=APP, receipts=[step_receipt("machine, kind deploy")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert "Operator Agent" not in lane.ROUTED_TO_STEP
+        assert "first" not in lane.ROUTED_TO_STEP
+        assert "Operator Agent" not in text_of(body)
+
+    def test_a_person_owner_is_mentioned_and_the_line_still_names_the_step(self):
+        cards, nodes = hand_case(assignee=DANA,
+                                 receipts=[step_receipt("machine, kind deploy")])
+        items, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-120")
+        assert note_lines(body)[0].startswith(f"{DANA_URL} — DRE-120 has waited in Hand-work ")
+        assert routed_line(body) == f"routed to: Dana Reyes{step_of('machine, kind deploy')}"
+        assert lefts(items) == []
+
+    def test_the_placement_row_no_longer_promises_the_operator_agent_takes_it_first(self):
+        rows = json.loads((ROOT / "config" / "hold-placements.json").read_text())["rows"]
+        row = next(r for r in rows if r["kind"] == TAG
+                   and r["group"] == "Hand-work, holds up open work")
+        assert row["bucket"] == "operator"
+        assert "Operator Agent" not in row["why"] and "first" not in row["why"]
+
+
+class TestTheStepClause:
+    def test_a_deploy_card_says_its_step_stays_with_the_operator(self):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind deploy")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert placement_row("machine, kind deploy")["bucket"] == "operator"
+        assert routed_line(body).endswith(step_of("machine, kind deploy"))
+        assert routed_line(body).endswith(
+            f"{STEP}operator, {placement_row('machine, kind deploy')['why'].rstrip('.')}")
+
+    def test_a_variable_card_says_the_pipeline_does_its_step(self):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind variable")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(
+            f"{STEP}pipeline, {placement_row('machine, kind variable')['why'].rstrip('.')}")
+
+    def test_a_card_with_no_class_receipt_is_not_classed_yet(self):
+        cards, nodes = hand_case()
+        items, fake, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-120")
+        assert routed_line(body).endswith(NOT_CLASSED)
+        assert fake.viewer_reads == 0
+
+    def test_a_person_authored_look_alike_counts_for_nothing(self):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind variable",
+                                                        user="user-dana")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(NOT_CLASSED)
+
+    def test_a_look_alike_newer_than_the_pipelines_receipt_changes_nothing(self):
+        cards, nodes = hand_case(receipts=[
+            step_receipt("machine, kind deploy", at=ago(45)),
+            step_receipt("machine, kind variable", user="user-dana", at=ago(5)),
+            step_receipt("machine, kind bot-pr", user=None, at=ago(4))])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(step_of("machine, kind deploy"))
+
+    def test_the_newest_pipeline_receipt_is_the_class(self):
+        cards, nodes = hand_case(receipts=[
+            step_receipt("person, kind person", at=ago(45)),
+            step_receipt("machine, kind variable", at=ago(10))])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(step_of("machine, kind variable"))
+
+    def test_a_cut_short_window_with_no_class_receipt_in_it_is_not_read(self):
+        cards, nodes = hand_case(partial=True)
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert routed_line(body).endswith(f"{STEP}not read")
+
+    def test_the_viewer_is_read_once_a_pass(self):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind deploy")])
+        other = board_card("DRE-130", "Hand-work", blocks=("DRE-221",), entered=ago(60))
+        other["comments"]["nodes"] = [step_receipt("machine, kind variable")]
+        nodes.append(node("DRE-130", "Hand-work", blocks=("DRE-221",), entered=ago(60),
+                          assignee=APP))
+        items, fake, *_ = plan(cards + [other], nodes)
+        assert len(actions(items)) == 2
+        assert fake.viewer_reads == 1
+
+    def test_a_viewer_that_names_nobody_plans_nothing_that_pass(self, capsys):
+        cards, nodes = hand_case(receipts=[step_receipt("machine, kind deploy")])
+        items, fake, *_ = plan(cards, nodes, viewer=None)
+        assert items == []
+        assert fake.viewer_reads == 1
+        assert "viewer" in capsys.readouterr().err
+
+    def test_an_intake_notice_carries_no_step_clause_and_reads_no_viewer(self):
+        cards, nodes, _ = main_case()
+        cards[0]["comments"]["nodes"] = [step_receipt("machine, kind deploy")]
+        items, fake, *_ = plan(cards, nodes)
+        _action, body = the_notice(items, "DRE-100")
+        assert STEP not in body
+        assert fake.viewer_reads == 0
+
+
+# --------------------------------------------------------------------------- #
+# the head is unchanged (DRE-9293)                                             #
+# --------------------------------------------------------------------------- #
+
+
+class TestTheHeadIsUnchanged:
+    """The first line and the cause are the core's idempotency key, and
+    `hold_waits.py` groups by them and by the evidence line: these are the
+    bytes DRE-8648's lane wrote for the same card before this card."""
+
+    @staticmethod
+    def two_held(ident, lane_name, assignee, comments=()):
+        entered = ago(49)
+        card = board_card(ident, lane_name, blocks=("DRE-201", "DRE-202"), entered=entered)
+        card["comments"]["nodes"] = list(comments)
+        nodes = [node(ident, lane_name, blocks=("DRE-201", "DRE-202"), entered=entered,
+                      assignee=assignee),
+                 node("DRE-201", "Queued", entered=ago(30)),
+                 node("DRE-202", "Queued", entered=ago(3))]
+        return [card], nodes
+
+    @pytest.mark.parametrize("assignee", [DANA, APP, None])
+    def test_an_intake_notice(self, assignee):
+        cards, nodes = self.two_held("DRE-100", "Intake", assignee)
+        action, body = the_notice(plan(cards, nodes)[0], "DRE-100")
+        assert action.cause == "DRE-100 in Intake since 2026-10-30"
+        assert body.splitlines()[:3] == [
+            "🧹 hygiene: hyg-blocker-owner — DRE-100 in Intake since 2026-10-30 · 12:00 PT",
+            "evidence: entered Intake 2026-10-30T19:00:00Z, relation DRE-201 blocked by "
+            "DRE-100, relation DRE-202 blocked by DRE-100",
+            ""]
+
+    @pytest.mark.parametrize("assignee", [DANA, APP, None])
+    def test_a_hand_work_notice(self, assignee):
+        cards, nodes = self.two_held("DRE-120", "Hand-work", assignee,
+                                     [step_receipt("machine, kind deploy")])
+        action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        assert action.cause == "DRE-120 in Hand-work since 2026-10-30"
+        assert body.splitlines()[:3] == [
+            "🧹 hygiene: hyg-blocker-owner — DRE-120 in Hand-work since 2026-10-30 · 12:00 PT",
+            "evidence: entered Hand-work 2026-10-30T19:00:00Z, relation DRE-201 blocked by "
+            "DRE-120, relation DRE-202 blocked by DRE-120",
+            ""]
+        assert action.evidence == ["entered Hand-work 2026-10-30T19:00:00Z",
+                                   "relation DRE-201 blocked by DRE-120",
+                                   "relation DRE-202 blocked by DRE-120"]
+
+    def test_hold_waits_still_reads_the_notice_into_its_group(self):
+        import hold_waits
+
+        cards, nodes = self.two_held("DRE-120", "Hand-work", APP,
+                                     [step_receipt("machine, kind deploy")])
+        _action, body = the_notice(plan(cards, nodes)[0], "DRE-120")
+        got = hold_waits.receipt_of({"body": body, "createdAt": iso(NOW)}, cards[0])
+        assert got.kind == TAG and got.lane == "Hand-work"
+        assert got.held == ("DRE-201", "DRE-202")
 
 
 # --------------------------------------------------------------------------- #
@@ -740,6 +1080,15 @@ class TestTheCore:
         assert row["emits"] == {"file": "scripts/hygiene.py", "anchor": f'"{TAG}"'}
         assert row["subscriber"] == "hygiene.yml"
         assert pipeline_act.problems() == []
+
+    def test_the_registry_row_describes_the_mention_and_the_routing(self):
+        acts = json.loads((ROOT / "config" / "pipeline-acts.json").read_text())["acts"]
+        row = next(r for r in acts if r["name"] == ACT)
+        assert (row["kind"], row["state"]) == ("hold", "unchanged")
+        assert "profile URL" in row["means"] and "routed to:" in row["means"]
+        assert "its step:" in row["means"]
+        assert "not an @mention" not in row["why"]
+        assert "mention" in row["why"] and "DRE-9293" in row["why"]
 
     def test_a_receipt_may_carry_lines_after_its_evidence(self):
         body = hygiene.receipt(ACT, "DRE-1 in Intake since 2026-10-01", ["entered Intake x"],
