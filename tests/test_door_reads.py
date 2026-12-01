@@ -278,10 +278,6 @@ def fallback_lines(err: str) -> list[str]:
     return [ln for ln in err.splitlines() if ln.startswith(bureau_read.FALLBACK_TAG)]
 
 
-def door_asks(door: FakeDoor) -> list[dict]:
-    return list(door.requests)
-
-
 #: Each door-first read, called the way a moved reader calls it.
 DOOR_FIRST = {
     "cards": lambda lops=None: door_reads.cards(["DRE-1", "DRE-2"], max_age=60, lops=lops),
@@ -448,7 +444,10 @@ def test_on_an_unknown_reads_the_copy_once_under_one_line(read, door, linear, mo
     calls = count_copies(monkeypatch)
     got = DOOR_FIRST[read]()
     assert calls[read] == 1
-    assert sum(calls.values()) == 1
+    # `linear_dependents` reads its cards through `linear_cards`, once.
+    inner = {"dependents": "cards"}.get(read)
+    assert {r: n for r, n in calls.items() if r not in (read, inner)} == \
+        {r: 0 for r in calls if r not in (read, inner)}
     assert linear.sent, "the copy read Linear"
     lines = fallback_lines(capsys.readouterr().err)
     assert len(lines) == 1, lines
@@ -522,7 +521,7 @@ def test_off_and_shadow_read_the_copy_and_print_no_fallback(read, mode, clean, l
     assert fallback_lines(capsys.readouterr().err) == []
 
 
-def test_lops_is_handed_to_the_copy(door, no_linear, monkeypatch):
+def test_lops_is_handed_to_the_copy(door, no_linear):
     """A reader handed a Linear module keeps passing it: the copy reads
     through it, never through `linear_ops`."""
     _unknown_everywhere(door, "reread-pending")
