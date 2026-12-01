@@ -25,6 +25,15 @@ installed by the venv's own pip — exempt from PEP 668's
 `playwright==` line in `requirements-dev.txt`, so a Dependabot bump moves the
 proof run and the suite together.
 
+A declaration with `python_dir` (DRE-9467) needs the Python it names for its
+`setup` and `start`. The workflow's setup-python step installs it without
+touching PATH and hands `prepare` the version, the step's outcome and the
+interpreter; `prepare` links that interpreter as `python<major>.<minor>` in a
+directory of its own and puts the directory first on PATH for `setup` and
+`start` only. Nothing named `python3` is linked, so those commands, this
+module and the browser's venv all keep the runner's own `python3`. When the
+interpreter could not be set up, a failed run's note opens by saying so.
+
 `stop` ends the process group the pid file names, prints the start log's
 last 20 lines, and overwrites then unlinks the browser's state file and any
 login file left behind, so a run that died mid-proof leaves no credential on
@@ -65,6 +74,15 @@ PID_FILE_DEFAULT = "$RUNNER_TEMP/proof-local-run.pid"
 #: The same names and defaults DRE-6047's `proof_session.py` writes under.
 LOGIN_FILE_DEFAULT = "$RUNNER_TEMP/proof-login.json"
 BROWSER_STATE_DEFAULT = "$RUNNER_TEMP/proof-browser-state.json"
+#: Where the declared Python's versioned name is linked (DRE-9467).
+PYTHON_BIN_DEFAULT = "$RUNNER_TEMP/proof-python-bin"
+
+#: What the workflow's Python pair hands `prepare` (DRE-9467): the version the
+#: consumer's `python_dir` names, the setup-python step's outcome, and the
+#: interpreter it installed.
+ENV_PYTHON_VERSION = "PROOF_PYTHON_VERSION"
+ENV_PYTHON_SETUP = "PROOF_PYTHON_SETUP"
+ENV_PYTHON_PATH = "PROOF_PYTHON_PATH"
 
 #: The one home of the Playwright pin — `.bureau-pipeline/requirements-dev.txt`
 #: on a product repo's runner.
@@ -79,6 +97,9 @@ STOP_GRACE_SECONDS = 10
 
 _PIN = re.compile(r"^\s*playwright\s*==\s*([^\s;#]+)\s*(?:[;#].*)?$", re.I)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+#: A `.python-version` value the workflow hands on: major.minor, then digits
+#: and dots, with an optional trailing `.x`.
+_PYTHON_VERSION = re.compile(r"(\d+)\.(\d+)(?:\.\d+)*(?:\.x)?")
 
 
 class Failed(Exception):
@@ -227,23 +248,57 @@ def _ready(url: str, timeout: float) -> bool:
         return False
 
 
+def declared_python(declaration, environ, python_bin: Path) -> tuple:
+    """For a declaration with `python_dir`: (the directory to put first on
+    PATH for `setup` and `start`, or None; why the declared Python is missing,
+    or None). The directory holds `python<major>.<minor>`, linked to the
+    interpreter the workflow's setup-python step installed, and never a
+    `python3`. A declaration without `python_dir` is (None, None)."""
+    if not declaration.python_dir:
+        return None, None
+    version = (environ.get(ENV_PYTHON_VERSION) or "").strip()
+    found = _PYTHON_VERSION.fullmatch(version)
+    if not found:
+        return None, ("the declared Python could not be set up — no version was "
+                      f"read from {declaration.python_dir.rstrip('/')}/.python-version")
+    missing = f"the declared Python {version} could not be set up"
+    interpreter = environ.get(ENV_PYTHON_PATH) or ""
+    if environ.get(ENV_PYTHON_SETUP) != "success" or not os.path.isabs(interpreter):
+        return None, missing
+    link = python_bin / f"python{found.group(1)}.{found.group(2)}"
+    try:
+        python_bin.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(interpreter)
+    except OSError:
+        return None, missing
+    return python_bin, None
+
+
 def _serve(declaration, worktree: Path, pid_file: Path,
-           poll_seconds: float) -> None:
+           poll_seconds: float, path_first: Path | None = None) -> None:
     """`setup` once, then `start` detached, then poll `ready_url`. A start
-    that fails is ended here, so a broken server never outlives `prepare`."""
+    that fails is ended here, so a broken server never outlives `prepare`.
+    `path_first` goes first on PATH for those two commands and nothing else."""
+    env = None
+    if path_first is not None:
+        env = {**os.environ,
+               "PATH": f"{path_first}{os.pathsep}{os.environ.get('PATH', '')}"}
     log = log_path(pid_file)
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as out:
         if declaration.setup:
             done = subprocess.run(declaration.setup, shell=True, cwd=worktree,
                                   stdout=out, stderr=subprocess.STDOUT,
-                                  stdin=subprocess.DEVNULL)
+                                  stdin=subprocess.DEVNULL, env=env)
             if done.returncode != 0:
                 raise Failed(f"`setup` exited {done.returncode} in the released worktree")
         out.flush()
         process = subprocess.Popen(declaration.start, shell=True, cwd=worktree,
                                    stdout=out, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True)
+                                   stdin=subprocess.DEVNULL, start_new_session=True,
+                                   env=env)
     pid_file.write_text(f"{process.pid}\n", encoding="utf-8")
 
     url = declaration.ready_url
@@ -272,7 +327,8 @@ def _origin(url: str) -> str:
 
 
 def _stand_up(values: dict, repo_root, declaration_path, runner, python3, venv,
-              worktree, pid_file, requirements, poll_seconds) -> str:
+              worktree, pid_file, requirements, poll_seconds, environ,
+              python_bin) -> str:
     """Fills `values` as far as it gets; returns the `up` summary line or
     raises `Failed`/`FileNotFoundError`."""
     try:
@@ -296,7 +352,13 @@ def _stand_up(values: dict, repo_root, declaration_path, runner, python3, venv,
     _add_worktree(repo_root, worktree, found.sha)
     _install(runner, python3, venv, pin)
     values["python"] = str(venv) + "/bin/python"
-    _serve(declaration, worktree, pid_file, poll_seconds)
+    path_first, missing = declared_python(declaration, environ, python_bin)
+    try:
+        _serve(declaration, worktree, pid_file, poll_seconds, path_first)
+    except Failed as exc:
+        if missing:
+            raise Failed(f"{missing} — {exc}") from None
+        raise
     values.update(status="up", url=_origin(declaration.ready_url),
                   pid_file=str(pid_file))
     return (f"{SUMMARY}: up — {found.surface} at {found.sha[:7]} ({found.tag}) "
@@ -305,7 +367,8 @@ def _stand_up(values: dict, repo_root, declaration_path, runner, python3, venv,
 
 def prepare(*, github_output, summary, repo_root=".", declaration=None,
             runner=None, python3=None, venv=None, worktree=None, pid_file=None,
-            requirements=REQUIREMENTS, poll_seconds=POLL_SECONDS) -> dict:
+            requirements=REQUIREMENTS, poll_seconds=POLL_SECONDS, environ=None,
+            python_bin=None) -> dict:
     """Stand the released commit up locally with a browser beside it, and
     write the seven output keys and one summary line. Never raises for a run
     it cannot stand up — that is `status=failed` with a one-line note."""
@@ -318,7 +381,9 @@ def prepare(*, github_output, summary, repo_root=".", declaration=None,
             python3 or sys.executable, Path(venv or runner_path(PROOF_VENV_DEFAULT)),
             Path(worktree or runner_path(WORKTREE_DEFAULT)),
             Path(pid_file or _env_path("PROOF_LOCAL_PID_FILE", PID_FILE_DEFAULT)),
-            requirements, poll_seconds)
+            requirements, poll_seconds,
+            os.environ if environ is None else environ,
+            Path(python_bin or runner_path(PYTHON_BIN_DEFAULT)))
     except NotDeclared:
         values.update(status="none", note=f"no {proof_local.DECLARATION}")
         line = f"{SUMMARY}: none, no {proof_local.DECLARATION}"

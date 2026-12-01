@@ -756,6 +756,11 @@ class DocTest(unittest.TestCase):
         self.assertSays("`update-environment: false`")
         self.assertSays("the declared Python")
         self.assertIn('"python_dir"', _section(self.text, "The schema"))
+        section = _section(self.text, "The declared Python")
+        example = json.loads(re.findall(r"```json\n(.*?)```", section, re.S)[0])
+        found = proof_local.validate(
+            example, {"surfaces": {example["surface"]: {"tag_series": ["v*"]}}})
+        self.assertEqual(found.python_dir, "api")
 
     def test_it_leaves_the_runtime_and_the_workflow_to_the_siblings(self):
         self.assertSays("DRE-6025")
