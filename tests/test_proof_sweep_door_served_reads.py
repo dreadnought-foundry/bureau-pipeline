@@ -9,8 +9,9 @@ Five read sites read something the read door already answers whole:
   and `hygiene.newest_summary_digest` — never asked the door; each now reads
   through `door_reads.cards`.
 
-`proof_overdue.py`, `proof_shadow.py` and `rereview_watch.py` are not changed:
-their rows stand as DRE-9306 sorted them.
+`proof_overdue.py`, `proof_shadow.py` and `rereview_watch.py` keep their reads:
+their rows stand as DRE-9306 sorted them. `proof_shadow.py`'s one change is a
+comment that named `switch_reason._STATES_QUERY`, which this card removes.
 
 The door and the issuer are `tests/bureau_read_fakes.py`, on 127.0.0.1. The
 copy is a recorder answering from the same cards, and Linear's own transport
