@@ -46,7 +46,7 @@ moves itself (below).
 | -- | -- | -- | -- |
 | `stranded-no-run` | `run-started` | A 🧠 or ⏳ run receipt newer than the stamp proves a run started. The pipeline never starts that run itself — see below. | Nothing moves |
 | `no-route` | `repo-on-rail` | Read off the card's current `repo:` label, never the stamp, because the usual fix is a person correcting the label. The Triage repair's `relabel` (DRE-8647) is the other way: the planner names the repo, and the repair sets the label and lifts it with `because=triage-repair`. | Triage → Planning |
-| `review-cap-spent` | `new-head` | The review re-triggers were spent on one head. A pushed fix is a new head, and the review runs on it again. The sweep parks a code pull request's card in Green Light, and holds a proof record's In Review for the operator (DRE-6841). | Green Light → In Review, or no move when the proof record was held In Review |
+| `review-cap-spent` | `new-head` | The review re-triggers were spent on one head. A pushed fix is a new head, and the review runs on it again. The sweep holds the card In Review for the operator — a code pull request's since DRE-9459, a proof record's since DRE-6841. | No move — the card is already In Review; Green Light → In Review for a card parked in Green Light before DRE-9459 |
 | `dead-run-cap` | `unpark-marker` | Only an operator's `unpark` resets the death budget, and its `dead-run-budget-reset` marker is the fact. | Nothing moves |
 | `turn-cap-park` | `unpark-marker` | The same budget reset. Two turn-cap deaths past green are the most a card ever gets. | Nothing moves |
 | `epic-rereview-twice` | `manual` | The park ends in Triage for an operator. It gets one automatic repair first, once per card (`scripts/triage_repair.py`, DRE-8647): the epic is re-planned and the hold lifted with `because=triage-repair`. After that, the way back, `plan_critic.REAPPROVE_HOW`, is a person's act that leaves no fact a sweep can read. | Triage → Planning (re-planned), when the repair lifts it; otherwise nothing moves |
@@ -80,13 +80,25 @@ second way back: an **Operator decision** comment starts the fix agent directly
 label off, `reason_of` answers nothing, so the hygiene lane never meets that
 card.
 
-A review cap is the exception (DRE-6247). An Operator decision on a card parked
-in Green Light under a live `review-cap-spent` stamp starts the fix agent the
+A review cap is the exception (DRE-6247). An Operator decision on a card held
+In Review for the operator under a live `review-cap-spent` stamp (DRE-9459) —
+or parked in Green Light under one before DRE-9459 — starts the fix agent the
 same way, but neither restart takes the label off: the fix run's Announce step
 asks `hold.py reason` first, and the sweep's `_release_card` asks
 `hold.reason_of` before it writes the label or the lane. On `review-cap-spent`
-both stand down — the sweep posts only its answer note — and the card waits in
-Green Light, still held, for the fix's new head to lift it back to In Review.
+both stand down — the sweep posts only its answer note, naming the lane the
+card is in — and the card waits, still held, for the fix's new head to lift
+the hold. A card held In Review moves nothing on the lift; one parked in Green
+Light goes back to In Review.
+
+Nothing bounds how long a code card held In Review at the cap waits, and
+nothing chases it — deliberately, for now. The `hand-work-overdue` alarm
+reads proof cards only, the hygiene holds lane writes nothing on the card until
+the new head is there, and extending the alarm to a code card is a card of its
+own. The operator reads the wait off the question the sweep posts on the card
+and the blocker it posts on the pull request when it holds. While the card
+waits it takes no slot under `MAX_WIP` (`reconcile.counts_against_wip`),
+because nothing is dispatched for it until a person acts.
 
 A proof record the proof run owns never reaches this cap (DRE-6406, DRE-6650).
 On a pull request on an `agent/DRE-<n>-proof-record` branch whose critic verdict
@@ -420,10 +432,11 @@ nothing resumes, so each also moves it (DRE-6273):
 - `new-head` — the head sha of the card's open pull request differs from the
   stamped sha. The lane reads the head off the leg's own pull-request listing:
   the newest open pull request whose branch carries the card's identifier. No
-  open pull request means no lift. A `review-cap-spent` card the sweep parked
-  in Green Light (DRE-6181) goes from Green Light to In Review — a proof
-  record the sweep held In Review for the operator instead (DRE-6841) is
-  already there, and the lift moves nothing — and a
+  open pull request means no lift. A `review-cap-spent` card the sweep held
+  In Review for the operator — a code pull request's since DRE-9459, a proof
+  record's since DRE-6841 — is already there, and the lift moves nothing; one
+  the sweep parked in Green Light before DRE-9459 (DRE-6181) goes from
+  Green Light to In Review — and a
   `fix-dispute` or `unfixable-check` card the fix loop parked in Triage
   (DRE-6179) goes from Triage to In Review — the lane its open pull request
   says it is in. The push that made the new head has already started the
@@ -606,7 +619,7 @@ without a person before it holds.
 | `scripts/reconcile.py` · `flag_stranded` | `WATCHDOG_TAG` | `stranded-no-run` | `run-started` | sweep, fix-dispatch, medic, limit-recovery | The sweep's one Todo re-send (DRE-5743) |
 | `scripts/reconcile.py` · `flag_stranded` | `WATCHDOG_TAG` | `no-route` | `repo-on-rail` | sweep, fix-dispatch, medic, limit-recovery | The move to the operator's queue (DRE-6177) |
 | `scripts/planning_route.py` · `_refuse_no_repo` | `NO_REPO_TAG` | `no-route` | `repo-on-rail` | sweep, fix-dispatch, medic, limit-recovery | None — the planning exit never guesses a repo from the card's text; the label is a person's to add, and the hold lifts on it (DRE-8145) |
-| `scripts/reconcile.py` · `hand_review_nudge_to_person` | `REVIEW_NUDGE_CAP_KEY` | `review-cap-spent` | `new-head` | sweep, fix-dispatch, medic, limit-recovery | Three review re-triggers on the head, then the Green Light question (DRE-6181) — parked in Green Light for a code pull request, held In Review with the operator's question for a proof record (DRE-6841) |
+| `scripts/reconcile.py` · `hand_review_nudge_to_person` | `REVIEW_NUDGE_CAP_KEY` | `review-cap-spent` | `new-head` | sweep, fix-dispatch, medic, limit-recovery | Three review re-triggers on the head, then the question for the operator (DRE-6181) — the card held In Review with it, a code pull request's since DRE-9459 and a proof record's since DRE-6841 |
 | `scripts/reconcile.py` · `hand_dead_run_to_planner` (In Progress or In Review, no PR) | `held-for-human` | `dead-run-cap` | `unpark-marker` | sweep, fix-dispatch, medic, limit-recovery | Two requeues, then one hand-off to the planner on a silent death (DRE-6178, DRE-6186) |
 | `scripts/dead_run.py` · `_cmd_park` | `PARK_STATE` | `dead-run-cap` | `unpark-marker` | sweep, fix-dispatch, medic, limit-recovery | Two requeues, then one hand-off to the planner on a silent death (DRE-6178, DRE-6186) |
 | `scripts/dead_run.py` · `_cmd_park` | `PARK_STATE` | `turn-cap-park` | `unpark-marker` | sweep, fix-dispatch, medic, limit-recovery | One requeue after a death past implementation green (DRE-4366) |
@@ -641,7 +654,7 @@ records.
 | -- | -- | -- |
 | `stranded-no-run` | The sweep re-sends a promoted card no run started on, once (DRE-5743), in Todo or In Progress alike (DRE-7108). | `card was promoted and no run started — re-dispatched` |
 | `no-route` | The card moves to the operator's queue under the `card-stranded` act. The move lands with DRE-6177. The planning exit's refusal tries nothing first: it never guesses a repo (DRE-8145). | `card-stranded` |
-| `review-cap-spent` | Three review re-triggers on the head, then the evidence-built Green Light question. The question lands with DRE-6181. On a proof record the question is the operator's and the card is held In Review, not parked in Green Light (DRE-6841). | `review-nudge-cap` |
+| `review-cap-spent` | Three review re-triggers on the head, then the evidence-built question for the operator, on the card and as a blocker on the pull request (DRE-6181). The card is held In Review, not parked in Green Light — a code pull request's since DRE-9459, a proof record's since DRE-6841. | `review-nudge-cap` |
 | `dead-run-cap` | Two requeues at the same budget, then — on a silent death, with no pull request and no blocker note — one hand-off to the planner. The Report step's cap has asked `dead_run.decide` since DRE-6178, and the sweep's two no-PR caps ask it through `hand_dead_run_to_planner` since DRE-6186; what the sweep sees at its cap is always the silent death. A credential refusal or an API or model death at the cap holds as today, because neither says anything about the card's size. | `✂️ dead-run-cap → Planning:` (`hold.DEAD_SPLIT_MARK`) |
 | `turn-cap-park` | One requeue at the same budget after a death past implementation green (DRE-4366). | `turn-exhaustion-requeue` |
 | `epic-rereview-twice` | The watcher's own first firing asks for the second critic's review again. | `asked for the review again` |
