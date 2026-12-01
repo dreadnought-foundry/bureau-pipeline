@@ -887,7 +887,7 @@ The console must learn this act before this row merges, as for every row.
 | act name | `operator-agent` |
 | kind · state · next actor | `recovery` · `unchanged` · `operator` |
 | discharges | nothing |
-| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next hourly pass, which reads the card back as `apply-only` |
+| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next pass a person starts, which reads the card back as `apply-only` |
 | emitted by | `scripts/operator_agent_apply.py`, at the `pipeline_act.receipt("operator-agent", …)` call in `_post` |
 
 The operator agent decides a card waiting on a person (epic DRE-8738), and a
