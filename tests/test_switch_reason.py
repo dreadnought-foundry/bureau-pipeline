@@ -421,6 +421,23 @@ class TestReadStates:
         assert "number: {in: $numbers}" in query
         assert 'team: {key: {eq: "DRE"}}' in query
 
+    def test_the_read_is_the_doors_cards_copy_through_the_gql_it_is_handed(self, monkeypatch):
+        import door_reads  # noqa: PLC0415 — switch_reason imports it only to read
+
+        copied = []
+        real = door_reads.linear_cards
+
+        def linear_cards(ids, **kw):
+            copied.append((list(ids), kw["comments"], kw["lops"].gql))
+            return real(ids, **kw)
+
+        monkeypatch.delenv("BUREAU_READ", raising=False)
+        monkeypatch.setattr(door_reads, "linear_cards", linear_cards)
+        gql = FakeGql({"DRE-6141": "Done"})
+        assert switch_reason.read_states(("DRE-6141",), gql=gql) == {"DRE-6141": "Done"}
+        assert copied == [(["DRE-6141"], 1, gql)]
+        assert len(gql.calls) == 1
+
     def test_no_cards_is_no_request(self):
         gql = FakeGql()
         assert switch_reason.read_states((), gql=gql) == {}
