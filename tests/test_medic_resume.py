@@ -206,6 +206,8 @@ class TheDiagnoseGateIsUnchangedTest(unittest.TestCase):
             "needs.classify.outputs.class != 'standing_defect' && "
             "needs.classify.outputs.rule != 'refused-by-design' && "
             "needs.classify.outputs.rule != 'superseded-on-default' && "
+            # DRE-9487: a credential-rotation rerun is already re-running.
+            "needs.classify.outputs.rule != 'credential-rotation-rerun' && "
             "needs.classify.outputs.limit != 'true'",
             " ".join(_jobs()["diagnose"]["if"].split()))
 
