@@ -236,7 +236,7 @@ class CliTest(unittest.TestCase):
 # version comment of another. v1.0.217 and v1.0.236 are real releases; v1.0.236
 # is an ANNOTATED tag, so its ref names a tag object that names the commit.
 OLD_SHA = "9c5ddab2e6d17b83ea679153b31f1d5f023cf636"   # v1.0.217
-NEW_SHA = "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"   # v1.0.270
+NEW_SHA = "8ce9314fa9a404564fa7e954cd84f25bcba2b829"   # v1.0.236
 TAG_OBJECT = "20f0b248c5003db4b9ca43c45e17949bcdc36d2d"  # v1.0.236's tag object
 VENDOR = "anthropics/claude-code-action"
 

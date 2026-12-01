@@ -68,7 +68,7 @@ FULL_RUN = {"contextWindow": 1_000_000, "maxOutputTokens": 128_000}
 # The real vendor pairs, read off each release's base-action/action.yml.
 V234 = ("v1.0.234", "2.1.282", "9171db3e57d6a3140a37ddc2ba92788584e0ead6")
 V235 = ("v1.0.235", "2.1.283", "b" * 40)
-V236 = ("v1.0.236", "2.1.284", "9eb012b6d0900c2b9eede65ee1758cec4d2973e9")
+V236 = ("v1.0.236", "2.1.284", "8ce9314fa9a404564fa7e954cd84f25bcba2b829")
 V237 = ("v1.0.237", "2.1.285", "c" * 40)
 
 
@@ -347,7 +347,7 @@ def test_latest_supporting_finds_2_1_284_and_v1_0_236(tmp_path, capsys):
     assert pin["answer"] == "found"
     assert pin["model"] == SONNET_55
     assert pin["to"] == {"claude_code": "2.1.284", "action": "v1.0.236",
-                         "sha": "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"}
+                         "sha": V236[2]}
     assert pin["from"] == {"claude_code": "2.1.282", "action": "v1.0.234",
                            "sha": "9171db3e57d6a3140a37ddc2ba92788584e0ead6"}
     assert pin["limits"] == FULL
@@ -570,12 +570,23 @@ def test_render_refuses_a_record_that_found_nothing(tmp_path, capsys, answer):
 # 6. apply — every place DRE-3417's #511 raise touched, on a copy of the repo  #
 # --------------------------------------------------------------------------- #
 
-NEW = {"claude_code": "2.1.290", "action": "v1.0.240",
-       "sha": "0123456789abcdef0123456789abcdef01234567"}
-
-
 def _live_pin() -> dict:
     return ccp.pinned(ROOT)
+
+
+def _above(pin: dict) -> dict:
+    """A stand-in target nine patch releases past `pin` on both halves. Read
+    off the live tree, so it stays a raise however far the real pin moves —
+    a hand-written target went stale on the first real raise past it."""
+    def bump(version: str) -> str:
+        head, _, patch = version.rpartition(".")
+        return f"{head}.{int(patch) + 9}"
+
+    return {"claude_code": bump(pin["claude_code"]), "action": bump(pin["action"]),
+            "sha": "0123456789abcdef0123456789abcdef01234567"}
+
+
+NEW = _above(_live_pin())
 
 
 def _copy_repo(tmp_path: Path) -> Path:
@@ -876,6 +887,23 @@ def test_apply_records_the_raise_in_the_installers_history(tmp_path):
     assert "DRE-5121" in text
     # The earlier history is untouched.
     assert "Then 2.1.284 / v1.0.236 on 2026-09-28 (DRE-5116)" in text
+
+
+def test_apply_wraps_the_installers_history_line_like_its_neighbors(tmp_path):
+    # A long model id once ran the middle line to ~95 columns where the rest
+    # of the block wraps at 79, and the id must not split at its hyphens.
+    repo = _copy_repo(tmp_path)
+    model = "claude-fable-5-2-with-a-long-preview-suffix"
+    pin = dict(FOUND, **{"model": model, "from": _live_pin(), "to": NEW})
+    ccp.apply(pin, root=repo, today="2026-10-01")
+    lines = (repo / ".github/actions/install-claude-code/action.yml").read_text().splitlines()
+    first = next(i for i, line in enumerate(lines)
+                 if f"Then {NEW['claude_code']} / {NEW['action']}" in line)
+    entry = lines[first:lines.index("    #", first)]
+    assert len(entry) >= 2
+    assert all(len(line) <= 79 for line in entry), entry
+    assert all(line.startswith("    # ") for line in entry), entry
+    assert model in " ".join(line[len("    # "):] for line in entry)
 
 
 def test_apply_refuses_a_record_the_tree_has_moved_past(tmp_path):

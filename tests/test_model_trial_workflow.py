@@ -68,7 +68,8 @@ import check_workflow_watchers as watchers  # noqa: E402
 # The vendor step and its pin. One sha across the repo (DRE-3416): a floating
 # major is what killed every Claude-running job in the fleet for 72 minutes.
 # v1.0.234 since DRE-3417 (2026-09-25), which installs Claude Code 2.1.282;
-# v1.0.236 since DRE-5116 (2026-09-28), which installs Claude Code 2.1.284.
+# v1.0.236 since DRE-5116 (2026-09-28), which installs Claude Code 2.1.284;
+# v1.0.270 since DRE-5121 (2026-12-01), which installs Claude Code 2.1.321.
 VENDOR_ACTION = "anthropics/claude-code-action"
 VENDOR_PIN = "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"
 

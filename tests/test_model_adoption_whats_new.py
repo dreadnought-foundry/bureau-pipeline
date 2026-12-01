@@ -60,7 +60,7 @@ PIN = {
     "from": {"claude_code": "2.1.282", "action": "v1.0.234",
              "sha": "9171db3e57d6a3140a37ddc2ba92788584e0ead6"},
     "to": {"claude_code": "2.1.284", "action": "v1.0.236",
-           "sha": "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"},
+           "sha": "8ce9314fa9a404564fa7e954cd84f25bcba2b829"},
     "limits": {"max_input_tokens": 1_000_000, "max_tokens": 128_000},
     "listed": {"context_window": 1_000_000, "max_output_tokens": 128_000},
 }
