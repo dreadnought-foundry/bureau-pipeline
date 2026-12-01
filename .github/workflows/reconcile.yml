@@ -308,6 +308,36 @@ jobs:
              || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
              || secrets.BUREAU_APP_PRIVATE_KEY }}
 
+      # The sibling reader (DRE-9468): a proof's fix can sit in another repo
+      # of config/repo-map.json, and the reader above covers this repository
+      # alone — a private sibling's pull request listing read as "not
+      # merged". The same selected pool App, the caller's whole organization
+      # (no `repositories`, so no repo is named here and none in another
+      # organization is reached), three reads and nothing that writes. Only
+      # `Dispatch proof runs` holds it, as GH_SIBLING_READ_TOKEN, for a fix
+      # outside this repo. A refused mint leaves it empty and such a fix
+      # reads as unread — never a failed sweep, and never GH_READ_TOKEN
+      # swapped in for it (tests/test_reconcile_workflow_spend_and_scope.py).
+      - name: Mint sibling read token (selected pool app, organization)
+        id: sibling_reader
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+          permission-pull-requests: read
+
       # The read door's identity check (Stage 2 item 38, review M1). The door
       # trusts this job's OIDC token for `reconcile.yml@<the ref the stub
       # called>`, but the scripts below were checked out at `pipeline_ref`.
@@ -504,6 +534,10 @@ jobs:
           # out as the bot token; the reads ride the pool App, as the sweep's do.
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          # DRE-9468: a fix in another repo of the roster is read — its pull
+          # request, that repo, its release — as the organization-wide read
+          # mint, and only those reads; empty when the mint was refused.
+          GH_SIBLING_READ_TOKEN: ${{ steps.sibling_reader.outputs.token }}
           REPO: ${{ github.repository }}
           PROOF_DISPATCH_LIVE: ${{ vars.PROOF_DISPATCH_LIVE }}
           # DRE-6439: a dry pass names why it is dry — the switch's off line.
