@@ -547,6 +547,20 @@ class TestRefusedAndPaced:
         deferred = [line for line in lines if "deferred" in line]
         assert len(deferred) == 1 and ": 2 eligible" in deferred[0], lines
 
+    def test_a_refused_rerun_under_the_cap_is_reported_as_deferred(self, capsys):
+        # Two eligible, so the per-sweep cap never bites: the refused one
+        # still waits for the next sweep, and the sweep says so.
+        cases = [Case(**{**vars(PR_4789), "number": n, "head": f"{n:040d}",
+                         "run": 46728798000 + n, "job": 8000 + n,
+                         "branch": f"agent/DRE-{n}-widget"})
+                 for n in (4789, 4795)]
+        github = GitHub(*cases)
+        github.refuse = {str(46728798000 + 4789)}
+        lines = _pass(github, _pt(13, 30), capsys)
+        assert [r[2] for r in github.reruns] == [str(46728798000 + 4795)]
+        deferred = [line for line in lines if "deferred" in line]
+        assert len(deferred) == 1 and ": 1 eligible" in deferred[0], lines
+
 
 class TestAReceiptThatDidNotPost:
     """The receipt is the once-per-head count. When GitHub refuses it, the
@@ -613,12 +627,20 @@ class TestTheCapPath:
             _reruns,
         )
         monkeypatch.delenv("GH_DISPATCH_TOKEN", raising=False)
+        from test_review_cap_canceled_rerun import _finding  # noqa: PLC0415
         github, posted, questions = self._sweep(self._receipt(HEAD))
         assert not any(str(VERIFY_RUN) in " ".join(d) for d in github.dispatched)
         # The canceled CI run beside it is still re-run once, then the
         # question goes, about the Verify run.
         assert github.dispatched == _reruns(CI_RUN)
         assert len(questions) == 1, posted
+        # Its Finding names the Verify run and each job re-run beside it, so
+        # a person is not asked about "the red check" with neither named.
+        finding = _finding(questions[0])
+        for name in (f"the Verify run {VERIFY_RUN}",
+                     "Console backend shard 3", "Console backend (pytest)"):
+            assert name in finding, finding
+        assert "Still not green:" in finding, finding
 
     def test_a_re_run_this_pass_is_read_before_the_thread_carries_it(self, monkeypatch):
         # The cap's own read of the pull request can miss the receipt this
@@ -647,6 +669,9 @@ class TestTheCapPath:
                 _Board().card(), cap_pr(), reconcile.GATE_NUDGE_KEY)
         assert answer.handled is False
         assert cap.dispatched == _reruns(CI_RUN)
+        assert answer.rerun_jobs == (
+            "Console backend shard 3", "Console backend (pytest)",
+            f"the Verify run {VERIFY_RUN}")
 
     def test_a_receipt_for_another_head_changes_nothing(self, monkeypatch):
         from test_review_cap_canceled_rerun import (  # noqa: PLC0415
