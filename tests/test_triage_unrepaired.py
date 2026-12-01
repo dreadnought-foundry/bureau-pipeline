@@ -590,9 +590,10 @@ class TestTheDoorRefuses:
         assert len(fake.comments("DRE-9500")) == 1
 
     def test_only_the_pipelines_own_list_is_read_off_the_card(self, door, filing):
-        """A person's comment, and a pipeline comment that is not this list
-        (a routing verdict), name no list: the newest pipeline-authored entry
-        carrying the list decides."""
+        """A comment carrying no door note — a person's, or a pipeline one
+        that is not this list (a routing verdict) — names no list, and the
+        description still decides. The authorship half of the guard is
+        `test_a_persons_comment_carrying_the_list_is_not_read`."""
         door(REFUSED, REFUSED)
         board = five_card_board()
         fake = filing(board)
@@ -603,6 +604,45 @@ class TestTheDoorRefuses:
             "🧭 routing-verdict: OPERATOR — DRE-777 — not a list", _at(NOW), FLEET_USER))
         run(board, NOW + 15 * H / 60)
         assert fake.comments("DRE-9500") == []
+
+    def test_the_newest_of_two_lists_decides(self, door, filing, capsys):
+        """Two changes leave two lists on the card. The newest names this
+        run's cards, the older one does not: nothing is posted. Read oldest
+        first, the card would be commented on every 15 minutes."""
+        door(REFUSED, REFUSED, REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.move("DRE-104", "Planning")
+        run(board, NOW + 15 * H / 60)
+        board.cards["DRE-105"].comments.append(Comment(
+            _receipt(triage_repair.unrepairable_body("nothing a rewrite changes")),
+            _at(NOW + 20 * H / 60), FLEET_USER))
+        run(board, NOW + 30 * H / 60)
+        older, newer = fake.comments("DRE-9500")
+        assert _listed_lines(older) == ["DRE-101", "DRE-102"]
+        assert _listed_lines(newer) == ["DRE-101", "DRE-102", "DRE-105"]
+        capsys.readouterr()
+        run(board, NOW + 45 * H / 60)
+        assert len(fake.comments("DRE-9500")) == 2
+        assert closing(capsys.readouterr().out).endswith("outcome=fallback-unchanged")
+
+    def test_a_persons_comment_carrying_the_list_is_not_read(self, door, filing):
+        """A comment from anyone outside the fleet that carries the door note
+        and names exactly this run's cards does not stand for the pipeline's
+        list: the card is still commented on when its list changes."""
+        door(REFUSED, REFUSED)
+        board = five_card_board()
+        fake = filing(board)
+        run(board)
+        board.move("DRE-102", "Planning")
+        forged = (f"DRE-101 — a — b\nDRE-104 — c — d\n\n"
+                  f"{pipeline_notice.DOOR_NOTE}http-403)._")
+        assert triage_unrepaired.named(forged) == {"DRE-101", "DRE-104"}
+        board.cards["DRE-9500"].comments.append(Comment(forged, _at(NOW), PERSON_USER))
+        run(board, NOW + 15 * H / 60)
+        [comment] = fake.comments("DRE-9500")
+        assert _listed_lines(comment) == ["DRE-101", "DRE-104"]
 
     def test_a_card_that_cannot_be_read_is_commented_on(
             self, door, filing, capsys, monkeypatch):

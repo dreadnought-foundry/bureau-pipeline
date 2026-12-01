@@ -898,6 +898,23 @@ class TestTheUnrepairedAlert:
         assert "2026-11-22" in comment and "2026-12-01" in comment
         assert "agent:ops" in comment and "no-code" in comment
 
+    def test_its_step_comment_names_the_fallback_writes(self):
+        """The step files a card and comments on it when the door refuses
+        (DRE-9460), so its comment no longer says it only reads Linear, and
+        the header's Q2 says the job's Linear key writes."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        job = text[text.index(f"\n  {UNREPAIRED_JOB}:\n"):]
+        head = job[:job.index(f"- name: {UNREPAIRED_STEP}")]
+        block = head[head.rindex("\n\n") + 2:]
+        comment = " ".join(ln.strip().lstrip("#").strip() for ln in block.splitlines())
+        assert "Reads only on Linear" not in comment
+        assert "title search" in comment
+        assert "fallback card" in comment
+        assert "card or one comment" in comment
+        q2 = text[text.index("#   Q2 secrets"):text.index("#   Q3 re-run")]
+        q2 = " ".join(ln.strip().lstrip("#").strip() for ln in q2.splitlines())
+        assert "for a write as well as reads" in q2
+
     def test_it_checks_out_the_repo_after_noting_its_start(self):
         steps = _job(UNREPAIRED_JOB)["steps"]
         assert steps[0]["name"] == "Note the job's start for the read door"
