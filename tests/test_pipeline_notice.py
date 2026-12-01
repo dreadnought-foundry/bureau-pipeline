@@ -403,6 +403,77 @@ def test_a_fallback_with_a_dedupe_prefix_files_one_card_as_its_title_moves(
     assert board.searches == []
 
 
+class TestAnOpenCardThatAlreadySaysIt:
+    """`Fallback.unchanged` (DRE-9460): a writer raising every 15 minutes asks
+    its open card whether it already says this raise, and an open card that
+    does takes no comment. Asked only on the path that would comment."""
+
+    def _asking(self, answer):
+        asked: list[str] = []
+
+        def unchanged(card):
+            asked.append(card)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return asked, dataclasses.replace(FALLBACK, unchanged=unchanged)
+
+    def test_an_open_card_that_already_says_it_takes_nothing(
+            self, monkeypatch, capsys, issuer):
+        board = FakeBoard(open_card="DRE-77").install(monkeypatch)
+        asked, fallback = self._asking(True)
+        with FakeNoticeDoor(status=403) as door:
+            _point(monkeypatch, door, issuer)
+            assert _raise(fallback=fallback) == "fallback-unchanged"
+        assert asked == ["DRE-77"]
+        assert board.created == [] and board.comments == []
+        assert _lines(capsys.readouterr().out) == [
+            "pipeline-notice: fallback-unchanged http-403 kind=pipeline_notice:"
+            "medic:atlas:agent-task.yml card=DRE-77"]
+
+    def test_an_open_card_that_says_something_else_is_commented_on(
+            self, monkeypatch, capsys, issuer):
+        board = FakeBoard(open_card="DRE-77").install(monkeypatch)
+        asked, fallback = self._asking(False)
+        with FakeNoticeDoor(status=403) as door:
+            _point(monkeypatch, door, issuer)
+            assert _raise(fallback=fallback) == "fallback-card"
+        assert asked == ["DRE-77"]
+        assert [ident for ident, _ in board.comments] == ["DRE-77"]
+
+    def test_a_question_that_cannot_be_answered_comments(
+            self, monkeypatch, capsys, issuer):
+        """An open card the writer could not read is commented on: a second
+        comment costs less than a notice nobody sees."""
+        board = FakeBoard(open_card="DRE-77").install(monkeypatch)
+        asked, fallback = self._asking(linear_ops.LinearError("read answered 500"))
+        with FakeNoticeDoor(status=403) as door:
+            _point(monkeypatch, door, issuer)
+            assert _raise(fallback=fallback) == "fallback-card"
+        assert [ident for ident, _ in board.comments] == ["DRE-77"]
+        assert "read answered 500" in capsys.readouterr().err
+
+    def test_no_open_card_is_filed_without_asking(self, monkeypatch, capsys, issuer, board):
+        asked, fallback = self._asking(True)
+        with FakeNoticeDoor(status=403) as door:
+            _point(monkeypatch, door, issuer)
+            assert _raise(fallback=fallback) == "fallback-card"
+        assert asked == []
+        assert len(board.created) == 1
+
+    def test_a_door_that_takes_the_raise_asks_nothing(
+            self, monkeypatch, capsys, issuer, board):
+        asked, fallback = self._asking(True)
+        with FakeNoticeDoor(outcome="repeat") as door:
+            _point(monkeypatch, door, issuer)
+            assert _raise(fallback=fallback) == "repeat"
+        assert asked == [] and board.calls == 0
+
+    def test_the_door_note_is_the_line_every_fallback_entry_carries(self):
+        missed = pipeline_notice.DoorMissed("http-403", "WORKFLOW_REFUSED")
+        assert pipeline_notice.DOOR_NOTE in pipeline_notice._description("A notice.", missed)
+
+
 def test_a_failed_prefix_search_files_nothing_and_is_lost(monkeypatch, capsys, issuer):
     board = FakeBoard(search_fails=True).install(monkeypatch)
     fallback = dataclasses.replace(FALLBACK, dedupe_prefix="Pipeline failure: ")

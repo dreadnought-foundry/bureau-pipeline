@@ -62,7 +62,9 @@
 #      workflow token when the mint fails. The Claude call goes through
 #      claude-code-action, never a raw Messages API call (DRE-3074). The
 #      `unrepaired` job holds the same Linear key, the BUREAU_READ_URL
-#      variable and `id-token: write`, for the console's notice door.
+#      variable and `id-token: write`, for the console's notice door. It uses
+#      the key for a write as well as reads: when the door does not take a
+#      raise, it files the one fallback card or comments on it (DRE-9460).
 #   Q3 re-run — a re-run finds the claim and stops: `claim` exits 3 and posts
 #      nothing when any `🩹 triage-repair:` receipt stands on the card, and
 #      the leg ends green with no model run. `apply` acts only while the
@@ -76,7 +78,10 @@
 #      a run (`select`'s limit, oldest arrival first — 12 an hour against a
 #      few arrivals a day), one at a time. The `unrepaired` job adds one
 #      Triage board read, one whole-thread read per card in Triage and one
-#      door call a run, dry or live.
+#      door call a run, dry or live. A raise the door does not take adds one
+#      title search, a read of the open fallback card (its thread, and its
+#      description when no comment lists the cards) and at most one card or
+#      comment.
 #   Q5 our crash — a crash after the claim leaves the card in Triage with a
 #      `started` receipt; `apply` runs under `!cancelled()`, so a dead planner
 #      still reaches the `unfinished` receipt. A job killed outright leaves
@@ -682,8 +687,14 @@ jobs:
   # `!cancelled()`. scripts/triage_unrepaired.py raises the one key on a list
   # (`repeat` while it is open), resolves it on a complete read that lists no
   # card, and calls the door not at all on a short read that lists none. It
-  # keeps no state: the alert's state at the door is the state. It files no
-  # fallback card — one filed here would land in Triage as an arrival.
+  # keeps no state: the alert's state at the door is the state. When the door
+  # does not take the raise — it refused every one from 2026-11-22 to
+  # 2026-12-01 (`http-403`, WORKFLOW_REFUSED) and the list reached nobody — it
+  # files ONE fallback card for the operator (DRE-9460, Channel Watch's
+  # precedent): `Triage cards the repair could not fix`, in Planning, labeled
+  # `repo:bureau-pipeline`, `agent:ops` and `no-code`, so it routes OPERATOR
+  # and never lands in Triage. An open one is commented on only when its list
+  # of cards changes.
   unrepaired:
     name: List the cards the repair could not fix
     needs: [select, repair]
@@ -716,9 +727,12 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Reads only on Linear — the Triage lane once, and each card's whole
-      # thread off the read door first — with the key the receipts were
-      # posted under, so the pipeline's own receipts read as its own.
+      # Reads Linear — the Triage lane once, and each card's whole thread off
+      # the read door first — with the key the receipts were posted under, so
+      # the pipeline's own receipts read as its own. When the door does not
+      # take a raise (DRE-9460), the same key makes a title search, reads the
+      # open fallback card (its thread, and its description when no comment
+      # lists the cards) and writes at most one card or one comment.
       - name: Raise or resolve the unrepaired-cards alert
         env:
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
