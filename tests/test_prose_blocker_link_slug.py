@@ -46,6 +46,16 @@ import prose_blockers  # noqa: E402
 import reconcile  # noqa: E402
 import routing_verdict  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _live_recheck_is_the_stand_in(monkeypatch):
+    """The live re-check of one Queued card was `backlog_children`'s own read
+    of it until DRE-9308 gave it a name of its own (`_live_queued_card`): in
+    this suite it is answered by whatever stands in for that read, as it
+    always was."""
+    monkeypatch.setattr(reconcile, "_live_queued_card",
+                        lambda ident: reconcile.backlog_children([ident], from_linear=True))
+
 # Since DRE-3385 a Backlog card carrying NO routing verdict is refused
 # promotion outright, so every candidate below carries one — a fixture held
 # back for the missing verdict would say nothing about the gate under test.

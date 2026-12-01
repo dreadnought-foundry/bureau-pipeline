@@ -223,7 +223,8 @@ _STOOD_DOWN = (
 def board(monkeypatch):
     """An empty fake board behind a read door that is `on` with no URL: every
     door read is UNKNOWN, so the work-lane board read falls back to Linear —
-    `_fetch_active_cards`, answered here — and is named by the client."""
+    `_linear_board`, the read door's copy since DRE-9308, answered here — and
+    is named by the client."""
     for name in ("BUREAU_READ_URL", "GITHUB_EVENT_NAME", "GITHUB_WORKFLOW", "GITHUB_JOB"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BUREAU_READ", "on")
@@ -239,6 +240,7 @@ def board(monkeypatch):
         "flag_stranded": mock.MagicMock(return_value=set()),
         "report_epic_growth": mock.MagicMock(return_value=[]),
         "_fetch_active_cards": mock.MagicMock(return_value=[]),
+        "_linear_board": mock.MagicMock(return_value=[]),
         "backlog_children": mock.MagicMock(return_value=[]),
         "merged_card_scope": mock.MagicMock(return_value=None),
         "sweep_idle": mock.MagicMock(return_value=None),
