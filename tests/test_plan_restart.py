@@ -83,11 +83,31 @@ def test_once_key_for_no_run():
 
 
 @pytest.mark.parametrize("epic, run", [("", RUN), ("dre 9339", RUN), (EPIC, "abc"),
-                                       (EPIC, ""), (EPIC, "12 34")])
+                                       (EPIC, ""), (EPIC, "12 34"),
+                                       ("DRE-9339\n", RUN), (EPIC, "46696542091\n")])
 def test_once_key_refuses_what_parse_could_not_read_back(epic, run):
-    """A key nothing can read back burns no key: the next pass restarts again."""
+    """A key nothing can read back burns no key: the next pass restarts again.
+
+    A trailing newline is the ordinary case, not an exotic one — the callers
+    read run ids out of `gh` output and epics out of comment text."""
     with pytest.raises(ValueError):
         plan_restart.once_key(epic, run)
+
+
+@pytest.mark.parametrize("epic", [EPIC, "DRE-9339\n", "DRE-9339\r", " DRE-9339", "DRE-9339 "])
+@pytest.mark.parametrize("run", [RUN, None, "46696542091\n", "46696542091\r", " 46696542091"])
+def test_every_receipt_once_key_accepts_parses_back(epic, run):
+    """The class, not the instance: whatever `once_key` lets through, `parse`
+    reads back as the same epic and run, so a posted receipt is always found."""
+    try:
+        plan_restart.once_key(epic, run)
+    except ValueError:
+        return
+    body = plan_restart.receipt(epic, run, by="medic", cause="dead-plan-run")
+    found = plan_restart.parse(body)
+    assert found is not None
+    assert (found["epic"], found["run"]) == (epic, None if run is None else str(run))
+    assert plan_restart.restarted([body], run, epic=epic) is True
 
 
 # --- receipt ---------------------------------------------------------------
@@ -203,6 +223,15 @@ def test_parse_refuses_a_first_line_with_another_mark(mark):
     assert plan_restart.parse(line) is None
 
 
+@pytest.mark.parametrize("by, cause", [("operator", "dead-plan-run"),
+                                       ("medic", "bad-code")])
+def test_parse_refuses_a_by_or_cause_receipt_would_refuse(by, cause):
+    """The reader and the writer agree on what a receipt is."""
+    line = f"🔁 plan-run-restarted: DRE-9339 [run 46696542091] by={by} cause={cause}"
+    assert plan_restart.parse(line) is None
+    assert plan_restart.restarted([line], RUN) is False
+
+
 def test_parse_refuses_a_line_that_is_not_one_at_all():
     for body in (None, "", "🔁 plan-run-restarted: DRE-9339 [run 46696542091]",
                  "🔁 plan-run-restarted: DRE-9339 [run x] by=medic cause=dead-plan-run"):
@@ -240,6 +269,16 @@ def test_restarted_filters_on_cause_when_given():
     assert plan_restart.restarted(_bodies(body), RUN, cause="credential-rotation") is False
 
 
+def test_restarted_checks_the_epic_when_given():
+    """The once-key is epic plus run, so a receipt on another epic's run with
+    the same id is not this epic's restart."""
+    body = plan_restart.receipt(EPIC, RUN, by="medic", cause="transient-infrastructure")
+    assert plan_restart.restarted(_bodies(body), RUN, epic=EPIC) is True
+    assert plan_restart.restarted(_bodies(body), RUN, epic="DRE-9340") is False
+    none = plan_restart.receipt(EPIC, None, by="sweep", cause="no-plan-run")
+    assert plan_restart.restarted(_bodies(none), None, epic="DRE-9340") is False
+
+
 def test_restarted_reads_no_quoted_receipt_and_no_empty_thread():
     quoted = "see:\n" + plan_restart.receipt(EPIC, RUN, by="medic", cause="dead-plan-run")
     assert plan_restart.restarted(_bodies(quoted), RUN) is False
@@ -250,18 +289,23 @@ def test_restarted_reads_no_quoted_receipt_and_no_empty_thread():
 # --- the registry row ------------------------------------------------------
 
 
-def test_the_registry_row_copies_the_canceled_check_rerun_shape():
+def test_the_registry_row_copies_the_epic_start_redispatched_shape():
+    """The act starts a plan run that is expected to report back, so it is
+    `dispatched` and takes that run's bound, as `epic-start-redispatched` does
+    one step upstream — never `null`, which the console reads as parked."""
     doc = json.loads((ROOT / "config" / "pipeline-acts.json").read_text(encoding="utf-8"))
     row = next(a for a in doc["acts"] if a["name"] == "plan-run-restarted")
     assert row["tag"] == "plan-run-restarted"
     assert row["adopted"] is True
     assert row["kind"] == "recovery"
-    assert row["state"] == "unchanged"
+    assert row["state"] == "dispatched"
     assert row["next_actor"] == "plan.yml"
     assert row["discharges"] is None
     assert row["subscriber"] == "reconcile.yml"
-    assert row["cadence_s"] is None
-    assert row["cadence_why"].strip()
+    assert row["cadence_s"] == 6900
+    assert "PLANNER_OWN_MINUTES" in row["cadence_why"]
+    assert "tests/test_plan_critic_wiring.py" in row["cadence_why"]
+    assert "unchanged" not in row["why"]
     assert row["emits"] == {"file": "scripts/plan_restart.py", "anchor": "def receipt("}
     for named in ("DRE-9481", "2026-12-01", "DRE-9339", "46696542091"):
         assert named in row["why"], named
@@ -269,3 +313,14 @@ def test_the_registry_row_copies_the_canceled_check_rerun_shape():
 
 def test_the_registry_has_no_problems_with_the_row():
     assert pipeline_act.problems() == []
+
+
+def test_the_doc_carries_the_row_and_the_grammar():
+    doc = (ROOT / "docs" / "pipeline-acts.md").read_text(encoding="utf-8")
+    start = doc.index("`🔁 plan-run-restarted` (DRE-9486)")
+    section = doc[start:doc.index("\n## ", start)]
+    assert "| kind · state · next actor | `recovery` · `dispatched` · `plan.yml` |" in section
+    assert "| cadence | `6900`" in section
+    assert ("    🔁 plan-run-restarted: <epic> [run <id>] by=<medic|sweep> cause=<cause>"
+            in section)
+    assert "up to and including the bracket" in section
