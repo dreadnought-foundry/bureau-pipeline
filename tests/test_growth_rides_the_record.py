@@ -61,8 +61,11 @@ BEFORE = "2026-09-09T08:00:00.000Z"
 #: 100 cards × a 50-comment window, live since DRE-2929.
 KNOWN_ANSWERED_WEIGHT = 100 * 50
 
-#: One Linear page of the comment count (`linear_ops._COMMENT_COUNT_QUERY`).
+#: The first comment page the batched epic record carries (`EPIC_RECORD_GQL`).
 COUNT_PAGE = 250
+#: One page of the thread `linear_ops.comment_count` reads whole through the
+#: read door's Linear copy (`door_reads.linear_cards`, DRE-9310).
+THREAD_PAGE = 100
 
 
 def _norm(query: str) -> str:
@@ -138,12 +141,30 @@ class FakeLinear:
 
     @property
     def count_pages(self) -> int:
-        return len(self.of(lambda q: "comments(filter" in q))
+        """The count's own reads: the read door's Linear copy of the epic's
+        thread, and each older page it walks (DRE-9310)."""
+        return len(self.of(lambda q: _is_thread_copy(q) or _is_older_page(q)))
+
+    def _thread(self, record: dict, after) -> dict:
+        total = record["_total"]
+        start = int(after or 0)
+        more = start + THREAD_PAGE < total
+        return {"nodes": [{"body": f"c{n}", "createdAt": GREEN_LIGHT, "user": {"id": "u"}}
+                          for n in range(start, min(start + THREAD_PAGE, total))],
+                "pageInfo": {"hasNextPage": more,
+                             "endCursor": str(start + THREAD_PAGE) if more else None}}
 
     def gql(self, query, variables=None):
         v = variables or {}
         self.queries.append((query, v))
         q = _norm(query)
+        if _is_thread_copy(q):
+            wanted = {int(n) for n in v.get("numbers") or ()}
+            return {"issues": {"nodes": [
+                {"identifier": ident, "comments": self._thread(r, None)}
+                for ident, r in self.records.items() if int(ident.split("-")[1]) in wanted]}}
+        if _is_older_page(q):
+            return {"issue": {"comments": self._thread(self.records[v["id"]], v["after"])}}
         if "$numbers" in q:
             wanted = {int(n) for n in v.get("numbers") or ()}
             nodes = [
@@ -152,21 +173,22 @@ class FakeLinear:
             ]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "comments(filter" in q:
-            uuid = v["id"]
-            record = next(r for r in self.records.values() if r.get("id") == uuid)
-            total = record["_total"]
-            start = int(v.get("after") or 0)
-            chunk = range(start, min(start + COUNT_PAGE, total))
-            more = start + COUNT_PAGE < total
-            return {"comments": {
-                "nodes": [{"id": f"c{n}"} for n in chunk],
-                "pageInfo": {"hasNextPage": more,
-                             "endCursor": str(start + COUNT_PAGE) if more else None},
-            }}
         if "issue(id: $id)" in q:
             return {"issue": self.records.get(v.get("id"))}
         raise AssertionError(f"unexpected Linear query: {q[:120]}")
+
+
+def _is_thread_copy(q: str) -> bool:
+    """The read door's Linear copy of a card (`door_reads.linear_cards`), told
+    apart from the batched epic record by the history only the record selects."""
+    q = _norm(q)
+    return "$numbers" in q and "history(" not in q
+
+
+def _is_older_page(q: str) -> bool:
+    """A page of a thread past its first, toward the oldest."""
+    q = _norm(q)
+    return "$after: String!" in q and "comments(first:" in q and "issue(id: $id)" in q
 
 
 def _epic_with_total(identifier: str, total: int) -> dict:
@@ -261,7 +283,7 @@ def test_an_epic_past_its_first_comment_page_costs_only_its_count_pages():
     near = _growth(fake, ["DRE-910", "DRE-911"])
     assert near == [("DRE-910", 1_850)]
     assert fake.single_epic_reads == []
-    assert fake.count_pages == math.ceil(1_850 / COUNT_PAGE)
+    assert fake.count_pages == math.ceil(1_850 / THREAD_PAGE)
     assert len(fake.queries) == 1 + fake.count_pages, (
         "the batch and the count's own pages, nothing else"
     )

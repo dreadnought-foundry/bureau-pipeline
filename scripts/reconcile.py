@@ -7337,11 +7337,11 @@ def card_state(identifier: str) -> str:
 #: on the board (DRE-3044) — so the shape is stated here, once, and the two
 #: queries below are the same selection asked for many epics or for one.
 #:
-#: `id` and the first comment page are the growth report's (DRE-3644): the
-#: UUID is what `linear_ops.comment_count` filters on, and a first page that
+#: The first comment page is the growth report's (DRE-3644): a first page that
 #: is also the last answers the count with no request at all — every epic
 #: under 250 comments. An epic past it is the one near the cap, and its count
-#: is paged exactly as DRE-3343 built it.
+#: is read whole by `linear_ops.comment_count`, by the epic's identifier
+#: (DRE-9310).
 #:
 #: `history(first: 50)` is the fifty NEWEST entries, and `last: 50` was the
 #: fifty OLDEST (DRE-5034): an epic past fifty entries had its latest green

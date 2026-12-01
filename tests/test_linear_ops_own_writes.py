@@ -24,7 +24,7 @@ import bureau_read  # noqa: E402
 import linear_ops  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer  # noqa: E402
 from test_linear_ops_card_via_door import (  # noqa: E402,F401
-    WORLD, door, door_env_for, fallback_lines, linear, records, run)
+    WHOLE_QUERY, WORLD, door, door_env_for, fallback_lines, linear, records, run)
 
 
 def record(runner_temp) -> list[dict]:
@@ -123,7 +123,7 @@ def test_a_write_sets_the_floor_of_a_later_read_in_the_same_job(door, linear, ru
     at = _instant(line["at"])
     door.as_of = _iso(at - timedelta(seconds=5))
     assert linear_ops.comment_records("DRE-7", whole_thread=True) == records("DRE-7")
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [WHOLE_QUERY]
     (fallback,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=older-than-needed" in fallback
     linear.sent.clear()
@@ -218,7 +218,7 @@ def test_a_later_step_reads_the_comment_an_earlier_step_posted(tmp_path):
     with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
         door.as_of = _iso(at - timedelta(seconds=5))
         threads, fallbacks = _read_dre_7(tmp_path, door, issuer, job)
-        assert threads == [linear_ops._THREAD_QUERY]
+        assert threads == [WHOLE_QUERY]
         (line,) = fallbacks
         assert "read=cards reason=older-than-needed" in line
 

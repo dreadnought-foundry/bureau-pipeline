@@ -459,21 +459,17 @@ def _too_long(detail: str, body: str, shown: str) -> BodyTooLong:
 #
 # `Issue` carries no comment count either (`sourceComment`,
 # `customerTicketCount`, `comments` — introspected the same way). So the count
-# has to be paged, and the CAP is what makes that affordable: at 250 ids a
-# page an issue cannot exceed eight pages, by Linear's own limit. An epic
-# below the line costs ONE request — page one returns `hasNextPage: false` —
-# and only an epic near the cap costs eight, which is exactly the epic the
-# warning exists for. Measured live: DRE-2668, 2,000 comments, 8 requests.
-_COMMENT_COUNT_QUERY = """query($id: ID!, $after: String) {
-     comments(filter: { issue: { id: { eq: $id } } }, first: 250, after: $after) {
-       nodes { id }
-       pageInfo { hasNextPage endCursor }
-     } }"""
+# is the card's whole thread, counted: one read of the card with every comment
+# (`comments="all"`), off the read door first (DRE-9310) and from its Linear
+# copy, `door_reads.linear_cards`, when the door cannot answer. The copy pages
+# the thread 100 at a time, so an epic below the line costs ONE request and an
+# epic near the cap costs its pages — exactly the epic the warning exists for.
+# Measured live before DRE-9310: DRE-2668, 2,000 comments.
 
 
-def comment_count(issue_id: str) -> int | None:
-    """How many comments the issue with UUID `issue_id` holds, or None when
-    Linear could not say.
+def comment_count(identifier: str) -> int | None:
+    """How many comments the card `identifier` (`DRE-…`) holds, or None when
+    neither the door nor Linear could say.
 
     Fail-soft, and that is load-bearing rather than defensive: this is read on
     the path that FILES a mid-epic discovery card (`mid_epic._add`) as well as
@@ -481,15 +477,27 @@ def comment_count(issue_id: str) -> int | None:
     that stops a card being created, which is the failure this whole card
     exists to end.
 
-    `issue_id` is the UUID, not the `DRE-…` identifier: the filter takes an
-    `ID!`, and `read_epic` selects `id` alongside the identifier so no caller
-    needs a second lookup for it.
+    `identifier` is the card's identifier, not its UUID (DRE-9310): the door
+    and its copy match cards by identifier. The thread is read whole
+    (`comments="all"`) at the board's max-age, since Reconcile's `Sweep` step
+    names none, and the count is its nodes only when the connection says
+    there is no next page. A `linear-hold` skip, an absent card, a thread
+    that says there is more, and any error are each None with one
+    `comment-count: unknown` line, and nothing is raised.
     """
+    import door_reads
+
     try:
-        return len(gql_paged(_COMMENT_COUNT_QUERY, {"id": issue_id},
-                             connection="comments"))
-    except LinearError as exc:
-        print(f"comment-count: unknown for {issue_id} ({exc})", file=sys.stderr)
+        nodes = door_reads.cards([identifier], max_age=bureau_read.BOARD_MAX_AGE,
+                                 comments="all")
+        if not nodes:
+            raise LinearError("no such card")
+        thread = nodes[0].get("comments") or {}
+        if (thread.get("pageInfo") or {}).get("hasNextPage") is not False:
+            raise LinearError("the thread is not whole")
+        return len(thread.get("nodes") or [])
+    except Exception as exc:  # noqa: BLE001 — a count never stops its caller
+        print(f"comment-count: unknown for {identifier} ({exc})", file=sys.stderr)
         return None
 
 
@@ -2295,19 +2303,12 @@ def _linear_state_list(team_id: str | None, team_key: str | None,
         if handed:
             _workflow_states[slot] = handed
     if refresh or slot not in _workflow_states:
-        if team_id:
-            data = gql(
-                """query($teamId: ID) { workflowStates(filter: {team: {id: {eq: $teamId}}}) {
-                     nodes { id name type } } }""",
-                {"teamId": team_id},
-            )
-        else:
-            data = gql(
-                """query($teamKey: String) { workflowStates(filter: {team: {key: {eq: $teamKey}}}) {
-                     nodes { id name type } } }""",
-                {"teamKey": team_key},
-            )
-        _workflow_states[slot] = data["workflowStates"]["nodes"]
+        # Linear's list, through the read door's Linear copy (DRE-9310); the
+        # door itself was asked first, by `state_id_and_type`.
+        import door_reads
+
+        _workflow_states[slot] = door_reads.linear_workflow_states(team_id=team_id,
+                                                                   team_key=team_key)
     return _workflow_states[slot]
 
 
@@ -2436,8 +2437,23 @@ def _redispatch_in_place(identifier: str) -> bool:
     """Fire the build dispatch for a card a restart found already in the start
     lane (DRE-7109). True ONLY on a confirmed dispatch — a failure is printed,
     and the caller reports the restart as not done (the DRE-2034 false-receipt
-    class)."""
-    card = (gql(plan_run.CARD_QUERY, {"id": identifier}) or {}).get("issue")
+    class).
+
+    The card is read off the read door first (DRE-9310), at a dispatch's
+    max-age: this runs from a restart in any workflow and from an operator's
+    terminal, so it names its own rather than a step's. When the door cannot
+    answer it is read from the door's Linear copy, `door_reads.linear_cards`,
+    and a `linear-hold` reads the copy too, as `card_via_door` does: a
+    re-dispatch has no phase to skip."""
+    import door_reads
+
+    try:
+        found = door_reads.cards([identifier], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE)
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
+              "a card read has no phase to skip", file=sys.stderr)
+        found = door_reads.linear_cards([identifier])
+    card = found[0] if found else None
     if not card:
         print(f"ERROR: {identifier} could not be read, so its build was not re-dispatched")
         return False
@@ -3113,23 +3129,22 @@ def cmd_comment(identifier: str, body: str, *flags: str) -> str | None:
     return None
 
 
-#: The comment's pre-read (DRE-8898): the card's `id`, and nothing else.
-_COMMENT_TARGET_QUERY = "query($id: String!) { issue(id: $id) { id } }"
-
-
 def _comment_target(identifier: str) -> str:
     """The card's `id`, the one fact a comment needs of the card (DRE-8898).
 
     From `_card_read_once`'s memo when the command holds one, else off the
-    door — an `id` never changes, so no floor — else its own Linear read of
-    the `id` alone, named `caller=linear_ops._comment_target` on the
-    `linear-read:` line, apart from the write path's `get_issue`."""
+    door — an `id` never changes, so no floor — else the door's Linear copy,
+    `door_reads.linear_cards` (DRE-9310), with the one comment the door is
+    asked for."""
+    import door_reads
+
     if identifier in _card_memo:
         return _card_memo[identifier]["id"]
     served = card_via_door(identifier, comments=1, floor=False)
     if served is not None and served[0].get("id"):
         return served[0]["id"]
-    issue = (gql(_COMMENT_TARGET_QUERY, {"id": identifier}) or {}).get("issue") or {}
+    found = door_reads.linear_cards([identifier], comments=1)
+    issue = found[0] if found else {}
     if not issue.get("id"):
         raise LinearError(f"comment: Linear has no card {identifier!r}")
     return issue["id"]
@@ -3261,34 +3276,43 @@ def body_from_file(args: list[str]) -> list[str]:
     return [args[0], body.rstrip("\n"), *rest]
 
 
-def _comment_look(identifier: str, body: str, began: datetime):
+#: The look's own read (DRE-9310): the newest COMMENT_WINDOW comments and who
+#: this key is, in one request.
+_LOOK_QUERY = """query($id: String!) { viewer { id } issue(id: $id) {
+     %s } }"""
+
+
+def _comment_look(identifier: str, body: str, began: datetime, *, now: bool = False):
     """The `landed` look for a `commentCreate` begun at `began` (DRE-6839).
 
     Some receipts are COUNTED — two `turn-exhaustion-requeue` tags park a card
     for a person — so a doubled comment moves a count. A caller's own marker
     check runs before the first attempt and cannot see what that attempt
-    made; this reads the thread after it, through the reader every other
-    thread read uses, for a comment by this key with exactly this body made at
-    or after `began` less `_READ_BACK_SKEW`.
+    made; this reads the thread after it for a comment by this key with
+    exactly this body made at or after `began` less `_READ_BACK_SKEW`.
 
     It stays on Linear (DRE-8898): it asks whether a write landed seconds
-    ago, which a door answer trailing real time cannot say."""
+    ago, which a door answer trailing real time cannot say.
+
+    Called as the write path calls it, it returns the look; the look is this
+    function again with `now`, so the read is sent from this function's own
+    body (DRE-9310): the newest COMMENT_WINDOW comments and the viewer, in one
+    request, never through `_fetch_thread` or the door's copy. The pass's
+    cached thread is dropped first: it predates the first attempt."""
+    if not now:
+        return lambda: _comment_look(identifier, body, began, now=True)
     since = began - _READ_BACK_SKEW
-
-    def landed() -> dict | None:
-        # A pass's cached thread predates the first attempt.
-        _pass["threads"].pop(identifier, None)
-        nodes, me = _thread_and_viewer(identifier, "body", "createdAt", "user",
-                                       door=False)
-        for node in reversed(nodes):
-            at = _history_at(node)
-            if (me and (node.get("user") or {}).get("id") == me
-                    and node.get("body") == body and at is not None and at >= since):
-                return {"commentCreate": {"success": True,
-                                          "comment": {"createdAt": node.get("createdAt")}}}
-        return None
-
-    return landed
+    _pass["threads"].pop(identifier, None)
+    data = gql(_LOOK_QUERY % COMMENT_WINDOW_GQL, {"id": identifier}) or {}
+    me = (data.get("viewer") or {}).get("id")
+    nodes = window_nodes((data.get("issue") or {}).get("comments"))
+    for node in reversed(nodes):
+        at = _history_at(node)
+        if (me and (node.get("user") or {}).get("id") == me
+                and node.get("body") == body and at is not None and at >= since):
+            return {"commentCreate": {"success": True,
+                                      "comment": {"createdAt": node.get("createdAt")}}}
+    return None
 
 
 def cmd_actor(identifier: str, role: str) -> None:
@@ -5254,8 +5278,6 @@ def _cached_thread(identifier: str, needs: tuple[str, ...]) -> list[dict] | None
     return None
 
 
-_THREAD_QUERY = """query($id: String!) { viewer { id } issue(id: $id) {
-     %s } }""" % COMMENT_WINDOW_GQL
 # The rest of a busy card's thread, in pages of 100 toward the OLDEST: `first:`
 # with `after:` the previous page's endCursor, which is the direction Linear's
 # newest-first ordering makes "the next hundred beyond these" (see the block
@@ -5280,23 +5302,23 @@ def _door_thread(identifier: str, *, whole: bool) -> list[dict] | None:
 
 
 def _fetch_thread(identifier: str, *, whole: bool = False,
-                  door: bool = True) -> tuple[list[dict], str | None]:
-    """`(nodes, viewer_id)`: the card's comments oldest→newest, and who this
-    key is.
+                  door: bool = True) -> tuple[list[dict], None]:
+    """`(nodes, None)`: the card's comments oldest→newest. The second half is
+    always None: who this key is stays on `viewer_id()` (DRE-9172), so a
+    reader that needs it asks there.
 
     Off the read door first when the step opts in (`card_via_door`,
-    DRE-8898), and then the viewer is None: the door's is the console's key,
-    never this one, so a reader that needs it asks `viewer_id()`. `door=False`
-    reads Linear whatever the step says.
+    DRE-8898), else the door's Linear copy, `door_reads.linear_cards`
+    (DRE-9310), with the comments it read before. `door=False` reads the copy
+    whatever the step says.
 
     The COMMENT_WINDOW window always — the fifty NEWEST, which is the read
-    every caller outside a pass gets by default and all it gets. The pages
-    beyond it inside a pass, or when a caller asks for `whole`, and only when
-    Linear says there are some (`hasNextPage` on a `first:` window means older
-    comments exist): walked toward the oldest, terminating on a missing or
-    repeated cursor the way gql_paged does. Both the window and the pages
-    arrive newest-first, so the whole lot is reversed once, at the end, into
-    the order every reader documents.
+    every caller outside a pass gets by default and all it gets. The whole
+    thread inside a pass, or when a caller asks for `whole` (`comments="all"`
+    on the copy, which walks the pages toward the oldest only when Linear says
+    there are some, and stops on a missing or repeated cursor). The comments
+    arrive newest-first, so they are reversed once, through `window_nodes`,
+    into the order every reader documents.
 
     `whole` exists for a reader whose ANSWER is wrong on a truncated thread
     rather than merely stale (DRE-3370): the groomer's drain reads the CEO's
@@ -5307,31 +5329,15 @@ def _fetch_thread(identifier: str, *, whole: bool = False,
     it costs a request per hundred comments, and every other reader here wants
     the recent history the window is.
     """
+    import door_reads
+
     if door:
         nodes = _door_thread(identifier, whole=whole)
         if nodes is not None:
             return nodes, None
-    data = gql(_THREAD_QUERY, {"id": identifier})
-    me = (data.get("viewer") or {}).get("id")
-    conn = ((data.get("issue") or {}).get("comments")) or {}
-    nodes = list(conn.get("nodes") or [])  # newest → oldest, as Linear orders
-    info = conn.get("pageInfo") or {}
-    seen: set[str] = set()
-    while (whole or _pass["open"]) and info.get("hasNextPage"):
-        after = info.get("endCursor")
-        if not after or after in seen:
-            print(
-                f"comments: {identifier} claims another page with cursor "
-                f"{after!r} — stopping at {len(nodes)} comment(s)",
-                file=sys.stderr,
-            )
-            break
-        seen.add(after)
-        older = gql(_OLDER_PAGE_QUERY, {"id": identifier, "after": after})
-        conn = ((older.get("issue") or {}).get("comments")) or {}
-        nodes = nodes + list(conn.get("nodes") or [])
-        info = conn.get("pageInfo") or {}
-    return list(reversed(nodes)), me
+    found = door_reads.linear_cards(
+        [identifier], comments="all" if whole or _pass["open"] else COMMENT_WINDOW)
+    return window_nodes((found[0] if found else {}).get("comments")), None
 
 
 def _thread(identifier: str, *needs: str, whole: bool = False) -> list[dict]:
@@ -5349,10 +5355,10 @@ def _thread(identifier: str, *needs: str, whole: bool = False) -> list[dict]:
 
 def _thread_and_viewer(identifier: str, *needs: str, whole: bool = False,
                        door: bool = True) -> tuple[list[dict], str | None]:
-    """`_thread`, plus the viewer — off the same read on a Linear miss, off
-    `viewer_id()` on a hit or a thread the door served (DRE-8898): the
-    door's viewer is the console's key, never this one. `door=False` reads
-    Linear on a miss whatever the step says.
+    """`_thread`, plus the viewer — always off `viewer_id()` (DRE-8898,
+    DRE-9172): the door's viewer is the console's key, never this one, and
+    the door's Linear copy reads no viewer. `door=False` reads the copy on a
+    miss whatever the step says.
 
     `whole` pages past the window even outside a sweep's pass. A cache HIT is
     still served: nothing is ever cached partial (`remember_comments` drops a
@@ -5363,17 +5369,9 @@ def _thread_and_viewer(identifier: str, *needs: str, whole: bool = False,
     cached = _cached_thread(identifier, needs)
     if cached is not None:
         return cached, viewer_id()
-    nodes = _door_thread(identifier, whole=whole) if door else None
-    if nodes is not None:
-        _remember(identifier, nodes, None)
-        return nodes, viewer_id()
-    nodes, me = _fetch_thread(identifier, whole=whole, door=False)
-    _remember(identifier, nodes, me)
-    if me and not _pass["open"]:
-        # The thread query named the viewer, so `viewer_id()` outside a pass
-        # answers it without a read of its own (DRE-9050).
-        _budget["viewers"][spending_bucket()] = me
-    return nodes, me
+    nodes, _none = _fetch_thread(identifier, whole=whole, door=door)
+    _remember(identifier, nodes, None)
+    return nodes, viewer_id()
 
 
 def _remember(identifier: str, nodes: list[dict], me: str | None) -> None:
@@ -5391,9 +5389,9 @@ def viewer_id() -> str | None:
     """Who `LINEAR_API_KEY` is — read at most once per pass, and outside a
     pass at most once per process and bucket (DRE-8898), keyed by
     `spending_bucket()`, so a process that fell back to another key asks
-    again. A viewer Linear did not name is asked again next time. Outside a
-    pass, a thread `comment_records` read off Linear names the viewer too, and
-    that answer is the bucket's: no second read (DRE-9050).
+    again. A viewer Linear did not name is asked again next time. A thread
+    read names no viewer since DRE-9310 (the door's Linear copy reads none),
+    so `comment_records` asks here, once per process and bucket.
 
     It stays on Linear (DRE-8898): authorship is judged against this
     process's own key, and the door's viewer is the console's."""
@@ -5853,18 +5851,17 @@ def cmd_description(identifier: str) -> None:
     "no design ref".
 
     Off the read door first when the step opts in (`card_via_door`,
-    DRE-8898), else Linear, exactly as before.
+    DRE-8898), else the door's Linear copy, `door_reads.linear_cards`
+    (DRE-9310), with the one comment the door is asked for.
     """
+    import door_reads
+
     served = card_via_door(identifier, comments=1)
     if served is not None:
         sys.stdout.write(served[0].get("description") or "")
         return
-    data = gql(
-        """query($id: String!) { issue(id: $id) { description } }""",
-        {"id": identifier},
-    )
-    issue = data.get("issue") or {}
-    sys.stdout.write(issue.get("description") or "")
+    found = door_reads.linear_cards([identifier], comments=1)
+    sys.stdout.write((found[0] if found else {}).get("description") or "")
 
 
 def cmd_child_descriptions(identifier: str) -> None:

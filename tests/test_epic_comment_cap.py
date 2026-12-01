@@ -223,16 +223,18 @@ class TestTheCapIsClassified:
 # B: the ONE place a comment is posted degrades by name
 # ===========================================================================
 class TestCommentWriterDegrades:
-    def _issue_read(self):
+    def _issue_read(self, identifier):
+        """The comment's pre-read of the card's id: the read door's Linear
+        copy of the card (`door_reads.linear_cards`, DRE-9310)."""
         return _Resp(
             body=json.dumps(
-                {"data": {"issue": {"id": "uuid-1", "identifier": EPIC}}}
+                {"data": {"issues": {"nodes": [{"id": "uuid-1", "identifier": identifier}]}}}
             ).encode()
         )
 
     def test_a_comment_that_lands_reports_nothing(self, transport):
         transport(
-            self._issue_read(),
+            self._issue_read("DRE-1"),
             _Resp(body=json.dumps({"data": {"commentCreate": {"success": True}}}).encode()),
         )
         assert linear_ops.cmd_comment("DRE-1", "hello") is None
@@ -243,7 +245,7 @@ class TestCommentWriterDegrades:
         """The stubbed `commentCreate` of acceptance criteria 1 and 2. The
         writer logs the cap BY NAME and continues — a stack trace in whichever
         job happened to comment next is what this replaces."""
-        transport(self._issue_read(), _Resp(body=CAP_BODY))
+        transport(self._issue_read("DRE-2"), _Resp(body=CAP_BODY))
         refused = linear_ops.cmd_comment("DRE-2", "a receipt")
         assert refused == linear_ops.COMMENT_CAP_CONDITION
         err = capsys.readouterr().err
@@ -254,7 +256,7 @@ class TestCommentWriterDegrades:
         """Guard the guard: the degrade is for the cap and nothing else. A
         broken query must not be swallowed into a log line."""
         transport(
-            self._issue_read(),
+            self._issue_read("DRE-3"),
             _Resp(body=b'{"errors":[{"message":"Field does not exist"}]}'),
         )
         with pytest.raises(linear_ops.LinearError):
@@ -320,7 +322,7 @@ class TestMidEpicDiscoveryDegrades:
         report = mid_epic.refresh_epic_growth(ops, EPIC)
         assert report["capped"] == linear_ops.COMMENT_CAP_CONDITION
 
-    def test_the_epic_query_carries_the_uuid_the_count_is_read_by(self):
+    def test_the_epic_query_carries_the_identifier_the_count_is_read_by(self):
         """The number Section E's warning is computed from, and the one fact
         the epic read has to carry for it.
 
@@ -338,15 +340,15 @@ class TestMidEpicDiscoveryDegrades:
         `read_epic` is what `mid_epic.discovery` files a card through, so the
         query would have broken the exact motion this card exists to repair.
         So the count is paged (`linear_ops.comment_count`) and what the epic
-        read must carry is the UUID its filter takes.
+        read must carry is the identifier it reads the card by (DRE-9310).
         """
         assert " id identifier" in mid_epic._EPIC_QUERY
         ops = _FakeOps(children=[("DRE-2701", BEFORE)], comment_total=1_850)
         assert mid_epic.refresh_epic_growth(ops, EPIC)["comments"] == 1_850
 
-    def test_an_epic_read_without_a_uuid_counts_nothing_rather_than_guessing(self):
+    def test_an_epic_read_without_an_identifier_counts_nothing_rather_than_guessing(self):
         ops = _FakeOps(children=[("DRE-2701", BEFORE)], comment_total=1_850)
-        ops.epic_uuid = None
+        ops.epic_identifier = None
         assert mid_epic.refresh_epic_growth(ops, EPIC)["comments"] is None
 
 
@@ -415,39 +417,36 @@ class TestTheSweepWarnsBeforeTheLine:
 # ===========================================================================
 # E (cont.): the count itself — paged, bounded by the cap, and fail-soft
 # ===========================================================================
-def _comment_page(n: int, *, more: bool, cursor: str = "c1") -> _Resp:
-    return _Resp(
-        body=json.dumps(
-            {
-                "data": {
-                    "comments": {
-                        "nodes": [{"id": f"c{i}"} for i in range(n)],
-                        "pageInfo": {"hasNextPage": more, "endCursor": cursor},
-                    }
-                }
-            }
-        ).encode()
-    )
+def _comment_page(n: int, *, more: bool, cursor: str = "c1", first: bool = False) -> _Resp:
+    """One page of the card's thread: the first inside the read door's Linear
+    copy of the card (`door_reads.linear_cards`), an older one on its own."""
+    comments = {"nodes": [{"body": f"c{i}", "createdAt": "2026-09-13T00:00:00.000Z",
+                           "user": {"id": "u"}} for i in range(n)],
+                "pageInfo": {"hasNextPage": more, "endCursor": cursor}}
+    data = ({"issues": {"nodes": [{"identifier": "DRE-1", "comments": comments}]}}
+            if first else {"issue": {"comments": comments}})
+    return _Resp(body=json.dumps({"data": data}).encode())
 
 
 class TestTheCountIsPaged:
     """`comments { totalCount }` does not exist in Linear's schema, so the
-    count is the length of the paged id list — and the cap is what bounds it:
-    2,000 comments at 250 a page is eight requests, worst case, by Linear's
-    own limit."""
+    count is the length of the card's whole thread, read by its identifier
+    through the read door's Linear copy when the door cannot answer
+    (DRE-9310) — and the cap is what bounds it: 2,000 comments at 100 a page
+    is twenty requests, worst case, by Linear's own limit."""
 
     def test_a_quiet_epic_costs_one_request(self, transport):
-        t = transport(_comment_page(12, more=False))
-        assert linear_ops.comment_count("uuid-1") == 12
+        t = transport(_comment_page(12, more=False, first=True))
+        assert linear_ops.comment_count("DRE-1") == 12
         assert t.calls == 1
 
     def test_the_pages_are_followed_and_summed(self, transport):
         t = transport(
-            _comment_page(250, more=True, cursor="c-a"),
-            _comment_page(250, more=True, cursor="c-b"),
+            _comment_page(100, more=True, cursor="c-a", first=True),
+            _comment_page(100, more=True, cursor="c-b"),
             _comment_page(31, more=False),
         )
-        assert linear_ops.comment_count("uuid-1") == 531
+        assert linear_ops.comment_count("DRE-1") == 231
         assert t.calls == 3
 
     def test_a_failed_read_is_unknown_rather_than_an_exception(
@@ -456,21 +455,15 @@ class TestTheCountIsPaged:
         """It is read on the path that FILES a discovery card. A count must
         never be the thing that stops a card being created."""
         transport(_Resp(body=b'{"errors":[{"message":"Field does not exist"}]}'))
-        assert linear_ops.comment_count("uuid-1") is None
-        assert "comment-count" in capsys.readouterr().err
+        assert linear_ops.comment_count("DRE-1") is None
+        assert "comment-count: unknown for DRE-1" in capsys.readouterr().err
 
-    def test_the_query_can_actually_page(self):
-        """`gql_paged` refuses a query with no `$after` — a count that could
-        only ever read the first page would report every epic as quiet."""
-        assert "$after" in linear_ops._COMMENT_COUNT_QUERY
-        assert "pageInfo" in linear_ops._COMMENT_COUNT_QUERY
-
-    def test_the_filter_takes_the_uuid_type_linear_demands(self):
-        """`$id: String!` is what the epic read uses and it is REJECTED here —
-        `Variable "$id" of type "String!" used in position expecting type
-        "ID!"`, live, 2026-09-13. The two reads take different types for the
-        same card, which is exactly the kind of fact a fake cannot teach."""
-        assert "$id: ID!" in linear_ops._COMMENT_COUNT_QUERY
+    def test_a_thread_that_cannot_be_read_to_its_end_is_unknown(self, transport, capsys):
+        """A count off a thread that says there is more would report a busy
+        epic as a quiet one."""
+        transport(_comment_page(100, more=True, cursor=None, first=True))
+        assert linear_ops.comment_count("DRE-1") is None
+        assert "comment-count: unknown for DRE-1" in capsys.readouterr().err
 
 
 # ===========================================================================
@@ -507,6 +500,7 @@ class _FakeOps:
         self.capped = set(capped)
         self.comment_total = comment_total
         self.epic_uuid = "uuid-2668"
+        self.epic_identifier = EPIC
         self.created: list[dict] = []
         self.comments: list[tuple[str, str]] = []
         self.states: list[tuple[str, str]] = []
@@ -553,11 +547,12 @@ class _FakeOps:
         self.epic_description = body
         self.order.append(f"description:{identifier}")
 
-    def comment_count(self, issue_id):
-        """The paged count, by UUID — `linear_ops.comment_count`'s contract.
-        Answers only for the epic it stands in for; anything else is unknown,
-        which is what the real one returns when Linear cannot say."""
-        return self.comment_total if issue_id == self.epic_uuid else None
+    def comment_count(self, identifier):
+        """The whole thread's count, by identifier — `linear_ops.comment_count`'s
+        contract since DRE-9310. Answers only for the epic it stands in for;
+        anything else is unknown, which is what the real one returns when
+        Linear cannot say."""
+        return self.comment_total if identifier == EPIC else None
 
     def count_comments(self, identifier, needle, **kw):
         return sum(1 for i, b in self.comments if i == identifier and needle in b)
@@ -574,7 +569,7 @@ class _FakeOps:
         return {
             "issue": {
                 "id": self.epic_uuid,
-                "identifier": EPIC,
+                "identifier": self.epic_identifier,
                 "description": self.epic_description,
                 "state": {"name": self.epic_state},
                 "children": {

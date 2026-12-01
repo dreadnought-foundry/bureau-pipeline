@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
 
@@ -34,8 +35,22 @@ from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
 LINEAR_VIEWER = "linear-viewer"
 #: Who the door says its key is (the console's): `FakeDoor.envelope`'s viewer.
 DOOR_VIEWER = "fleet-user"
-#: The comment pre-read's own query: the card's `id` alone.
-TARGET_QUERY = "query($id: String!) { issue(id: $id) { id } }"
+
+
+def copy_query(comments: int) -> str:
+    """The read door's Linear copy of one card read (`door_reads.linear_cards`),
+    as it is sent for a first page of `comments` (DRE-9310)."""
+    return door_reads._CARDS_QUERY % door_reads._card_selection(comments, False)
+
+
+#: The comment pre-read's and the description's Linear read: the copy, one comment.
+TARGET_QUERY = copy_query(1)
+#: A thread read's Linear read: the copy, the window, or a whole thread's first page.
+THREAD_QUERY = copy_query(linear_ops.COMMENT_WINDOW)
+WHOLE_QUERY = copy_query(door_reads.PAGE)
+VIEWER_QUERY = "query { viewer { id } }"
+#: The comment look's own read, which stays on Linear (DRE-9171, DRE-9310).
+LOOK_QUERY = linear_ops._LOOK_QUERY % linear_ops.COMMENT_WINDOW_GQL
 
 
 def thread(ident: str, n: int = 5) -> list[dict]:
@@ -124,6 +139,13 @@ class LinearStub:
                 return {"data": {field: {"issueLabel": {"id": "label-new"}}}}
             return {"data": {field: {"success": field not in self.unsuccessful}}}
         ident = variables.get("id")
+        if "number: {in: $numbers}" in query:  # the read door's Linear copy (DRE-9310)
+            return {"data": {"issues": {"nodes": [
+                {"id": f"uuid-{i}", "identifier": i,
+                 "description": f"linear's description of {i}",
+                 "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                              "nodes": list(reversed(THREADS[i]))}}
+                for i in (f"DRE-{n}" for n in variables["numbers"]) if i in THREADS]}}}
         if query.strip() == "query { viewer { id } }":
             return {"data": {"viewer": {"id": self.viewer}}}
         if "comments(" in query:
@@ -355,13 +377,13 @@ READS = {
 
 #: The Linear requests each read sends with the door off.
 LINEAR_REQUESTS = {
-    "comment_records": [linear_ops._THREAD_QUERY],
-    "comment_bodies": [linear_ops._THREAD_QUERY],
-    "count_comments": [linear_ops._THREAD_QUERY],
-    "thread_and_viewer": [linear_ops._THREAD_QUERY],
-    "comment_timeline": [linear_ops._THREAD_QUERY],
-    "dump_comments": [linear_ops._THREAD_QUERY],
-    "description": ["""query($id: String!) { issue(id: $id) { description } }"""],
+    "comment_records": [WHOLE_QUERY, VIEWER_QUERY],
+    "comment_bodies": [THREAD_QUERY],
+    "count_comments": [THREAD_QUERY],
+    "thread_and_viewer": [THREAD_QUERY, VIEWER_QUERY],
+    "comment_timeline": [WHOLE_QUERY],
+    "dump_comments": [WHOLE_QUERY, VIEWER_QUERY],
+    "description": [TARGET_QUERY],
     "comment": [TARGET_QUERY, "commentCreate"],
 }
 
@@ -398,7 +420,9 @@ def test_a_max_age_that_is_not_one_reads_linear_and_names_it_once(name, value, l
     with door_up(monkeypatch, max_age=value) as door:
         READS[name]()
         READS[name]()
-    assert _sent_like(linear.queries(), LINEAR_REQUESTS[name] * 2), linear.queries()
+    # The viewer is read once per process and bucket (DRE-8898).
+    again = [q for q in LINEAR_REQUESTS[name] if q != VIEWER_QUERY]
+    assert _sent_like(linear.queries(), LINEAR_REQUESTS[name] + again), linear.queries()
     assert door.requests == []
     err = capsys.readouterr().err
     assert fallback_lines(err) == []
@@ -420,7 +444,7 @@ def test_a_pass_with_no_max_age_reads_linear_on_a_miss(linear, monkeypatch):
         linear_ops.open_pass()
         rows = linear_ops.comment_records("DRE-1")
     assert rows == records("DRE-1")
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [WHOLE_QUERY]
     assert door.requests == []
 
 
@@ -438,7 +462,7 @@ def test_a_pass_with_a_max_age_asks_the_door_for_the_whole_thread(door, linear):
 def test_a_thread_the_door_cannot_prove_whole_reads_linear(door, linear, capsys):
     door.incomplete_threads.add("DRE-1")
     assert linear_ops.comment_records("DRE-1", whole_thread=True) == records("DRE-1")
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [WHOLE_QUERY]
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=thread-incomplete" in line
 
@@ -464,7 +488,7 @@ def test_a_pull_request_run_asks_the_door_for_its_own_card_only(linear, monkeypa
         assert [r["query"]["ids"] for r in card_reads(door)] == ["DRE-7"]
         assert linear_ops.comment_records("DRE-8") == records("DRE-8")
         assert [r["query"]["ids"] for r in card_reads(door)] == ["DRE-7"]
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [THREAD_QUERY]
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=pull-request" in line
 
@@ -489,7 +513,7 @@ def test_an_answer_older_than_the_floor_reads_linear(seen_after, as_of, door, li
     monkeypatch.setenv(linear_ops.CARD_SEEN_AFTER_ENV, seen_after)
     door.as_of = as_of
     assert linear_ops.comment_bodies("DRE-1") == [c["body"] for c in THREADS["DRE-1"]]
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [THREAD_QUERY]
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=older-than-needed" in line
 
@@ -530,7 +554,7 @@ def test_comment_with_the_door_unknown_reads_the_id_alone(door, linear):
     linear_ops.cmd_comment("DRE-1", "x")
     assert _sent_like(linear.queries(), [TARGET_QUERY, "commentCreate"])
     (line,) = read_lines()
-    assert line["caller"] == "linear_ops._comment_target"
+    assert line["caller"] == "door_reads.linear_cards"
 
 
 def test_comment_inside_a_card_read_once_sends_no_pre_read(door, linear):
@@ -614,8 +638,8 @@ def test_the_comment_command_names_its_pre_read_when_the_door_cannot_answer(tmp_
     assert proc.returncode == 0, proc.stderr
     assert _sent_like(sent, [TARGET_QUERY, "commentCreate"]), sent
     (line,) = [ln for ln in proc.stderr.splitlines() if ln.startswith("linear-read:")]
-    assert "site=linear_ops.comment " in line
-    assert line.endswith("caller=linear_ops._comment_target")
+    assert "site=door_reads.linear_cards " in line
+    assert line.endswith("caller=door_reads.linear_cards")
 
 
 # ── description ─────────────────────────────────────────────────────────────
@@ -663,5 +687,5 @@ def test_a_retried_comments_look_reads_linear(door, linear):
     look = linear_ops._comment_look("DRE-1", "never posted", linear_ops.datetime.now(
         linear_ops.UTC))
     assert look() is None
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [LOOK_QUERY]
     assert card_reads(door) == []

@@ -1564,7 +1564,10 @@ def test_the_comment_look_sending_its_own_read_is_listed_kept_and_no_longer_pend
     data = json.loads(ledger.read_text(encoding="utf-8"))
     for row in data["reads"]:
         if row["caller"] == "linear_ops._comment_look":
-            assert LOOK_PENDING_SENTENCE in row["reason"]
+            # Pending until DRE-9310 rewrites the sentence; after it, the row
+            # already carries the look's own read.
+            assert (LOOK_PENDING_SENTENCE in row["reason"]) != (
+                LOOK_OWN_READ_SENTENCE in row["reason"])
             row["reason"] = row["reason"].replace(LOOK_PENDING_SENTENCE, LOOK_OWN_READ_SENTENCE)
     ledger.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     code, out = run_check(scripts_copy)

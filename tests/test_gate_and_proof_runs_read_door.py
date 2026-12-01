@@ -215,6 +215,11 @@ class GateLinear:
             return {"data": {field: {"success": True}}}
         if query.strip() == VIEWER_QUERY:
             return {"data": {"viewer": {"id": LINEAR_VIEWER}}}
+        if "number: {in: $numbers}" in query:  # the read door's Linear copy (DRE-9310)
+            return {"data": {"issues": {"nodes": [{
+                "id": f"uuid-{CARD}", "identifier": CARD,
+                "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                             "nodes": list(reversed(self.thread))}}]}}}
         if "comments(" in query:
             return {"data": {"viewer": {"id": LINEAR_VIEWER}, "issue": {"comments": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -366,9 +371,12 @@ def test_release_with_the_door_off_reads_the_thread_from_linear(world, monkeypat
         code_owner_hold.release(CARD, PR)
     assert linear.lane == "In Review"
     assert door.requests == []
-    (read,) = linear.thread_reads()
-    assert read["query"] == linear_ops._THREAD_QUERY
-    assert read["caller"] == "linear_ops._fetch_thread"
+    # The thread, then the comment's pre-read of the card's id: both through
+    # the read door's Linear copy (DRE-9310).
+    read, target = linear.thread_reads()
+    assert "number: {in: $numbers}" in read["query"]
+    assert read["caller"] == "door_reads.linear_cards"
+    assert "comments(first: 1)" in " ".join(target["query"].split())
 
 
 # ── Merge Gate: the floor — the earlier gate run's marker is seen ───────────
@@ -391,7 +399,7 @@ def test_release_sees_the_earlier_runs_hold_past_a_door_behind_the_start(
         code_owner_hold.release(CARD, PR)
     assert card_reads(door)
     (read,) = linear.thread_reads()
-    assert read["caller"] == "linear_ops._fetch_thread"
+    assert read["caller"] == "door_reads.linear_cards"
     assert linear.lane == "In Review"
     assert len(older_than_needed(capsys.readouterr().err)) == 1
 
@@ -473,7 +481,11 @@ def test_spoken_thread_people_with_the_door_off_reads_linear(world, monkeypatch)
                      lane="In Progress") as door:
         assert spoken_thread.main(["people", CARD]) == 0
     assert door.requests == []
-    assert [s["query"] for s in linear.sent] == [linear_ops._THREAD_QUERY]
+    # The thread through the door's Linear copy (DRE-9310), and who this key
+    # is, which stays on `viewer_id` (DRE-9172).
+    assert [s["caller"] for s in linear.sent] == ["door_reads.linear_cards",
+                                                  "linear_ops.viewer_id"]
+    assert linear.sent[1]["query"].strip() == VIEWER_QUERY
 
 
 # ── Deliver Rescue: its comment's pre-read, off the door ────────────────────
