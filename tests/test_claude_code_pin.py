@@ -942,8 +942,8 @@ def test_a_malformed_call_exits_2(capsys, argv):
 # 9. trial-models — the candidate and every ladder's top rung (DRE-9462)      #
 # --------------------------------------------------------------------------- #
 #
-# A pin raise changes the Claude Code every agent run executes, so the models
-# the fleet runs today are the ones a bad pin breaks first. `trial-models`
+# A pin raise changes the Claude Code every agent run executes, so each
+# ladder's first choice is trialled on it beside the candidate. `trial-models`
 # names them: the candidate first, then the first model of every group in the
 # home the reader accepted, each model once.
 

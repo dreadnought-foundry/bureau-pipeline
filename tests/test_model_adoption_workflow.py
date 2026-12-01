@@ -261,8 +261,8 @@ def test_the_pin_trial_runs_on_the_raised_pin_branch():
 
 def test_the_pin_trial_is_one_trial_per_listed_model_not_only_the_candidate():
     """DRE-9462: a pin raise changes the Claude Code every agent run executes,
-    so the models the fleet runs today are trialled on it beside the
-    candidate — one model-trial.yml call per model `trial-models` lists."""
+    so every ladder's top rung is trialled on it beside the candidate —
+    one model-trial.yml call per model `trial-models` lists."""
     trial = _job("pin-trial")
     assert trial["with"]["model"] != CANDIDATE_EXPR, "not the candidate alone"
     assert trial["with"]["model"] == "${{ matrix.model }}"
@@ -1080,7 +1080,7 @@ def test_a_written_at_that_is_not_one_plain_line_never_reaches_the_output(tmp_pa
 
 
 # --------------------------------------------------------------------------- #
-# 10. A pin raise trials every model the fleet runs today (DRE-9462)           #
+# 10. A pin raise trials the candidate and every ladder's top rung (DRE-9462) #
 # --------------------------------------------------------------------------- #
 #
 # PR #1532 (the pin to 2.1.321) promised a trial "against the top rung of every
@@ -1149,14 +1149,15 @@ def test_the_list_names_no_model_id_in_the_workflow():
     assert _job("pin-trial-models")["outputs"]["models"] == "${{ steps.models.outputs.models }}"
 
 
-def _gather(tmp_path: Path, results: dict, models: list[str], candidate: str):
+def _gather(tmp_path: Path, results: dict, models: list[str], candidate: str,
+            trials_result: str = "success"):
     results_dir = tmp_path / "pin-trials"
     results_dir.mkdir()
     for model, result in results.items():
         (results_dir / f"pin-trial-{model}.json").write_text(json.dumps(result))
     step = _step_by_id(_job("pin-trial-results"), "gather")
     return _run_step(tmp_path, step, {"MODELS": json.dumps(models), "CANDIDATE": candidate,
-                                      "RUN_URL": RUN})
+                                      "RUN_URL": RUN, "TRIALS_RESULT": trials_result})
 
 
 def _result(model: str, outcome: str, job: str) -> dict:
@@ -1192,12 +1193,41 @@ def test_the_candidates_failure_is_read_from_the_list(tmp_path):
 def test_a_leg_that_uploaded_nothing_is_listed_as_missing_never_passed(tmp_path):
     models = [FABLE_52, TOP_A]
     proc, out, _ = _gather(tmp_path, {FABLE_52: _result(FABLE_52, "passed", "1")},
-                           models, FABLE_52)
+                           models, FABLE_52, trials_result="failure")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     gathered = json.loads((tmp_path / "trials.json").read_text())
     assert gathered[1]["model"] == TOP_A
     assert gathered[1]["outcome"] == "missing"
     assert gathered[1]["job_url"] == RUN
+
+
+def test_every_leg_dead_before_its_upload_still_gathers_the_missing_rows(tmp_path):
+    """The case the fetch step's `continue-on-error` is for: no artifact at
+    all because every leg failed. The legs' own failure leaves the run red."""
+    models = [FABLE_52, TOP_A]
+    proc, out, _ = _gather(tmp_path, {}, models, FABLE_52, trials_result="failure")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    gathered = json.loads((tmp_path / "trials.json").read_text())
+    assert [t["outcome"] for t in gathered] == ["missing", "missing"]
+    assert out["candidate_outcome"] == ""
+
+
+def test_a_result_missing_after_every_leg_succeeded_turns_the_gather_red(tmp_path):
+    """Every leg succeeded, so every leg uploaded: a missing row then means the
+    fetch failed, which `continue-on-error` would otherwise end green with no
+    pull request and no alert. Nothing is decided, and the run is red."""
+    models = [FABLE_52, TOP_A]
+    proc, out, _ = _gather(tmp_path, {FABLE_52: _result(FABLE_52, "passed", "1")},
+                           models, FABLE_52, trials_result="success")
+    assert proc.returncode != 0
+    assert "candidate_outcome" not in out
+    assert "could not be fetched" in proc.stdout + proc.stderr
+
+
+def test_the_gather_step_reads_whether_every_leg_succeeded():
+    gather = _step_by_id(_job("pin-trial-results"), "gather")
+    assert gather["env"]["TRIALS_RESULT"] == "${{ needs.pin-trial.result }}"
+    assert "pin-trial" in _job("pin-trial-results")["needs"]
 
 
 def test_a_hand_started_run_has_no_candidate_outcome(tmp_path):
@@ -1216,6 +1246,9 @@ def test_the_gather_job_downloads_every_legs_artifact_into_one_directory():
     assert downloads[0]["with"]["pattern"] == "pin-trial-*"
     assert downloads[0]["with"]["merge-multiple"] is True
     assert downloads[0]["with"]["path"] == "${{ runner.temp }}/pin-trials"
+    # No artifact at all is every leg's `missing` row, not a red step with no
+    # list; a fetch that failed after the legs succeeded is the gather's red.
+    assert downloads[0]["continue-on-error"] is True
     assert "needs.pin-trial-models.result == 'success'" in _job_if("pin-trial-results")
     assert "!cancelled()" in _job_if("pin-trial-results")
 
