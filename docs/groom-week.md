@@ -54,7 +54,11 @@ Three jobs:
      counts each case's Sundays in a row in `main.passes_in_a_row`: one
      more when the replay judged the case and it passed, 0 when it failed,
      unchanged when it did not judge it, and a block with no count reads as
-     1 when `passes` is true and 0 otherwise. `build` puts a case in
+     1 when `passes` is true and 0 otherwise. It counts weeks, not runs: a
+     pass counts only when the run's `--at` falls in a later scorecard week
+     (Sunday to Saturday, Pacific) than the block's own `at`, so a dispatch
+     that re-runs a week leaves the count where that week put it — a fail
+     still resets it. `build` puts a case in
      `gate-set.json` only when it passes on `main` and that count is at least
      `GATE_MIN_PASSES`, 2, and the replay gate's `judge` reads the same
      rule: a case that passes on `main` but is not yet steady ends its line

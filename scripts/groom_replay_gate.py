@@ -4,8 +4,8 @@
 `groom_replay.py` (DRE-7239) replays a stored proposal through the verify
 leg, and `groom_replay_cases.py` (DRE-7971) keeps every removal a person
 recorded as a case. Nothing said whether a pull request reached the verify
-step, or whether a case that passes on `main` failed on it. This module says
-both, and writes each case's `main` block. It runs no model and makes no
+step, or whether a case steady on `main` (DRE-9503) failed on it. This module
+says both, and writes each case's `main` block. It runs no model and makes no
 Linear or door read: it reads `git diff`, the cases, and the verified
 proposal a replay leaves behind.
 
@@ -29,7 +29,7 @@ proposal a replay leaves behind.
         groom-replay-gate: <case> expect=<expect> main=<pass|fail|none> head=<ended|none> search=<door|linear|none> <pass|fail|not judged>[ — REGRESSED| — UNCHECKED: <why>| — now passes| — not steady: <n> of 2 passes in a row]
         groom-replay-gate: <n> cases — <p> pass, <f> fail, <x> not judged, <r> regressed
         groom-replay-gate: failed closed — rate-limited: could not read <repo> for <case> (<card>), not a finding about this change — re-run all jobs: re-running only the failed job re-reads the same lookup
-        groom-replay-gate: failed closed — <u> case(s) pass(es) on main and was/were not checked: <case> (<card>, <why>), …
+        groom-replay-gate: failed closed — <u> case(s) is/are steady on main and was/were not checked: <case> (<card>, <why>), …
         groom-replay-gate: failed closed — no case was checked: the replay judged none of the <n> cases
 
   * `record-main --proposal <proposal-verified.json> --at <ISO> [--cases …]`
@@ -52,7 +52,14 @@ Steady is `groom_replay_cases.steady` (DRE-9503): `main.passes` is true and
 `main.passes_in_a_row` is at least `GATE_MIN_PASSES`, 2. `record-main`
 writes the count — the earlier count plus one when the replay judged the
 case and it passed, 0 when it failed, unchanged when it did not judge it —
-and `build` puts only a steady case in the gate set. A case that passes on
+and `build` puts only a steady case in the gate set. The count is of weeks,
+not of replays: a pass counts only when `--at` falls in a later
+`groom_scorecard` week (Sunday to Saturday, Pacific) than the earlier
+block's `at`, so a dispatch that re-runs a week after its pull request
+merged reads the block that week already counted and leaves the count
+where it is (`same_reading`). A fail inside the same week still resets it
+to 0 — a fail is new information whenever it comes — and an `at` that does
+not read as a time is a new reading. A case that passes on
 `main` and is not yet steady ends its line `not steady: <n> of 2 passes in a
 row` and never fails the run: bureau-pipeline #1532 sat red on DRE-3701,
 whose answer flips between Cancel and Planning on one pin, because one
@@ -67,9 +74,9 @@ never a pass.
 
 ## Failing closed (DRE-8741)
 
-`not judged` is never silent either. A case whose `main.passes` is true is
-in the gate set because the replay is meant to check it, so when the run
-leaves it `not judged` it is `unchecked`: its line ends with why — the
+`not judged` is never silent either. A case steady on `main` is in the
+gate set because the replay is meant to check it, so when the run leaves it
+`not judged` it is `unchecked`: its line ends with why — the
 `unverified` record's reason (`agent step failed`, …), `excluded` and its
 reason, `no verify record`, or `not on the replayed proposal` — and the run
 fails. A run that judged no case at all fails too, whatever `main` says.
@@ -102,12 +109,14 @@ import json
 import os
 import subprocess  # nosec B404 — a fixed-arg `git diff`, argv list, never a shell
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import groom_lookups  # noqa: E402 — the words a rate-limited lookup leaves
 import groom_replay  # noqa: E402 — where a card ended
 import groom_replay_cases  # noqa: E402 — the cases, `passes`, the gate set
+import groom_scorecard  # noqa: E402 — the week a replay of `main` counts for
 import groom_verify_agent  # noqa: E402 — the two verdicts that are no answer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -404,7 +413,7 @@ def judge(cases: list[dict], proposal: dict,
 def failed_closed(doc: dict) -> list[str]:
     """The `failed closed` lines for a `judge` document: first one for each
     unchecked case a rate-limited lookup left so, naming it infrastructure
-    (DRE-8859); then one naming every case that passes on `main` and was not
+    (DRE-8859); then one naming every case steady on `main` that was not
     checked, with why, and one when no case was checked at all. Empty when
     the run checked what it had to."""
     limited = set(doc.get("rate_limited") or [])
@@ -416,8 +425,8 @@ def failed_closed(doc: dict) -> list[str]:
         n = len(unchecked)
         said = ", ".join(f"{c['case']} ({c['card']}, {c['why']})" for c in unchecked)
         lines.append(f"{TAG} {FAILED_CLOSED} — {n} "
-                     + ("case passes on main and was" if n == 1
-                        else "cases pass on main and were")
+                     + ("case is steady on main and was" if n == 1
+                        else "cases are steady on main and were")
                      + f" not checked: {said}")
     if not doc["checked"]:
         n = len(doc["cases"])
@@ -430,9 +439,29 @@ def failed_closed(doc: dict) -> list[str]:
 # record-main                                                                  #
 # --------------------------------------------------------------------------- #
 
-def in_a_row(earlier: int, passes: bool | None) -> int:
+def _week(at) -> str | None:
+    """The `groom_scorecard` week an instant falls in, by the Saturday it
+    ends on, or None when `at` does not read as a time."""
+    try:
+        return groom_scorecard.default_week_ending(datetime.fromisoformat(at))
+    except (TypeError, ValueError):
+        return None
+
+
+def same_reading(earlier_at, at) -> bool:
+    """Does a replay at `at` re-read a week the block written at
+    `earlier_at` already counted — the same `groom_scorecard` week, or an
+    earlier one? False when either does not read as a time."""
+    before, now = _week(earlier_at), _week(at)
+    return before is not None and now is not None and now <= before
+
+
+def in_a_row(earlier: int, passes: bool | None, *, same_reading: bool = False) -> int:
     """The passes in a row after one replay of `main`: one more on a pass,
-    0 on a fail, `earlier` when the replay did not judge the case."""
+    0 on a fail, `earlier` when the replay did not judge the case — and
+    `earlier` on a pass that re-reads a week already counted (DRE-9503)."""
+    if passes is True and same_reading:
+        return earlier
     return {True: earlier + 1, False: 0}.get(passes, earlier)
 
 
@@ -443,9 +472,10 @@ def record_main(cases: list[dict], proposal: dict, at: str) -> list[str]:
     lines, doc = judge(cases, proposal)
     for case, judged_case in zip(cases, doc["cases"]):
         passes = {PASS: True, FAIL: False}.get(judged_case["result"])
+        again = same_reading((case.get("main") or {}).get("at"), at)
         case["main"] = {"ended": judged_case["head"], "at": at, "passes": passes,
                         "passes_in_a_row": in_a_row(judged_case["passes_in_a_row"],
-                                                    passes)}
+                                                    passes, same_reading=again)}
     return lines
 
 
@@ -482,7 +512,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--base", required=True)
     p.add_argument("--head", required=True)
     p.add_argument("--gate-set", default=str(ROOT / groom_replay_cases.GATE_SET_PATH))
-    p = sub.add_parser("judge", help="did a case that passes on main fail")
+    p = sub.add_parser("judge", help="did a case steady on main fail")
     p.add_argument("--proposal", required=True)
     p.add_argument("--targets")
     p.add_argument("--cases", default=cases)
