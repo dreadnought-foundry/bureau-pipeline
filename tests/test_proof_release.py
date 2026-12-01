@@ -472,8 +472,11 @@ class TouchRule(unittest.TestCase):
 
 
 class NewestTag(unittest.TestCase):
-    """The record is the newest tag across ALL the globs, by creator date —
-    `release_train.newest_tag`'s ordering, read through the REST API."""
+    """The record is the newest tag across ALL the globs, by creator date,
+    among the tags whose dates are read (`NewestTagReads`): every tag of a
+    glob no longer than `NEWEST_BY_VERSION`, as every glob here is.
+    `release_train.newest_tag` dates every tag, so the two agree while version
+    order follows creation order within a series."""
 
     def test_newest_by_date_across_globs_not_by_glob_order(self):
         read = Reads({
@@ -513,16 +516,18 @@ class NewestTag(unittest.TestCase):
 
 
 def _series(prefix: str, versions, *, start: str = "2026-11-01T00:00:00",
-            commits: dict | None = None) -> tuple:
+            commits: dict | None = None, dates: dict | None = None) -> tuple:
     """`(listing, table)` for an annotated series whose tagger dates follow
-    `versions`' order, one minute apart. The listing is in name order, as
-    `matching-refs` answers it, so `v1.6.99` is listed after `v1.6.100`."""
+    `versions`' order, one minute apart, unless `dates` moves a version to
+    another minute. The listing is in name order, as `matching-refs` answers
+    it, so `v1.6.99` is listed after `v1.6.100`."""
     base = datetime.fromisoformat(start)
     table, refs = {}, []
     for i, version in enumerate(versions):
         name, sha = f"{prefix}{version}", f"t-{prefix}{version}"
         refs.append(_annotated(name, sha))
-        when = (base + timedelta(minutes=i)).isoformat() + "Z"
+        minute = (dates or {}).get(version, i)
+        when = (base + timedelta(minutes=minute)).isoformat() + "Z"
         table[f"repos/{REPO}/git/tags/{sha}"] = {
             "tagger": {"date": when},
             "object": {"type": "commit", "sha": (commits or {}).get(name, f"c-{name}")}}
@@ -555,9 +560,52 @@ class NewestTagReads(unittest.TestCase):
         # one listing read, then the named constant's dates for the one glob
         self.assertLessEqual(large_reads, 1 + proof_release.NEWEST_BY_VERSION)
 
-    def test_at_least_two_dates_are_read_per_glob(self):
-        """One date would let a name decide the answer — the dates do."""
-        self.assertGreaterEqual(proof_release.NEWEST_BY_VERSION, 2)
+    def test_the_dates_decide_among_the_highest_versions(self):
+        """A glob longer than the window whose newest date sits on its
+        second-highest version answers that version — one date would let the
+        highest name decide."""
+        versions = _versions(proof_release.NEWEST_BY_VERSION + 2)
+        _, table = _series("x-v", versions, dates={versions[-2]: 60})
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         f"x-v{versions[-2]}")
+
+    def test_a_suffixed_name_is_read_by_date_not_ranked_by_its_numbers(self):
+        """`1.0.1-rc3` is cut before `1.0.1`, though its numbers rank above
+        it. Three such names would push the release out of the window, so a
+        name with anything beside its numbers is read by date instead."""
+        _, table = _series("x-v", ["1.0.0", "1.0.1-rc1", "1.0.1-rc2",
+                                   "1.0.1-rc3", "1.0.1"])
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-v1.0.1")
+        self.assertIn(f"repos/{REPO}/git/tags/t-x-v1.0.1", read.asked)
+
+    def test_a_version_is_numbers_and_dots_only(self):
+        self.assertEqual(proof_release._version("1.6.100"), (1, 6, 100))
+        self.assertEqual(proof_release._version("v2.0"), (2, 0))
+        for rest in ("1.0.1-rc3", "1.2.3-hotfix2", "1.0.0-g4f2a19", "next", ""):
+            self.assertIsNone(proof_release._version(rest), rest)
+
+    def test_a_tag_cut_below_the_window_is_not_read(self):
+        """The contract the reads buy, and the card's measured rule: version
+        order follows creation order within a series. A lower version cut
+        after the window is not read, so the window's newest answers."""
+        versions = [f"1.0.{n}" for n in range(6)] + ["0.9.9"]
+        _, table = _series("x-v", versions)
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-v1.0.5")
+        self.assertNotIn(f"repos/{REPO}/git/tags/t-x-v0.9.9", read.asked)
+
+    def test_one_ref_object_under_two_names_is_kept_once_per_name(self):
+        """The window is kept by position in the listing, never by object
+        identity, so a reader that reuses one ref object stays exact."""
+        names = [f"x-v1.0.{n}" for n in range(proof_release.NEWEST_BY_VERSION + 2)]
+        shared = _annotated("x-v1.0.0", "t-shared")
+        kept = proof_release._candidates("x-v*", [(name, shared) for name in names])
+        self.assertEqual([name for name, _ in kept],
+                         names[-proof_release.NEWEST_BY_VERSION:])
 
     def test_the_version_is_read_as_numbers(self):
         """`v1.6.100` is newer than `v1.6.99`, though it sorts first by
