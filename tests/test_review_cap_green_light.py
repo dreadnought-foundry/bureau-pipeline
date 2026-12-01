@@ -54,6 +54,9 @@ WHAT THIS PINS, one section per acceptance criterion of the card:
      with the gate's notes removed too. The same replay on a code branch is
      held the same way with the code question (DRE-9459), and a second sweep
      writes nothing.
+  9. A code card held at the cap takes no slot under MAX_WIP: it waits on a
+     person, as a hand-built card does (DRE-3385), so eight of them at a cap
+     of eight leave promotion its room. Any other hold still counts.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_review_cap_green_light.py -v
 """
@@ -1159,6 +1162,78 @@ class TestTheSweepReadsTheDispatchersReader:
         assert "proof_dispatch.not_proven_at(" in source
         assert "proof_record_sent_back" not in source
         assert not hasattr(proof_dispatch, "_not_proven_at")
+
+
+# --------------------------------------------------------------------------- #
+# 9. a code card held at the cap takes no WIP slot                             #
+# --------------------------------------------------------------------------- #
+
+
+def _held_code_card(identifier: str) -> dict:
+    """A code card the sweep held In Review at the cap, as the board reads it."""
+    board = _Board()
+    pr = _pr(critic="APPROVE", verifier="FAIL")
+    for _ in range(4):
+        board.sweep(pr)
+    assert board.state == reconcile.REVIEW_LANE
+    assert reconcile.HOLD_LABEL in board.labels
+    return {**board.card(), "identifier": identifier, "title": "feat: a code card"}
+
+
+class TestAHeldCodeCardTakesNoWipSlot:
+    """In Green Light the card was outside `active_cards()` and cost no slot.
+    Held In Review it is inside, and nothing is dispatched for it until a
+    person pushes a new head — so it must not count (DRE-9459, DRE-3385)."""
+
+    def test_the_held_card_does_not_count(self):
+        card = _held_code_card(IDENT)
+        assert card["state"]["name"] in reconcile.SWEEP_STATES
+        assert not reconcile.counts_against_wip(card)
+        assert reconcile.wip_count([card]) == 0
+
+    def test_the_same_card_before_the_cap_still_counts(self):
+        board = _Board()
+        board.sweep(_pr(critic="APPROVE", verifier="FAIL"))
+        assert reconcile.HOLD_LABEL not in board.labels
+        assert reconcile.wip_count([board.card()]) == 1
+
+    def test_a_held_card_whose_stamp_is_another_reason_still_counts(self):
+        """Narrow: only the cap's reason frees the slot, never any hold."""
+        card = _held_code_card(IDENT)
+        bodies = [n["body"].replace("reason=review-cap-spent", "reason=manual")
+                  for n in card["comments"]["nodes"]]
+        card["comments"] = {"nodes": [{"body": b} for b in bodies]}
+        assert reconcile.wip_count([card]) == 1
+
+    def test_a_person_hold_with_no_stamp_still_counts(self):
+        card = _card(labels=(reconcile.HOLD_LABEL,))
+        assert reconcile.wip_count([card]) == 1
+
+    def test_eight_held_cards_do_not_starve_promotion(self, monkeypatch):
+        """The failure the cap's move would have caused: eight cards held at
+        the cap at a MAX_WIP of eight, and the FLEET card behind them still
+        promotes."""
+        import test_operator_card_promotion as promo
+
+        held = [_held_code_card(f"DRE-{n}") for n in range(100, 108)]
+        counted = reconcile.wip_count(held)
+        assert counted == 0
+        monkeypatch.setattr(reconcile, "MAX_WIP", 8)
+        board = promo._Board(promo._card(comments=[promo.FLEET]))
+        assert board.promote(active_count=counted) == 1
+
+    def test_the_sweep_budgets_promotion_without_the_held_card(self):
+        working = {**_held_code_card("DRE-1"), "labels": {"nodes": []},
+                   "comments": {"nodes": []}}
+        cards = [working, _held_code_card("DRE-2")]
+        mocks = {
+            "active_cards": MagicMock(return_value=cards),
+            "close_finished_epics": MagicMock(),
+            "promote_ready": MagicMock(return_value=0),
+        }
+        with patch.multiple(reconcile, **mocks):
+            reconcile.main(promote_only=True)
+        mocks["promote_ready"].assert_called_once_with(active_count=1)
 
 
 if __name__ == "__main__":

@@ -140,7 +140,8 @@ class LiveReviewCapIsLeftAloneTest(unittest.TestCase):
     def test_a_card_held_in_review_is_told_it_stays_in_review(self):
         # DRE-9459: the sweep holds the card In Review for the operator.
         note = self.assert_one_note("In Review")
-        self.assertIn("This card stays in In Review under its hold", note)
+        self.assertIn("This card stays in the In Review lane under its hold", note)
+        self.assertNotIn("in In Review", note)
         self.assertIn("the hold lifts on its own", note)
         self.assertNotIn("Green Light", note)
         self.assertNotIn("comes back", note)
