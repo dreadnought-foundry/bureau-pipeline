@@ -430,6 +430,24 @@
       }
     },
     {
+      "name": "plan-run-restarted",
+      "tag": "plan-run-restarted",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "An epic's plan run died, or none was ever found, so the medic or the reconcile sweep started it again on its own and said so on the epic — once per run, whichever of the two got there first.",
+      "state": "unchanged",
+      "next_actor": "plan.yml",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: what follows is .github/workflows/plan.yml's own run, bounded by its own job timeout, and an epic the restart did not move is caught by the 120-minute promotion-stalled alarm scripts/promotion_stall.py already runs; nothing speaks on this receipt's behalf.",
+      "why": "DRE-9481, after the 2026-12-01 incident: epic DRE-9339's plan run (agent-bureau run 46696542091) died, and both the medic, reading the failed run, and the reconcile sweep, reading the epic its children wait on, could restart it — two plan runs racing to post one plan. One receipt both write and both read decides it: scripts/plan_restart.py's first line `🔁 plan-run-restarted: <epic> [run <id>] by=<medic|sweep> cause=<cause>`, `[no-run]` when the epic had none. Its head is the once-key: a caller restarts and posts only when no comment on the epic opens with it, so a dead run is restarted by one of the two and never both, and a later run of the same epic that dies is restarted again. Only a comment's first line counts, so a quoted receipt restarts nothing. State unchanged: the epic stays where it was, and the restarted run is the planner's.",
+      "emits": {
+        "file": "scripts/plan_restart.py",
+        "anchor": "def receipt("
+      }
+    },
+    {
       "name": "canceled-check-again",
       "tag": "canceled-check-again",
       "adopted": true,

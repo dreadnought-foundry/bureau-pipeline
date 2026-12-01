@@ -1089,6 +1089,35 @@ the same `run=` already on the card is the live key that stops a second one,
 and a person's close carries no such line. The console learned the tag first
 (DRE-9272).
 
+## The row that restarts a dead plan run once — `🔁 plan-run-restarted` (DRE-9486)
+
+| Field | Value |
+| -- | -- |
+| tag | `plan-run-restarted` |
+| act name | `plan-run-restarted` |
+| kind · state · next actor | `recovery` · `unchanged` · `plan.yml` |
+| discharges | nothing |
+| cadence | `null` — the restarted run is the plan workflow's own, and an epic it did not move is caught by the 120-minute `promotion-stalled` alarm |
+| emitted by | `scripts/plan_restart.py`, `receipt()`, which composes through `pipeline_act.receipt` |
+
+On 2026-12-01 epic DRE-9339's plan run (agent-bureau run 46696542091) died,
+and two recoveries could each restart it: the medic, reading the failed run,
+and the reconcile sweep, reading the epic its children wait on. Epic DRE-9481
+gives them one receipt, posted on the epic, that both write and both read:
+
+    🔁 plan-run-restarted: <epic> [run <id>] by=<medic|sweep> cause=<cause>
+
+with `[no-run]` in place of the run when the epic had none, and `cause` one of
+`credential-rotation`, `transient-infrastructure`, `dead-plan-run` or
+`no-plan-run`. **The receipt key is live**: the line's head up to the bracket
+is `plan_restart.once_key`, and a caller restarts and posts only when no
+comment on the epic opens with it (`plan_restart.restarted`), so a dead run is
+restarted by one of the two and never both, and a later run of the same epic
+that dies is restarted again. Only a comment's first line is read, so a
+receipt quoted mid-line or further down restarts nothing. The module imports
+no Linear and no GitHub code; the medic and sweep cards of the epic read the
+comments and post the body. The console learned the tag first (DRE-9485).
+
 ## Why this exists
 
 The console has always checked this. Its
