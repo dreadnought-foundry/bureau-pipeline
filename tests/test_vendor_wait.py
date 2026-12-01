@@ -12,17 +12,18 @@ yet (DRE-7800 and DRE-7802 wire it), so no death changes with this card.
 
 What this file pins:
 
-  1. **The contract.** `KINDS == ("rotation", "vendor-transient")`, and the
-     CLI prints exactly one of `rotation`, `vendor-transient`, `none`, exiting
-     0 either way.
+  1. **The contract.** `KINDS == ("rotation", "vendor-transient",
+     "sign-in")` (DRE-9347 added the third), and the CLI prints exactly one of
+     them or `none`, exiting 0 either way.
   2. **vendor-transient.** A 529 `overloaded_error` and each of 500, 502, 503,
      504 read `vendor-transient` — and not on a turn-cap death, nor on a
      capacity wall.
   3. **rotation.** Our renewal's `revoked` 401 reads `rotation`; an `expired`
-     401 and a 401 that says neither read None, whatever their time — the
-     wording decides, never the clock.
-  4. **None for the rest.** A 403, a 429 `rate_limit_error`, an unreadable
-     record, a run that did not die.
+     401 and an `authentication_error` 401 are never a rotation, whatever
+     their time — the wording decides, never the clock. Since DRE-9347 they
+     read `sign-in` (tests/test_sign_in_wait.py pins that kind).
+  4. **None for the rest.** A 403 `permission_error`, a 429
+     `rate_limit_error`, an unreadable record, a run that did not die.
   5. **One reader of each fact.** `credential_rotation.in_execution`,
      `check_agent_result._turn_cap_evidence`,
      `model_fallback.capacity_refusal` and `execution_result._DIAGNOSTIC_FIELDS`
@@ -137,8 +138,8 @@ def _cli(path: str, capsys) -> tuple[int, str]:
 # 1. the contract
 # --------------------------------------------------------------------------
 
-def test_kinds_are_exactly_the_two_contract_strings():
-    assert vendor_wait.KINDS == ("rotation", "vendor-transient")
+def test_kinds_are_exactly_the_three_contract_strings():
+    assert vendor_wait.KINDS == ("rotation", "vendor-transient", "sign-in")
 
 
 def test_the_cli_prints_the_kind_and_exits_zero(tmp_path, capsys):
@@ -196,13 +197,14 @@ def test_a_cli_401_retry_then_a_401_death_is_a_rotation_wait():
     assert vendor_wait.kind([retry, BARE_401]) == "rotation"
 
 
-def test_a_401_that_says_neither_revoked_nor_expired_is_no_wait_whatever_its_time():
+def test_a_401_that_says_neither_revoked_nor_expired_is_no_rotation_whatever_its_time():
     """The departure from the epic, pinned: no clock is read. A 401 inside a
-    renewal window that carries neither shape stays a strike, and a `revoked`
+    renewal window that carries neither shape is no rotation — its
+    `authentication_error` is a sign-in wait since DRE-9347 — and a `revoked`
     401 far outside one is still a rotation."""
     inside_window = BARE_401 | {"timestamp": "2026-10-15T07:56:52Z"}
     outside_window = REVOKED_401 | {"timestamp": "2026-10-15T03:00:00Z"}
-    assert vendor_wait.kind([inside_window]) is None
+    assert vendor_wait.kind([inside_window]) == "sign-in"
     assert vendor_wait.kind([outside_window]) == "rotation"
 
 
@@ -217,13 +219,17 @@ def test_the_docstring_states_the_departure_from_the_epic():
 # --------------------------------------------------------------------------
 
 NONE_CASES = {
-    "expired 401": [EXPIRED_401],
     "403": [FORBIDDEN_403],
     "429 rate_limit_error": [RATE_LIMITED_429],
     "500 on a turn-cap death": [TURN_CAP_500],
     "capacity wall": [CAPACITY_WALL_503],
-    "a 401 that is not our rotation": [BARE_401],
 }
+
+
+@pytest.mark.parametrize("record", [EXPIRED_401, BARE_401])
+def test_an_expired_or_refused_401_is_a_sign_in_not_a_rotation(record):
+    """DRE-9347: the sign-in's own wait, which `rotation` never claims."""
+    assert vendor_wait.kind([record]) == "sign-in"
 
 
 @pytest.mark.parametrize("name", sorted(NONE_CASES))
