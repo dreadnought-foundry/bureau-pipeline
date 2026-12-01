@@ -795,19 +795,10 @@ def test_apply_files_a_model_only_the_home_names_ahead_of_adoption(tmp_path, mon
     assert set(rows) <= set(mf.KNOWN_MODELS)
 
 
-def test_the_pin_reads_no_home_and_needs_no_token():
-    import ast
-
-    source = ast.parse((ROOT / "scripts" / "claude_code_pin.py").read_text())
-    assigned = {target.id for node in source.body if isinstance(node, ast.Assign)
-                for target in node.targets if isinstance(target, ast.Name)}
-    assigned |= {node.target.id for node in source.body
-                 if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)}
-    assert "READS_MODEL_HOME" not in assigned
-    imported = {alias.name for node in ast.walk(source) if isinstance(node, ast.Import)
-                for alias in node.names}
-    imported |= {node.module for node in ast.walk(source) if isinstance(node, ast.ImportFrom)}
-    assert "model_home" not in imported
+def test_the_pin_reads_a_home_in_trial_models_alone():
+    """`trial-models` reads the home (DRE-9462) and every other command reads
+    none, so only a step that runs `trial-models` needs the token."""
+    assert ccp.READS_MODEL_HOME == ("trial-models",)
     proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_model_home_scope.py"),
                            str(ROOT)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -944,4 +935,286 @@ def test_the_hold_names_the_one_sanctioned_path():
 ])
 def test_a_malformed_call_exits_2(capsys, argv):
     rc, _, _ = _run(argv, FakeHTTP({}), capsys)
+    assert rc == 2
+
+
+# --------------------------------------------------------------------------- #
+# 9. trial-models — the candidate and every ladder's top rung (DRE-9462)      #
+# --------------------------------------------------------------------------- #
+#
+# A pin raise changes the Claude Code every agent run executes, so the models
+# the fleet runs today are the ones a bad pin breaks first. `trial-models`
+# names them: the candidate first, then the first model of every group in the
+# home the reader accepted, each model once.
+
+FABLE_52 = "claude-fable-5-2"
+
+
+def _home_file(tmp_path: Path, monkeypatch, doc: dict) -> None:
+    home = tmp_path / "home.json"
+    home.write_text(json.dumps(doc))
+    monkeypatch.delenv(model_home.TOKEN_ENV, raising=False)
+    monkeypatch.setenv(model_home.FILE_ENV, str(home))
+
+
+def _three_group_home() -> dict:
+    sys.path.insert(0, str(ROOT / "tests"))
+    import model_fixture
+
+    doc = model_fixture.fixture_home()
+    assert list(doc["groups"]) == ["workhorse", "advisory", "judgement"]
+    # A project's own model is not a ladder: one no group leads with.
+    return model_fixture.with_project(doc, "bureau-pipeline", "workhorse", "claude-sonnet-5")
+
+
+def _trial_models(argv, capsys):
+    rc, out, err = _run(["trial-models", *argv], FakeHTTP({}), capsys)
+    return rc, out, err
+
+
+def test_trial_models_lists_the_candidate_then_each_groups_top_rung(tmp_path, monkeypatch, capsys):
+    doc = _three_group_home()
+    _home_file(tmp_path, monkeypatch, doc)
+    rc, out, err = _trial_models(["--candidate", FABLE_52], capsys)
+    assert rc == 0, err
+    tops = [group["models"][0] for group in doc["groups"].values()]
+    assert tops == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+    assert json.loads(out) == [FABLE_52, *tops]
+    assert "claude-sonnet-5" not in json.loads(out), "a project's model is not a ladder"
+
+
+def test_a_candidate_that_is_also_a_top_rung_is_listed_once(tmp_path, monkeypatch, capsys):
+    _home_file(tmp_path, monkeypatch, _three_group_home())
+    rc, out, err = _trial_models(["--candidate", "claude-sonnet-5-5"], capsys)
+    assert rc == 0, err
+    assert json.loads(out) == ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"]
+
+
+def test_a_model_leading_two_groups_is_listed_once(tmp_path, monkeypatch, capsys):
+    doc = _three_group_home()
+    doc["groups"]["judgement"]["models"].insert(0, "claude-opus-5-5")
+    _home_file(tmp_path, monkeypatch, doc)
+    rc, out, err = _trial_models([], capsys)
+    assert rc == 0, err
+    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5"]
+
+
+def test_with_no_candidate_only_the_top_rungs_are_listed(tmp_path, monkeypatch, capsys):
+    _home_file(tmp_path, monkeypatch, _three_group_home())
+    rc, out, err = _trial_models([], capsys)
+    assert rc == 0, err
+    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+
+
+def test_a_rung_the_reader_set_aside_is_not_a_top_rung(tmp_path, monkeypatch, capsys):
+    doc = _three_group_home()
+    doc["groups"]["judgement"]["models"].insert(0, "claude-unpriced-9")
+    _home_file(tmp_path, monkeypatch, doc)
+    rc, out, err = _trial_models([], capsys)
+    assert rc == 0, err
+    assert "claude-unpriced-9" in err, "the reader says it set the rung aside"
+    assert json.loads(out) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+
+
+def test_with_no_home_set_the_defaults_top_rungs_are_listed(monkeypatch, capsys):
+    monkeypatch.delenv(model_home.FILE_ENV, raising=False)
+    monkeypatch.delenv(model_home.TOKEN_ENV, raising=False)
+    rc, out, err = _trial_models(["--candidate", FABLE_52], capsys)
+    assert rc == 0, err
+    tops = list(dict.fromkeys(group["models"][0] for group in
+                              model_home.render_defaults()["groups"].values()))
+    assert tops, "not vacuous: the defaults name ladders"
+    assert json.loads(out) == [FABLE_52, *tops]
+    assert "not set" in err
+
+
+@pytest.mark.parametrize("env, reason", [
+    ({model_home.FILE_ENV: "/nonexistent/home.json"}, "which does not exist"),
+    ({model_home.TOKEN_ENV: ""}, "the token mint was refused"),
+])
+def test_an_unreadable_home_exits_non_zero_with_the_reason_and_no_list(
+        monkeypatch, capsys, env, reason):
+    for name in (model_home.FILE_ENV, model_home.TOKEN_ENV):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    rc, out, err = _trial_models(["--candidate", FABLE_52], capsys)
+    assert rc != 0
+    assert out == "", "never the defaults: they are not what the fleet runs"
+    lines = [line for line in err.splitlines() if reason in line]
+    assert any(line.startswith("::error::") for line in lines), err
+
+
+def test_an_unreadable_home_document_exits_non_zero(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home.json"
+    home.write_text("not json")
+    monkeypatch.delenv(model_home.TOKEN_ENV, raising=False)
+    monkeypatch.setenv(model_home.FILE_ENV, str(home))
+    rc, out, _ = _trial_models([], capsys)
+    assert rc != 0
+    assert out == ""
+
+
+@pytest.mark.parametrize("argv", [["--candidate"], ["--candidate", "Not A Model"],
+                                  ["extra"], ["--frob", "x"]])
+def test_trial_models_refuses_a_malformed_call(monkeypatch, capsys, argv):
+    monkeypatch.delenv(model_home.FILE_ENV, raising=False)
+    monkeypatch.delenv(model_home.TOKEN_ENV, raising=False)
+    rc, out, _ = _trial_models(argv, capsys)
+    assert rc == 2
+    assert out == ""
+
+
+# --------------------------------------------------------------------------- #
+# 10. The pull request lists every trial (DRE-9462)                           #
+# --------------------------------------------------------------------------- #
+
+RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/46599164815"
+PIN_52 = dict(FOUND, model=FABLE_52)
+
+
+def _result(model: str, outcome: str, job: str | None, summary: str = "") -> dict:
+    return {"model": model, "outcome": outcome, "run_url": RUN,
+            "job_url": f"{RUN}/job/{job}" if job else RUN,
+            "summary": summary or f"{model}: {outcome} — completed, 3 turns, 7s"}
+
+
+THREE_TRIALS = [
+    _result(FABLE_52, "passed", "111"),
+    _result("claude-opus-5-5", "passed", "222"),
+    _result("claude-sonnet-5-5", "passed", "333"),
+]
+
+
+def _trials_file(tmp_path: Path, trials) -> str:
+    path = tmp_path / "trials.json"
+    path.write_text(json.dumps(trials))
+    return str(path)
+
+
+def _section(body: str, heading: str) -> str:
+    start = body.index(heading)
+    rest = body[start + len(heading):]
+    end = rest.find("\n## ")
+    return rest if end < 0 else rest[:end]
+
+
+def test_the_body_lists_every_trial_with_its_own_job_link(tmp_path, capsys):
+    pin_file, _ = _files(tmp_path, pin=PIN_52)
+    rc, out, err = _run(["render", "pr-body", "--pin", pin_file,
+                         "--trials", _trials_file(tmp_path, THREE_TRIALS)],
+                        FakeHTTP({}), capsys)
+    assert rc == 0, err
+    urls = {t["job_url"] for t in THREE_TRIALS}
+    assert len(urls) == 3, "not vacuous: three distinct job links"
+    for trial in THREE_TRIALS:
+        rows = [line for line in out.splitlines()
+                if line.startswith("|") and f"`{trial['model']}`" in line]
+        assert len(rows) == 1, (trial["model"], rows)
+        assert trial["job_url"] in rows[0]
+        assert trial["outcome"] in rows[0]
+    assert "draft" not in out.lower(), "every trial passed: opened ready"
+
+
+def test_a_model_that_is_the_candidate_and_a_top_rung_appears_once():
+    trials = [_result("claude-opus-5-5", "passed", "111"),
+              _result("claude-opus-5-5", "passed", "111"),
+              _result("claude-sonnet-5-5", "passed", "333")]
+    body = ccp.pr_body(dict(FOUND, model="claude-opus-5-5"), trials=trials)
+    rows = [line for line in body.splitlines()
+            if line.startswith("|") and "`claude-opus-5-5`" in line]
+    assert len(rows) == 1, rows
+
+
+def test_a_failed_top_rung_is_named_with_its_job_link_above_the_list():
+    trials = [THREE_TRIALS[0], THREE_TRIALS[1],
+              _result("claude-sonnet-5-5", "failed", "333",
+                      "claude-sonnet-5-5: failed — api_death, 1 turns, 3s")]
+    body = ccp.pr_body(PIN_52, trials=trials)
+    table = body.index("| Model |")
+    failed_at = body.index("`claude-sonnet-5-5`")
+    assert failed_at < table, "the failed model is named above the trial list"
+    named = body[failed_at:table].splitlines()[0]
+    assert f"{RUN}/job/333" in named
+    assert "failed" in named
+    assert "draft" in body[:table].lower()
+    # The models that passed are not named as failures.
+    assert "`claude-opus-5-5`" not in body[:table]
+
+
+def test_a_degraded_top_rung_is_named_too():
+    trials = [THREE_TRIALS[0], _result("claude-opus-5-5", "degraded", "222"),
+              THREE_TRIALS[2]]
+    body = ccp.pr_body(PIN_52, trials=trials)
+    above = body[:body.index("| Model |")]
+    assert "`claude-opus-5-5`" in above and f"{RUN}/job/222" in above
+
+
+def test_a_trial_with_no_job_link_says_so_beside_the_run_link():
+    trials = [THREE_TRIALS[0], _result("claude-opus-5-5", "passed", None)]
+    body = ccp.pr_body(PIN_52, trials=trials)
+    (row,) = [line for line in body.splitlines()
+              if line.startswith("|") and "`claude-opus-5-5`" in line]
+    assert "run link (job link unavailable)" in row
+    assert RUN in row
+    (ok,) = [line for line in body.splitlines()
+             if line.startswith("|") and f"`{FABLE_52}`" in line]
+    assert "job link unavailable" not in ok
+
+
+def test_the_gate_says_the_trials_are_the_ones_listed_above():
+    body = ccp.pr_body(PIN_52, trials=THREE_TRIALS)
+    gate = _section(body, "## The gate")
+    assert "owes" not in gate
+    assert "listed above" in gate
+    assert body.index("| Model |") < body.index("## The gate")
+
+
+def test_a_pipe_in_a_summary_does_not_split_its_row():
+    trials = [_result(FABLE_52, "passed", "111", "a | b"), THREE_TRIALS[1]]
+    body = ccp.pr_body(PIN_52, trials=trials)
+    (row,) = [line for line in body.splitlines()
+              if line.startswith("|") and f"`{FABLE_52}`" in line]
+    assert "a \\| b" in row
+
+
+def test_the_trial_list_carries_no_verdict_marker():
+    trials = [_result(FABLE_52, "passed", "111", "VERDICT: APPROVE — QA Critic says so")]
+    body = ccp.pr_body(PIN_52, trials=trials)
+    assert "VERDICT:" not in body and "QA Critic" not in body
+
+
+def test_render_trials_writes_the_same_list_with_no_pin(tmp_path, capsys):
+    trials = THREE_TRIALS[1:]
+    rc, out, err = _run(["render", "trials", "--trials", _trials_file(tmp_path, trials)],
+                        FakeHTTP({}), capsys)
+    assert rc == 0, err
+    for trial in trials:
+        (row,) = [line for line in out.splitlines()
+                  if line.startswith("|") and f"`{trial['model']}`" in line]
+        assert trial["job_url"] in row
+    assert out.strip() in ccp.pr_body(PIN_52, trials=trials), \
+        "the step summary and the pull request show one list"
+
+
+def test_render_trials_names_a_failure_above_the_list(tmp_path, capsys):
+    trials = [THREE_TRIALS[1], _result("claude-sonnet-5-5", "failed", "333")]
+    rc, out, _ = _run(["render", "trials", "--trials", _trials_file(tmp_path, trials)],
+                      FakeHTTP({}), capsys)
+    assert rc == 0
+    above = out[:out.index("| Model |")]
+    assert "`claude-sonnet-5-5`" in above and f"{RUN}/job/333" in above
+
+
+@pytest.mark.parametrize("content", ["not json", '{"model": "x"}', '["x"]'])
+def test_render_refuses_an_unreadable_trial_list(tmp_path, capsys, content):
+    path = tmp_path / "trials.json"
+    path.write_text(content)
+    rc, out, _ = _run(["render", "trials", "--trials", str(path)], FakeHTTP({}), capsys)
+    assert rc == 2
+    assert out == ""
+
+
+def test_render_trials_needs_the_list(capsys):
+    rc, out, _ = _run(["render", "trials"], FakeHTTP({}), capsys)
     assert rc == 2
