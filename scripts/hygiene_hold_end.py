@@ -93,6 +93,8 @@ class Hold(NamedTuple):
 # --------------------------------------------------------------------------- #
 
 
+# `_when` and `_pt` are deliberate copies of `hold_waits`' private helpers,
+# kept in step with them: the lane reads the times that module reads.
 def _when(value: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat((value or "").replace("Z", "+00:00"))
@@ -137,18 +139,24 @@ def _stay(card: dict, lane: str) -> datetime | None:
 
 def notice_hold(card: dict, lane: str, me: str | None) -> Hold | None:
     """The card's newest blocker notice for its current stay, unless a
-    `wait ended:` line ended it."""
+    `wait ended:` line ended it. A newer notice of the stay the lane cannot
+    read leaves it unjudged: `hold_waits` lists that one, and an end line
+    would end it too."""
     since = _stay(card, lane)
-    newest = None
+    newest = unreadable = None
     for n in _comments(card):
         r = hold_waits.receipt_of(n, card)
-        if (r is None or r.kind != NOTICE or r.group == hold_waits.UNREADABLE
-                or r.lane != lane or not r.held or not _ours(n, me)):
+        if r is None or r.kind != NOTICE or r.lane != lane:
             continue
         if since is not None and r.at <= since:
             continue
-        newest = r
-    if newest is None or _ended(card, NOTICE, newest.at, me):
+        if r.group == hold_waits.UNREADABLE:
+            unreadable = r
+        elif r.held and _ours(n, me):
+            newest = r
+    if newest is None or (unreadable is not None and unreadable.at > newest.at):
+        return None
+    if _ended(card, NOTICE, newest.at, me):
         return None
     return Hold(card, lane, NOTICE, newest.at, held=newest.held)
 
