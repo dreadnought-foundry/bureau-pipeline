@@ -4,7 +4,9 @@ Two halves, because either alone passes while the other drifts:
 
 1. THE SELECTIONS. The field paths `bureau_read` requires of every door node
    are derived here from the GraphQL text `reconcile.py` actually SENDS —
-   `_fetch_active_cards`, the Backlog read, and `merge_sweep_gate.QUERY` — so a
+   `_fetch_active_cards`, the Backlog read (the read door's copy since
+   DRE-9308), the live re-check of one Queued card (`_live_queued_card`, the
+   Backlog read's one-card query at `d8ae3bc`), and `merge_sweep_gate.QUERY` — so a
    field added to one of those queries tomorrow fails this file until the
    door's contract carries it too. A reader whose field the door does not
    serve would read `None` and decide on it: the `children(first: 1)` "no
@@ -125,7 +127,9 @@ def _merge(*trees: dict) -> dict:
 
 ACTIVE = _node_selection(_captured(reconcile._fetch_active_cards, ("In Progress",)))
 BACKLOG = _node_selection(_captured(reconcile._fetch_backlog_linear, None))
-BACKLOG_ONE = _node_selection(_captured(reconcile._fetch_backlog_linear, ["DRE-1"]))
+#: The live re-check's read of one card, which keeps the selection the Backlog
+#: read sent for one card at `d8ae3bc` (DRE-9308).
+BACKLOG_ONE = _node_selection(_captured(reconcile._live_queued_card, "DRE-1"))
 
 
 def test_the_parser_reads_a_selection():
@@ -140,7 +144,10 @@ def test_the_door_carries_every_field_the_board_read_selects():
 def test_the_door_carries_every_field_the_backlog_read_selects():
     door = {**bureau_read.CARD_FIELDS, **bureau_read.RELATION_FIELDS}
     assert _merge(door, BACKLOG) == door
-    assert BACKLOG_ONE == BACKLOG  # the merge path's read is the same shape
+    assert _merge(door, BACKLOG_ONE) == door
+    # The live re-check is the Backlog read's shape without the two stamps
+    # only the shadow comparison reads.
+    assert BACKLOG_ONE == {k: v for k, v in BACKLOG.items() if k not in ("updatedAt", "state")}
 
 
 def test_the_door_serves_no_field_neither_read_selects():

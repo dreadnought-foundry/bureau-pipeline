@@ -168,6 +168,7 @@ import dead_run  # noqa: E402 — ONE source for the dead-run tags and cap
 import dedupe_dispatch  # noqa: E402 — ONE parse of the `bureau-card:` job name (DRE-4830)
 import dependabot_card  # noqa: E402 — ONE join between a dependabot PR and its card (DRE-3665)
 import dependency_cycle  # noqa: E402 — DRE-3539: the loop across the epic and card gates
+import door_reads  # noqa: E402 — DRE-9308: the read door's Linear copies, the sweep's fallback
 # DRE-3262: ONE grammar for "the rescue could not push and the work is in an
 # artifact" — written by the failing run's last step, read back here.
 import deliver_rescue  # noqa: E402
@@ -2061,6 +2062,13 @@ DOOR_MAX_AGES: dict[str, int] = {
     # `_door_busy_threads`: the same bound as the work-lanes board whose
     # windows it completes.
     "busy-threads": 120,
+    # `report_intake_blockers` (DRE-9308): the cards that could be blocked,
+    # and the blockers' titles; it only ever posts a notice.
+    "intake-blockers": 300,
+    "intake-blocker-titles": 300,
+    # `_redispatch_epic_start` (DRE-9308): the epic a missed activation is
+    # dispatched for.
+    "epic-start": 120,
 }
 
 
@@ -2325,8 +2333,28 @@ def carry_epics_out_of_todo() -> None:
               f"{in_todo} card(s) in {epic_todo_gate.TODO}")
 
 
+#: The sweep's own paged board read: `_fetch_active_cards`' query, and the
+#: stranded watchdog's (`_unrouted_watchdog_cards`).
+_ACTIVE_CARDS_QUERY = """query($states: [String!]!, $after: String) {
+           issues(first: 100, after: $after, filter: {
+             team: {key: {eq: "DRE"}},
+             state: {name: {in: $states}}
+           }) { nodes {
+             id identifier title description createdAt updatedAt priority
+             state { name } labels { nodes { name } }
+             children(first: 1) { nodes { id } }
+             %s
+           } pageInfo { hasNextPage endCursor } } }""" % linear_ops.COMMENT_WINDOW_GQL
+
+
 def _fetch_active_cards(states: tuple[str, ...]) -> list[dict]:
-    """The paged board read itself. `linear_ops.COMMENT_WINDOW_GQL` is inline —
+    """The paged board read itself, for a lane outside the sweep's door groups
+    and nothing else (DRE-9308): `active_cards` calls it for a lane outside
+    `BOARD_READ_LANES` in every mode (Green Light), and for one outside
+    `SWEPT_LANES` in `on` (Triage) — lanes the door is never asked for. The
+    sweep's other board reads of Linear are `_linear_board`'s.
+
+    `linear_ops.COMMENT_WINDOW_GQL` is inline —
     the shape backlog_children already uses — so every reader downstream gets
     the bodies with the card instead of buying them one request at a time
     (DRE-2929).
@@ -2343,19 +2371,19 @@ def _fetch_active_cards(states: tuple[str, ...]) -> list[dict]:
     that takes an identifier — a receipt count, a clock, an epic's thread with
     its authors — is then served from this read instead of buying the same
     comments again, one request per card."""
-    cards = linear_ops.gql_paged(
-        """query($states: [String!]!, $after: String) {
-           issues(first: 100, after: $after, filter: {
-             team: {key: {eq: "DRE"}},
-             state: {name: {in: $states}}
-           }) { nodes {
-             id identifier title description createdAt updatedAt priority
-             state { name } labels { nodes { name } }
-             children(first: 1) { nodes { id } }
-             %s
-           } pageInfo { hasNextPage endCursor } } }""" % linear_ops.COMMENT_WINDOW_GQL,
-        {"states": list(states)},
-    )
+    cards = linear_ops.gql_paged(_ACTIVE_CARDS_QUERY, {"states": list(states)})
+    for card in cards:
+        linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
+    return cards
+
+
+def _linear_board(lanes) -> list[dict]:
+    """Every card in `lanes`, the whole team's, from Linear through the read
+    door's copy (`door_reads.linear_board`, DRE-9308): the sweep's board read
+    in `off` and `shadow`, and the one its door reads fall back to. Every
+    card's window goes to the pass cache, as `_fetch_active_cards` hands its
+    own (DRE-3236)."""
+    cards = door_reads.linear_board(list(lanes), lops=linear_ops)
     for card in cards:
         linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
     return cards
@@ -2395,7 +2423,7 @@ def active_cards(states: tuple[str, ...] = SWEEP_STATES) -> list[dict]:
         if _swept_cards is None:
             if bureau_read.mode() == "shadow":
                 _shadow_board()
-            _swept_cards = _fetch_active_cards(BOARD_READ_LANES)
+            _swept_cards = _linear_board(BOARD_READ_LANES)
             if bureau_read.mode() == "shadow":
                 _shadow_compare_board(_swept_cards)
         return [card for card in _swept_cards if card["state"]["name"] in wanted]
@@ -2442,7 +2470,7 @@ def _door_work_cards() -> list[dict]:
             _door_hold.append(e.reason)
             raise BoardHeld(e.reason) from e
         print(f"read-door: board unknown ({e}) — read from Linear this pass")
-        _swept_cards = _fetch_active_cards(BOARD_READ_LANES)
+        _swept_cards = _linear_board(BOARD_READ_LANES)
         if _linear_lane_cards is None and DOOR_LINEAR_LANES not in _fleet_lane_cards:
             _linear_lane_cards = [c for c in _swept_cards
                                   if c["state"]["name"] in DOOR_LINEAR_LANES]
@@ -2552,7 +2580,7 @@ def _fleet_or_linear(lanes: tuple[str, ...], label: str) -> list[dict]:
         # Linear read: it is named here (DRE-8796).
         bureau_read.note_fallback("board", bureau_read.disabled_reason() or "unavailable")
     if cards is None:
-        cards = _fetch_active_cards(lanes)
+        cards = _linear_board(lanes)
     _fleet_lane_cards[lanes] = cards
     return cards
 
@@ -2601,7 +2629,7 @@ def _door_retiring_cards() -> list[dict]:
             # Linear read: it is named here, once it is sure to be made
             # (DRE-8796) — a held bucket above is a skip, not a fallback.
             bureau_read.note_fallback("board", stopped)
-        cards = _fetch_active_cards(RETIRING_LANES)
+        cards = _linear_board(RETIRING_LANES)
     _fleet_lane_cards[RETIRING_LANES] = cards
     return cards
 
@@ -2722,19 +2750,28 @@ def _watchdog_cards() -> list[dict]:
     Every decision about one of them is made on Linear's card alone; the door's
     cards and Linear's are never mixed in one decision. Cost: that one read per
     `on` pass, and only when the door served (a door that fell back already
-    read the whole board from Linear).
+    read the whole board from Linear). That read is `_unrouted_watchdog_cards`.
     """
     cards = active_cards(WATCHDOG_LANES)
     if bureau_read.mode() != "on" or not _door_wip[0]:
         return cards
     seen = {c["identifier"] for c in cards}
-    off_map = []
-    for c in _fetch_active_cards(WATCHDOG_LANES):
-        slug = card_repo(c)
-        if c["identifier"] in seen or (slug is not None and slug in validate_card.VALID_SLUGS):
-            continue
-        off_map.append(c)
-    return cards + off_map
+    return cards + [c for c in _unrouted_watchdog_cards() if c["identifier"] not in seen]
+
+
+def _unrouted_watchdog_cards() -> list[dict]:
+    """The cards in `WATCHDOG_LANES` no repo can route — no `repo:` label, or
+    a slug off this sweep's map — read from Linear (DRE-9308).
+
+    The door stores no card without a `repo:` label (design D1) and serves
+    this repo's work lanes alone, so this read stays on Linear, under a name
+    of its own, and never through `door_reads`: it is `_fetch_active_cards`'
+    query over those lanes, every card's window handed to the pass cache."""
+    cards = linear_ops.gql_paged(_ACTIVE_CARDS_QUERY, {"states": list(WATCHDOG_LANES)})
+    for card in cards:
+        linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
+    return [c for c in cards
+            if (slug := card_repo(c)) is None or slug not in validate_card.VALID_SLUGS]
 
 
 def _pt(iso: str) -> str:
@@ -4808,9 +4845,11 @@ def advance_urgent_intake() -> set[str]:
 # epics, and nowhere else.
 #
 # COST: nothing on a pass with an empty Intake or nothing in a work lane — both
-# answered off the one board read the pass already made. Otherwise ONE paged
-# read of the cards that could be blocked, relations inline; each target's
-# thread comes off the pass's cache, read whole only when it is past the window.
+# answered off the one board read the pass already made. Otherwise one board
+# read of the cards that could be blocked, relations inline, and one cards read
+# of the blockers' titles, each the read door's first and its Linear copy's on
+# fallback (DRE-9308); each target's thread comes off the pass's cache, read
+# whole only when it is past the window.
 
 # Opens the notice and every run-log line, and keys "once": a notice carries
 # `<opener>: <blocker> holds up <blocked>` on its first line, and the sweep
@@ -4831,31 +4870,11 @@ _INTAKE_BLOCKER_KEY = re.compile(
     rf"{re.escape(INTAKE_BLOCKER_OPENER)}: (DRE-\d+) holds up (DRE-\d+)(?!\d)"
 )
 
-# The cards that could be blocked, read with their relations and their epic.
-# The filter is the rule — the work lanes, or Backlog under a running epic —
-# narrowed to this repo's label the way the idle check's `IDLE_QUERY` is, so
-# the read is this repo's work and not the team's (one page, not several). The
-# sweep checks all three again on what comes back, so a looser answer never
-# widens it. Like the idle check, it does not see a card routed only by the
-# deprecated `**Repo:**` stamp.
-_INTAKE_BLOCKED_QUERY = """query($needle: String!, $states: [String!]!, $epicStates: [String!]!,
-         $after: String) {
-  issues(first: 100, after: $after, filter: {
-    team: {key: {eq: "DRE"}},
-    labels: {name: {containsIgnoreCase: $needle}},
-    or: [
-      {state: {name: {in: $states}}},
-      {""" + QUEUE_STATE_FILTER + """, parent: {state: {name: {in: $epicStates}}}}
-    ]
-  }) { nodes {
-    id identifier title description
-    state { name } labels { nodes { name } }
-    parent { identifier title state { name } }
-    inverseRelations(first: %d) {
-      pageInfo { hasNextPage endCursor }
-      nodes { type issue { identifier title state { name } } }
-    }
-  } pageInfo { hasNextPage endCursor } } }"""  # % INVERSE_PAGE, defined further down
+#: The lanes a card that could be blocked sits in: the work lanes, or the
+#: queue under a running epic. One board read of them, relations inline — the
+#: door's at `scope=repo`, or Linear's whole team's through the copy — and the
+#: sweep checks the rule and the repo again on every card (`intake_blocker_pairs`).
+INTAKE_BLOCKED_READ_LANES = tuple(dict.fromkeys(INTAKE_BLOCKED_LANES + QUEUE_LANES))
 
 
 def _in_flow(card: dict) -> bool:
@@ -4979,13 +4998,8 @@ def report_intake_blockers() -> list[tuple[str, str]]:
               f"{len(intake)} in Intake, {len(working)} in "
               f"{', '.join(INTAKE_BLOCKED_LANES)}, so nothing was read")
         return []
-    cards = linear_ops.gql_paged(
-        _INTAKE_BLOCKED_QUERY % INVERSE_PAGE,
-        {"needle": REPO_SLUG, "states": list(INTAKE_BLOCKED_LANES),
-         "epicStates": list(EPIC_ACTIVE_STATES)},
-    )
-    complete_inverse_relations(cards)
-    pairs = intake_blocker_pairs(cards)
+    cards = _intake_blocked_cards()
+    pairs = _titled(intake_blocker_pairs(cards))
     said: dict[str, set[tuple[str, str]]] = {}
     for blocker, blocked in pairs:
         stop, work = blocker["identifier"], blocked["identifier"]
@@ -5015,6 +5029,55 @@ def report_intake_blockers() -> list[tuple[str, str]]:
     print(f"{tag}: {len(pairs)} pair(s) of an Intake card holding up work in flow "
           f"across {len(cards)} card(s) read — nothing moved, nothing labeled")
     return [(b["identifier"], w["identifier"]) for b, w in pairs]
+
+
+def _intake_door_read(decision: str, read, *args, **kwargs):
+    """The nodes of one door read for the Intake blocker report in `on`, or
+    None when the door could not answer — the caller then reads the Linear
+    copy. `linear-hold` raises BoardHeld: the phase is skipped this pass and
+    Linear is not asked (item 34). `off` and `shadow` ask the door nothing."""
+    if bureau_read.mode() != "on":
+        return None
+    try:
+        read = _door_asked(decision, read, *args, **kwargs)
+    except bureau_read.ReadUnknown as e:
+        if e.skip:
+            raise BoardHeld(e.reason) from e
+        print(f"read-door: {decision} unknown ({e}) — read from Linear this pass")
+        return None
+    return list(read.nodes)
+
+
+def _intake_blocked_cards() -> list[dict]:
+    """The cards that could be blocked, with their relations read to the end
+    (DRE-9308): the door's board of `INTAKE_BLOCKED_READ_LANES` at
+    `scope=repo`, its single relation page completed from Linear
+    (`complete_inverse_relations`), else the Linear copy of the same lanes,
+    the whole team's, which reads a full page to the end itself."""
+    cards = _intake_door_read("intake-blockers", bureau_read.board,
+                              INTAKE_BLOCKED_READ_LANES, scope="repo", relations=True)
+    if cards is None:
+        # One comment a card: the report reads relations and labels alone.
+        return door_reads.linear_board(INTAKE_BLOCKED_READ_LANES, comments=1,
+                                       relations=True, lops=linear_ops)
+    complete_inverse_relations(cards)
+    return cards
+
+
+def _titled(pairs: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
+    """`pairs` with each blocker's title, off ONE cards read of the blockers —
+    the door's first, else the Linear copy's (DRE-9308). A relation names a
+    blocker by identifier and lane alone, and the notice names it by title."""
+    blockers = sorted({b["identifier"] for b, _ in pairs}, key=_card_number)
+    if not blockers:
+        return pairs
+    nodes = _intake_door_read("intake-blocker-titles", bureau_read.cards, blockers,
+                              relations=False)
+    if nodes is None:
+        nodes = door_reads.linear_cards(blockers, lops=linear_ops)
+    titles = {n.get("identifier"): n.get("title") for n in nodes}
+    return [({**b, "title": titles.get(b["identifier"]) or b.get("title")}, w)
+            for b, w in pairs]
 
 
 # --- branch ownership: ONE definition, three named questions (DRE-2426) ------
@@ -5118,16 +5181,15 @@ def card_parked_for_human(identifier: str) -> bool:
 
     In `BUREAU_READ=on` the read is the door's first (DRE-8907): the same
     state, labels and fifty-comment window, at most `parked-check` old. An
-    UNKNOWN reads Linear as before, and a Linear failure is still parked."""
+    UNKNOWN, and `off` and `shadow`, read the door's Linear copy
+    (`door_reads.linear_cards`, DRE-9308), and a Linear failure is still
+    parked."""
     issue = _door_card("parked-check", identifier, comments=linear_ops.COMMENT_WINDOW)
     if issue is None:
         try:
-            issue = linear_ops.gql(
-                """query($id: String!) { issue(id: $id) {
-                     state { name } labels { nodes { name } } %s } }"""
-                % linear_ops.COMMENT_WINDOW_GQL,
-                {"id": identifier},
-            )["issue"] or {}
+            # The copy's window is the same fifty newest comments.
+            found = door_reads.linear_cards([identifier], lops=linear_ops)
+            issue = found[0] if found else {}
         except Exception as e:  # noqa: BLE001 — any Linear/transport error -> fail safe
             print(f"park-gate: could not read {identifier}: {e} — skipping dispatch")
             return True
@@ -6939,7 +7001,7 @@ def complete_inverse_relations(cards: list[dict]) -> None:
 
 
 def backlog_children(
-    only: list[str] | None = None, *, from_linear: bool = False, stamped: bool = False,
+    only: list[str] | None = None, *, from_linear: bool = False,
 ) -> list[dict]:
     """EVERY Queued card, not the first page of them (DRE-2681).
 
@@ -6974,11 +7036,17 @@ def backlog_children(
     the door marks unknown (`hasNextPage`) is read to its end LIVE, as Linear's
     own full page is. In `shadow` the door is read first and compared.
 
-    `from_linear` is the Linear read itself, whatever the mode — the fallback,
-    the shadow's comparand and the live re-check all ask for it. `stamped`
-    adds `updatedAt` and the lane, which only the shadow comparison reads (they
-    are what tell `door-older` from `same-stamp-different-value`): the same
-    request, two more scalars, and `off` never asks for them.
+    `from_linear` is the Linear read itself, whatever the mode — the fallback
+    and the shadow's comparand ask for it. It reads through the read door's
+    Linear copies (DRE-9308): `door_reads.linear_board` of `QUEUE_LANES` for
+    the whole queue, `door_reads.linear_cards` for a named set, in one
+    request, never a paged read of the whole queue. Either answer is kept to
+    the cards in `QUEUE_LANES`, as the door's is, and carries `updatedAt` and
+    the lane, which the shadow comparison reads. A full relation page the copy
+    has already read to the end, to `complete_inverse_relations`' own bound,
+    so that is not asked a second time — the door's single page still is
+    (`_door_backlog_children`). The live re-check of one card before a write
+    is not this read: it is `_live_queued_card`'s.
     """
     if only is not None and not only:
         return []
@@ -6990,42 +7058,61 @@ def backlog_children(
             return _door_backlog_children(only)
         if mode == "shadow":
             door = _shadow_backlog(only)
-            cards = backlog_children(only, from_linear=True, stamped=True)
+            cards = _fetch_backlog_linear(only)
             if door is not None:
                 _shadow_compare_backlog(door, cards)
             return cards
-    numbers = [int(ident.split("-")[1]) for ident in (only or ())]
-    scope = "number: {in: $numbers}," if only is not None else ""
-    declared = ", $numbers: [Float!]" if only is not None else ""
-    cards = linear_ops.gql_paged(
-        """query($after: String%s) {
+    if only is not None:
+        cards = door_reads.linear_cards(only, relations=True, lops=linear_ops)
+    else:
+        cards = door_reads.linear_board(QUEUE_LANES, relations=True, lops=linear_ops)
+    cards = [c for c in cards if (c.get("state") or {}).get("name") in QUEUE_LANES]
+    for card in cards:
+        linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
+    return cards
+
+
+def _fetch_backlog_linear(only: list[str] | None) -> list[dict]:
+    """`backlog_children`'s Linear read, whatever the mode."""
+    return backlog_children(only, from_linear=True)
+
+
+#: The live re-check's read of one Queued card: the query `backlog_children`
+#: sent for `only=[<card>]` before DRE-9308 moved it onto the read door's
+#: copies, the same selection and the Queued filter.
+_LIVE_QUEUED_QUERY = """query($after: String, $numbers: [Float!]) {
            issues(first: 100, after: $after, filter: {
              team: {key: {eq: "DRE"}},
-             %s
+             number: {in: $numbers},
              %s
            }) { nodes {
-             id identifier title description createdAt priority%s
+             id identifier title description createdAt priority
              parent { identifier state { name } }
              children(first: 1) { nodes { id } }
              labels { nodes { name } }
              %s
              %s
            } pageInfo { hasNextPage endCursor } } }""" % (
-            declared, scope, QUEUE_STATE_FILTER,
-            " updatedAt state { name }" if stamped else "",
-            linear_ops.COMMENT_WINDOW_GQL, INVERSE_RELATIONS_GQL,
-        ),
-        {"numbers": numbers} if only is not None else None,
-    )
+    QUEUE_STATE_FILTER, linear_ops.COMMENT_WINDOW_GQL, INVERSE_RELATIONS_GQL)
+
+
+def _live_queued_card(identifier: str) -> list[dict]:
+    """`identifier` as Linear holds it NOW, if it is still Queued — `[card]`,
+    or `[]` when it is not (DRE-9308).
+
+    The live re-check a promotion (`live_promotion_refusal`), a prose-claim
+    refusal (`fresh_undeclared_claims`) and an agent-blocker resolve decide
+    their write on, in every mode. The console's store trails Linear by its
+    sync, so this read stays on Linear and never reads through `door_reads`:
+    a door answer can never stand in for it. ONE request, plus a relation
+    top-up only for a card past twenty relations; the window goes to the pass
+    cache, as the board read's does."""
+    cards = linear_ops.gql_paged(_LIVE_QUEUED_QUERY,
+                                 {"numbers": [int(identifier.split("-")[1])]})
     for card in cards:
         linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
     complete_inverse_relations(cards)
     return cards
-
-
-def _fetch_backlog_linear(only: list[str] | None, *, stamped: bool = False) -> list[dict]:
-    """`backlog_children`'s Linear read, whatever the mode."""
-    return backlog_children(only, from_linear=True, stamped=stamped)
 
 
 def _door_backlog_children(only: list[str] | None) -> list[dict]:
@@ -7077,9 +7164,8 @@ def live_promotion_refusal(card: dict, bodies: list[str]) -> tuple[dict | None, 
     """Read `card`'s promotion predicate LIVE and say why it no longer passes.
 
     `(live, None)` when it still does; `(live-or-None, reason)` when it does
-    not. ONE request — `_fetch_backlog_linear`'s own query for this one card,
-    so the shape is the gate's shape — plus a relation top-up only for a card
-    past twenty relations. Everything the card-level gate decided on is asked
+    not. ONE request — `_live_queued_card`, the gate's shape for this one
+    card — plus a relation top-up only for a card past twenty relations. Everything the card-level gate decided on is asked
     again of the live card: the lane (the query filters to Queued), epic-ness,
     the hold label, the label set, the parent and its lane, the prose claims,
     the blockers with their CURRENT lanes, an agent-blocker, and the verdict.
@@ -7091,7 +7177,7 @@ def live_promotion_refusal(card: dict, bodies: list[str]) -> tuple[dict | None, 
     """
     ident = card["identifier"]
     try:
-        found = _fetch_backlog_linear([ident])
+        found = _live_queued_card(ident)
     except linear_ops.LinearRateLimited:
         raise  # the run's own exit code (DRE-2923), never one card's problem
     except linear_ops.LinearError as e:
@@ -7159,7 +7245,7 @@ def fresh_undeclared_claims(card: dict) -> tuple[set, str | None]:
     `(claims, None)` — the claims a FRESH read of the card still finds no
     `blocks` relation for, empty when it holds them all; `(set(), reason)`
     when there is no fresh answer to refuse on. ONE request, the gate's own
-    query for this one card (`_fetch_backlog_linear`), asked only of a card
+    query for this one card (`_live_queued_card`), asked only of a card
     the pass's board read would refuse, so a corroborated declaration costs
     nothing.
 
@@ -7175,7 +7261,7 @@ def fresh_undeclared_claims(card: dict) -> tuple[set, str | None]:
     """
     ident = card["identifier"]
     try:
-        found = _fetch_backlog_linear([ident])
+        found = _live_queued_card(ident)
     except linear_ops.LinearRateLimited:
         raise  # the run's own exit code (DRE-2923), never one card's problem
     except linear_ops.LinearError as e:
@@ -7533,15 +7619,10 @@ def _open_children(blocker: str) -> str:
     return ", ".join(named) or "none"
 
 
-#: The strict gate's read of a waiting epic's open blocker that is not an In
-#: Progress epic (DRE-7831): its title, to tell a PROOF card, and its parent,
-#: the epic that proof confirms. Its own single-issue read, never a widening
-#: of `EPIC_RECORD_GQL` or of `epic_cap.IN_MOTION_NODE`, which epic_cap's paged
-#: board read also selects.
-_BLOCKER_CARD_QUERY = """query($id: String!) { issue(id: $id) {
-         identifier title state { name }
-         parent { identifier state { name } }
-         } }"""
+#: What the strict gate takes off a waiting epic's open blocker that is not an
+#: In Progress epic (DRE-7831): its title, to tell a PROOF card, and its
+#: parent, the epic that proof confirms.
+_BLOCKER_CARD_FIELDS = ("identifier", "title", "state", "parent")
 
 
 def _blocker_card(identifier: str) -> dict | None:
@@ -7549,27 +7630,26 @@ def _blocker_card(identifier: str) -> dict | None:
     not be read, with the reason in `_blocker_card_gaps`. Isolated like
     `_blocker_epic`: an unreadable blocker holds the epics it blocks, and is
     never asked for twice in a pass. In `BUREAU_READ=on` the door is asked
-    first (DRE-8907) and the query's fields are taken off its node; an
-    UNKNOWN reads Linear as before."""
+    first (DRE-8907); an UNKNOWN, and `off` and `shadow`, read the door's
+    Linear copy (`door_reads.linear_cards`, DRE-9308). Either node is cut to
+    `_BLOCKER_CARD_FIELDS`."""
     if identifier in _blocker_cards:
         return _blocker_cards[identifier]
     if identifier in _blocker_card_gaps:
         return None
     node = _door_card("blocker-card", identifier)
-    if node is not None:
-        _blocker_cards[identifier] = {
-            key: node.get(key) for key in ("identifier", "title", "state", "parent")}
-        return _blocker_cards[identifier]
-    try:
-        issue = (linear_ops.gql(_BLOCKER_CARD_QUERY, {"id": identifier}) or {}).get("issue")
-    except Exception as e:  # noqa: BLE001 — the reason travels to the epic-gate line
-        _blocker_card_gaps[identifier] = str(e) or type(e).__name__
-        return None
-    if not issue:
-        _blocker_card_gaps[identifier] = "Linear returned no issue for it"
-        return None
-    _blocker_cards[identifier] = issue
-    return issue
+    if node is None:
+        try:
+            found = door_reads.linear_cards([identifier], lops=linear_ops)
+        except Exception as e:  # noqa: BLE001 — the reason travels to the epic-gate line
+            _blocker_card_gaps[identifier] = str(e) or type(e).__name__
+            return None
+        if not found:
+            _blocker_card_gaps[identifier] = "Linear returned no issue for it"
+            return None
+        node = found[0]
+    _blocker_cards[identifier] = {key: node.get(key) for key in _BLOCKER_CARD_FIELDS}
+    return _blocker_cards[identifier]
 
 
 def _proof_blocker(blocker: str) -> tuple[str | None, str | None]:
@@ -7909,8 +7989,12 @@ def advance_unblocked_epics(done_epic: str) -> None:
     `_return_epic_to_planning`, so both post the one receipt.
 
     In `BUREAU_READ=on` the dependents are the door's first (DRE-8907): its
-    `/dependents` nodes are exactly the cards `done_epic` blocks. An UNKNOWN
-    reads the forward relations from Linear as before.
+    `/dependents` nodes are exactly the cards `done_epic` blocks. An UNKNOWN,
+    and `off` and `shadow`, read the same set from the door's Linear copy
+    (`door_reads.linear_dependents`, DRE-9308). Before that, the fallback took
+    `issue` off the epic's forward relations — the epic itself, which Linear
+    puts there (`merge_sweep_gate.dependents`) — so this hook advanced nothing
+    off the door, and `return_waiting_epics` did it a pass later.
     """
     dependents = None
     if bureau_read.mode() == "on":
@@ -7922,24 +8006,11 @@ def advance_unblocked_epics(done_epic: str) -> None:
             dependents = {node["identifier"] for node in read.nodes}
     if dependents is None:
         try:
-            data = linear_ops.gql(
-                """query($id: String!) { issue(id: $id) {
-                     relations(first: 20) { nodes {
-                       type issue { identifier }
-                     } } } }""",
-                {"id": done_epic},
-            )
+            dependents = {node["identifier"]
+                          for node in door_reads.linear_dependents(done_epic, lops=linear_ops)}
         except Exception as e:  # noqa: BLE001 — fail safe
-            print(f"epic-advance: could not read forward relations for {done_epic}: {e}")
+            print(f"epic-advance: could not read the cards {done_epic} blocks: {e}")
             return
-        issue = (data or {}).get("issue")
-        if not issue:
-            return  # fail safe — nothing to advance
-        dependents = {
-            rel["issue"]["identifier"]
-            for rel in (issue.get("relations") or {}).get("nodes", [])
-            if rel["type"] == "blocks"
-        }
     for dep in sorted(dependents):
         if card_state(dep) not in QUEUE_LANES:
             continue  # idempotent: only ever advance a still-Backlog epic
@@ -9165,7 +9236,7 @@ def promote_ready(
                 print(f"{head} — not resolved this pass: blockers are resolved by the full sweep")
             else:
                 try:  # ONE live read in the gate's shape: decide on the card as it is NOW
-                    found = _fetch_backlog_linear([ident])
+                    found = _live_queued_card(ident)
                 except linear_ops.LinearRateLimited:
                     raise  # the run's own exit code (DRE-2923), never one card's problem
                 except linear_ops.LinearError as e:
@@ -9924,15 +9995,21 @@ def _confirm_epic_start(epic: dict, thread: list[dict], now: datetime) -> None:
 
 def _redispatch_epic_start(ident: str, waited: float) -> None:
     """Ask for the activate run the relay never fired, and post the receipt
-    only on a confirmed dispatch (the DRE-1254 false-receipt class)."""
-    try:
-        # The whole card, description included: `plan.yml` reads the epic's
-        # text off the dispatch payload, and `get_issue` does not select it.
-        card = (linear_ops.gql(plan_run.CARD_QUERY, {"id": ident}) or {}).get("issue")
-    except linear_ops.LinearError as e:
-        _read_failures.append(f"epic queue {ident}: {e}")
-        print(f"ERROR: tend_epic_queue: {ident}: {e}", file=sys.stderr)
-        return
+    only on a confirmed dispatch (the DRE-1254 false-receipt class).
+
+    The whole card, description included: `plan.yml` reads the epic's text
+    off the dispatch payload. In `BUREAU_READ=on` it is the door's first, at
+    most `epic-start` old; an UNKNOWN, and `off` and `shadow`, read the
+    door's Linear copy (`door_reads.linear_cards`, DRE-9308)."""
+    card = _door_card("epic-start", ident)
+    if card is None:
+        try:
+            found = door_reads.linear_cards([ident], lops=linear_ops)
+        except linear_ops.LinearError as e:
+            _read_failures.append(f"epic queue {ident}: {e}")
+            print(f"ERROR: tend_epic_queue: {ident}: {e}", file=sys.stderr)
+            return
+        card = found[0] if found else None
     if not card:
         _read_failures.append(f"epic queue {ident}: Linear returned no such card")
         print(f"ERROR: tend_epic_queue: {ident}: Linear returned no such card",
@@ -13679,7 +13756,8 @@ def _release_card(pr: dict, note: str) -> None:
     note is posted, naming the lane the card is in. Every other
     answer — no label, a bare label, `fix-dispute`, a spent stamp — releases
     exactly as before. In `BUREAU_READ=on` that one read is the door's first
-    (DRE-8907), and an UNKNOWN reads Linear as before."""
+    (DRE-8907); an UNKNOWN, and `off` and `shadow`, read the door's Linear
+    copy (`door_reads.linear_cards`, DRE-9308)."""
     card = branch_card(pr.get("headRefName") or "")
     if not card:
         return
@@ -13689,12 +13767,9 @@ def _release_card(pr: dict, note: str) -> None:
     try:
         issue = _door_card("release-card", card, comments=linear_ops.COMMENT_WINDOW)
         if issue is None:
-            issue = linear_ops.gql(
-                """query($id: String!) { issue(id: $id) {
-                     state { name } labels { nodes { name } } %s } }"""
-                % linear_ops.COMMENT_WINDOW_GQL,
-                {"id": card},
-            )["issue"] or {}
+            # The copy's window is the same fifty newest comments.
+            found = door_reads.linear_cards([card], lops=linear_ops)
+            issue = found[0] if found else {}
         reason = hold.reason_of(
             (issue.get("labels") or {}).get("nodes", []),
             card_comment_bodies(issue),
@@ -17174,8 +17249,30 @@ def _door_dependents(merged: str) -> dict | None:
         raise BoardHeld(e.reason) from e
 
 
+def _linear_merged_card(merged: str) -> dict | None:
+    """The merged card from the read door's Linear copies, rebuilt in
+    `merge_sweep_gate.QUERY`'s shape the way `merge_sweep_gate.door_card`
+    rebuilds the door's answer (DRE-9308) — or None when Linear returns no
+    such card.
+
+    Two copy reads: `door_reads.linear_cards` for its own lane and its
+    parent's identifier and lane, and `door_reads.linear_dependents`, with no
+    lanes, for every card it blocks, in any lane, as its forward relations
+    gave them. The rebuild is the door's own (`merge_sweep_gate.rebuild`):
+    the copy reads every dependent, so the relations say `hasNextPage` false,
+    and a relation page it could not read to the end raises — the caller
+    runs the whole pass."""
+    found = door_reads.linear_cards([merged], relations=False, lops=linear_ops)
+    if not found:
+        return None
+    return merge_sweep_gate.rebuild(
+        found[0], door_reads.linear_dependents(merged, lops=linear_ops))
+
+
 def merged_card_scope() -> MergeScope | None:
-    """The merged card's dependents and parent, off ONE read — or None.
+    """The merged card's dependents and parent, off one door read, else off
+    three Linear requests at least (`_linear_merged_card`: the card, its
+    relations, then its dependents) — or None.
 
     None means "run the whole pass": a pass with no merged card (the cron, the
     plan-activate hook), and — out loud — a merged card that cannot be read or
@@ -17186,10 +17283,13 @@ def merged_card_scope() -> MergeScope | None:
     succeed and deepens it (DRE-1921); `run()` exits 75 on it as it does for
     any other.
 
-    The read is `merge_sweep_gate.QUERY`, and the relation is read by
-    `merge_sweep_gate.dependents` — one reading of which side of a `blocks`
-    relation is the dependent, because getting it backwards here would make
-    every merge promote nothing, silently and permanently.
+    The card is the read door's first in `on` (`_door_dependents`); an
+    UNKNOWN, and `off` and `shadow`, read it from the door's Linear copies
+    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.QUERY`'s shape.
+    The relation is read by `merge_sweep_gate.dependents` — one reading of
+    which side of a `blocks` relation is the dependent, because getting it
+    backwards here would make every merge promote nothing, silently and
+    permanently.
     """
     merged = (os.environ.get("MERGED_CARD") or "").strip().upper()
     if not merged:
@@ -17206,7 +17306,7 @@ def merged_card_scope() -> MergeScope | None:
         card = None
     try:
         if card is None:
-            card = (linear_ops.gql(merge_sweep_gate.QUERY, {"id": merged}) or {}).get("issue")
+            card = _linear_merged_card(merged)
             if door_card is not None and card:
                 merge_sweep_gate.shadow_compare(merged, door_card, card)
     except linear_ops.LinearRateLimited:
@@ -17403,26 +17503,12 @@ OFF_RAIL_SKIPPED: dict[str, str] = {
 IN_MOTION_LANES = tuple(dict.fromkeys(SWEEP_STATES + WATCHDOG_LANES))
 IDLE_LANES = IN_MOTION_LANES + QUEUE_LANES
 
-#: The smallest Linear question that answers it: does a card of THIS repo sit
-#: in any of those lanes? One request, one bounded page, ids and label names.
-#:
-#: The label is matched the way ROUTING matches it, never as one exact string
-#: (the PR #687 critic). `card_repo` lowercases the label and drops an owner,
-#: so `repo:dreadnought-foundry/<slug>` and `repo:<Slug>` route here too; an
-#: exact `eq` read such a repo as idle and skipped its promotion. Linear's
-#: StringComparator has no case-blind `endsWith` (introspected 2026-10-02), so
-#: the query asks for any label CONTAINING the slug, case-blind — a superset of
-#: every routable spelling — and `sweep_idle` keeps the cards whose
-#: `card_repo` is exactly this repo (`agent-bureau` is a substring of
-#: `agent-bureau-demo`). A full page with more behind it and no card of ours on
-#: it is not proof of idle: it fails open to the full pass, never pages.
-IDLE_PAGE = 50
-IDLE_QUERY = """query($needle: String!, $states: [String!]!, $first: Int!) {
-           issues(first: $first, filter: {
-             team: {key: {eq: "DRE"}},
-             labels: {name: {containsIgnoreCase: $needle}},
-             state: {name: {in: $states}}
-           }) { nodes { id labels { nodes { name } } } pageInfo { hasNextPage } } }"""
+#: Off the door, the question is asked of the read door's Linear copy
+#: (DRE-9308): every card in those lanes, the whole team's, read to the end,
+#: and `sweep_idle` keeps the cards whose `card_repo` is exactly this repo —
+#: the label matched the way ROUTING matches it, never as one exact string
+#: (the PR #687 critic): `card_repo` lowercases the label and drops an owner,
+#: so `repo:dreadnought-foundry/<slug>` and `repo:<Slug>` route here too.
 
 
 def sweep_idle() -> str | None:
@@ -17431,16 +17517,18 @@ def sweep_idle() -> str | None:
     From the read door when it is `on` (no Linear request): this repo's cards
     in the work lanes, and its Queued cards not held for a human — a held
     card is never promoted — or held `wip-cap-held`, which the lift pass
-    releases on this pass (DRE-7755). Otherwise from Linear with
-    `IDLE_QUERY`, one request, where any of this repo's Queued cards counts
-    as promotable (the query cannot ask "not held" safely). So an idle pass
-    holds no card for the lift pass to lift, and skips it.
+    releases on this pass (DRE-7755). Otherwise from Linear through the door's
+    copy (`door_reads.linear_board` of `IDLE_LANES`, the whole team's,
+    DRE-9308), where any of this repo's cards in those lanes counts — a
+    Queued one as promotable — exactly as the one-page Linear check it
+    replaced counted them. So an idle pass holds no card for the lift pass to
+    lift, and skips it.
 
     An answer nobody could get is NOT idle: the pass runs in full, exactly as
     it did before this check existed. A card known only by the retired
     `**Repo:**` description stamp, with no `repo:` label, is invisible to the
-    Linear check — the relay routes on the label, so such a card is not
-    dispatched to this repo either.
+    check — the relay routes on the label, so such a card is not dispatched
+    to this repo either.
     """
     if MAX_WIP <= 0:
         return f"the WIP cap is {MAX_WIP}, so nothing here is built or promoted"
@@ -17469,24 +17557,15 @@ def sweep_idle() -> str | None:
             return ("no card of this repo is in motion or waiting to be promoted "
                     "(read from the door)")
     try:
-        data = linear_ops.gql(IDLE_QUERY, {"needle": REPO_SLUG,
-                                           "states": list(IDLE_LANES),
-                                           "first": IDLE_PAGE})
+        # One comment a card: the check reads labels alone.
+        nodes = door_reads.linear_board(IDLE_LANES, comments=1, lops=linear_ops)
     except linear_ops.LinearError as e:
         # Unknown is not idle. A rate limit included: the stop is armed now,
         # so the full pass sends nothing more and exits 75 exactly as it did
         # before this check existed (DRE-2923).
         print(f"idle: the check could not be read ({e}) — running the full pass")
         return None
-    issues = (data or {}).get("issues") or {}
-    nodes = issues.get("nodes") or []
     if any(card_repo(node) == REPO_SLUG for node in nodes):
-        return None
-    if (issues.get("pageInfo") or {}).get("hasNextPage", True):
-        # Every card on the page is another repo's, and there are more: ours
-        # could be on the next page. Unknown is not idle.
-        print(f"idle: the check's page held {len(nodes)} other repos' cards and "
-              "there are more — running the full pass")
         return None
     return (f"no card of repo:{REPO_SLUG} (any spelling routing accepts) is in "
             f"{', '.join(IDLE_LANES)}")

@@ -43,7 +43,8 @@ LINE = re.compile(
     r"^read-door: read decision=(?P<decision>\S+) verdict=(?P<verdict>FRESH|UNKNOWN) "
     r"age=(?P<age>\d+|-) max-age=(?P<max_age>\d+) reason=(?P<reason>\S+)$")
 
-#: The twelve decisions and their seconds, exactly as the card states them.
+#: The fifteen decisions and their seconds, exactly as the cards state them:
+#: DRE-8907's twelve, and the three reads DRE-9308 moved onto the door.
 TABLE = {
     "work-lanes": 120,
     "queue": 120,
@@ -57,6 +58,9 @@ TABLE = {
     "blocker-card": 120,
     "epic-dependents": 120,
     "busy-threads": 120,
+    "intake-blockers": 300,
+    "intake-blocker-titles": 300,
+    "epic-start": 120,
 }
 
 WORLD = (
@@ -140,7 +144,7 @@ def _max_ages(door: FakeDoor, endpoint: str) -> list[str]:
 # ── the table ───────────────────────────────────────────────────────────────
 
 
-def test_the_table_holds_exactly_the_twelve_decisions():
+def test_the_table_holds_exactly_the_fifteen_decisions():
     assert reconcile.DOOR_MAX_AGES == TABLE
 
 
@@ -272,8 +276,9 @@ def test_off_and_shadow_print_no_read_line_and_read_linear_as_before(monkeypatch
         reconcile._door_epic_threads(["DRE-1"])
         reconcile._unlanded_door_lanes(["DRE-1"])
     assert _lines(capsys.readouterr().out) == []
-    # The Linear board read the sweep always made, and nothing new.
-    assert linear.lanes() == [reconcile.BOARD_READ_LANES]
+    # The Linear board read the sweep always made, and the queue's, both
+    # through the read door's copy (DRE-9308), and nothing new.
+    assert linear.lanes() == [reconcile.BOARD_READ_LANES, reconcile.QUEUE_LANES]
     if mode == "shadow":  # the door IS asked in shadow — and still no line
         assert door.asked("/board")
     else:
@@ -286,7 +291,8 @@ def test_the_idle_check_off_and_shadow_prints_no_read_line(monkeypatch, linear, 
     with door_at(monkeypatch, *WORLD, mode=mode):
         reconcile.sweep_idle()
     assert _lines(capsys.readouterr().out) == []
-    assert [q for q, _ in linear.reads] == [" ".join(reconcile.IDLE_QUERY.split())]
+    # One read of the idle lanes, through the read door's copy (DRE-9308).
+    assert linear.lanes() == [reconcile.IDLE_LANES]
 
 
 def test_a_door_stopped_for_the_run_prints_no_read_line(monkeypatch, linear, capsys):

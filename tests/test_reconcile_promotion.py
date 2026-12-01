@@ -762,11 +762,15 @@ class _QueueBoard:
     def gql(self, query, variables=None):
         self.queries.append(query)
         found = _STATE_FILTER.search(query)
-        if "issues(" not in query or found is None:
+        states = (variables or {}).get("states")
+        if "issues(" not in query or (found is None and states is None):
             raise reconcile.linear_ops.LinearError(
                 f"unexpected query {' '.join(query.split())[:80]}")
-        kind, names = found.groups()
-        wanted = set(json.loads(names)) if kind == "in" else {json.loads(names)}
+        if found is None:  # the read door's copy, its lanes a variable (DRE-9308)
+            wanted = set(states)
+        else:
+            kind, names = found.groups()
+            wanted = set(json.loads(names)) if kind == "in" else {json.loads(names)}
         return {"issues": {
             "nodes": [c for i, c in self.cards.items() if self.lanes[i] in wanted],
             "pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -828,8 +832,11 @@ class TestTheSweepReadsBothQueueNames:
         the queue through all carry every name in `QUEUE_LANES`."""
         listed = json.dumps(list(lane_contract.QUEUE_LANES))
         assert reconcile.QUEUE_STATE_FILTER == f"state: {{name: {{in: {listed}}}}}"
-        assert reconcile.QUEUE_STATE_FILTER in reconcile._INTAKE_BLOCKED_QUERY
-        for lanes in (reconcile.EPIC_CLOSE_LANES, reconcile.IDLE_LANES):
+        # The live re-check keeps the filter; the Backlog and Intake blocker
+        # reads ask the read door's copy for the lanes (DRE-9308).
+        assert reconcile.QUEUE_STATE_FILTER in reconcile._LIVE_QUEUED_QUERY
+        for lanes in (reconcile.EPIC_CLOSE_LANES, reconcile.IDLE_LANES,
+                      reconcile.INTAKE_BLOCKED_READ_LANES):
             assert set(lane_contract.QUEUE_LANES) <= set(lanes)
         asked = []
         with patch.object(reconcile.bureau_read, "board",

@@ -75,8 +75,8 @@ _EPIC_LANES = list(mid_epic.EPIC_ACTIVE_LANES)
 _QUEUE_LANES = list(lane_contract.QUEUE_LANES)
 
 #: This repo's approved epics. The label is matched the way routing matches
-#: it (`reconcile.IDLE_QUERY`): any label CONTAINING the slug, case-blind, and
-#: `_repo_of` keeps the cards whose slug is exactly this repo.
+#: it: any label CONTAINING the slug, case-blind, and `_repo_of` keeps the
+#: cards whose slug is exactly this repo.
 EPICS_QUERY = """query($needle: String!, $states: [String!]!, $after: String) {
   issues(first: 25, after: $after, filter: {
     team: {key: {eq: "DRE"}},

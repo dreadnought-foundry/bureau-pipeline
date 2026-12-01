@@ -71,17 +71,19 @@ def _stamp(reason: str, at: str) -> str:
 
 
 def _issue(labels, bodies, lane="In Review") -> dict:
-    """A card as the Linear API answers it — the comment window newest-first,
-    the order `linear_ops.window_nodes` reverses."""
+    """A card as the Linear API answers a read of it by number — the read
+    door's copy of its cards read (DRE-9308) — the comment window
+    newest-first, the order `linear_ops.window_nodes` reverses."""
     return {
-        "issue": {
+        "issues": {"nodes": [{
+            "identifier": CARD,
             "state": {"name": lane},
             "labels": {"nodes": [{"name": n} for n in labels]},
             "comments": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
                 "nodes": [{"body": b} for b in reversed(bodies)],
             },
-        }
+        }]}
     }
 
 

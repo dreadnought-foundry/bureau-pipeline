@@ -163,8 +163,8 @@ class _Board:
         ), patch.object(
             reconcile, "_door_sourced", set(door or ())
         ), patch.object(
-            reconcile, "_fetch_backlog_linear",
-            side_effect=lambda ids: [live[i] for i in ids if i in live],
+            reconcile, "_live_queued_card",
+            side_effect=lambda ident: [live[ident]] if ident in live else [],
         ), patch.object(
             reconcile.linear_ops, "cmd_advance",
             side_effect=lambda ident, to, frm: self.writes.append(("advance", ident, to)),
@@ -405,8 +405,8 @@ class TestAHandAppliedHoldOnAPersonsCard:
 
 class TestTheLiveReCheckAsksTheSamePredicate:
     def _ask(self, card):
-        with patch.object(reconcile, "_fetch_backlog_linear",
-                          side_effect=lambda ids: [copy.deepcopy(card)]):
+        with patch.object(reconcile, "_live_queued_card",
+                          side_effect=lambda ident: [copy.deepcopy(card)]):
             return reconcile.live_promotion_refusal(card, reconcile.card_comment_bodies(card))
 
     def test_a_person_s_card_under_a_manual_hold_is_not_refused(self):

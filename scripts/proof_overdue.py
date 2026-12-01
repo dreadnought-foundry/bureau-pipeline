@@ -87,6 +87,16 @@ the cards the holds and rows name are read in one request, and the card's
 In `BUREAU_READ=on` those reads ask the read door first, at a 15-minute
 max-age (`DoorReads`, DRE-8909); `docs/proof-overdue.md` says which.
 
+Every GitHub read goes out through `read_gh` (DRE-9506): one `gh` process
+per read, as `GH_READ_TOKEN` when that is set and not empty — the token
+`reconcile.gh_read` swaps in, read from the environment at each call — and
+as the ambient `GH_TOKEN` otherwise. Unlike `gh_read`, it never waits and
+never tries again, a rate-limit refusal included: both steps that read
+through it skip a refused card, and the next pass is the retry (DRE-8696,
+DRE-9499). Its error is `proof_record._gh`'s, gh's stderr, so a 404 and a
+refusal are told apart as before. `Counted` counts the processes a pass
+starts.
+
 `diagnose` is the judgment, over facts already read. `reading` reads them —
 `gather` assembles the saved card — and `from_saved` judges a saved card, so
 a card copied off the board replays after the board has moved.
@@ -112,6 +122,7 @@ import argparse
 import json
 import os
 import re
+import subprocess  # nosec B404 — fixed argv, the gh CLI
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -741,6 +752,44 @@ class DoorReads(LinearReads):
         return linear_ops.window_nodes(read.nodes[0].get("comments")), self._viewer_id()
 
 
+#: The token a read goes out on when it is set and not empty (DRE-9506).
+READ_TOKEN = "GH_READ_TOKEN"
+
+
+def read_gh(args: list) -> str:
+    """`gh <args>`'s stdout, or RuntimeError with gh's stderr — one process,
+    as `GH_READ_TOKEN` when it is set, with no wait and no second attempt."""
+    token = os.environ.get(READ_TOKEN)
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    try:
+        done = subprocess.run(["gh", *args], capture_output=True, text=True,  # nosec B603 B607
+                              check=False, timeout=60, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
+    if done.returncode != 0:
+        raise RuntimeError((done.stderr or done.stdout or f"gh exited {done.returncode}").strip())
+    return done.stdout
+
+
+def reads_on(env=None) -> str:
+    """The token `read_gh` reads on, by its variable's name — never the bot
+    behind it, which the step cannot see."""
+    return (READ_TOKEN if (os.environ if env is None else env).get(READ_TOKEN)
+            else f"GH_TOKEN ({READ_TOKEN} unset)")
+
+
+class Counted:
+    """A `gh` callable, counting each read handed to it. Over `read_gh`, which
+    never retries, a read and a `gh` process are the same thing."""
+
+    def __init__(self, gh=None):
+        self.gh, self.count = gh or read_gh, 0
+
+    def __call__(self, args) -> str:
+        self.count += 1
+        return self.gh(args)
+
+
 def record_path(files) -> str | None:
     """The record a pull request carries, for diagnosis: the one `.md` file
     it ADDS under `proof_record.RECORD_DIRS` (`proof_record.find_record`), or
@@ -852,7 +901,7 @@ def gather(card: str, *, now: datetime, gh=None, linear=None) -> dict:
     A card read without its `history` (the door's) has it read through
     `linear._lane_entry` only when the clock falls back to the lane entry:
     no `🔬 proof-run` receipt and no open record pull request."""
-    gh = gh or proof_record._gh
+    gh = gh or read_gh
     linear = linear or DoorReads()
     issue = linear.card(card)
     slug = _slug(issue)
@@ -941,7 +990,7 @@ def main(argv=None, *, linear=None, gh=None, now: datetime | None = None) -> int
     args = parser.parse_args(argv)
     if args.fixture:
         return _replay_fixture(args.fixture, now)
-    return _replay_repo(args.repo, linear=linear or DoorReads(), gh=gh or proof_record._gh,
+    return _replay_repo(args.repo, linear=linear or DoorReads(), gh=gh or read_gh,
                         now=now or datetime.now(timezone.utc))
 
 

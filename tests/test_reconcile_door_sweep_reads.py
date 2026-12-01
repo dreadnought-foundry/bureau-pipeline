@@ -72,7 +72,10 @@ WORLD = (
 
 class Linear:
     """Linear as the same cards: every single-issue read answers the whole
-    node, with its forward `relations`; every paged read answers nothing."""
+    node, with its forward `relations` as Linear gives them (the card under
+    `issue`, the card it blocks under `relatedIssue`); a read of named cards
+    (`number: {in: …}`, the read door's copy, DRE-9308) answers those nodes;
+    every other paged read answers nothing."""
 
     def __init__(self, *cards, fail: bool = False):
         self.cards = {c["identifier"]: copy.deepcopy(c) for c in cards}
@@ -85,17 +88,24 @@ class Linear:
         self.reads.append((q, dict(variables or {})))
         if self.fail:
             raise linear_ops.LinearError("Linear is down")
+        if "numbers" in (variables or {}):
+            return {"issues": {"nodes": [
+                copy.deepcopy(c) for c in self.cards.values()
+                if int(c["identifier"].split("-")[1]) in variables["numbers"]]}}
         if "issues(" in q:
             return {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False,
                                                          "endCursor": None}}}
         ident = (variables or {}).get("id")
         node = copy.deepcopy(self.cards.get(ident))
         if node is not None:
-            node["relations"] = {"nodes": [
-                {"type": "blocks", "issue": {"identifier": other["identifier"]}}
-                for other in self.cards.values()
-                for rel in other["inverseRelations"]["nodes"]
-                if rel["type"] == "blocks" and rel["issue"]["identifier"] == ident]}
+            node["relations"] = {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [
+                    {"type": "blocks", "issue": {"identifier": ident},
+                     "relatedIssue": {"identifier": other["identifier"]}}
+                    for other in self.cards.values()
+                    for rel in other["inverseRelations"]["nodes"]
+                    if rel["type"] == "blocks" and rel["issue"]["identifier"] == ident]}
         return {"issue": node, "viewer": {"id": "fleet-user"}}
 
     def get_issue(self, ident, *, fresh=False):
@@ -105,7 +115,19 @@ class Linear:
                 "labels": copy.deepcopy(c["labels"])}
 
     def asked(self, ident: str) -> int:
-        return sum(1 for _, v in self.reads if v.get("id") == ident)
+        """The reads that named `ident`: by id, or by its number."""
+        number = int(ident.split("-")[1])
+        return sum(1 for _, v in self.reads
+                   if v.get("id") == ident or number in (v.get("numbers") or ()))
+
+    def named(self) -> list[str]:
+        """Every card a read named, in order: by id, or by number."""
+        out: list[str] = []
+        for _, v in self.reads:
+            if "id" in v:
+                out.append(v["id"])
+            out.extend(f"DRE-{n}" for n in v.get("numbers") or ())
+        return out
 
 
 @pytest.fixture(autouse=True)
@@ -223,7 +245,8 @@ def test_a_stale_blocker_card_reads_linear_as_today(monkeypatch, linear, capsys)
         _stale(door)
         assert reconcile._proof_blocker("DRE-8") == ("DRE-9", None)
     assert linear.asked("DRE-8") == 1
-    assert [q for q, _ in linear.reads] == [" ".join(reconcile._BLOCKER_CARD_QUERY.split())]
+    # Through the read door's copy of its cards read (DRE-9308).
+    assert [v for _, v in linear.reads] == [{"numbers": [8]}]
     assert [(x["decision"], x["verdict"], x["reason"])
             for x in _lines(capsys.readouterr().out)] == [("blocker-card", "UNKNOWN", "stale")]
 
@@ -295,8 +318,11 @@ def test_stale_dependents_read_linear_as_today(monkeypatch, linear, returned, ca
     with door_at(monkeypatch, *WORLD) as door:
         _stale(door)
         reconcile.advance_unblocked_epics("DRE-10")
+    # Through the read door's copy of its dependents read (DRE-9308): the
+    # epic's forward relations, then the cards they name.
     assert linear.asked("DRE-10") == 1
-    assert "relations(first: 20)" in linear.reads[0][0]
+    assert "relations(first: 100" in linear.reads[0][0]
+    assert linear.named() == ["DRE-10", "DRE-11", "DRE-12"]
     assert returned == ["DRE-11", "DRE-12"]
     assert [(x["decision"], x["verdict"], x["reason"])
             for x in _lines(capsys.readouterr().out)] == [("epic-dependents", "UNKNOWN", "stale")]
@@ -406,8 +432,7 @@ def test_off_and_shadow_read_the_six_from_linear_as_before(monkeypatch, linear, 
         reconcile.active_cards(reconcile.SWEEP_STATES)
         reconcile.clock_planning_epics(CANDIDATES, NOW)
     assert _lines(capsys.readouterr().out) == []
-    assert [v.get("id") for _, v in linear.reads if "id" in v] == [
-        "DRE-7", "DRE-8", "DRE-17", "DRE-10"]
+    assert linear.named() == ["DRE-7", "DRE-8", "DRE-17", "DRE-10", "DRE-11", "DRE-12"]
     assert linear.got == ["DRE-30"]
     # Shadow compares the board; neither mode asks the door for anything else.
     assert [r["path"].rsplit("/", 1)[-1] for r in door.requests] == (

@@ -158,7 +158,9 @@ class BrokenCardsParkInTriageTest(unittest.TestCase):
         self.assertEqual(PARKED_LANE, reconcile.PARKED_STATE)
 
     def test_a_card_in_triage_reads_as_human_parked(self):
-        payload = {"issue": {"state": {"name": PARKED_LANE}, "labels": {"nodes": []}}}
+        # The read door's copy of its cards read, by number (DRE-9308).
+        payload = {"issues": {"nodes": [{"identifier": "DRE-2009", "state": {"name": PARKED_LANE},
+                                         "labels": {"nodes": []}}]}}
         with mock.patch.object(linear_ops, "gql", return_value=payload):
             self.assertTrue(reconcile.card_parked_for_human("DRE-2009"))
 

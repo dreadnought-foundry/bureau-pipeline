@@ -243,6 +243,7 @@ def _sweep(card: dict, issues: dict):
     moves, comments = [], []
     with patch.object(reconcile, "backlog_children",
                       lambda only=None, **_: [dict(card)]), \
+        patch.object(reconcile, "_live_queued_card", lambda ident: [dict(card)]), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile.linear_ops, "get_issue", _linear(issues)), \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
@@ -273,14 +274,14 @@ def _live_sweep(card: dict, issues: dict):
     """`_sweep` for a card the read door sourced: the live re-check runs, and
     it reads the card back from Linear as it stands."""
     with patch.object(reconcile, "_door_sourced", {card["identifier"]}), \
-        patch.object(reconcile, "_fetch_backlog_linear",
-                     lambda idents, **_: [dict(card)]):
+        patch.object(reconcile, "_live_queued_card",
+                     lambda ident: [dict(card)]):
         return _sweep(card, issues)
 
 
 def _live_refusal(card: dict, issues: dict):
-    with patch.object(reconcile, "_fetch_backlog_linear",
-                      lambda idents, **_: [dict(card)]), \
+    with patch.object(reconcile, "_live_queued_card",
+                      lambda ident: [dict(card)]), \
         patch.object(reconcile.linear_ops, "get_issue", _linear(issues)):
         _, why = reconcile.live_promotion_refusal(
             card, reconcile.card_comment_bodies(card))

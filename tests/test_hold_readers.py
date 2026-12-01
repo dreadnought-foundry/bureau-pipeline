@@ -96,6 +96,11 @@ def _card(labels, bodies, state="In Review"):
     }
 
 
+def _named(issue):
+    """Linear's answer to a read of named cards, `issue` the one it holds."""
+    return {"issues": {"nodes": [issue]}}
+
+
 def _sweep(labels, bodies):
     return reconcile.held(_card(labels, bodies))
 
@@ -104,15 +109,17 @@ def _sweep_live(labels, bodies):
     """The sweep's live re-read before a promotion, of the same card."""
     board = _card(labels, bodies, state="Backlog")
     live = copy.deepcopy(board)
-    with mock.patch.object(reconcile, "_fetch_backlog_linear", return_value=[live]), \
+    with mock.patch.object(reconcile, "_live_queued_card", return_value=[live]), \
             mock.patch.object(reconcile, "card_is_epic", return_value=False):
         _, refusal = reconcile.live_promotion_refusal(board, bodies)
     return refusal == LIVE_HOLD_REFUSAL
 
 
 def _fix_dispatch(labels, bodies):
+    """The fix-dispatch gate's read of the card: the read door's Linear copy
+    of its cards read (`door_reads.linear_cards`, DRE-9308)."""
     issue = _card(labels, bodies)
-    with mock.patch.object(linear_ops, "gql", return_value={"issue": issue}):
+    with mock.patch.object(linear_ops, "gql", return_value=_named(issue)):
         return reconcile.card_parked_for_human("DRE-9182")
 
 
@@ -213,7 +220,7 @@ class TestEachReaderPassesItsName:
 
     def test_card_parked_for_human_reads_the_card_once(self):
         issue = _card(self.LABELS, self.BODIES)
-        with mock.patch.object(linear_ops, "gql", return_value={"issue": issue}) as gql:
+        with mock.patch.object(linear_ops, "gql", return_value=_named(issue)) as gql:
             reconcile.card_parked_for_human("DRE-9182")
         assert gql.call_count == 1
         assert "comments(" in gql.call_args.args[0], (
@@ -222,7 +229,7 @@ class TestEachReaderPassesItsName:
     def test_the_lane_half_of_the_fix_dispatch_gate_is_unchanged(self):
         for lane in reconcile.PARKED_STATES:
             issue = _card(["repo:bureau-pipeline"], [], state=lane)
-            with mock.patch.object(linear_ops, "gql", return_value={"issue": issue}):
+            with mock.patch.object(linear_ops, "gql", return_value=_named(issue)):
                 assert reconcile.card_parked_for_human("DRE-9182") is True
 
 
@@ -366,7 +373,7 @@ class TestTheRestOfParkReasonStands:
         """The live re-read reads the live card's window, never the board's."""
         board = _card([LABEL], [], state="Backlog")
         live = _card([LABEL], [REVIEW_CAP_STAMP], state="Backlog")
-        with mock.patch.object(reconcile, "_fetch_backlog_linear", return_value=[live]), \
+        with mock.patch.object(reconcile, "_live_queued_card", return_value=[live]), \
                 mock.patch.object(reconcile, "card_is_epic", return_value=False), \
                 mock.patch.object(hold, "respects", return_value=True) as respects:
             reconcile.live_promotion_refusal(board, [])

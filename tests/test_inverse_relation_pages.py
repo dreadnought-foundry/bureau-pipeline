@@ -33,6 +33,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_inverse_relation_pages.p
 """
 from __future__ import annotations
 
+import copy
 import os
 import sys
 from pathlib import Path
@@ -106,6 +107,7 @@ def _card(identifier="DRE-900", description="work", parent="DRE-800") -> dict:
         "title": "a card with many related links",
         "description": "**Repo:** agent-bureau\n" + description,
         "createdAt": "2026-09-30T00:00:00.000Z",
+        "state": {"name": "Backlog"},
         "parent": {"identifier": parent, "state": {"name": "In Progress"}} if parent else None,
         "children": {"nodes": []},
         "labels": {"nodes": [{"name": "repo:agent-bureau"}]},
@@ -155,6 +157,16 @@ class FakeLinear:
         if "issues(" in q and reconcile.QUEUE_STATE_FILTER in q:
             return {"issues": {"nodes": self.cards,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "issues(" in q and "$states" in q:
+            # The Backlog read, through the read door's copy since DRE-9308.
+            return {"issues": {"nodes": copy.deepcopy(self.cards),
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "issues(" in q and "$numbers" in q:
+            # The copy's own read of a card whose relation page came back full.
+            wanted = {int(n) for n in v.get("numbers") or ()}
+            return {"issues": {"nodes": [
+                copy.deepcopy(c) for c in self.cards
+                if int(c["identifier"].split("-")[1]) in wanted]}}
         raise AssertionError(f"unexpected query: {q[:160]}")
 
 

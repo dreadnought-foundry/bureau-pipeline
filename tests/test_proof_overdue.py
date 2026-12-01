@@ -29,7 +29,9 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -623,3 +625,135 @@ def test_the_docs_page_states_the_rules_and_names_its_one_reader():
     for words in ("precedence", "seven days", "read-through", "elimination",
                   "scripts/proof_overdue.py", "proof-run", "createdat", "lane"):
         assert words in text, words
+
+
+# --------------------------------------------------------------------------- #
+# the token the reads go out on (DRE-9506)                                     #
+# --------------------------------------------------------------------------- #
+
+#: The step's two tokens: the main bot's, which writes, and the read pool's.
+MAIN_TOKEN, READ_TOKEN = "main-bot-token", "read-pool-token"
+#: GitHub's words when it refuses a read for its rate limit.
+RATE_LIMITED = "gh: API rate limit exceeded for installation ID 123249480"
+
+
+class GhProcesses:
+    """`subprocess.run`, recorded: each `gh` process started, with the
+    `GH_TOKEN` it was started with, answered by `answer` (a `gh` callable).
+    A RuntimeError `answer` raises is gh's stderr and a non-zero exit."""
+
+    def __init__(self, answer):
+        self.answer, self.started = answer, []
+
+    def __call__(self, argv, **kwargs):
+        argv = list(argv)
+        assert argv[0] == "gh", argv
+        env = kwargs.get("env")
+        self.started.append((argv[1:], (os.environ if env is None else env).get("GH_TOKEN")))
+        try:
+            out = self.answer(argv[1:])
+        except RuntimeError as error:
+            return subprocess.CompletedProcess(argv, 1, "", str(error))
+        return subprocess.CompletedProcess(argv, 0, out or "", "")
+
+    def tokens(self) -> set:
+        return {token for _, token in self.started}
+
+    def read(self, part: str) -> list:
+        return [args for args, _ in self.started if part in " ".join(args)]
+
+
+def tokens(monkeypatch, *, read=True) -> None:
+    """The step's environment: `GH_TOKEN` the main bot's, and `GH_READ_TOKEN`
+    the read pool's — or unset."""
+    monkeypatch.setenv("GH_TOKEN", MAIN_TOKEN)
+    if read:
+        monkeypatch.setenv("GH_READ_TOKEN", READ_TOKEN)
+    else:
+        monkeypatch.delenv("GH_READ_TOKEN", raising=False)
+
+
+def processes(monkeypatch, answer) -> GhProcesses:
+    """`subprocess.run` replaced by a recorder, and `time.sleep` refused."""
+    got = GhProcesses(answer)
+    monkeypatch.setattr(subprocess, "run", got)
+
+    def no_wait(*_a, **_k):
+        raise AssertionError("a read waited")
+    monkeypatch.setattr(time, "sleep", no_wait)
+    return got
+
+
+@pytest.mark.parametrize("branch", [True, False])
+def test_every_read_goes_out_on_the_read_token(monkeypatch, branch):
+    """The record's reads — and, for a card that never ran, the release
+    reading's — each one `gh` process started with `GH_READ_TOKEN`."""
+    tokens(monkeypatch)
+    started = processes(monkeypatch, ReleaseGitHub(RECORD, branch=branch))
+    linear = SiblingLinear({"DRE-9000": _thread()})
+    saved = proof_overdue.gather("DRE-9000", now=NOW, linear=linear)
+    assert started.started and started.tokens() == {READ_TOKEN}, started.started
+    assert started.read("pr list") and started.read("/git/ref/heads/agent/DRE-9000-proof-record")
+    if branch:
+        assert saved["record"]["text"] and started.read("/contents/architecture/proofs/logs.md")
+    else:
+        assert saved["release"]["state"] == "ready"
+        assert started.read("head:agent/DRE-9201") and started.read("release.json")
+        assert ["api", "repos/dreadnought-foundry/agent-bureau"] in [a for a, _ in started.started]
+
+
+def test_with_no_read_token_the_reads_go_out_as_gh_token(monkeypatch):
+    tokens(monkeypatch, read=False)
+    started = processes(monkeypatch, RecordingGitHub(RECORD))
+    proof_overdue.gather("DRE-9000", now=NOW, linear=RecordingLinear({"DRE-9000": _thread()}))
+    assert started.started and started.tokens() == {MAIN_TOKEN}, started.started
+
+
+def test_an_empty_read_token_is_no_read_token(monkeypatch):
+    tokens(monkeypatch)
+    monkeypatch.setenv("GH_READ_TOKEN", "")
+    started = processes(monkeypatch, RecordingGitHub(RECORD))
+    proof_overdue.gather("DRE-9000", now=NOW, linear=RecordingLinear({"DRE-9000": _thread()}))
+    assert started.tokens() == {MAIN_TOKEN}, started.started
+
+
+def test_a_404_still_reads_as_no_record_and_a_missing_release_record(monkeypatch):
+    """The reader's error is `_gh`'s text: `_record`'s `(HTTP 404)` and
+    `_release`'s `HTTP 404` → `proof_release.Missing` read it as before."""
+    tokens(monkeypatch)
+    started = processes(monkeypatch, ReleaseGitHub(RECORD, branch=False))
+    saved = proof_overdue.gather("DRE-9000", now=NOW,
+                                 linear=SiblingLinear({"DRE-9000": _thread()}))
+    assert saved["record"]["head"] is None and saved["record"]["text"] is None
+    # `_release_json` reads the repo, and answers "no release record", only on Missing.
+    assert saved["release"]["state"] == "ready", saved["release"]
+    assert "no release record" in saved["release"]["lines"][0]
+    with pytest.raises(RuntimeError, match=r"\(HTTP 404\)"):
+        proof_overdue.read_gh(["api", "repos/dreadnought-foundry/agent-bureau/git/ref/heads/x"])
+    assert started.tokens() == {READ_TOKEN}
+
+
+def test_a_refused_read_is_started_once_and_raised_with_githubs_words(monkeypatch):
+    tokens(monkeypatch)
+
+    def refuse(args):
+        raise RuntimeError(RATE_LIMITED)
+    started = processes(monkeypatch, refuse)
+    with pytest.raises(RuntimeError) as raised:
+        proof_overdue.read_gh(["api", "repos/dreadnought-foundry/agent-bureau"])
+    assert str(raised.value) == RATE_LIMITED
+    assert len(started.started) == 1
+
+
+def test_the_reader_is_one_gh_process_and_no_wait():
+    source = inspect.getsource(proof_overdue.read_gh)
+    assert source.count("subprocess.run(") == 1
+    assert "sleep" not in source and "gh_read_retry" not in source
+    assert "reconcile" not in source and "github_read" not in source
+    assert "timeout=60" in source
+
+
+def test_the_replay_and_gather_default_to_the_reader():
+    for name in ("gather", "main"):
+        source = inspect.getsource(getattr(proof_overdue, name))
+        assert "read_gh" in source and "proof_record._gh" not in source, name

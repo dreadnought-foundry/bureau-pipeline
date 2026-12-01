@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -886,3 +887,109 @@ class StepRunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------- #
+# the token the reads go out on, and what a pass spent (DRE-9506)              #
+# --------------------------------------------------------------------------- #
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_proof_overdue as tpo  # noqa: E402
+
+READS_ON_POOL = f"{sweep_mod.TAG} github-reads {{n}} on GH_READ_TOKEN"
+READS_ON_MAIN = f"{sweep_mod.TAG} github-reads {{n}} on GH_TOKEN (GH_READ_TOKEN unset)"
+
+
+class Board:
+    """Linear for the pass, with the card in `tpo.SiblingLinear`'s shape; no
+    door reads, and the once-a-day thread read answered empty."""
+
+    def __init__(self, cards=("DRE-9000",), *, list_error=None):
+        self.inner = tpo.SiblingLinear({c: tpo._thread() for c in cards})
+        self.list_error = list_error
+
+    def proofs(self, slug):
+        if self.list_error:
+            raise self.list_error
+        return self.inner.proofs(slug)
+
+    def card(self, ident):
+        return self.inner.card(ident)
+
+    def thread(self, ident):
+        return self.inner.thread(ident)
+
+    def states(self, ids):
+        return self.inner.states(ids)
+
+
+def _pass(monkeypatch, capsys, board, gh=None):
+    monkeypatch.setattr(linear_ops, "comment_records", lambda *a, **k: [])
+    code = sweep_mod.sweep("agent-bureau", now=tpo.NOW, live=False, linear=board, gh=gh)
+    return code, capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize("branch", [True, False])
+def test_the_pass_reads_github_on_the_read_token(monkeypatch, capsys, branch):
+    """One open PROOF card with a record branch — and one that never ran,
+    whose release is read: every `gh` read on `GH_READ_TOKEN`, and the
+    closing line counts each process, a 404 included."""
+    tpo.tokens(monkeypatch)
+    started = tpo.processes(monkeypatch, tpo.ReleaseGitHub(tpo.RECORD, branch=branch))
+    code, lines = _pass(monkeypatch, capsys, Board())
+    assert code == 0, lines
+    assert started.started and started.tokens() == {tpo.READ_TOKEN}, started.started
+    assert started.read("pr list") and started.read("/git/ref/heads/")
+    assert started.read("/contents/") if branch else started.read("release.json")
+    assert any(line.startswith(f"{sweep_mod.TAG} note · agent-bureau · 1 ") for line in lines)
+    assert lines[-1] == READS_ON_POOL.format(n=len(started.started)), lines
+
+
+def test_with_no_read_token_the_pass_reads_as_gh_token_and_says_so(monkeypatch, capsys):
+    tpo.tokens(monkeypatch, read=False)
+    started = tpo.processes(monkeypatch, tpo.RecordingGitHub(tpo.RECORD))
+    code, lines = _pass(monkeypatch, capsys, Board())
+    assert code == 0, lines
+    assert started.started and started.tokens() == {tpo.MAIN_TOKEN}, started.started
+    assert lines[-1] == READS_ON_MAIN.format(n=len(started.started)), lines
+
+
+def test_a_read_refused_for_the_rate_limit_is_started_once_and_skipped(monkeypatch, capsys):
+    tpo.tokens(monkeypatch)
+
+    def refuse(args):
+        raise RuntimeError(tpo.RATE_LIMITED)
+    started = tpo.processes(monkeypatch, refuse)
+    code, lines = _pass(monkeypatch, capsys, Board())
+    assert code == 0, lines
+    assert len(started.started) == 1, started.started
+    assert started.tokens() == {tpo.READ_TOKEN}
+    assert (f"{sweep_mod.TAG} DRE-9000 · skipped — GitHub refused the read for its rate "
+            "limit; it is read on the next pass") in lines, lines
+    assert lines[-1] == READS_ON_POOL.format(n=1), lines
+
+
+def test_a_pass_that_cannot_list_its_cards_closes_with_no_reads(monkeypatch, capsys):
+    tpo.tokens(monkeypatch)
+    started = tpo.processes(monkeypatch, tpo.RecordingGitHub(tpo.RECORD))
+    code, lines = _pass(monkeypatch, capsys, Board(list_error=RuntimeError("Linear answered 503")))
+    assert code == 1 and started.started == []
+    assert lines[-1] == READS_ON_POOL.format(n=0), lines
+
+
+def test_a_gh_handed_in_is_counted_through_a_wrapper(monkeypatch, capsys):
+    tpo.tokens(monkeypatch)
+    gh = tpo.ReleaseGitHub(tpo.RECORD, branch=False)
+    code, lines = _pass(monkeypatch, capsys, Board(("DRE-9000", "DRE-9001")), gh=gh)
+    assert code == 0, lines
+    assert len(gh.calls) > 2
+    assert lines[-1] == READS_ON_POOL.format(n=len(gh.calls)), lines
+
+
+def test_the_closing_line_names_the_token_never_the_bot():
+    doc = " ".join((sweep_mod.__doc__ or "").split())
+    for words in ("github-reads <n> on", "GH_READ_TOKEN", "GH_TOKEN (GH_READ_TOKEN unset)",
+                  "selected slot", "not the bot"):
+        assert words in doc, words
+    source = Path(sweep_mod.__file__).read_text(encoding="utf-8")
+    assert "read pool" not in source.split('"""', 2)[2].lower()

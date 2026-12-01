@@ -96,6 +96,9 @@ next pass, and the pass reads nothing more: every card after it is named
 `left for the next pass` with no Linear or GitHub read, and the closing line
 counts them, the refused card with them. No retry: an empty hourly bucket
 does not refill in the minute a retry waits, and the next pass is the retry.
+The record read and the release reading go out as `GH_READ_TOKEN`, through
+`proof_overdue.read_gh`, which never waits on a refusal (DRE-9506); the
+dispatch is a write and stays on `GH_TOKEN`.
 The run's state, the release and the deploy keep their own handling: a run's
 state that cannot be read stands the card down, a release or deploy that
 cannot be read leaves it unread, and neither stops the pass.
@@ -488,10 +491,11 @@ def sweep(repo: str, slug: str, *, live: bool | None = None, now: datetime | Non
     """One pass over the repo's open PROOF cards. 0, or 1 when a dispatch was
     not confirmed or its receipt did not land. `read` is `gh api <path>` as
     JSON (the dispatcher's `github_read`), `gh` is `gh <args>`'s stdout
-    (`proof_overdue`'s), and the rest are injected in the tests."""
+    (`proof_overdue.read_gh`, on `GH_READ_TOKEN`: the split's record read and
+    the release reading), and the rest are injected in the tests."""
     live = is_live() if live is None else live
     now = now or datetime.now(timezone.utc)
-    gh = gh or proof_record._gh
+    gh = gh or proof_overdue.read_gh
     read = read or (lambda path: _dispatch().github_read(path))
     one = _Pass(
         repo, slug, live=live, now=now, linear=linear or DoorReads(),

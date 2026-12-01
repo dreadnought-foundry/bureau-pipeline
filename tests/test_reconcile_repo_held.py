@@ -140,6 +140,8 @@ class Board:
     def __init__(self):
         self.cards: dict[str, dict] = {}
         self.queries: list[str] = []
+        #: The lanes each read asked for, None for a read that names none.
+        self.lanes: list[tuple | None] = []
         self.writes: list[tuple] = []
         self.fail_reads = False
         self.fail_comments = False
@@ -197,10 +199,11 @@ class Board:
     def gql(self, query, variables=None):
         self.queries.append(query)
         v = variables or {}
+        self.lanes.append(tuple(v["states"]) if "states" in v else None)
         if self.fail_reads and query in (rhe.EPICS_QUERY, rhe.CHILDREN_QUERY, rhe.HELD_QUERY):
             raise linear_ops.LinearError("linear error from issues: 502")
         cards = list(self.cards.values())
-        if query in (rhe.EPICS_QUERY, reconcile.IDLE_QUERY):
+        if query == rhe.EPICS_QUERY:
             return self._page([c for c in cards if c["lane"] in v["states"]
                                and self._wears(c, v["needle"])])
         if query == rhe.CHILDREN_QUERY:
@@ -442,7 +445,8 @@ def test_restored_with_the_linear_idle_check_lifts_before_promotion(monkeypatch,
     spied = _pass(board, spies=("lift_pass",))
     out = capsys.readouterr().out.splitlines()
     assert not [ln for ln in out if ln.startswith("idle:")]
-    assert board.queries[0] == reconcile.IDLE_QUERY
+    # The idle check reads the idle lanes through the read door's copy (DRE-9308).
+    assert board.lanes[0] == tuple(reconcile.IDLE_LANES)
     assert board.queries[1] == rhe.HELD_QUERY  # after the idle check, before the board read
     assert spied["lift_pass"].call_args.args == (SLUG, 8)
     assert [ln for ln in out if ln.startswith(rhe.LOG_PREFIX)] == [
@@ -552,7 +556,7 @@ def test_restored_with_the_door_idle_check_lifts_the_cards(monkeypatch, tmp_path
         assert door.asked("/board")
     out = capsys.readouterr().out.splitlines()
     assert not [ln for ln in out if ln.startswith("idle:")]
-    assert reconcile.IDLE_QUERY not in board.queries  # the door answered it
+    assert tuple(reconcile.IDLE_LANES) not in board.lanes  # the door answered it
     assert spied["lift_pass"].call_count == 1
     assert [ln for ln in out if ln.startswith(rhe.LOG_PREFIX)] == [
         f"{rhe.LOG_PREFIX} lifted {kid} (cap-restored, max_wip 8)" for kid in KIDS]

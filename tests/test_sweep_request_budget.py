@@ -50,6 +50,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
 import validate_card  # noqa: E402
@@ -134,6 +135,13 @@ _BOARD_READ = "state: {name: {in: $states}}"
 _BACKLOG_READ = reconcile.QUEUE_STATE_FILTER
 
 
+def _BACKLOG_COPY_READ(query, variables) -> bool:  # noqa: N802 — reads as the constants above
+    """Is this `backlog_children`'s read — the read door's board copy
+    (`door_reads.linear_board`) of exactly the queue's lanes (DRE-9308)?"""
+    return (query.startswith(door_reads._BOARD_QUERY.split("%s")[0])
+            and set((variables or {}).get("states") or ()) == set(reconcile.QUEUE_LANES))
+
+
 class FakeLinear:
     """A Linear that answers the sweep's reads and counts every request.
 
@@ -147,6 +155,8 @@ class FakeLinear:
         self.queries: list[str] = []
         #: The variables every board read was sent with, in order.
         self.board_variables: list[dict] = []
+        #: The Backlog reads through the read door's copy (DRE-9308).
+        self.backlog_copy_reads = 0
 
     # -- counters ---------------------------------------------------------
     @property
@@ -164,6 +174,12 @@ class FakeLinear:
     # -- the seam ---------------------------------------------------------
     def gql(self, query, variables=None):
         self.queries.append(query)
+        if _BACKLOG_COPY_READ(query, variables):
+            # The Backlog read, through the read door's copy since DRE-9308:
+            # the queue's lanes, read with their relations.
+            self.backlog_copy_reads += 1
+            return {"issues": {"nodes": list(self.backlog),
+                               "pageInfo": {"hasNextPage": False}}}
         if _BOARD_READ in query:
             self.board_variables.append(dict(variables or {}))
             wanted = set((variables or {}).get("states") or ())
@@ -440,16 +456,16 @@ def test_the_board_is_read_once_per_sweep():
     The one read is of BOARD_READ_LANES since DRE-6576 — SWEPT_LANES plus the
     outage alarm's Triage lane, so the alarm finds its own open card in it.
 
-    And the idle check (CEO, 2026-10-02): `reconcile.IDLE_QUERY` asks whether
-    ONE card of this repo is in motion or in Backlog — `first: 1`, ids only,
-    filtered by the repo label. It is not a board read and serves no reader;
-    it is what lets an idle repo skip the board read altogether.
+    And the idle check (CEO, 2026-10-02): one read of `reconcile.IDLE_LANES`
+    asks whether a card of this repo is in motion or in Backlog — through the
+    read door's copy since DRE-9308. It serves no reader; it is what lets an
+    idle repo skip the board read altogether.
 
-    And the Intake blocker notice (DRE-4152): `reconcile._INTAKE_BLOCKED_QUERY`
-    reads this repo's work-lane cards — and Backlog under a running epic — WITH
-    their relations, which the board read does not carry. One paged read,
-    filtered by the repo label, asked only when Intake and a work lane both
-    hold a card on the board read.
+    And the Intake blocker notice (DRE-4152): one read of
+    `reconcile.INTAKE_BLOCKED_READ_LANES` — the work lanes, and the queue for
+    a card under a running epic — WITH their relations, which the board read
+    does not carry, through the read door's copy since DRE-9308. Asked only
+    when Intake and a work lane both hold a card on the board read.
 
     And the lift pass (DRE-7755): on a full pass that is not idle,
     `repo_held_epics.lift_pass` reads this repo's Queued cards wearing the
@@ -465,12 +481,11 @@ def test_the_board_is_read_once_per_sweep():
         "must be read once and shared"
     )
     assert others == [tuple(reconcile.IDLE_LANES), tuple(reconcile.QUEUE_LANES),
-                      tuple(reconcile.INTAKE_BLOCKED_LANES)], (
+                      tuple(reconcile.INTAKE_BLOCKED_READ_LANES)], (
         f"the only lane reads outside SWEPT_LANES are the idle check's, the "
         f"lift pass's held Queued cards (DRE-7755) and the Intake blocker "
         f"notice's: {others}"
     )
-    assert reconcile.IDLE_QUERY in fake.queries
 
 
 def test_a_lane_outside_the_swept_union_still_gets_its_own_read():
@@ -601,7 +616,7 @@ class EpicBoard(FakeLinear):
         """The Backlog lane's own read — `backlog_children`'s. The Intake
         blocker notice's read names Backlog too, beside the work lanes, and
         is a board read of its own (DRE-4152)."""
-        return sum(1 for q in self.queries if _BACKLOG_READ in q and _BOARD_READ not in q)
+        return self.backlog_copy_reads
 
     def gql(self, query, variables=None):
         if _EPIC_RECORD_READ not in query:
