@@ -173,7 +173,7 @@
       "tag": "pipeline-notice:",
       "printed_by": "scripts/pipeline_notice.py",
       "constant": "TAG",
-      "when": "every raise or resolve through the notice door's client since DRE-7451, one line on stdout per call: the door's outcome, the fallback card it filed, a refused resolve, or `lost`; `pipeline-notice-smoke.yml` prints four, in its `Resolve, raise, raise, resolve` step's log"
+      "when": "every raise or resolve through the notice door's client since DRE-7451, one line on stdout per call: the door's outcome, the fallback card it filed, the open fallback card that already said it (`fallback-unchanged`, since DRE-9460), a refused resolve, or `lost`; `pipeline-notice-smoke.yml` prints four, in its `Resolve, raise, raise, resolve` step's log"
     },
     {
       "tag": "repo-held:",
@@ -233,7 +233,7 @@
       "tag": "triage-unrepaired:",
       "printed_by": "scripts/triage_unrepaired.py",
       "constant": "TAG",
-      "when": "every Triage Repair run since DRE-8649, on stdout: one line per Triage card the repair could not fix (its card, its receipt word and when it arrived in Triage), then one closing line — the cards listed, whether every thread was read, and the console door's outcome, or unread when the door was not called"
+      "when": "every Triage Repair run since DRE-8649, on stdout: one line per Triage card the repair could not fix (its card, its receipt word and when it arrived in Triage), then one closing line — the cards listed, whether every thread was read, and the outcome: the door's `raised`, `repeat` or `escalated`; since DRE-9460, when the door did not take the raise, `fallback-card` (the operator's card filed or commented on) or `fallback-unchanged` (it already listed the same cards, nothing posted); `lost` when nothing could be filed; `resolved`, `not-open` or `resolve-refused` for a resolve; or `unread` when the door was not called"
     },
     {
       "tag": "design-parts:",

@@ -167,11 +167,9 @@ class TestTheContractSaysInReview:
                     _lane("Green Light")["clauses"]["entrance"]["arrivals"]}
         proof = arrivals["proof-task.yml#Report proof result to Linear"]["evidence"]
         assert "never for cause rows" in proof and "not live until DRE-6840" in proof
-        cap = arrivals["reconcile.py#hand_review_nudge_to_person"]["evidence"]
-        assert "never on a proof-record pull request" in cap
-        assert "`agent/DRE-<n>-proof-record`" in cap
-        assert "held In Review for the operator" in cap
-        assert "not live until DRE-6841 lands" in cap
+        # DRE-9459: the review cap holds every card In Review for the
+        # operator, so it declares no Green Light arrival at all.
+        assert "reconcile.py#hand_review_nudge_to_person" not in arrivals
 
     def test_the_in_review_entrance_leaves_the_gap_record_to_the_gate(self):
         """DRE-7953: the record stays In Review and is never re-run, and
@@ -225,11 +223,15 @@ class TestTheContractSaysInReview:
     def test_the_sibling_rows_name_their_case_not_live_yet(self, anchor, card):
         row = _act_row(anchor=anchor)
         assert row["kind"] == "not-an-act"
-        assert f"not live until {card}" in row["means"]
         if card == "DRE-6841":
+            # Live since DRE-6841; since DRE-9459 a code pull request's card
+            # is held `In Review` too, so the row names both.
             assert "proof-record pull request" in row["means"]
-            assert "held `In Review`" in row["means"]
+            assert "(DRE-6841)" in row["means"]
+            assert "held `In Review` for the operator" in row["means"]
+            assert "DRE-9459" in row["means"]
         else:
+            assert f"not live until {card}" in row["means"]
             assert "a press or a decision" in row["means"]
 
     def test_the_registry_doc_names_no_move_for_the_cause_park(self):

@@ -376,6 +376,27 @@ class CheckTest(unittest.TestCase):
             with self.subTest(node_dir=node_dir):
                 self.assertIn("node_dir", self.reason(_valid(node_dir=node_dir)))
 
+    # `python_dir` (DRE-9467): the directory whose `.python-version` names
+    # the Python the local run's `setup` and `start` need.
+
+    def test_a_python_dir_inside_the_worktree_is_accepted(self):
+        found = proof_local.validate(_valid(python_dir="console/backend"), RELEASE)
+        self.assertEqual(found.python_dir, "console/backend")
+
+    def test_a_python_dir_outside_the_worktree_is_refused_in_node_dirs_words(self):
+        for value in ("/srv/backend", "../backend", "console/../../x"):
+            with self.subTest(value=value):
+                python = self.reason(_valid(python_dir=value))
+                node = self.reason(_valid(node_dir=value))
+                self.assertIn(f"`python_dir` {value} must be a directory inside "
+                              f"the released worktree — relative, with no `..`", python)
+                self.assertEqual(python, node.replace("`node_dir`", "`python_dir`"))
+
+    def test_a_python_dir_that_is_not_one_line_of_text_is_refused(self):
+        for bad in ("", "   ", 5, ["x"], "a\nb"):
+            with self.subTest(bad=bad):
+                self.assertIn("python_dir", self.reason(_valid(python_dir=bad)))
+
     def test_ready_timeout_must_be_a_positive_whole_number(self):
         for bad in (0, -5, "180", True, 1.5):
             with self.subTest(bad=bad):
@@ -410,6 +431,7 @@ class LoadTest(unittest.TestCase):
             repo = _Repo(tmp, data)
             found = proof_local.load(repo.declaration)
         self.assertIsNone(found.node_dir)
+        self.assertIsNone(found.python_dir)
         self.assertIsNone(found.setup)
         self.assertIsNone(found.login)
         self.assertEqual(found.ready_timeout_seconds, 180)
@@ -466,7 +488,7 @@ class LoadTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# read — the three GitHub output keys, and nothing else
+# read — the four GitHub output keys, and nothing else
 # ---------------------------------------------------------------------------
 
 def _outputs(text: str) -> list:
@@ -484,13 +506,46 @@ class ReadTest(unittest.TestCase):
                         "--github-output", str(out))
             return done, out.read_text()
 
-    def test_a_declared_repo_writes_exactly_the_three_keys(self):
+    def test_a_declared_repo_writes_exactly_the_four_keys(self):
         done, text = self._read(_valid())
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(_outputs(text), [["earlier", "kept"],
                                           ["declared", "true"],
                                           ["node_dir", "web"],
-                                          ["surface", "portals"]])
+                                          ["surface", "portals"],
+                                          ["python_dir", ""]])
+
+    def test_a_python_dir_is_the_fourth_line(self):
+        done, text = self._read(_valid(python_dir="console/backend"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(_outputs(text)[1:], [["declared", "true"],
+                                              ["node_dir", "web"],
+                                              ["surface", "portals"],
+                                              ["python_dir", "console/backend"]])
+
+    def test_every_existing_fixture_reads_as_before(self):
+        """The three lines a declaration wrote before `python_dir` existed,
+        then an empty `python_dir=` — for every fixture this file carries."""
+        example = _doc_example()
+        fixtures = (
+            (_valid(), "web", "portals"),
+            (_valid(node_dir=None, setup=None, login=None), "", "portals"),
+            (_session(), "web", "portals"),
+            (_session(local_storage=None), "web", "portals"),
+            (example, example.get("node_dir", ""), example["surface"]),
+        )
+        for data, node_dir, surface in fixtures:
+            release = {"surfaces": {surface: {"tag_series": ["v*"]}}}
+            with self.subTest(data=data), TemporaryDirectory() as tmp:
+                repo = _Repo(tmp, data, release=release)
+                out = Path(tmp) / "github-output"
+                done = _run("read", "--declaration", str(repo.declaration),
+                            "--github-output", str(out))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(out.read_text(),
+                                 f"declared=true\nnode_dir={node_dir}\n"
+                                 f"surface={surface}\npython_dir=\n")
+                self.assertIsNone(proof_local.load(repo.declaration).python_dir)
 
     def test_no_node_dir_writes_it_empty(self):
         done, text = self._read(_valid(node_dir=None))
@@ -503,11 +558,13 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(_outputs(text), [["earlier", "kept"],
                                           ["declared", "false"],
                                           ["node_dir", ""],
-                                          ["surface", ""]])
+                                          ["surface", ""],
+                                          ["python_dir", ""]])
 
     def test_a_value_cannot_smuggle_an_output_line(self):
         for over in ({"node_dir": "web\nproof_ok=true"},
-                     {"node_dir": "web\rproof_ok=true"}):
+                     {"node_dir": "web\rproof_ok=true"},
+                     {"python_dir": "api\nproof_ok=true"}):
             with self.subTest(over=over):
                 done, text = self._read(_valid(**over))
                 self.assertEqual(done.returncode, 1)
@@ -532,7 +589,8 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(text, "earlier=kept\n")
 
     def test_the_output_writer_names_only_the_contract_keys(self):
-        self.assertEqual(proof_local.OUTPUT_KEYS, ("declared", "node_dir", "surface"))
+        self.assertEqual(proof_local.OUTPUT_KEYS,
+                         ("declared", "node_dir", "surface", "python_dir"))
 
 
 # ---------------------------------------------------------------------------
@@ -668,8 +726,8 @@ class DocTest(unittest.TestCase):
         self.assertRegex(self.text, _loose(phrase))
 
     def test_it_carries_the_schema_and_the_cli(self):
-        for key in ("surface", "node_dir", "setup", "start", "ready_url",
-                    "ready_timeout_seconds", "pages", "login"):
+        for key in ("surface", "node_dir", "python_dir", "setup", "start",
+                    "ready_url", "ready_timeout_seconds", "pages", "login"):
             self.assertIn(f"`{key}`", self.text)
         self.assertSays("python3 scripts/proof_local.py check")
         self.assertSays("python3 scripts/proof_local.py read")
@@ -689,7 +747,20 @@ class DocTest(unittest.TestCase):
 
     def test_it_names_the_interpreter(self):
         self.assertSays("the runner's own `python3`")
-        self.assertSays("no setup-python step")
+        self.assertNotRegex(self.text, _loose("no setup-python step"))
+
+    def test_it_documents_python_dir(self):
+        self.assertRegex(self.text, r"(?m)^\| `python_dir` \|")
+        self.assertSays("`.python-version`")
+        self.assertSays("`python_dir=<dir or empty>`")
+        self.assertSays("`update-environment: false`")
+        self.assertSays("the declared Python")
+        self.assertIn('"python_dir"', _section(self.text, "The schema"))
+        section = _section(self.text, "The declared Python")
+        example = json.loads(re.findall(r"```json\n(.*?)```", section, re.S)[0])
+        found = proof_local.validate(
+            example, {"surfaces": {example["surface"]: {"tag_series": ["v*"]}}})
+        self.assertEqual(found.python_dir, "api")
 
     def test_it_leaves_the_runtime_and_the_workflow_to_the_siblings(self):
         self.assertSays("DRE-6025")

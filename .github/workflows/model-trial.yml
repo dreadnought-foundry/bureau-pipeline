@@ -27,7 +27,11 @@
 # pointing `pipeline_ref` at the pin-raise branch.
 #
 # WHAT IT REPORTS, AND WHAT IT DOES NOT DO. Three outputs — `outcome`,
-# `run_url`, `summary` — and nothing else. It never fails the calling workflow
+# `run_url`, `summary` — and, when the caller names one in `result_artifact`,
+# one result file uploaded under that name (DRE-9462): those three, the model,
+# and `job_url`, the link to this trial's own job. A pin raise calls this
+# workflow once per model as a matrix, and a matrix job's outputs keep only one
+# leg's values, so the file is how each leg's result reaches the caller. It never fails the calling workflow
 # on a failed trial: a model that dies is the ANSWER this run exists to
 # produce, so the caller (`model-adoption.yml`, DRE-3898) decides what to do
 # with it. A trial that went red would take the adoption rail down with the
@@ -88,6 +92,15 @@ on:
           runs channel workflow YAML over another ref's scripts.
         type: string
         required: true
+      result_artifact:
+        description: >-
+          When set, the trial uploads one JSON file under this artifact name —
+          `model`, `outcome`, `run_url`, `job_url` and `summary` — so a caller
+          running one trial per model in a matrix can gather every leg's
+          result (DRE-9462). Empty, the default: nothing is uploaded.
+        type: string
+        required: false
+        default: ""
     outputs:
       outcome:
         description: >-
@@ -305,6 +318,14 @@ jobs:
           BUREAU_SERVER_URL: ${{ github.server_url }}
           BUREAU_REPOSITORY: ${{ github.repository }}
           BUREAU_RUN_ID: ${{ github.run_id }}
+          # This job's own id, for `job_url` (DRE-9462): read from the job
+          # context, so no API call and no new permission. Empty on a runner
+          # that does not fill it, and then `job_url` is the run link.
+          BUREAU_JOB_ID: ${{ job.check_run_id }}
+          # The result file, named for its artifact so a caller that merges
+          # every leg's artifact into one directory gets one file per model.
+          # Empty when the caller named no artifact: no file is written.
+          RESULT_FILE: ${{ inputs.result_artifact != '' && format('{0}/{1}.json', runner.temp, inputs.result_artifact) || '' }}
         run: |
           EXEC_FILE="$CLAUDE_EXECUTION_FILE"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
@@ -401,11 +422,21 @@ jobs:
               os.environ["BUREAU_RUN_ID"],
           )
           summary = f"{model}: {outcome} — {why}, {turns} turns, {seconds}s"
+          # The link to THIS job (DRE-9462), or the run's when the job id is
+          # not a number — never a run link passed off as the job's.
+          job_id = (os.environ.get("BUREAU_JOB_ID") or "").strip()
+          job_url = f"{run_url}/job/{job_id}" if job_id.isdigit() else run_url
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"outcome={outcome}\n")
               fh.write(f"run_url={run_url}\n")
               fh.write(f"summary={summary}\n")
+          result_file = os.environ.get("RESULT_FILE") or ""
+          if result_file:
+              import json
+              pathlib.Path(result_file).write_text(json.dumps({
+                  "model": model, "outcome": outcome, "run_url": run_url,
+                  "job_url": job_url, "summary": summary}) + "\n")
           print(summary)
           step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if step_summary:
@@ -416,6 +447,19 @@ jobs:
           if outcome != "passed":
               print(f"::warning::{summary}")
           PY
+
+      # The result file, for a caller that named an artifact (DRE-9462).
+      # `always()`, as the score is: a dead trial still reports. `overwrite`
+      # so a re-run attempt replaces its own earlier file.
+      - name: Upload the trial result
+        if: always() && inputs.result_artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.result_artifact }}
+          path: ${{ format('{0}/{1}.json', runner.temp, inputs.result_artifact) }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       # THE RUN'S OWN DEATH-CAUSE RECEIPT (DRE-4340). 69 of the fleet's 1,310
       # failures over 22 days — $97 of model work — could not be attributed to
@@ -456,7 +500,9 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: death-receipt-${{ github.job }}-attempt${{ github.run_attempt }}
+          # The model is in the name: every leg of a caller's matrix has the
+          # same `github.job`, and parallel legs would collide (DRE-9462).
+          name: death-receipt-${{ github.job }}-${{ inputs.model }}-attempt${{ github.run_attempt }}
           path: ${{ steps.death.outputs.path }}
           if-no-files-found: warn
           retention-days: 90

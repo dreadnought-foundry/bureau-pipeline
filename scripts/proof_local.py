@@ -26,9 +26,9 @@ CLI:
     proof_local.py resolve [--declaration PATH] [--repo-root DIR]
 
 `check` exits 0 for `ok` and `none`, 1 for `invalid`. `read` writes exactly
-`declared`, `node_dir` and `surface` as GitHub output lines. `resolve` exits 0
-with the released commit, 2 when the surface has no release yet (or the repo
-declares nothing), 1 when the declaration is invalid.
+`declared`, `node_dir`, `surface` and `python_dir` as GitHub output lines.
+`resolve` exits 0 with the released commit, 2 when the surface has no release
+yet (or the repo declares nothing), 1 when the declaration is invalid.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ RELEASE_JSON = ".github/bureau/release.json"
 
 DEFAULT_READY_TIMEOUT = 180
 REQUIRED = ("surface", "start", "ready_url", "pages")
-OPTIONAL = ("node_dir", "setup", "ready_timeout_seconds", "login")
+OPTIONAL = ("node_dir", "python_dir", "setup", "ready_timeout_seconds", "login")
 #: `login` carries `command` and exactly one of these (DRE-6536): `form` is
 #: filled with the file's username and password, `session` is planted in the
 #: browser from the file's `session` values and fills no form.
@@ -64,7 +64,7 @@ SESSION_KEYS = ("local_storage", "cookies")
 STORAGE_ENTRY_KEYS = ("key", "from")
 COOKIE_ENTRY_KEYS = ("name", "from")
 #: The GitHub output keys `read` writes — these and no others.
-OUTPUT_KEYS = ("declared", "node_dir", "surface")
+OUTPUT_KEYS = ("declared", "node_dir", "surface", "python_dir")
 
 #: The local run is local: plain http, the loopback address, an explicit
 #: port, and a path. `localhost` is refused because it can resolve to `::1`
@@ -83,6 +83,7 @@ class Invalid(ValueError):
 class Declaration(NamedTuple):
     surface: str
     node_dir: str | None
+    python_dir: str | None
     setup: str | None
     start: str
     ready_url: str
@@ -138,13 +139,15 @@ def _surface(data: dict, release: dict) -> str:
     return name
 
 
-def _node_dir(data: dict) -> str | None:
-    if "node_dir" not in data:
+def _worktree_dir(data: dict, key: str) -> str | None:
+    """`node_dir` or `python_dir` (DRE-9467): a directory inside the released
+    worktree, read by one rule in one wording."""
+    if key not in data:
         return None
-    value = _text(data, "node_dir")
+    value = _text(data, key)
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts:
-        raise Invalid(f"`node_dir` {value} must be a directory inside the "
+        raise Invalid(f"`{key}` {value} must be a directory inside the "
                       f"released worktree — relative, with no `..`")
     return value
 
@@ -263,7 +266,8 @@ def validate(data, release: dict) -> Declaration:
     _unknown(data, REQUIRED + OPTIONAL, "the declaration")
     return Declaration(
         surface=_surface(data, release),
-        node_dir=_node_dir(data),
+        node_dir=_worktree_dir(data, "node_dir"),
+        python_dir=_worktree_dir(data, "python_dir"),
         setup=_text(data, "setup") if "setup" in data else None,
         start=_text(data, "start"),
         ready_url=_ready_url(data),
@@ -351,9 +355,9 @@ def cmd_read(args) -> int:
     try:
         found = load(args.declaration)
         values = {"declared": "true", "node_dir": found.node_dir or "",
-                  "surface": found.surface}
+                  "surface": found.surface, "python_dir": found.python_dir or ""}
     except FileNotFoundError:
-        values = {"declared": "false", "node_dir": "", "surface": ""}
+        values = {"declared": "false", "node_dir": "", "surface": "", "python_dir": ""}
     except Invalid as exc:
         print(_invalid(exc))
         return 1
