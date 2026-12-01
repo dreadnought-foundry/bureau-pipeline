@@ -168,9 +168,10 @@ fast path shipped, which the sweep moves straight to Planning (DRE-4150, point
    verify step and `gate-set.json` holds cards, `replay` calls this repo's
    own `groomer.yml` with `replay` set to the gate set and `pipeline_ref` the
    pull request's merge ref, and `judge` runs `groom_replay_gate.py judge`
-   over the verified proposal. A case that passes on `main` and fails on the
+   over the verified proposal. A case steady on `main` — passing two Sundays
+   in a row (DRE-9503, [groom-week.md](groom-week.md)) — that fails on the
    change turns `judge` red, so the merge gate holds the pull request. The
-   gate fails closed (DRE-8741): a case that passes on `main` and that the
+   gate fails closed (DRE-8741): a case steady on `main` that the
    replay did not check — its verify record `unverified`, as a leg whose agent
    step crashed writes it, or `excluded`, or missing — turns `judge` red
    too, naming the case and the reason, and so does a run that checked no
@@ -190,7 +191,7 @@ fast path shipped, which the sweep moves straight to Planning (DRE-4150, point
    `tests/fixtures/groom-replay-cases/cases.json`: a Planning card taken off
    is `off-planning`, a Cancel card kept is `off-cancel`. It writes
    `replay-set.json` beside it, every case card, and `gate-set.json`, only
-   the cards of cases that pass on `main`, at most 50. A case is never
+   the cards of cases steady on `main`, at most 50. A case is never
    dropped, and its `main` block is written only by the replay gate. One
    seed case, DRE-7239, ships so the set is never empty.
 
