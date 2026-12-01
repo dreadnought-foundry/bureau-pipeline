@@ -1,14 +1,14 @@
 # The Operator Agent run (DRE-8747, epic DRE-8738).
 #
 # Every card waiting on a person across the fleet — in Hand-work, or in
-# Queued or Intake with a hold or an operator-step mark — is read in hourly
-# turns, and each gets at most one decision a pass: `do`, `studio`, `ceo` or
-# `done-already`. It is modeled on medic.yml, whose diagnosis agent reads
-# untrusted text with a literal turn ceiling and writes its choices file
-# beside its answer, and on the Triage Repair (triage-repair.yml,
-# scripts/triage_repair.py, DRE-8647), whose wiring this copies. This file
-# wires the modules and decides nothing itself. Every decision is in
-# scripts/operator_rules.py, scripts/operator_decide.py,
+# Queued or Intake with a hold or an operator-step mark — is read in turns,
+# one window of the ring each run, and each gets at most one decision a pass:
+# `do`, `studio`, `ceo` or `done-already`. It is modeled on medic.yml, whose
+# diagnosis agent reads untrusted text with a literal turn ceiling and writes
+# its choices file beside its answer, and on the Triage Repair
+# (triage-repair.yml, scripts/triage_repair.py, DRE-8647), whose wiring this
+# copies. This file wires the modules and decides nothing itself. Every
+# decision is in scripts/operator_rules.py, scripts/operator_decide.py,
 # scripts/operator_agent.py (`select` and `decide`, DRE-8745) and
 # scripts/operator_agent_apply.py (`claim` and `apply`, DRE-8746), and their
 # tests; the wiring is held by tests/test_operator_agent_workflow.py. It runs
@@ -16,21 +16,28 @@
 # `select` from the file on every run — as one board read, so no product
 # repo carries a stub.
 #
-# THE TRIGGERS (DRE-9046, part 3 of the epic). The run has three triggers:
-# the hourly schedule, a card entering `Hand-work` and the
-# `🚨 hand-work-overdue:` alarm. The last two put a card first: both are read
-# by `select` off the thread it already reads, and both are served by the
-# next scheduled pass — neither starts a run of its own. Part 3 also reads the
-# `Green Light` group (DRE-9048, DRE-9050): a row in the CEO's queue that is
-# not a decision gets `repair` or `answer` and is sent back to `Planning`
-# (DRE-9051), and a genuine decision gets `keep` and stays with the CEO.
+# THE TRIGGERS (DRE-9046, part 3 of the epic). Since DRE-9417 nothing starts
+# the run on a clock: it runs only when a person starts it, by hand
+# (`workflow_dispatch`), because the decision of 2026-11-12
+# (adr-machine-steps-as-code.md, section 4) retired the model-driven
+# executor. Its two triggers, a card entering `Hand-work` and the
+# `🚨 hand-work-overdue:` alarm, start nothing: both are read by `select` off
+# the thread it already reads, and a card either one put first is read first
+# by the next hand start made within
+# `TRIGGER_HOURS` (two hours) of it; after that it waits its turn in the ring.
+# Part 3 also reads the `Green Light` group (DRE-9048, DRE-9050): a row in the
+# CEO's queue that is not a decision gets `repair` or `answer` and is sent
+# back to `Planning` (DRE-9051), and a genuine decision gets `keep` and stays
+# with the CEO.
 #
-# IT DOES NOT RUN LIVE ON MERGE. A scheduled run is a dry run until the
-# repository variable OPERATOR_AGENT_LIVE is exactly `true`, and a hand
-# dispatch is a dry run unless its `dry_run` input is exactly `false`. The
-# value is computed ONCE, in the `Decide dry run` step of `decide`. A dry run
-# selects, has the model read the cards and prints one line per card, and the
-# `apply` job does not run, so nothing is claimed and nothing is written.
+# IT DOES NOT RUN LIVE ON MERGE. A hand dispatch is a dry run unless its
+# `dry_run` input is exactly `false`. The repository variable
+# OPERATOR_AGENT_LIVE made the run that started every hour live until
+# DRE-9417; nothing starts that run any more, so setting it changes nothing
+# (docs/switches.md). The value is computed ONCE, in the `Decide dry run`
+# step of `decide`. A dry run selects, has the model read the cards and
+# prints one line per card, and the `apply` job does not run, so nothing is
+# claimed and nothing is written.
 # Anything the decision cannot read is a dry run, never a live one.
 #
 # THE MODEL HOLDS NO LINEAR KEY (DRE-2696's rule, waived on purpose, as the
@@ -69,12 +76,14 @@
 #     the close a receipt owes, retried on later passes until it lands;
 #   * `credentials`, every pass in both modes: `operator_do.py probe` prints
 #     whether each credential those steps use holds what it needs.
-# OPERATOR_AGENT_DO_LIVE is the `do` step's own switch, read once in the
-# `Decide do dry run` step: a pass is do live only when part 1's run is live
-# and either the schedule reads the variable as exactly `true` or a hand
-# dispatch's `do_dry_run` input is exactly `false`. Anything else is a do dry
-# run: the model still plans, `check` still runs and the run step prints
-# `would run:` lines, and nothing is minted, run, claimed, posted or closed.
+# The `do` step's dry-run value is read once, in the `Decide do dry run`
+# step: a pass is do live only when part 1's run is live and the hand
+# dispatch's `do_dry_run` input is exactly `false`. OPERATOR_AGENT_DO_LIVE,
+# the `do` step's own switch, did the same for the run that started every
+# hour until DRE-9417, and nothing starts that run any more, so setting it
+# changes nothing (docs/switches.md). Anything else is a do dry run: the
+# model still plans, `check` still runs and the run step prints `would run:`
+# lines, and nothing is minted, run, claimed, posted or closed.
 #
 # NO STEP THAT CAN RUN A `do` STEP HOLDS AN AWS CREDENTIAL. The `do` job's
 # token is `contents: read` and nothing more — no `id-token: write`, so it
@@ -89,9 +98,10 @@
 # plan, no model and configures no AWS credential either.
 #
 # Vendor boundary (standards/vendor-boundaries.md):
-#   Q1 actor — the schedule initiates as `github-actions` (a schedule's actor
-#      is whoever last changed this file on main, the qa-bot here, which the
-#      model steps' allowed_bots admit, DRE-5123). Part 1's GitHub calls are
+#   Q1 actor — a run is started by hand, so its actor is the person who
+#      starts it. The model steps' allowed_bots list (`github-actions` and the
+#      qa-bot, DRE-5123) is kept as it stood when a clock-started run's actor
+#      was whoever last changed this file on main. Part 1's GitHub calls are
 #      reads: the model steps' token is this run's own `contents: read`
 #      token, and the model-home read token reaches the model selector alone.
 #      Nothing in part 1 is pushed, dispatched or commented on GitHub. A do
@@ -101,7 +111,7 @@
 #      variables input, DRE-7230), contents and pull requests write for
 #      `bot-pr`, read for `script` — and the `close` job reads a pull request
 #      with a pull-requests read token for the organization.
-#   Q2 secrets — a schedule run in THIS repo reads this repo's secrets store:
+#   Q2 secrets — a run started by hand reads THIS repo's secrets store:
 #      the Claude credential CLAUDE_AUTH_MODE selects, given to the model
 #      steps and to part 1's model selection probe; LINEAR_PLANNER_KEY falling
 #      back to LINEAR_API_KEY, given to `select`, `claim`, `apply`, `read`,
@@ -164,12 +174,6 @@
 name: Operator Agent
 
 on:
-  schedule:
-    # Once an hour, at :27, because `select` picks the cards the model reads
-    # by the hour: consecutive runs read consecutive windows. Off the sweep's
-    # */15, Triage Repair's 4,19,34,49, Alarm Repair's 12,42, Channel Watch's
-    # 4-59/10, Nightly Watch's :23 and Hygiene's :37.
-    - cron: "27 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -220,8 +224,10 @@ jobs:
           persist-credentials: false
 
       # The ONE place the dry-run value is computed. Fail closed: live only on
-      # an exact `true` variable for the schedule, or an exact `false` input
-      # for a dispatch; every other event, and every other value, is a dry run.
+      # an exact `false` input for a dispatch; every other event, and every
+      # other value, is a dry run. The `schedule` branch, live on an exact
+      # `true` variable, is kept as it was and can no longer fire: since
+      # DRE-9417 the `on:` block holds no `schedule` trigger.
       - name: Decide dry run
         id: mode
         env:
@@ -240,9 +246,10 @@ jobs:
 
       # The ONE place the `do` step's dry-run value is computed (DRE-8928),
       # read by the `do` and `close` jobs. Fail closed, as above, and never
-      # live on a part 1 dry run: live only when part 1 is live and either
-      # the schedule reads OPERATOR_AGENT_DO_LIVE as exactly `true` or a
-      # dispatch's `do_dry_run` input is exactly `false`.
+      # live on a part 1 dry run: live only when part 1 is live and the
+      # dispatch's `do_dry_run` input is exactly `false`. The `schedule`
+      # branch, live on an exact `true` OPERATOR_AGENT_DO_LIVE, is kept as it
+      # was and can no longer fire (DRE-9417), as above.
       - name: Decide do dry run
         id: do_mode
         env:
@@ -381,8 +388,8 @@ jobs:
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ github.token }}
-          # groomer.yml's scheduled list (DRE-5123): a schedule here initiates
-          # as the qa-bot that merged the last change to this file.
+          # groomer.yml's list (DRE-5123), kept as it stood: a run here is
+          # started by hand since DRE-9417, by the person who starts it.
           allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,agent-bureau-qa-bot,github-actions
           claude_args: |
             --max-turns 100
@@ -783,8 +790,7 @@ jobs:
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ github.token }}
-          # The decide job's list: a schedule initiates as the qa-bot that
-          # merged the last change to this file.
+          # The decide job's list, kept as it stood (DRE-9417).
           allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,agent-bureau-qa-bot,github-actions
           claude_args: |
             --max-turns 20
