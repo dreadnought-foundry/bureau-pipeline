@@ -121,3 +121,13 @@ prices:
     output: 50.00
     source: "https://www.anthropic.com/pricing"
     declared: 2026-09-14
+  # Added under DRE-9420 on the CEO's answer of 2026-11-30 to DRE-9270: look
+  # the price up and let the standing rule decide. Read that day from the
+  # "Model pricing" table, row "Claude Fable 5.2" — the same table's Fable 5.1
+  # row reads $10/$50, matching the entry above. Cheaper on both sides, so the
+  # adoption rule answers `adopt` on its next run; no ladder is edited here.
+  claude-fable-5-2:
+    input: 8.00
+    output: 40.00
+    source: "https://platform.claude.com/docs/en/about-claude/pricing"
+    declared: 2026-11-30
