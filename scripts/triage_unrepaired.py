@@ -73,6 +73,15 @@ fails files nothing (`lost`), as the client's rule is. Once the console's door
 admits this workflow it answers `raised` or `repeat`, and the fallback stops
 on its own.
 
+Only the SET of identifiers is compared, on purpose: a run whose cards are
+the same but whose per-card detail moved — a `started` receipt turned
+`unrepairable`, an age past another day, a short read turned complete —
+posts nothing, so the card's per-card lines and `SHORT_READ_LINE` can be
+stale. That is the trade for a 15-minute cadence. And when Triage empties,
+the run resolves at the door and leaves the open card as it is, listing cards
+no longer stuck until a person closes it — Channel Watch's card has the same
+shape.
+
 **Its kind names no card.** `KIND`'s last `:` segment is not `DRE-<n>`, so
 DRE-8606's Alarm Repair (DRE-8633) reads no card off it and gives it no
 attempt: every card it lists has already had its one repair.
