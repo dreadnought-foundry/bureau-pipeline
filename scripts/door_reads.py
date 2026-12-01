@@ -27,14 +27,23 @@ door first and fall back to their Linear copy. Each returns the nodes, never a
 `reason=no-max-age` in mode `on` and reads the copy, so it is never a silent
 read. `cards` also holds the door's answer to the card's floor
 (`linear_ops._card_floor`: `seen_after`, else `BUREAU_READ_CARD_SEEN_AFTER`,
-and this job's own writes to the card): an answer older than the latest floor
-of the ids asked is named `reason=older-than-needed` and the copy is read.
-`floor=False` skips that, for a read of what never changes.
+and this job's own writes to the card) through `linear_ops._cards_via_door`,
+`linear_ops.card_via_door`'s own path: an answer older than the latest floor
+of the ids asked is asked once more (DRE-9250), and one still older is named
+`reason=older-than-needed` and the copy is read. `floor=False` skips that, for
+a read of what never changes.
 
 `scope` on `board` and `search` is the door's own: `repo` for this repo's
 cards, `fleet` for the whole team, which the door serves to steward repos
 only. A refused `fleet` read is UNKNOWN for that one read, so it reads the
-copy under its `read-fallback:` line and the door stays in use.
+copy under its `read-fallback:` line and the door stays in use. The copies
+take no scope: `linear_board` and `linear_search` answer for the whole team,
+and a reader of its own repo's cards filters what they return by its `repo:`
+label, as it filters the door's `fleet` answer.
+
+Arguments are checked before anything is asked — a `comments`, `scope` or
+`first` outside what the read takes raises `ValueError` in every mode, never a
+door error read as `unavailable` and then raised from inside the copy.
 
 `lops` is a Linear module (`gql`, `gql_paged`), `linear_ops` when None, so a
 reader that is handed one keeps passing it.
@@ -68,6 +77,7 @@ import sys
 
 import bureau_read
 import linear_ops
+import prose_blockers
 
 #: The reason a copy names a step that sets no `BUREAU_READ` at all.
 MODE_UNSET = "mode-unset"
@@ -82,10 +92,21 @@ _CARD_ID = re.compile(r"(?P<team>[A-Z]+)-(?P<number>[0-9]+)")
 CARDS_PER_REQUEST = 50
 #: How deep one page of a whole thread, or of a card's own relations, is read.
 PAGE = 100
-#: How many relations a card node carries inline — the backlog read's own page
-#: (`reconcile.INVERSE_PAGE`). A card past it says so in `hasNextPage`, which
-#: every reader takes as unknown, as it does off the board read today.
+#: How many relations a card node carries inline, and how a FULL page is read
+#: to the end — `reconcile`'s own numbers (`INVERSE_PAGE`,
+#: `INVERSE_TOPUP_PAGES`, `INVERSE_TOPUP_PAGE`; DRE-5379), which this module
+#: cannot import, since `reconcile` reads `REPO` at import; tests hold them
+#: equal. A card still full after the top-up, or whose top-up failed, keeps
+#: `hasNextPage: True`, which `prose_blockers.relations_unknown` reads as
+#: unknown, as it does off the board read today.
 INVERSE_PAGE = 20
+INVERSE_TOPUP_PAGES = 3
+INVERSE_TOPUP_PAGE = 100
+#: How many terms one `linear_search` request carries: `groom_lookups`' own
+#: bound (`MAX_TERMS`), the most this repo has sent Linear in one document.
+SEARCH_TERMS_PER_REQUEST = 12
+#: The scopes the door's `board` and `search` take.
+SCOPES = ("repo", "fleet")
 
 #: The card's own fields, `bureau_read.CARD_FIELDS` without its comments.
 _CARD_GQL = """id identifier title description createdAt updatedAt priority
@@ -96,6 +117,12 @@ _INVERSE_RELATIONS_GQL = """inverseRelations(first: %d) {
                pageInfo { hasNextPage endCursor }
                nodes { type issue { identifier state { name } } }
              }""" % INVERSE_PAGE
+#: The rest of a full relation page: `reconcile._INVERSE_TOPUP_QUERY`.
+_INVERSE_TOPUP_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
+             inverseRelations(first: %d, after: $after) {
+               pageInfo { hasNextPage endCursor }
+               nodes { type issue { identifier state { name } } }
+             } } }""" % INVERSE_TOPUP_PAGE
 
 _CARDS_QUERY = """query($numbers: [Float!]) {
            issues(first: %d, filter: {
@@ -176,47 +203,37 @@ def _door_cards(ids: list[str], max_age, comments, relations: bool, seen_after,
         if max_age is None:
             bureau_read.note_fallback("cards", NO_MAX_AGE)
             return None
-    if _stopped("cards"):
-        return None
-    wanted = None
-    if floor:
-        floors = [linear_ops._card_floor(ident, seen_after) for ident in ids]
-        if not all(readable for _at, readable in floors):
-            bureau_read.note_fallback("cards", linear_ops.OLDER_THAN_NEEDED)
-            return None
-        known = [at for at, _readable in floors if at is not None]
-        wanted = max(known) if known else None
-    read = _ask("cards", lambda: bureau_read.cards(
-        ids, max_age=max_age, comments=comments, relations=relations,
-        relations_max_age=bureau_read.RELATIONS_MAX_AGE if relations else None))
-    if read is None:
-        return None
-    if wanted is not None:
-        as_of = linear_ops._instant(read.as_of)
-        if as_of is None or as_of < wanted:
-            bureau_read.note_fallback("cards", linear_ops.OLDER_THAN_NEEDED)
-            return None
-    return read
+    return linear_ops._cards_via_door(ids, max_age=max_age, comments=comments,
+                                      relations=relations, seen_after=seen_after,
+                                      floor=floor, raise_skip=True)
 
 
 def cards(ids, *, max_age, comments=50, relations=False, seen_after=None, floor=True,
           lops=None) -> list[dict]:
-    """Exactly the cards named, off the door when it can answer them, else
-    `linear_cards`. `max_age=None` is the step's `BUREAU_READ_CARD_MAX_AGE`."""
+    """Exactly the cards named, in the order asked, off the door when it can
+    answer them, else `linear_cards`. `max_age=None` is the step's
+    `BUREAU_READ_CARD_MAX_AGE`. The door binds the SET of cards it answers,
+    not their order, so its nodes are put in the order asked here."""
+    _count(comments, whole=True)
     wanted = _identifiers(ids)
     if not wanted:
         return []
     if _door_on():
         read = _door_cards(wanted, max_age, comments, relations, seen_after, floor)
         if read is not None:
-            return read.nodes
+            place = {ident: i for i, ident in enumerate(wanted)}
+            return sorted(read.nodes, key=lambda n: place.get(
+                str(n.get("identifier") or "").upper(), len(place)))
     return linear_cards(wanted, comments=comments, relations=relations, lops=lops)
 
 
 def board(lanes, *, scope, max_age, comments=50, relations=False, lops=None) -> list[dict]:
     """Every card in `lanes`, off the door at `scope`, else `linear_board` —
     the whole team's, which a reader of its own repo's cards filters by its
-    `repo:` label, as it filters the door's."""
+    `repo:` label, as it filters the door's. `comments` is a count: the door's
+    board serves no whole thread, so `"all"` raises `ValueError`."""
+    _count(comments, whole=False)
+    _scope(scope)
     wanted = [str(lane) for lane in lanes]
     if _door_on() and not _stopped("board"):
         read = _ask("board", lambda: bureau_read.board(
@@ -241,7 +258,15 @@ def dependents(identifier, *, max_age, lanes=None, lops=None) -> list[dict]:
 def search(terms, *, first=bureau_read.SEARCH_FIRST, scope="fleet",
            lops=None) -> dict[str, list[dict]]:
     """`{term: nodes}` for every term: the door asked once per term, and
-    `linear_search` once, in one request, for the terms it did not answer."""
+    `linear_search` for the terms it did not answer, in one request per
+    `SEARCH_TERMS_PER_REQUEST`.
+
+    The keys are the terms stripped, each once (`_terms`): a caller passing
+    `" door "` reads `got["door"]`. `scope` is the door's; `linear_search`
+    takes none and finds across the whole team, so a reader of its own repo's
+    cards filters a copy's nodes as it filters the door's `fleet` answer."""
+    _first(first)
+    _scope(scope)
     wanted = _terms(terms)
     found: dict[str, list[dict]] = {}
     if wanted and _door_on() and not _stopped("search"):
@@ -289,7 +314,8 @@ def _identifiers(ids) -> list[str]:
 
 
 def _terms(terms) -> list[str]:
-    """`terms`, stripped, each once, in the order asked; a blank is no term."""
+    """`terms`, stripped, each once, in the order asked; a blank is no term.
+    These are the keys `search` and `linear_search` answer under."""
     out: list[str] = []
     for term in terms or ():
         text = term.strip() if isinstance(term, str) else ""
@@ -305,6 +331,18 @@ def _comments_gql(count: int) -> str:
         return linear_ops.COMMENT_WINDOW_GQL
     return ("comments(first: %d) { pageInfo { hasNextPage endCursor } nodes { %s } }"
             % (count, linear_ops.COMMENT_FIELDS))
+
+
+def _scope(scope) -> None:
+    if scope not in SCOPES:
+        raise ValueError(f"door_reads: scope must be one of {SCOPES}, got {scope!r}")
+
+
+def _first(first) -> None:
+    if (not isinstance(first, int) or isinstance(first, bool)
+            or not 1 <= first <= bureau_read.SEARCH_FIRST_MAX):
+        raise ValueError(f"door_reads: first must be 1 to "
+                         f"{bureau_read.SEARCH_FIRST_MAX}, got {first!r}")
 
 
 def _count(comments, *, whole: bool) -> int:
@@ -331,7 +369,15 @@ def linear_cards(ids, *, comments=50, relations=False, lops=None) -> list[dict]:
     `comments` is the newest that many, newest first; `"all"` is every
     comment, each thread past its first page read to the end and its
     `pageInfo.hasNextPage` false — true only when Linear claims another page
-    with no cursor to read it by, which a reader takes as not whole."""
+    with no cursor to read it by, or one it has already given, which a reader
+    takes as not whole.
+
+    With `relations`, a card whose relation page came back FULL is read to
+    the end, as `reconcile.complete_inverse_relations` reads it: up to
+    `INVERSE_TOPUP_PAGES` more pages of `INVERSE_TOPUP_PAGE`. One still full
+    after that, or whose top-up failed, keeps `hasNextPage: True` and is said
+    on stderr; a refusal by the quota stops the top-up of every card after
+    it."""
     first = _count(comments, whole=True)
     numbers: dict[str, int] = {}
     for ident in _identifiers(ids):
@@ -369,21 +415,67 @@ def linear_cards(ids, *, comments=50, relations=False, lops=None) -> list[dict]:
             node["comments"] = {"pageInfo": {"hasNextPage": bool(info.get("hasNextPage")),
                                              "endCursor": info.get("endCursor")},
                                 "nodes": nodes}
+    refused: str | None = None
+    for ident, node in (found.items() if relations else ()):
+        page = node.get("inverseRelations")
+        if not isinstance(page, dict) or not prose_blockers.relations_unknown(node):
+            continue
+        rels = list(page.get("nodes") or [])
+        after = (page.get("pageInfo") or {}).get("endCursor")
+        if not after:
+            rels = []  # no cursor to resume from: read the set from its start
+        more = True
+        if refused is None:
+            try:
+                for _ in range(INVERSE_TOPUP_PAGES):
+                    data = lops.gql(_INVERSE_TOPUP_QUERY, {"id": ident, "after": after})
+                    rest = ((data or {}).get("issue") or {}).get("inverseRelations") or {}
+                    rels.extend(rest.get("nodes") or [])
+                    info = rest.get("pageInfo") or {}
+                    more, after = info.get("hasNextPage") is True, info.get("endCursor")
+                    if not more or not after:
+                        break
+            except linear_ops.LinearRateLimited as e:
+                refused = str(e) or type(e).__name__
+            except Exception as e:  # noqa: BLE001 — unknown, said, and the read goes on
+                print(f"inverse-relations: could not read the rest of {ident}'s "
+                      f"relations ({e}) — its blockers are UNKNOWN", file=sys.stderr)
+        node["inverseRelations"] = {"pageInfo": {"hasNextPage": more, "endCursor": after},
+                                    "nodes": rels}
+        if more:
+            why = f"the quota is spent ({refused})" if refused else "it was not read to the end"
+            print(f"inverse-relations: {ident} holds more than {len(rels)} inverse "
+                  f"relation(s) and {why} — its blockers are UNKNOWN", file=sys.stderr)
     return [found[ident] for ident in numbers if ident in found]
 
 
 def linear_board(lanes, *, comments=50, relations=False, lops=None) -> list[dict]:
     """Every card of the team in `lanes`, read from Linear to the end in the
     door's shape — the whole team's, as `reconcile._fetch_active_cards` reads
-    it."""
+    it. With `relations`, a card whose relation page came back full is read
+    again through `linear_cards`, which reads its relations to the end."""
     first = _count(comments, whole=False)
     wanted = [str(lane) for lane in lanes]
     if not wanted:
         raise ValueError("door_reads.linear_board: no lanes asked for")
     lops = linear_ops if lops is None else lops
     _name_mode_unset("board")
-    return lops.gql_paged(_BOARD_QUERY % _card_selection(first, relations),
-                          {"states": wanted})
+    nodes = lops.gql_paged(_BOARD_QUERY % _card_selection(first, relations),
+                           {"states": wanted})
+    full = [n for n in nodes if relations and prose_blockers.relations_unknown(n)]
+    if full:
+        _within.append("board")
+        try:
+            whole = {n["identifier"]: n for n in linear_cards(
+                [n.get("identifier") for n in full], comments=first, relations=True,
+                lops=lops)}
+        finally:
+            _within.pop()
+        for node in full:
+            again = whole.get(str(node.get("identifier") or "").upper())
+            if again is not None:
+                node["inverseRelations"] = again["inverseRelations"]
+    return nodes
 
 
 def linear_dependents(identifier, *, lanes=None, lops=None) -> list[dict]:
@@ -393,8 +485,16 @@ def linear_dependents(identifier, *, lanes=None, lops=None) -> list[dict]:
     Its own relations are read to the end, a page of `PAGE` at a time, and the
     dependent of each `blocks` relation is its side that is not `identifier`
     (`merge_sweep_gate.dependents`' reading). A relation page Linear claims
-    with no cursor to read on by raises `LinearError`: a list it could not
-    finish is never handed back as the whole list."""
+    with no cursor to read on by, or with one it has already given, raises
+    `LinearError`: a list it could not finish is never handed back as the
+    whole list.
+
+    Each dependent's own relations are read to the end (`linear_cards`), so
+    each names `identifier` as a `blocks`, as the door's dependents must. One
+    that does not, and whose relations could not be read to the end, raises
+    `LinearError` — the door's UNKNOWN; one that does not with its relations
+    whole has had the relation removed between the two reads, and is left
+    out."""
     ident = str(identifier).strip().upper()
     lops = linear_ops if lops is None else lops
     _name_mode_unset("dependents")
@@ -427,36 +527,48 @@ def linear_dependents(identifier, *, lanes=None, lops=None) -> list[dict]:
         nodes = linear_cards(blocked, relations=True, lops=lops)
     finally:
         _within.pop()
+    named = []
+    for node in nodes:
+        if any(rel.get("type") == "blocks"
+               and str((rel.get("issue") or {}).get("identifier") or "").upper() == ident
+               for rel in (node.get("inverseRelations") or {}).get("nodes") or []):
+            named.append(node)
+        elif prose_blockers.relations_unknown(node):
+            raise linear_ops.LinearError(
+                f"{node.get('identifier')}'s relations could not be read to the end — "
+                f"whether it is a dependent of {ident} cannot be read")
     if lanes is None:
-        return nodes
+        return named
     wanted = {str(lane) for lane in lanes}
-    return [n for n in nodes if ((n.get("state") or {}).get("name")) in wanted]
+    return [n for n in named if ((n.get("state") or {}).get("name")) in wanted]
 
 
 def linear_search(terms, *, first=bureau_read.SEARCH_FIRST, lops=None) -> dict[str, list[dict]]:
-    """`{term: nodes}`: every term one alias of ONE `searchIssues` document,
-    `first` cards each, every node exactly `bureau_read.SEARCH_FIELDS`.
-    `linear_ops.LinearSearchTooFast` is raised as it came, so a caller keeps
-    its own wait and its second ask."""
-    if (not isinstance(first, int) or isinstance(first, bool)
-            or not 1 <= first <= bureau_read.SEARCH_FIRST_MAX):
-        raise ValueError(f"door_reads.linear_search: first must be 1 to "
-                         f"{bureau_read.SEARCH_FIRST_MAX}, got {first!r}")
+    """`{term: nodes}`: the terms as aliases of one `searchIssues` document
+    per `SEARCH_TERMS_PER_REQUEST` terms, `first` cards each, every node
+    exactly `bureau_read.SEARCH_FIELDS`, across the whole team. The keys are
+    the terms stripped, each once (`_terms`). `linear_ops.LinearSearchTooFast`
+    is raised as it came, so a caller keeps its own wait and its second ask."""
+    _first(first)
     wanted = _terms(terms)
     if not wanted:
         return {}
     lops = linear_ops if lops is None else lops
     _name_mode_unset("search")
-    params = ", ".join(f"$t{i}: String!" for i in range(len(wanted)))
-    fields = "\n".join(f"  t{i}: searchIssues(term: $t{i}, first: {first}) {_SEARCH_NODE_GQL}"
-                       for i in range(len(wanted)))
-    data = lops.gql(f"query({params}) {{\n{fields}\n}}",
-                    {f"t{i}": term for i, term in enumerate(wanted)})
-    return {term: list(((data or {}).get(f"t{i}") or {}).get("nodes") or [])
-            for i, term in enumerate(wanted)}
+    found: dict[str, list[dict]] = {}
+    for start in range(0, len(wanted), SEARCH_TERMS_PER_REQUEST):
+        chunk = wanted[start:start + SEARCH_TERMS_PER_REQUEST]
+        params = ", ".join(f"$t{i}: String!" for i in range(len(chunk)))
+        fields = "\n".join(f"  t{i}: searchIssues(term: $t{i}, first: {first}) "
+                           f"{_SEARCH_NODE_GQL}" for i in range(len(chunk)))
+        data = lops.gql(f"query({params}) {{\n{fields}\n}}",
+                        {f"t{i}": term for i, term in enumerate(chunk)})
+        for i, term in enumerate(chunk):
+            found[term] = list(((data or {}).get(f"t{i}") or {}).get("nodes") or [])
+    return found
 
 
-def linear_workflow_states(*, team_id=None, team_key="DRE", lops=None) -> list[dict]:
+def linear_workflow_states(*, team_id=None, team_key=TEAM_KEY, lops=None) -> list[dict]:
     """The team's workflow states (`id name type`): by `team_id` when given,
     else by `team_key`."""
     lops = linear_ops if lops is None else lops
