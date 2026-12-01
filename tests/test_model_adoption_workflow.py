@@ -75,6 +75,10 @@ ADOPT_ORDER = (
 # that imports one is held to it too.
 HOME_SCRIPTS = re.compile(r"\b(model_adoption_actions|model_adoption|claude_code_pin)\b")
 HOME_TOKEN = "${{ steps.model_home.outputs.token }}"
+CANDIDATE_EXPR = "${{ needs.classify.outputs.candidate }}"
+# The ref the pin trials run on: the pin-raise branch, or the ref an operator
+# hands a hand-started run (DRE-9462).
+PIN_TRIAL_REF = "${{ inputs.pin_trial_ref || needs.pin-raise.outputs.branch }}"
 WRITE_TOKEN = "${{ steps.model_home_write.outputs.token }}"
 # The steps that built the adoption's pull request, gone with it.
 PR_STEPS = (
@@ -229,8 +233,9 @@ def test_the_only_model_call_is_the_trial_and_it_is_gated_on_an_adopt_route():
     assert "claude-code-action" not in _uncommented()
     trials = _trial_jobs()
     assert set(trials) == {"trial", "pin-trial"}
-    assert _job_if("trial") == "needs.classify.outputs.route == 'trial'"
-    assert "needs.pin-raise.outputs.branch != ''" in _job_if("pin-trial")
+    assert _job_if("trial") == "${{ !inputs.pin_trial_ref && needs.classify.outputs.route == 'trial' }}"
+    assert "needs.pin-raise.outputs.branch != ''" in _job_if("pin-trial-models")
+    assert "needs.pin-trial-models.result == 'success'" in _job_if("pin-trial")
 
 
 def test_the_pin_raise_runs_only_for_a_degraded_trial_or_a_pin_route():
@@ -249,9 +254,24 @@ def test_the_trial_is_model_trial_yml_with_the_candidate_and_inherited_secrets()
 
 def test_the_pin_trial_runs_on_the_raised_pin_branch():
     trial = _job("pin-trial")
-    assert trial["with"]["model"] == "${{ needs.classify.outputs.candidate }}"
-    assert trial["with"]["pipeline_ref"] == "${{ needs.pin-raise.outputs.branch }}"
+    assert trial["with"]["pipeline_ref"] == PIN_TRIAL_REF
+    assert "needs.pin-raise.outputs.branch" in trial["with"]["pipeline_ref"]
     assert trial.get("secrets") == "inherit"
+
+
+def test_the_pin_trial_is_one_trial_per_listed_model_not_only_the_candidate():
+    """DRE-9462: a pin raise changes the Claude Code every agent run executes,
+    so every ladder's top rung is trialled on it beside the candidate —
+    one model-trial.yml call per model `trial-models` lists."""
+    trial = _job("pin-trial")
+    assert trial["with"]["model"] != CANDIDATE_EXPR, "not the candidate alone"
+    assert trial["with"]["model"] == "${{ matrix.model }}"
+    strategy = trial.get("strategy") or {}
+    assert strategy.get("fail-fast") is False, "one model failing cancels no other"
+    assert strategy["matrix"] == {
+        "model": "${{ fromJSON(needs.pin-trial-models.outputs.models) }}"}
+    assert trial["with"]["result_artifact"] == "pin-trial-${{ matrix.model }}"
+    assert "pin-trial-models" in trial["needs"]
 
 
 def _write_fake_gh(tmp_path: Path, prs: list[dict]) -> Path:
@@ -672,7 +692,8 @@ def test_every_step_that_runs_an_adoption_script_holds_the_read_token():
                 held.setdefault(job_name, []).append(step.get("name"))
                 assert env.get("BUREAU_MODEL_HOME_TOKEN") == HOME_TOKEN, (
                     f"{job_name}: {step.get('name')}")
-    assert set(held) == {"classify", "adopt", "pin-raise", "pin-pr"}
+    assert set(held) == {"classify", "adopt", "pin-raise", "pin-trial-models",
+                         "pin-trial-results", "pin-pr"}
     # The steps the card names, by what they run.
     for name in ("Classify every candidate", "Is an adoption already in flight",
                  "Does the pinned Claude Code run it at full strength",
@@ -687,9 +708,12 @@ def test_every_step_that_runs_an_adoption_script_holds_the_read_token():
                  "Raise the pin on its branch and push it"):
         assert name in held["pin-raise"], name
     assert "Open the pin-raise pull request" in held["pin-pr"]
+    assert "List the models to trial on the raised pin" in held["pin-trial-models"]
+    assert "Write the trial list to the run's summary" in held["pin-trial-results"]
 
 
-@pytest.mark.parametrize("job_name", ["classify", "adopt", "pin-raise", "pin-pr"])
+@pytest.mark.parametrize("job_name", ["classify", "adopt", "pin-raise", "pin-trial-models",
+                                      "pin-trial-results", "pin-pr"])
 def test_each_job_that_runs_one_mints_the_read_token_before_it(job_name):
     steps = _steps(_job(job_name))
     mint = _step_by_id(_job(job_name), "model_home")
@@ -790,9 +814,14 @@ def test_a_failed_trial_on_the_raised_pin_says_so(tmp_path):
 
 
 def test_a_pin_raise_whose_trial_did_not_pass_reaches_the_failure_card():
+    """The candidate's own result, read out of the gathered list: a matrix
+    job's outputs keep only one leg's values (DRE-9462)."""
     cond = _job_if("trial-failed")
     assert "!cancelled()" in cond
-    assert "needs.pin-trial.outputs.outcome != 'passed'" in cond
+    assert "needs.pin-trial-results.outputs.candidate_outcome != 'passed'" in cond
+    assert "needs.pin-trial-results.outputs.candidate_outcome != ''" in cond
+    assert "pin-trial-results" in _job("trial-failed")["needs"]
+    assert "needs.pin-trial.outputs" not in _text()
 
 
 # --------------------------------------------------------------------------- #
@@ -808,7 +837,6 @@ def test_a_pin_raise_whose_trial_did_not_pass_reaches_the_failure_card():
 
 NOTICE_JOBS = ("trial-failed", "adopt", "pin-pr")
 READ_URL = "${{ vars.BUREAU_READ_URL }}"
-CANDIDATE_EXPR = "${{ needs.classify.outputs.candidate }}"
 # What every one of the three held before: no job-level block, so the
 # workflow's own `permissions:`.
 WORKFLOW_PERMISSIONS = {"contents": "read", "pull-requests": "read"}
@@ -930,7 +958,8 @@ def test_the_resolve_waits_for_the_trial_record_and_nothing_else(job_name):
     steps = _steps(_job(job_name))
     names = [s.get("name") for s in steps]
     (step,) = _notice_steps(_job(job_name), "resolve")
-    record = next(s for s in steps if '"trial.json"' in (s.get("run") or ""))
+    record = next(s for s in steps if '"trial.json"' in (s.get("run") or "")
+                  or '"trials.json"' in (s.get("run") or ""))
     assert names.index(record["name"]) < names.index(step["name"])
     for later in ("model_adoption_actions.py apply", "gh pr create"):
         for s in steps:
@@ -987,10 +1016,10 @@ def test_the_pin_raise_branch_is_an_agent_branch_named_for_its_target():
 
 
 def test_the_pin_raise_pr_needs_a_passed_trial_on_the_raised_pin():
-    assert "needs.pin-trial.outputs.outcome == 'passed'" in _job_if("pin-pr")
+    assert "needs.pin-trial-results.outputs.candidate_outcome == 'passed'" in _job_if("pin-pr")
     runs = _run_steps(_job("pin-pr"))
     assert ('claude_code_pin.py render pr-body --pin "$RUNNER_TEMP/pin.json" \\\n'
-            '            --trial "$RUNNER_TEMP/trial.json"') in _text()
+            '            --trials "$RUNNER_TEMP/trials.json"') in _text()
     assert ('--title "$(python3 scripts/claude_code_pin.py render pr-title '
             '--pin "$RUNNER_TEMP/pin.json")"') in runs
 
@@ -1035,7 +1064,8 @@ def test_the_watcher_check_passes():
     assert watchers  # the checker the medic list is read against
 
 
-@pytest.mark.parametrize("job", ["classify", "adopt", "pin-raise", "pin-pr"])
+@pytest.mark.parametrize("job", ["classify", "adopt", "pin-raise", "pin-trial-models",
+                                 "pin-trial-results", "pin-pr"])
 def test_python_tooling_is_installed_through_the_shared_cached_action(job):
     names = [s.get("name") for s in _steps(_job(job))
              if s.get("uses") == "./.github/actions/setup-python-cached"]
@@ -1047,3 +1077,305 @@ def test_a_written_at_that_is_not_one_plain_line_never_reaches_the_output(tmp_pa
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["written_at"] == "unusable"
     assert "route" not in out
+
+
+# --------------------------------------------------------------------------- #
+# 10. A pin raise trials the candidate and every ladder's top rung (DRE-9462) #
+# --------------------------------------------------------------------------- #
+#
+# PR #1532 (the pin to 2.1.321) promised a trial "against the top rung of every
+# ladder", and only the candidate was trialled: the one `pin-trial` call passed
+# the candidate as its model. `pin-trial` is now a matrix over the list
+# `claude_code_pin.py trial-models` prints, each leg hands its result back as
+# an artifact, `pin-trial-results` gathers them into one list, and the pull
+# request lists every trial. `pin_trial_ref` runs those trials alone, on a ref
+# an operator names, and writes nothing.
+
+FABLE_52 = "claude-fable-5-2"
+# The top rungs the gather and pull request tests hand in: their own input.
+TOP_A, TOP_B = "claude-rung-a-1", "claude-rung-b-1"
+RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/46599164815"
+PIN_TRIAL_GUARD = "!inputs.pin_trial_ref"
+# Every job that may write a card, a notice, a branch, a pull request or the
+# home — and `classify`, which files the CEO's question cards.
+WRITING_JOBS = ("classify", "trial", "trial-failed", "adopt", "pin-raise", "pin-pr")
+
+
+def _fixture_home(tmp_path: Path) -> tuple[Path, list[str]]:
+    sys.path.insert(0, str(ROOT / "tests"))
+    import model_fixture
+
+    doc = model_fixture.fixture_home()
+    path = tmp_path / "home.json"
+    path.write_text(json.dumps(doc))
+    return path, [group["models"][0] for group in doc["groups"].values()]
+
+
+def _list_models(tmp_path: Path, **env):
+    step = _step_by_id(_job("pin-trial-models"), "models")
+    return _run_step(tmp_path, step, env)
+
+
+def test_the_list_step_prints_the_candidate_and_every_top_rung(tmp_path):
+    home, tops = _fixture_home(tmp_path)
+    proc, out, summary = _list_models(tmp_path, CANDIDATE=FABLE_52,
+                                      BUREAU_MODEL_HOME_FILE=str(home))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(out["models"]) == [FABLE_52, *tops]
+    assert len(tops) == 3
+    for model in [FABLE_52, *tops]:
+        assert model in summary
+
+
+def test_the_list_step_with_no_candidate_lists_the_top_rungs(tmp_path):
+    home, tops = _fixture_home(tmp_path)
+    proc, out, _ = _list_models(tmp_path, CANDIDATE="", BUREAU_MODEL_HOME_FILE=str(home))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(out["models"]) == tops
+
+
+def test_an_unreadable_home_turns_the_list_step_red_with_no_list(tmp_path):
+    proc, out, _ = _list_models(tmp_path, CANDIDATE=FABLE_52,
+                                BUREAU_MODEL_HOME_FILE=str(tmp_path / "missing.json"))
+    assert proc.returncode != 0
+    assert "models" not in out
+    assert "does not exist" in proc.stderr
+
+
+def test_the_list_names_no_model_id_in_the_workflow():
+    step = _step_by_id(_job("pin-trial-models"), "models")
+    assert "claude_code_pin.py trial-models" in step["run"]
+    assert not re.search(r"claude-[a-z]+-\d", _uncommented())
+    assert _job("pin-trial-models")["outputs"]["models"] == "${{ steps.models.outputs.models }}"
+
+
+def _gather(tmp_path: Path, results: dict, models: list[str], candidate: str,
+            trials_result: str = "success"):
+    results_dir = tmp_path / "pin-trials"
+    results_dir.mkdir()
+    for model, result in results.items():
+        (results_dir / f"pin-trial-{model}.json").write_text(json.dumps(result))
+    step = _step_by_id(_job("pin-trial-results"), "gather")
+    return _run_step(tmp_path, step, {"MODELS": json.dumps(models), "CANDIDATE": candidate,
+                                      "RUN_URL": RUN, "TRIALS_RESULT": trials_result})
+
+
+def _result(model: str, outcome: str, job: str) -> dict:
+    return {"model": model, "outcome": outcome, "run_url": RUN,
+            "job_url": f"{RUN}/job/{job}",
+            "summary": f"{model}: {outcome} — completed, 3 turns, 7s"}
+
+
+def test_the_results_are_gathered_into_one_list_in_the_models_order(tmp_path):
+    models = [FABLE_52, TOP_A, TOP_B]
+    results = {FABLE_52: _result(FABLE_52, "passed", "1"),
+               TOP_A: _result(TOP_A, "passed", "2"),
+               TOP_B: _result(TOP_B, "failed", "3")}
+    proc, out, _ = _gather(tmp_path, dict(reversed(results.items())), models, FABLE_52)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    gathered = json.loads((tmp_path / "trials.json").read_text())
+    assert gathered == [results[m] for m in models]
+    assert json.loads(out["trials"]) == gathered
+    assert out["candidate_outcome"] == "passed"
+    assert out["candidate_job_url"] == f"{RUN}/job/1"
+    assert out["candidate_summary"] == results[FABLE_52]["summary"]
+
+
+def test_the_candidates_failure_is_read_from_the_list(tmp_path):
+    models = [FABLE_52, TOP_A]
+    results = {FABLE_52: _result(FABLE_52, "degraded", "1"),
+               TOP_A: _result(TOP_A, "passed", "2")}
+    proc, out, _ = _gather(tmp_path, results, models, FABLE_52)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["candidate_outcome"] == "degraded"
+
+
+def test_a_leg_that_uploaded_nothing_is_listed_as_missing_never_passed(tmp_path):
+    models = [FABLE_52, TOP_A]
+    proc, out, _ = _gather(tmp_path, {FABLE_52: _result(FABLE_52, "passed", "1")},
+                           models, FABLE_52, trials_result="failure")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    gathered = json.loads((tmp_path / "trials.json").read_text())
+    assert gathered[1]["model"] == TOP_A
+    assert gathered[1]["outcome"] == "missing"
+    assert gathered[1]["job_url"] == RUN
+
+
+def test_every_leg_dead_before_its_upload_still_gathers_the_missing_rows(tmp_path):
+    """The case the fetch step's `continue-on-error` is for: no artifact at
+    all because every leg failed. The legs' own failure leaves the run red."""
+    models = [FABLE_52, TOP_A]
+    proc, out, _ = _gather(tmp_path, {}, models, FABLE_52, trials_result="failure")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    gathered = json.loads((tmp_path / "trials.json").read_text())
+    assert [t["outcome"] for t in gathered] == ["missing", "missing"]
+    assert out["candidate_outcome"] == ""
+
+
+def test_a_result_missing_after_every_leg_succeeded_turns_the_gather_red(tmp_path):
+    """Every leg succeeded, so every leg uploaded: a missing row then means the
+    fetch failed, which `continue-on-error` would otherwise end green with no
+    pull request and no alert. Nothing is decided, and the run is red."""
+    models = [FABLE_52, TOP_A]
+    proc, out, _ = _gather(tmp_path, {FABLE_52: _result(FABLE_52, "passed", "1")},
+                           models, FABLE_52, trials_result="success")
+    assert proc.returncode != 0
+    assert "candidate_outcome" not in out
+    assert "could not be fetched" in proc.stdout + proc.stderr
+
+
+def test_the_gather_step_reads_whether_every_leg_succeeded():
+    gather = _step_by_id(_job("pin-trial-results"), "gather")
+    assert gather["env"]["TRIALS_RESULT"] == "${{ needs.pin-trial.result }}"
+    assert "pin-trial" in _job("pin-trial-results")["needs"]
+
+
+def test_a_hand_started_run_has_no_candidate_outcome(tmp_path):
+    models = [TOP_A, TOP_B]
+    results = {m: _result(m, "passed", str(i)) for i, m in enumerate(models)}
+    proc, out, _ = _gather(tmp_path, results, models, "")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["candidate_outcome"] == ""
+
+
+def test_the_gather_job_downloads_every_legs_artifact_into_one_directory():
+    job = _job("pin-trial-results")
+    downloads = [s for s in _steps(job)
+                 if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+    assert len(downloads) == 1
+    assert downloads[0]["with"]["pattern"] == "pin-trial-*"
+    assert downloads[0]["with"]["merge-multiple"] is True
+    assert downloads[0]["with"]["path"] == "${{ runner.temp }}/pin-trials"
+    # No artifact at all is every leg's `missing` row, not a red step with no
+    # list; a fetch that failed after the legs succeeded is the gather's red.
+    assert downloads[0]["continue-on-error"] is True
+    assert "needs.pin-trial-models.result == 'success'" in _job_if("pin-trial-results")
+    assert "!cancelled()" in _job_if("pin-trial-results")
+
+
+def test_the_gather_job_writes_the_trial_list_to_the_step_summary_and_nothing_else():
+    runs = _run_steps(_job("pin-trial-results"))
+    assert ('python3 scripts/claude_code_pin.py render trials --trials '
+            '"$RUNNER_TEMP/trials.json" >> "$GITHUB_STEP_SUMMARY"') in runs
+    for write in CARD_WRITES + GITHUB_WRITES + ("linear_ops", "apply", "git "):
+        assert write not in runs, write
+
+
+def _fake_gh_recording(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    gh = bin_dir / "gh"
+    gh.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$FAKE_GH_ARGS"\n'
+                  'printf -- "--\\n" >> "$FAKE_GH_ARGS"\n')
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+def _open_pin_pr(tmp_path: Path, trials: list[dict]):
+    pin = {"model": FABLE_52, "answer": "found", "why": "",
+           "from": {"claude_code": "2.1.320", "action": "v1.0.270", "sha": "a" * 40},
+           "to": {"claude_code": "2.1.321", "action": "v1.0.271", "sha": "b" * 40}}
+    (tmp_path / "pin.json").write_text(json.dumps(pin))
+    (tmp_path / "trials.json").write_text(json.dumps(trials))
+    args = tmp_path / "gh-args.txt"
+    args.write_text("")
+    bin_dir = _fake_gh_recording(tmp_path)
+    step = next(s for s in _steps(_job("pin-pr")) if "gh pr create" in (s.get("run") or ""))
+    proc, _, _ = _run_step(tmp_path, step, {
+        "BRANCH": "agent/claude-code-pin-2.1.321", "FAKE_GH_ARGS": str(args),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = [c.strip("\n").splitlines() for c in args.read_text().split("--\n") if c.strip()]
+    (create,) = [c for c in calls if c[:2] == ["pr", "create"]]
+    return create, (tmp_path / "pin-pr-body.md").read_text()
+
+
+def test_a_failed_top_rung_opens_the_pull_request_as_a_draft_naming_it(tmp_path):
+    trials = [_result(FABLE_52, "passed", "1"),
+              _result(TOP_A, "passed", "2"),
+              _result(TOP_B, "failed", "3")]
+    create, body = _open_pin_pr(tmp_path, trials)
+    assert "--draft" in create
+    above = body[:body.index("| Model |")]
+    assert f"`{TOP_B}`" in above and f"{RUN}/job/3" in above
+    for trial in trials:
+        assert trial["job_url"] in body
+
+
+def test_every_trial_passed_opens_the_pull_request_ready(tmp_path):
+    trials = [_result(FABLE_52, "passed", "1"),
+              _result(TOP_A, "passed", "2"),
+              _result(TOP_B, "passed", "3")]
+    create, body = _open_pin_pr(tmp_path, trials)
+    assert "--draft" not in create
+    for trial in trials:
+        assert trial["job_url"] in body
+
+
+def test_the_pin_pr_records_the_gathered_list():
+    step = next(s for s in _steps(_job("pin-pr")) if '"trials.json"' in (s.get("run") or ""))
+    assert step["env"]["TRIALS"] == "${{ needs.pin-trial-results.outputs.trials }}"
+    assert "pin-trial-results" in _job("pin-pr")["needs"]
+
+
+def test_the_failure_card_reads_the_candidates_gathered_result():
+    step = next(s for s in _steps(_job("trial-failed"))
+                if "trial-failed.md" in (s.get("run") or "")
+                and "pipeline_notice" not in s["run"])
+    env = step["env"]
+    assert "needs.pin-trial-results.outputs.candidate_summary" in env["SUMMARY"]
+    assert "needs.pin-trial-results.outputs.candidate_job_url" in env["TRIAL_RUN_URL"]
+    assert "needs.pin-trial-results.outputs.candidate_outcome" in env["ON_RAISED_PIN"]
+
+
+# --- the hand-started path ------------------------------------------------- #
+
+def test_it_is_dispatchable_with_a_pin_trial_ref_defaulting_empty():
+    inputs = (_on(_doc()).get("workflow_dispatch") or {}).get("inputs") or {}
+    spec = inputs.get("pin_trial_ref")
+    assert spec, "workflow_dispatch must take a `pin_trial_ref` input"
+    assert spec.get("type") == "string"
+    assert spec.get("default") == ""
+    assert spec.get("required") in (None, False)
+
+
+@pytest.mark.parametrize("job_name", WRITING_JOBS)
+def test_a_pin_trial_ref_run_skips_every_job_that_writes(job_name):
+    assert PIN_TRIAL_GUARD in _job_if(job_name), (
+        f"{job_name} must be skipped when pin_trial_ref is set")
+
+
+def test_every_job_with_a_write_step_carries_the_pin_trial_guard():
+    """Derived from the steps, so a writing job added later without the
+    guard fails here rather than writing on a hand-started trial run."""
+    writes = CARD_WRITES + GITHUB_WRITES + ("open-question-card", "linear_ops",
+                                            "model_adoption_actions.py apply")
+    writers = {name for name, job in _jobs().items()
+               if any(w in _run_steps(job or {}) for w in writes)}
+    assert writers, "not vacuous"
+    for name in writers:
+        assert PIN_TRIAL_GUARD in _job_if(name), name
+    assert set(WRITING_JOBS) >= writers
+
+
+def test_a_pin_trial_ref_run_trials_on_that_ref_with_no_candidate():
+    assert "inputs.pin_trial_ref" in _job("pin-trial")["with"]["pipeline_ref"]
+    assert _job("pin-trial")["with"]["pipeline_ref"].startswith("${{ inputs.pin_trial_ref ||")
+    models_if = _job_if("pin-trial-models")
+    assert "inputs.pin_trial_ref" in models_if
+    assert "!cancelled()" in models_if, "it runs when classify and pin-raise were skipped"
+    step = _step_by_id(_job("pin-trial-models"), "models")
+    assert step["env"]["CANDIDATE"] == (
+        "${{ !inputs.pin_trial_ref && needs.classify.outputs.candidate || '' }}")
+    gather = _step_by_id(_job("pin-trial-results"), "gather")
+    assert gather["env"]["CANDIDATE"] == step["env"]["CANDIDATE"]
+
+
+def test_the_trial_jobs_and_the_gather_job_write_nothing():
+    for name in ("pin-trial-models", "pin-trial-results"):
+        job = _job(name)
+        runs = _run_steps(job)
+        for write in CARD_WRITES + GITHUB_WRITES + ("linear_ops", "git push"):
+            assert write not in runs, (name, write)
+        assert "BUREAU_MODEL_HOME_WRITE_TOKEN" not in json.dumps(job)
+        assert "steps.app.outputs.token" not in json.dumps(job)
