@@ -599,7 +599,8 @@ def _case(main_passes=True):
             "source": "door", "expect": "off-planning", "title": "the DRE-101 card",
             "repo": "bureau-pipeline",
             "main": {"ended": "cancel", "at": "2026-10-19T15:00:00Z",
-                     "passes": main_passes}}
+                     "passes": main_passes,
+                     "passes_in_a_row": 2 if main_passes is True else 0}}
 
 
 @pytest.fixture(scope="module")
@@ -766,7 +767,7 @@ def _seed_cases(tmp_path) -> Path:
     """The seed passing on `main` beside a case that never ran there — the
     shape of the shipped file on the day of gate run 41370789518."""
     seed = dict(grc.SEED_CASES[0], main={"ended": "cancel", "at": "2026-11-01T10:14:53Z",
-                                         "passes": True})
+                                         "passes": True, "passes_in_a_row": 2})
     other = dict(_case(main_passes=None), case="c-other", card="DRE-109")
     path = tmp_path / "cases.json"
     path.write_text(json.dumps({"schema": grc.SCHEMA, "built_at": None,

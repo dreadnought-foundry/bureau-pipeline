@@ -18,7 +18,9 @@ that never passed on `main` blocking a pull request; a card with no verify
 record read as a pass; a crashed verify leg's `unverified` record read as a
 pass (DRE-8741, bureau-pipeline #1362); a run that checked nothing exiting 0;
 the search a case was judged on changing a verdict; `record-main` touching any
-byte of a case but its `main` block.
+byte of a case but its `main` block; a case that passed on `main` one Sunday
+and not the one before holding a pull request (DRE-9503, bureau-pipeline
+#1532).
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_groom_replay_gate.py -q
 """
@@ -306,7 +308,8 @@ def test_cases_counts_distinct_cards_in_the_gate_set(repo, tmp_path, monkeypatch
 
 
 def test_reach_counts_the_real_gate_set_the_cases_file_builds(tmp_path):
-    cases = [dict(grc.SEED_CASES[0], main={"ended": "cancel", "at": AT, "passes": True})]
+    cases = [dict(grc.SEED_CASES[0], main={"ended": "cancel", "at": AT, "passes": True,
+                                           "passes_in_a_row": STEADY})]
     path = tmp_path / "gate-set.json"
     path.write_text(json.dumps(grc.gate_set(cases)), encoding="utf-8")
     assert gate.gate_cases(path) == 1
@@ -324,14 +327,21 @@ def test_reach_writes_no_output_without_github_output(repo, tmp_path, monkeypatc
 # --------------------------------------------------------------------------
 # judge — a verified proposal and a three-case cases.json
 # --------------------------------------------------------------------------
-def _case(case_id, card, expect, passes):
+#: Passes in a row that make a case steady — `grc.GATE_MIN_PASSES` (DRE-9503).
+STEADY = 2
+
+
+def _case(case_id, card, expect, passes, in_a_row=None):
+    """A case; one that passes on `main` is steady unless `in_a_row` says."""
+    main = {"ended": None, "at": None, "passes": passes}
+    if passes is True or in_a_row is not None:
+        main["passes_in_a_row"] = STEADY if in_a_row is None else in_a_row
     return {"case": case_id, "card": card, "proposal_id": "aaaa11112222",
             "standing_card": "DRE-4541", "list": expect.split("-", 1)[1],
             "decision": "not-doing", "reason": "already-done",
             "reason_label": "Already done", "recorded_at": "2026-10-20T13:00:00Z",
             "source": "door", "expect": expect, "title": f"the {card} card",
-            "repo": "bureau-pipeline",
-            "main": {"ended": None, "at": None, "passes": passes}}
+            "repo": "bureau-pipeline", "main": main}
 
 
 def _cases_file(tmp_path, cases=None) -> Path:
@@ -699,7 +709,8 @@ def test_the_gate_fails_closed_over_the_cases_file_as_it_ships(tmp_path, capsys)
     on `main`, and a replay whose one leg crashed on startup."""
     shipped = json.loads((ROOT / grc.CASES_PATH).read_text(encoding="utf-8"))
     seed = next(c for c in shipped["cases"] if c["case"] == "seed-DRE-7239")
-    seed["main"] = {"ended": "cancel", "at": AT, "passes": True}
+    seed["main"] = {"ended": "cancel", "at": AT, "passes": True,
+                    "passes_in_a_row": STEADY}
     for case in shipped["cases"]:
         if case is not seed:
             case["main"] = {"ended": None, "at": None, "passes": None}
@@ -724,7 +735,8 @@ def test_the_throttled_run_over_the_cases_file_as_it_ships(tmp_path, capsys):
     for case in shipped["cases"]:
         case["main"] = {"ended": None, "at": None, "passes": None}
         if case["case"] == "seed-DRE-7239":
-            case["main"] = {"ended": "cancel", "at": AT, "passes": True}
+            case["main"] = {"ended": "cancel", "at": AT, "passes": True,
+                            "passes_in_a_row": STEADY}
     path = tmp_path / "cases.json"
     path.write_text(json.dumps(shipped), encoding="utf-8")
     proposal = _proposal(tmp_path, {"DRE-7239": "not-verified"},
@@ -837,9 +849,9 @@ def test_record_main_writes_main_and_nothing_else(tmp_path, capsys):
     after = json.loads(path.read_text(encoding="utf-8"))
 
     assert [c["main"] for c in after["cases"]] == [
-        {"ended": "cancel", "at": AT, "passes": True},
-        {"ended": "cancel", "at": AT, "passes": False},
-        {"ended": "planning", "at": AT, "passes": None},
+        {"ended": "cancel", "at": AT, "passes": True, "passes_in_a_row": 1},
+        {"ended": "cancel", "at": AT, "passes": False, "passes_in_a_row": 0},
+        {"ended": "planning", "at": AT, "passes": None, "passes_in_a_row": 1},
     ]
     for old, new in zip(before["cases"], after["cases"]):
         assert list(new) == list(old)
@@ -863,7 +875,7 @@ def test_record_main_leaves_the_written_file_byte_for_byte_but_main(tmp_path):
     expected = original.replace(
         '"main": {\n        "ended": null,\n        "at": null,\n        "passes": null\n      }',
         f'"main": {{\n        "ended": "cancel",\n        "at": "{AT}",\n'
-        '        "passes": true\n      }')
+        '        "passes": true,\n        "passes_in_a_row": 1\n      }')
     assert expected != original
     assert written == expected
 
@@ -879,7 +891,7 @@ def test_record_main_never_exits_1_even_on_a_regression(tmp_path, capsys):
     assert json.loads(path.read_text())["cases"][0]["main"]["passes"] is False
 
 
-def test_record_main_on_an_unjudged_card_keeps_no_earlier_block(tmp_path):
+def test_record_main_on_an_unjudged_card_keeps_only_its_count(tmp_path):
     cases = [_case("c-planning", "DRE-101", "off-planning", True)]
     cases[0]["main"] = {"ended": "cancel", "at": "2026-10-18T15:00:00Z", "passes": True}
     path = _cases_file(tmp_path, cases)
@@ -887,4 +899,133 @@ def test_record_main_on_an_unjudged_card_keeps_no_earlier_block(tmp_path):
     assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
                       "--cases", str(path)]) == 0
     assert json.loads(path.read_text())["cases"][0]["main"] == {
-        "ended": "excluded", "at": AT, "passes": None}
+        "ended": "excluded", "at": AT, "passes": None, "passes_in_a_row": 1}
+
+
+# --------------------------------------------------------------------------
+# passes in a row — one lucky Sunday never makes a case a merge gate
+# (DRE-9503)
+# --------------------------------------------------------------------------
+def test_the_steady_rule_is_two_passes_in_a_row():
+    assert grc.GATE_MIN_PASSES == STEADY == 2
+
+
+@pytest.mark.parametrize("passes,count", [(True, 1), (False, 0), (None, 0)])
+def test_a_block_with_no_count_reads_as_one_pass_or_none(passes, count):
+    assert grc.passes_in_a_row({"ended": None, "at": None, "passes": passes}) == count
+    assert grc.passes_in_a_row(None) == 0
+
+
+def test_a_block_s_own_count_is_read_as_written():
+    assert grc.passes_in_a_row({"passes": True, "passes_in_a_row": 3}) == 3
+    assert grc.passes_in_a_row({"passes": None, "passes_in_a_row": 2}) == 2
+
+
+@pytest.mark.parametrize("where,passes,count", [
+    ("cancel", True, 2),
+    ("planning", False, 0),
+    ("excluded", None, 1),
+    ("not-verified", None, 1),
+], ids=["passes", "fails", "excluded", "unverified"])
+def test_record_main_counts_the_passes_in_a_row(where, passes, count, tmp_path):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=1)]
+    path = _cases_file(tmp_path, cases)
+    proposal = _proposal(tmp_path, {"DRE-101": where},
+                         reasons={"DRE-101": gva.STEP_FAILED})
+    assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
+                      "--cases", str(path)]) == 0
+    assert json.loads(path.read_text())["cases"][0]["main"] == {
+        "ended": where, "at": AT, "passes": passes, "passes_in_a_row": count}
+
+
+def test_record_main_counts_on_from_a_block_with_no_count(tmp_path):
+    """The blocks written before the count read as one pass or none."""
+    cases = [_case("c-planning", "DRE-101", "off-planning", None),
+             _case("c-kept", "DRE-104", "off-planning", True)]
+    for case in cases:
+        case["main"].pop("passes_in_a_row", None)
+    path = _cases_file(tmp_path, cases)
+    proposal = _proposal(tmp_path, {"DRE-101": "cancel", "DRE-104": "rewrite"})
+    assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
+                      "--cases", str(path)]) == 0
+    assert [c["main"]["passes_in_a_row"]
+            for c in json.loads(path.read_text())["cases"]] == [1, 2]
+
+
+NOT_STEADY = " — not steady: 1 of 2 passes in a row"
+
+
+def test_a_case_that_passed_once_on_main_and_fails_now_never_fails_the_run(
+        tmp_path, capsys):
+    """bureau-pipeline #1532: DRE-3701 flips between Cancel and Planning on
+    one pin; one Sunday's Cancel made it a merge gate."""
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=1),
+             _case("c-cancel", "DRE-102", "off-cancel", False)]
+    proposal = _proposal(tmp_path, {"DRE-101": "planning", "DRE-102": "planning"})
+    out = tmp_path / "judged.json"
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases)), "--out", str(out)])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 0, lines
+    assert _line(lines, "c-planning") == (
+        f"{TAG} c-planning expect=off-planning main=pass head=planning "
+        f"search=none fail{NOT_STEADY}")
+    assert lines[-1] == f"{TAG} 2 cases — 1 pass, 1 fail, 0 not judged, 0 regressed"
+    doc = json.loads(out.read_text())
+    assert doc["regressed"] == [] and doc["unchecked"] == []
+
+
+def test_a_case_not_yet_steady_left_unjudged_never_fails_the_run(tmp_path, capsys):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=1),
+             _case("c-cancel", "DRE-102", "off-cancel", False)]
+    proposal = _proposal(tmp_path, {"DRE-101": "not-verified", "DRE-102": "planning"},
+                         reasons={"DRE-101": gva.STEP_FAILED})
+    out = tmp_path / "judged.json"
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases)), "--out", str(out)])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 0, lines
+    assert _line(lines, "c-planning").endswith(f" not judged{NOT_STEADY}")
+    assert not any("failed closed" in line for line in lines)
+    assert json.loads(out.read_text())["unchecked"] == []
+
+
+def test_a_block_with_no_count_that_passes_is_not_yet_steady(tmp_path, capsys):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True)]
+    cases[0]["main"].pop("passes_in_a_row")
+    proposal = _proposal(tmp_path, {"DRE-101": "planning"})
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases))])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 0, lines
+    assert _line(lines, "c-planning").endswith(f" fail{NOT_STEADY}")
+
+
+@pytest.mark.parametrize("in_a_row", [2, 3])
+def test_a_steady_case_that_fails_is_still_regressed(in_a_row, tmp_path, capsys):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=in_a_row)]
+    proposal = _proposal(tmp_path, {"DRE-101": "planning"})
+    out = tmp_path / "judged.json"
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases)), "--out", str(out)])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 1
+    assert _line(lines, "c-planning") == (
+        f"{TAG} c-planning expect=off-planning main=pass head=planning "
+        "search=none fail — REGRESSED")
+    assert json.loads(out.read_text())["regressed"] == ["c-planning"]
+
+
+def test_a_steady_case_left_unjudged_is_still_unchecked(tmp_path, capsys):
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=2),
+             _case("c-cancel", "DRE-102", "off-cancel", False)]
+    proposal = _proposal(tmp_path, {"DRE-101": "not-verified", "DRE-102": "planning"},
+                         reasons={"DRE-101": gva.STEP_FAILED})
+    out = tmp_path / "judged.json"
+    code = gate.main(["judge", "--proposal", str(proposal),
+                      "--cases", str(_cases_file(tmp_path, cases)), "--out", str(out)])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 1
+    assert _line(lines, "c-planning").endswith(
+        " not judged — UNCHECKED: unverified (agent step failed)")
+    assert json.loads(out.read_text())["unchecked"] == ["c-planning"]
