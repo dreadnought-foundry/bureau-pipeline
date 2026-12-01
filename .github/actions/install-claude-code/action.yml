@@ -84,8 +84,8 @@ inputs:
     # Sonnet 5.5 trial from the PR's own branch before it merged.
     #
     # Then 2.1.321 / v1.0.270 on 2026-12-01 (DRE-5121), raised by
-    # `claude_code_pin.py apply` for claude-fable-5-2: Claude Code 2.1.284 does not run it
-    # at full strength, and 2.1.321 is the oldest release that does.
+    # `claude_code_pin.py apply` for claude-fable-5-2: Claude Code 2.1.284 does
+    # not run it at full strength, and 2.1.321 is the oldest release that does.
     #
     # MOVE THIS WITH THE VENDOR PIN. The version the pinned release installs
     # is the version this line takes; `tests/test_check_action_pins.py` holds

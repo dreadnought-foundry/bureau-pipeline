@@ -80,6 +80,7 @@ import os
 import re
 import sys
 import tarfile
+import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -748,13 +749,14 @@ def _installer_text(text: str, pin: dict, today: str) -> str:
     for i, line in enumerate(lines):
         if line.lstrip().startswith("# MOVE THIS WITH THE VENDOR PIN."):
             indent = line[: len(line) - len(line.lstrip())]
-            note = [
+            # Wrapped at the block's 79 columns, never inside a model id.
+            note = textwrap.wrap(
                 f"Then {new['claude_code']} / {new['action']} on {today} (DRE-5121), "
-                "raised by",
-                f"`claude_code_pin.py apply` for {pin['model']}: Claude Code {old['claude_code']} "
-                "does not run it",
-                f"at full strength, and {new['claude_code']} is the oldest release that does.",
-            ]
+                f"raised by `claude_code_pin.py apply` for {pin['model']}: Claude Code "
+                f"{old['claude_code']} does not run it at full strength, and "
+                f"{new['claude_code']} is the oldest release that does.",
+                width=79 - len(indent) - len("# "), break_long_words=False,
+                break_on_hyphens=False)
             lines[i:i] = [f"{indent}# {n}\n" for n in note] + [f"{indent}#\n"]
             break
     return "".join(lines)
