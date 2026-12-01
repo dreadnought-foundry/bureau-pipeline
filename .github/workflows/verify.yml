@@ -263,10 +263,11 @@ jobs:
           PY
           echo "shadow guard: replaying PR #$REPLAY_PR at $REPLAY_SHA on a priced, selectable model"
 
-      # Boot token: the ORIGINAL app (pool slot 1). Used for the checkouts,
-      # the PR resolve and the scope gate (a handful of requests) and as
-      # slot 1's pool probe; the VERIFIER itself — the quota-heavy
-      # part — runs on the selected worker token minted further down.
+      # Boot token: the ORIGINAL app (pool slot 1). Used for the checkouts
+      # and the PR resolve (a handful of requests), as slot 1's pool probe,
+      # and as the changed-files read's fallback when its read-pool mint
+      # fails (DRE-9545); the VERIFIER itself — the quota-heavy part — runs
+      # on the selected worker token minted further down.
       - name: Mint bot token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -424,6 +425,112 @@ jobs:
             || : > /tmp/shadow-card.md
           echo "shadow replay: the card's description, $(wc -l < /tmp/shadow-card.md) lines"
 
+      # ---- Dispatch pool: the probes, and the changed-files read (DRE-9545) ----
+      # Four worker-identical GitHub Apps (agent-bureau-bot + -2/-3/-4) give
+      # four independent 5,000 req/hr REST quota buckets. Mint a probe token
+      # per CONFIGURED pool app — absent secrets skip the step and just
+      # shrink the pool; continue-on-error so a broken pool app can never
+      # fail a verify — then let dispatch_pool.py sample each bucket's
+      # x-ratelimit-remaining header with real, counted calls (DRE-4290: the
+      # meter the runner is charged against). That is the whole fix for the
+      # PR #2045 class: the selector walks away from a drained bucket on its
+      # own, without anyone having to notice.
+      #
+      # The selector only ever sees app ids + probe tokens, NEVER private
+      # keys, and only outputs WHICH slot to use; each mint maps that slot to
+      # its secret pair explicitly (Actions can't index secrets dynamically).
+      # Slot 1 is the original app and its probe is the boot token — a repo
+      # without the new secrets degrades to a single-app pool and reads on
+      # the main bot exactly as before.
+      #
+      # Ungated on the scope decision ON PURPOSE (DRE-9545). The scope step's
+      # `gh pr diff` went out on the boot token, and when the main bot's hour
+      # was empty all three tries were refused and no verdict came — agent-
+      # bureau #4784 and #4789 on 2026-12-01, while a sweep six minutes
+      # earlier read the spares at 5,334 / 5,494 / 4,466. So that read now
+      # goes out on a read-pool token picked BEFORE the scope is known, and
+      # every live run, in scope or not, now spends: up to three probe mints,
+      # and the read pick's probe calls — every configured slot, slot 1
+      # included, at PROBE_SAMPLES (two) counted calls each, one when the
+      # first is refused. An in-scope run selects twice (the worker pick
+      # below probes again). The main bot's calls per run do not fall: the
+      # read pick's two probe calls on slot 1 replace the one to three reads
+      # it made. What changes is that an empty main bot is a refused probe,
+      # which the selector steps around, instead of a refused read, which
+      # fails the run. The probes run in a shadow replay too, because an
+      # in-scope replay's worker pick still reads them.
+      - name: Mint pool probe token (2)
+        id: probe_2
+        if: env.BUREAU_APP_ID_2 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+      - name: Mint pool probe token (3)
+        id: probe_3
+        if: env.BUREAU_APP_ID_3 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+      - name: Mint pool probe token (4)
+        id: probe_4
+        if: env.BUREAU_APP_ID_4 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
+
+      # The read pick (DRE-9545), chosen the way the sweep's and the critic's
+      # are: its token only reads the pull request's changed files, so slot 1
+      # — the main bot, whose hour every write spends — is held back and
+      # taken only when no spare can be read (DRE-4576). A shadow replay
+      # skips it and the mint below: it reads no changed files from GitHub.
+      - name: Select read-pool app (changed-files read)
+        id: read_pool
+        if: "!inputs.shadow"
+        env:
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_POOL_TOKEN: ${{ steps.app.outputs.token }}
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_POOL_TOKEN_2: ${{ steps.probe_2.outputs.token }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_POOL_TOKEN_3: ${{ steps.probe_3.outputs.token }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+          BUREAU_POOL_TOKEN_4: ${{ steps.probe_4.outputs.token }}
+          # Deterministic fallback key on read failure: the card (PR number
+          # when the branch carries no DRE-N), so a re-run of the same PR
+          # picks the same slot instead of scattering across buckets.
+          BUREAU_POOL_KEY: verify:${{ steps.pr.outputs.card || steps.pr.outputs.number }}
+          BUREAU_POOL_READ_ONLY: "1"
+        run: |
+          python3 .bureau-pipeline/scripts/dispatch_pool.py select >> "$GITHUB_OUTPUT"
+
+      # Read token: minted from the read pick's app. Explicit per-N map; each
+      # clause yields '' when not selected, so the chain falls through to the
+      # original pair. continue-on-error, unlike reconcile.yml's reader: a
+      # failed mint leaves the token empty and the scope step reads on the
+      # boot token, as it did before this mint existed.
+      - name: Mint read token (selected read-pool app)
+        id: reader
+        if: "!inputs.shadow"
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: >-
+            ${{ steps.read_pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.read_pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.read_pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.read_pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.read_pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.read_pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       # ── Scope gate: run ONLY on multi-system or UI cards ──────────────────
       # The Verifier is expensive (it boots the app and drives a real E2E/
       # scenario path), and on single-system non-UI cards there is no
@@ -450,7 +557,9 @@ jobs:
         id: scope
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read-pool token (DRE-9545); the boot token when its mint
+          # failed, and in a shadow replay, whose branch below calls no gh.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
           CARD: ${{ steps.pr.outputs.card }}
           SHADOW: ${{ inputs.shadow }}
@@ -512,51 +621,12 @@ jobs:
           echo "Card ${{ steps.pr.outputs.card }} is single-system with no UI signal (no **Design:** line, no UI role label on a frontend diff) — Verifier does not run. No verdict posted; merge is not gated on a Verifier PASS for this PR."
 
       # ---- Dispatch-pool worker selection (DRE-2013, wired here by DRE-2429) ----
-      # Four worker-identical GitHub Apps (agent-bureau-bot + -2/-3/-4) give
-      # four independent 5,000 req/hr REST quota buckets. Mint a probe token
-      # per CONFIGURED pool app — absent secrets skip the step and just
-      # shrink the pool; continue-on-error so a broken pool app can never
-      # fail a verify — then let dispatch_pool.py probe each bucket with ONE
-      # real, counted call and rank on the x-ratelimit-remaining header it
-      # answers (DRE-4290: the meter the runner is charged against). That is the
-      # whole fix for the PR #2045 class: the selector walks away from a
-      # drained bucket on its own, without anyone having to notice.
-      #
-      # Gated on the scope decision (red-main-repair.yml's pattern): an
-      # out-of-scope verify skips the Verifier entirely, so it must not spend
-      # three token mints on a pool it will never use.
-      #
-      # The selector only ever sees app ids + probe tokens, NEVER private
-      # keys, and only outputs WHICH slot to use; the worker mint below maps
-      # that slot to its secret pair explicitly (Actions can't index secrets
-      # dynamically). Slot 1 is the original app and its probe is the boot
-      # token — a repo without the new secrets degrades to a single-app pool
-      # and behaves exactly as before.
-      - name: Mint pool probe token (2)
-        id: probe_2
-        if: steps.scope.outputs.in_scope == 'true' && env.BUREAU_APP_ID_2 != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
-          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
-      - name: Mint pool probe token (3)
-        id: probe_3
-        if: steps.scope.outputs.in_scope == 'true' && env.BUREAU_APP_ID_3 != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
-          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
-      - name: Mint pool probe token (4)
-        id: probe_4
-        if: steps.scope.outputs.in_scope == 'true' && env.BUREAU_APP_ID_4 != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
-          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
-
+      # The worker's pick, from the probe tokens minted before the scope
+      # decision (above). Gated on that decision: an out-of-scope verify
+      # skips the Verifier entirely and needs no worker token. Unflagged —
+      # the worker token writes, so slot 1 stays an ordinary candidate
+      # (DRE-4576). The worker mint below maps the slot to its secret pair
+      # explicitly (Actions can't index secrets dynamically).
       - name: Select dispatch-pool app
         id: pool
         if: steps.scope.outputs.in_scope == 'true'
@@ -610,7 +680,9 @@ jobs:
       # (`app`) and the pool-selected `worker` the verifier works with. When
       # the pool fell back to slot 1 they are one installation and the script
       # keeps it once. The probe tokens are never listed — their whole spend
-      # is the one call `dispatch_pool.py select` made. The `qa` mint below is
+      # is the probe calls the `dispatch_pool.py select` steps made — and
+      # neither is the `reader` token of the changed-files read (DRE-9545),
+      # whose spend is that read's one to three tries. The `qa` mint below is
       # the qa-bot, a different App, so it is neither a second `before` nor a
       # token for these logins: what the verdict post spends is the console's
       # `unattributed` remainder for that login (DRE-6915).
