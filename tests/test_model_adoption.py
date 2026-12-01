@@ -640,6 +640,36 @@ def test_load_prices_reads_the_committed_file():
     assert declared[FABLE51]["input"] == 10.0
 
 
+def test_fable_5_2_is_priced_and_the_rule_adopts_it():
+    # DRE-9420: DRE-9270 asked the CEO about Fable 5.2 because this file had no
+    # price for it, and his answer of 2026-11-30 was to look the price up and
+    # let the standing rule decide. The figure is Anthropic's published one,
+    # read that day — and at $8/$40 against Fable 5.1's $10/$50 the rule answers
+    # adopt on its own, read here from the committed file.
+    fable52 = "claude-fable-5-2"
+    declared = ma.load_prices(PRICES_PATH)
+    entry = declared[fable52]
+    assert entry["input"] == 8.0
+    assert entry["output"] == 40.0
+    assert entry["source"] == "https://platform.claude.com/docs/en/about-claude/pricing"
+    assert str(entry["declared"]) == "2026-11-30"
+
+    # The frozen home puts Fable 5.1 on `judgement`, dated 2026-09-01 in
+    # HOME_CATALOG; any later date makes Fable 5.2 the newer Fable.
+    catalog = [*HOME_CATALOG, model(fable52, "2026-11-01T00:00:00Z", "Claude Fable 5.2")]
+    decisions = ma.classify_catalog(
+        catalog,
+        ma.home_config(model_fixture.fixture_home()),
+        ma.load_prices(PRICES_PATH),
+    )
+    assert [d["candidate"] for d in decisions] == [fable52]
+    decision = decisions[0]
+    assert decision["rule"] == "adopt", decision["reason"]
+    assert [(r["ladder"], r["model"]) for r in decision["replaces"]] == [
+        ("judgement", FABLE51)
+    ]
+
+
 def test_haiku_5_5_is_priced_excluded_and_on_nothing():
     # DRE-6288, the CEO's signed answer of 2026-10-08: "go ahead and add it but
     # we are not using it currently". Recorded with its base-tier price, held

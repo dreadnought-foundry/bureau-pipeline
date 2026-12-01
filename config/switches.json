@@ -38,13 +38,13 @@
       "name": "OPERATOR_AGENT_LIVE",
       "reader": ".github/workflows/operator-agent.yml",
       "step": "Decide dry run",
-      "means": "The scheduled Operator Agent run posts a receipt on each card it routes studio, ceo or done-already and makes that outcome's write, instead of printing what it would decide."
+      "means": "For the Operator Agent run that started every hour until DRE-9417, it posted a receipt on each card the run routed studio, ceo or done-already and made that outcome's write, instead of printing what it would decide. The run has had no schedule since DRE-9417, so setting it to true now changes nothing, and a hand start is live only through its own dry_run input."
     },
     {
       "name": "OPERATOR_AGENT_DO_LIVE",
       "reader": ".github/workflows/operator-agent.yml",
       "step": "Decide do dry run",
-      "means": "On a scheduled Operator Agent run that is live itself, the agent claims each do card it hands on, runs the step's checked commands with a token for the one repository the plan names, posts the receipt, and closes each card whose receipt owes a close, instead of printing what it would run (DRE-8928)."
+      "means": "For the Operator Agent run that started every hour until DRE-9417, when that run was live itself, the agent claimed each do card it handed on, ran the step's checked commands with a token for the one repository the plan names, posted the receipt, and closed each card whose receipt owed a close, instead of printing what it would run (DRE-8928). The run has had no schedule since DRE-9417, so setting it to true now changes nothing, and a hand start is do live only through its own dry_run and do_dry_run inputs."
     },
     {
       "name": "NAME_GUARD_LIVE",
