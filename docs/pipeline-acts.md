@@ -401,13 +401,20 @@ repair still running never alarms.
 
 `hygiene-blocker-owner-notice` (`scripts/hygiene_blockers.py`, DRE-8648) is
 said once on a card that has sat more than 48 hours in `Intake` or `Hand-work`
-while a `blocks` relation names an open card. It names the card's owner as
-plain text — the assignee, or the creator when nobody is assigned — lists every
-open card it holds up, directly and through chains of relations, and says the
-two ways on. An owner who is not a person reads `no owner to tell`, and the
-card is a left row in the summary too. The cause is `<card> in <lane> since
-<YYYY-MM-DD>`, so a card is told once per stay. The board read covers `Intake`
-for it, and the guard still never writes a card into that lane.
+while a `blocks` relation names an open card. It names the card's owner — the
+assignee, or the creator when nobody is assigned — by the Linear profile URL
+the lane's own read returned, which Linear renders as a mention (DRE-9293),
+with a `routed to: <name>` line in plain text; lists every open card it holds
+up, directly and through chains of relations; and says the two ways on. A
+`Hand-work` card's `routed to:` line ends with its step's placement, ` — its
+step: <bucket>, <why>` off its newest pipeline-authored `hyg-hand-step`
+receipt, or ` — its step: not classed yet`. An owner who is not an active
+person is mentioned by nobody: an `Intake` card reads `no owner to tell` and is
+a left row in the summary too, and a `Hand-work` card is routed to its own
+step with no left row. The first line, the cause `<card> in <lane> since
+<YYYY-MM-DD>` and the evidence line are unchanged, so a card is told once per
+stay. The board read covers `Intake` for it, and the guard still never writes
+a card into that lane.
 
 `hygiene-hand-step-class` (`scripts/hygiene_hand_step.py`, DRE-8650) marks
 an operator step in `Hand-work` as one a machine could do or one a person
