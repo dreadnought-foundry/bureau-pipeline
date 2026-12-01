@@ -2374,7 +2374,7 @@ def _linear_board(lanes) -> list[dict]:
     in `off` and `shadow`, and the one its door reads fall back to. Every
     card's window goes to the pass cache, as `_fetch_active_cards` hands its
     own (DRE-3236)."""
-    cards = door_reads.linear_board(list(lanes))
+    cards = door_reads.linear_board(list(lanes), lops=linear_ops)
     for card in cards:
         linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
     return cards
@@ -4990,7 +4990,6 @@ def report_intake_blockers() -> list[tuple[str, str]]:
               f"{', '.join(INTAKE_BLOCKED_LANES)}, so nothing was read")
         return []
     cards = _intake_blocked_cards()
-    complete_inverse_relations(cards)
     pairs = _titled(intake_blocker_pairs(cards))
     said: dict[str, set[tuple[str, str]]] = {}
     for blocker, blocked in pairs:
@@ -5041,13 +5040,17 @@ def _intake_door_read(decision: str, read, *args, **kwargs):
 
 
 def _intake_blocked_cards() -> list[dict]:
-    """The cards that could be blocked, with their relations (DRE-9308): the
-    door's board of `INTAKE_BLOCKED_READ_LANES` at `scope=repo`, else the
-    Linear copy of the same lanes, the whole team's."""
+    """The cards that could be blocked, with their relations read to the end
+    (DRE-9308): the door's board of `INTAKE_BLOCKED_READ_LANES` at
+    `scope=repo`, its single relation page completed from Linear
+    (`complete_inverse_relations`), else the Linear copy of the same lanes,
+    the whole team's, which reads a full page to the end itself."""
     cards = _intake_door_read("intake-blockers", bureau_read.board,
                               INTAKE_BLOCKED_READ_LANES, scope="repo", relations=True)
     if cards is None:
-        cards = door_reads.linear_board(INTAKE_BLOCKED_READ_LANES, relations=True)
+        return door_reads.linear_board(INTAKE_BLOCKED_READ_LANES, relations=True,
+                                       lops=linear_ops)
+    complete_inverse_relations(cards)
     return cards
 
 
@@ -5061,7 +5064,7 @@ def _titled(pairs: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
     nodes = _intake_door_read("intake-blocker-titles", bureau_read.cards, blockers,
                               relations=False)
     if nodes is None:
-        nodes = door_reads.linear_cards(blockers)
+        nodes = door_reads.linear_cards(blockers, lops=linear_ops)
     titles = {n.get("identifier"): n.get("title") for n in nodes}
     return [({**b, "title": titles.get(b["identifier"]) or b.get("title")}, w)
             for b, w in pairs]
@@ -5174,7 +5177,8 @@ def card_parked_for_human(identifier: str) -> bool:
     issue = _door_card("parked-check", identifier, comments=linear_ops.COMMENT_WINDOW)
     if issue is None:
         try:
-            found = door_reads.linear_cards([identifier], comments=linear_ops.COMMENT_WINDOW)
+            # The copy's window is the same fifty newest comments.
+            found = door_reads.linear_cards([identifier], lops=linear_ops)
             issue = found[0] if found else {}
         except Exception as e:  # noqa: BLE001 — any Linear/transport error -> fail safe
             print(f"park-gate: could not read {identifier}: {e} — skipping dispatch")
@@ -7023,8 +7027,11 @@ def backlog_children(
     the whole queue, `door_reads.linear_cards` for a named set, in one
     request, never a paged read of the whole queue. Either answer is kept to
     the cards in `QUEUE_LANES`, as the door's is, and carries `updatedAt` and
-    the lane, which the shadow comparison reads. The live re-check of one card
-    before a write is not this read: it is `_live_queued_card`'s.
+    the lane, which the shadow comparison reads. A full relation page the copy
+    has already read to the end, to `complete_inverse_relations`' own bound,
+    so that is not asked a second time — the door's single page still is
+    (`_door_backlog_children`). The live re-check of one card before a write
+    is not this read: it is `_live_queued_card`'s.
     """
     if only is not None and not only:
         return []
@@ -7041,13 +7048,12 @@ def backlog_children(
                 _shadow_compare_backlog(door, cards)
             return cards
     if only is not None:
-        cards = door_reads.linear_cards(only, relations=True)
+        cards = door_reads.linear_cards(only, relations=True, lops=linear_ops)
     else:
-        cards = door_reads.linear_board(QUEUE_LANES, relations=True)
+        cards = door_reads.linear_board(QUEUE_LANES, relations=True, lops=linear_ops)
     cards = [c for c in cards if (c.get("state") or {}).get("name") in QUEUE_LANES]
     for card in cards:
         linear_ops.remember_comments(card.get("identifier"), card.get("comments"))
-    complete_inverse_relations(cards)
     return cards
 
 
@@ -7619,7 +7625,7 @@ def _blocker_card(identifier: str) -> dict | None:
     node = _door_card("blocker-card", identifier)
     if node is None:
         try:
-            found = door_reads.linear_cards([identifier])
+            found = door_reads.linear_cards([identifier], lops=linear_ops)
         except Exception as e:  # noqa: BLE001 — the reason travels to the epic-gate line
             _blocker_card_gaps[identifier] = str(e) or type(e).__name__
             return None
@@ -7986,7 +7992,7 @@ def advance_unblocked_epics(done_epic: str) -> None:
     if dependents is None:
         try:
             dependents = {node["identifier"]
-                          for node in door_reads.linear_dependents(done_epic)}
+                          for node in door_reads.linear_dependents(done_epic, lops=linear_ops)}
         except Exception as e:  # noqa: BLE001 — fail safe
             print(f"epic-advance: could not read the cards {done_epic} blocks: {e}")
             return
@@ -9983,7 +9989,7 @@ def _redispatch_epic_start(ident: str, waited: float) -> None:
     card = _door_card("epic-start", ident)
     if card is None:
         try:
-            found = door_reads.linear_cards([ident])
+            found = door_reads.linear_cards([ident], lops=linear_ops)
         except linear_ops.LinearError as e:
             _read_failures.append(f"epic queue {ident}: {e}")
             print(f"ERROR: tend_epic_queue: {ident}: {e}", file=sys.stderr)
@@ -13729,7 +13735,8 @@ def _release_card(pr: dict, note: str) -> None:
     try:
         issue = _door_card("release-card", card, comments=linear_ops.COMMENT_WINDOW)
         if issue is None:
-            found = door_reads.linear_cards([card], comments=linear_ops.COMMENT_WINDOW)
+            # The copy's window is the same fifty newest comments.
+            found = door_reads.linear_cards([card], lops=linear_ops)
             issue = found[0] if found else {}
         reason = hold.reason_of(
             (issue.get("labels") or {}).get("nodes", []),
@@ -17224,34 +17231,15 @@ def _linear_merged_card(merged: str) -> dict | None:
     Two copy reads: `door_reads.linear_cards` for its own lane and its
     parent's identifier and lane, and `door_reads.linear_dependents`, with no
     lanes, for every card it blocks, in any lane, as its forward relations
-    gave them. The copy reads every dependent, so the rebuilt relations say
-    `hasNextPage` false; a relation page it could not read to the end raises,
-    and the caller runs the whole pass. The parent's children are not read,
-    and say so, as the door's rebuild does."""
-    found = door_reads.linear_cards([merged], relations=False)
+    gave them. The rebuild is the door's own (`merge_sweep_gate.rebuild`):
+    the copy reads every dependent, so the relations say `hasNextPage` false,
+    and a relation page it could not read to the end raises — the caller
+    runs the whole pass."""
+    found = door_reads.linear_cards([merged], relations=False, lops=linear_ops)
     if not found:
         return None
-    card = found[0]
-    deps = door_reads.linear_dependents(merged)
-    parent = card.get("parent")
-    return {
-        "identifier": card["identifier"],
-        "state": {"name": (card.get("state") or {}).get("name")},
-        "relations": {
-            "pageInfo": {"hasNextPage": False},
-            "nodes": [
-                {"type": "blocks", "issue": {"identifier": card["identifier"]},
-                 "relatedIssue": {"identifier": dep["identifier"],
-                                  "state": {"name": (dep.get("state") or {}).get("name")}}}
-                for dep in deps
-            ],
-        },
-        "parent": None if not parent else {
-            "identifier": parent.get("identifier"),
-            "state": {"name": (parent.get("state") or {}).get("name")},
-            "children": {"pageInfo": {"hasNextPage": True}, "nodes": []},
-        },
-    }
+    return merge_sweep_gate.rebuild(
+        found[0], door_reads.linear_dependents(merged, lops=linear_ops))
 
 
 def merged_card_scope() -> MergeScope | None:
@@ -17540,7 +17528,7 @@ def sweep_idle() -> str | None:
             return ("no card of this repo is in motion or waiting to be promoted "
                     "(read from the door)")
     try:
-        nodes = door_reads.linear_board(IDLE_LANES)
+        nodes = door_reads.linear_board(IDLE_LANES, lops=linear_ops)
     except linear_ops.LinearError as e:
         # Unknown is not idle. A rate limit included: the stop is armed now,
         # so the full pass sends nothing more and exits 75 exactly as it did

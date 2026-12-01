@@ -552,9 +552,10 @@ def test_a_full_relation_page_is_read_to_its_end():
         return rows
 
     board.gql_paged = full_page
-    with mock.patch.object(reconcile, "complete_inverse_relations") as complete:
-        sweep(board)
-    assert complete.called
+    sweep(board)
+    # Read on by the read door's copy itself (DRE-9308): the card again, by
+    # number, with its relations, before anything is decided on it.
+    assert board.card_reads[0] == ["DRE-200"], board.card_reads
 
 
 def test_a_notice_linear_refused_for_a_full_thread_is_not_claimed(capsys):
