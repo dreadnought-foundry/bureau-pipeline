@@ -49,6 +49,19 @@ Three jobs:
    - **the new cases** — `groom_replay_cases.py build` adds the week's
      recorded removals to `cases.json` and rewrites `replay-set.json` and
      `gate-set.json` from the `main` blocks just recorded.
+
+     **Only a steady case holds a pull request (DRE-9503).** `record-main`
+     counts each case's Sundays in a row in `main.passes_in_a_row`: one
+     more when the replay judged the case and it passed, 0 when it failed,
+     unchanged when it did not judge it, and a block with no count reads as
+     1 when `passes` is true and 0 otherwise. `build` puts a case in
+     `gate-set.json` only when it passes on `main` and that count is at least
+     `GATE_MIN_PASSES`, 2, and the replay gate's `judge` reads the same
+     rule: a case that passes on `main` but is not yet steady ends its line
+     `not steady: <n> of 2 passes in a row` and never fails a run. One
+     Sunday is a reading, not an answer — bureau-pipeline #1532 sat red on
+     DRE-3701, whose verdict flips between Cancel and Planning, because a
+     single Sunday's Cancel made it a merge gate.
    - **the pull request** — when any file under
      `tests/fixtures/groom-replay-cases/` changed, one pull request to `main`
      from `agent/groom-week-<week_end>`, titled `groom-week: replay cases for the
