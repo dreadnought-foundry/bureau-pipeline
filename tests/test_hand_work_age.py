@@ -58,7 +58,7 @@ import test_operator_card_promotion as promo  # noqa: E402
 
 CONFIG = ROOT / "config" / "hand-work-age.json"
 #: The standing card the Parts Sweep posts the weekly parts list to (DRE-9056).
-PARTS_WEEKLY = "DRE-9090"
+PARTS_WEEKLY = "DRE-9421"
 ACT = "hand-work-overdue"
 HAND_WORK = "Hand-work"
 OPERATOR_STEP = "operator-step"

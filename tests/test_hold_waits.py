@@ -753,7 +753,7 @@ def test_the_viewer_is_read_only_when_an_end_line_is_there():
 def test_a_standing_card_is_never_listed_as_cut_short():
     standing = [s["card"] for s in json.loads(
         (ROOT / "config" / "hand-work-age.json").read_text(encoding="utf-8"))["standing"]]
-    assert {"DRE-4541", "DRE-5774", "DRE-9090"} <= set(standing)
+    assert {"DRE-4541", "DRE-5774", "DRE-9421"} <= set(standing)
     doc = board(*(card(ident, "Hand-work", entered=ago(50), partial=True,
                        comments=[comment("posted", ago(1))]) for ident in standing),
                 card("DRE-435", "Hand-work", entered=ago(50), partial=True))
