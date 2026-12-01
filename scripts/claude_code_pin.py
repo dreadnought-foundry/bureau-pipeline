@@ -48,13 +48,14 @@ DRE-3898) calls it — `supports` before a trial, and `latest-supporting`,
         The models a raised pin is trialled on, as a JSON list: the candidate
         first when one is given, then the first model of every group in the
         model home, each once (DRE-9462). A pin raise changes the Claude Code
-        every agent run executes, so the models the fleet runs today are the
-        ones a bad pin breaks first. The home is read ONCE
+        every agent run executes, so each ladder's first choice is trialled
+        before the raise reaches any agent. The home is read ONCE
         (`model_home.read()`): `read` gives the accepted document's groups,
         `not set` the defaults in the code, and `unreadable` exits 1 with the
         reader's reason and no list — never the defaults, which are not what
         the fleet runs while a home exists. A project's own model is not a
-        ladder and is not listed.
+        ladder and is not listed, so a raise does not cover it unless it also
+        leads a ladder.
     apply --pin FILE [--root DIR] [--date YYYY-MM-DD]
         The raise itself, as text edits to every place DRE-3417's #511 raise
         touched: the installer default (and a line in its history), every
@@ -783,9 +784,10 @@ def pr_body(pin, trial=None, trials=None) -> str:
         trialled = (
             "The trials are the ones listed above: `model-trial.yml` ran on this pin "
             "for the candidate and for the top rung of every ladder in the model "
-            "home, so a release that breaks a model the fleet runs today fails "
-            "loudly before it reaches any agent. A model whose trial did not pass is "
-            "named above the list, and this raise must not merge until it passes."
+            "home, so a release that breaks a ladder's first choice fails loudly "
+            "here. A project's own model is not trialled unless it also leads a "
+            "ladder. A model whose trial did not pass is named above the list, and "
+            "this raise must not merge until it passes."
         )
         trial_section = trials_section(trials, model, draft=True)
     else:
