@@ -38,6 +38,7 @@ import operator_rules  # noqa: E402
 FIXTURE = ROOT / "tests" / "fixtures" / "operator-decide-green-light-cards.json"
 REPLAY = ROOT / "tests" / "fixtures" / "operator-agent-board-2026-11-01.json"
 WORKFLOW = ".github/workflows/operator-agent.yml"
+NAME_LINE = "name: Operator Agent"
 RULES_TEST = ROOT / "tests" / "test_operator_rules.py"
 
 #: 2026-11-03 17:05 UTC is 09:05 PT.
@@ -122,9 +123,10 @@ def _answered(**extra):
                            "it is planned when DRE-6587 is Done."), **extra)
 
 
-def _cron_line() -> str:
+def _name_line() -> str:
+    """The workflow's own `name:` line, quoted as evidence from a real file."""
     return next(line.strip() for line in (ROOT / WORKFLOW).read_text(encoding="utf-8")
-                .splitlines() if "cron:" in line)
+                .splitlines() if line.strip() == NAME_LINE)
 
 
 def _choices(**override) -> dict:
@@ -274,7 +276,7 @@ def test_the_log_lines():
 
 def test_a_decision_round_trips_through_json():
     decision = _decide("gl-answerable", _answered(
-        evidence=[{"path": WORKFLOW, "quote": _cron_line()}]))
+        evidence=[{"path": WORKFLOW, "quote": _name_line()}]))
     back = operator_decide.Decision.from_json(json.loads(json.dumps(decision.to_json())))
     assert back == decision
     assert back.answer == decision.answer
@@ -328,7 +330,7 @@ def test_a_file_quote_not_in_that_file_is_no_decision():
 
 
 def test_four_file_items_are_no_decision_and_three_are_one():
-    item = {"path": WORKFLOW, "quote": _cron_line()}
+    item = {"path": WORKFLOW, "quote": _name_line()}
     assert _decide("gl-answerable", _answered(evidence=[item] * 4)) is None
     assert _decide("gl-stopped-run", _repair(evidence=[STOPPED] + [item] * 4)) is None
     assert _decide("gl-answerable", _answered(evidence=[item] * 3)) is not None
@@ -415,8 +417,8 @@ def test_an_unknown_group_is_refused():
 
 
 def test_file_evidence_over_the_real_workflow_file():
-    quote = _cron_line()
-    assert quote.startswith("- cron: ")
+    quote = _name_line()
+    assert quote == NAME_LINE
     seen = operator_decide.decide(
         _row("gl-answerable"), _answered(evidence=[
             {"path": f".bureau-pipeline/{WORKFLOW}", "quote": quote}]),
@@ -437,18 +439,18 @@ def test_file_evidence_over_the_real_workflow_file():
                                   ".bureau-pipeline/"])
 def test_file_evidence_paths_the_guard_refuses(path):
     assert _decide("gl-answerable", _answered(
-        evidence=[{"path": path, "quote": _cron_line()}])) is None
+        evidence=[{"path": path, "quote": _name_line()}])) is None
 
 
 def test_the_prefix_is_removed_once():
-    quote = _cron_line()
+    quote = _name_line()
     assert _decide("gl-answerable", _answered(evidence=[
         {"path": f".bureau-pipeline/.bureau-pipeline/no-such-dir/{WORKFLOW}",
          "quote": quote}])) is None
 
 
 def test_a_mixed_receipt_reads_back_in_order():
-    quote = _cron_line()
+    quote = _name_line()
     decision = _decide("gl-stopped-run", _repair(evidence=[
         STOPPED, {"path": f".bureau-pipeline/{WORKFLOW}", "quote": quote}]))
     body = _round_trip(_row("gl-stopped-run"), decision)

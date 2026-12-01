@@ -323,7 +323,21 @@ class TestDecideDoDryRun:
         docs = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
         line = next(l for l in docs.splitlines()
                     if l.startswith(f"| `{SWITCH}` | `operator-agent.yml`, `{MODE_STEP}` |"))
-        assert "claims" in line and "receipt" in line
+        assert "claimed" in line and "receipt" in line
+        # DRE-9417: the run has no schedule, so the switch turns nothing on.
+        for text in (row["means"], line):
+            assert "started every hour until DRE-9417" in text, text
+            assert "changes nothing" in text, text
+            assert not re.search(r"hourly|scheduled", text), text
+        assert "DRE-8927 turns it on" not in line
+        companion = next(l for l in docs.splitlines()
+                         if l.startswith(f"`{SWITCH}`'s companion"))
+        assert "DRE-8927" in companion and "was canceled on 2026-11-30" in companion
+        assert "nothing turns the switch on" in companion
+        assert "until the `do` step is turned on" not in companion
+        for kept in ("leaves DRE-8927 alone", "`config/operator-agent.json`",
+                     "`config/operator-do.json`'s `never`"):
+            assert kept in companion, kept
 
     def test_the_check_passes_with_the_row(self):
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "switch_reason.py"),
