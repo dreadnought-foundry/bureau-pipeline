@@ -265,6 +265,19 @@ class TestTheClock:
         for gone in ("hourly schedule", "next scheduled pass", "three triggers"):
             assert gone not in header, gone
 
+    def test_the_header_says_the_window_turns_with_the_clock_not_the_run(self):
+        """`select` is run with no `--hour`, so its window is the clock hour's:
+        two hand starts inside one hour read the same cards."""
+        header = " ".join(_header().replace("#", " ").split())
+        for fact in ("one window of the ring each clock hour",
+                     "two runs in the same hour read the same window",
+                     "The ring advances with the clock, not with the number of hand starts"):
+            assert fact in header, fact
+        assert "one window of the ring each run" not in header
+        select = next(line for line in _text().splitlines()
+                      if "scripts/operator_agent.py select " in line)
+        assert "--hour" not in select, select
+
     def test_no_line_says_the_run_is_scheduled_or_hourly(self):
         """Every line of the file that says `hourly` or `schedul…` is the kept
         `schedule` branch of the two `Decide` steps or a comment saying that
@@ -408,8 +421,27 @@ class TestDecideDryRun:
         assert re.search(r"`OPERATOR_AGENT_LIVE_OFF_UNTIL`[^\n]*DRE-8747[^\n]*DRE-8830"
                          r"[^\n]*DRE-8748", companion)
         assert "was canceled on 2026-11-30" in companion
-        assert "nothing turns the switch on" in companion
-        assert "DRE-8748 deletes it" not in companion
+        # The companion is not set, so the sweep's read is `no reason given`
+        # and raises nothing; a companion naming only Done or Canceled cards
+        # would read as cleared and alarm for a switch that changes nothing.
+        for fact in ("is not set", f"`{SWITCH} is off — no reason given`",
+                     "raises nothing", "Leave it unset (DRE-9417)", "reads as cleared",
+                     "changes nothing"):
+            assert fact in companion, fact
+        for gone in ("still names", "DRE-8748 deletes it"):
+            assert gone not in companion, gone
+
+    def test_an_unset_companion_raises_nothing_and_a_canceled_one_would(self):
+        """Why the companion stays unset: with it unset the reading never
+        clears, and with it naming the Done DRE-8747 it clears and the sweep
+        would ask for a switch that changes nothing to be turned on."""
+        now = operator_agent._when("2026-12-01T09:00:00Z")
+        unset = switch_reason.reading(SWITCH, {SWITCH: ""}, {}, now)
+        assert unset.line == f"{SWITCH} is off — no reason given"
+        assert not unset.cleared
+        named = switch_reason.reading(SWITCH, {SWITCH: "", f"{SWITCH}_OFF_UNTIL": "DRE-8747"},
+                                      {"DRE-8747": "Done"}, now)
+        assert named.cleared
 
     def test_the_check_passes_with_the_row(self):
         done = subprocess.run([sys.executable, str(ROOT / "scripts" / "switch_reason.py"),

@@ -333,8 +333,12 @@ class TestDecideDoDryRun:
         companion = next(l for l in docs.splitlines()
                          if l.startswith(f"`{SWITCH}`'s companion"))
         assert "DRE-8927" in companion and "was canceled on 2026-11-30" in companion
-        assert "nothing turns the switch on" in companion
-        assert "until the `do` step is turned on" not in companion
+        for fact in ("is not set", f"`{SWITCH} is off — no reason given`",
+                     "raises nothing", "Leave it unset (DRE-9417)", "reads as cleared",
+                     "changes nothing"):
+            assert fact in companion, fact
+        for gone in ("still names", "until the `do` step is turned on"):
+            assert gone not in companion, gone
         for kept in ("leaves DRE-8927 alone", "`config/operator-agent.json`",
                      "`config/operator-do.json`'s `never`"):
             assert kept in companion, kept
