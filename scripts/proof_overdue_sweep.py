@@ -52,6 +52,24 @@ raises nothing and resolves that key alone — but only a pass that read every
 card: one that skipped a card leaves the previous day's key open, since the
 card it was raised for may still be overdue (`standards/console-honesty.md`).
 
+## The reads, and the closing line (DRE-9506)
+
+Every GitHub read the pass makes goes out through `proof_overdue.read_gh`:
+one `gh` process per read, as `GH_READ_TOKEN` when that is set and not
+empty, else as the step's own `GH_TOKEN`, and never waited on or tried
+again. The pass then prints one last line saying what it spent:
+
+    proof-overdue: github-reads <n> on GH_READ_TOKEN
+
+or `on GH_TOKEN (GH_READ_TOKEN unset)`. `<n>` is the number of `gh`
+processes the pass's reader started — one per read, whether GitHub answered
+it, refused it for its rate limit or failed it otherwise, a 404 included —
+and `0` when the open PROOF cards could not be read. A pass cut at its
+time limit prints nothing more. The line names the token the reads went
+out on, not the bot behind it: `GH_READ_TOKEN` is the main bot's own App
+when the dispatch pool picked slot 1, and this step cannot see the slot.
+The same run's `dispatch-pool: … selected slot <n>` line names it.
+
 ## Failures
 
 A card `proof_overdue.reading` cannot read, or whose thread cannot be read, is
@@ -201,6 +219,11 @@ def _why(error) -> str:
     return _flat(error)[:300] or type(error).__name__
 
 
+def spent_line(count: int, env=None) -> str:
+    """The pass's closing line: its GitHub reads, and the token they went out on."""
+    return f"{TAG} github-reads {count} on {proof_overdue.reads_on(env)}"
+
+
 class _Lanes:
     """`proof_overdue.DoorReads`, keeping the lane of each card off the one
     card read `reading` makes, so the lane costs no read of its own. Any
@@ -317,15 +340,17 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
     print(f"{TAG} {LIVE_VARIABLE} is {'true — live' if live else 'not true — dry run'}; "
           f"PT day {day}")
     lanes = _Lanes(linear or proof_overdue.DoorReads())
+    reads = proof_overdue.Counted(gh)
     try:
         cards = lanes.proofs(slug)
     except Exception as error:  # noqa: BLE001 — nothing known, nothing written
         print(f"{TAG} the open PROOF cards of {slug} could not be read — {_why(error)}")
+        print(spent_line(reads.count))
         return 1
     failures, overdue, skipped = [], [], []
     for card in cards:
         try:
-            got = proof_overdue.reading(card, now=now, gh=gh, linear=lanes)
+            got = proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
         except Exception as error:  # noqa: BLE001 — named on its own line
             # The whole text, not `_why`'s first 300 characters (DRE-8696).
             if gh_read_retry.is_rate_limit_refusal(str(error)):
@@ -355,6 +380,7 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         failures.append(failure)
     for failure in failures:
         print(f"ERROR: {TAG} {failure}", file=sys.stderr)
+    print(spent_line(reads.count))
     return 1 if failures else 0
 
 
