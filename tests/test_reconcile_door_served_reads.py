@@ -441,6 +441,20 @@ def test_an_unknown_intake_blocker_read_reads_the_board_copy_once(
     assert "read=board" in line
 
 
+def test_the_intake_board_copy_asks_one_comment_a_card(monkeypatch):
+    """The copy of the Intake blocker board reads relations and labels and no
+    comment, so it asks for one a card, not fifty for the whole team's."""
+    asked = []
+
+    def board(lanes, **kw):
+        asked.append((tuple(lanes), kw))
+        return []
+    monkeypatch.setattr(door_reads, "linear_board", board)
+    assert reconcile._intake_blocked_cards() == []
+    assert asked == [(tuple(reconcile.INTAKE_BLOCKED_READ_LANES),
+                      {"comments": 1, "relations": True, "lops": linear_ops})]
+
+
 def test_unknown_intake_blocker_titles_read_the_cards_copy_once(
         monkeypatch, linear, copies, writes, intake_board, capsys):
     with door_at(monkeypatch, *WORLD) as door:

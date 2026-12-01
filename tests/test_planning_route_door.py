@@ -105,6 +105,13 @@ class LinearStub:
         payload = json.loads(req.data)
         query, variables = payload["query"], payload.get("variables") or {}
         self.sent.append(query)
+        if "$numbers" in query and "history(" not in query:
+            # The read door's Linear copy of its cards read (DRE-9308): the
+            # sweep's read of a blocker not In Progress, keyed by number.
+            wanted = {int(n) for n in variables.get("numbers") or ()}
+            nodes = [node for ident, node in WORLD.items()
+                     if int(ident.split("-")[1]) in wanted]
+            return _Resp({"data": {"issues": {"nodes": nodes}}})
         return _Resp({"data": self.answer(query, variables.get("id"))})
 
     def answer(self, query: str, ident: str) -> dict:

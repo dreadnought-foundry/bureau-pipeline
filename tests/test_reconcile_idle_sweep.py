@@ -381,7 +381,9 @@ def test_the_idle_check_is_one_read_of_the_idle_lanes_through_the_copy(monkeypat
         return []
     monkeypatch.setattr(reconcile.door_reads, "linear_board", board)
     assert reconcile.sweep_idle() is not None
-    assert asked == [(IDLE, {})]
+    # One comment a card: the check reads labels alone, and fifty per card
+    # of the whole team would be paid for and thrown away.
+    assert asked == [(IDLE, {"comments": 1, "lops": reconcile.linear_ops})]
     # Hand-work counts as in motion (DRE-5322): a person's card there is owed
     # the move to review and the idle alarm, which an idle pass skips.
     # Todo left it when it began retiring (DRE-7129): the drain and the epic
