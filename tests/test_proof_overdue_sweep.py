@@ -444,7 +444,9 @@ class FailureTest(unittest.TestCase):
         with mock.patch.object(sys, "stderr", err):
             status, out = world.run(NOON)
         self.assertEqual(0, status, out + err.getvalue())
-        skipped = [line for line in _lines(out) if line.startswith("proof-overdue: DRE-1 · ")]
+        # Beside the line naming the card before it is read (DRE-9470).
+        skipped = [line for line in _lines(out) if line.startswith("proof-overdue: DRE-1 · ")
+                   and line != "proof-overdue: DRE-1 · reading"]
         self.assertEqual(1, len(skipped), out)
         self.assertIn("rate limit", skipped[0])
         self.assertIn("next pass", skipped[0])

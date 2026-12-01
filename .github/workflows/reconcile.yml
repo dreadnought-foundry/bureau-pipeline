@@ -516,10 +516,14 @@ jobs:
       # a `proof-step-limit: cut` line and ends the step green — a cut that
       # failed the step would send the medic a re-run of a third of all sweeps
       # — and the next full sweep runs it again. A failure of the phase itself
-      # stays red. `--alarm` raises one console notice when this pass and the
-      # three before it were all cut. No `timeout-minutes` of its own: the
-      # job's is the backstop, and the arithmetic is
-      # tests/test_proof_step_limit.py's.
+      # stays red. `--alarm` counts cuts over a window (DRE-9470): one console
+      # notice, `proof-dispatch-cut:<slug>`, when 8 of the last 12 full passes
+      # were cut, resolved once three dispatch passes in a row end by
+      # themselves. The phase prints `proof-dispatch: DRE-<n> — reading`
+      # before it reads a card, and the summary of a cut pass lifts the last
+      # such line, so it names the card the pass was stopped on. No
+      # `timeout-minutes` of its own: the job's is the backstop, and the
+      # arithmetic is tests/test_proof_step_limit.py's.
       - name: Dispatch proof runs
         if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
         env:
@@ -564,11 +568,17 @@ jobs:
           python3 .bureau-pipeline/scripts/proof_step_limit.py run --step "Dispatch proof runs" --limit 80 --alarm -- python3 .bureau-pipeline/scripts/proof_dispatch.py 2>&1 | tee proof-dispatch.log || STATUS=$?
           BUDGET=$(grep '^linear-budget:' proof-dispatch.log || true)
           SUMMARY=$(grep -E '^(proof-dispatch: (PROOF_DISPATCH_LIVE|eligible)|proof-release:|would:|proof-step-limit:)' proof-dispatch.log || true)
+          # DRE-9470: a cut pass names the card it was reading.
+          READING=""
+          if grep -q '^proof-step-limit: cut' proof-dispatch.log; then
+            READING=$(grep -E '^proof-dispatch: DRE-[0-9]+ — reading$' proof-dispatch.log | tail -n 1 || true)
+          fi
           {
             echo "### Proof-run dispatch — spend"
             echo
             echo '```'
             if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY"; fi
+            if [ -n "$READING" ]; then printf '%s\n' "$READING"; fi
             if [ -n "$BUDGET" ]; then
               printf '%s\n' "$BUDGET"
             else
@@ -642,7 +652,11 @@ jobs:
       # runs through `proof_step_limit.py run --until "$UNTIL"`, so the act runs
       # in what the sweep left and is not started when nothing is left. A cut
       # ends green with a `proof-step-limit: cut` line, as `Dispatch proof
-      # runs` does, and the step has no `timeout-minutes` of its own.
+      # runs` does, and the step has no `timeout-minutes` of its own. Neither
+      # command carries `--alarm`: the step's alarm is `Proof overdue alarm`,
+      # below. The sweep prints `proof-overdue: DRE-<n> · reading` before it
+      # reads a card, and the summary of a cut pass lifts the last such line
+      # (DRE-9470).
       - name: Proof overdue
         if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
         env:
@@ -680,6 +694,11 @@ jobs:
             echo "proof-overdue: action step not shipped yet" | tee -a proof-overdue.log
           fi
           SUMMARY=$(grep -E '^(proof-overdue: (note|action step)|would:|proof-step-limit:)' proof-overdue.log || true)
+          # DRE-9470: a cut pass names the card the sweep was reading.
+          READING=""
+          if grep -q '^proof-step-limit: cut' proof-overdue.log; then
+            READING=$(grep -E '^proof-overdue: DRE-[0-9]+ · reading$' proof-overdue.log | tail -n 1 || true)
+          fi
           {
             echo "### Proof overdue"
             echo
@@ -689,6 +708,7 @@ jobs:
             else
               echo "no proof-overdue: note line — the pass exited before it"
             fi
+            if [ -n "$READING" ]; then printf '%s\n' "$READING"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$STATUS" -ne 0 ]; then exit "$STATUS"; fi
@@ -730,6 +750,47 @@ jobs:
               printf '%s\n' "$BUDGET"
             else
               echo "no linear-budget: line — the phase exited before its trailer, so its spend is unknown"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+      # DRE-9470: the `Proof overdue` step's alarm, in a step of its own.
+      # Inside that step it would spend the act's share of the one 120 s
+      # budget, and lengthen the very step its look-back measures. It judges
+      # this pass from `proof-overdue.log`: cut when the sweep's or the act's
+      # command left a `proof-step-limit: cut` line (DRE-9101), clean
+      # otherwise. It reads past passes by the step's own name, `Proof
+      # overdue`, a past pass counting cut when that step ran its whole 120 s
+      # budget. 8 cut of the last 12 full passes raise one WARN console
+      # notice, `proof-overdue-cut:<slug>`, and three passes in a row that end
+      # by themselves resolve it. No log (no proof-run stub) reads nothing and
+      # raises nothing. It exits 0 whatever it read, and its look-back and
+      # notice call share one `ALARM_TIMEOUT`, which the job's arithmetic
+      # counts (tests/test_proof_step_limit.py). It writes nothing to GitHub
+      # or Linear: the reads go out as the pool App, the notice with the job's
+      # OIDC token.
+      - name: Proof overdue alarm
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        env:
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          set -o pipefail
+          STATUS=0
+          python3 .bureau-pipeline/scripts/proof_step_limit.py alarm --key-prefix proof-overdue-cut --step "Proof overdue" --budget 120 --log proof-overdue.log 2>&1 | tee proof-overdue-alarm.log || STATUS=$?
+          SUMMARY=$(grep '^proof-step-limit:' proof-overdue-alarm.log || true)
+          {
+            echo "### Proof overdue alarm"
+            echo
+            echo '```'
+            if [ -n "$SUMMARY" ]; then
+              printf '%s\n' "$SUMMARY"
+            else
+              echo "no proof-step-limit: line — the alarm exited before it"
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
