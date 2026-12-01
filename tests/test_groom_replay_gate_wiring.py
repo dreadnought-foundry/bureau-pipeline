@@ -23,7 +23,10 @@ What this file holds shut:
     `refs/pull/<n>/merge`, so `${{ github.ref }}` passes the client's
     `check-ref` and `${{ github.sha }}` would not;
   * on a `pull_request` run the door is never asked and no token is minted,
-    so the problem search says `linear`; on `schedule` it says `door`.
+    so the problem search says `linear`; on `schedule` it says `door`;
+  * on a Dependabot head, which gets GitHub's empty Dependabot secrets store,
+    `replay` and `judge` both skip on the one condition, and every other head
+    runs them as before (DRE-9533).
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_groom_replay_gate_wiring.py -q
 """
@@ -67,8 +70,14 @@ GROOM_GROUP = ("${{ inputs.replay != '' && format('groomer-replay-{0}', "
                "github.run_id) || 'groomer' }}")
 POST_GROUP = ("${{ inputs.replay != '' && format('groomer-post-replay-{0}', "
               "github.run_id) || 'groomer-post' }}")
-CONDITION = ("needs.reach.outputs.reached == 'true' && "
-             "needs.reach.outputs.cases != '0'")
+REACHED = ("needs.reach.outputs.reached == 'true' && "
+           "needs.reach.outputs.cases != '0'")
+#: DRE-9533: a Dependabot-triggered run gets the empty Dependabot secrets
+#: store, so `secrets: inherit` passes no `LINEAR_API_KEY` and the replay dies
+#: before it starts. The head branch or the actor names that run.
+NOT_DEPENDABOT = ("!startsWith(github.head_ref, 'dependabot/') && "
+                  "github.actor != 'dependabot[bot]'")
+CONDITION = f"{REACHED} && {NOT_DEPENDABOT}"
 GATE_SET = "tests/fixtures/groom-replay-cases/gate-set.json"
 
 
@@ -152,8 +161,13 @@ def _format(fmt: str, *args) -> str:
     return re.sub(r"\{(\d+)\}", lambda m: _text(args[int(m.group(1))]), fmt)
 
 
+def _starts_with(text, prefix) -> bool:
+    return _text(text).lower().startswith(_text(prefix).lower())  # ignoring case
+
+
 #: The status functions as they read on a run nobody canceled.
-_FUNCTIONS = {"format": _format, "cancelled": lambda: False,
+_FUNCTIONS = {"format": _format, "startsWith": _starts_with,
+              "cancelled": lambda: False,
               "always": lambda: True, "success": lambda: True}
 
 
@@ -279,6 +293,8 @@ def test_the_evaluator_reads_the_operators_as_github_does():
     assert evaluate("a != '' && 'yes' || 'no'", ctx) == "no"
     assert evaluate("b != '' && 'yes' || 'no'", ctx) == "yes"
     assert evaluate("format('g-{0}', n)", ctx) == "g-3"
+    assert evaluate("startsWith(b, 'X')", ctx) is True
+    assert evaluate("!startsWith(a, 'x')", ctx) is True
     assert evaluate("${{ !cancelled() && b == 'X' }}", ctx) is True
     with pytest.raises(AssertionError):
         evaluate("c == ''", ctx)
@@ -371,14 +387,64 @@ def test_replay_passes_every_secret_the_stub_s_call_job_passes():
     assert job["with"]["intake_hold"] == call["with"]["intake_hold"]
 
 
+def _ctx(reached="true", cases="3", head="agent/DRE-1-x", actor="dreadnought-bot[bot]"):
+    return {"needs.reach.outputs.reached": reached,
+            "needs.reach.outputs.cases": cases,
+            "github.head_ref": head, "github.actor": actor}
+
+
 def test_replay_and_judge_run_only_when_reached_with_cases():
     jobs = _jobs()
     for reached, cases, runs in [("true", "3", True), ("true", "0", False),
                                  ("false", "3", False), ("", "", False)]:
-        ctx = {"needs.reach.outputs.reached": reached,
-               "needs.reach.outputs.cases": cases}
+        ctx = _ctx(reached, cases)
         assert _truthy(evaluate(jobs["replay"]["if"], ctx)) is runs
         assert _truthy(evaluate(jobs["judge"]["if"], ctx)) is runs
+
+
+# --------------------------------------------------------------------------
+# a Dependabot head (DRE-9533)
+# --------------------------------------------------------------------------
+DEPENDABOT_HEAD = "dependabot/github_actions/actions-minor-patch-c0ffee"
+
+
+@pytest.mark.parametrize("head, actor", [
+    (DEPENDABOT_HEAD, "dependabot[bot]"),        # the bump as Dependabot opens it
+    (DEPENDABOT_HEAD, "someone"),                # a person pushes to its branch
+    ("agent/DRE-1-x", "dependabot[bot]"),        # Dependabot's own actor
+    ("Dependabot/npm_and_yarn/x", "someone"),    # GitHub ignores case
+])
+def test_on_a_dependabot_head_replay_and_judge_both_skip(head, actor):
+    # Reached with cases, so only the Dependabot clause can skip them: the
+    # empty Dependabot secrets store passes no LINEAR_API_KEY to groomer.yml.
+    jobs, ctx = _jobs(), _ctx(head=head, actor=actor)
+    for failed in (False, True):
+        assert job_runs(jobs["replay"]["if"], ctx, needs_failed=failed) is False
+        # `judge` skips too, or it fails on the artifact the replay never made.
+        assert job_runs(jobs["judge"]["if"], ctx, needs_failed=failed) is False
+
+
+@pytest.mark.parametrize("head, actor", [
+    ("agent/DRE-9533-x", "dreadnought-bot[bot]"),
+    ("repair/DRE-9533-x", "dreadnought-bot[bot]"),
+    ("bot/whatever", "github-actions[bot]"),
+    ("feature/dependabot-notes", "someone"),     # names it, does not start with it
+])
+def test_on_every_other_head_replay_and_judge_run_as_before(head, actor):
+    jobs, ctx = _jobs(), _ctx(head=head, actor=actor)
+    assert job_runs(jobs["replay"]["if"], ctx, needs_failed=False) is True
+    assert job_runs(jobs["judge"]["if"], ctx, needs_failed=False) is True
+    assert job_runs(jobs["judge"]["if"], ctx, needs_failed=True) is True
+
+
+def test_replay_and_judge_carry_the_same_dependabot_condition():
+    jobs = _jobs()
+    replay, judge = jobs["replay"]["if"], jobs["judge"]["if"]
+    assert replay == CONDITION
+    assert judge == f"${{{{ !cancelled() && {CONDITION} }}}}"
+    # Whatever gates `replay` gates `judge`: the one difference is
+    # `!cancelled()`, which lets `judge` read a replay that broke partway.
+    assert judge[len("${{ !cancelled() && "):-len(" }}")] == replay
 
 
 # --------------------------------------------------------------------------
@@ -392,8 +458,7 @@ def test_judge_runs_on_the_same_condition_after_replay():
 
 def test_judge_still_runs_after_a_failed_replay_and_replay_not_after_a_failed_reach():
     jobs = _jobs()
-    ctx = {"needs.reach.outputs.reached": "true",
-           "needs.reach.outputs.cases": "3"}
+    ctx = _ctx()
     # `judge` names a status function, so a replay that breaks partway still
     # gets judged and its cases read as not judged rather than going unsaid.
     assert job_runs(jobs["judge"]["if"], ctx, needs_failed=False) is True
