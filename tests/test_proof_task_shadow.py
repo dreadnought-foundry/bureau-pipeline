@@ -159,6 +159,9 @@ PRE_CHANGE_STEPS = [
     ('Read the local-run declaration', None),
     ("Resolve the consumer's node for the local run", "steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.node_dir != ''"),
     ("Set up the consumer's node for the local run", "steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.node_dir != '' && steps.local_node.outputs.setup == 'true'"),
+    # DRE-9467: the consumer's Python for the local run's `setup` and `start`.
+    ("Resolve the consumer's Python for the local run", "steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.python_dir != ''"),
+    ("Set up the consumer's Python for the local run", "steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.python_dir != '' && steps.local_python.outputs.version != ''"),
     ('Stand up a local run of the released commit', "steps.local_decl.outputs.declared == 'true' || steps.local_decl.outcome == 'failure'"),
     ('Install Claude Code (asserted)', None),
     # DRE-9253: the read token broker for the agent sessions' door reads.

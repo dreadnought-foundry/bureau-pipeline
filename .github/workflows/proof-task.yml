@@ -874,15 +874,16 @@ jobs:
 
       # ---- THE LOCAL RUN OF THE RELEASED COMMIT (DRE-6027) ----
       # A `Local screen:` row is observed in a browser on a local run of the
-      # released commit (docs/proof-local-run.md). These four steps stand it
+      # released commit (docs/proof-local-run.md). These six steps stand it
       # up before the agent — after the AWS session above, so the run holds
       # it, and before the install, so the agent finds it ready — and
       # `Stop the local run` tears it down after. The logic is the sibling
       # modules' (proof_local.py, proof_browser.py); every step runs the
       # runner's own python3, and the browser's interpreter is the venv
-      # `prepare` creates, handed to the agent as PROOF_PYTHON. None of the
-      # four can fail the run: a repo with no declaration, or one whose run
-      # will not start, costs its `Local screen:` rows, never the run.
+      # `prepare` creates, handed to the agent as PROOF_PYTHON. The consumer's
+      # Python (DRE-9467) is for the local run's `setup` and `start` only.
+      # None of the six can fail the run: a repo with no declaration, or one
+      # whose run will not start, costs its `Local screen:` rows, never the run.
       #
       # An invalid declaration exits 1 and writes nothing; `prepare` still
       # runs on that outcome and names the reason as `status=failed`.
@@ -932,12 +933,64 @@ jobs:
           node-version: ${{ steps.local_node.outputs.node-version }}
           node-version-file: ${{ steps.local_node.outputs.node-version-file }}
 
+      # The consumer's Python, the node pair's way (DRE-9467): the version is
+      # read from `<python_dir>/.python-version`, never written here. The
+      # local run's `setup` may build a venv on `python3.14`, which a RunsOn
+      # machine did not carry — DRE-8556 lost its `Local screen:` row three
+      # runs in a row to `python3.14: not found`. The value is checked before
+      # it is handed on and never echoed, and only `version=` reaches the
+      # step outputs — a consumer file cannot add a line of its own choosing.
+      - name: Resolve the consumer's Python for the local run
+        id: local_python
+        if: steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.python_dir != ''
+        continue-on-error: true
+        env:
+          PYTHON_DIR: ${{ steps.local_decl.outputs.python_dir }}
+        run: |
+          set +e
+          FILE="$PYTHON_DIR/.python-version"
+          if [ ! -f "$FILE" ]; then
+            echo "proof local python: nothing set up — $FILE is missing"
+            exit 0
+          fi
+          VERSION=$(grep -v '^[[:space:]]*$' "$FILE" | head -n 1 | tr -d '[:space:]')
+          if [ -z "$VERSION" ]; then
+            echo "proof local python: nothing set up — $FILE is empty"
+            exit 0
+          fi
+          PATTERN='^[0-9]+(\.[0-9]+)+(\.x)?$'
+          if ! printf '%s\n' "$VERSION" | grep -Eq "$PATTERN"; then
+            echo "proof local python: nothing set up — $FILE names no version (major.minor, digits and dots, an optional .x)"
+            exit 0
+          fi
+          printf 'version=%s\n' "$VERSION" > "$RUNNER_TEMP/proof-python.txt"
+          grep -E "^version=${PATTERN#^}" "$RUNNER_TEMP/proof-python.txt" >> "$GITHUB_OUTPUT"
+          echo "proof local python: $VERSION, from $FILE"
+
+      # `update-environment: false`: setup-python's default puts its
+      # interpreter first on PATH as `python3` for every later step, and the
+      # pipeline's scripts and the browser venv `prepare` creates keep the
+      # runner's own. `prepare` links this interpreter's `python-path` as
+      # `python<major>.<minor>` for the local run's `setup` and `start` only.
+      - name: Set up the consumer's Python for the local run
+        id: local_python_setup
+        if: steps.local_decl.outputs.declared == 'true' && steps.local_decl.outputs.python_dir != '' && steps.local_python.outputs.version != ''
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.local_python.outputs.version }}
+          update-environment: false
+
       # Skipped (no declaration) leaves every output empty, which the agent's
       # env reads as PROOF_LOCAL_STATUS=none.
       - name: Stand up a local run of the released commit
         id: local
         if: steps.local_decl.outputs.declared == 'true' || steps.local_decl.outcome == 'failure'
         continue-on-error: true
+        env:
+          PROOF_PYTHON_VERSION: ${{ steps.local_python.outputs.version }}
+          PROOF_PYTHON_SETUP: ${{ steps.local_python_setup.outcome }}
+          PROOF_PYTHON_PATH: ${{ steps.local_python_setup.outputs.python-path }}
         run: python3 .bureau-pipeline/scripts/proof_browser.py prepare --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
       # Claude Code, installed ONCE and proved, before the model step below
