@@ -326,7 +326,7 @@ def _blocker_pass(*, live=None, answer=("relabeled", "repo:bureau-pipeline"), **
             raise live
         return [board] if live is None else live
 
-    with patch.object(reconcile, "_fetch_backlog_linear", side_effect=fetch), \
+    with patch.object(reconcile, "_live_queued_card", side_effect=lambda ident: fetch([ident])), \
             patch.object(blocker_resolve, "resolve_blocker", return_value=answer) as stub:
         promoted = _sweep([board], **kwargs)
     return promoted, stub

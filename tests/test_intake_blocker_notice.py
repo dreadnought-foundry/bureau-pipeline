@@ -104,6 +104,8 @@ class Board:
         self.relations = list(relations)
         self.posted: list[tuple[str, str]] = []
         self.queries: list[tuple[str, dict]] = []
+        #: The cards each read by number asked for: the blockers' titles.
+        self.card_reads: list[list[str]] = []
 
     def add(self, c):
         self.cards[c["identifier"]] = c
@@ -133,28 +135,39 @@ class Board:
         decides it decides on its own reading, never on the fake's."""
         self.queries.append((query, copy.deepcopy(variables or {})))
         if "inverseRelations" not in query or "parent" not in query:
-            return []
-        out = []
-        for c in self.cards.values():
-            if c["state"]["name"] == "Intake":
-                continue
-            parent = c.get("parent")
-            out.append({
-                "id": c["id"], "identifier": c["identifier"],
-                "title": c["title"], "description": c["description"],
-                "state": {"name": c["state"]["name"]},
-                "labels": copy.deepcopy(c["labels"]),
-                "parent": self._brief(parent) if parent else None,
-                "inverseRelations": {
-                    "pageInfo": {"hasNextPage": False, "endCursor": None},
-                    "nodes": [
-                        {"type": kind, "issue": self._brief(blocker)}
-                        for blocker, blocked, kind in self.relations
-                        if blocked == c["identifier"]
-                    ],
-                },
-            })
-        return out
+            # Any other board read — the idle check's, through the read
+            # door's copy since DRE-9308 — answers the cards in its lanes.
+            states = (variables or {}).get("states") or ()
+            return [self._row(c) for c in self.cards.values()
+                    if c["state"]["name"] in states]
+        return [self._node(c) for c in self.cards.values()
+                if c["state"]["name"] != "Intake"]
+
+    def _node(self, c):
+        parent = c.get("parent")
+        return {
+            "id": c["id"], "identifier": c["identifier"],
+            "title": c["title"], "description": c["description"],
+            "state": {"name": c["state"]["name"]},
+            "labels": copy.deepcopy(c["labels"]),
+            "parent": self._brief(parent) if parent else None,
+            "inverseRelations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [
+                    {"type": kind, "issue": self._brief(blocker)}
+                    for blocker, blocked, kind in self.relations
+                    if blocked == c["identifier"]
+                ],
+            },
+        }
+
+    def gql(self, query, variables=None):
+        """A read of named cards, by number — the blockers' titles, through
+        the read door's copy of its cards read (DRE-9308)."""
+        numbers = set((variables or {}).get("numbers") or ())
+        asked = [i for i in self.cards if int(i.split("-")[1]) in numbers]
+        self.card_reads.append(asked)
+        return {"issues": {"nodes": [self._node(self.cards[i]) for i in asked]}}
 
     def comment_bodies(self, identifier, *, whole_thread=False):
         nodes = self.cards[identifier]["comments"]
@@ -191,6 +204,8 @@ def wired(board):
             reconcile, "active_cards", side_effect=board.active_cards))
         stack.enter_context(mock.patch.object(
             reconcile.linear_ops, "gql_paged", side_effect=board.gql_paged))
+        stack.enter_context(mock.patch.object(
+            reconcile.linear_ops, "gql", side_effect=board.gql))
         stack.enter_context(mock.patch.object(
             reconcile.linear_ops, "comment_bodies", side_effect=board.comment_bodies))
         stack.enter_context(mock.patch.object(
@@ -505,13 +520,15 @@ def test_no_request_is_made_when_nothing_is_in_flow():
 
 
 def test_the_read_asks_for_the_lanes_the_rule_names():
+    """One board read of the work lanes and the queue, through the read door's
+    copy (DRE-9308) — the whole team's, which the sweep keeps to this repo's
+    work in flow — and one read of the blockers by number, for their titles."""
     board = the_board()
     sweep(board)
     (_query, variables), = board.queries
     # Less Todo, retiring since DRE-7129.
-    assert set(variables["states"]) == {"In Progress", "In Review"}
-    assert variables["epicStates"] == ["In Progress"]
-    assert variables["needle"] == reconcile.REPO_SLUG, "the read is this repo's work"
+    assert set(variables["states"]) == {"In Progress", "In Review", *reconcile.QUEUE_LANES}
+    assert board.card_reads == [["DRE-100"]]
 
 
 def test_an_unreadable_board_is_raised_never_read_as_no_pairs():
@@ -535,9 +552,10 @@ def test_a_full_relation_page_is_read_to_its_end():
         return rows
 
     board.gql_paged = full_page
-    with mock.patch.object(reconcile, "complete_inverse_relations") as complete:
-        sweep(board)
-    assert complete.called
+    sweep(board)
+    # Read on by the read door's copy itself (DRE-9308): the card again, by
+    # number, with its relations, before anything is decided on it.
+    assert board.card_reads[0] == ["DRE-200"], board.card_reads
 
 
 def test_a_notice_linear_refused_for_a_full_thread_is_not_claimed(capsys):

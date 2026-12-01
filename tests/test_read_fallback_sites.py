@@ -41,6 +41,7 @@ os.environ.setdefault("REPO_SLUG", "portico")
 
 import agent_task_snapshot  # noqa: E402
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import groom_lookups  # noqa: E402
 import linear_ops  # noqa: E402
 import merge_sweep_gate  # noqa: E402
@@ -152,7 +153,7 @@ def _linear_reads(monkeypatch):
         asked.append(tuple(lanes))
         return []
 
-    monkeypatch.setattr(reconcile, "_fetch_active_cards", read)
+    monkeypatch.setattr(reconcile, "_linear_board", read)
     monkeypatch.setattr(reconcile, "active_cards", read)
     return asked
 
@@ -181,14 +182,13 @@ def _unlanded(monkeypatch, tmp_path):
 def _sweep_idle(monkeypatch, tmp_path):
     asked = []
 
-    def gql(query, variables=None):
-        assert query == reconcile.IDLE_QUERY
-        asked.append(variables)
-        return {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+    def board(lanes, **kw):
+        asked.append(tuple(lanes))
+        return []
 
-    monkeypatch.setattr(linear_ops, "gql", gql)
+    monkeypatch.setattr(door_reads, "linear_board", board)
     reconcile.sweep_idle()
-    return len(asked) == 1
+    return asked == [tuple(reconcile.IDLE_LANES)]
 
 
 GATES = [

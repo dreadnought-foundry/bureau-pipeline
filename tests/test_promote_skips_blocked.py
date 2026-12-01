@@ -179,7 +179,7 @@ DRE_5195 = next(
 
 class _Pass:
     """One `promote_ready` pass over `cards`, every Linear read and write
-    stubbed. `_fetch_backlog_linear` answers the same cards as the board by
+    stubbed. `_live_queued_card` answers the same cards as the board by
     default (`live` overrides it: a list, or an exception to raise), and
     `blocker_resolve.resolve_blocker` is the ONE stub of the epic — it records
     each call and answers `answer` (a pair, None, or an exception)."""
@@ -213,7 +213,8 @@ class _Pass:
         with contextlib.ExitStack() as stack:
             enter = stack.enter_context
             enter(patch.object(reconcile, "backlog_children", return_value=self.cards))
-            enter(patch.object(reconcile, "_fetch_backlog_linear", side_effect=self._fetch))
+            enter(patch.object(reconcile, "_live_queued_card",
+                               side_effect=lambda ident: self._fetch([ident])))
             enter(patch.object(blocker_resolve, "resolve_blocker", side_effect=self._resolve))
             enter(patch.object(reconcile, "epic_blockers_unmet", return_value=epic_unmet))
             enter(patch.object(reconcile, "card_state", return_value="Done"))

@@ -141,6 +141,12 @@ def test_module_never_raises_system_exit():
     assert "raise SystemExit" not in source
 
 
+def _live(*cards):
+    """The live re-check of one Queued card (`_live_queued_card`, DRE-9308),
+    answered from the same cards the board read handed the gate."""
+    return lambda ident: [c for c in cards if c["identifier"] == ident]
+
+
 # ---------------------------------------------------------------------------
 # promote_ready: one bad card is one bad card, never the sweep
 #
@@ -155,6 +161,7 @@ def test_bad_reference_does_not_stop_other_cards_from_promoting():
     bad = _candidate("DRE-100", BAD_BLOCKER_LINE)
     good = _candidate("DRE-200")
     with patch.object(reconcile, "backlog_children", return_value=[bad, good]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(bad, good)), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
         patch.object(reconcile.linear_ops, "cmd_advance") as advance, \
@@ -171,6 +178,7 @@ def test_bad_card_gets_exactly_one_comment_across_sweeps():
 
     def _sweep(prior_comments: int) -> list[str]:
         with patch.object(reconcile, "backlog_children", return_value=[bad]), \
+            patch.object(reconcile, "_live_queued_card", side_effect=_live(bad)), \
             patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
             patch.object(
                 reconcile.linear_ops, "count_comments", return_value=prior_comments
@@ -196,6 +204,7 @@ def test_skipped_card_is_never_promoted():
     board does not hold."""
     bad = _candidate("DRE-100", BAD_BLOCKER_LINE)
     with patch.object(reconcile, "backlog_children", return_value=[bad]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(bad)), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
         patch.object(reconcile.linear_ops, "cmd_advance") as advance, \
@@ -224,6 +233,7 @@ def test_the_unevaluable_card_path_still_isolates_one_card(capsys):
         return False
 
     with patch.object(reconcile, "backlog_children", return_value=[bad, good]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(bad, good)), \
         patch.object(reconcile, "epic_blockers_unmet", side_effect=_gate), \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
         patch.object(reconcile.linear_ops, "cmd_advance") as advance, \
@@ -247,6 +257,7 @@ def test_comment_failure_does_not_kill_the_sweep():
             _entity_not_found(identifier)
 
     with patch.object(reconcile, "backlog_children", return_value=[bad, good]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(bad, good)), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
         patch.object(reconcile.linear_ops, "cmd_advance") as advance, \
@@ -272,6 +283,7 @@ def test_advance_write_failure_is_not_a_bad_reference():
         raise linear_ops.LinearError("linear error: rate limited")
 
     with patch.object(reconcile, "backlog_children", return_value=[good]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(good)), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile, "skip_bad_reference") as skip, \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \
@@ -298,6 +310,7 @@ def test_comment_write_failure_after_advance_is_not_a_bad_reference():
         raise linear_ops.LinearError("linear error: rate limited")
 
     with patch.object(reconcile, "backlog_children", return_value=[good]), \
+        patch.object(reconcile, "_live_queued_card", side_effect=_live(good)), \
         patch.object(reconcile, "epic_blockers_unmet", return_value=False), \
         patch.object(reconcile, "skip_bad_reference") as skip, \
         patch.object(reconcile.linear_ops, "count_comments", return_value=0), \

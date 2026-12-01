@@ -262,6 +262,15 @@ def door_card(merged: str) -> dict | None:
         print(f"read-door: {merged}'s dependents unknown ({e}) — read from Linear",
               file=sys.stderr)
         return None
+    return rebuild(card, deps)
+
+
+def rebuild(card: dict, deps: list) -> dict:
+    """`card` — a door node, or the read door's Linear copy of one — and the
+    cards it blocks, as ONE card in `QUERY`'s shape: `door_card`'s rebuild,
+    and `reconcile.merged_card_scope`'s off the copies (DRE-9308). Every
+    dependent was read, so the relations say `hasNextPage` false; the
+    parent's children were not, and say so."""
     parent = card.get("parent")
     return {
         "identifier": card["identifier"],

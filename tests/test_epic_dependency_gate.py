@@ -224,16 +224,27 @@ def test_promote_ready_evaluates_each_epic_once_per_sweep():
 # Behavior 2: auto-advance — advance_unblocked_epics(done_epic)
 # ---------------------------------------------------------------------------
 def _forward_blocks(done_epic, *blocked_epics):
-    """gql shape for the epic that just went Done: its forward `relations`
-    naming the epics it blocks."""
+    """gql shape for the epic that just went Done, as the read door's copy of
+    its dependents read asks for it (`door_reads.linear_dependents`,
+    DRE-9308): its forward `relations` as Linear gives them — the epic itself
+    under `issue`, each epic it blocks under `relatedIssue` — and, read by
+    number, those epics, each naming it back as a blocker."""
     return {
         "issue": {
             "relations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
                 "nodes": [
-                    {"type": "blocks", "issue": {"identifier": b}} for b in blocked_epics
-                ]
+                    {"type": "blocks", "issue": {"identifier": done_epic},
+                     "relatedIssue": {"identifier": b}} for b in blocked_epics
+                ],
             }
-        }
+        },
+        "issues": {"nodes": [
+            {"identifier": b, "inverseRelations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"type": "blocks", "issue": {"identifier": done_epic}}]}}
+            for b in blocked_epics
+        ]},
     }
 
 
@@ -664,10 +675,14 @@ def _queue_read(*cards):
     state filter names, so a read that asks for one name sees half the queue."""
     def gql(query, variables=None):
         found = _STATE_FILTER.search(query)
-        if "issues(" not in query or found is None:
+        states = (variables or {}).get("states")
+        if "issues(" not in query or (found is None and states is None):
             raise reconcile.linear_ops.LinearError("unexpected query")
-        kind, names = found.groups()
-        wanted = set(json.loads(names)) if kind == "in" else {json.loads(names)}
+        if found is None:  # the read door's copy, its lanes a variable (DRE-9308)
+            wanted = set(states)
+        else:
+            kind, names = found.groups()
+            wanted = set(json.loads(names)) if kind == "in" else {json.loads(names)}
         return {"issues": {
             "nodes": [c for c in cards if c["state"]["name"] in wanted],
             "pageInfo": {"hasNextPage": False, "endCursor": None},

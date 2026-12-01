@@ -190,7 +190,7 @@ def test_the_gated_epics_read_takes_the_done_parent_of_a_follow_on_child():
 
 def test_the_live_recheck_lets_a_follow_on_child_of_a_done_epic_through():
     card = _proof()
-    with patch.object(reconcile, "_fetch_backlog_linear", return_value=[_proof()]):
+    with patch.object(reconcile, "_live_queued_card", return_value=[_proof()]):
         live, why = reconcile.live_promotion_refusal(card, reconcile.card_comment_bodies(card))
     assert why is None, why
     assert live is not None
@@ -198,14 +198,14 @@ def test_the_live_recheck_lets_a_follow_on_child_of_a_done_epic_through():
 
 def test_the_live_recheck_refuses_a_buildable_child_of_a_done_epic():
     card = _build()
-    with patch.object(reconcile, "_fetch_backlog_linear", return_value=[_build()]):
+    with patch.object(reconcile, "_live_queued_card", return_value=[_build()]):
         _, why = reconcile.live_promotion_refusal(card, reconcile.card_comment_bodies(card))
     assert why is not None and f"its epic {EPIC} is Done now, not active" in why
 
 
 def test_the_live_recheck_still_refuses_an_epic_sent_back():
     card = _proof()
-    with patch.object(reconcile, "_fetch_backlog_linear",
+    with patch.object(reconcile, "_live_queued_card",
                       return_value=[_proof(epic_state="Green Light")]):
         _, why = reconcile.live_promotion_refusal(card, reconcile.card_comment_bodies(card))
     assert why is not None and "Green Light" in why

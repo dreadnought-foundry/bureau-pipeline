@@ -13,7 +13,7 @@ driven by `reconcile.promote_ready(..., resolve_blockers=True)`.
 
 WHAT IS REPLACED, and only this:
 
-  * `reconcile.backlog_children` and `reconcile._fetch_backlog_linear` answer
+  * `reconcile.backlog_children` and `reconcile._live_queued_card` answer
     the candidates, off the fake board below.
   * `linear_ops` is one module object, so the `Board` fake installed on it —
     `cmd_comment`, `cmd_advance`, `cmd_state`, `add_label`, `remove_label`,
@@ -269,7 +269,8 @@ def board(request, monkeypatch):
     monkeypatch.setattr(reconcile, "REPO_SLUG", SLUG)
     monkeypatch.setattr(reconcile, "REPO", REPO)
     monkeypatch.setattr(reconcile, "backlog_children", fake.backlog_children)
-    monkeypatch.setattr(reconcile, "_fetch_backlog_linear", fake.fetch_backlog_linear)
+    monkeypatch.setattr(reconcile, "_live_queued_card",
+                        lambda ident: fake.fetch_backlog_linear([ident]))
     for name in ("cmd_comment", "cmd_advance", "cmd_state", "add_label",
                  "remove_label", "get_issue", "gql"):
         monkeypatch.setattr(linear_ops, name, getattr(fake, name))

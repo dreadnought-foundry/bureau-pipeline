@@ -704,12 +704,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "reconcile._blocker_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "reconcile._blocker_epic",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier.",
@@ -746,18 +740,6 @@
       "card": null
     },
     {
-      "caller": "reconcile._redispatch_epic_start",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "reconcile._release_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "reconcile._repo_held_read",
       "class": "move",
       "reason": "Waits for the console to serve a card's lane history.",
@@ -770,27 +752,9 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "reconcile.advance_unblocked_epics",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's dependents read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "reconcile.advance_urgent_intake",
       "class": "move",
       "reason": "Waits for the console to serve a card's priority history.",
-      "card": null
-    },
-    {
-      "caller": "reconcile.backlog_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "reconcile.card_parked_for_human",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's cards read answers it whole.",
       "card": null
     },
     {
@@ -803,24 +767,6 @@
       "caller": "reconcile.complete_inverse_relations",
       "class": "move",
       "reason": "Waits for the console to serve a card's relations past their first page.",
-      "card": null
-    },
-    {
-      "caller": "reconcile.merged_card_scope",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's dependents read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "reconcile.report_intake_blockers",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "reconcile.sweep_idle",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9308: the door's board read answers it whole.",
       "card": null
     },
     {

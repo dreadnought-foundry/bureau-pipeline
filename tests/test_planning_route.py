@@ -496,6 +496,11 @@ class _Card:
             if "inverseRelations" not in query:
                 flat = " ".join(query.split())
                 ident = (variables or {}).get("id")
+                # `_blocker_card` reads through the read door's copy of its
+                # cards read, by number (DRE-9308).
+                numbers = (variables or {}).get("numbers")
+                if numbers:
+                    ident = f"DRE-{numbers[0]}"
                 for kind, marker, rows, failing in (
                         ("epic", "labels(first: 10)", self.blocker_epics, self.epic_read_fail),
                         ("card", "parent {", self.blocker_cards, self.card_read_fail)):
@@ -505,6 +510,8 @@ class _Card:
                     if ident in failing:
                         raise linear_ops.LinearError("Linear is down")
                     if ident in rows:
+                        if numbers:
+                            return {"issues": {"nodes": [rows[ident]]}}
                         return {"issue": rows[ident]}
                 raise AssertionError(f"an unstubbed Linear read: {query[:80]!r}")
             if self.relations_fail:
@@ -1425,6 +1432,14 @@ class _StrictBoard:
 
         flat = " ".join(query.split())
         ident = (variables or {}).get("id")
+        if "$numbers" in query and "history(" not in query:
+            # `_blocker_card`'s read, through the read door's copy of its
+            # cards read, by number (DRE-9308).
+            ident = f"DRE-{variables['numbers'][0]}"
+            if ident in self.card_fail:
+                raise linear_ops.LinearError("Linear is down")
+            found = self.cards.get(ident)
+            return {"issues": {"nodes": [found] if found else []}}
         if "$numbers" in query:
             return {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                "nodes": [{

@@ -173,7 +173,16 @@ class Board:
         return copy.deepcopy(self.threads.get(identifier, []))
 
     def gql(self, query, variables=None):
-        """`reconcile.card_state`'s read, and `plan_run.CARD_QUERY`."""
+        """`reconcile.card_state`'s read, and the epic read for its dispatch —
+        the read door's copy of its cards read, by number (DRE-9308)."""
+        numbers = (variables or {}).get("numbers")
+        if numbers is not None:
+            nodes = []
+            for ident, epic in self.epics.items():
+                if int(ident.split("-")[1]) in numbers:
+                    self._read("gql", ident)
+                    nodes.append(copy.deepcopy(epic))
+            return {"issues": {"nodes": nodes}}
         ident = (variables or {}).get("id")
         self._read("gql", ident)
         epic = self.epics.get(ident)

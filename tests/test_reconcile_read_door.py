@@ -40,6 +40,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/portico")
 os.environ.setdefault("REPO_SLUG", "portico")
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import epic_todo_gate  # noqa: E402
 import linear_ops  # noqa: E402
 import merge_sweep_gate  # noqa: E402
@@ -54,6 +55,8 @@ FLEET = routing_verdict.verdict_comment("FLEET", "the acceptance criteria are un
 REPO_LABEL = "repo:portico"
 _ACTIVE_FIELDS = ("id", "identifier", "title", "description", "updatedAt", "priority",
                   "state", "labels", "children", "comments")
+#: How the read door's Linear copy of its board read opens (DRE-9308).
+_COPY_BOARD = door_reads._BOARD_QUERY.split("%s")[0]
 
 
 def _c(ident, lane, **kw):
@@ -81,6 +84,17 @@ class Linear:
         self.variables.append(dict(variables or {}))
         q = " ".join(query.split())
         v = variables or {}
+        if query.startswith(_COPY_BOARD) or ("$numbers" in q and "history(" not in q
+                                             and reconcile.QUEUE_STATE_FILTER not in q):
+            # The read door's Linear copies (DRE-9308): every card in the
+            # lanes, or every card named, in the door's whole shape.
+            numbers = v.get("numbers")
+            nodes = [self._door_node(c, "inverseRelations" in q)
+                     for c in self.cards.values()
+                     if (c["state"]["name"] in v["states"] if numbers is None
+                         else int(c["identifier"].split("-")[1]) in numbers)]
+            return {"issues": {"nodes": nodes,
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         if "state: {name: {in: $states}}" in q:
             nodes = [{k: copy.deepcopy(c[k]) for k in _ACTIVE_FIELDS}
                      for c in self.cards.values() if c["state"]["name"] in v["states"]]
@@ -96,6 +110,13 @@ class Linear:
         if "relatedIssue" in q:  # merge_sweep_gate.QUERY
             return {"issue": FakeDoor(self.cards).dependents_node(v["id"])}
         raise AssertionError(f"unexpected Linear query: {q[:160]}")
+
+    @staticmethod
+    def _door_node(c, relations):
+        node = copy.deepcopy(c)
+        if not relations:
+            node.pop("inverseRelations", None)
+        return node
 
     def get_issue(self, ident, *, fresh=False):
         self.queries.append(f"get_issue {ident}")
@@ -192,7 +213,13 @@ def _advanced(linear):
 
 
 def _backlog_reads(linear):
-    return [q for q in linear.queries if reconcile.QUEUE_STATE_FILTER in q]
+    """The Backlog reads and the live re-checks of one card: the read door's
+    copy of the queue's lanes, or of named cards (DRE-9308), and
+    `_live_queued_card`'s own query, which keeps the queue's filter."""
+    return [q for q, v in zip(linear.queries, linear.variables)
+            if reconcile.QUEUE_STATE_FILTER in q
+            or set(v.get("states") or ()) == set(reconcile.QUEUE_LANES)
+            or ("numbers" in v and "history(" not in q)]
 
 
 def _lane_reads(linear):
@@ -924,7 +951,9 @@ def test_off_never_asks_the_door_and_spends_what_it_always_spent(monkeypatch):
         assert reconcile.promote_ready(active_count=0) == 1
     assert door.requests == []
     assert len(linear.queries) == 1  # the Backlog read; no re-check
-    assert "updatedAt" not in linear.queries[0]
+    # Through the read door's copy (DRE-9308), in the door's shape: the stamps
+    # come with every read of it, no request more.
+    assert set(linear.variables[0]["states"]) == set(reconcile.QUEUE_LANES)
 
 
 # ── The NO-ROUTE watchdog keeps its input with the door on (PR #687, item 2) ──

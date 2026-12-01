@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import copy
 import os
 import sys
 from datetime import UTC, datetime, timedelta
@@ -85,8 +86,11 @@ import validate_card  # noqa: E402
 SWEEP_BUDGET = 30
 
 #: What one merge-sync may spend on Linear READS: card-done's one read of the
-#: card, the gate's one read, and the two scoped passes it justifies.
-MERGE_SYNC_BUDGET = 15
+#: card, the gate's one read, and the two scoped passes it justifies. Off the
+#: door, the scope's read of the merged card is the read door's two copies
+#: since DRE-9308 — the card, then its relations and the cards they name —
+#: three requests where `merge_sweep_gate.QUERY` was one: 15 became 17.
+MERGE_SYNC_BUDGET = 17
 
 FLEET = "user-the-fleet-key"
 SOMEONE_ELSE = "user-somebody-else"
@@ -240,10 +244,12 @@ class FakeLinear:
 
     @property
     def whole_backlog_reads(self) -> int:
-        """Backlog pages read with no identifier scope — a board-wide walk."""
+        """Backlog pages read with no identifier scope — a board-wide walk,
+        the read door's copy of the queue's lanes since DRE-9308."""
         return sum(
             1 for q, v in self.queries
-            if _BACKLOG_READ in q and not (v or {}).get("numbers")
+            if (_BACKLOG_READ in q and not (v or {}).get("numbers"))
+            or set((v or {}).get("states") or ()) == set(reconcile.QUEUE_LANES)
         )
 
     # -- helpers ------------------------------------------------------------
@@ -260,6 +266,21 @@ class FakeLinear:
 
     def _find(self, ident: str) -> dict | None:
         return self.cards.get(ident)
+
+    def _copy_node(self, card: dict) -> dict:
+        """`card` as the read door's copy reads it: its inverse relations
+        carry every card whose forward relation blocks it."""
+        node = copy.deepcopy(card)
+        node["inverseRelations"] = {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": list(card["inverseRelations"]["nodes"]) + [
+                {"type": "blocks", "issue": {"identifier": other["identifier"],
+                                             "state": other["state"]}}
+                for other in self.cards.values()
+                for r in other["relations"]["nodes"]
+                if r["relatedIssue"]["identifier"] == card["identifier"]],
+        }
+        return node
 
     def _epic_record(self, card: dict) -> dict:
         """One epic in `reconcile.EPIC_RECORD_GQL`'s shape (DRE-3642).
@@ -307,6 +328,13 @@ class FakeLinear:
                 keep = {int(n) for n in v["numbers"]}
                 nodes = [c for c in nodes if int(c["identifier"].split("-")[1]) in keep]
             return self._page(nodes, v.get("after"))
+        if _EPIC_RECORDS_READ in q and "history(" not in q:
+            # The read door's Linear copy of its cards read (DRE-9308): the
+            # cards named, each with the relations that name it a dependent.
+            keep = {int(n) for n in v.get("numbers") or ()}
+            return {"issues": {"nodes": [
+                self._copy_node(c) for c in self.cards.values()
+                if int(c["identifier"].split("-")[1]) in keep]}}
         if _EPIC_RECORDS_READ in q:
             # The pass's epic records, one paged read for every epic named
             # (DRE-3642) — the close's children states and the gate's
@@ -333,6 +361,13 @@ class FakeLinear:
         card = self._find(v.get("id", ""))
         if card is None:
             return {"issue": None, "viewer": {"id": FLEET}}
+
+        if "relations(first: 100, after: $after)" in q and "inverseRelations" not in q:
+            # The read door's copy of a card's dependents (DRE-9308): its own
+            # forward relations, read to the end.
+            return {"issue": {"relations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": card["relations"]["nodes"]}}}
 
         if "relations(first: 50)" in q and "parent {" in q:
             # merge_sweep_gate.QUERY — the merged card, its dependents, its parent.
@@ -757,7 +792,9 @@ def test_an_unreadable_merge_scope_falls_open_to_the_full_pass():
     real = fake.gql
 
     def flaky(query, variables=None):
-        if "relations(first: 50)" in query and (variables or {}).get("id") == "DRE-1998":
+        # The scope's read of the merged card's dependents: the read door's
+        # copy of its relations since DRE-9308.
+        if "relations(first: 100, after" in query and (variables or {}).get("id") == "DRE-1998":
             raise linear_ops.LinearError("scope read exploded")
         return real(query, variables)
 

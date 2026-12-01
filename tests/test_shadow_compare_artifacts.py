@@ -193,7 +193,10 @@ def test_run_37145213637_replays_with_no_unexplained_difference(monkeypatch, cap
     queries = {}
 
     def gql_paged(query, variables=None):
-        if "$states" in query:
+        # The Backlog read is the read door's copy of the queue's lanes since
+        # DRE-9308: a board read too, told apart by its lanes.
+        if "$states" in query and (set((variables or {}).get("states") or ())
+                                   != set(reconcile.QUEUE_LANES)):
             queries["board"] = query
             return [_selected(query, n) for n in board_linear]
         queries["backlog"] = query
@@ -202,7 +205,7 @@ def test_run_37145213637_replays_with_no_unexplained_difference(monkeypatch, cap
     monkeypatch.setattr(reconcile.linear_ops, "gql_paged", gql_paged)
     monkeypatch.setattr(reconcile, "complete_inverse_relations", lambda cards: None)
     linear_board = reconcile._fetch_active_cards(reconcile.SWEPT_LANES)
-    linear_backlog = reconcile.backlog_children(None, from_linear=True, stamped=True)
+    linear_backlog = reconcile.backlog_children(None, from_linear=True)
     # The reproduction is honest only if the board query really leaves
     # `parent` out. The Backlog query selects `priority` since DRE-6567, so
     # that side is compared now — and Linear's 0 matches the door's.

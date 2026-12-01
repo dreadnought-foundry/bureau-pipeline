@@ -443,13 +443,26 @@ def test_a_finished_epic_outside_the_close_lanes_is_left_alone(board_pins, lane)
 
 class MergeBoard(budget.EpicBoard):
     """An `EpicBoard` that also answers the merge gate's read of the merged
-    card (`merge_sweep_gate.QUERY`) — its parent, in `parent_state`."""
+    card (`merge_sweep_gate.QUERY`) — its parent, in `parent_state` — and the
+    pass's own read of it, through the read door's Linear copies (DRE-9308):
+    the card by number, and its forward relations, which block nothing."""
 
     def __init__(self, merged, parent_state, kids=FINISHED):
         super().__init__(kids={EPIC: kids})
         self.merged, self.parent_state, self.parent_kids = merged, parent_state, kids
 
     def gql(self, query, variables=None):
+        v = variables or {}
+        if "$numbers" in query and budget._EPIC_RECORD_READ not in query:
+            self.queries.append(query)
+            nodes = [{"identifier": self.merged, "state": {"name": "Done"},
+                      "parent": {"identifier": EPIC, "state": {"name": self.parent_state}}}]
+            return {"issues": {"nodes": nodes if int(self.merged.split("-")[1])
+                               in v.get("numbers", ()) else []}}
+        if "relations(first:" in query and v.get("id") == self.merged:
+            self.queries.append(query)
+            return {"issue": {"relations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
         if query != merge_sweep_gate.QUERY:
             return super().gql(query, variables)
         self.queries.append(query)

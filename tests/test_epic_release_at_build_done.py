@@ -164,6 +164,23 @@ class FakeLinear:
         v = variables or {}
         self.queries.append(query)
         flat = " ".join(query.split())
+        if "$numbers" in query and "history(" not in query:
+            # The read door's Linear copy of its cards read (DRE-9308):
+            # `_blocker_card`'s read of a blocker not In Progress (DRE-9284),
+            # and the cards a Done epic blocks (`linear_dependents`).
+            wanted = {int(n) for n in v.get("numbers") or ()}
+            nodes = []
+            for ident in sorted(set(self.blockers) | set(self.epics)):
+                if int(ident.split("-")[1]) not in wanted:
+                    continue
+                self.card_reads.append(ident)
+                if ident in self.blockers:
+                    found = self.blockers[ident]
+                    nodes.append({"identifier": ident, "title": found["title"],
+                                  "state": found["state"], "parent": None})
+                else:
+                    nodes.append(self.epics[ident])
+            return {"issues": {"nodes": nodes}}
         if "$numbers" in query:
             wanted = {int(n) for n in v.get("numbers") or ()}
             return {"issues": {
@@ -176,18 +193,16 @@ class FakeLinear:
             if self.blocker_error is not None:
                 raise self.blocker_error
             return {"issue": self.blockers.get(v.get("id"))}
-        if "issue(id: $id)" in flat and "parent {" in flat:
-            # `_blocker_card`'s read of a blocker not In Progress (DRE-9284).
-            self.card_reads.append(v.get("id"))
-            found = self.blockers.get(v.get("id"))
-            return {"issue": found and {"identifier": found["identifier"],
-                                        "title": found["title"],
-                                        "state": found["state"], "parent": None}}
-        if "relations(first: 20)" in flat:
-            return {"issue": {"relations": {"nodes": [
-                {"type": "blocks", "issue": {"identifier": d}}
-                for d in self.forward.get(v.get("id"), ())
-            ]}}}
+        if "relations(first:" in flat and "inverseRelations" not in flat:
+            # A Done epic's forward relations, as Linear gives them: the epic
+            # under `issue`, the card it blocks under `relatedIssue`.
+            return {"issue": {"relations": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [
+                    {"type": "blocks", "issue": {"identifier": v.get("id")},
+                     "relatedIssue": {"identifier": d}}
+                    for d in self.forward.get(v.get("id"), ())
+                ]}}}
         if flat.endswith("issue(id: $id) { state { name } } }"):
             return {"issue": {"state": {"name": self.states[v.get("id")]}}}
         raise linear_ops.LinearError(f"FakeLinear: unexpected query {flat[:80]}")
@@ -455,8 +470,15 @@ def test_the_auto_advance_moves_w_once_every_blocker_is_done(capsys):
 def test_the_strict_rule_is_asked_for_by_name():
     """The promotion gate keeps the one-argument call; the auto-advance asks
     for the strict rule explicitly."""
-    with patch.object(linear_ops, "gql", return_value={"issue": {"relations": {
-                "nodes": [{"type": "blocks", "issue": {"identifier": W}}]}}}), \
+    def gql(query, variables=None):
+        if "$numbers" in query:  # the card B blocks, naming B back
+            return {"issues": {"nodes": [{"identifier": W, "inverseRelations": {
+                "pageInfo": {"hasNextPage": False},
+                "nodes": [{"type": "blocks", "issue": {"identifier": B}}]}}]}}
+        return {"issue": {"relations": {"nodes": [
+            {"type": "blocks", "issue": {"identifier": B}, "relatedIssue": {"identifier": W}}]}}}
+
+    with patch.object(linear_ops, "gql", side_effect=gql), \
             patch.object(reconcile, "card_state", return_value="Backlog"), \
             patch.object(reconcile, "epic_blockers_unmet", return_value=True) as gate, \
             patch.object(linear_ops, "cmd_advance"):
@@ -499,8 +521,8 @@ def _card_sweep(fake, cards, *, door=True):
             patch.object(reconcile, "backlog_children", return_value=cards), \
             patch.object(reconcile, "_door_sourced",
                          {c["identifier"] for c in cards} if door else set()), \
-            patch.object(reconcile, "_fetch_backlog_linear",
-                         side_effect=lambda ids, **kw: [live[i] for i in ids if i in live]), \
+            patch.object(reconcile, "_live_queued_card",
+                         side_effect=lambda ident: [live[ident]] if ident in live else []), \
             patch.object(reconcile, "epic_thread", return_value=activated), \
             patch.object(linear_ops, "cmd_advance") as advance, \
             patch.object(linear_ops, "cmd_comment"), \
@@ -620,8 +642,8 @@ def test_the_live_reread_asks_the_same_helper(capsys):
     fake = FakeLinear([], [TONIGHT])
     card = _queued()
     with patch.object(linear_ops, "gql", side_effect=fake.gql), \
-            patch.object(reconcile, "_fetch_backlog_linear",
-                         side_effect=lambda ids, **kw: [copy.deepcopy(card)]):
+            patch.object(reconcile, "_live_queued_card",
+                         side_effect=lambda ident: [copy.deepcopy(card)]):
         _, why = reconcile.live_promotion_refusal(card, [FLEET_VERDICT])
     assert why is None, why
 
@@ -629,8 +651,8 @@ def test_the_live_reread_asks_the_same_helper(capsys):
     open_kid = _blocker(EPIC_BLOCKER, [_kid("DRE-1686", "Backlog"), _proof(ITS_PROOF)])
     fake = FakeLinear([], [open_kid])
     with patch.object(linear_ops, "gql", side_effect=fake.gql), \
-            patch.object(reconcile, "_fetch_backlog_linear",
-                         side_effect=lambda ids, **kw: [copy.deepcopy(card)]):
+            patch.object(reconcile, "_live_queued_card",
+                         side_effect=lambda ident: [copy.deepcopy(card)]):
         _, why = reconcile.live_promotion_refusal(card, [FLEET_VERDICT])
     assert why is not None and "not built out" in why and "DRE-1686" in why, why
     assert EPIC_BLOCKER in why

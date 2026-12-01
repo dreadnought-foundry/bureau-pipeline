@@ -175,6 +175,11 @@ class ReplayBoard(AlarmRepairBoard):
             self.reads.append(("backlog_children", ""))
             return [self._queued_node(c) for c in self.cards.values()
                     if c.lane in reconcile.QUEUE_LANES and wanted(c)]
+        if set(variables.get("states") or ()) == set(reconcile.QUEUE_LANES):
+            # The Backlog read, through the read door's copy since DRE-9308.
+            self.reads.append(("backlog_children", ""))
+            return [self._queued_node(c) for c in self.cards.values()
+                    if c.lane in reconcile.QUEUE_LANES]
         raise linear_ops.LinearError("offline in this replay: a read the board does not serve")
 
     def gql(self, query, variables=None, **kw):

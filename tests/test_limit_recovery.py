@@ -912,7 +912,8 @@ def _linear_board(board):
     read asked for, and a record of every read made. Patched in beneath
     `active_cards`, so the lanes the recovery pass is handed are the lanes it
     asked for — a stub of `active_cards` itself would answer any question with
-    the whole board and could never see the defect."""
+    the whole board and could never see the defect. Since DRE-9308 that read
+    is `reconcile._linear_board`, the read door's copy behind it."""
     reads: list[tuple[str, ...]] = []
 
     def fetch(states):
@@ -924,7 +925,7 @@ def _linear_board(board):
 
 def _drive_recovery(board):
     fetch, reads = _linear_board(board)
-    with patch.object(reconcile, "_fetch_active_cards", side_effect=fetch), \
+    with patch.object(reconcile, "_linear_board", side_effect=fetch), \
          patch.object(reconcile.linear_ops, "cmd_state") as cmd_state, \
          patch.object(reconcile.linear_ops, "cmd_comment") as cmd_comment:
         reconcile.recover_limit_deaths()
@@ -995,7 +996,7 @@ def test_planning_cards_do_not_spend_the_wip_room(monkeypatch, capsys):
     planning = [card(ident=f"DRE-{500 + n}", lane="Planning") for n in range(6)]
     fetch, _ = _linear_board([dead, working, *planning])
     dispatched = []
-    with patch.object(reconcile, "_fetch_active_cards", side_effect=fetch), \
+    with patch.object(reconcile, "_linear_board", side_effect=fetch), \
          patch.object(reconcile, "redispatch",
                       side_effect=lambda c: dispatched.append(c["identifier"]) or True), \
          patch.object(reconcile.linear_ops, "cmd_comment"):

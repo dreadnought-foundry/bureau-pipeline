@@ -528,8 +528,10 @@ def _drive_epic_start_redispatched(mp):
         "body": started, "authored_by_pipeline": True,
         "created_at": "2026-10-06T10:00:00Z",
     }])
+    # The epic read for its dispatch: the read door's Linear copy of its cards
+    # read (`door_reads.linear_cards`, DRE-9308).
     mp.setattr(reconcile.linear_ops, "gql",
-               lambda *_a, **_k: {"issue": _queued_epic("In Progress")})
+               lambda *_a, **_k: {"issues": {"nodes": [_queued_epic("In Progress")]}})
     mp.setattr(plan_run, "fire", lambda *_a, **_k: (True, ""))
     _card_recorder(mp)
     reconcile.tend_epic_queue(now)

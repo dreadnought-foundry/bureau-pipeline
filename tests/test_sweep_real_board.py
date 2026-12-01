@@ -222,9 +222,20 @@ REAL_WAITING_LINE = epic_cap.waiting_line
 #: `discharge_medic_stops`. The board holds no medic receipt, so no thread is
 #: read whole: 59 + 1 = 60.
 #:
+#: It is 63 since DRE-9308 (measured 2026-12-01: 60 before, 63 after) moved
+#: the sweep's door-answerable reads onto the read door, with Linear behind
+#: them only through its copies. Off the door — this replay's mode — the idle
+#: check reads every card of the team in its lanes, to the end, where its own
+#: one bounded page of this repo's labels stood: three pages of this board,
+#: 1 + 2, charged to `sweep_idle`. The Intake blocker notice reads its lanes
+#: the team's way too, and its blockers' titles once by number, where one
+#: label-filtered read carried both: 5 + 1, charged to
+#: `report_intake_blockers`. With the door on, as the fleet runs, each of
+#: those is a door read and no Linear request: 60 + 2 + 1 = 63.
+#:
 #: It is the ONLY place the real-board ceiling lives. Each cut sibling lowers
 #: it to what IT measures, ending at 30.
-REAL_BOARD_SWEEP_BUDGET = 60
+REAL_BOARD_SWEEP_BUDGET = 63
 
 #: The replay is a CI test, not a benchmark: the card's 30 seconds, asserted so
 #: a sweep that starts walking the board per card fails here rather than slowing
