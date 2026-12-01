@@ -360,6 +360,10 @@ read leaves a card holding it to the thread read, reading past it and the
 re-run budget's hold to whatever else stands, and `first_run` reads
 condition 4 over the rest once the record on the branch is read; a card that
 does not go there, or a record not read, is held on it or refused unread as
+before. A run that died or never started (`RERUN_AGAIN`) after an earlier
+run left the record goes there as a finished one does (DRE-9466): the
+record's hold its record step posts again asks for the run it did not do,
+and `_rerun`'s budgets decide; a run `running` or `unknown` is held on it as
 before. It is never an event hold (`_is_event_hold`), so no chase is spent
 on it: the record, not a person, decides what it waits on (DRE-7967). A
 `🔬 proof-observed` that lifts a time hold beside it discharges it too, and

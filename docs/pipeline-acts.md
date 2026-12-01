@@ -557,7 +557,11 @@ gets one re-armed run once it is Done, merged and live, or once a new
 re-run `re-run of the record on its branch at <sha7>`, twice; then, every
 unmet row a plain `Not met.`, one fix card is filed and held on, as above. A
 waiting row beside them is held on its time first, then given one timed
-re-run, as the pull-request path decides the same mix.
+re-run, as the pull-request path decides the same mix. A `Hand-work` run that
+died or never started after an earlier run left the record is read the same
+way (DRE-9466): its record step posts the record's hold again, and the
+re-run's budgets, not that hold, decide whether it gets another run. A run
+in flight, or one that cannot be read, is still held on it.
 
 **An event hold in `Hand-work` is chased once** (DRE-7967). A hold on a
 first-run candidate whose needs half waits on an event — not a time, not a
