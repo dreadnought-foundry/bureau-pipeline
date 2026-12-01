@@ -18,8 +18,9 @@ code; the medic and sweep cards read the epic's comments and post the body.
 `once_key(epic, run_id)` is the head of the receipt's first line —
 `🔁 plan-run-restarted: DRE-9339 [run 46696542091]`, or `[no-run]` when the
 epic had no plan run to restart. A caller restarts and posts only when no
-comment on the epic opens with it, which `restarted` answers. The key names
-the run, so a later run of the same epic that dies is restarted again.
+comment on the epic opens with it, which `restarted` answers — given the
+epic, it compares the epic as well as the run. The key names the run, so a
+later run of the same epic that dies is restarted again.
 
 ## Only a first line is a receipt
 
@@ -73,11 +74,13 @@ _WHY = {
     CAUSE_NO_RUN: "no plan run for the epic was ever found",
 }
 
-_EPIC = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
-_RUN = re.compile(r"^\d+$")
+# `\Z`, never `$`: `$` also matches before a trailing newline, and a key with
+# one in it is a receipt nothing can read back.
+_EPIC = re.compile(r"^[A-Z][A-Z0-9]*-\d+\Z")
+_RUN = re.compile(r"^\d+\Z")
 _LINE = re.compile(
     rf"^{re.escape(RESTART_MARK)} (?P<epic>[A-Z][A-Z0-9]*-\d+) "
-    rf"\[(?:run (?P<run>\d+)|{NO_RUN})\] by=(?P<by>[a-z-]+) cause=(?P<cause>[a-z-]+)$"
+    rf"\[(?:run (?P<run>\d+)|{NO_RUN})\] by=(?P<by>[a-z-]+) cause=(?P<cause>[a-z-]+)\Z"
 )
 
 
@@ -133,22 +136,27 @@ def receipt(epic: str, run_id, *, by: str, cause: str, attempt: int | None = Non
 
 def parse(body: str | None) -> dict | None:
     """`{"epic", "run", "by", "cause"}` when the body's FIRST line is a receipt
-    line, else None. `run` is the id as written, or None for `[no-run]`."""
+    line, else None. `run` is the id as written, or None for `[no-run]`. A
+    `by` or `cause` that `receipt` would refuse is no receipt."""
     first = (body or "").split("\n", 1)[0].rstrip()
     found = _LINE.match(first)
-    if not found:
+    if not found or found["by"] not in BYS or found["cause"] not in CAUSES:
         return None
     return {"epic": found["epic"], "run": found["run"], "by": found["by"],
             "cause": found["cause"]}
 
 
-def restarted(bodies, run_id, *, cause: str | None = None) -> bool:
+def restarted(bodies, run_id, *, epic: str | None = None,
+              cause: str | None = None) -> bool:
     """Has this run been restarted already? True when any body parses with
-    `run_id` (None matches `[no-run]`), and with `cause` when one is given."""
+    `run_id` (None matches `[no-run]`), with `epic` and with `cause` when each
+    is given. Without `epic` it keys on the run within the thread it is handed."""
     want = None if run_id is None else str(run_id)
     for body in bodies:
         found = parse(body)
         if found is None or found["run"] != want:
+            continue
+        if epic is not None and found["epic"] != epic:
             continue
         if cause is None or found["cause"] == cause:
             return True
