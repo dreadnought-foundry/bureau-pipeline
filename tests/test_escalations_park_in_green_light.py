@@ -221,7 +221,9 @@ class HumanParkGateTest(unittest.TestCase):
     PR #120 loop — an identical doomed fix run every sweep, forever."""
 
     def _parked(self, lane: str) -> bool:
-        payload = {"issue": {"state": {"name": lane}, "labels": {"nodes": []}}}
+        # The read door's copy of its cards read, by number (DRE-9308).
+        payload = {"issues": {"nodes": [{"identifier": "DRE-2009",
+                                         "state": {"name": lane}, "labels": {"nodes": []}}]}}
         with mock.patch.object(linear_ops, "gql", return_value=payload):
             return reconcile.card_parked_for_human("DRE-2009")
 

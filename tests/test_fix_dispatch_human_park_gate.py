@@ -41,11 +41,14 @@ def _failed_pages(count: int) -> str:
 
 
 def _issue(state="In QA", labels=()):
+    """Linear's answer to the gate's read of the card: the read door's copy
+    of its cards read, by number (`door_reads.linear_cards`, DRE-9308)."""
     return {
-        "issue": {
+        "issues": {"nodes": [{
+            "identifier": "DRE-2009",
             "state": {"name": state},
             "labels": {"nodes": [{"name": name} for name in labels]},
-        }
+        }]}
     }
 
 

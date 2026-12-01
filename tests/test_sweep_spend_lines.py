@@ -49,6 +49,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
 import validate_card  # noqa: E402
@@ -144,6 +145,13 @@ _BOARD_READ = "state: {name: {in: $states}}"
 _BACKLOG_READ = reconcile.QUEUE_STATE_FILTER
 
 
+def _BACKLOG_COPY_READ(query, variables) -> bool:  # noqa: N802 — reads as the constants above
+    """Is this `backlog_children`'s read — the read door's board copy
+    (`door_reads.linear_board`) of exactly the queue's lanes (DRE-9308)?"""
+    return (query.startswith(door_reads._BOARD_QUERY.split("%s")[0])
+            and set((variables or {}).get("states") or ()) == set(reconcile.QUEUE_LANES))
+
+
 class FakeLinear:
     """A Linear that answers the sweep's reads and counts every request. It is
     the counter under test: `linear_ops.requests_made` is pointed at
@@ -161,6 +169,10 @@ class FakeLinear:
 
     def gql(self, query, variables=None):
         self.queries.append(query)
+        if _BACKLOG_COPY_READ(query, variables):
+            # The Backlog read, through the read door's copy since DRE-9308.
+            return {"issues": {"nodes": list(self.backlog),
+                               "pageInfo": {"hasNextPage": False}}}
         if _BOARD_READ in query:
             wanted = set((variables or {}).get("states") or ())
             nodes = [c for c in self.active if c["state"]["name"] in wanted]

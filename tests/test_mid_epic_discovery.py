@@ -188,9 +188,12 @@ class TestVerdictBeforePromotion:
         """The derivation is `createdAt` vs the epic's green light. If the
         promotion query stops fetching it the gate silently abstains on every
         card — which reads exactly like the bug this card fixes."""
-        import inspect
+        import door_reads
 
-        assert "createdAt" in inspect.getsource(reconcile.backlog_children)
+        # The Backlog read is the read door's copy since DRE-9308, and the
+        # live re-check of one card keeps the query it sent before.
+        assert "createdAt" in door_reads._card_selection(50, True)
+        assert "createdAt" in reconcile._LIVE_QUEUED_QUERY
 
 
 # ===========================================================================
