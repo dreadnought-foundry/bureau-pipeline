@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import proof_dispatch  # noqa: E402
 import proof_record  # noqa: E402
@@ -400,12 +401,22 @@ def test_the_production_read_asks_for_every_card_in_one_request(monkeypatch):
             {"identifier": "DRE-5407", "state": {"name": "Done"}},
             {"identifier": "DRE-7002", "state": {"name": "In Progress"}}]}}
 
+    copied = []
+    real = door_reads.linear_cards
+
+    def linear_cards(ids, **kw):
+        copied.append((list(ids), kw))
+        return real(ids, **kw)
+
     monkeypatch.setattr(linear_ops, "gql", gql)
+    monkeypatch.setattr(door_reads, "linear_cards", linear_cards)
     got = proof_dispatch.LinearReads().states(["DRE-5407", "DRE-7002", "DRE-9"])
     assert got == {"DRE-5407": "Done", "DRE-7002": "In Progress"}
+    # The read is the door's Linear copy of `cards` (DRE-9309), one request.
+    assert copied == [(["DRE-5407", "DRE-7002", "DRE-9"], {"comments": 1})]
     assert len(calls) == 1
     query, variables = calls[0]
-    assert query == proof_dispatch.CARD_STATES_QUERY
+    assert "number: {in: $numbers}" in query and "state { name }" in query
     assert variables == {"numbers": [5407, 7002, 9]}
 
 

@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import proof_dispatch  # noqa: E402
 import proof_overdue  # noqa: E402
@@ -587,8 +588,15 @@ def test_the_replay_reads_every_page_of_a_repos_proof_cards(monkeypatch, capsys)
 def test_the_states_of_more_cards_than_one_request_answers_are_all_read(monkeypatch):
     asked = []
 
+    copied = []
+    real = door_reads.linear_cards
+
+    def linear_cards(ids, **kw):
+        copied.append(list(ids))
+        return real(ids, **kw)
+
     def gql(query, variables=None):
-        assert query == proof_dispatch.CARD_STATES_QUERY
+        assert "number: {in: $numbers}" in query
         numbers = variables["numbers"]
         assert len(numbers) <= proof_dispatch.LANE_RELATIONS_CARDS
         asked.append(numbers)
@@ -596,10 +604,13 @@ def test_the_states_of_more_cards_than_one_request_answers_are_all_read(monkeypa
                                      for n in numbers]}}
 
     monkeypatch.setattr(linear_ops, "gql", gql)
+    monkeypatch.setattr(door_reads, "linear_cards", linear_cards)
     named = [f"DRE-{n}" for n in range(9100, 9161)]  # 61, past one request's 50
     got = proof_overdue.LinearReads().states(named)
     assert got == {i: "Done" for i in named}
     assert len(asked) == 2
+    # Each through the dispatcher's copy, `door_reads.linear_cards` (DRE-9309).
+    assert copied == [named[:50], named[50:]]
 
 
 def test_the_replay_says_none_overdue(capsys):

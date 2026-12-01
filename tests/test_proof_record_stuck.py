@@ -94,10 +94,13 @@ class World:
     def gql(self, query, variables=None):
         if "viewer" in query and not variables:
             return {"viewer": {"id": "pipeline"}}
-        card = self.cards.get((variables or {}).get("id"))
+        # The card read is `door_reads.linear_cards`' (DRE-9309): one
+        # `issues(filter: {number: {in: …}})` request.
+        [number] = (variables or {}).get("numbers") or [None]
+        card = self.cards.get(f"DRE-{number}")
         if card is None:
             raise linear_ops.LinearError("no such card")
-        return {"issue": card}
+        return {"issues": {"nodes": [card]}}
 
     def run(self):
         with mock.patch.object(reconcile, "gh", side_effect=self.gh), \
