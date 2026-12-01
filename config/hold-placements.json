@@ -55,7 +55,7 @@
       "group": "Hand-work, holds up open work",
       "bucket": "operator",
       "who": "the blocking card's own step",
-      "why": "It is not a separate wait: the notice rides on that step and ends when the step is done, the Operator Agent takes such a card first and does a step of a kind it does, and the notice names its step's placement."
+      "why": "It is not a separate wait: the notice rides on that step and ends when the step is done, it mentions the card's owner when that is a person, and it names its step's placement."
     },
     {
       "kind": "hyg-blocker-owner",
