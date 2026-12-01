@@ -26,10 +26,12 @@ tag IS the receipt"):
      tagger date of an annotated tag, the commit date of a lightweight one.
      For `record: channel` that is the moving tag itself. Only the dates of
      each glob's highest versions are read (`NEWEST_BY_VERSION`), and of
-     every name with no version, so the reads do not grow with the series.
-     A tag cut below those versions is not read: the ordering holds while
-     version order follows creation order within a series, which is
-     measured, not enforced.
+     the names with no version whose numbers rank highest
+     (`UNVERSIONED_LIMIT`), so the reads do not grow with the series. A tag
+     cut below those versions is not read: the ordering holds while version
+     order follows creation order within a series, which is measured, not
+     enforced. Likewise a name with no version below those whose numbers
+     rank highest — an old `1.0.1-rc3` — is not read.
   4. The merge is CARRIED when `compare/{tag}...{sha}` answers
      `channel_record.CARRIED`; `ahead` or `diverged` is `waiting`.
   5. A touched surface with no tag at all is `waiting` — a first release is
@@ -85,8 +87,11 @@ WHY_LIMIT = 200
 #: a product's tags, so nothing enforces it). More than one, so a tag cut out
 #: of turn AMONG them — `new-v2` after `new-v10` — is still decided by date.
 NEWEST_BY_VERSION = 3
-#: The most names with no version a glob may hold: each has its date read,
-#: since no order says it is older. More than this reads `unknown`.
+#: How many of a glob's names with no version have their dates read: those
+#: whose numbers rank highest, `1.10.0-rc1` above `1.9.9-rc2`. A bound, not a
+#: refusal — tags are never deleted, so a series that refused past it would
+#: refuse forever. A name with no version below them is not read, as a tag
+#: below NEWEST_BY_VERSION is not.
 UNVERSIONED_LIMIT = 10
 
 _WILDCARD = re.compile(r"[*?\[]")
@@ -252,27 +257,27 @@ def _version(rest: str) -> tuple | None:
     return tuple(int(n) for n in re.findall(r"\d+", rest))
 
 
-def _candidates(glob: str, refs: list) -> list:
+def _candidates(prefix: str, refs: list) -> list:
     """The `(name, ref)` pairs of one glob whose dates are read: the
-    NEWEST_BY_VERSION highest versions, and every name with no version. More
-    of those than UNVERSIONED_LIMIT is a series this reader cannot bound — it
-    raises, and the reading is `unknown`, never a guess."""
-    prefix = _WILDCARD.split(glob, maxsplit=1)[0]
+    NEWEST_BY_VERSION highest versions, and the UNVERSIONED_LIMIT names with
+    no version whose numbers rank highest. Those numbers only choose which
+    dates are read — the dates decide, so `1.0.1-rc3` never outranks the
+    `1.0.1` cut after it."""
     versioned, unversioned = [], []
     for index, (name, _) in enumerate(refs):
-        version = _version(name[len(prefix):])
+        rest = name[len(prefix):]
+        version = _version(rest)
         if version is None:
-            unversioned.append(index)
+            numbers = tuple(int(n) for n in re.findall(r"\d+", rest))
+            unversioned.append((numbers, index))
         else:
             versioned.append((version, name, index))
-    if len(unversioned) > UNVERSIONED_LIMIT:
-        raise ValueError(f"{glob} holds {len(unversioned)} tags with no version "
-                         f"to order by, more than the {UNVERSIONED_LIMIT} whose "
-                         "dates are read one by one")
     versioned.sort(key=lambda entry: entry[:2], reverse=True)
+    unversioned.sort(reverse=True)
     keep = {index for _, _, index in versioned[:NEWEST_BY_VERSION]}
-    keep.update(unversioned)
-    # in the listing's order, so a tie on date answers what it always did
+    keep.update(index for _, index in unversioned[:UNVERSIONED_LIMIT])
+    # in the listing's order, so a tie on date between these answers the
+    # first of them listed
     return [pair for index, pair in enumerate(refs) if index in keep]
 
 
@@ -291,7 +296,7 @@ def newest_tag(repo: str, series, *, read) -> str | None:
                 continue
             seen.add(name)
             refs.append((name, ref))
-        for name, ref in _candidates(glob, refs):
+        for name, ref in _candidates(prefix, refs):
             when = _tag_date(repo, ref.get("object") or {}, read)
             if best is None or when > best[1]:
                 best = (name, when)
