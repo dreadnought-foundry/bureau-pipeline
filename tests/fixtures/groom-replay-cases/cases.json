@@ -19,7 +19,8 @@
       "main": {
         "ended": "planning",
         "at": "2026-11-29T10:15:27Z",
-        "passes": false
+        "passes": false,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -39,7 +40,8 @@
       "main": {
         "ended": "planning",
         "at": "2026-11-29T10:15:27Z",
-        "passes": false
+        "passes": false,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -59,7 +61,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -79,7 +82,8 @@
       "main": {
         "ended": "excluded",
         "at": "2026-11-29T10:15:27Z",
-        "passes": null
+        "passes": null,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -99,7 +103,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -119,7 +124,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -139,7 +145,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -159,7 +166,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -179,7 +187,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -199,7 +208,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -219,7 +229,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -239,7 +250,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -259,7 +271,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -279,7 +292,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -299,7 +313,8 @@
       "main": {
         "ended": "excluded",
         "at": "2026-11-29T10:15:27Z",
-        "passes": null
+        "passes": null,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -319,7 +334,8 @@
       "main": {
         "ended": "not-verified",
         "at": "2026-11-29T10:15:27Z",
-        "passes": null
+        "passes": null,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -339,7 +355,8 @@
       "main": {
         "ended": "not-verified",
         "at": "2026-11-29T10:15:27Z",
-        "passes": null
+        "passes": null,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -359,7 +376,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 1
       }
     },
     {
@@ -379,7 +397,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     },
     {
@@ -399,7 +418,8 @@
       "main": {
         "ended": "cancel",
         "at": "2026-11-29T10:15:27Z",
-        "passes": true
+        "passes": true,
+        "passes_in_a_row": 3
       }
     }
   ]

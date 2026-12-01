@@ -4,10 +4,11 @@
 # Every pull request runs `reach`. When the change touches the verify step
 # (`groom_replay_gate.VERIFY_STEP_PATHS`) and the gate set
 # (`tests/fixtures/groom-replay-cases/gate-set.json`, DRE-7971: the cards of
-# the cases that pass on `main`) holds cards, `replay` calls this repo's own
-# `groomer.yml` over that set — the change's own scripts and brief, DRE-2689's
-# rule — and `judge` says where each case ended. A case that passes on `main`
-# and fails on the change turns `judge` red, and the merge gate merges only
+# the cases steady on `main`, passing two Sundays in a row, DRE-9503) holds
+# cards, `replay` calls this repo's own `groomer.yml` over that set — the
+# change's own scripts and brief, DRE-2689's rule — and `judge` says where
+# each case ended. A case steady on `main` that fails on the change turns
+# `judge` red, and the merge gate merges only
 # when every check run on the head is green (`GREEN_CONCLUSIONS` in
 # `scripts/merge_gate.py`), so that pull request is held with no
 # branch-protection change. A pull request that does not touch the verify
@@ -46,7 +47,7 @@
 #        marks a card with no verdict artifact the same way. `judge` reads
 #        an `unverified` or `excluded` record, no record, and a card missing
 #        from the proposal as `not judged`, never a pass. When that case
-#        passes on `main`, it is `UNCHECKED`: `judge` names the case and the
+#        is steady on `main`, it is `UNCHECKED`: `judge` names the case and the
 #        reason and fails the gate. A run where no case was checked fails
 #        too, saying no case was checked. Gate run 41370789518 is the
 #        counterexample: its one leg died on startup, the judge read the
@@ -128,7 +129,7 @@ jobs:
   # The verdict. `!cancelled()` beside the same condition: whatever a verify
   # leg did, the post job still writes the verified proposal, and this job
   # judges it. Exits as `judge` exits, so this job fails on a regressed case,
-  # on an unchecked one — a case that passes on `main` whose card the replay
+  # on an unchecked one — a case steady on `main` whose card the replay
   # did not judge, its reason named (Q5) — and on a run that checked no case.
   judge:
     needs: [reach, replay]

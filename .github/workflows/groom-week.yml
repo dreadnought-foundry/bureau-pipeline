@@ -47,7 +47,10 @@
 #   Q3 — a second run for the same week posts no second scorecard (`score`
 #        reads the thread first), reuses the branch and updates the open pull
 #        request rather than opening another. `concurrency` keeps two runs
-#        from racing on the branch.
+#        from racing on the branch. A second `record-main` in one week counts
+#        no second pass (`groom_replay_gate.same_reading`, DRE-9503), even
+#        after the week's pull request merged, so a re-run never makes a
+#        case steady on `main` a week early.
 #   Q4 — one reusable call, so the artifact names do not collide. It costs one
 #        verify leg per case card a week, about $0.36 each
 #        (docs/groomer-verify-proof-2026-10.md), with no ceiling: this run is

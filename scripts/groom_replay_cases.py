@@ -12,9 +12,9 @@ decided:
     with the reason they gave;
   * `replay-set.json` — every case card, as a proposal `groom_replay.py base`
     accepts, which the Sunday job replays on `main`;
-  * `gate-set.json` — only the cards of cases that pass on `main`, newest
-    first and at most `GATE_MAX_CARDS`, which the replay gate replays on a
-    pull request.
+  * `gate-set.json` — only the cards of cases steady on `main` (`steady`),
+    newest first and at most `GATE_MAX_CARDS`, which the replay gate replays
+    on a pull request.
 
 ## What a case is
 
@@ -35,14 +35,25 @@ on one proposal are that proposal's newer one.
 ## Merging
 
 `build` merges into the existing `cases.json`. A case is never dropped, and
-its `main` block — where the card ended on `main`, and whether that passes —
-is never changed here: only the gate's `record-main` writes it. `SEED_CASES`
+its `main` block — where the card ended on `main`, whether that passes, and
+how many Sundays in a row it has — is never changed here: only the gate's
+`record-main` writes it. `SEED_CASES`
 is in every build, never rewritten: a known-good case, so the set is never
 empty and a broken verify step has a case to regress. `built_at` is the
 newest decision the build read, so the same input writes the same bytes.
 
   python3 scripts/groom_replay_cases.py build [--from <file>] [--cases …]
       [--set …] [--gate-set …]
+
+## Steady on main (DRE-9503)
+
+A case holds a pull request only once its answer on `main` is steady: its
+`main.passes` is true and `main.passes_in_a_row`, the Sundays in a row the
+replay of `main` judged it and it passed, is at least `GATE_MIN_PASSES`. One
+Sunday is a reading, not an answer — bureau-pipeline #1532 sat red on
+DRE-3701, whose verdict flips between Cancel and Planning on one model and
+one brief, because a single Sunday's Cancel put it in the gate set. A block
+with no count reads as one pass when `passes` is true and none otherwise.
 
 `--from` reads the door's answer and the threads from a JSON file instead of
 the door and Linear, for tests: `{"removals": {"reasons", "decisions"}` or
@@ -75,6 +86,10 @@ GATE_SET_PATH = "tests/fixtures/groom-replay-cases/gate-set.json"
 #: 2026-10 per-card measurement of $0.36. The oldest passing cases past it
 #: stay in `cases.json` and are replayed every Sunday on `main`.
 GATE_MAX_CARDS = 50
+
+#: The Sundays in a row a case must pass on `main` before it can hold a pull
+#: request (`steady`).
+GATE_MIN_PASSES = 2
 
 SEED_SOURCE = "seed"
 SEEDS = ("DRE-7239",)
@@ -143,6 +158,22 @@ def passes(case: dict, ended: str | None, *, judged: bool) -> bool | None:
                      f"of {EXPECTS}")
 
 
+def passes_in_a_row(main: dict | None) -> int:
+    """The Sundays in a row a `main` block passed: its `passes_in_a_row`,
+    else 1 when `passes` is true and 0 otherwise."""
+    main = main or {}
+    count = main.get("passes_in_a_row")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return count
+    return 1 if main.get("passes") is True else 0
+
+
+def steady(case: dict) -> bool:
+    """Does the case pass on `main`, `GATE_MIN_PASSES` Sundays in a row?"""
+    main = case.get("main") or {}
+    return main.get("passes") is True and passes_in_a_row(main) >= GATE_MIN_PASSES
+
+
 # --------------------------------------------------------------------------- #
 # the stored sets                                                              #
 # --------------------------------------------------------------------------- #
@@ -193,16 +224,16 @@ def replay_set(cases: list[dict]) -> dict:
     return _set(_distinct(_sorted(cases), cases), "groom-replay-set")
 
 
-def _passing_newest_first(cases: list[dict]) -> list[dict]:
-    passing = [c for c in _sorted(cases) if (c.get("main") or {}).get("passes") is True]
-    return _distinct(reversed(passing), cases)
+def _steady_newest_first(cases: list[dict]) -> list[dict]:
+    held = [c for c in _sorted(cases) if steady(c)]
+    return _distinct(reversed(held), cases)
 
 
 def gate_set(cases: list[dict], *, limit=GATE_MAX_CARDS) -> dict:
-    """What `gate-set.json` holds: the cards of cases whose `main.passes` is
-    true — the only cases that can hold a pull request — newest `recorded_at`
-    first, at most `limit` cards."""
-    return _set(_passing_newest_first(cases)[:limit], "groom-replay-gate-set")
+    """What `gate-set.json` holds: the cards of steady cases — the only
+    cases that can hold a pull request — newest `recorded_at` first, at most
+    `limit` cards."""
+    return _set(_steady_newest_first(cases)[:limit], "groom-replay-gate-set")
 
 
 # --------------------------------------------------------------------------- #
@@ -401,7 +432,7 @@ def build(read: dict, *, cases_path: Path, set_path: Path,
     limit = GATE_MAX_CARDS
     gate = gate_set(cases, limit=limit)
     _write(gate_path, gate)
-    over = len(_passing_newest_first(cases)) - len(gate["outcomes"]["now"])
+    over = len(_steady_newest_first(cases)) - len(gate["outcomes"]["now"])
     source = "fallback" if read["door_problem"] else "record"
     return (f"{BUILD_TAG} build {len(cases)} cases ({new} new) — {no_reason} no "
             f"reason — gate {len(gate['outcomes']['now'])} cards ({over} over "

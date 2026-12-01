@@ -2,9 +2,11 @@
 """The question a spent review budget asks (DRE-6189, DRE-6841).
 
 When the review lane's re-trigger budget is spent on a head (REVIEW_NUDGE_CAP,
-DRE-5231), the sweep parks the card in Green Light (DRE-6181) — or, for a
-proof record, holds it In Review (below) — and posts the
-same question on the pull request as a fix-loop blocker. This module composes
+DRE-5231), the sweep holds the card In Review for the operator — a code pull
+request's since DRE-9459, a proof record's since DRE-6841 — asks on the card,
+and posts the same question on the pull request as a fix-loop blocker. Until
+DRE-9459 a code pull request's card was parked in Green Light, the CEO's
+queue, instead (DRE-6181); the stop is the operator's. This module composes
 both texts from the evidence the sweep already holds — the budget, the head,
 what the critic and the Verifier say on it, the gate's newest hold note —
 and never from a model call. It reads nothing and writes nothing: no Linear,
@@ -41,8 +43,8 @@ asked about only once those runs finish and a check is still not green; the
 Finding then names each such job (`rerun_jobs`) and says it was re-run once
 at the cap.
 
-A proof record (`agent/DRE-<n>-proof-record`) is never parked: the sweep
-holds it In Review for the operator (DRE-6841), and asks through the variant
+A proof record (`agent/DRE-<n>-proof-record`) is held the same way
+(DRE-6841), and asked through the variant
 — `compose_proof_record(...)` and `pr_blocker_proof_record(...)`, the same
 evidence, the same notice, blocker line and key, its own three lines. The
 gate's refusal of a record is "proof record not proven", which is the
@@ -57,10 +59,12 @@ operator's to answer, so the variant words two cases apart:
     accept, so it asks whether to start the review again by hand, push the
     record to a new head, or drop it.
 
-Neither asks a person to read the change, and neither names the CEO.
+Neither asks a person to read the change. No text here names the CEO or
+Green Light: every card at the cap is held In Review for the operator.
 
 Readers: the hygiene agent's Green Light lane, through
-`hygiene_green_light.recommendation(reason, note=<the comment>)` (DRE-6196);
+`hygiene_green_light.recommendation(reason, note=<the comment>)` (DRE-6196),
+for a card parked there before DRE-9459;
 a person reading the card or the pull request; and DRE-3893's discovery
 test (DRE-3915).
 """
@@ -77,11 +81,12 @@ REVIEW_NUDGE_CAP_KEY = "review-nudge-cap"
 GATE_NUDGE_KEY = "gate-nudge"
 REVIEW_NUDGE_KEY = "review-nudge"
 
-#: The lane a new head returns the card to (DRE-6273).
+#: The lane the card is held in, and the review resumes in (DRE-6273,
+#: DRE-9459).
 REVIEW_LANE = "In Review"
 
 #: What every Recommendation's why ends with: the two ways to the new head
-#: that brings the card back.
+#: that lifts the hold.
 NEW_HEAD_WAYS = (
     "push a fix, or write an Operator decision comment on the pull request, "
     "which starts the fix agent once on your words, and the fix it pushes is "
@@ -206,19 +211,20 @@ def escalation(*, card, pr_number, head, tag, critic, verifier, spent, hours,
                          rerun_jobs=rerun_jobs),
         question=question,
         recommendation=pick,
-        why=f"{reason} — the card comes back only on a new head, so "
+        why=f"{reason} — the hold lifts only on a new head, so "
             f"{NEW_HEAD_WAYS}",
     )
 
 
 def _way_back(card) -> str:
     return (
-        f"{card} waits in Green Light, and the sweep re-triggers nothing more "
-        f"on this head. It comes back to {REVIEW_LANE} on its own once a new "
-        "head lands on the pull request — the fix you push, or the one the fix "
-        "agent pushes on your Operator decision — and the decision alone moves "
-        f"nothing. Dropping the change means {_DROP}: the cancel is what lifts "
-        "the hold, and no comment on this card or the pull request does it."
+        f"{card} is held {REVIEW_LANE} for the operator, and the sweep "
+        "re-triggers nothing more on this head. The hold lifts on its own once "
+        "a new head lands on the pull request — the fix you push, or the one "
+        "the fix agent pushes on your Operator decision — and the decision "
+        f"alone lifts nothing. Dropping the change means {_DROP}: the cancel "
+        "is what lifts the hold, and no comment on this card or the pull "
+        "request does it."
     )
 
 
@@ -228,7 +234,8 @@ def _key(head: str) -> str:
 
 def compose(*, card, pr_number, head, tag, critic, verifier, spent, hours,
             gate_note_line, cap, rerun_jobs=()) -> str:
-    """The Linear comment the review-cap park posts on the card."""
+    """The Linear comment the review cap posts on the card it holds In
+    Review for the operator (DRE-9459)."""
     lines = console_escalation.render(escalation(
         card=card, pr_number=pr_number, head=head, tag=tag, critic=critic,
         verifier=verifier, spent=spent, hours=hours,
@@ -247,7 +254,7 @@ def _blocker(lines, way_back, pr_number, head) -> str:
 
 def pr_blocker(*, card, pr_number, head, tag, critic, verifier, spent, hours,
                gate_note_line, cap, rerun_jobs=()) -> str:
-    """The fix-loop blocker the same park posts on the pull request."""
+    """The fix-loop blocker the same hold posts on the pull request."""
     lines = console_escalation.render(escalation(
         card=card, pr_number=pr_number, head=head, tag=tag, critic=critic,
         verifier=verifier, spent=spent, hours=hours,

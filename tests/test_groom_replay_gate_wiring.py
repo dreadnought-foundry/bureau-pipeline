@@ -5,8 +5,8 @@ merged (DRE-7974).
 `reach` job asks `groom_replay_gate.py reach` whether the change touches the
 verify step; when it does and the gate set holds cards, `replay` calls this
 repo's own `groomer.yml` over that set, and `judge` runs
-`groom_replay_gate.py judge` over what the replay left behind. A case that
-passes on `main` and fails on the change turns `judge` red, and the merge gate
+`groom_replay_gate.py judge` over what the replay left behind. A case steady
+on `main` (DRE-9503) that fails on the change turns `judge` red, and the merge gate
 merges only on a head whose every check run is green.
 
 What this file holds shut:
@@ -599,13 +599,14 @@ def _case(main_passes=True):
             "source": "door", "expect": "off-planning", "title": "the DRE-101 card",
             "repo": "bureau-pipeline",
             "main": {"ended": "cancel", "at": "2026-10-19T15:00:00Z",
-                     "passes": main_passes}}
+                     "passes": main_passes,
+                     "passes_in_a_row": 2 if main_passes is True else 0}}
 
 
 @pytest.fixture(scope="module")
 def checkout(tmp_path_factory):
-    """A throwaway repository holding this repo's scripts, one case that
-    passes on `main` and the gate set built from it; `base` commits it all,
+    """A throwaway repository holding this repo's scripts, one case steady
+    on `main` and the gate set built from it; `base` commits it all,
     `head` changes one verify-step file."""
     root = tmp_path_factory.mktemp("gate") / "repo"
     shutil.copytree(ROOT / "scripts", root / "scripts",
@@ -766,7 +767,7 @@ def _seed_cases(tmp_path) -> Path:
     """The seed passing on `main` beside a case that never ran there — the
     shape of the shipped file on the day of gate run 41370789518."""
     seed = dict(grc.SEED_CASES[0], main={"ended": "cancel", "at": "2026-11-01T10:14:53Z",
-                                         "passes": True})
+                                         "passes": True, "passes_in_a_row": 2})
     other = dict(_case(main_passes=None), case="c-other", card="DRE-109")
     path = tmp_path / "cases.json"
     path.write_text(json.dumps({"schema": grc.SCHEMA, "built_at": None,
@@ -829,7 +830,7 @@ def test_a_leg_that_crashed_on_startup_fails_the_gate_naming_the_reason(
                 if x.startswith(f"{gate.TAG} seed-DRE-7239 "))
     assert line.endswith("not judged — UNCHECKED: unverified (agent step failed)"), line
     assert " pass" not in line.split(" head=")[1]
-    assert (f"{gate.TAG} failed closed — 1 case passes on main and was not checked: "
+    assert (f"{gate.TAG} failed closed — 1 case is steady on main and was not checked: "
             f"seed-DRE-7239 ({SEED}, unverified (agent step failed))") in done.stdout
     result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
     assert result["unchecked"] == ["seed-DRE-7239"] and result["checked"] == 0

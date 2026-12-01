@@ -2,16 +2,16 @@
   "id": "groom-replay-gate-set",
   "generated_at": null,
   "lane": "Intake",
-  "population": 14,
+  "population": 13,
   "census": {
-    "bureau-pipeline": 3,
+    "bureau-pipeline": 2,
     "portico": 4,
     "agent-bureau": 7
   },
   "held_repos": [],
-  "offered": 14,
+  "offered": 13,
   "held_blockers": [],
-  "capacity": 14,
+  "capacity": 13,
   "cycle_days": 14,
   "window_days": 14,
   "older_than_window": {
@@ -21,7 +21,7 @@
   },
   "batch": {
     "cycles": [],
-    "cards": 14
+    "cards": 13
   },
   "repo_order": [
     "bureau-pipeline",
@@ -66,27 +66,9 @@
       "reasons": {}
     },
     {
-      "identifier": "DRE-3701",
-      "title": "qa-review posts a STALE verdict with no @sha when Resolve P…",
-      "position": 3,
-      "unit": "DRE-3701",
-      "epic": null,
-      "repo": "bureau-pipeline",
-      "band": null,
-      "cycle": null,
-      "cycle_id": null,
-      "projected": false,
-      "open_children": 0,
-      "reason": "",
-      "trigger": null,
-      "evidence": null,
-      "judged": false,
-      "reasons": {}
-    },
-    {
       "identifier": "DRE-3750",
       "title": "Every new company gets its Portico share when its first pro…",
-      "position": 4,
+      "position": 3,
       "unit": "DRE-3750",
       "epic": null,
       "repo": "portico",
@@ -104,7 +86,7 @@
     {
       "identifier": "DRE-3749",
       "title": "Every new project is born on the release train — its first …",
-      "position": 5,
+      "position": 4,
       "unit": "DRE-3749",
       "epic": null,
       "repo": "agent-bureau",
@@ -122,7 +104,7 @@
     {
       "identifier": "DRE-4072",
       "title": "Capacity folds into the KPI tiles — one header carrying bot…",
-      "position": 6,
+      "position": 5,
       "unit": "DRE-4072",
       "epic": null,
       "repo": "agent-bureau",
@@ -140,7 +122,7 @@
     {
       "identifier": "DRE-3857",
       "title": "agent-bureau's console, website and relay write their Linea…",
-      "position": 7,
+      "position": 6,
       "unit": "DRE-3857",
       "epic": null,
       "repo": "agent-bureau",
@@ -158,7 +140,7 @@
     {
       "identifier": "DRE-4054",
       "title": "Every card read drags 3.3 KB of Linear description per row …",
-      "position": 8,
+      "position": 7,
       "unit": "DRE-4054",
       "epic": null,
       "repo": "agent-bureau",
@@ -176,7 +158,7 @@
     {
       "identifier": "DRE-3602",
       "title": "The console release row follows the NEWEST train run, so a …",
-      "position": 9,
+      "position": 8,
       "unit": "DRE-3602",
       "epic": null,
       "repo": "agent-bureau",
@@ -194,7 +176,7 @@
     {
       "identifier": "DRE-5657",
       "title": "portico: DRE-5400's proof record carries the step-4 moderat…",
-      "position": 10,
+      "position": 9,
       "unit": "DRE-5657",
       "epic": null,
       "repo": "portico",
@@ -212,7 +194,7 @@
     {
       "identifier": "DRE-5656",
       "title": "portico: DRE-5400's proof record carries the ship.sh --veri…",
-      "position": 11,
+      "position": 10,
       "unit": "DRE-5656",
       "epic": null,
       "repo": "portico",
@@ -230,7 +212,7 @@
     {
       "identifier": "DRE-4417",
       "title": "A build on the mini LIGHT tier was SIGKILLed twice at ~34 m…",
-      "position": 12,
+      "position": 11,
       "unit": "DRE-4417",
       "epic": null,
       "repo": "agent-bureau",
@@ -248,7 +230,7 @@
     {
       "identifier": "DRE-4049",
       "title": "The runner fail-back moves the workflows but not the jobs a…",
-      "position": 13,
+      "position": 12,
       "unit": "DRE-4049",
       "epic": null,
       "repo": "agent-bureau",
@@ -266,7 +248,7 @@
     {
       "identifier": "DRE-3453",
       "title": "The harness's gate-paths scenario hangs to its 70-minute de…",
-      "position": 14,
+      "position": 13,
       "unit": "DRE-3453",
       "epic": null,
       "repo": "bureau-pipeline",
@@ -321,27 +303,9 @@
         "reasons": {}
       },
       {
-        "identifier": "DRE-3701",
-        "title": "qa-review posts a STALE verdict with no @sha when Resolve P…",
-        "position": 3,
-        "unit": "DRE-3701",
-        "epic": null,
-        "repo": "bureau-pipeline",
-        "band": null,
-        "cycle": null,
-        "cycle_id": null,
-        "projected": false,
-        "open_children": 0,
-        "reason": "",
-        "trigger": null,
-        "evidence": null,
-        "judged": false,
-        "reasons": {}
-      },
-      {
         "identifier": "DRE-3750",
         "title": "Every new company gets its Portico share when its first pro…",
-        "position": 4,
+        "position": 3,
         "unit": "DRE-3750",
         "epic": null,
         "repo": "portico",
@@ -359,7 +323,7 @@
       {
         "identifier": "DRE-3749",
         "title": "Every new project is born on the release train — its first …",
-        "position": 5,
+        "position": 4,
         "unit": "DRE-3749",
         "epic": null,
         "repo": "agent-bureau",
@@ -377,7 +341,7 @@
       {
         "identifier": "DRE-4072",
         "title": "Capacity folds into the KPI tiles — one header carrying bot…",
-        "position": 6,
+        "position": 5,
         "unit": "DRE-4072",
         "epic": null,
         "repo": "agent-bureau",
@@ -395,7 +359,7 @@
       {
         "identifier": "DRE-3857",
         "title": "agent-bureau's console, website and relay write their Linea…",
-        "position": 7,
+        "position": 6,
         "unit": "DRE-3857",
         "epic": null,
         "repo": "agent-bureau",
@@ -413,7 +377,7 @@
       {
         "identifier": "DRE-4054",
         "title": "Every card read drags 3.3 KB of Linear description per row …",
-        "position": 8,
+        "position": 7,
         "unit": "DRE-4054",
         "epic": null,
         "repo": "agent-bureau",
@@ -431,7 +395,7 @@
       {
         "identifier": "DRE-3602",
         "title": "The console release row follows the NEWEST train run, so a …",
-        "position": 9,
+        "position": 8,
         "unit": "DRE-3602",
         "epic": null,
         "repo": "agent-bureau",
@@ -449,7 +413,7 @@
       {
         "identifier": "DRE-5657",
         "title": "portico: DRE-5400's proof record carries the step-4 moderat…",
-        "position": 10,
+        "position": 9,
         "unit": "DRE-5657",
         "epic": null,
         "repo": "portico",
@@ -467,7 +431,7 @@
       {
         "identifier": "DRE-5656",
         "title": "portico: DRE-5400's proof record carries the ship.sh --veri…",
-        "position": 11,
+        "position": 10,
         "unit": "DRE-5656",
         "epic": null,
         "repo": "portico",
@@ -485,7 +449,7 @@
       {
         "identifier": "DRE-4417",
         "title": "A build on the mini LIGHT tier was SIGKILLed twice at ~34 m…",
-        "position": 12,
+        "position": 11,
         "unit": "DRE-4417",
         "epic": null,
         "repo": "agent-bureau",
@@ -503,7 +467,7 @@
       {
         "identifier": "DRE-4049",
         "title": "The runner fail-back moves the workflows but not the jobs a…",
-        "position": 13,
+        "position": 12,
         "unit": "DRE-4049",
         "epic": null,
         "repo": "agent-bureau",
@@ -521,7 +485,7 @@
       {
         "identifier": "DRE-3453",
         "title": "The harness's gate-paths scenario hangs to its 70-minute de…",
-        "position": 14,
+        "position": 13,
         "unit": "DRE-3453",
         "epic": null,
         "repo": "bureau-pipeline",

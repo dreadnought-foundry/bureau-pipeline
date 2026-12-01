@@ -29,6 +29,7 @@ starts no process and opens no browser.
 {
   "surface": "<a key of .github/bureau/release.json's surfaces>",
   "node_dir": "<dir inside the released worktree naming the node version; optional>",
+  "python_dir": "<dir inside the released worktree whose .python-version names the Python; optional>",
   "setup": "<shell command run once in the released worktree before start; optional>",
   "start": "<shell command that serves the app from the released worktree, kept running>",
   "ready_url": "http://127.0.0.1:<port>/<path>",
@@ -55,14 +56,15 @@ command obtained into the browser ([The `session` kind](#the-session-kind)):
 }
 ```
 
-`surface`, `start`, `ready_url` and `pages` are required; `node_dir`, `setup`,
-`ready_timeout_seconds` and `login` are optional. Any other key is refused, so a
+`surface`, `start`, `ready_url` and `pages` are required; `node_dir`,
+`python_dir`, `setup`, `ready_timeout_seconds` and `login` are optional. Any other key is refused, so a
 typo is named rather than ignored.
 
 | Key | Rule | What the proof run does with it |
 | --- | --- | --- |
 | `surface` | A key of `release_train.surfaces()` over the repo's `.github/bureau/release.json`. | Resolves the released commit: the newest tag across the surface's `tag_series`. |
 | `node_dir` | A directory inside the released worktree — relative, no `..`. | The workflow installs the node version that directory's `.nvmrc`, `.node-version` or `package.json` `engines` names. |
+| `python_dir` | A directory inside the released worktree — relative, no `..`, refused in `node_dir`'s words. Its `.python-version` names the version: major.minor, digits and dots, an optional trailing `.x`. | The workflow installs that Python and `setup` and `start` find it on PATH as `python<major>.<minor>` — see [The declared Python](#the-declared-python). |
 | `setup` | A one-line shell command. | Runs once in the released worktree before `start` — a dependency install, say. |
 | `start` | A one-line shell command. | Runs in the released worktree and is kept running while the pages are opened. |
 | `ready_url` | `http://127.0.0.1:<port>/<path>` — plain http, the loopback address, an explicit port, a path. `localhost` is refused: it can resolve to `::1` while the app listens on 127.0.0.1. | Polled until it answers; the local run is local. |
@@ -82,7 +84,7 @@ A proof run holds two checkouts of the repo:
   adds at `$RUNNER_TEMP/proof-local-run` for the released commit.
 
 `setup` and `start` run in the released worktree, because they serve the
-released commit, and `node_dir` names a directory inside it.
+released commit, and `node_dir` and `python_dir` name directories inside it.
 
 `login.command` runs from the root of the default-branch checkout, with the
 job's environment — the AWS session the workflow assumed — plus
@@ -91,7 +93,7 @@ have to carry the login script, and the script a repo declares is the one on
 its default branch beside its other proof scripts.
 
 The command brings its own runner and dependencies. The workflow installs node
-for `node_dir` only, so a command that needs more — a TypeScript runner, a
+for `node_dir` and Python for `python_dir`'s `setup` and `start` only, so a command that needs more — a TypeScript runner, a
 package install — names it in the command itself, or relies on what the repo's
 `setup.sh` already installed.
 
@@ -246,9 +248,10 @@ tag resolves to nothing and the reader says `no release yet for surface
 
 `scripts/proof_local.py` runs on the runner's own `python3` — the interpreter
 every other `python3 .bureau-pipeline/scripts/…` step in `proof-task.yml` runs
-on. The workflow has no setup-python step and none is added for this, so the
-reader imports the standard library and `release_train` and nothing
-pip-installed.
+on. The workflow's one setup-python step is for the local run's `setup` and
+`start` ([The declared Python](#the-declared-python)) and leaves that
+`python3` alone, so the reader imports the standard library and
+`release_train` and nothing pip-installed.
 
 - `python3 scripts/proof_local.py check [--declaration .github/bureau/proof-local.json]`
   — exit 0 and `proof-local: ok — surface <name>, <k> page(s), login <declared|none>`
@@ -256,8 +259,8 @@ pip-installed.
   when absent; exit 1 and `proof-local: invalid — <reason>` otherwise, the
   reason naming the key that is wrong.
 - `python3 scripts/proof_local.py read [--declaration …] --github-output <path>`
-  — appends exactly `declared=true|false`, `node_dir=<dir or empty>` and
-  `surface=<name>` to the GitHub output file. An invalid declaration writes
+  — appends exactly `declared=true|false`, `node_dir=<dir or empty>`,
+  `surface=<name>` and `python_dir=<dir or empty>` to the GitHub output file. An invalid declaration writes
   nothing and exits 1; no value can carry a second line.
 - `python3 scripts/proof_local.py resolve [--declaration …] [--repo-root .]`
   — prints `proof-local: released — <surface> at <full sha> (<tag>)` and exits
@@ -266,8 +269,8 @@ pip-installed.
   released commit to run. An invalid declaration exits 1.
 
 From Python: `proof_local.load(path) -> Declaration` (attributes `surface`,
-`node_dir`, `setup`, `start`, `ready_url`, `ready_timeout_seconds`, `pages`,
-`login`), `proof_local.released(repo_root, declaration) -> Released(sha, tag,
+`node_dir`, `python_dir`, `setup`, `start`, `ready_url`,
+`ready_timeout_seconds`, `pages`, `login`), `proof_local.released(repo_root, declaration) -> Released(sha, tag,
 surface) | None`, and `proof_local.DECLARATION`.
 
 ## Standing the run up
@@ -279,7 +282,9 @@ on the same runner `python3`; it never imports Playwright.
   runs before the agent. It resolves the released commit, adds the released
   worktree, creates a venv at `$RUNNER_TEMP/proof-venv` from that `python3`,
   installs the version of Playwright `requirements-dev.txt` pins into it with
-  the venv's own pip, installs chromium with `--with-deps`, runs `setup`,
+  the venv's own pip, installs chromium with `--with-deps`, puts the declared
+  Python on PATH when there is one ([The declared
+  Python](#the-declared-python)), runs `setup`,
   starts `start` detached (pid in `$RUNNER_TEMP/proof-local-run.pid`, output
   in `proof-local-run.log` beside it) and polls `ready_url` for a 200. It
   writes `status` (`up`|`none`|`failed`), `note`, `url` (`ready_url`'s
@@ -292,6 +297,58 @@ on the same runner `python3`; it never imports Playwright.
   It ends the process group, prints the last 20 lines of the start log, and
   overwrites then deletes the files at `PROOF_BROWSER_STATE` and
   `PROOF_LOGIN_FILE`, so no credential outlives the run.
+
+## The declared Python
+
+A local run whose `setup` or `start` needs a particular Python — a backend
+that builds its venv on `python3.14`, say — declares `python_dir` (DRE-9467),
+and its `.python-version` names the version:
+
+```json
+{
+  "surface": "console",
+  "python_dir": "api",
+  "setup": "make -C api deps",
+  "start": "make -C api serve PORT=8000",
+  "ready_url": "http://127.0.0.1:8000/health",
+  "pages": {"home": "/"}
+}
+```
+
+Without it the run used whatever the machine carried, so the same proof passed
+on a runner whose image had the version and failed on one without it:
+`python3.14: not found`, then `` `setup` exited 2 in the released worktree ``.
+
+- **Resolve.** `Resolve the consumer's Python for the local run` reads the
+  first non-blank line of `<python_dir>/.python-version` in the default-branch
+  checkout. A missing file, an empty one, or a value that is not a version —
+  major.minor, digits and dots, an optional trailing `.x` — sets up nothing
+  and prints one line saying which: `proof local python: nothing set up —
+  <file> is missing`, `… is empty` or `… names no version …`. The value is
+  never echoed, and only `version=` reaches the step outputs.
+- **Set up.** `Set up the consumer's Python for the local run` runs
+  `actions/setup-python` at the sha the shared Python action pins, with that
+  version and `update-environment: false`. setup-python's default would put
+  its interpreter first on PATH as `python3` for every later step; with
+  `false` the pipeline's scripts and the browser's venv keep the runner's own
+  `python3`.
+- **On PATH for the local run only.** The workflow hands `prepare`
+  `PROOF_PYTHON_VERSION`, `PROOF_PYTHON_SETUP` (the set-up step's outcome)
+  and `PROOF_PYTHON_PATH` (its `python-path`). `prepare` links that
+  interpreter as `python<major>.<minor>` in `$RUNNER_TEMP/proof-python-bin`
+  and puts the directory first on PATH for `setup` and `start`. Nothing named
+  `python3` is linked there.
+- **When it could not be set up.** Both steps are `continue-on-error` and the
+  run goes on, so a machine that already carries the version still serves it.
+  When `setup`, `start` or `ready_url` then fails, the note opens with the
+  declared Python — `` proof local run: failed — the declared Python 3.14
+  could not be set up — `setup` exited 2 in the released worktree `` — so the
+  record's row quotes the cause. A `.python-version` that names no version
+  reads `the declared Python could not be set up — no version was read from
+  <python_dir>/.python-version`. A run that comes up anyway reads `up`, as
+  before.
+
+A repo that declares no `python_dir` runs neither step.
 
 ## A worked example
 

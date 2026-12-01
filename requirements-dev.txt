@@ -16,9 +16,9 @@ pytest-cov==7.1.0
 # had none. 1.4.0 is what agent-bureau's backend job installs inline
 # (recorded in tests/test_ci_python_plumbing_once.py), and it declares
 # `pytest<10,>=8.4`, which the pytest pin above satisfies.
-pytest-asyncio==1.4.1
-PyYAML==6.0.3
+pytest-asyncio==1.5.0
+PyYAML==6.0.4
 # The proof run's browser (DRE-6025): `scripts/proof_browser.py prepare` reads
 # this line and installs exactly this version into a venv of its own, so the
 # proof run and the suite move together on one bump.
-playwright==1.64.1
+playwright==1.65.2

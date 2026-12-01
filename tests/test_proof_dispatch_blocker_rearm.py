@@ -45,6 +45,7 @@ import linear_ops  # noqa: E402
 import proof_dispatch  # noqa: E402
 import proof_release  # noqa: E402
 import proof_run_state  # noqa: E402
+import reconcile  # noqa: E402
 from test_proof_dispatch import (  # noqa: E402
     MET_ROW,
     NOT_MET_ROW,
@@ -137,17 +138,45 @@ class Relations(Board):
         return list(got)
 
 
-class Fleet(Harness):
-    """One pass in agent-bureau: pull requests and releases read per repo."""
+#: The sweep's own reader token, and the organization-wide one minted beside it
+#: for the sibling repos its proofs name (DRE-9468).
+READ_TOKEN = "ghs_pool_reader"
+SIBLING_TOKEN = "ghs_org_sibling_reader"
 
-    def __init__(self, monkeypatch, board, *, prs, releases=None, **kw):
+
+class Fleet(Harness):
+    """One pass in agent-bureau: pull requests and releases read per repo.
+    Every injected reader keeps the `GH_READ_TOKEN` it was called under in
+    `tokens` — the environment `reconcile.gh_read` reads its token from — and
+    a `repos/<owner>/<name>` read of a repo in `unseen` answers 404, of one in
+    `refused` raises that repo's error."""
+
+    def __init__(self, monkeypatch, board, *, prs, releases=None, unseen=(),
+                 refused=None, sibling_token=SIBLING_TOKEN, **kw):
         super().__init__(monkeypatch, board, **kw)
         self.repo_prs = prs
         self.releases = releases or {}
+        self.unseen = set(unseen)
+        self.refused = refused or {}
         self.pr_reads: list = []
+        self.tokens: list = []
+        monkeypatch.setenv("GH_READ_TOKEN", READ_TOKEN)
+        if sibling_token is None:
+            monkeypatch.delenv("GH_SIBLING_READ_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("GH_SIBLING_READ_TOKEN", sibling_token)
+
+    def read(self, path):
+        self.tokens.append(("read", path, os.environ.get("GH_READ_TOKEN")))
+        if path.removeprefix("repos/") in self.unseen:
+            raise RuntimeError(f"gh: Not Found (HTTP 404) — {path}")
+        if path.removeprefix("repos/") in self.refused:
+            raise self.refused[path.removeprefix("repos/")]
+        return None
 
     def find_pr(self, ident, repo=AB_REPO):
         self.pr_reads.append((repo, ident))
+        self.tokens.append(("find_pr", repo, os.environ.get("GH_READ_TOKEN")))
         got = self.repo_prs.get((repo, ident))
         if isinstance(got, Exception):
             raise got
@@ -155,14 +184,20 @@ class Fleet(Harness):
 
     def release(self, repo, merges, *, read):
         self.release_calls.append((repo, [m.card for m in merges]))
+        self.tokens.append(("release", repo, os.environ.get("GH_READ_TOKEN")))
         got = self.releases.get(repo, ("ready", [f"ready — {repo} fixture"]))
         if isinstance(got, Exception):
             raise got
         return proof_release.Reading(*got)
 
+    def probes(self, repo: str) -> list:
+        """The `repos/<owner>/<name>` reads made of `repo`, with their token."""
+        return [token for kind, path, token in self.tokens
+                if kind == "read" and path == f"repos/{repo}"]
+
     def sweep(self, *, live=True, now):
         return proof_dispatch.sweep(
-            AB_REPO, AB, live=live, linear=self.board, read=lambda path: None,
+            AB_REPO, AB, live=live, linear=self.board, read=self.read,
             find_pr=self.find_pr, run_state=self.run_state, release=self.release,
             fire=self.fire, voices=fake_voices, now=now,
             find_record=self.find_record, read_record=self.read_record,
@@ -235,7 +270,7 @@ REARM_7251 = "re-run after DRE-7990, DRE-7991 shipped"
 def _pass_7251(monkeypatch, *, thread=None, relations=None, lane_relations="same",
                cards=None, prs=None, releases=None, text=None, head=HEAD_7251,
                declined="2026-10-25T04:31:40Z", now=NOW_7251, live=True,
-               run="finished"):
+               run="finished", **kw):
     thread = THREAD_7251 if thread is None else thread
     relations = BUILD_7251 + FIXES_7251 if relations is None else relations
     shown = relations if lane_relations == "same" else lane_relations
@@ -249,7 +284,7 @@ def _pass_7251(monkeypatch, *, thread=None, relations=None, lane_relations="same
               texts={PR_7251: record_text(D7251, MET_ROW, NOT_MET_ROW)
                      if text is None else text},
               states={D7251: state(run, dispatches=1,
-                                   record={"number": PR_7251, "state": "open"})})
+                                   record={"number": PR_7251, "state": "open"})}, **kw)
     tally = h.sweep(now=now, live=live)
     return h, tally
 
@@ -891,3 +926,213 @@ def test_the_docstring_says_a_blocker_is_a_named_fix_read_in_its_own_repo():
     assert "config/repo-map.json" in section
     assert "its own repo" in section
     assert "neither source names a fix" in doc
+
+
+# --------------------------------------------------------------------------- #
+# DRE-9468: a fix in a sibling repo is read with a token that can see it       #
+# --------------------------------------------------------------------------- #
+
+#: DRE-8905's line on 2026-12-01 said a merged pull request in a private
+#: sibling repo `is not merged`: the sweep's reader token covered its own repo
+#: alone, and the listing of a repo it cannot see read as no pull request.
+UNSEEN_LINE = (f"the fix DRE-7990's pull request on {PORTICO_REPO} could not be read: "
+               f"the read token cannot see {PORTICO_REPO}")
+UNMERGED_LINE = f"the fix DRE-7990's pull request on {PORTICO_REPO} is not merged"
+OPEN_PR = {"number": 1050, "state": "OPEN", "headRefName": "agent/DRE-7990-fix"}
+
+
+def _sibling_pass(monkeypatch, *, pr=None, **kw):
+    """DRE-7251 held on one Done fix, DRE-7990, labelled for Portico."""
+    cards = {"DRE-7990": fix("DRE-7990", "portico")}
+    prs = {} if pr is None else {(PORTICO_REPO, "DRE-7990"): pr}
+    board = Relations(review=[_review(D7251, THREAD_7251, [FIXES_7251[0]])],
+                      threads={D7251: THREAD_7251}, fixes=cards,
+                      relations={D7251: [FIXES_7251[0]]})
+    record = record_pr(D7251, PR_7251, HEAD_7251, opened="2026-10-21T16:35:00Z",
+                       approved="2026-10-25T04:25:00Z", declined="2026-10-25T04:31:40Z")
+    h = Fleet(monkeypatch, board, prs=prs, records={D7251: record},
+              texts={PR_7251: record_text(D7251, MET_ROW, NOT_MET_ROW)},
+              states={D7251: state("finished", dispatches=1,
+                                   record={"number": PR_7251, "state": "open"})}, **kw)
+    return h, h.sweep(now=NOW_7251)
+
+
+def test_a_sibling_repo_the_token_cannot_see_is_unread_never_unmerged(monkeypatch, capsys):
+    """The listing of a repo the token cannot see answers empty; the repo's own
+    read is refused. The line says the pull request could not be read and
+    names the repo — never `is not merged`."""
+    h, tally = _sibling_pass(monkeypatch, unseen={PORTICO_REPO})
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and h.posted == [] and tally.held == 1
+    assert any(UNSEEN_LINE in line for line in lines), lines
+    assert not any("is not merged" in line for line in lines), lines
+    assert h.probes(PORTICO_REPO) == [SIBLING_TOKEN]
+    assert h.release_calls == []
+
+
+@pytest.mark.parametrize("pr, probes", [
+    (None, [SIBLING_TOKEN]),
+    (OPEN_PR, []),
+], ids=["no-pull-request", "open"])
+def test_a_readable_sibling_repo_with_no_merged_pull_request_is_not_merged(
+        monkeypatch, capsys, pr, probes):
+    """The repo reads, so an empty listing or an open pull request is GitHub's
+    answer: the refusal is today's, word for word. A pull request read out of
+    the repo already proves it reads, so only an empty listing is probed."""
+    h, tally = _sibling_pass(monkeypatch, pr=pr)
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and tally.held == 1
+    assert any(UNMERGED_LINE in line for line in lines), lines
+    assert not any("could not be read" in line for line in lines), lines
+    assert h.probes(PORTICO_REPO) == probes
+    assert ("find_pr", PORTICO_REPO, SIBLING_TOKEN) in h.tokens
+
+
+#: What `reconcile.gh_read` raises when the probe itself is refused rather
+#: than answered: a gateway error, and the sweep's own spent retry budget.
+BAD_GATEWAY = reconcile.ReconcileReadError(
+    f"gh api repos/{PORTICO_REPO} failed rc=1: HTTP 502: Bad gateway")
+SPENT_BUDGET = reconcile.ReconcileRateLimited(
+    f"gh api repos/{PORTICO_REPO} failed rc=1: HTTP 403: API rate limit exceeded")
+
+
+@pytest.mark.parametrize("error, words", [
+    (BAD_GATEWAY, "HTTP 502: Bad gateway"),
+    (SPENT_BUDGET, "HTTP 403: API rate limit exceeded"),
+], ids=["bad-gateway", "rate-limited"])
+@pytest.mark.parametrize("pr", [None, OPEN_PR], ids=["no-pull-request", "open"])
+def test_a_refused_probe_is_unread_in_githubs_words_never_a_permission(
+        monkeypatch, capsys, error, words, pr):
+    """The probe of the repo was refused, not answered: with no pull request
+    the line says the repo could not be read and carries GitHub's own words —
+    never `cannot see`, never `is not merged`. An open pull request was read
+    out of that repo, so it is not probed and its line is today's."""
+    h, tally = _sibling_pass(monkeypatch, pr=pr, refused={PORTICO_REPO: error})
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and tally.held == 1
+    assert not any("cannot see" in line for line in lines), lines
+    if pr is None:
+        assert any(f"the fix DRE-7990's pull request on {PORTICO_REPO} could not be "
+                   f"read: reading {PORTICO_REPO} failed:" in line
+                   and words in line for line in lines), lines
+        assert not any("is not merged" in line for line in lines), lines
+        assert h.probes(PORTICO_REPO) == [SIBLING_TOKEN]
+    else:
+        assert any(UNMERGED_LINE in line for line in lines), lines
+        assert h.probes(PORTICO_REPO) == []
+
+
+def test_an_empty_token_is_never_read_as(monkeypatch):
+    """`reconcile.gh_read` reads an empty `GH_READ_TOKEN` as none and falls
+    back to `GH_TOKEN`, so `_read_as("")` would hand a sibling read the
+    write-capable identity: it refuses, and leaves the environment alone."""
+    monkeypatch.setenv("GH_READ_TOKEN", READ_TOKEN)
+    with pytest.raises(ValueError):
+        with proof_dispatch._read_as(""):
+            pytest.fail("an empty token was read as")
+    assert os.environ["GH_READ_TOKEN"] == READ_TOKEN
+
+
+def test_a_merged_sibling_fix_is_read_and_released_with_the_sibling_token(
+        monkeypatch, capsys):
+    """DRE-7251 replayed: the fix in the sweep's own repo is read with
+    `GH_READ_TOKEN`, the one in Portico — its pull request and its release —
+    with `GH_SIBLING_READ_TOKEN`. A merged pull request needs no probe, and the
+    pass leaves `GH_READ_TOKEN` as it found it."""
+    h, tally = _pass_7251(monkeypatch)
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [(D7251, AB_REPO, REARM_7251, "proof-execute")], lines
+    assert sorted(t for t in h.tokens if t[0] in ("find_pr", "release")) == [
+        ("find_pr", AB_REPO, READ_TOKEN), ("find_pr", PORTICO_REPO, SIBLING_TOKEN),
+        ("release", AB_REPO, READ_TOKEN), ("release", PORTICO_REPO, SIBLING_TOKEN)]
+    assert h.probes(PORTICO_REPO) == [] and h.probes(AB_REPO) == []
+    assert os.environ["GH_READ_TOKEN"] == READ_TOKEN
+
+
+def test_the_sweeps_own_repo_is_read_with_the_reader_token_and_never_probed(
+        monkeypatch, capsys):
+    """A fix in the sweep's own repo with no merged pull request: no
+    `repos/<owner>/<name>` read, `GH_READ_TOKEN` for the lookup, and the line
+    is today's — even with the own repo's read refused."""
+    cards = {"DRE-7990": fix("DRE-7990", AB)}
+    h, tally = _pass_7251(monkeypatch, relations=[FIXES_7251[0]], cards=cards,
+                          prs={(AB_REPO, "DRE-7990"): None})
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and tally.held == 1
+    assert any("the fix DRE-7990's pull request is not merged" in line
+               for line in lines), lines
+    assert h.probes(AB_REPO) == []
+    assert [t for t in h.tokens if t[0] == "find_pr"] == [
+        ("find_pr", AB_REPO, READ_TOKEN)]
+
+
+@pytest.mark.parametrize("token", ["", None], ids=["empty", "unset"])
+def test_no_sibling_token_reports_every_sibling_lookup_unread_and_reads_nothing(
+        monkeypatch, capsys, token):
+    """The organization mint did not succeed: the Portico fix reports unread
+    and names the repo, no injected reader is called for Portico, the sweep's
+    own token is never swapped in for it, and the pass does not fail."""
+    h, tally = _pass_7251(monkeypatch, sibling_token=token)
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and tally.held == 1
+    assert any("the fix DRE-7991's pull request on dreadnought-foundry/portico could "
+               "not be read" in line for line in lines), lines
+    assert not any("is not merged" in line for line in lines), lines
+    assert not any(PORTICO_REPO in str(where) for _, where, _ in h.tokens), h.tokens
+    assert h.release_calls == []
+
+
+D7252 = "DRE-7252"
+PR_7252 = 3958
+HEAD_7252 = "36f0112" + "0" * 33
+THREAD_7252 = SPENT_7251 + [budget_hold(
+    "2026-10-25T04:33:00Z", f"{GATE_HELD[1]} — the re-armed run of 2026-10-24 20:51 PT "
+    "was its event's one run — the record at 36f0112 names no fix")]
+FIX_7252 = relation("DRE-7992", "2026-10-25T18:46:00Z")
+
+
+def _two_proofs(monkeypatch, *, unseen=()):
+    """ONE pass over two proofs, each held on its own Done fix card in Portico
+    whose pull request listing answers empty."""
+    cards = {"DRE-7990": fix("DRE-7990", "portico"), "DRE-7992": fix("DRE-7992", "portico")}
+    board = Relations(review=[_review(D7251, THREAD_7251, [FIXES_7251[0]]),
+                              _review(D7252, THREAD_7252, [FIX_7252])],
+                      threads={D7251: THREAD_7251, D7252: THREAD_7252}, fixes=cards,
+                      relations={D7251: [FIXES_7251[0]], D7252: [FIX_7252]})
+    records = {D7251: record_pr(D7251, PR_7251, HEAD_7251, opened="2026-10-21T16:35:00Z",
+                                approved="2026-10-25T04:25:00Z",
+                                declined="2026-10-25T04:31:40Z"),
+               D7252: record_pr(D7252, PR_7252, HEAD_7252, opened="2026-10-21T16:36:00Z",
+                                approved="2026-10-25T04:26:00Z",
+                                declined="2026-10-25T04:32:10Z")}
+    h = Fleet(monkeypatch, board, prs={}, unseen=unseen, records=records,
+              texts={PR_7251: record_text(D7251, MET_ROW, NOT_MET_ROW),
+                     PR_7252: record_text(D7252, MET_ROW, NOT_MET_ROW)},
+              states={ident: state("finished", dispatches=1,
+                                   record={"number": number, "state": "open"})
+                      for ident, number in ((D7251, PR_7251), (D7252, PR_7252))})
+    return h, h.sweep(now=NOW_7251)
+
+
+@pytest.mark.parametrize("unseen, why", [
+    ({PORTICO_REPO}, f"could not be read: the read token cannot see {PORTICO_REPO}"),
+    ((), "is not merged"),
+], ids=["refused", "readable"])
+def test_a_sibling_repo_is_probed_once_per_pass_across_proofs(
+        monkeypatch, capsys, unseen, why):
+    h, tally = _two_proofs(monkeypatch, unseen=unseen)
+    lines = _lines(capsys)
+    assert h.fired == [] and tally.held == 2
+    assert sorted(h.pr_reads) == [(PORTICO_REPO, "DRE-7990"), (PORTICO_REPO, "DRE-7992")]
+    assert h.probes(PORTICO_REPO) == [SIBLING_TOKEN]
+    for ident, fix_card in ((D7251, "DRE-7990"), (D7252, "DRE-7992")):
+        assert any(f"the fix {fix_card}'s pull request on {PORTICO_REPO} {why}" in line
+                   for line in _about(lines, ident)), lines
+
+
+def test_the_docstring_says_a_sibling_fix_is_read_with_the_sibling_token():
+    doc = " ".join(proof_dispatch.__doc__.split())
+    section = doc.split("## The re-arm, once the budget is spent (DRE-7740)")[1].split("## ")[0]
+    assert "GH_SIBLING_READ_TOKEN" in section and "DRE-9468" in section
+    assert "cannot see" in section
+    assert "only on a 404" in section and "GitHub's own words" in section

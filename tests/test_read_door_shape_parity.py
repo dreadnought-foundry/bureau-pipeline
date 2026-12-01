@@ -10,7 +10,12 @@ Two halves, because either alone passes while the other drifts:
    serve would read `None` and decide on it: the `children(first: 1)` "no
    children" class of bug (DRE-3044), arriving through the door.
 
-2. THE VALUES. One board rendered twice (`fixtures/read_door/parity_world.json`):
+2. THE COPIES (DRE-9307). `door_reads`' five Linear copies are the read a
+   moved reader takes when the door cannot answer, so each must select EXACTLY
+   the door's shape — `CARD_FIELDS` (and `RELATION_FIELDS`), `SEARCH_FIELDS`
+   and `WORKFLOW_STATE_FIELDS` — derived here from the text each one sends.
+
+3. THE VALUES. One board rendered twice (`fixtures/read_door/parity_world.json`):
    as Linear's GraphQL answers it to those two reads, and as the door's
    envelope. The nodes the client returns, projected onto each read's own
    selection, equal what the Linear read hands the sweep — comment order
@@ -36,6 +41,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/portico")
 os.environ.setdefault("REPO_SLUG", "portico")
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import merge_sweep_gate  # noqa: E402
 import reconcile  # noqa: E402
@@ -193,6 +199,138 @@ def test_the_relation_shape_is_the_gates_inline_relations():
 def test_the_comment_window_is_linear_ops_one_window():
     tree = selection_tree(linear_ops.COMMENT_WINDOW_GQL)
     assert tree["comments"] == bureau_read.CARD_FIELDS["comments"]
+
+
+# ── the copies: `door_reads`' Linear reads select exactly the door's shape ──
+
+
+class _Sent:
+    """`linear_ops.gql` for the copies: every document sent, kept, answered
+    with one card (one comment page, one relation page) so each copy goes
+    as far as its first page and no further."""
+
+    def __init__(self):
+        self.queries: list[str] = []
+
+    def __call__(self, query, variables=None, **_kw):
+        self.queries.append(query)
+        page = {"hasNextPage": False, "endCursor": None}
+        node = {"identifier": "DRE-1", "state": {"name": "Queued"},
+                "comments": {"pageInfo": page, "nodes": []}}
+        if "workflowStates" in query:
+            return {"workflowStates": {"nodes": []}}
+        if "searchIssues" in query:
+            return {alias: {"nodes": []} for alias in re.findall(r"(\w+):\s*searchIssues", query)}
+        if re.search(r"\brelations\(", query):
+            return {"issue": {"relations": {"pageInfo": page, "nodes": [
+                {"type": "blocks", "issue": {"identifier": "DRE-9"},
+                 "relatedIssue": {"identifier": "DRE-1"}}]}}}
+        if "issue(id:" in query:
+            return {"issue": {"comments": {"pageInfo": page, "nodes": []}}}
+        return {"issues": {"nodes": [node], "pageInfo": page}}
+
+
+def _sent_by(fn, *args, **kw) -> list[str]:
+    sent = _Sent()
+    with mock.patch.object(linear_ops, "gql", side_effect=sent):
+        fn(*args, **kw)
+    return sent.queries
+
+
+CARD_AND_RELATIONS = {**bureau_read.CARD_FIELDS, **bureau_read.RELATION_FIELDS}
+
+
+@pytest.mark.parametrize("comments", [50, 10, "all"])
+def test_linear_cards_selects_exactly_the_doors_card(comments):
+    [plain] = _sent_by(door_reads.linear_cards, ["DRE-1"], comments=comments)
+    assert _node_selection(plain) == bureau_read.CARD_FIELDS
+    [related] = _sent_by(door_reads.linear_cards, ["DRE-1"], comments=comments,
+                         relations=True)
+    assert _node_selection(related) == CARD_AND_RELATIONS
+
+
+def test_linear_cards_pages_older_comments_in_the_doors_comment_shape():
+    """A thread past its first page is read on in `_COMMENTS`' own shape."""
+    sent = _Sent()
+    answers = iter([
+        {"issues": {"nodes": [{"identifier": "DRE-1", "comments": {
+            "pageInfo": {"hasNextPage": True, "endCursor": "c100"}, "nodes": []}}]}},
+        {"issue": {"comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "nodes": []}}},
+    ])
+
+    def gql(query, variables=None, **_kw):
+        sent(query, variables)
+        return next(answers)
+    with mock.patch.object(linear_ops, "gql", side_effect=gql):
+        door_reads.linear_cards(["DRE-1"], comments="all")
+    older = sent.queries[1]
+    tree = selection_tree(older[older.index("{") + 1:])
+    assert tree["issue"]["comments"] == bureau_read.CARD_FIELDS["comments"]
+
+
+def test_door_reads_relation_page_is_reconciles():
+    """The inline page, its top-up and its bound are `reconcile`'s own
+    (DRE-5379): `door_reads` cannot import `reconcile`, so they are held
+    equal here, the number as well as the selection."""
+    assert door_reads.INVERSE_PAGE == reconcile.INVERSE_PAGE
+    assert door_reads.INVERSE_TOPUP_PAGES == reconcile.INVERSE_TOPUP_PAGES
+    assert door_reads.INVERSE_TOPUP_PAGE == reconcile.INVERSE_TOPUP_PAGE
+    assert door_reads._INVERSE_RELATIONS_GQL == reconcile.INVERSE_RELATIONS_GQL
+    assert door_reads._INVERSE_TOPUP_QUERY == reconcile._INVERSE_TOPUP_QUERY
+
+
+def test_linear_cards_tops_a_full_relation_page_up_in_the_doors_shape():
+    sent = _Sent()
+    full = {"hasNextPage": True, "endCursor": "r20"}
+    answers = iter([
+        {"issues": {"nodes": [{"identifier": "DRE-1", "inverseRelations": {
+            "pageInfo": full, "nodes": []},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}]}},
+        {"issue": {"inverseRelations": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                        "nodes": []}}},
+    ])
+
+    def gql(query, variables=None, **_kw):
+        sent(query, variables)
+        return next(answers)
+    with mock.patch.object(linear_ops, "gql", side_effect=gql):
+        door_reads.linear_cards(["DRE-1"], relations=True)
+    rest = sent.queries[1]
+    tree = selection_tree(rest[rest.index("{") + 1:])
+    assert tree["issue"] == bureau_read.RELATION_FIELDS
+
+
+@pytest.mark.parametrize("relations", [False, True])
+def test_linear_board_selects_exactly_the_doors_card(relations):
+    [sent] = _sent_by(door_reads.linear_board, ["Queued"], relations=relations)
+    assert _node_selection(sent) == (CARD_AND_RELATIONS if relations
+                                     else bureau_read.CARD_FIELDS)
+
+
+def test_linear_dependents_hands_back_the_doors_card_with_relations():
+    relations, cards = _sent_by(door_reads.linear_dependents, "DRE-9")
+    assert re.search(r"\brelations\(", relations)
+    assert _node_selection(cards) == CARD_AND_RELATIONS
+
+
+def test_linear_search_selects_exactly_the_doors_search_node():
+    """One aliased `searchIssues` per term, each numbered here so the parser
+    keeps every one of them apart."""
+    [sent] = _sent_by(door_reads.linear_search, ["one", "two", "three"])
+    aliases = re.findall(r"(\w+):\s*searchIssues\(", sent)
+    assert len(aliases) == len(set(aliases)) == 3
+    numbered = iter(range(3))
+    apart = re.sub(r"searchIssues\(", lambda _m: f"searchIssues{next(numbered)}(", sent)
+    tree = selection_tree(apart[apart.index("{") + 1:])
+    for i in range(3):
+        assert tree[f"searchIssues{i}"] == {"nodes": bureau_read.SEARCH_FIELDS}
+
+
+@pytest.mark.parametrize("kw", [{}, {"team_id": "team-uuid"}, {"team_key": "DRE"}])
+def test_linear_workflow_states_selects_exactly_the_doors_state(kw):
+    [sent] = _sent_by(door_reads.linear_workflow_states, **kw)
+    assert _node_selection(sent, "workflowStates") == bureau_read.WORKFLOW_STATE_FIELDS
 
 
 # ── the values ──────────────────────────────────────────────────────────────

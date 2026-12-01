@@ -37,6 +37,15 @@ open card already at Linear's comment limit takes nothing
 never reported as filed — and no second card is minted beside it, because
 every later search would find the full one again.
 
+A writer that raises on a schedule hands its fallback `unchanged`, a question
+asked with the open card's identifier before the comment (DRE-9460): when it
+answers True the card already says this raise, nothing is posted, and the
+raise is `fallback-unchanged`. Without it the Triage Repair run's list would
+be commented on its card every 15 minutes while the door refuses. A question
+that raises is answered as False: a second comment costs less than a notice
+nobody sees. It is asked only on that path — a door that takes the raise, and
+a card not yet open, never ask it.
+
 A raise handed no fallback that the door could not take is `lost`: nothing is
 filed and the CLI exits non-zero. Only the smoke workflow raises that way. A
 resolve the door refuses is logged as `resolve-refused` and nothing else — a
@@ -59,6 +68,7 @@ Exactly one line per call on stdout, under `TAG`:
 
     pipeline-notice: <outcome> kind=pipeline_notice:<key>
     pipeline-notice: fallback-card <reason> kind=pipeline_notice:<key> card=<DRE-n>
+    pipeline-notice: fallback-unchanged <reason> kind=pipeline_notice:<key> card=<DRE-n>
     pipeline-notice: lost <reason> kind=pipeline_notice:<key>
     pipeline-notice: resolve-refused <reason> kind=pipeline_notice:<key>
 
@@ -94,7 +104,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Callable, Mapping
 
 TAG = "pipeline-notice:"
 PATH = "/api/v1/pipeline/notices"
@@ -147,6 +157,11 @@ class Fallback:
     #: prefix rather than the exact title, so a title whose numbers moved
     #: between raises comments on the card it filed instead of filing another.
     dedupe_prefix: str | None = None
+    #: Asked with the open card's identifier before the notice is commented
+    #: there: True when the card already says it, so nothing is posted and
+    #: the raise is `fallback-unchanged` (DRE-9460). A question that raises
+    #: is answered as False, and the comment is posted.
+    unchanged: Callable[[str], bool] | None = None
 
 
 def destinations() -> tuple:
@@ -357,26 +372,51 @@ def _repo_slug(fallback: Fallback) -> str:
     return repository.rsplit("/", 1)[-1].lower()
 
 
+#: The outcome of a raise whose open fallback card already says it (DRE-9460).
+UNCHANGED = "fallback-unchanged"
+#: The opening of the line every fallback card's description and comment ends
+#: in: a reader tells the client's entries on a card from anything else by it.
+DOOR_NOTE = "_The console door was not reached ("
+
+
 def _description(body: str, missed: DoorMissed) -> str:
-    return (f"{body.rstrip()}\n\n_The console door was not reached ({missed.reason}"
+    return (f"{body.rstrip()}\n\n{DOOR_NOTE}{missed.reason}"
             f"{': ' + missed.detail if missed.detail else ''}), so this notice was "
             "filed as a card, as it was before the console carried notices._")
 
 
 def _file_card(notice: str, fallback: Fallback, body: str, missed: DoorMissed) -> str:
-    """`fallback-card` with the card it went to, or `lost` — one line either way."""
+    """`fallback-card` with the card it went to, `fallback-unchanged` with the
+    open card that already says it, or `lost` — one line either way."""
     # linear_ops narrates its writes on stdout; the one line on stdout is the
     # client's, so that narration goes to stderr.
     with contextlib.redirect_stdout(sys.stderr):
         card, failed = _file_card_quietly(fallback, _description(body, missed))
+    if failed == UNCHANGED:
+        _line(f"{UNCHANGED} {missed.reason} kind={_kind(notice)} card={card}")
+        return UNCHANGED
     if failed:
         return _lost(notice, failed)
     _line(f"fallback-card {missed.reason} kind={_kind(notice)} card={card}")
     return "fallback-card"
 
 
+def _already_says(fallback: Fallback, card: str) -> bool:
+    """The writer's answer to `Fallback.unchanged`, False when it has none or
+    could not give one."""
+    if fallback.unchanged is None:
+        return False
+    try:
+        return fallback.unchanged(card) is True
+    except Exception as e:  # noqa: BLE001 — an unanswered question posts
+        _say(f"notice-door: could not tell whether {card} already says this notice "
+             f"({e}); commenting")
+        return False
+
+
 def _file_card_quietly(fallback: Fallback, description: str) -> tuple[str | None, str | None]:
-    """(the card the notice went to, None), or (None, the word for why not)."""
+    """(the card the notice went to, None), (the open card, `UNCHANGED`) when
+    it already says it, or (None, the word for why not)."""
     import linear_ops  # noqa: PLC0415 — Linear only on the path that needs it
 
     searched = fallback.dedupe_prefix or fallback.title
@@ -392,6 +432,8 @@ def _file_card_quietly(fallback: Fallback, description: str) -> tuple[str | None
         return None, "search-failed"
     try:
         if existing:
+            if _already_says(fallback, existing):
+                return existing, UNCHANGED
             capped = linear_ops.cmd_comment(existing, description)
             if capped:
                 _say(f"notice-door: {existing} cannot take the notice ({capped}); "
@@ -419,7 +461,8 @@ def raise_notice(notice: str, *, severity: str, title: str, body: str,
                  action_url: str | None = None, action_label: str | None = None,
                  fallback: Fallback | Mapping | None = None) -> str:
     """Raise `notice`. Returns the door's outcome, or `fallback-card` when the
-    writer's old card was filed instead, or `lost` when nothing could be."""
+    writer's old card was filed instead, `fallback-unchanged` when its open
+    card already says it, or `lost` when nothing could be."""
     _check_key(notice)
     if severity not in SEVERITIES:
         raise ValueError(f"severity {severity!r} is not one of {'/'.join(SEVERITIES)}")

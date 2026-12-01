@@ -1,8 +1,9 @@
 """RED-first tests: the question a spent review budget asks (DRE-6189).
 
-When the review lane's re-trigger budget is spent on a head, the sweep parks
-the card in Green Light (DRE-6181) with a question somebody can answer, and
-posts the same question on the pull request as a fix-loop blocker. This card
+When the review lane's re-trigger budget is spent on a head, the sweep holds
+the card In Review for the operator (DRE-9459; until then it parked it in
+Green Light, DRE-6181) with a question somebody can answer, and posts the
+same question on the pull request as a fix-loop blocker. This card
 is the composer alone: `scripts/review_cap_question.py`, pure, building one
 `console_escalation.Escalation` from the evidence the sweep already holds and
 rendering it through `console_escalation.render` — the one Green Light format
@@ -25,6 +26,9 @@ WHAT THIS PINS, one section per acceptance criterion:
   6. The Finding for a cap of 0, for the merge-gate budget and for the
      review budget.
   7. Neither text carries a phrase a reader already counts.
+  8. DRE-9459: both texts say the card is held In Review for the operator,
+     and neither names Green Light or the CEO; the Finding and Question
+     lines are word for word what `main` wrote before it.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_review_cap_question.py -v
 """
@@ -307,9 +311,9 @@ def test_the_why_ends_by_naming_the_two_ways_to_a_new_head(name):
 def test_each_body_carries_the_way_back_and_names_dropping(name):
     for text in (rcq.compose(**ALL[name]), rcq.pr_blocker(**ALL[name])):
         flat = " ".join(text.split())
-        assert ("comes back to In Review on its own once a new head lands "
-                "on the pull request") in flat
-        assert "the decision alone moves nothing" in flat
+        assert ("The hold lifts on its own once a new head lands on the pull "
+                "request") in flat
+        assert "the decision alone lifts nothing" in flat
         assert "closing the pull request and canceling the card by hand" in flat
         assert "no comment on this card or the pull request" in flat
 
@@ -381,9 +385,10 @@ def test_a_blocker_opening_with_the_card_notice_is_no_blocker(name):
         fix_context.TRIGGER_SKIP, fix_context.SKIP_NO_BLOCKER)
 
 
-def test_the_blocker_says_the_card_waits_in_green_light():
+def test_the_blocker_says_the_card_is_held_in_review_for_the_operator():
     flat = " ".join(rcq.pr_blocker(**FIXTURES["request-changes"]).split())
-    assert "waits in Green Light" in flat
+    assert "DRE-9001 is held In Review for the operator" in flat
+    assert "waits in Green Light" not in flat
 
 
 # --------------------------------------------------------------------------- #
@@ -590,3 +595,79 @@ def test_the_fix_loop_reads_the_record_blocker_and_the_answer(with_verdict):
 def test_the_record_variant_refuses_an_unknown_tag():
     with pytest.raises(ValueError):
         rcq.compose_proof_record(**args(tag="gate-nudge-cap"))
+
+
+# --------------------------------------------------------------------------- #
+# 8. held In Review for the operator, never Green Light (DRE-9459)             #
+# --------------------------------------------------------------------------- #
+
+#: The Finding and Question `main` wrote for each fixture before DRE-9459,
+#: word for word: the change rewords the way back and the Recommendation's
+#: reason, never these two lines.
+MAIN_LINES = {
+    "request-changes": (
+        "The merge-gate re-trigger budget is spent on head 4f1c0de: the sweep "
+        "spent 3 re-triggers over 6.2h on the merge gate, and the gate "
+        "declined to merge on those re-triggers. Standing on it: critic "
+        "REQUEST_CHANGES, verifier none. The sweep has stopped re-triggering, "
+        "because 3 windows on the same head is a stall, not a slow round.",
+        "Does the finding standing on this head stand and get fixed, or is "
+        "the change dropped, closing the pull request and canceling the card "
+        "by hand?",
+    ),
+    "approve-red-checks": (
+        "The merge-gate re-trigger budget is spent on head 4f1c0de: the sweep "
+        "spent 3 re-triggers over 6.2h on the merge gate, and the gate "
+        "declined to merge on those re-triggers. Standing on it: critic "
+        "APPROVE, verifier PASS. The gate's newest hold note on the pull "
+        f"request reads \"{GATE_NOTE}\". The sweep has stopped "
+        "re-triggering, because 3 windows on the same head is a stall, not a "
+        "slow round.",
+        "Is the red check holding the merge to be fixed, or is the change "
+        "dropped, closing the pull request and canceling the card by hand?",
+    ),
+    "no-verdict": (
+        "The review re-trigger budget is spent on head 4f1c0de: the sweep "
+        "spent 3 re-triggers over 7.5h on the review, and no critic verdict "
+        "bound to this head came back. Standing on it: critic none, verifier "
+        "none. The sweep has stopped re-triggering, because 3 windows on the "
+        "same head is a stall, not a slow round.",
+        "Will a person read the pull request themselves and say what to "
+        "change, or is the change dropped, closing the pull request and "
+        "canceling the card by hand?",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MAIN_LINES))
+def test_the_finding_and_question_are_mains_word_for_word(name):
+    finding, question = MAIN_LINES[name]
+    for text in (rcq.compose(**FIXTURES[name]), rcq.pr_blocker(**FIXTURES[name])):
+        esc = ce.parse(text)
+        assert esc.finding == finding
+        assert esc.question == question
+
+
+@pytest.mark.parametrize("name", sorted(ALL))
+def test_both_texts_say_held_in_review_and_name_neither_green_light_nor_the_ceo(name):
+    kw = ALL[name]
+    for text in (rcq.compose(**kw), rcq.pr_blocker(**kw)):
+        flat = " ".join(text.split())
+        assert f"{kw['card']} is held In Review for the operator" in flat
+        assert "Green Light" not in text
+        assert "CEO" not in text
+
+
+@pytest.mark.parametrize("name", sorted(ALL))
+def test_the_recommendation_says_the_hold_lifts_on_a_new_head(name):
+    why = _esc(name).why
+    assert "the hold lifts only on a new head, so " in why
+    assert "comes back" not in why
+
+
+@pytest.mark.parametrize("name", sorted(FIXTURES))
+def test_the_recommendation_keeps_its_pick(name):
+    picks = {"request-changes": "Fix the finding",
+             "approve-red-checks": "Fix the red check",
+             "no-verdict": "Read the pull request and say what to change"}
+    assert _esc(name).recommendation == picks[name]

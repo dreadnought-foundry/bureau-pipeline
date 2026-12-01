@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,6 +32,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -429,6 +431,115 @@ class PrepareFailedTest(_Case):
         for line in self.output.read_text().splitlines():
             self.assertRegex(line, r"^[a-z_]+=")
         self.assertEqual(len(self.summary_lines()), 1)
+
+
+# ---------------------------------------------------------------------------
+# prepare — the consumer's Python, by its versioned name (DRE-9467)
+# ---------------------------------------------------------------------------
+
+#: A version no runner carries, so only the link `prepare` makes answers it.
+VERSION = "3.99"
+
+
+class PreparePythonTest(_Case):
+    """A declaration with `python_dir` gets the interpreter the workflow's
+    setup-python step installed as `python<major>.<minor>` on PATH for its
+    `setup` and `start` — and nothing else: `python3` is still the runner's,
+    and the browser's venv is still made from the runner's `python3`."""
+
+    def setUp(self):
+        super().setUp()
+        self.python_bin = self.temp / "proof-python-bin"
+        self.probe = self.temp / "probe.txt"
+
+    def environ(self, setup="success", version=VERSION, path=sys.executable) -> dict:
+        return {"PROOF_PYTHON_VERSION": version, "PROOF_PYTHON_SETUP": setup,
+                "PROOF_PYTHON_PATH": path}
+
+    def declare_probe(self, **over):
+        """`setup` and `start` each write which `python3.99` and `python3`
+        they find, then run `python3.99`."""
+        probe = shlex.quote(str(self.probe))
+        find = (f"command -v python{VERSION} >> {probe}; command -v python3 >> {probe}; "
+                f"python{VERSION} -c 'print(\"ran\")' >> {probe}")
+        data = dict(python_dir="api", setup=f"{find} && {PY} record.py setup "
+                    f"{shlex.quote(str(self.record))}",
+                    start=f"{find} && exec {PY} app.py {self.port} "
+                    f"{shlex.quote(str(self.record))}")
+        data.update(over)
+        self.declare(**data)
+
+    def prepare(self, runner=None, **over):
+        over.setdefault("python_bin", self.python_bin)
+        return super().prepare(runner=runner, **over)
+
+    def test_the_versioned_name_is_on_path_for_setup_and_start(self):
+        self.declare_probe()
+        self.prepare(environ=self.environ())
+        self.assertEqual(self.outputs()["status"], "up", self.outputs())
+        link = self.python_bin / f"python{VERSION}"
+        self.assertEqual(os.path.realpath(link), os.path.realpath(sys.executable))
+        runners = shutil.which("python3")
+        self.assertEqual(self.probe.read_text().splitlines(),
+                         [str(link), runners, "ran", str(link), runners, "ran"])
+
+    def test_the_link_dir_holds_the_versioned_name_and_nothing_else(self):
+        self.declare_probe()
+        self.prepare(environ=self.environ(version="3.99.1"))
+        self.assertEqual(sorted(os.listdir(self.python_bin)), [f"python{VERSION}"])
+        self.declare_probe()
+        self.prepare(environ=self.environ(version="3.99.x"))
+        self.assertEqual(sorted(os.listdir(self.python_bin)), [f"python{VERSION}"])
+
+    def test_the_runners_python3_is_unchanged_for_prepare_and_the_browser(self):
+        self.declare_probe()
+        before = os.environ["PATH"]
+        stub = _Stub()
+        self.prepare(runner=stub, environ=self.environ())
+        self.assertEqual(os.environ["PATH"], before, "prepare changed its own PATH")
+        self.assertEqual(stub.calls[0][0], sys.executable,
+                         "the browser venv is made from the runner's python3")
+        self.assertNotIn(str(self.python_bin), " ".join(map(str, sum(stub.calls, []))))
+
+    def test_a_declaration_without_python_dir_puts_nothing_on_path(self):
+        self.prepare(environ=self.environ())
+        self.assertEqual(self.outputs()["status"], "up")
+        self.assertFalse(self.python_bin.exists())
+
+    def test_a_failed_setup_python_is_named_with_its_version(self):
+        self.declare(python_dir="api", setup=f"{PY} -c 'import sys; sys.exit(2)'")
+        self.prepare(environ=self.environ(setup="failure", path=""))
+        note = self.assertFailed(f"the declared Python {VERSION} could not be set up")
+        self.assertEqual(note, f"the declared Python {VERSION} could not be set up — "
+                               f"`setup` exited 2 in the released worktree")
+        self.assertFalse(self.python_bin.exists())
+
+    def test_a_python_dir_naming_no_version_is_named_by_its_file(self):
+        self.declare(python_dir="api", setup=f"{PY} -c 'import sys; sys.exit(2)'")
+        self.prepare(environ=self.environ(setup="skipped", version="", path=""))
+        self.assertFailed("the declared Python could not be set up — no version "
+                          "was read from api/.python-version — `setup` exited 2")
+
+    def test_a_setup_python_that_answered_no_path_is_not_set_up(self):
+        self.declare(python_dir="api", setup=f"{PY} -c 'import sys; sys.exit(2)'")
+        self.prepare(environ=self.environ(path=""))
+        self.assertFailed(f"the declared Python {VERSION} could not be set up — ")
+
+    def test_a_run_that_comes_up_anyway_reads_up(self):
+        # A machine that already carries the version serves the run itself.
+        self.declare(python_dir="api")
+        self.prepare(environ=self.environ(setup="failure", path=""))
+        self.assertEqual(self.outputs()["status"], "up")
+        self.assertTrue(self.summary_lines()[0].startswith("proof local run: up — "))
+
+    def test_by_default_it_reads_the_three_names_and_runner_temp_from_its_env(self):
+        self.declare_probe()
+        env = {**self.environ(), "RUNNER_TEMP": str(self.temp)}
+        with mock.patch.dict(os.environ, env):
+            super().prepare()
+        self.assertEqual(proof_browser.PYTHON_BIN_DEFAULT, "$RUNNER_TEMP/proof-python-bin")
+        link = self.temp / "proof-python-bin" / f"python{VERSION}"
+        self.assertEqual(self.probe.read_text().splitlines()[0], str(link))
 
 
 # ---------------------------------------------------------------------------

@@ -898,8 +898,17 @@ def counts_against_wip(card: dict) -> bool:
     `no-code` comes from `linear_ops`, the one place that label is spelled —
     the same constant `auto_done_skip_reason` reads to leave an operator card
     open when its runbook merges.
+
+    A card held at the review cap (`review-cap-spent`) has no run coming
+    either: it waits In Review for a person to push a new head (DRE-9459).
+    Parked in Green Light before that, it was outside `active_cards()` and
+    cost no slot; held In Review it is inside, so it is read apart here, off
+    the comments the board read already carries. Any other hold still counts.
     """
     if hand_built(card):
+        return False
+    labels = (card.get("labels") or {}).get("nodes", [])
+    if hold.reason_of(labels, card_comment_bodies(card)) == "review-cap-spent":
         return False
     return not any(
         lbl["name"].lower() == linear_ops.NO_CODE_LABEL
@@ -5983,9 +5992,9 @@ def hand_review_nudge_to_person(
     card: dict, pr: dict, tag: str, critic: str, verifier: str,
     rerun_jobs: tuple = (),
 ) -> None:
-    """REVIEW_NUDGE_CAP is spent on this head: dispatch nothing, hold the card,
-    ask a person, and park it In Review → Green Light (DRE-5231, DRE-6181) —
-    or, on a proof record, hold it In Review for the operator (DRE-6841).
+    """REVIEW_NUDGE_CAP is spent on this head: dispatch nothing, hold the card
+    In Review for the operator, and ask (DRE-5231, DRE-6181, DRE-6841,
+    DRE-9459).
 
     The writes, in order, each once:
 
@@ -5998,38 +6007,40 @@ def hand_review_nudge_to_person(
       3. the same question on the pull request as a fix-loop blocker
          (`review_cap_question.pr_blocker`, through `_post_pr_note`), so a
          person's Operator decision has a blocker to answer — without one,
-         `fix_context.operator_decision` reads nothing;
-      4. the park, the move the merge gate makes for a code-owner hold.
+         `fix_context.operator_decision` reads nothing.
 
-    The way back is a new head: the holds lane lifts the stamp and returns
-    the card to the review lane (DRE-6180, DRE-6273). Once per head: the key
-    on a worker-bot comment of the pull request, with the label on the card,
-    means nothing is written again. A person who lifts the label and moves
-    the card back with the head unmoved is re-held and re-parked; the
-    question and the blocker are not repeated.
+    No lane is written. Until DRE-9459 a code pull request's card was then
+    parked In Review → Green Light, the CEO's queue; the stop is the
+    operator's to clear, so the card now stays In Review under the hold, as
+    a proof record's has since DRE-6841. The way back is a new head: the
+    holds lane lifts the stamp (DRE-6180, DRE-6273), and the card is already
+    in the lane the review resumes in, so the lift moves nothing. A card
+    parked in Green Light before DRE-9459 still comes back to In Review on
+    a new head (`hygiene_holds.RETURNS`).
 
-    A park that stopped after the hold — the run died, a Linear write
-    raised, or the blocker did not post — leaves the card held In Review,
-    where the nudge loop skips it. main() comes back here for exactly that
-    card (`review_cap_park_unfinished`), and this writes only what is
-    missing. So a blocker that did not post parks nothing: the card waits
-    held In Review for the next sweep to post it, rather than leaving the
-    review lane with a question no Operator decision could answer.
+    Once per head: the key on a worker-bot comment of the pull request, with
+    the label on the card, means nothing is written again — a held, asked
+    card is a finished hold, whatever lane it is in. A person who lifts the
+    label with the head unmoved is re-held; the question and the blocker are
+    not repeated.
+
+    A hold that stopped part-way — the run died, a Linear write raised, or
+    the blocker did not post — leaves the card held In Review, where the
+    nudge loop skips it. main() comes back here for every card held In
+    Review under the stamp (`review_cap_park_unfinished`), and this writes
+    only what is missing: a blocker that did not post is posted on the next
+    sweep, and nothing moves.
 
     Never on a proof record the proof run's re-run branch owns — sent back
     by the critic at its head, or approved and declined by the gate there as
     not proven (`proof_record_owned_by_proof_run`, DRE-6406, DRE-6650): the
     loop does not come here for one, and neither does the held-card path
-    finishing an older park.
+    finishing an older hold.
 
     Every other proof record (`agent/DRE-<n>-proof-record`) at the cap — no
     critic verdict at the head, a decline for another reason, a verdict the
-    carry cannot bind — is the operator's, never the CEO's (DRE-6841): the
-    hold and the blocker are written as above, the question and the blocker
-    are `review_cap_question`'s proof-record variant, and there is no park.
-    The card stays In Review under the hold, where held() keeps the nudge
-    loop off it, and a held, asked record In Review is a finished hold — the
-    held-card path that brings it back here writes nothing on it.
+    carry cannot bind — is held the same way (DRE-6841), and its question
+    and blocker are `review_cap_question`'s proof-record variant.
 
     `rerun_jobs` names the jobs the cap re-ran once on this head and found
     still not green (`review_cap_rerun`, DRE-9191); the question's Finding
@@ -6068,8 +6079,7 @@ def hand_review_nudge_to_person(
         (lbl.get("name") or "").lower() == HOLD_LABEL
         for lbl in (card.get("labels") or {}).get("nodes") or []
     )
-    lane = (card.get("state") or {}).get("name") or ""
-    if asked and labeled and (lane != REVIEW_LANE or record):
+    if asked and labeled:
         print(f"review-nudge: {ident} already held and asked for {head} — not repeating")
         return
     # On the door's reading, the lane is confirmed live BEFORE the first write
@@ -6111,34 +6121,38 @@ def hand_review_nudge_to_person(
                 if record else review_cap_question.pr_blocker(**evidence))
             if not _post_pr_note(number, review_blocker):
                 print(f"review-nudge: {ident} PR #{number} blocker did not post — "
-                      "held In Review, not parked; the next sweep posts it")
+                      "held In Review; the next sweep posts it")
                 return
-    if record:
-        # DRE-6841: a proof record's refusal is "proof record not proven",
-        # the operator's to answer — the card stays In Review under the hold.
-        print(f"review-nudge: {ident} PR #{number} is a proof record at the "
-              "cap — held In Review for the operator, not parked")
-        return
-    # From In Review only: a card already in Green Light gets nothing twice.
-    linear_ops.cmd_advance(ident, "Green Light", REVIEW_LANE)
+    # DRE-6841, DRE-9459: the stop is the operator's to clear — the card stays
+    # In Review under the hold, and no lane is written.
+    what = "a proof record" if record else "a code pull request"
+    print(f"review-nudge: {ident} PR #{number} is {what} at the cap — "
+          "held In Review for the operator, not parked")
 
 
 def review_cap_park_unfinished(card: dict) -> str | None:
     """The head a `review-cap-spent` hold is stamped on, when the card is still
     in the review lane under it; else None (DRE-6181).
 
-    `hand_review_nudge_to_person` writes the hold first and the park last, so
-    a card here is a park that stopped part-way — or one a person moved back
-    with the label left on, which the park puts back. The nudge loop skips a
-    held card, so this is how main() finds it to finish. Asked only of a card
-    held() already answered, so its comments are read no earlier than before.
+    `hand_review_nudge_to_person` writes the hold first and the blocker
+    last, and moves no lane (DRE-6841, DRE-9459): a card held In Review for
+    the operator is a finished hold, and the card alone cannot tell it from
+    one that stopped part-way — the run died, or the blocker did not post.
+    The nudge loop skips a held card, so this is how main() finds it: its
+    head is answered here, and `hand_review_nudge_to_person`, reading the
+    pull request, finds it held and asked and writes nothing — or writes
+    what is missing, the blocker included, and still moves nothing. Asked
+    only of a card held() already answered, so its comments are read no
+    earlier than before. A card parked in Green Light before DRE-9459 is
+    not in the review lane, and is the holds lane's to return on a new head.
 
-    A proof record held In Review for the operator (DRE-6841) is a finished
-    hold, not a park to complete, and the card alone cannot tell it from one
-    whose blocker did not post: so its head is answered here too, and
-    `hand_review_nudge_to_person`, reading the pull request, finds it held
-    and asked and writes nothing — or posts the blocker that is missing, and
-    still moves nothing.
+    Two costs follow from holding a code card here rather than parking it,
+    and both are intended. main() looks its pull request up (`pr_for`) on
+    every sweep for as long as the hold stands — one GitHub search per held
+    card per pass, as a held proof record has cost since DRE-6841. And a
+    lookup that fails lands on `_read_failures` and exits the sweep red for
+    the medic, where a card parked in Green Light was never read: an unread
+    held card is one whose missing blocker nobody would post.
     """
     if (card.get("state") or {}).get("name") != REVIEW_LANE:
         return None
@@ -13633,19 +13647,36 @@ def _pr_thread(pr_number: int) -> list:
         return []
 
 
+def _review_cap_release_note(number, lane: str) -> str:
+    """What `_release_card` says on a card under a live `review-cap-spent`
+    stamp, naming the lane the card is in: `In Review` for a card the sweep
+    holds there (DRE-9459), `Green Light` for one it parked before that."""
+    picked = (f"🔓 Your answer on PR #{number} was picked up — the fix agent is "
+              "running on your decision.")
+    if lane == "Green Light":
+        stays = ("This card stays in Green Light under its hold and comes back "
+                 "to In Review on its own when the fix lands as a new head.")
+    else:
+        stays = (f"This card stays in the {lane or REVIEW_LANE} lane under "
+                 "its hold, and the hold lifts on its own when the fix lands "
+                 "as a new head.")
+    return f"{picked} {stays} Nothing more needed from you."
+
+
 def _release_card(pr: dict, note: str) -> None:
     """Take the PR's card out of the human queue: the operator HAS acted, so
     leaving needs-human + Triage on it would keep every other repair
     sweep standing down (DRE-2024) and keep the card in the CEO's queue
     claiming it still needs them.
 
-    Except a live review-cap park (DRE-6247). The sweep parked that card in
-    Green Light under a `review-cap-spent` stamp, and the way back is the new
-    head the fix pushes — the hygiene lane lifts it there, and it pages only
-    the cards carrying the label. Taking the label off here would leave the
-    stamp live with nothing to lift it, and the card in Green Light for good.
-    So the hold's reason is read first, labels and comment window in ONE
-    read, and on `review-cap-spent` only the note is posted. Every other
+    Except a live review-cap hold (DRE-6247). The sweep holds that card In
+    Review under a `review-cap-spent` stamp (DRE-9459) — or parked it in
+    Green Light, before DRE-9459 — and the way back is the new head the fix
+    pushes: the hygiene lane lifts it there, and it pages only the cards
+    carrying the label. Taking the label off here would leave the stamp live
+    with nothing to lift it. So the hold's reason is read first, labels,
+    lane and comment window in ONE read, and on `review-cap-spent` only the
+    note is posted, naming the lane the card is in. Every other
     answer — no label, a bare label, `fix-dispute`, a spent stamp — releases
     exactly as before. In `BUREAU_READ=on` that one read is the door's first
     (DRE-8907), and an UNKNOWN reads Linear as before."""
@@ -13660,7 +13691,8 @@ def _release_card(pr: dict, note: str) -> None:
         if issue is None:
             issue = linear_ops.gql(
                 """query($id: String!) { issue(id: $id) {
-                     labels { nodes { name } } %s } }""" % linear_ops.COMMENT_WINDOW_GQL,
+                     state { name } labels { nodes { name } } %s } }"""
+                % linear_ops.COMMENT_WINDOW_GQL,
                 {"id": card},
             )["issue"] or {}
         reason = hold.reason_of(
@@ -13668,13 +13700,8 @@ def _release_card(pr: dict, note: str) -> None:
             card_comment_bodies(issue),
         )
         if reason == "review-cap-spent":
-            note = (
-                f"🔓 Your answer on PR #{pr.get('number')} was picked up — the "
-                "fix agent is running on your decision. This card stays in "
-                "Green Light under its hold and comes back to In Review on its "
-                "own when the fix lands as a new head. Nothing more needed "
-                "from you."
-            )
+            note = _review_cap_release_note(
+                pr.get("number"), (issue.get("state") or {}).get("name") or "")
         else:
             linear_ops.remove_label(card, HOLD_LABEL)
             linear_ops.cmd_advance(card, REVIEW_LANE, PARKED_STATE)
@@ -18079,9 +18106,10 @@ def main(
             ident, state = card["identifier"], card["state"]["name"]
             if held(card) or ident in flagged:
                 # DRE-6181: the one held card the loop comes back to — a
-                # review-cap park that stopped after its hold, still In Review
-                # on the head the hold is bound to. The park writes only what
-                # is missing; a new head is the holds lane's to lift.
+                # review-cap hold, held In Review on the head it is bound to
+                # (DRE-9459), which may have stopped before its blocker. It
+                # writes only what is missing and moves nothing; a new head
+                # is the holds lane's to lift.
                 at = None if ident in flagged else review_cap_park_unfinished(card)
                 if at:
                     try:

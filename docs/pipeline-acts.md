@@ -497,7 +497,10 @@ pipeline wrote itself. A named fix is a card an unmet row names by
 `fix: DRE-<n>`, or a card related to the proof as blocking it after its
 newest receipt (DRE-8156); a fix labelled for another repo in
 `config/repo-map.json` is read in that repo — its pull request and its
-release there. When neither names a fix — and the relations were read, each
+release there, with the sweep's organization-wide read-only token,
+`GH_SIBLING_READ_TOKEN` (DRE-9468), and a repo that token cannot see, or no
+such token at all, reads as unread, never as `not merged` — `cannot see` only
+on a 404, any other refused read in GitHub's own words. When neither names a fix — and the relations were read, each
 with its time, against receipts that all carry theirs — the budget's hold ends `— the record
 at <sha7> names no fix`, and while nothing follows that hold, no blocker is
 related after it and the record stays at that head, the card is named on its
@@ -557,7 +560,11 @@ gets one re-armed run once it is Done, merged and live, or once a new
 re-run `re-run of the record on its branch at <sha7>`, twice; then, every
 unmet row a plain `Not met.`, one fix card is filed and held on, as above. A
 waiting row beside them is held on its time first, then given one timed
-re-run, as the pull-request path decides the same mix.
+re-run, as the pull-request path decides the same mix. A `Hand-work` run that
+died or never started after an earlier run left the record is read the same
+way (DRE-9466): its record step posts the record's hold again, and the
+re-run's budgets, not that hold, decide whether it gets another run. A run
+in flight, or one that cannot be read, is still held on it.
 
 **An event hold in `Hand-work` is chased once** (DRE-7967). A hold on a
 first-run candidate whose needs half waits on an event — not a time, not a
