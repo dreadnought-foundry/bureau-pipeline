@@ -342,3 +342,76 @@ def test_the_sweep_is_still_a_call_site_passing_every_argument():
         "the sweep is no longer read as a promoting step, so nothing checks "
         "its WIP cap"
     )
+
+
+# --------------------------------------------------------------------------
+# 5: the sibling reader — the dispatcher reads the repos its proofs name,
+#    and nothing it can write widens (DRE-9468)
+# --------------------------------------------------------------------------
+SIBLING_MINT = "sibling_reader"
+READER_STEP = "Mint read token (selected pool app)"
+SIBLING_TOKEN = "${{ steps.sibling_reader.outputs.token }}"
+DISPATCH_STEP = "Dispatch proof runs"
+
+
+def _sweep_job_step(key: str, value: str) -> dict:
+    steps = _doc("reconcile.yml")["jobs"]["sweep"]["steps"]
+    found = [step for step in steps if step.get(key) == value]
+    assert len(found) == 1, f"reconcile.yml's sweep job has {len(found)} steps with {key}: {value}"
+    return found[0]
+
+
+def test_the_sibling_mint_reaches_the_callers_organization_and_only_reads():
+    """Same selected pool App as the reader, the caller's own organization and
+    no repository list — so no repository name in the workflow — and read
+    permissions only."""
+    step = _sweep_job_step("id", SIBLING_MINT)
+    reader = _sweep_job_step("id", "reader")
+    assert "actions/create-github-app-token@" in step["uses"]
+    assert step["uses"] == reader["uses"]
+    given = step["with"]
+    assert given["app-id"] == reader["with"]["app-id"]
+    assert given["private-key"] == reader["with"]["private-key"]
+    assert given.get("owner") == "${{ github.repository_owner }}"
+    assert "repositories" not in given
+    permissions = {k: v for k, v in given.items() if k.startswith("permission-")}
+    assert permissions, "the sibling mint names no permission — it would inherit every one"
+    assert set(permissions.values()) == {"read"}, permissions
+    assert sorted(permissions) == ["permission-contents", "permission-metadata",
+                                   "permission-pull-requests"]
+
+
+def test_the_sibling_mint_cannot_fail_the_sweep():
+    assert _sweep_job_step("id", SIBLING_MINT).get("continue-on-error") is True
+
+
+def test_the_reader_mint_keeps_its_one_repository_scope_and_still_goes_red():
+    """The existing reader is unchanged: the app pair alone, so its token
+    covers the calling repository, and a refused mint still fails the step."""
+    reader = _sweep_job_step("name", READER_STEP)
+    assert reader["id"] == "reader"
+    assert sorted(reader["with"]) == ["app-id", "private-key"]
+    assert "continue-on-error" not in reader
+    assert sorted(reader) == ["id", "name", "uses", "with"]
+
+
+def test_dispatch_proof_runs_receives_the_sibling_token_under_its_own_name():
+    env = _sweep_job_step("name", DISPATCH_STEP)["env"]
+    assert env["GH_SIBLING_READ_TOKEN"] == SIBLING_TOKEN
+    assert env["GH_READ_TOKEN"] == "${{ steps.reader.outputs.token }}"
+
+
+def test_no_step_receives_the_sibling_token_as_gh_token_or_gh_read_token():
+    """The sibling token is `GH_SIBLING_READ_TOKEN` on `Dispatch proof runs`
+    and nowhere else: never the identity a write or the sweep's own read
+    goes out as."""
+    doc = _doc("reconcile.yml")
+    carriers = []
+    for job_id, i, step in check_wip_cap._steps(doc):
+        for variable, value in (check_wip_cap._env(step) or {}).items():
+            if "steps.sibling_reader" in str(value):
+                carriers.append((step.get("name"), variable))
+    assert carriers == [(DISPATCH_STEP, "GH_SIBLING_READ_TOKEN")]
+    for variable in ("GH_TOKEN", "GH_READ_TOKEN"):
+        for where, value in _assignments(doc, "reconcile.yml", variable):
+            assert "sibling_reader" not in str(value), where
