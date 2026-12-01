@@ -290,12 +290,6 @@
       "card": null
     },
     {
-      "caller": "hygiene.newest_summary_digest",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "lane_contract._live_board",
       "class": "kept",
       "reason": "Kept on Linear by name: it asserts what Linear itself holds — the lanes on Linear's own board, and the cards in each — so the console's copy of the board cannot answer for it.",
@@ -632,18 +626,6 @@
       "card": null
     },
     {
-      "caller": "proof_dispatch.states",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "proof_gap.epic_of",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_overdue._epic_children",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier.",
@@ -677,12 +659,6 @@
       "caller": "proof_overdue_act.card",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier.",
-      "card": null
-    },
-    {
-      "caller": "proof_record_stuck._one",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
       "card": null
     },
     {
@@ -828,12 +804,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "switch_reason.read_states",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9309: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "triage_repair._lineage",
