@@ -269,6 +269,38 @@ def test_linear_cards_pages_older_comments_in_the_doors_comment_shape():
     assert tree["issue"]["comments"] == bureau_read.CARD_FIELDS["comments"]
 
 
+def test_door_reads_relation_page_is_reconciles():
+    """The inline page, its top-up and its bound are `reconcile`'s own
+    (DRE-5379): `door_reads` cannot import `reconcile`, so they are held
+    equal here, the number as well as the selection."""
+    assert door_reads.INVERSE_PAGE == reconcile.INVERSE_PAGE
+    assert door_reads.INVERSE_TOPUP_PAGES == reconcile.INVERSE_TOPUP_PAGES
+    assert door_reads.INVERSE_TOPUP_PAGE == reconcile.INVERSE_TOPUP_PAGE
+    assert door_reads._INVERSE_RELATIONS_GQL == reconcile.INVERSE_RELATIONS_GQL
+    assert door_reads._INVERSE_TOPUP_QUERY == reconcile._INVERSE_TOPUP_QUERY
+
+
+def test_linear_cards_tops_a_full_relation_page_up_in_the_doors_shape():
+    sent = _Sent()
+    full = {"hasNextPage": True, "endCursor": "r20"}
+    answers = iter([
+        {"issues": {"nodes": [{"identifier": "DRE-1", "inverseRelations": {
+            "pageInfo": full, "nodes": []},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}]}},
+        {"issue": {"inverseRelations": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                        "nodes": []}}},
+    ])
+
+    def gql(query, variables=None, **_kw):
+        sent(query, variables)
+        return next(answers)
+    with mock.patch.object(linear_ops, "gql", side_effect=gql):
+        door_reads.linear_cards(["DRE-1"], relations=True)
+    rest = sent.queries[1]
+    tree = selection_tree(rest[rest.index("{") + 1:])
+    assert tree["issue"] == bureau_read.RELATION_FIELDS
+
+
 @pytest.mark.parametrize("relations", [False, True])
 def test_linear_board_selects_exactly_the_doors_card(relations):
     [sent] = _sent_by(door_reads.linear_board, ["Queued"], relations=relations)

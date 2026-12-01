@@ -81,7 +81,12 @@ class FakeLinear:
     `inverseRelations`, Linear's way round: X blocks Y reads `issue` X,
     `relatedIssue` Y on X's side. `extra_relations[X]` adds relations of
     other types. Pages are Linear's: `first:` nodes at a time, `after:` the
-    index the previous page stopped at."""
+    index the previous page stopped at.
+
+    `stuck["relations"]` and `stuck["comments"]` make a page Linear claims
+    continues hand back no cursor (`"missing"`) or the cursor it was asked
+    with (`"repeat"`). `refuse_topup` is raised by every read of the rest of a
+    card's inverse relations, and only by those."""
 
     def __init__(self, world: dict | None = None):
         self.world = dict(world or {})
@@ -89,6 +94,8 @@ class FakeLinear:
         self.states = list(STATES)
         self.sent: list[tuple[str, dict]] = []
         self.refuse: Exception | None = None
+        self.refuse_topup: Exception | None = None
+        self.stuck: dict[str, str] = {}
 
     # the transport ------------------------------------------------------
     def gql(self, query, variables=None, **_kw):
@@ -103,6 +110,10 @@ class FakeLinear:
             return self._search(query, variables)
         if re.search(r"\brelations\(", query):
             return self._relations(query, variables)
+        if "issue(id:" in query and "inverseRelations(" in query:
+            if self.refuse_topup is not None:
+                raise self.refuse_topup
+            return self._inverse_rest(query, variables)
         if "issue(id:" in query and "comments(" in query:
             return self._older_comments(query, variables)
         if "$numbers" in query:
@@ -127,8 +138,10 @@ class FakeLinear:
         n = self._first(query, "comments")
         page = stored[:n]
         more = len(stored) > n
-        out["comments"] = {"pageInfo": {"hasNextPage": more,
-                                        "endCursor": f"c{len(page)}" if page else None},
+        cursor = f"c{len(page)}" if page else None
+        if more and self.stuck.get("comments") == "missing":
+            cursor = None
+        out["comments"] = {"pageInfo": {"hasNextPage": more, "endCursor": cursor},
                            "nodes": page}
         if "inverseRelations" in query:
             rels = list(node["inverseRelations"]["nodes"])
@@ -170,7 +183,24 @@ class FakeLinear:
         start = int((variables.get("after") or "r0")[1:])
         page = rels[start:start + n]
         end = start + len(page)
+        stuck = self.stuck.get("relations")
+        if stuck == "missing":
+            return {"issue": {"relations": {
+                "pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes": page}}}
+        if stuck == "repeat":
+            return {"issue": {"relations": {
+                "pageInfo": {"hasNextPage": True, "endCursor": "r0"}, "nodes": page}}}
         return {"issue": {"relations": {
+            "pageInfo": {"hasNextPage": end < len(rels), "endCursor": f"r{end}"},
+            "nodes": page}}}
+
+    def _inverse_rest(self, query, variables):
+        rels = list(self.world[variables["id"]]["inverseRelations"]["nodes"])
+        n = self._first(query, "inverseRelations")
+        start = int((variables.get("after") or "r0")[1:])
+        page = rels[start:start + n]
+        end = start + len(page)
+        return {"issue": {"inverseRelations": {
             "pageInfo": {"hasNextPage": end < len(rels), "endCursor": f"r{end}"},
             "nodes": page}}}
 
@@ -180,6 +210,10 @@ class FakeLinear:
         start = int(variables["after"][1:])
         page = stored[start:start + n]
         end = start + len(page)
+        if self.stuck.get("comments") == "repeat":
+            return {"issue": {"comments": {
+                "pageInfo": {"hasNextPage": True, "endCursor": variables["after"]},
+                "nodes": page}}}
         return {"issue": {"comments": {
             "pageInfo": {"hasNextPage": end < len(stored), "endCursor": f"c{end}"},
             "nodes": page}}}
@@ -213,7 +247,16 @@ class NoLinear:
 
 
 @pytest.fixture
-def clean(monkeypatch):
+def waits(monkeypatch):
+    """Every wait the door's client makes before a second ask — recorded,
+    never slept."""
+    waited: list = []
+    monkeypatch.setattr(bureau_read, "_wait", waited.append)
+    return waited
+
+
+@pytest.fixture
+def clean(monkeypatch, waits):
     for name in DOOR_ENVS:
         monkeypatch.delenv(name, raising=False)
     bureau_read.reset_for_tests()
@@ -820,3 +863,289 @@ def test_linear_workflow_states_by_team_key_and_by_team_id(linear):
     door_reads.linear_workflow_states(team_id="team-uuid")
     query, variables = linear.sent[-1]
     assert variables == {"teamId": "team-uuid"} and "id: {eq: $teamId}" in query
+
+
+# ── a card's relations, read past a full page (review of PR #1536) ──────────
+
+
+def related(n: int, start: int = 500) -> list[dict]:
+    """`n` `related` inverse relations: they fill a card's relation page
+    without blocking it, as on the live board (`reconcile.INVERSE_PAGE`)."""
+    return [{"type": "related", "issue": {"identifier": f"DRE-{start + i}",
+                                          "state": {"name": "Todo"}}} for i in range(n)]
+
+
+def full_card(ident: str, lane: str, n: int, *, blocked_by: str | None = None) -> dict:
+    """A card holding `n` related links, then the one `blocks` relation naming
+    `blocked_by` past its first page."""
+    node = card(ident, lane)
+    tail = ([{"type": "blocks", "issue": {"identifier": blocked_by,
+                                          "state": {"name": "In Progress"}}}]
+            if blocked_by else [])
+    node["inverseRelations"]["nodes"] = related(n) + tail
+    return node
+
+
+def _topups(linear: FakeLinear) -> list[dict]:
+    return [v for q, v in linear.sent if "issue(id:" in q and "inverseRelations(" in q]
+
+
+def test_linear_cards_reads_a_full_relation_page_to_the_end(linear):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 30, blocked_by="DRE-1")
+    node = door_reads.linear_cards(["DRE-2"], relations=True)[0]
+    rels = node["inverseRelations"]
+    assert len(rels["nodes"]) == 31
+    assert rels["nodes"][-1]["issue"]["identifier"] == "DRE-1"
+    assert rels["pageInfo"]["hasNextPage"] is False
+    assert [v["after"] for v in _topups(linear)] == ["r20"]
+    assert "inverseRelations(first: 100" in [q for q, _v in linear.sent][-1]
+
+
+def test_linear_cards_leaves_a_card_whose_page_is_not_full_alone(linear):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 10, blocked_by="DRE-1")
+    node = door_reads.linear_cards(["DRE-2"], relations=True)[0]
+    assert len(node["inverseRelations"]["nodes"]) == 11
+    assert _topups(linear) == []
+
+
+def test_linear_cards_past_the_top_up_bound_stays_unknown(linear, capsys):
+    bound = door_reads.INVERSE_PAGE + door_reads.INVERSE_TOPUP_PAGES * door_reads.INVERSE_TOPUP_PAGE
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", bound + 5)
+    node = door_reads.linear_cards(["DRE-2"], relations=True)[0]
+    assert len(node["inverseRelations"]["nodes"]) == bound
+    assert node["inverseRelations"]["pageInfo"]["hasNextPage"] is True
+    assert len(_topups(linear)) == door_reads.INVERSE_TOPUP_PAGES
+    assert "inverse-relations: DRE-2 holds more than" in capsys.readouterr().err
+
+
+def test_linear_cards_whose_top_up_fails_stays_unknown(linear, capsys):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 30, blocked_by="DRE-1")
+    linear.refuse_topup = linear_ops.LinearError("boom")
+    node = door_reads.linear_cards(["DRE-2"], relations=True)[0]
+    assert node["inverseRelations"]["pageInfo"]["hasNextPage"] is True
+    err = capsys.readouterr().err
+    assert "could not read the rest of DRE-2's relations (boom)" in err
+
+
+def test_linear_cards_stops_topping_up_once_the_quota_refuses(linear, capsys):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 30)
+    linear.world["DRE-3"] = full_card("DRE-3", "Done", 30)
+    linear.refuse_topup = linear_ops.LinearRateLimited("quota spent")
+    nodes = door_reads.linear_cards(["DRE-2", "DRE-3"], relations=True)
+    assert [n["inverseRelations"]["pageInfo"]["hasNextPage"] for n in nodes] == [True, True]
+    assert len(_topups(linear)) == 1
+    assert "the quota is spent (quota spent)" in capsys.readouterr().err
+
+
+def test_linear_board_reads_a_full_relation_page_to_the_end(linear):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 30, blocked_by="DRE-1")
+    got = {n["identifier"]: n for n in door_reads.linear_board(["Queued"], relations=True)}
+    rels = got["DRE-2"]["inverseRelations"]
+    assert len(rels["nodes"]) == 31 and rels["pageInfo"]["hasNextPage"] is False
+    assert got["DRE-4"]["inverseRelations"]["pageInfo"]["hasNextPage"] is False
+    assert len(_topups(linear)) == 1
+
+
+def test_board_falling_back_hands_a_full_card_back_whole(door, linear, capsys):
+    """The critic's case: a card with more than 20 links, read on the
+    fallback, is not UNKNOWN to the dependency gates."""
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 30, blocked_by="DRE-1")
+    door.routes["/board"] = door.unknown("reread-pending")
+    got = {n["identifier"]: n for n in door_reads.board(["Queued"], scope="repo",
+                                                         max_age=120, relations=True)}
+    assert got["DRE-2"]["inverseRelations"]["pageInfo"]["hasNextPage"] is False
+    assert len(fallback_lines(capsys.readouterr().err)) == 1
+
+
+def test_linear_dependents_reads_a_dependents_relations_past_its_first_page(linear):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 25, blocked_by="DRE-1")
+    got = {n["identifier"]: n for n in door_reads.linear_dependents("DRE-1")}
+    assert sorted(got) == ["DRE-2", "DRE-3"]
+    assert any(r["type"] == "blocks" and r["issue"]["identifier"] == "DRE-1"
+               for r in got["DRE-2"]["inverseRelations"]["nodes"])
+
+
+def test_linear_dependents_whose_dependent_cannot_be_read_whole_raises(linear):
+    linear.world["DRE-2"] = full_card("DRE-2", "Queued", 25, blocked_by="DRE-1")
+    linear.refuse_topup = linear_ops.LinearError("boom")
+    with pytest.raises(linear_ops.LinearError, match="DRE-2's relations could not be read"):
+        door_reads.linear_dependents("DRE-1")
+
+
+# ── a partial list is never handed back as whole ────────────────────────────
+
+
+@pytest.mark.parametrize("stuck", ["missing", "repeat"])
+def test_linear_dependents_raises_when_its_relations_cannot_be_read_on(linear, stuck):
+    linear.stuck["relations"] = stuck
+    with pytest.raises(linear_ops.LinearError, match="claim another page"):
+        door_reads.linear_dependents("DRE-1")
+
+
+@pytest.mark.parametrize("stuck", ["missing", "repeat"])
+def test_linear_cards_all_says_a_thread_it_cannot_read_on_is_not_whole(linear, stuck,
+                                                                        capsys):
+    linear.world["DRE-1"] = card("DRE-1", "Queued", comments=[f"c{i}" for i in range(250)])
+    linear.stuck["comments"] = stuck
+    node = door_reads.linear_cards(["DRE-1"], comments="all")[0]
+    assert node["comments"]["pageInfo"]["hasNextPage"] is True
+    assert "comments: DRE-1 claims another page with cursor" in capsys.readouterr().err
+
+
+# ── arguments are checked before anything is asked ──────────────────────────
+
+
+@pytest.mark.parametrize("call", [
+    lambda: door_reads.linear_board(["Queued"], comments="all"),
+    lambda: door_reads.linear_board(["Queued"], comments=0),
+    lambda: door_reads.linear_board(["Queued"], comments=True),
+    lambda: door_reads.linear_cards(["DRE-1"], comments="some"),
+    lambda: door_reads.linear_board([]),
+    lambda: door_reads.linear_search(["door"], first=0),
+    lambda: door_reads.linear_search(["door"], first=bureau_read.SEARCH_FIRST_MAX + 1),
+    lambda: door_reads.linear_search(["door"], first=True),
+], ids=["board-all", "board-zero", "board-bool", "cards-word", "board-no-lanes",
+        "search-zero", "search-past-max", "search-bool"])
+def test_a_copy_refuses_an_argument_it_does_not_take(call, no_linear):
+    with pytest.raises(ValueError):
+        call()
+    assert no_linear.sent == []
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+@pytest.mark.parametrize("call", [
+    lambda: door_reads.board(["Queued"], scope="repo", max_age=60, comments="all"),
+    lambda: door_reads.board(["Queued"], scope="team", max_age=60),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments=0),
+    lambda: door_reads.search(["door"], scope="team"),
+    lambda: door_reads.search(["door"], first=0),
+], ids=["board-all", "board-scope", "cards-zero", "search-scope", "search-first"])
+def test_a_door_first_read_refuses_a_bad_argument_before_asking_anyone(
+        call, mode, clean, no_linear, monkeypatch, capsys):
+    issuer, door = _door(monkeypatch, mode=mode)
+    try:
+        with pytest.raises(ValueError):
+            call()
+        assert door.requests == []
+    finally:
+        door.__exit__(None, None, None)
+        issuer.__exit__(None, None, None)
+    assert no_linear.sent == []
+    assert fallback_lines(capsys.readouterr().err) == []
+
+
+# ── `cards` asks once more, as `card_via_door` does (DRE-9250) ──────────────
+
+
+def stamped(door: FakeDoor, *stamps: str) -> None:
+    """`/cards` answers as of each of `stamps` in turn, then as the door would."""
+    queue = list(stamps)
+
+    def answer(endpoint, query, _headers):
+        route = door.routes.pop("/cards")
+        try:
+            status, body = door.answer(endpoint, query)
+        finally:
+            door.routes["/cards"] = route
+        if queue:
+            body["freshness"]["as_of"] = queue.pop(0)
+        return status, body
+    door.routes["/cards"] = answer
+
+
+def test_cards_asks_an_answer_behind_its_floor_once_more_and_takes_it(door, no_linear,
+                                                                      waits, capsys):
+    stamped(door, DOOR_AS_OF, AFTER_THE_ANSWER)
+    got = door_reads.cards(["DRE-1"], max_age=60, seen_after=AFTER_THE_ANSWER)
+    assert [n["identifier"] for n in got] == ["DRE-1"]
+    assert len(door.asked("/cards")) == 2
+    assert waits == [5 + bureau_read.ASK_AGAIN_SLACK_SECONDS]
+    err = capsys.readouterr().err
+    assert fallback_lines(err) == []
+    assert "read-door: asked again read=cards reason=older-than-needed" in err
+
+
+def test_cards_whose_second_answer_is_still_behind_reads_the_copy_once(door, linear,
+                                                                      capsys):
+    stamped(door, DOOR_AS_OF, DOOR_AS_OF)
+    door_reads.cards(["DRE-1"], max_age=60, seen_after=AFTER_THE_ANSWER)
+    assert len(door.asked("/cards")) == 2
+    assert linear.sent
+    lines = fallback_lines(capsys.readouterr().err)
+    assert len(lines) == 1 and lines[0].endswith(" read=cards reason=older-than-needed")
+
+
+def test_cards_raises_a_skip_on_the_second_ask(door, no_linear, capsys):
+    hold = door.unknown(bureau_read.LINEAR_HOLD)
+    stamped(door, DOOR_AS_OF)
+
+    def second(endpoint, query, headers, first=door.routes["/cards"]):
+        if len(door.asked("/cards")) < 2:
+            return first(endpoint, query, headers)
+        return hold
+    door.routes["/cards"] = second
+    with pytest.raises(bureau_read.ReadUnknown) as raised:
+        door_reads.cards(["DRE-1"], max_age=60, seen_after=AFTER_THE_ANSWER)
+    assert raised.value.skip
+    assert no_linear.sent == []
+
+
+def test_card_via_door_and_cards_share_one_floor_path():
+    """One copy of the floor and its second ask, not two (DRE-9250)."""
+    source = inspect.getsource(door_reads._door_cards)
+    assert "linear_ops._cards_via_door(" in source
+    for private in ("_card_floor", "may_ask_again", "_card_asked_again", "_instant"):
+        assert f"linear_ops.{private}" not in source and f"bureau_read.{private}" not in source
+    assert "_cards_via_door(" in inspect.getsource(linear_ops.card_via_door)
+
+
+# ── `cards` hands back the order asked ──────────────────────────────────────
+
+
+def test_cards_hands_the_doors_nodes_back_in_the_order_asked(door, no_linear):
+    def reversed_cards(endpoint, query, _headers):
+        route = door.routes.pop("/cards")
+        try:
+            status, body = door.answer(endpoint, query)
+        finally:
+            door.routes["/cards"] = route
+        body["issues"]["nodes"].reverse()
+        return status, body
+    door.routes["/cards"] = reversed_cards
+    got = door_reads.cards(["DRE-2", "DRE-1", "DRE-3"], max_age=60)
+    assert [n["identifier"] for n in got] == ["DRE-2", "DRE-1", "DRE-3"]
+
+
+# ── `search`: the copy's scope, its keys, and its bound per request ─────────
+
+
+def test_search_falling_back_answers_for_the_whole_team_whatever_the_scope(door, linear):
+    """`linear_search` takes no scope: a repo-scoped search the door cannot
+    answer is answered for the team, which the caller filters, as `board`."""
+    linear.world["DRE-7"] = card("DRE-7", "Queued", labels=["repo:portico"],
+                                 title="A door elsewhere")
+    door.unknown_terms.add("door")
+    got = door_reads.search(["door"], scope="repo")
+    assert "DRE-7" in [n["identifier"] for n in got["door"]]
+    assert door.asked("/search")[0]["query"]["scope"] == "repo"
+    assert "scope" not in linear.sent[0][0]
+
+
+def test_search_answers_under_the_terms_stripped_each_once(clean, linear):
+    got = door_reads.search([" door ", "door", "work"])
+    assert list(got) == ["door", "work"]
+
+
+def test_linear_search_sends_at_most_its_bound_of_terms_per_request(linear):
+    terms = [f"term {i}" for i in range(2 * door_reads.SEARCH_TERMS_PER_REQUEST + 3)]
+    got = door_reads.linear_search(terms)
+    assert list(got) == terms
+    counts = [q.count("searchIssues(") for q, _v in linear.sent]
+    assert counts == [door_reads.SEARCH_TERMS_PER_REQUEST,
+                      door_reads.SEARCH_TERMS_PER_REQUEST, 3]
+    assert door_reads.SEARCH_TERMS_PER_REQUEST == 12
+
+
+def test_linear_workflow_states_reads_the_modules_team_by_default():
+    default = inspect.signature(door_reads.linear_workflow_states).parameters["team_key"]
+    assert default.default is door_reads.TEAM_KEY
