@@ -387,5 +387,645 @@ class CriticReachabilityTest(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# DRE-9525: the level proved from the pull request's own diff when the commit
+# names no update type. The fixtures are the card's, copied as written: the
+# changed lines are the real pull requests' (2026-12-01); paths, directories
+# and context lines the card marks as stand-ins.
+# ---------------------------------------------------------------------------
+
+def message_commit(message: str) -> dict:
+    return {"sha": "f" * 40, "commit": {"message": message}}
+
+
+def requirement_message(package: str, old: str, new: str, directory: str,
+                        name: str, version: str, url: str) -> str:
+    where = f" in {directory}" if directory else ""
+    return (
+        f"chore(deps): update {package} requirement from {old} to {new}{where}\n"
+        "\n"
+        f"Updates the requirements on [{package}]({url}) to permit the latest version.\n"
+        "\n"
+        "---\n"
+        "updated-dependencies:\n"
+        f"- dependency-name: {name}\n"
+        f"  dependency-version: {version}\n"
+        "  dependency-type: direct:production\n"
+        "...\n"
+        "\n"
+        "Signed-off-by: dependabot[bot] <support@github.com>"
+    )
+
+
+def docker_message(directory: str, count: int) -> str:
+    updates = "1 update" if count == 1 else f"{count} updates"
+    return (
+        f"chore(deps): bump python from 3.14-slim to 3.15-slim in {directory} in the docker group\n"
+        "\n"
+        f"Bumps the docker group in {directory} with {updates}: python.\n"
+        "\n"
+        "---\n"
+        "updated-dependencies:\n"
+        "- dependency-name: python\n"
+        "  dependency-version: 3.15-slim\n"
+        "  dependency-type: direct:production\n"
+        "  dependency-group: docker\n"
+        "...\n"
+        "\n"
+        "Signed-off-by: dependabot[bot] <support@github.com>"
+    )
+
+
+def changed_file(filename: str, patch: str) -> dict:
+    return {"filename": filename, "status": "modified", "patch": patch}
+
+
+DOCKER_PATCH_4773 = (
+    "@@ -1,3 +1,3 @@\n"
+    "-FROM python:3.14-slim\n"
+    "+FROM python:3.15-slim\n"
+    " \n"
+    " WORKDIR /app"
+)
+
+FIXTURES = {
+    "4777": {
+        "branch": "dependabot/pip/console/backend/psycopg-binary-gte-3.3.9",
+        "commits": [message_commit(requirement_message(
+            "psycopg", ">=3.3.6", ">=3.3.9", "/console/backend",
+            "psycopg[binary]", "3.3.9", "https://github.com/psycopg/psycopg"))],
+        "files": [changed_file("console/backend/requirements.txt", (
+            "@@ -1,4 +1,4 @@\n"
+            " fastapi>=0.115\n"
+            "-psycopg[binary]>=3.3.6\n"
+            "+psycopg[binary]>=3.3.9\n"
+            " pydantic>=2.9,<3\n"
+            " uvicorn>=0.32"))],
+        "proved": ["proved from the diff: psycopg[binary] >=3.3.6 → >=3.3.9"],
+    },
+    "4779": {
+        "branch": "dependabot/pip/infra/boto3-gte-1.44.13-and-lt-2",
+        "commits": [message_commit(requirement_message(
+            "boto3", ">=1.43.121,<2", ">=1.44.13,<2", "/infra",
+            "boto3", "1.44.13", "https://github.com/boto/boto3"))],
+        "files": [changed_file("infra/requirements.txt", (
+            "@@ -1,3 +1,3 @@\n"
+            "-boto3>=1.43.121,<2\n"
+            "+boto3>=1.44.13,<2\n"
+            " click>=8.1\n"
+            " pyyaml>=6.0"))],
+        "proved": ["proved from the diff: boto3 >=1.43.121,<2 → >=1.44.13,<2"],
+    },
+    "4780": {
+        "branch": "dependabot/pip/e2e/playwright-gte-1.65.2-and-lt-2",
+        "commits": [message_commit(requirement_message(
+            "playwright", "<2,>=1.64.1", ">=1.65.2,<2", "/e2e",
+            "playwright", "1.65.2", "https://github.com/microsoft/playwright-python"))],
+        "files": [changed_file("e2e/requirements.txt", (
+            "@@ -1,3 +1,3 @@\n"
+            "-playwright<2,>=1.64.1\n"
+            "+playwright>=1.65.2,<2\n"
+            " pytest>=8.3\n"
+            " pytest-playwright>=0.6"))],
+        "proved": ["proved from the diff: playwright <2,>=1.64.1 → >=1.65.2,<2"],
+    },
+    "4781": {
+        "branch": "dependabot/pip/console/backend/sqlalchemy-gte-2.1.9-and-lt-3",
+        "commits": [message_commit(requirement_message(
+            "sqlalchemy", ">=2.1.6,<3", ">=2.1.9,<3", "/console/backend",
+            "sqlalchemy", "2.1.9", "https://github.com/sqlalchemy/sqlalchemy"))],
+        "files": [changed_file("console/backend/requirements.txt", (
+            "@@ -3,4 +3,4 @@ psycopg[binary]>=3.3.9\n"
+            " pydantic>=2.9,<3\n"
+            "-SQLAlchemy>=2.1.6,<3\n"
+            "+SQLAlchemy>=2.1.9,<3\n"
+            " uvicorn>=0.32"))],
+        "proved": ["proved from the diff: SQLAlchemy >=2.1.6,<3 → >=2.1.9,<3"],
+    },
+    "4772": {
+        "branch": "dependabot/docker/console/backend/docker-a1b2c3d4e5",
+        "commits": [message_commit(docker_message("/console/backend", 1))],
+        "files": [changed_file("console/backend/Dockerfile", (
+            "@@ -1,4 +1,4 @@\n"
+            "-FROM python:3.14-slim\n"
+            "+FROM python:3.15-slim\n"
+            " \n"
+            " WORKDIR /app\n"
+            " COPY requirements.txt ."))],
+        "proved": ["proved from the diff: python 3.14-slim → 3.15-slim"],
+    },
+    "4773": {
+        "branch": "dependabot/docker/docker/docker-f6e7d8c9b0",
+        "commits": [message_commit(docker_message("/docker", 3))],
+        "files": [changed_file(f"docker/{name}.Dockerfile", DOCKER_PATCH_4773)
+                  for name in ("api", "worker", "migrate")],
+        "proved": ["proved from the diff: python 3.14-slim → 3.15-slim"] * 3,
+    },
+    "foundry-207": {
+        "branch": "dependabot/pip/sentry-sdk-gte-2.40-and-lt-4",
+        "commits": [message_commit(requirement_message(
+            "sentry-sdk", "<3,>=2.40", ">=2.40,<4", "",
+            "sentry-sdk", "3.0.0", "https://github.com/getsentry/sentry-python"))],
+        "files": [changed_file("pyproject.toml", (
+            '@@ -8,7 +8,7 @@ requires-python = ">=3.12"\n'
+            " dependencies = [\n"
+            '     "httpx>=0.27,<1",\n'
+            '     "pydantic>=2.9,<3",\n'
+            '-    "sentry-sdk>=2.40,<3",\n'
+            '+    "sentry-sdk>=2.40,<4",\n'
+            " ]"))],
+    },
+    "4775": {
+        "branch": "dependabot/npm_and_yarn/infra/infra-npm-minor-patch-0a1b2c3d4e",
+        "commits": [message_commit(
+            "chore(deps): bump the infra-npm-minor-patch group in /infra with 2 updates\n"
+            "\n"
+            "Bumps the infra-npm-minor-patch group in /infra with 2 updates: aws-cdk-lib and constructs.\n"
+            "\n"
+            "---\n"
+            "updated-dependencies:\n"
+            "- dependency-name: aws-cdk-lib\n"
+            "  dependency-version: 2.180.0\n"
+            "  dependency-type: direct:production\n"
+            "  update-type: version-update:semver-minor\n"
+            "  dependency-group: infra-npm-minor-patch\n"
+            "- dependency-name: constructs\n"
+            "  dependency-version: 10.5.0\n"
+            "  dependency-type: direct:production\n"
+            "  update-type: version-update:semver-minor\n"
+            "  dependency-group: infra-npm-minor-patch\n"
+            "...\n"
+            "\n"
+            "Signed-off-by: dependabot[bot] <support@github.com>")],
+        "files": [changed_file("infra/package.json", (
+            "@@ -10,8 +10,8 @@\n"
+            '   "dependencies": {\n'
+            '-    "aws-cdk-lib": "^2.170.0",\n'
+            '-    "constructs": "^10.4.2"\n'
+            '+    "aws-cdk-lib": "^2.180.0",\n'
+            '+    "constructs": "^10.5.0"\n'
+            "   }"))],
+    },
+}
+
+SAME_MAJOR = ("4777", "4779", "4780", "4781")
+IMAGE_TAGS = ("4772", "4773")
+
+
+def fixture(key: str) -> dict:
+    """A deep copy, so a test that edits one cannot leak into another."""
+    return json.loads(json.dumps(FIXTURES[key]))
+
+
+def with_patch(key: str, patch: str, filename=None) -> dict:
+    """The fixture's one file, its patch replaced — how the card builds its
+    made-up cases."""
+    fx = fixture(key)
+    fx["files"][0]["patch"] = patch
+    if filename:
+        fx["files"][0]["filename"] = filename
+    return fx
+
+
+def requirement_pair(old: str, new: str, filename="infra/requirements.txt") -> dict:
+    return with_patch("4779", f"@@ -1,2 +1,2 @@\n-{old}\n+{new}\n click>=8.1",
+                      filename)
+
+
+def image_pair(old: str, new: str) -> dict:
+    return with_patch("4772", f"@@ -1,2 +1,2 @@\n-FROM {old}\n+FROM {new}\n WORKDIR /app")
+
+
+def judge(fx: dict, author=DEPENDABOT, files="fixture"):
+    return merge_gate.evaluate_dependabot(
+        fx["branch"], author, fx["commits"],
+        fx["files"] if files == "fixture" else files)
+
+
+def gate(fx: dict, comments=None, files="fixture", author=DEPENDABOT):
+    return merge_gate.decide(
+        HEAD, QA_LOGIN, GREEN_CI, APPROVE if comments is None else comments,
+        frozenset(), "ahead",
+        head_branch=fx["branch"], pr_author=author, pr_commits=fx["commits"],
+        pr_files=fx["files"] if files == "fixture" else files,
+    )
+
+
+class SameMajorProvedFromTheDiffTest(unittest.TestCase):
+    """#4777, #4779, #4780 and #4781: a requirement range whose lowest major
+    and admitted majors are unchanged is proved, condition D does not block,
+    and the proof rides every later decision's notes into the run log."""
+
+    def test_evaluate_dependabot_proves_each_from_the_diff(self):
+        for key in SAME_MAJOR:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                blocked, notes = judge(fx)
+                self.assertIsNone(blocked, blocked and blocked.reason)
+                self.assertEqual(notes, fx["proved"])
+
+    def test_each_merges_with_green_checks_and_a_bound_approve(self):
+        for key in SAME_MAJOR:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                d = gate(fx)
+                self.assertEqual(d.action, "merge", d.reason)
+                self.assertEqual(d.notes[:len(fx["proved"])], fx["proved"])
+
+    def test_without_the_files_each_still_waits_for_a_person(self):
+        # The argument absent is today's behavior, exactly.
+        for key in SAME_MAJOR:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                blocked, notes = judge(fx, files=None)
+                self.assertEqual(blocked.action, "human")
+                self.assertIn("no machine-readable update-type", blocked.reason)
+                self.assertEqual(notes, [])
+                self.assertEqual(gate(fx, files=None).action, "human")
+
+    def test_the_proof_leads_a_checks_wait_too(self):
+        fx = fixture("4779")
+        d = merge_gate.decide(
+            HEAD, QA_LOGIN, RED_CI, APPROVE, frozenset(), "ahead",
+            head_branch=fx["branch"], pr_author=DEPENDABOT,
+            pr_commits=fx["commits"], pr_files=fx["files"])
+        self.assertEqual(d.action, "wait", d.reason)
+        self.assertEqual(d.notes, fx["proved"])
+
+    def test_the_proof_comes_ahead_of_the_finished_check_notes(self):
+        fx = fixture("4779")
+        lagging = [{"name": "unit", "status": "in_progress",
+                    "conclusion": "success",
+                    "completed_at": "2026-12-01T15:39:00Z",
+                    "check_suite": {"id": 7}}]
+        runs = [{"id": 70, "name": "CI", "path": ".github/workflows/ci.yml",
+                 "event": "pull_request", "status": "completed",
+                 "check_suite_id": 7}]
+        d = merge_gate.decide(
+            HEAD, QA_LOGIN, lagging, APPROVE, frozenset(), "ahead",
+            head_branch=fx["branch"], pr_author=DEPENDABOT,
+            pr_commits=fx["commits"], pr_files=fx["files"],
+            workflow_runs=runs)
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertEqual(d.notes[0], fx["proved"][0])
+        self.assertIn('check "unit" read as finished', d.notes[1])
+
+
+class ImageTagProvedFromTheDiffTest(unittest.TestCase):
+    """#4772 and #4773: `python:3.14-slim` → `python:3.15-slim` is the same
+    major, so condition D does not hold it — the critic's REQUEST_CHANGES
+    does, and the proof is still in that decision's notes."""
+
+    def test_one_proof_line_per_from_line(self):
+        for key in IMAGE_TAGS:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                blocked, notes = judge(fx)
+                self.assertIsNone(blocked, blocked and blocked.reason)
+                self.assertEqual(notes, fx["proved"])
+        self.assertEqual(len(FIXTURES["4773"]["proved"]), 3)
+
+    def test_the_critics_request_changes_still_holds_it(self):
+        for key in IMAGE_TAGS:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                d = gate(fx, comments=REQUEST_CHANGES)
+                self.assertNotIn(d.action, ("merge", "human"), d.reason)
+                self.assertEqual(d.action, "hold", d.reason)
+                self.assertEqual(d.notes[:len(fx["proved"])], fx["proved"])
+
+
+class MajorOrUnreadableFromTheDiffTest(unittest.TestCase):
+    """Anything that crosses or newly admits a major, and anything the gate
+    cannot pair, is a person's call — and the reason says which line."""
+
+    def assertHuman(self, fx, *named):
+        blocked, notes = judge(fx)
+        self.assertIsNotNone(blocked, "condition D proved it")
+        self.assertEqual(blocked.action, "human", blocked.reason)
+        self.assertIn("waiting for human merge", blocked.reason)
+        for text in named:
+            self.assertIn(text, blocked.reason)
+        self.assertEqual(notes, [])
+        self.assertEqual(gate(fx).action, "human")
+        return blocked
+
+    def test_foundry_207_newly_admits_a_major(self):
+        self.assertHuman(fixture("foundry-207"), "sentry-sdk", "<3", "<4")
+
+    def test_a_lower_bound_that_crosses_a_major(self):
+        self.assertHuman(requirement_pair("pydantic>=2.9,<3", "pydantic>=3.0,<4"),
+                         "pydantic", ">=2.9,<3", ">=3.0,<4")
+
+    def test_an_upper_bound_removed(self):
+        self.assertHuman(requirement_pair("sentry-sdk>=2.40,<3", "sentry-sdk>=2.40"),
+                         "sentry-sdk", ">=2.40,<3", ">=2.40")
+
+    def test_the_swapped_4779_is_still_the_same_major(self):
+        # The card's example edit: the `-`/`+` lines of #4779 swapped is a
+        # downgrade inside major 1, and nothing about it crosses a major.
+        fx = requirement_pair("boto3>=1.44.13,<2", "boto3>=1.43.121,<2")
+        blocked, notes = judge(fx)
+        self.assertIsNone(blocked, blocked and blocked.reason)
+        self.assertEqual(notes, ["proved from the diff: boto3 >=1.44.13,<2 → >=1.43.121,<2"])
+
+    def test_an_image_whose_first_number_changes(self):
+        self.assertHuman(image_pair("node:22-alpine", "node:24-alpine"),
+                         "node", "22-alpine", "24-alpine")
+
+    def test_an_image_whose_suffix_changes(self):
+        self.assertHuman(image_pair("python:3.14-slim", "python:3.14-alpine"),
+                         "python", "3.14-slim", "3.14-alpine")
+
+    def test_an_image_tag_that_is_not_numeric(self):
+        self.assertHuman(image_pair("python:3.14-slim", "python:latest"),
+                         "python", "latest")
+
+    def test_an_image_pinned_by_digest(self):
+        self.assertHuman(image_pair("python:3.14-slim",
+                                    "python:3.15-slim@sha256:" + "ab" * 32),
+                         "python")
+
+    def test_a_different_image(self):
+        self.assertHuman(image_pair("python:3.14-slim", "pypy:3.15-slim"),
+                         "console/backend/Dockerfile")
+
+    def test_a_different_package(self):
+        self.assertHuman(requirement_pair("boto3>=1.43.121,<2", "botocore>=1.44.13,<2"),
+                         "infra/requirements.txt", "boto3")
+
+    def test_different_extras(self):
+        self.assertHuman(requirement_pair("psycopg[binary]>=3.3.6", "psycopg[c]>=3.3.9"),
+                         "infra/requirements.txt", "psycopg")
+
+    def test_one_pair_and_one_unrelated_line(self):
+        fx = with_patch("4779", (
+            "@@ -1,3 +1,4 @@\n"
+            "-boto3>=1.43.121,<2\n"
+            "+boto3>=1.44.13,<2\n"
+            "+--extra-index-url https://example.invalid/simple\n"
+            " click>=8.1\n"
+            " pyyaml>=6.0"))
+        self.assertHuman(fx, "infra/requirements.txt",
+                         "--extra-index-url https://example.invalid/simple")
+
+    def test_one_pair_and_one_unpaired_requirement(self):
+        fx = with_patch("4779", (
+            "@@ -1,3 +1,4 @@\n"
+            "-boto3>=1.43.121,<2\n"
+            "+boto3>=1.44.13,<2\n"
+            "+requests>=2.32\n"
+            " click>=8.1"))
+        self.assertHuman(fx, "infra/requirements.txt", "requests>=2.32")
+
+    def test_an_unrelated_line_in_a_dockerfile(self):
+        fx = with_patch("4772", (
+            "@@ -1,4 +1,4 @@\n"
+            "-FROM python:3.14-slim\n"
+            "+FROM python:3.15-slim\n"
+            " \n"
+            "-WORKDIR /app\n"
+            "+WORKDIR /srv\n"
+            " COPY requirements.txt ."))
+        self.assertHuman(fx, "console/backend/Dockerfile", "WORKDIR /app")
+
+    def test_a_file_with_no_patch(self):
+        fx = fixture("4773")
+        del fx["files"][1]["patch"]
+        self.assertHuman(fx, "docker/worker.Dockerfile")
+
+    def test_a_file_the_gate_does_not_read(self):
+        # npm stays a person's call until one is seen with no level (card:
+        # not in this card), so #4775's diff stripped of its trailers is
+        # not proved.
+        fx = fixture("4775")
+        fx["commits"] = [message_commit(
+            fx["commits"][0]["commit"]["message"].replace(
+                "  update-type: version-update:semver-minor\n", ""))]
+        self.assertHuman(fx, "infra/package.json")
+
+
+class TheTrailerStillDecidesTest(unittest.TestCase):
+    """#4775, the control: judged by its update-type lines exactly as before,
+    with the files argument absent and present, and no diff proof either way."""
+
+    def test_the_control_answers_as_before(self):
+        fx = fixture("4775")
+        for files in (None, fx["files"], []):
+            with self.subTest(files=files):
+                blocked, notes = judge(fx, files=files)
+                self.assertIsNone(blocked)
+                self.assertEqual(notes, [])
+                d = gate(fx, files=files)
+                self.assertEqual(d.action, "merge", d.reason)
+                self.assertFalse(any("proved from the diff" in n for n in d.notes))
+
+    def test_a_major_trailer_is_not_rescued_by_a_same_major_diff(self):
+        fx = fixture("4779")
+        fx["commits"] = [dependabot_commit("major")]
+        blocked, notes = judge(fx)
+        self.assertEqual(blocked.action, "human")
+        self.assertIn("semver-major", blocked.reason)
+        self.assertEqual(notes, [])
+
+
+class UnreadableFilesWaitTest(unittest.TestCase):
+    """Files the gate was handed but cannot read are never `human` and never
+    a merge: the next wake reads them again."""
+
+    def test_no_files_waits(self):
+        for files in ([], [[]], [{"status": "modified"}], [{"filename": ""}]):
+            with self.subTest(files=files):
+                blocked, notes = judge(fixture("4779"), files=files)
+                self.assertEqual(blocked.action, "wait", blocked.reason)
+                self.assertEqual(notes, [])
+                self.assertEqual(gate(fixture("4779"), files=files).action, "wait")
+
+
+class NotDependabotNeverReadsTheFilesTest(unittest.TestCase):
+    """A dependabot-named branch another author opened is `human` as before,
+    and its files are never consulted."""
+
+    class Untouchable(list):
+        def __iter__(self):
+            raise AssertionError("the files were consulted")
+
+        def __len__(self):
+            raise AssertionError("the files were consulted")
+
+        def __bool__(self):
+            raise AssertionError("the files were consulted")
+
+    def test_the_author_decides_first(self):
+        fx = fixture("4779")
+        files = self.Untouchable(fx["files"])
+        for author in ("agent-bureau-bot[bot]", "someuser"):
+            with self.subTest(author=author):
+                blocked, notes = judge(fx, author=author, files=files)
+                self.assertEqual(blocked.action, "human")
+                self.assertIn("not dependabot[bot]", blocked.reason)
+                self.assertEqual(notes, [])
+
+    def test_an_agent_branch_ignores_them(self):
+        fx = fixture("foundry-207")
+        fx["branch"] = "agent/DRE-9525-x"
+        blocked, notes = judge(fx, author="agent-bureau-bot[bot]",
+                               files=self.Untouchable(fx["files"]))
+        self.assertIsNone(blocked)
+        self.assertEqual(notes, [])
+
+
+class DiffProofCliTest(unittest.TestCase):
+    """main() reads `--pr-files-file` through flatten_pages and prints the
+    proof as `note=` lines; a file it cannot read waits."""
+
+    def run_cli(self, fx, files_payload=None, files_raw=None, comments=None,
+                omit_files=False):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "cr.json").write_text(json.dumps({"check_runs": GREEN_CI}))
+            (td / "cm.json").write_text(json.dumps(APPROVE if comments is None else comments))
+            (td / "wr.json").write_text(json.dumps({"workflow_runs": []}))
+            (td / "cp.json").write_text(json.dumps({"status": "ahead"}))
+            (td / "pc.json").write_text(json.dumps(fx["commits"]))
+            argv = [
+                "--head-sha", HEAD, "--qa-login", QA_LOGIN,
+                "--check-runs-file", str(td / "cr.json"),
+                "--comments-file", str(td / "cm.json"),
+                "--workflow-runs-file", str(td / "wr.json"),
+                "--compare-file", str(td / "cp.json"),
+                "--head-branch", fx["branch"], "--pr-author", DEPENDABOT,
+                "--pr-commits-file", str(td / "pc.json"),
+            ]
+            if not omit_files:
+                pf = td / "pf.json"
+                if files_raw is not None:
+                    pf.write_text(files_raw)
+                elif files_payload is not None:
+                    pf.write_text(json.dumps(files_payload))
+                argv += ["--pr-files-file", str(pf)]
+            return subprocess.run([sys.executable, str(SCRIPT), *argv],
+                                  capture_output=True, text=True)
+
+    @staticmethod
+    def notes(stdout):
+        return [ln[len("note="):] for ln in stdout.splitlines() if ln.startswith("note=")]
+
+    @staticmethod
+    def decision(stdout):
+        return dict(ln.split("=", 1) for ln in stdout.splitlines()
+                    if ln.startswith(("decision=", "reason=")))
+
+    def test_each_same_major_pr_merges_with_its_proof_as_a_note(self):
+        for key in SAME_MAJOR:
+            with self.subTest(pr=key):
+                fx = fixture(key)
+                # `gh api --paginate --slurp` writes one array per page.
+                proc = self.run_cli(fx, files_payload=[fx["files"]])
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.decision(proc.stdout)["decision"], "merge", proc.stdout)
+                for line in fx["proved"]:
+                    self.assertIn(line, self.notes(proc.stdout))
+
+    def test_main_called_in_process_prints_the_note(self):
+        fx = fixture("4777")
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            paths = {}
+            for name, payload in (("cr", {"check_runs": GREEN_CI}), ("cm", APPROVE),
+                                  ("wr", {"workflow_runs": []}), ("cp", {"status": "ahead"}),
+                                  ("pc", fx["commits"]), ("pf", [fx["files"]])):
+                paths[name] = td / f"{name}.json"
+                paths[name].write_text(json.dumps(payload))
+            import contextlib
+            import io
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = merge_gate.main([
+                    "--head-sha", HEAD, "--qa-login", QA_LOGIN,
+                    "--check-runs-file", str(paths["cr"]),
+                    "--comments-file", str(paths["cm"]),
+                    "--workflow-runs-file", str(paths["wr"]),
+                    "--compare-file", str(paths["cp"]),
+                    "--head-branch", fx["branch"], "--pr-author", DEPENDABOT,
+                    "--pr-commits-file", str(paths["pc"]),
+                    "--pr-files-file", str(paths["pf"]),
+                ])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"note={fx['proved'][0]}", out.getvalue().splitlines())
+        self.assertIn("decision=merge", out.getvalue().splitlines())
+
+    def test_a_flat_list_reads_too(self):
+        fx = fixture("4779")
+        proc = self.run_cli(fx, files_payload=fx["files"])
+        self.assertEqual(self.decision(proc.stdout)["decision"], "merge", proc.stdout)
+
+    def test_omitting_the_argument_is_todays_human(self):
+        proc = self.run_cli(fixture("4779"), omit_files=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.decision(proc.stdout)["decision"], "human")
+        self.assertEqual(self.notes(proc.stdout), [])
+
+    def test_unreadable_files_wait(self):
+        cases = {"missing": dict(), "not json": dict(files_raw="<html>"),
+                 "empty": dict(files_payload=[]), "an object": dict(files_payload={})}
+        for label, kwargs in cases.items():
+            with self.subTest(case=label):
+                proc = self.run_cli(fixture("4779"), **kwargs)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.decision(proc.stdout)["decision"], "wait", proc.stdout)
+
+
+class EvaluateAndMergeReadsTheFilesTest(unittest.TestCase):
+    """evaluate_and_merge.sh reads `pulls/<n>/files` on a dependabot/* branch
+    only, every page, and hands the file to the gate."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import test_merge_gate_one_read as one_read
+        cls.one_read = one_read
+
+    def files_reads(self, run):
+        return [c for c in run.calls if c[:1] == ["api"]
+                and any(f"/pulls/{self.one_read.PR}/files" in a for a in c)]
+
+    def test_an_agent_branch_never_reads_the_files(self):
+        run = self.one_read.run_gate(self.one_read.green_fixture())
+        self.assertEqual(run.decision(), "merge", run.explain())
+        self.assertEqual(self.files_reads(run), [], run.explain())
+
+    def test_a_dependabot_branch_reads_every_page_and_passes_it_through(self):
+        # No update-type line: today's answer is `human`. The stub answers
+        # the files read with `{}`, which is not a files record, so the
+        # gate — handed the file — waits instead. That is the pass-through.
+        fx = fixture("4779")
+        run = self.one_read.run_gate({
+            "view": self.one_read.view(headRefName=fx["branch"],
+                                       author={"is_bot": True, "login": "app/dependabot"}),
+            "check_runs": self.one_read.GREEN_CI,
+            "workflow_runs": [self.one_read.CI_RUN_DONE],
+            "pr_commits": fx["commits"],
+        })
+        reads = self.files_reads(run)
+        self.assertEqual(len(reads), 1, run.explain())
+        self.assertIn("--paginate", reads[0])
+        self.assertIn("--slurp", reads[0])
+        self.assertIn(f"repos/{self.one_read.REPO}/pulls/{self.one_read.PR}/files?per_page=100",
+                      reads[0])
+        self.assertEqual(run.decision(), "wait", run.explain())
+        self.assertEqual(run.merges, [])
+
+    def test_the_read_sits_inside_the_dependabot_case_and_falls_back_to_empty(self):
+        text = (ROOT / "scripts" / "evaluate_and_merge.sh").read_text()
+        read = text.find('pulls/$PR/files?per_page=100')
+        self.assertGreater(read, -1)
+        guard = text.rfind("dependabot/*)", 0, read)
+        self.assertGreater(guard, -1, "the files read is not inside a dependabot/* case")
+        self.assertNotIn("esac", text[guard:read])
+        self.assertIn("|| echo '[]' > /tmp/pr-files.json", text[read:read + 300])
+        self.assertIn("--pr-files-file /tmp/pr-files.json", text)
+
+
 if __name__ == "__main__":
     unittest.main()

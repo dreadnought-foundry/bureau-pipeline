@@ -158,7 +158,10 @@ set -e
 #   minor and patch bumps only. The author is compared in REST's spelling,
 #   the literal `dependabot[bot]`; since Stage 2 #19 it comes from the one
 #   `gh pr view`, whose `app/<slug>` rendering of a bot is spelled back to
-#   `<slug>[bot]`. The semver level is the update-type trailer in the commits. An unreadable
+#   `<slug>[bot]`. The semver level is the update-type trailer in the commits,
+#   or, when the commits carry none, the pull request's own diff: on a
+#   dependabot/* branch the gate reads `pulls/<n>/files` and proves each
+#   requirement or image tag stays inside its major (DRE-9525). An unreadable
 #   record leaves the gate waiting. A major or an unprovable level is `human`:
 #   one note, never a merge. The fix agent is never sent to a Dependabot
 #   conflict; Dependabot rebases its own.
@@ -577,6 +580,16 @@ gh api --paginate --slurp \
 # A blip is an empty record, and the gate waits on it (DRE-2039).
 gh api "repos/$REPO_FULL/pulls/$PR/commits?per_page=100" > /tmp/pr-commits.json 2>/dev/null \
   || echo '[]' > /tmp/pr-commits.json
+# A Dependabot pull request's changed files, every page, for condition D's
+# second source; read on dependabot/* only. A blip is `[]`, waited on (DRE-9525).
+FILES_ARGS=()
+case "$BRANCH" in
+  dependabot/*)
+    gh api --paginate --slurp "repos/$REPO_FULL/pulls/$PR/files?per_page=100" \
+      > /tmp/pr-files.json 2>/dev/null \
+      || echo '[]' > /tmp/pr-files.json
+    FILES_ARGS=(--pr-files-file /tmp/pr-files.json) ;;
+esac
 # The default branch, for condition B; a failed read is empty and holds (DRE-8503).
 DEFAULT_BRANCH=$(gh api "repos/$REPO_FULL" --jq .default_branch 2>/dev/null || true)
 # The workflow's own token; an unreadable lane is written in and waited on (DRE-4486).
@@ -620,6 +633,7 @@ gate_decision() {
     --proof-record-file /tmp/proof-record.json \
     --base-ref "$BASE" \
     --default-branch "$DEFAULT_BRANCH" \
+    ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
     ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"}
 }
 gate_decision | tee /tmp/gate-decision
