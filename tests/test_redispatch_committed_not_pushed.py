@@ -312,6 +312,16 @@ class CommittedNotPushedSweepTest(unittest.TestCase):
             comment(WORKER_BOT, "🔧 Fix attempt 3 pushed — CI re-running.", 5)]
         self.assertEqual(self.sweep([pr_payload(moved)])[0], [])
 
+    def test_the_verify_rerun_receipt_does_not_mask_the_marker(self):
+        # DRE-9529: the sweep's Verify re-run receipt is a worker-bot comment
+        # but not the fix loop's word, so the lost push is still restarted.
+        receipt = (f"🔁 {reconcile.VERIFY_NO_VERDICT_RERUN_KEY} @{HEAD}: the "
+                   "Verify run 1 ended at 11:49 PT without posting a verdict")
+        thread = DRE_4883 + [comment(WORKER_BOT, receipt, 35)]
+        calls, _, _ = self.sweep([pr_payload(thread)])
+        self.assertEqual(len(calls), 1, f"expected one dispatch, got {calls}")
+        self.assertIn(reconcile.fix_workflow(), calls[0])
+
     # ------------------------------------------------------ the six negatives
 
     def test_a_dirty_pr_does_not_dispatch(self):

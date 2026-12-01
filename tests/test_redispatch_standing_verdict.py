@@ -221,6 +221,17 @@ class StandingVerdictSweepTest(unittest.TestCase):
         ]
         self.assertEqual(self.sweep([pr_payload(thread)])[0], [])
 
+    def test_the_verify_rerun_receipt_is_not_the_loop_moving(self):
+        # DRE-9529: the sweep's Verify re-run receipt is a worker-bot comment
+        # newer than the verdict, but it says nothing about the fix loop, so
+        # a lost fix dispatch is still re-dispatched.
+        receipt = (f"🔁 {reconcile.VERIFY_NO_VERDICT_RERUN_KEY} @{HEAD}: the "
+                   "Verify run 1 ended at 11:49 PT without posting a verdict")
+        thread = STANDING + [comment(WORKER_BOT, receipt, 30)]
+        calls, notes, _ = self.sweep([pr_payload(thread)])
+        self.assertEqual(len(calls), 1, f"expected one dispatch, got {calls}")
+        self.assertEqual(len(notes), 1)
+
     def test_a_dirty_pr_does_not_dispatch(self):
         # unstick_conflicts owns conflicted PRs.
         self.assertEqual(

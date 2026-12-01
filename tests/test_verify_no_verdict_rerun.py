@@ -166,6 +166,7 @@ class GitHub:
         self.reruns: list[list] = []
         self.notes: list[tuple[int, str]] = []
         self.refuse: set[str] = set()
+        self.refuse_notes = False
         self.calls: list[list] = []
 
     def run(self, argv, **_kw):
@@ -200,6 +201,8 @@ class GitHub:
             self.reruns.append(args)
             return ok
         if args[:2] == ["pr", "comment"]:
+            if self.refuse_notes:
+                return refused("HTTP 403: API rate limit exceeded")
             number, body = int(args[2]), args[args.index("--body") + 1]
             self.notes.append((number, body))
             for pr in self.prs:
@@ -529,6 +532,54 @@ class TestRefusedAndPaced:
         deferred = [line for line in lines if "deferred" in line]
         assert len(deferred) == 1 and "1 " in deferred[0], lines
 
+    def test_a_refused_rerun_inside_the_cap_is_counted_as_waiting(self, capsys):
+        # A refused re-run spent a slot and re-ran nothing, so two pull
+        # requests wait for the next sweep, not one.
+        cases = [Case(**{**vars(PR_4789), "number": n, "head": f"{n:040d}",
+                         "run": 46728798000 + n, "job": 8000 + n,
+                         "branch": f"agent/DRE-{n}-widget"})
+                 for n in (4801, 4789, 4795, 4784)]
+        github = GitHub(*cases)
+        github.refuse = {str(46728798000 + 4789)}
+        lines = _pass(github, _pt(13, 30), capsys)
+        assert [r[2] for r in github.reruns] == [
+            str(46728798000 + n) for n in (4784, 4795)]
+        deferred = [line for line in lines if "deferred" in line]
+        assert len(deferred) == 1 and ": 2 eligible" in deferred[0], lines
+
+
+class TestAReceiptThatDidNotPost:
+    """The receipt is the once-per-head count. When GitHub refuses it, the
+    run's own attempt number bounds the repeat: a run past the medic's
+    attempts was re-run beyond them already, and is not re-run again."""
+
+    def test_the_refused_post_is_recorded(self):
+        github = GitHub(PR_4789)
+        github.refuse_notes = True
+        _pass(github, _pt(12, 50))
+        assert github.reruns == [_rerun(PR_4789)]
+        assert any(f"#{PR_4789.number}" in f for f in reconcile._write_failures)
+
+    def test_the_next_pass_does_not_re_run_it_again(self, capsys):
+        github = GitHub(PR_4789)
+        github.refuse_notes = True
+        _pass(github, _pt(12, 50))
+        assert len(github.reruns) == 1
+        # The re-run made attempt 4, and it too ended with no verdict.
+        github.listings[PR_4789.head] = _listing(PR_4789, attempt=4)
+        github.jobs[PR_4789.run] = _jobs(PR_4789, ended="2026-12-01T21:00:00Z")
+        capsys.readouterr()
+        lines = _pass(github, _pt(14, 30), capsys)
+        assert len(github.reruns) == 1, github.reruns
+        assert "attempt 4" in _line(lines, PR_4789)
+
+    def test_a_run_past_the_medic_with_no_receipt_is_left_alone(self, capsys):
+        github = GitHub(PR_4789, listings={
+            PR_4789.head: _listing(PR_4789, attempt=4)})
+        lines = _pass(github, _pt(14, 30), capsys)
+        assert github.reruns == [] and github.notes == []
+        assert "attempt 4" in _line(lines, PR_4789)
+
 
 # --------------------------------------------------------------------------- #
 # the cap path                                                                 #
@@ -555,12 +606,47 @@ class TestTheCapPath:
         return _worker(f"🔁 {KEY} @{head}: re-ran the Verify run once.")
 
     def test_a_head_carrying_this_steps_receipt_is_not_re_run_again(self, monkeypatch):
-        from test_review_cap_canceled_rerun import HEAD, VERIFY_RUN  # noqa: PLC0415
+        from test_review_cap_canceled_rerun import (  # noqa: PLC0415
+            CI_RUN,
+            HEAD,
+            VERIFY_RUN,
+            _reruns,
+        )
         monkeypatch.delenv("GH_DISPATCH_TOKEN", raising=False)
         github, posted, questions = self._sweep(self._receipt(HEAD))
         assert not any(str(VERIFY_RUN) in " ".join(d) for d in github.dispatched)
-        assert github.dispatched == []
+        # The canceled CI run beside it is still re-run once, then the
+        # question goes, about the Verify run.
+        assert github.dispatched == _reruns(CI_RUN)
         assert len(questions) == 1, posted
+
+    def test_a_re_run_this_pass_is_read_before_the_thread_carries_it(self, monkeypatch):
+        # The cap's own read of the pull request can miss the receipt this
+        # pass posted (one GraphQL page of comments): the step's memory of
+        # the head is what stops a second re-run.
+        from test_review_cap_canceled_rerun import (  # noqa: PLC0415
+            BRANCH,
+            CI_RUN,
+            HEAD,
+            NUMBER,
+            VERIFY_RUN,
+            _Board,
+            _GitHub,
+            _reruns,
+        )
+        from test_review_cap_canceled_rerun import _pr as cap_pr  # noqa: PLC0415
+        case = Case(**{**vars(PR_4789), "number": NUMBER, "head": HEAD,
+                       "run": VERIFY_RUN, "branch": BRANCH})
+        step = GitHub(case)
+        _pass(step, _pt(12, 50))
+        assert step.reruns == [_rerun(case)]
+        monkeypatch.delenv("GH_DISPATCH_TOKEN", raising=False)
+        cap = _GitHub()
+        with patch.multiple(reconcile, gh=cap.gh, gh_dispatch=cap.dispatch):
+            answer = reconcile.review_cap_rerun(
+                _Board().card(), cap_pr(), reconcile.GATE_NUDGE_KEY)
+        assert answer.handled is False
+        assert cap.dispatched == _reruns(CI_RUN)
 
     def test_a_receipt_for_another_head_changes_nothing(self, monkeypatch):
         from test_review_cap_canceled_rerun import (  # noqa: PLC0415
