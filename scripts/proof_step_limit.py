@@ -33,50 +33,93 @@ medic would re-run each one — a second full sweep — and then file a
 "Pipeline failure" card. A cut pass is a stopped process, like a job-limit
 death: the next full sweep runs the pass again.
 
-## The alarm (`--alarm`, `Dispatch proof runs` only)
+## The two alarms (DRE-9470)
 
-An 80 s limit cuts every dispatch pass that meets a long wait, and while the
-wait is steady no proof run is dispatched. That is accepted, and told. After a
-cut pass the script reads this repo's previous completed runs of the calling
-workflow (`GITHUB_WORKFLOW_REF`), at most `LOOK_BACK_RUNS` of them, as
-`GH_READ_TOKEN`, and takes the first `LOOK_BACK_PASSES` whose step of the same
-name ran — a card-scoped pass, whose dispatch step was `skipped`, is passed
-over. A previous pass counts as cut when that step ran for at least the
-limit; no clean pass in the 83 sweeps read on 2026-11-03 ran past 31 s. It
-prints
+A limit cuts every pass that meets a long wait, and a repo whose passes wait
+most of the time is a repo whose proofs are not being dispatched, or whose
+overdue proofs are not being told. That is accepted, and told, by two alarms,
+each with its own console notice:
 
-    proof-step-limit: dispatch cut on <k> of the last <m> full passes
+* `run --alarm`, on `Dispatch proof runs` only, after the dispatch's own
+  command: key `proof-dispatch-cut:<repo slug>`. The cut line's name is the
+  workflow step's name here, so the look-back reads past runs by it, and a
+  past pass counts as cut when that step ran for at least this pass's limit
+  (80 s); no clean pass in the 83 sweeps read on 2026-11-03 ran past 31 s.
+* the `alarm` subcommand, in its own step, `Proof overdue alarm`, run after
+  `Proof overdue` and never inside it — there it would spend the act's share
+  of the step's one budget and lengthen the very step its look-back measures:
+  key `proof-overdue-cut:<repo slug>`. It judges this pass from the step's log
+  (`--log`): cut when the log holds a `proof-step-limit: cut` line, the
+  sweep's or the act's, and clean otherwise. No log (no proof-run stub) reads
+  nothing and raises nothing. Its look-back reads past runs by the workflow
+  step's own name (`--step "Proof overdue"`), kept apart from the names in
+  the cut lines (`Proof overdue / sweep`, `Proof overdue / act`), and a past
+  pass counts as cut when the step ran its whole budget (`--budget`, 120 s),
+  whichever command was cut. `--key-prefix` takes only the two keys.
 
-and when this pass and the three before it were all cut it raises one WARN
-console notice, key `proof-dispatch-cut:<repo slug>` (console kind
-`pipeline_notice:proof-dispatch-cut:<repo slug>`), naming the four runs with
-their PT start times. A dispatch pass that ends by itself resolves the notice,
-as `read_fallback_alert.settle` resolves its own.
+Each reads this repo's previous completed runs of the calling workflow
+(`GITHUB_WORKFLOW_REF`), at most `LOOK_BACK_RUNS` of them, as `GH_READ_TOKEN`,
+newest first, their `gh run view` calls at most `READS_AT_ONCE` at a time,
+and stops once it has the passes it needs. A card-scoped pass, whose proof
+steps were `skipped`, is passed over.
 
-The look-back and the notice call share one `ALARM_TIMEOUT` (15 s). One that
-fails, or does not answer in time, or a notice the door did not take, prints
+* After a cut pass it reads up to `WINDOW` full passes, this one included
+  (12), and prints
+
+      proof-step-limit: <dispatch|overdue> cut on <k> of the last <m> full passes
+
+  and raises one WARN console notice when at least `RAISE_AT` of them (8)
+  were cut, naming the cut runs with their PT start times. Fewer than 12
+  passes found still raise on 8 cut among them.
+* After a pass that ended by itself it reads back to the first cut pass, at
+  most `CLEAN_TO_RESOLVE - 1` full passes (2), and prints
+
+      proof-step-limit: <dispatch|overdue> ended by itself on <j> full passes in a row
+
+  and resolves the notice when `j` reaches `CLEAN_TO_RESOLVE` (3), as
+  `read_fallback_alert.settle` resolves its own. A healthy repo pays two run
+  reads for it. One lucky pass no longer clears a repo cut on most.
+
+The look-back and the notice call share one `ALARM_TIMEOUT` (15 s), and no
+read is started in its last `NOTICE_RESERVE` seconds (5), which are kept for
+the notice call. A cut pass is judged on the passes read before then: 8 cut
+among them still raise. A clean pass whose two previous passes were not both
+read resolves nothing. A run list that does not answer, a read that fails, a
+clean pass short of its two, a notice call that fails or does not answer in
+time, or a notice the door did not take, prints
 
     proof-step-limit: alarm UNKNOWN (<reason>)
 
-raises nothing and never changes the step's status.
+raises nothing and never changes the step's status: `run` keeps its child's,
+and `alarm` always exits 0.
 
 ## The vendor boundary (`standards/vendor-boundaries.md`)
 
+The same answers hold for both keys.
+
 * Q1, the actor: the reconcile reusable already raises notices
-  (`read-fallback:`, `standing-defect:`), and the console door admits it.
+  (`read-fallback:`, `standing-defect:`), and the console door admits it;
+  `Proof overdue alarm` runs in the same job as the same actor.
 * Q2, the credentials: the look-back goes out as `GH_READ_TOKEN`, the pool
-  App the sweep's reads ride; the job already holds `id-token: write`, which
-  the notice client needs. A token that cannot read Actions is `alarm UNKNOWN`.
+  App the sweep's reads ride, in both steps; the job already holds
+  `id-token: write`, which the notice client needs. A token that cannot read
+  Actions is `alarm UNKNOWN`.
 * Q3, a retry: a re-run raises the same key and the door answers `repeat`.
 * Q4, the limits: the door refuses a key outside `^[A-Za-z0-9_.:-]{1,120}$`,
-  and `proof-dispatch-cut:<slug>` is inside it.
-* Q5, a crash mid-flow: a cut before the alarm leaves the notice as the last
-  pass left it, and the next pass settles it.
+  and `proof-dispatch-cut:<slug>` and `proof-overdue-cut:<slug>` are inside
+  it. Each alarm makes at most one run list and `LOOK_BACK_RUNS` run views per
+  pass, four at a time, all as the read token.
+* Q5, a crash mid-flow: a cut before the dispatch's alarm, or a job stopped
+  between `Proof overdue` and `Proof overdue alarm`, leaves the notice as the
+  last pass left it, and the next full pass settles it.
 
 ## Usage
 
     python3 scripts/proof_step_limit.py run --step <name> \\
         (--limit <seconds> | --until <epoch seconds>) [--alarm] -- <command…>
+    python3 scripts/proof_step_limit.py alarm \\
+        --key-prefix (proof-dispatch-cut | proof-overdue-cut) --step <workflow step> \\
+        --budget <seconds> --log <the step's log>
 """
 from __future__ import annotations
 

@@ -101,13 +101,13 @@
       "tag": "proof-overdue:",
       "printed_by": "scripts/proof_overdue_sweep.py",
       "constant": "TAG",
-      "when": "every full reconcile pass since DRE-8626, in the `Proof overdue` step's log, where the repo carries a proof-run stub: one line per overdue card, then the note line"
+      "when": "every full reconcile pass since DRE-8626, in the `Proof overdue` step's log, where the repo carries a proof-run stub: one line per overdue card, then the note line; since DRE-9470 also `<card> · reading` before each card is read, the last of which the step summary of a cut pass lifts"
     },
     {
       "tag": "proof-step-limit:",
       "printed_by": "scripts/proof_step_limit.py",
       "constant": "TAG",
-      "when": "since DRE-9101, on stdout in the `Dispatch proof runs`, `Close proof records that cannot merge` and `Proof overdue` steps' logs and summaries of a full reconcile pass: `cut step=\"<name>\" limit=<n>s` for each command stopped at its limit (beside a `::warning` annotation), and on the dispatch step, after a cut pass, `dispatch cut on <k> of the last <m> full passes`, or `alarm UNKNOWN (<reason>)` when the look-back or the notice call failed"
+      "when": "since DRE-9101, on stdout in the `Dispatch proof runs`, `Close proof records that cannot merge` and `Proof overdue` steps' logs and summaries of a full reconcile pass: `cut step=\"<name>\" limit=<n>s` for each command stopped at its limit (beside a `::warning` annotation); and since DRE-9470, on the dispatch step and in the `Proof overdue alarm` step's log and summary, `<dispatch|overdue> cut on <k> of the last <m> full passes` after a cut pass, `<dispatch|overdue> ended by itself on <j> full passes in a row` after a clean one, or `alarm UNKNOWN (<reason>)` when the look-back or the notice call failed"
     },
     {
       "tag": "proof identity:",
