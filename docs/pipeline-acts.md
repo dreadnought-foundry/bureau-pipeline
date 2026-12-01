@@ -499,7 +499,8 @@ newest receipt (DRE-8156); a fix labelled for another repo in
 `config/repo-map.json` is read in that repo — its pull request and its
 release there, with the sweep's organization-wide read-only token,
 `GH_SIBLING_READ_TOKEN` (DRE-9468), and a repo that token cannot see, or no
-such token at all, reads as unread, never as `not merged`. When neither names a fix — and the relations were read, each
+such token at all, reads as unread, never as `not merged` — `cannot see` only
+on a 404, any other refused read in GitHub's own words. When neither names a fix — and the relations were read, each
 with its time, against receipts that all carry theirs — the budget's hold ends `— the record
 at <sha7> names no fix`, and while nothing follows that hold, no blocker is
 related after it and the record stays at that head, the card is named on its

@@ -502,14 +502,19 @@ There are two events, and only these two:
      reconcile.yml makes beside the reader, set as `GH_READ_TOKEN` for the
      length of each read (`_read_as`) so `reconcile.gh_read` keeps its
      retry; reads of this repo stay on `GH_READ_TOKEN`. Unread is never
-     unmerged: before a sibling's pull request is said `is not merged`, the
-     repo itself is read (`repos/<owner>/<name>`, the probe
-     `proof_release._release_json` makes), at most once per pass and kept
-     on the pass. A repo that read refuses — another organization's, one
-     the installation does not cover — says `could not be read: the read
-     token cannot see <repo>`, and with `GH_SIBLING_READ_TOKEN` empty every
-     sibling lookup says `could not be read` and reads nothing: the sweep's
-     own reader is never swapped in for it. This repo needs no probe.
+     unmerged: before a sibling's empty pull request listing is said `is
+     not merged`, the repo itself is read (`repos/<owner>/<name>`, the read
+     `proof_release._release_json` confirms a repo with), at most once per
+     pass and kept on the pass; a pull request read out of the repo is
+     proof enough and is not probed. The probe says `could not be read:
+     the read token cannot see <repo>` only on a 404 — another
+     organization's repo, one the installation does not cover — and any
+     other refusal, a gateway error or the sweep's spent retry budget, says
+     `could not be read: reading <repo> failed:` in GitHub's own words
+     (`proof_release._missing`, `_why`). With `GH_SIBLING_READ_TOKEN` empty
+     every sibling lookup says `could not be read` and reads nothing: the
+     sweep's own reader is never swapped in for it, and `_read_as` refuses
+     an empty token outright. This repo needs no probe.
 
      Two cards in the set have no pull request of their own (DRE-8250), and
      each is read off the one request that reads the card — its children in
@@ -1429,7 +1434,11 @@ SIBLING_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
 def _read_as(token: str):
     """`GH_READ_TOKEN` is `token` for the reads inside, and as it was after:
     `reconcile.gh_read` takes its token from the environment at each call, so
-    a sibling read keeps the seam's retry (DRE-9468)."""
+    a sibling read keeps the seam's retry (DRE-9468). An empty `token` is
+    refused: `gh_read` reads it as none and falls back to `GH_TOKEN`, the
+    write-capable identity."""
+    if not token:
+        raise ValueError("no token to read as")
     before = os.environ.get("GH_READ_TOKEN")
     os.environ["GH_READ_TOKEN"] = token
     try:
@@ -2224,8 +2233,9 @@ class _Pass:
         self.threads: dict = {}
         #: Each record branch's head the DRE-7787 shortcut read this pass.
         self.branch_heads: dict = {}
-        #: The token a fix in a sibling repo is read with, and whether each
-        #: sibling repo read this pass (DRE-9468) — one probe per repo.
+        #: The token a fix in a sibling repo is read with, and why each
+        #: sibling repo did not read this pass, "" when it did (DRE-9468) —
+        #: one probe per repo.
         self.sibling_token = os.environ.get(SIBLING_READ_TOKEN) or ""
         self.repos_seen: dict = {}
         #: The states of the cards the Hand-work lane's card holds name, read
@@ -3456,9 +3466,10 @@ class _Pass:
         except Exception as error:  # noqa: BLE001
             return f"{said}'s pull request{on} could not be read: {error}"
         if card_pr.pr_state(pr) != card_pr.MERGED:
-            if on and not self._sees(repo):
-                return (f"{said}'s pull request{on} could not be read: "
-                        f"the read token cannot see {repo}")
+            # A pull request read out of the repo already proves it reads.
+            unseen = self._unseen(repo) if on and pr is None else ""
+            if unseen:
+                return f"{said}'s pull request{on} could not be read: {unseen}"
             return f"{said}'s pull request{on} is not merged"
         sha = (pr.get("mergeCommit") or {}).get("oid")
         if not sha:
@@ -3473,18 +3484,22 @@ class _Pass:
             return contextlib.nullcontext()
         return _read_as(self.sibling_token)
 
-    def _sees(self, repo: str) -> bool:
-        """Does the sibling token read `repo` at all — `repos/<owner>/<name>`,
-        read once per pass (DRE-9468)? A repo the token cannot see answers a
-        pull request listing as it answers one with none, so a listing alone
-        never says `is not merged`."""
+    def _unseen(self, repo: str) -> str:
+        """Why the sibling token does not read `repo` — `repos/<owner>/<name>`,
+        read once per pass (DRE-9468) — or "" when it does. A repo the token
+        cannot see answers a pull request listing as it answers one with none,
+        so an empty listing alone never says `is not merged`. Only a 404 is the
+        token's reach; any other refusal is an unread probe and keeps GitHub's
+        own words (`proof_release._missing`, `_why`)."""
         if repo not in self.repos_seen:
             try:
                 with self._reading(repo):
                     self.read(f"repos/{repo}")
-                self.repos_seen[repo] = True
-            except Exception:  # noqa: BLE001 — refused or 404: not seen
-                self.repos_seen[repo] = False
+                self.repos_seen[repo] = ""
+            except Exception as error:  # noqa: BLE001 — classified below
+                self.repos_seen[repo] = (
+                    f"the read token cannot see {repo}" if proof_release._missing(error)
+                    else f"reading {repo} failed: {proof_release._why(error)}")
         return self.repos_seen[repo]
 
     def _epic_shipped(self, issue: dict, said: str, merges: dict, notes: list) -> str:
