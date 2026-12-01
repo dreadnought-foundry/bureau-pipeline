@@ -371,6 +371,7 @@ It ships console-first like every other row. The console's `ACTS` has to carry
 | `hygiene-triage-alarm` | `hyg-triage-aged` | hold | `operator` |
 | `hygiene-blocker-owner-notice` | `hyg-blocker-owner` | hold | `operator` |
 | `hygiene-hand-step-class` | `hyg-hand-step` | hold | `operator` |
+| `hygiene-hold-end` | `hyg-hold-ended` | recovery | `reconcile.py` |
 
 The hourly hygiene pass (`scripts/hygiene.py`) clears the mechanical rows a
 person clears by hand today. Every row is emitted from that one file, whose
@@ -380,7 +381,7 @@ trailer. A notice that lists what it found — the blocker-owner lane's
 (DRE-8648) — carries those lines behind one blank line after the evidence,
 and they are composed by the same `hygiene.receipt`. **Which** act a pass takes is decided by a lane module
 (`scripts/hygiene_<lane>.py`, a sibling card each); the core composes and posts
-all sixteen through one seam, which is why `tests/test_check_act_receipts.py`
+all seventeen through one seam, which is why `tests/test_check_act_receipts.py`
 counts a site composing a computed act name as composing the acts its own file
 declares.
 
@@ -388,7 +389,7 @@ Every row declares a `null` cadence and none is `dispatched`: what follows a
 gate re-dispatch is the gate's own run, timed by its own acts, and every other
 row hands the work to a person, the planner or the sweep. The kinds are copied
 from the console's `ACTS` (agent-bureau PR #3023, DRE-5367) — five holds and
-eleven recoveries — so they agree tag by tag. The idempotency key is the pair (tag,
+twelve recoveries — so they agree tag by tag. The idempotency key is the pair (tag,
 cause), applied by the core's write seam and never restated by a lane.
 
 `hygiene-triage-alarm` has two bounds. A card a planning exit parked in Triage
@@ -431,6 +432,20 @@ one read per card the lane classes, because the board read's copy is cut at
 classed from the cut text. It is said once per card — the
 lane skips a card that already wears a class label — and it moves nothing and
 dispatches nothing: the operator still does every step.
+
+`hygiene-hold-end` (`scripts/hygiene_hold_end.py`, DRE-9294) ends a hold whose
+wait is over, once: a `hyg-blocker-owner` notice for the card's current stay
+in `Intake` or `Hand-work` whose every held-up card — read with
+`hygiene_blockers.read_cards`, never off the board — is closed, or a `PROOF:`
+card's pipeline-authored `hand-work-overdue` alarm in `Hand-work` followed by a
+pipeline-authored `🔬 proof-run:` receipt. The receipt names each held-up card
+and its state, or quotes the proof-run receipt's first line, and carries one
+`wait ended:` line naming the hold by `hold_placement.END_WORDS`, never by its
+tag, so `scripts/hold_waits.py` stops listing it. Its cause names the card, the
+hold and the hold's receipt time, so the (tag, cause) key ends each hold once.
+It writes only that comment. A hold it cannot decide — a held-up card the read
+did not answer, or a viewer that cannot be read — gets nothing on the card and
+is a left row in the summary, read again every pass until the read answers.
 
 The hourly **summary** the pass posts to its standing card is not one of these:
 it is a report about the pass, declared `not-an-act` in the `unconverted`
