@@ -91,6 +91,15 @@ card is in — and the card waits, still held, for the fix's new head to lift
 the hold. A card held In Review moves nothing on the lift; one parked in Green
 Light goes back to In Review.
 
+Nothing bounds how long a code card held In Review at the cap waits, and
+nothing chases it — deliberately, for now. The `hand-work-overdue` alarm
+reads proof cards only, the hygiene holds lane writes nothing on the card until
+the new head is there, and extending the alarm to a code card is a card of its
+own. The operator reads the wait off the question the sweep posts on the card
+and the blocker it posts on the pull request when it holds. While the card
+waits it takes no slot under `MAX_WIP` (`reconcile.counts_against_wip`),
+because nothing is dispatched for it until a person acts.
+
 A proof record the proof run owns never reaches this cap (DRE-6406, DRE-6650).
 On a pull request on an `agent/DRE-<n>-proof-record` branch whose critic verdict
 at the head is `REQUEST_CHANGES` — or whose critic `APPROVE` is bound to the

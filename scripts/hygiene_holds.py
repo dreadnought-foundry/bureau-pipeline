@@ -41,9 +41,9 @@ Each candidate is scoped with `hygiene.in_scope` like every other lane's.
    the live `repo:` label decides, never the stamp's qualifier (DRE-6173).
    These lifts leave a card in a lane nothing resumes, so each takes a third
    write after the label and the receipt (`RETURNS`): a `review-cap-spent`
-   card in Green Light (DRE-6181, parked before DRE-9459) and a `fix-dispute` or `unfixable-check`
-   card in Triage (DRE-6179) go to In Review, the lane their open pull
-   request says they are in; a `no-route` card in Triage (DRE-6177, left
+   card in Green Light (DRE-6181, parked before DRE-9459) and a
+   `fix-dispute` or `unfixable-check` card in Triage (DRE-6179) go to In
+   Review, the lane their open pull request says they are in; a `no-route` card in Triage (DRE-6177, left
    there by the Triage lane, DRE-6190) goes to Planning, whose exit routes it
    afresh. A card in any other lane is two writes and no move. A
    `review-cap-spent` card the sweep held In Review for the operator — a

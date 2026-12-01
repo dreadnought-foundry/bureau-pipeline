@@ -898,8 +898,17 @@ def counts_against_wip(card: dict) -> bool:
     `no-code` comes from `linear_ops`, the one place that label is spelled —
     the same constant `auto_done_skip_reason` reads to leave an operator card
     open when its runbook merges.
+
+    A card held at the review cap (`review-cap-spent`) has no run coming
+    either: it waits In Review for a person to push a new head (DRE-9459).
+    Parked in Green Light before that, it was outside `active_cards()` and
+    cost no slot; held In Review it is inside, so it is read apart here, off
+    the comments the board read already carries. Any other hold still counts.
     """
     if hand_built(card):
+        return False
+    labels = (card.get("labels") or {}).get("nodes", [])
+    if hold.reason_of(labels, card_comment_bodies(card)) == "review-cap-spent":
         return False
     return not any(
         lbl["name"].lower() == linear_ops.NO_CODE_LABEL
@@ -6136,6 +6145,14 @@ def review_cap_park_unfinished(card: dict) -> str | None:
     only of a card held() already answered, so its comments are read no
     earlier than before. A card parked in Green Light before DRE-9459 is
     not in the review lane, and is the holds lane's to return on a new head.
+
+    Two costs follow from holding a code card here rather than parking it,
+    and both are intended. main() looks its pull request up (`pr_for`) on
+    every sweep for as long as the hold stands — one GitHub search per held
+    card per pass, as a held proof record has cost since DRE-6841. And a
+    lookup that fails lands on `_read_failures` and exits the sweep red for
+    the medic, where a card parked in Green Light was never read: an unread
+    held card is one whose missing blocker nobody would post.
     """
     if (card.get("state") or {}).get("name") != REVIEW_LANE:
         return None
@@ -13640,9 +13657,9 @@ def _review_cap_release_note(number, lane: str) -> str:
         stays = ("This card stays in Green Light under its hold and comes back "
                  "to In Review on its own when the fix lands as a new head.")
     else:
-        stays = (f"This card stays in {lane or REVIEW_LANE} under its hold, "
-                 "and the hold lifts on its own when the fix lands as a new "
-                 "head.")
+        stays = (f"This card stays in the {lane or REVIEW_LANE} lane under "
+                 "its hold, and the hold lifts on its own when the fix lands "
+                 "as a new head.")
     return f"{picked} {stays} Nothing more needed from you."
 
 

@@ -68,7 +68,8 @@ DRE-5275 wrote on Green Light's `entrance` in `config/lane-contract.json`.
      question the same way AND runs `linear_ops.py proof-waiting` first, the
      hold that keeps the dispatcher off the card — or `code_owner_hold.py#park`,
      or the sweep's ask for a build agent's blocker it cannot act on,
-     `blocker_ask.py#resolve` (DRE-6459), reached from the resolver alone and reconciled by rule 6, or
+     `blocker_ask.py#resolve` (DRE-6459), reached from the resolver alone
+     and reconciled by rule 6, or
      `medic.yml#Ask a person about the diagnosis`, the medic's park on a
      diagnosis only a person can settle (DRE-7794), whose shell echoes its own
      🙋 question the same way, through `linear_ops.py comment`, or
