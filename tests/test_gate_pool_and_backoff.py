@@ -35,6 +35,7 @@ test_dispatch_pool_wiring.py — no copied fixtures).
 
 import os
 import re
+import sys
 import unittest
 
 import yaml
@@ -251,6 +252,140 @@ class VerifyIsPoolAwareTest(unittest.TestCase):
                 f"BUREAU_APP_PRIVATE_KEY_{n}", env,
                 "private keys must never be mirrored into job env",
             )
+
+
+IN_SCOPE = "steps.scope.outputs.in_scope == 'true'"
+READ_POOL_NAME = "Select read-pool app (changed-files read)"
+READER_NAME = "Mint read token (selected read-pool app)"
+
+
+def _expression(text):
+    """The body of a `${{ … }}` input, whitespace folded, for the evaluator."""
+    body = re.sub(r"\s+", " ", str(text)).strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2]
+    return body.strip()
+
+
+class VerifyReadsTheChangedFilesOnTheReadPoolTest(unittest.TestCase):
+    """DRE-9545: Verify's changed-files read went out on the main bot's token
+    and failed with it — `could not read PR #…'s changed files after 3 tries:
+    HTTP 403: API rate limit exceeded for installation ID 123249480` on
+    agent-bureau #4784 and #4789 (runs 46719938428 and 46728798164,
+    2026-12-01) — while the spares read 5,334 / 5,494 / 4,466. The read now
+    goes out on a read-pool token chosen the way the sweep's and the critic's
+    are (`BUREAU_POOL_READ_ONLY`, DRE-4576), and the worker pick is left as
+    it was."""
+
+    WF, JOB = "verify.yml", "verify"
+
+    def by_id(self, step_id):
+        return step_index(
+            self.WF, self.JOB, lambda s: s.get("id") == step_id, f"id: {step_id}"
+        )
+
+    def test_the_read_selection_is_flagged_and_runs_in_every_live_run(self):
+        i, sel = self.by_id("read_pool")
+        self.assertEqual(sel.get("name"), READ_POOL_NAME)
+        self.assertEqual(sel.get("if"), "!inputs.shadow")
+        self.assertNotIn("in_scope", str(sel.get("if")))
+        self.assertIn("dispatch_pool.py select", sel.get("run") or "")
+        env = sel.get("env") or {}
+        self.assertEqual(env.get("BUREAU_POOL_READ_ONLY"), "1")
+        # The same slot, token and key inputs as the worker's selection.
+        _, pool = self.by_id("pool")
+        self.assertEqual(
+            {k: v for k, v in env.items() if k != "BUREAU_POOL_READ_ONLY"},
+            pool.get("env") or {},
+        )
+
+    def test_the_read_selection_runs_after_the_pipeline_checkout_and_before_reader(self):
+        co_i, _ = step_index(
+            self.WF, self.JOB,
+            lambda s: (s.get("with") or {}).get("path") == ".bureau-pipeline",
+            "bureau-pipeline checkout",
+        )
+        sel_i, _ = self.by_id("read_pool")
+        reader_i, _ = self.by_id("reader")
+        self.assertLess(co_i, sel_i)
+        self.assertLess(sel_i, reader_i)
+
+    def test_every_probe_runs_before_the_read_selection_whatever_the_scope(self):
+        sel_i, _ = self.by_id("read_pool")
+        for n in POOL_SLOTS:
+            with self.subTest(slot=n):
+                i, probe = self.by_id(f"probe_{n}")
+                self.assertLess(i, sel_i)
+                self.assertEqual(probe.get("if"), f"env.BUREAU_APP_ID_{n} != ''")
+                self.assertTrue(probe.get("continue-on-error"))
+
+    def test_the_read_mint_runs_before_the_scope_read_and_never_fails_the_run(self):
+        reader_i, mint = self.by_id("reader")
+        scope_i, _ = self.by_id("scope")
+        self.assertLess(reader_i, scope_i)
+        self.assertEqual(mint.get("name"), READER_NAME)
+        self.assertIn("create-github-app-token", mint.get("uses") or "")
+        self.assertEqual(mint.get("if"), "!inputs.shadow")
+        self.assertNotIn("in_scope", str(mint.get("if")))
+        self.assertIs(mint.get("continue-on-error"), True)
+
+    def test_the_read_mint_maps_every_slot_from_the_read_pick_and_ends_on_the_original(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+        import fix_concurrency as fc
+
+        _, mint = self.by_id("reader")
+        with_ = mint.get("with") or {}
+        secrets = {"BUREAU_APP_ID": "id-1", "BUREAU_APP_PRIVATE_KEY": "pk-1"}
+        for n in POOL_SLOTS:
+            secrets[f"BUREAU_APP_ID_{n}"] = f"id-{n}"
+            secrets[f"BUREAU_APP_PRIVATE_KEY_{n}"] = f"pk-{n}"
+        for field, prefix, last in (("app-id", "id", "BUREAU_APP_ID"),
+                                    ("private-key", "pk", "BUREAU_APP_PRIVATE_KEY")):
+            text = with_.get(field, "")
+            self.assertNotIn("steps.pool.outputs.n", text, field)
+            self.assertRegex(text, r"\|\|\s*secrets\." + last + r"\s*}}\s*$", field)
+            for n in POOL_SLOTS:
+                self.assertIn(f"steps.read_pool.outputs.n == '{n}'", text, field)
+            for picked, expected in [(str(n), f"{prefix}-{n}") for n in POOL_SLOTS] + [
+                ("1", f"{prefix}-1"), ("", f"{prefix}-1"),
+            ]:
+                ctx = {"steps": {"read_pool": {"outputs": {"n": picked}}},
+                       "secrets": secrets}
+                with self.subTest(field=field, n=picked):
+                    self.assertEqual(fc.evaluate(_expression(text), ctx), expected)
+
+    def test_the_worker_pick_stays_gated_on_scope_and_unflagged(self):
+        sel_i, pool = self.by_id("pool")
+        scope_i, _ = self.by_id("scope")
+        worker_i, worker = self.by_id("worker")
+        self.assertLess(scope_i, sel_i)
+        self.assertLess(sel_i, worker_i)
+        self.assertEqual(pool.get("if"), IN_SCOPE)
+        self.assertEqual(worker.get("if"), IN_SCOPE)
+        self.assertNotIn("BUREAU_POOL_READ_ONLY", pool.get("env") or {})
+        for s in steps(self.WF, self.JOB):
+            if "claude-code-action" in (s.get("uses") or ""):
+                self.assertEqual((s.get("with") or {}).get("github_token"),
+                                 "${{ steps.worker.outputs.token }}", s.get("id"))
+
+    def test_the_comments_say_what_every_run_now_spends(self):
+        with open(os.path.join(WORKFLOWS_DIR, self.WF)) as f:
+            raw = f.read()
+        boot = raw.split("      - name: Mint bot token", 1)[0].rsplit("\n\n", 1)[-1]
+        self.assertNotIn("scope gate", boot)
+        self.assertNotIn("must not spend", raw)
+        self.assertNotIn("pool it will never use", raw)
+
+    def test_the_pool_scripts_docstring_names_verifys_read_pick(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "scripts",
+                               "dispatch_pool.py")) as f:
+            doc = f.read().split('"""', 2)[1]
+        flat = re.sub(r"\s+", " ", doc)
+        self.assertNotIn(
+            "``verify.yml`` and ``red-main-repair.yml`` have no separate reading step",
+            flat,
+        )
+        self.assertIn("Select read-pool app (changed-files read)", flat)
 
 
 class RetryBacksOffTest(unittest.TestCase):

@@ -49,8 +49,10 @@ THE SEVEN READER-MINT SITES, in or out:
   |                      |      | agent's write-capable model token (DRE-4412)  |
   | plan.yml             | no   | the same pick is re-minted for every planner  |
   |                      |      | and critic model step (DRE-3940)              |
-  | verify.yml           | no   | no separate reading step — the pick IS the    |
-  |                      |      | verifier's worker token                       |
+  | verify.yml           | no   | the worker pick IS the verifier's worker      |
+  |                      |      | token; a separate read pick for the changed-  |
+  |                      |      | files read, `read_pool`, is flagged and feeds |
+  |                      |      | `reader` alone (DRE-9545)                     |
   | red-main-repair.yml  | no   | no separate reading step — the pick IS the    |
   |                      |      | repair worker's token                         |
 
@@ -489,27 +491,42 @@ def all_steps(name: str) -> list[dict]:
     return out
 
 
+def selectors(name: str) -> list[dict]:
+    """Every `dispatch_pool.py select` step — every pick — in the workflow."""
+    picks = [step for step in all_steps(name)
+             if "dispatch_pool.py select" in (step.get("run") or "")]
+    if not picks:
+        raise AssertionError(f"{name}: no dispatch_pool.py select step")
+    return picks
+
+
 def selector(name: str) -> dict:
-    for step in all_steps(name):
-        if "dispatch_pool.py select" in (step.get("run") or ""):
+    """The workflow's `id: pool` pick."""
+    for step in selectors(name):
+        if step.get("id") == "pool":
             return step
-    raise AssertionError(f"{name}: no dispatch_pool.py select step")
+    raise AssertionError(f"{name}: no dispatch_pool.py select step with id: pool")
+
+
+def is_flagged(step: dict) -> bool:
+    return str((step.get("env") or {}).get("BUREAU_POOL_READ_ONLY", "")) == "1"
 
 
 def flagged(name: str) -> bool:
-    return str((selector(name).get("env") or {}).get("BUREAU_POOL_READ_ONLY", "")) == "1"
+    return is_flagged(selector(name))
 
 
-def pool_fed_mints(name: str) -> dict[str, str]:
+def pool_fed_mints(name: str, pick: str = "pool") -> dict[str, str]:
     """`id -> step name` for every App-token mint whose inputs interpolate the
-    selector's choice. Mints only: harness's scenario step also carries the
-    slot, but it is the driver's re-mint map, not an identity minted here."""
+    choice of the pick with id `pick`. Mints only: harness's scenario step
+    also carries the slot, but it is the driver's re-mint map, not an
+    identity minted here."""
     found = {}
     for step in all_steps(name):
         if MINT not in str(step.get("uses") or ""):
             continue
         rendered = yaml.safe_dump(step.get("with") or {})
-        if "steps.pool.outputs.n" in rendered:
+        if f"steps.{pick}.outputs.n" in rendered:
             found[str(step.get("id"))] = str(step.get("name"))
     return found
 
@@ -540,18 +557,33 @@ class TheSevenSitesTest(unittest.TestCase):
                 self.assertEqual(carriers, ["Select dispatch-pool app"])
 
     def test_a_site_whose_pick_also_mints_a_write_capable_identity_is_never_flagged(self):
-        # DISCOVERED, not remembered: adding the flag to a workflow whose
-        # selector also feeds `worker` or a `Re-mint bot token` step fails
-        # here, and so does adding such a mint to a flagged workflow.
+        # DISCOVERED, not remembered: adding the flag to a pick that also
+        # feeds `worker` or a `Re-mint bot token` step fails here, and so
+        # does adding such a mint to a flagged pick. Every pick is read, not
+        # only the first (DRE-9545: Verify has two).
         for name in CONSUMERS:
-            with self.subTest(workflow=name):
-                writers = write_capable_mints(name)
-                if writers:
-                    self.assertFalse(
-                        flagged(name),
-                        f"{name}: the pool pick also mints {sorted(writers)} — "
-                        "that token writes, so the read pool may not hold slot 1 back",
-                    )
+            for pick in selectors(name):
+                pick_id = str(pick.get("id"))
+                with self.subTest(workflow=name, pick=pick_id):
+                    writers = {i: n for i, n in pool_fed_mints(name, pick_id).items()
+                               if i not in READ_MINT_IDS}
+                    if writers:
+                        self.assertFalse(
+                            is_flagged(pick),
+                            f"{name}: the {pick_id} pick also mints {sorted(writers)} — "
+                            "that token writes, so the read pool may not hold slot 1 back",
+                        )
+
+    def test_verifys_read_pick_is_flagged_and_its_worker_pick_is_not(self):
+        # DRE-9545: Verify's changed-files read has its own pick, feeding the
+        # `reader` mint alone; the worker pick feeds `worker` and keeps
+        # slot 1 an ordinary candidate.
+        picks = {str(p.get("id")): p for p in selectors("verify.yml")}
+        self.assertEqual(sorted(picks), ["pool", "read_pool"])
+        self.assertTrue(is_flagged(picks["read_pool"]))
+        self.assertEqual(sorted(pool_fed_mints("verify.yml", "read_pool")), ["reader"])
+        self.assertFalse(is_flagged(picks["pool"]))
+        self.assertEqual(sorted(pool_fed_mints("verify.yml", "pool")), ["worker"])
 
     def test_each_flagged_site_feeds_a_read_mint_and_only_a_read_mint(self):
         expected = {"harness.yml": ["reader"], "qa-review.yml": ["reader"],

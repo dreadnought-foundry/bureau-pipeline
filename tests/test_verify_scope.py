@@ -378,5 +378,103 @@ class TheFailedReadTurnsTheRunRed(unittest.TestCase):
         self.assertFalse(self._decide(step["if"], {"in_scope": "true"}))
 
 
+SCOPE_READ_ERROR = "::error::could not read PR #$PR's changed files after 3 tries:"
+RUN_RED_ERROR = ("::error::Verify could not read pull request #$PR's changed files, so it "
+                 "posted no verdict. Re-run Verify once GitHub answers.")
+
+
+class TheChangedFilesReadGoesOutOnTheReadPool(unittest.TestCase):
+    """DRE-9545: on 2026-12-01 two critic-approved agent-bureau pull requests
+    (#4784, Verify run 46719938428; #4789, run 46728798164) got no verdict
+    because all three tries of `gh pr diff` went out on the main bot's token
+    while its hour was empty — `HTTP 403: API rate limit exceeded for
+    installation ID 123249480` — and a sweep six minutes earlier read the
+    spares at 5,334 / 5,494 / 4,466. The read now goes out on a read-pool
+    token, and the boot token is its fallback when that mint fails."""
+
+    @staticmethod
+    def _steps() -> list[dict]:
+        wf = yaml.safe_load((ROOT / ".github/workflows/verify.yml").read_text())
+        return wf["jobs"]["verify"]["steps"]
+
+    def _by_id(self, step_id: str) -> tuple[int, dict]:
+        for i, step in enumerate(self._steps()):
+            if step.get("id") == step_id:
+                return i, step
+        raise AssertionError(f"verify.yml has no step with id {step_id!r}")
+
+    @staticmethod
+    def _decide(expr, ctx: dict) -> bool:
+        return fix_concurrency._truthy(fix_concurrency.evaluate(str(expr), ctx))
+
+    def test_the_scope_read_names_the_read_token_first_and_the_boot_token_after(self):
+        token = _scope_step()["env"]["GH_TOKEN"]
+        self.assertEqual(token, "${{ steps.reader.outputs.token || steps.app.outputs.token }}")
+        boot = {"app": {"outputs": {"token": "ghs_boot"}}}
+        read = {"reader": {"outputs": {"token": "ghs_read"}}}
+        self.assertEqual(fix_concurrency.interpolate(token, {"steps": {**boot, **read}}),
+                         "ghs_read")
+        # A failed `reader` mint leaves its token empty; a skipped one (a
+        # shadow replay) leaves no outputs at all. Either falls back to boot.
+        failed = {"reader": {"outputs": {"token": ""}}}
+        self.assertEqual(fix_concurrency.interpolate(token, {"steps": {**boot, **failed}}),
+                         "ghs_boot")
+        self.assertEqual(fix_concurrency.interpolate(token, {"steps": boot}), "ghs_boot")
+
+    def test_the_read_token_is_minted_before_the_scope_read(self):
+        reader_i, _ = self._by_id("reader")
+        scope_i, _ = self._by_id("scope")
+        self.assertLess(reader_i, scope_i)
+
+    def test_the_two_error_lines_are_word_for_word(self):
+        # DRE-9529's sweep step reads the first one's text to tell a rate
+        # limit from another cause.
+        self.assertIn(SCOPE_READ_ERROR, _scope_step()["run"])
+        fail = next(s for s in self._steps() if s.get("name") == FAIL_ON_READ)
+        self.assertIn(RUN_RED_ERROR, fail["run"])
+
+    def test_a_shadow_replay_skips_both_new_steps(self):
+        for step_id in ("read_pool", "reader"):
+            with self.subTest(step=step_id):
+                expr = self._by_id(step_id)[1]["if"]
+                self.assertEqual(expr, "!inputs.shadow")
+                self.assertFalse(self._decide(expr, {"inputs": {"shadow": True}}))
+                self.assertTrue(self._decide(expr, {"inputs": {"shadow": False}}))
+
+    def test_a_shadow_replay_still_lists_the_compare_and_calls_no_gh(self):
+        step = _scope_step()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / ".bureau-pipeline").symlink_to(ROOT)
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            calls = work / "gh_calls"
+            gh = bin_dir / "gh"
+            gh.write_text(f"#!/bin/sh\necho call >> '{calls}'\nexit 1\n")
+            gh.chmod(0o755)
+            (work / "verify-compare.json").write_text(
+                '{"files": [{"filename": "backend/app/api/x.py"},'
+                ' {"filename": "web/src/App.tsx"}]}')
+            out = work / "github_output"
+            out.write_text("")
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": os.environ.get("HOME", tmp),
+                "GITHUB_OUTPUT": str(out),
+                "GITHUB_ACTIONS": "true",
+                "PR": "1",
+                "CARD": "",
+                "SHADOW": "true",
+            }
+            script = step["run"].replace("/tmp/", f"{work}/")
+            proc = subprocess.run(["bash", "-c", script], cwd=work, env=env,
+                                  check=False, capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            changed = (work / "verify" / "changed.txt").read_text().split()
+            self.assertEqual(changed, ["backend/app/api/x.py", "web/src/App.tsx"])
+            self.assertFalse(calls.exists(), "a shadow replay's scope step called gh")
+            self.assertIn("in_scope=true", out.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
