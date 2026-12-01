@@ -503,22 +503,22 @@ fails a reading step without the token and a script that reaches the home
 without the declaration.
 
 **Why the mint asks for no permission subset (DRE-7230).** The pinned
-`actions/create-github-app-token` (v3.2.0, and v3.3.0 after it) declares no
-input for repository variables. Handed the undeclared `permission-variables`,
-it warned, forwarded it anyway, and GitHub refused every mint, so every run
-read the home as unreadable. Each model-home mint — the reads, their
-re-mints, and the two write mints (`model_home_write`, in Model Home Carry
-and Model Adoption) — therefore asks for no subset, and its token carries
-every permission the bureau App's installation grants on `bureau-pipeline`,
-variables included. Two limits hold it: the token is scoped to that one
-repository, and it reaches only the steps that read (or, for a write token,
-write) the home, by the rule above. `scripts/check_model_home_scope.py` fails
-any model-home mint that asks for a subset without variables, or for another
-owner or repository, and `tests/test_app_token_inputs.py` fails any step that
-hands the action an input its pinned release does not declare, read from a
-copy of that release's inputs in
-`tests/fixtures/create-github-app-token-inputs.json`. The write mints keep no
-`continue-on-error`, so a refused write is red.
+`actions/create-github-app-token` (v3.2.0, and v3.3.0 and v3.4.0 after it)
+declares no input for repository variables. Handed the undeclared
+`permission-variables`, it warned, forwarded it anyway, and GitHub refused
+every mint, so every run read the home as unreadable. Each model-home mint —
+the reads, their re-mints, and the two write mints (`model_home_write`, in
+Model Home Carry and Model Adoption) — therefore asks for no subset, and its
+token carries every permission the bureau App's installation grants on
+`bureau-pipeline`, variables included. Two limits hold it: the token is scoped
+to that one repository, and it reaches only the steps that read (or, for a
+write token, write) the home, by the rule above.
+`scripts/check_model_home_scope.py` fails any model-home mint that asks for a
+subset without variables, or for another owner or repository, and
+`tests/test_app_token_inputs.py` fails any step that hands the action an input
+its pinned release does not declare, read from a copy of that release's inputs
+in `tests/fixtures/create-github-app-token-inputs.json`. The write mints keep
+no `continue-on-error`, so a refused write is red.
 
 Every read prints one line tagged `model-home:` to stderr, above the selection
 note, and the note ends with the home's clause:
