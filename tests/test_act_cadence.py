@@ -147,8 +147,9 @@ class TestEveryActDeclaresItsCadence:
         person; sixty-seven since DRE-8849 added the note the sweep posts
         when it returns a card the medic held on an inherited red main; and
         sixty-eight since DRE-9283 added the receipt that closes a medic stop
-        the card has already moved on from."""
-        assert len(pipeline_act.acts()) == 68
+        the card has already moved on from; and sixty-nine since DRE-9294
+        added the receipt that ends a hold whose wait is over."""
+        assert len(pipeline_act.acts()) == 69
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
