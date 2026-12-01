@@ -430,6 +430,24 @@
       }
     },
     {
+      "name": "plan-run-restarted",
+      "tag": "plan-run-restarted",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "An epic's plan run died, or none was ever found, so the medic or the reconcile sweep started it again on its own and said so on the epic — once per run, whichever of the two got there first.",
+      "state": "dispatched",
+      "next_actor": "plan.yml",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": 6900,
+      "cadence_why": "The plan run the restart starts: the planner's own share of plan.yml's plan job is 115 minutes, declared as PLANNER_OWN_MINUTES in tests/test_plan_critic_wiring.py, and since DRE-8617 the job carries the allowance hold in front of it, at most 65 minutes, which posts held at its first answered read. So 6900 seconds after the restart the run has spoken or is never going to, and a restarted run that dies again reads as overdue rather than parked.",
+      "why": "DRE-9481, after the 2026-12-01 incident: epic DRE-9339's plan run (agent-bureau run 46696542091) died, and both the medic, reading the failed run, and the reconcile sweep, reading the epic its children wait on, could restart it — two plan runs racing to post one plan. One receipt both write and both read decides it: scripts/plan_restart.py's first line `🔁 plan-run-restarted: <epic> [run <id>] by=<medic|sweep> cause=<cause>`, `[no-run]` when the epic had none. Its head is the once-key: a caller restarts and posts only when no comment on the epic opens with it, so a dead run is restarted by one of the two and never both, and a later run of the same epic that dies is restarted again. Only a comment's first line counts, so a quoted receipt restarts nothing. State dispatched, as epic-start-redispatched one step upstream: a plan run is in flight and is expected to report back.",
+      "emits": {
+        "file": "scripts/plan_restart.py",
+        "anchor": "def receipt("
+      }
+    },
+    {
       "name": "canceled-check-again",
       "tag": "canceled-check-again",
       "adopted": true,
