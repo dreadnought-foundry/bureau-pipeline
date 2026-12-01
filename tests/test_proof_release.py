@@ -18,7 +18,8 @@ order the card lists it:
 plus the touch rule's two halves (the surface's `ignore` globs and
 `release_train.DOCUMENTATION_IGNORE`, imported, never restated), git parity
 for the glob semantics, the newest tag chosen by date across every glob in
-the series, and the CLI.
+the series, read in a number of reads that does not grow with the series
+(DRE-9465), and the CLI.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -508,6 +510,133 @@ class NewestTag(unittest.TestCase):
     def test_no_tag_is_none(self):
         read = Reads({f"repos/{REPO}/git/matching-refs/tags/x-v": []})
         self.assertIsNone(proof_release.newest_tag(REPO, ["x-v*"], read=read))
+
+
+def _series(prefix: str, versions, *, start: str = "2026-11-01T00:00:00",
+            commits: dict | None = None) -> tuple:
+    """`(listing, table)` for an annotated series whose tagger dates follow
+    `versions`' order, one minute apart. The listing is in name order, as
+    `matching-refs` answers it, so `v1.6.99` is listed after `v1.6.100`."""
+    base = datetime.fromisoformat(start)
+    table, refs = {}, []
+    for i, version in enumerate(versions):
+        name, sha = f"{prefix}{version}", f"t-{prefix}{version}"
+        refs.append(_annotated(name, sha))
+        when = (base + timedelta(minutes=i)).isoformat() + "Z"
+        table[f"repos/{REPO}/git/tags/{sha}"] = {
+            "tagger": {"date": when},
+            "object": {"type": "commit", "sha": (commits or {}).get(name, f"c-{name}")}}
+    refs.sort(key=lambda ref: ref["ref"])
+    table[f"repos/{REPO}/git/matching-refs/tags/{prefix}"] = refs
+    return refs, table
+
+
+def _versions(count: int) -> list:
+    """`count` versions in release order: 1.0.0 … 1.0.99, 1.1.0 …"""
+    return [f"1.{i // 100}.{i % 100}" for i in range(count)]
+
+
+class NewestTagReads(unittest.TestCase):
+    """DRE-9465: agent-bureau's console series holds 845 tags, and reading a
+    date per tag outlasted the sweep's 80-second step. The newest tag is
+    answered in a number of reads that does not grow with the series."""
+
+    def _reads(self, count: int) -> tuple:
+        _, table = _series("x-v", _versions(count))
+        read = Reads(table)
+        return proof_release.newest_tag(REPO, ["x-v*"], read=read), len(read.asked)
+
+    def test_a_thousand_tags_cost_the_reads_ten_do(self):
+        small, small_reads = self._reads(10)
+        large, large_reads = self._reads(1000)
+        self.assertEqual(small, "x-v1.0.9")
+        self.assertEqual(large, "x-v1.9.99")
+        self.assertEqual(small_reads, large_reads)
+        # one listing read, then the named constant's dates for the one glob
+        self.assertLessEqual(large_reads, 1 + proof_release.NEWEST_BY_VERSION)
+
+    def test_at_least_two_dates_are_read_per_glob(self):
+        """One date would let a name decide the answer — the dates do."""
+        self.assertGreaterEqual(proof_release.NEWEST_BY_VERSION, 2)
+
+    def test_the_version_is_read_as_numbers(self):
+        """`v1.6.100` is newer than `v1.6.99`, though it sorts first by
+        name — read in name order, the last three would be .97 to .99."""
+        _, table = _series("x-v", [f"1.6.{n}" for n in range(101)])
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-v1.6.100")
+        self.assertIn(f"repos/{REPO}/git/tags/t-x-v1.6.100", read.asked)
+
+    def test_the_newest_by_date_is_in_the_second_glob(self):
+        """agent-bureau's console shape: the first glob holds the higher
+        versions, the second the newer date. The dates decide across globs."""
+        _, table = _series("agent-bureau-console-v",
+                           [f"1.6.{n}" for n in range(120)])
+        _, more = _series("console-v", ["0.3.0", "0.3.1"],
+                          start="2026-11-05T00:00:00")
+        table.update(more)
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(
+            REPO, ["agent-bureau-console-v*", "console-v*"], read=read),
+            "console-v0.3.1")
+        self.assertLessEqual(len(read.asked),
+                             2 * (1 + proof_release.NEWEST_BY_VERSION))
+
+    def test_a_rollback_release_on_an_older_commit_is_newest(self):
+        """A release cut on an older commit is newest by its tagger date,
+        never by the date of the commit it tags."""
+        versions = [f"1.0.{n}" for n in range(21)]
+        commits = {f"x-v{v}": f"c{n:02d}" for n, v in enumerate(versions)}
+        commits["x-v1.0.20"] = "c00"      # the rollback: the first commit again
+        _, table = _series("x-v", versions, commits=commits)
+        for n in range(21):
+            table[f"repos/{REPO}/git/commits/c{n:02d}"] = {
+                "committer": {"date": f"2026-10-{n + 1:02d}T00:00:00Z"}}
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-v1.0.20")
+
+    def test_an_unversioned_name_within_the_bound_is_read_by_date(self):
+        """A name with no version is never dropped: its date is read, and a
+        newer one wins over every versioned tag."""
+        refs, table = _series("x-v", _versions(50))
+        refs.append(_annotated("x-vnext", "t-next"))
+        table[f"repos/{REPO}/git/tags/t-next"] = {
+            "tagger": {"date": "2026-12-01T00:00:00Z"}}
+        read = Reads(table)
+        self.assertEqual(proof_release.newest_tag(REPO, ["x-v*"], read=read),
+                         "x-vnext")
+        self.assertIn(f"repos/{REPO}/git/tags/t-next", read.asked)
+
+    def test_more_unversioned_names_than_the_bound_read_unknown(self):
+        limit = proof_release.UNVERSIONED_LIMIT
+        read, merge = portals("behind")
+        listing = read.table[f"repos/{REPO}/git/matching-refs/tags/portico-portals-v"]
+        for n in range(limit + 1):
+            name = "portico-portals-v" + "abcdefghijklmnopqrstuvwxyz"[n % 26] * (n // 26 + 1)
+            listing.append(_annotated(name, f"u{n}"))
+            read.table[f"repos/{REPO}/git/tags/u{n}"] = {
+                "tagger": {"date": "2026-10-01T00:00:00Z"}}
+        got = proof_release.reading(REPO, [merge], read=read)
+        self.assertEqual(got.state, "unknown")
+        self.assertEqual(len(got.lines), 1)
+        self.assertTrue(got.lines[0].startswith(
+            "unknown — portals: its tags in portico-portals-v* could not be "
+            f"read: portico-portals-v* holds {limit + 1} tags with no version"),
+            got.lines[0])
+
+    def test_a_failed_date_read_in_a_long_series_reads_unknown(self):
+        read, merge = portals("behind")
+        _, table = _series("portico-portals-v", _versions(500))
+        read.table.update(table)
+        read.table[f"repos/{REPO}/git/tags/t-portico-portals-v1.4.99"] = (
+            RuntimeError("HTTP 500: rate limited"))
+        got = proof_release.reading(REPO, [merge], read=read)
+        self.assertEqual(got.state, "unknown")
+        self.assertEqual(got.lines, [
+            "unknown — portals: its tags in portico-portals-v* could not be "
+            "read: HTTP 500: rate limited"])
 
 
 class FileList(unittest.TestCase):
