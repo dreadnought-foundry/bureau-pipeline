@@ -6400,7 +6400,10 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
 
     A Verify run `rerun_no_verdict_verify` already re-ran at the head — its
     `verify-no-verdict-rerun @<head>` receipt on the pull request — is not
-    re-run again here: it is `_CAP_ASK`, the question as before (DRE-9529).
+    re-run again here (DRE-9529). Its checks count as covered, so every
+    other rule above still decides: the re-runnable CI runs beside it are
+    re-run once, with no note, and then it is `_CAP_ASK`, the question as
+    before.
 
     Once per head, on its own count: the note carries
     `review-nudge-cap-rerun @<head>`, read off the card, and neither of
@@ -6479,7 +6482,7 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
                 return ask(f"{name!r} shows a failed test: {', '.join(tests)}")
             jobs.append(name)
         rerun[run_id] = jobs
-    verify_id = going_verify = None
+    verify_id = going_verify = verify_spent = None
     found = _verify_run_at_head(head)
     if found is not None:
         if found.get("status") != "completed":
@@ -6488,19 +6491,18 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
                          f"{found.get('status') or 'going'}")
         elif (found.get("conclusion") in _REVIEW_CRASH_CONCLUSIONS
               and verifier not in _VERIFIER_VERDICTS):
-            if _verify_no_verdict_rerun_at(pr, head):
-                # DRE-9529: the sweep already re-ran it once at this head,
-                # and it is still without a verdict.
-                return ask(f"the Verify run {found['databaseId']} was re-run once "
-                           f"at this head ({VERIFY_NO_VERDICT_RERUN_KEY}) and "
-                           "still has no verdict")
             verify_id = int(found["databaseId"])
             # Its own job may be the canceled one, so `split` named it too:
             # it is re-run once, and noted as the Verify run.
             rerun.pop(verify_id, None)
+            if _verify_no_verdict_rerun_at(pr, head):
+                # DRE-9529: the sweep already re-ran it once at this head and
+                # it is still without a verdict — not re-run again. The CI
+                # runs beside it still are, and then the question goes.
+                verify_spent, verify_id = verify_id, None
     for check in not_green:
         owner = canceled_check.run_of(check)
-        if owner in rerun or (owner is not None and owner == verify_id):
+        if owner in rerun or (owner is not None and owner in (verify_id, verify_spent)):
             continue
         if owner in split.unknown or (owner is not None and owner == going_verify):
             continue  # waited on
@@ -6523,6 +6525,12 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
             went_verify = run_id
         else:
             went_ci[run_id] = rerun[run_id]
+    if verify_spent is not None:
+        beside = (f" — re-ran {', '.join(f'run {i}' for i in went_ci)} beside it"
+                  if went_ci else "")
+        return ask(f"the Verify run {verify_spent} was re-run once at this head "
+                   f"({VERIFY_NO_VERDICT_RERUN_KEY}) and still has no "
+                   f"verdict{beside}")
     if not went_ci and went_verify is None:
         return ask("no re-run went through")
     ran = [f"{', '.join(f'`{j}`' for j in jobs)} (run {run_id})"
@@ -13053,6 +13061,20 @@ def is_worker_bot_comment(comment: dict) -> bool:
     return login.removesuffix("[bot]") == WORKER_BOT_LOGIN
 
 
+def is_fix_loop_word(comment: dict) -> bool:
+    """A worker-bot comment that speaks for the fix loop: every one except
+    `rerun_no_verdict_verify`'s `verify-no-verdict-rerun @<head>` receipt
+    (DRE-9529), on its first line. That receipt reports a Verify re-run, not
+    a fix outcome, and it lands in the rate-limited hour that kills fix runs
+    and loses fix dispatches — so the three readers of the loop's newest word
+    (`retry_dead_fix_runs`, `redispatch_standing_verdicts`,
+    `redispatch_committed_not_pushed`) read past it."""
+    if not is_worker_bot_comment(comment):
+        return False
+    line = merge_gate.first_line(comment.get("body") or "")
+    return f"{VERIFY_NO_VERDICT_RERUN_KEY} @" not in line
+
+
 #: The fleet's own worker bots: the four slots of the dispatch pool
 #: (`dispatch_pool.py`, DRE-2013). An explicit list, never a pattern: the
 #: GraphQL comment shape carries no `[bot]` suffix, so `agent-bureau-bot-<n>`
@@ -13093,8 +13115,9 @@ def retry_dead_fix_runs() -> None:
 
     Dispatch iff the NEWEST worker-bot comment on the PR carries one of
     fix_dead_run.RETRY_MARKERS: any later fix outcome (pushed / blocked /
-    held) posts a newer worker-bot comment and switches the sweep off. The
-    caps live in agent-fix's Report step — the death after
+    held) posts a newer worker-bot comment and switches the sweep off; the
+    sweep's own Verify re-run receipt is not one (`is_fix_loop_word`,
+    DRE-9529). The caps live in agent-fix's Report step — the death after
     fix_dead_run.RETRY_CAP, and the second turn exhaustion (DRE-2312), each
     post a hold WITHOUT any marker — so the sweep stays dumb. Non-worker authors are invisible —
     a planted marker must not spawn fix runs (DRE-1995/1998 discipline).
@@ -13121,7 +13144,7 @@ def retry_dead_fix_runs() -> None:
     for pr in prs:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
-        worker = [c for c in pr.get("comments", []) if is_worker_bot_comment(c)]
+        worker = [c for c in pr.get("comments", []) if is_fix_loop_word(c)]
         newest = (worker[-1].get("body") or "") if worker else ""
         if not newest or not any(t in newest for t in fix_dead_run.RETRY_MARKERS):
             continue
@@ -13186,7 +13209,9 @@ def redispatch_standing_verdicts() -> None:
         rule below on its own; either one standing is one dispatch;
       * NO worker-bot comment is newer than that verdict. A fix attempt, a
         hold, a retry marker, DRE-2813's no-work notice — every one of them
-        means the loop already moved, and this sweep stays quiet;
+        means the loop already moved, and this sweep stays quiet. The
+        sweep's Verify re-run receipt is not the loop moving
+        (`is_fix_loop_word`, DRE-9529);
       * the verdict is older than 20 minutes. The fix run normally starts
         within seconds of the verdict, so a fresh verdict is not a stalled
         one. A literal, matching fix_approved_but_red — DRE-3129 owns the
@@ -13231,7 +13256,7 @@ def redispatch_standing_verdicts() -> None:
             if merge_gate.verdict_sha(line) != (pr.get("headRefOid") or ""):
                 continue
             at = next((i for i, c in enumerate(comments) if c is newest), -1)
-            if any(is_worker_bot_comment(c) for c in comments[at + 1:]):
+            if any(is_fix_loop_word(c) for c in comments[at + 1:]):
                 continue  # the loop already spoke about this verdict
             when = newest.get("createdAt")
             # 20 minutes, the fix_approved_but_red literal. An unreadable
@@ -13583,7 +13608,9 @@ def redispatch_committed_not_pushed() -> None:
 
       * the newest worker-bot comment carries
         fix_dead_run.COMMITTED_NOT_PUSHED_TAG on its FIRST line — a quoted
-        marker is not one, and only the worker bot's count (DRE-1995);
+        marker is not one, and only the worker bot's count (DRE-1995). The
+        sweep's Verify re-run receipt is read past (`is_fix_loop_word`,
+        DRE-9529);
       * the PR's head still starts with the `head still at <sha8>` that line
         names. A moved head means the delivery landed (or someone pushed),
         and the push-triggered review owns the next word;
@@ -13620,7 +13647,7 @@ def redispatch_committed_not_pushed() -> None:
     for pr in prs or []:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
-        worker = [c for c in pr.get("comments") or [] if is_worker_bot_comment(c)]
+        worker = [c for c in pr.get("comments") or [] if is_fix_loop_word(c)]
         if not worker:
             continue
         newest = worker[-1]
@@ -15723,6 +15750,13 @@ def _verify_no_verdict_candidate(pr: dict, now: datetime):
     if found.get("conclusion") not in _REVIEW_CRASH_CONCLUSIONS:
         return None
     attempt = found.get("attempt")
+    if isinstance(attempt, int) and attempt > VERIFY_MEDIC_ATTEMPTS:
+        # The medic stops at attempt 3, so a run past it was re-run beyond
+        # the medic already — by this step, the cap or a person. The bound
+        # that holds when the receipt did not post.
+        return skip(f"the Verify run {run_id} is at attempt {attempt}, past "
+                    f"the medic's {VERIFY_MEDIC_ATTEMPTS} — it was re-run "
+                    "beyond them already")
     last = (_verify_last_attempt(run_id, attempt)
             if isinstance(attempt, int) and attempt >= 1 else None)
     if last is None:
@@ -15774,11 +15808,15 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
 
     Once per head: `gh run rerun <id> --failed` through `gh_dispatch`, and one
     worker-bot comment on the pull request under `verify-no-verdict-rerun
-    @<head>`, which the next pass and `review_cap_rerun` both read. A new
-    commit re-arms it. A refused re-run goes on `_write_failures`, posts
-    nothing, and is tried again next pass. Paced at
+    @<head>`, which the next pass and `review_cap_rerun` both read, and which
+    the fix loop's readers read past (`is_fix_loop_word`). A new commit
+    re-arms it. A receipt GitHub refused is on `_write_failures`, and the
+    run's own attempt number bounds the repeat: a run past attempt
+    `VERIFY_MEDIC_ATTEMPTS` is never re-run here. A refused re-run goes on
+    `_write_failures`, posts nothing, and is tried again next pass. Paced at
     `VERIFY_NO_VERDICT_SWEEP_CAP` per sweep, oldest pull request first, the
-    deferred tail logged. `now` is the clock, passed in by the tests."""
+    deferred tail — refused re-runs included — logged. `now` is the clock,
+    passed in by the tests."""
     now = now or datetime.now(UTC)
     _verify_no_verdict_reran.clear()
     step = VERIFY_NO_VERDICT_RERUN_KEY
@@ -15796,6 +15834,7 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
         if found is not None:
             eligible.append(found)
     eligible.sort(key=lambda found: found[0]["number"])  # oldest first
+    reran = 0
     for pr, run_id, ended, cause in eligible[:VERIFY_NO_VERDICT_SWEEP_CAP]:
         number, head = pr["number"], pr["headRefOid"]
         try:
@@ -15807,8 +15846,9 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
             print(f"ERROR: {step}: re-running the Verify run {run_id} on PR "
                   f"#{number} was refused ({e})", file=sys.stderr)
             continue
+        reran += 1
         _verify_no_verdict_reran.add(head)
-        _post_pr_note(number, (
+        posted = _post_pr_note(number, (
             f"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} "
             f"ended at {dead_run.pacific(ended)} without posting a verdict — "
             f"{_VERIFY_CAUSE_WORDS[cause]}. The reconcile sweep re-ran its failed "
@@ -15817,12 +15857,16 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
             "(DRE-9529)."
         ))
         print(f"{step}: PR #{number} @{head[:7]} — re-ran the Verify run {run_id}, "
-              f"which ended at {dead_run.pacific(ended)} with no verdict")
-    deferred = len(eligible) - VERIFY_NO_VERDICT_SWEEP_CAP
-    if deferred > 0:
+              f"which ended at {dead_run.pacific(ended)} with no verdict"
+              + ("" if posted else
+                 " (its receipt did not post — the run's attempt number "
+                 "stops a second re-run)"))
+    # A refused re-run spent a slot and re-ran nothing: it waits too.
+    deferred = len(eligible) - reran
+    if len(eligible) > VERIFY_NO_VERDICT_SWEEP_CAP and deferred > 0:
         print(f"{step}: {deferred} eligible PR(s) deferred past the per-sweep "
-              f"re-run cap ({VERIFY_NO_VERDICT_SWEEP_CAP}) — the next sweep picks "
-              "them up oldest-first")
+              f"re-run cap ({VERIFY_NO_VERDICT_SWEEP_CAP}), refused re-runs "
+              "included — the next sweep picks them up oldest-first")
 
 
 # The fleet-outage backstop (DRE-3435, the sweep half of epic DRE-3420).

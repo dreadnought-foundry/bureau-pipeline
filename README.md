@@ -992,8 +992,11 @@ for an hour after that attempt ended, so the installation's allowance has
 reset. Every time is read off the newest attempt's jobs, never the run's
 creation time. The pull request gets one `verify-no-verdict-rerun @<head>`
 comment, at most three are re-run per sweep, oldest first, and a new commit
-re-arms it. The cap does not re-run a Verify run carrying that comment again:
-if it is still without a verdict at the cap, the question goes as above.
+re-arms it. The fix loop's backstops, which read the worker bot's newest
+comment, read past that one. This step leaves a run past attempt 3 alone, so
+a comment GitHub refused cannot become a re-run every sweep. The cap does not re-run a
+Verify run carrying that comment again: it still re-runs the canceled CI runs
+beside it once, then asks the question as above.
 
 A draft pull request spends neither budget (DRE-6423): the critic skips drafts
 by design (DRE-5801) and the merge gate never merges one, so the sweep
