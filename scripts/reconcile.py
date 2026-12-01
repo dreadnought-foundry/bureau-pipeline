@@ -5057,8 +5057,9 @@ def _intake_blocked_cards() -> list[dict]:
     cards = _intake_door_read("intake-blockers", bureau_read.board,
                               INTAKE_BLOCKED_READ_LANES, scope="repo", relations=True)
     if cards is None:
-        return door_reads.linear_board(INTAKE_BLOCKED_READ_LANES, relations=True,
-                                       lops=linear_ops)
+        # One comment a card: the report reads relations and labels alone.
+        return door_reads.linear_board(INTAKE_BLOCKED_READ_LANES, comments=1,
+                                       relations=True, lops=linear_ops)
     complete_inverse_relations(cards)
     return cards
 
@@ -17269,7 +17270,9 @@ def _linear_merged_card(merged: str) -> dict | None:
 
 
 def merged_card_scope() -> MergeScope | None:
-    """The merged card's dependents and parent, off ONE read — or None.
+    """The merged card's dependents and parent, off one door read, else off
+    three Linear requests at least (`_linear_merged_card`: the card, its
+    relations, then its dependents) — or None.
 
     None means "run the whole pass": a pass with no merged card (the cron, the
     plan-activate hook), and — out loud — a merged card that cannot be read or
@@ -17554,7 +17557,8 @@ def sweep_idle() -> str | None:
             return ("no card of this repo is in motion or waiting to be promoted "
                     "(read from the door)")
     try:
-        nodes = door_reads.linear_board(IDLE_LANES, lops=linear_ops)
+        # One comment a card: the check reads labels alone.
+        nodes = door_reads.linear_board(IDLE_LANES, comments=1, lops=linear_ops)
     except linear_ops.LinearError as e:
         # Unknown is not idle. A rate limit included: the stop is armed now,
         # so the full pass sends nothing more and exits 75 exactly as it did
