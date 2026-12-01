@@ -21,6 +21,9 @@ card across passes whose thread grows with every write. Its hold is the one
   * a branch read that raised refused, nothing posted;
   * a branch that is gone, then a head with no record, each told once;
   * the spent-with-nothing-new shortcut over the branch's head;
+  * a run that died, or never started, after an earlier run left the
+    record: read past the record's hold to the re-run's rules, its run read
+    by the real `proof_run_state.reading` (DRE-9466);
   * the contract's names.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_dispatch_branch_record.py -v
@@ -229,12 +232,18 @@ class Card:
 
     # -- one pass -------------------------------------------------------------- #
 
+    def read(self, path: str):
+        return self.github.api(path)
+
+    def run_state(self, *args, **kw):
+        return state(self.run, dispatches=1)
+
     def sweep(self, when: datetime, *, live=True, heads=None):
         self.now = when
         return proof_dispatch.sweep(
-            REPO, SLUG, live=live, linear=_Linear(self), read=self.github.api,
+            REPO, SLUG, live=live, linear=_Linear(self), read=self.read,
             find_pr=lambda ident: None,
-            run_state=lambda *a, **k: state(self.run, dispatches=1),
+            run_state=self.run_state,
             release=lambda repo, merges, *, read: proof_release.Reading(
                 "ready", ["ready — fixture"]),
             fire=self.fire, voices=fake_voices, now=when,
@@ -653,3 +662,256 @@ def test_a_spent_branch_record_at_its_marked_head_costs_no_candidate_read(
     card.reads = []
     card.sweep(AFTER + timedelta(minutes=15))
     assert ("record", CARD) in card.reads
+
+
+# --------------------------------------------------------------------------- #
+# a run that died after an earlier run left its record (DRE-9466)              #
+# --------------------------------------------------------------------------- #
+
+#: The run that died: DRE-9094's timed re-run 1 of 2, run 41822089904.
+DEAD_RUN = "41822089904"
+ATTEMPT = ("🧠 model-attempt: claude-opus-5-5 — engineer agent starting "
+           f"(turns=400, fresh start). Run: https://github.com/{REPO}"
+           f"/actions/runs/{DEAD_RUN}")
+OPERATOR_HOLD = linear_ops.proof_waiting_line(
+    "the operator is reading the Sunday report by hand",
+    "the operator's own reading of the report")
+#: The record DRE-9094's run left: a stamped waiting row and a row that does
+#: not wait, so the run's `decide` posts the record's own hold.
+WAITS_AND_FAILS = record_md(STAMPED, PLAIN)
+STAMPED_AT = datetime.fromisoformat(STAMP)
+
+
+class ReadCard(Card):
+    """A card whose run is read by `proof_run_state.reading` itself, over
+    the same fake GitHub — never a fixture state. GitHub answers no record
+    pull request, and the dead run as `answer`: a dict, or the error the
+    read raises."""
+
+    def __init__(self, monkeypatch, text):
+        self.read_as: list = []
+        super().__init__(monkeypatch, "Hand-work", text)
+        self.answer: object = None
+        self.died: datetime | None = None
+
+    def read(self, path: str):
+        if "/pulls?head=" in path:
+            return []
+        if "/actions/runs/" in path:
+            assert path == f"repos/{REPO}/actions/runs/{DEAD_RUN}", path
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return dict(self.answer)
+        return super().read(path)
+
+    def run_state(self, *args, **kw):
+        got = proof_run_state.reading(*args, **kw)
+        self.read_as.append(got.state)
+        return got
+
+    def dies(self, at: datetime, *, conclusion="failure") -> None:
+        """The newest receipt's run starts, heartbeats to `⏳ 2/5` and fails;
+        the run's record step then posts the record's hold again, through
+        the real `decide`, over the record the EARLIER run left."""
+        self.now = at + timedelta(minutes=5)
+        self._post(CARD, ATTEMPT)
+        self.now = at + timedelta(minutes=6)
+        self._post(CARD, "⏳ 1/5 read")
+        self.now = at + timedelta(minutes=8)
+        self._post(CARD, "⏳ 2/5 observing")
+        self.died = self.now = at + timedelta(minutes=20)
+        self.answer = {"status": "completed", "conclusion": conclusion,
+                       "updated_at": _iso(self.died)}
+        proof_record_pr.decide(
+            REPO, CARD, f"https://linear.app/x/issue/{CARD}", "PROOF: the Sunday report",
+            gh=self.github.cli, comment=self._hold, now=self.died,
+            voices=lambda ident: fake_voices(self.thread, VIEWER, card=ident),
+            description=DESCRIPTION)
+
+    def finishes(self, at: datetime) -> None:
+        """The newest receipt's run amends the record and finishes; its
+        record step posts the record's hold again."""
+        self.now = at + timedelta(minutes=20)
+        self._post(CARD, "⏳ 5/5 record amended")
+        proof_record_pr.decide(
+            REPO, CARD, f"https://linear.app/x/issue/{CARD}", "PROOF: the Sunday report",
+            gh=self.github.cli, comment=self._hold, now=self.now,
+            voices=lambda ident: fake_voices(self.thread, VIEWER, card=ident),
+            description=DESCRIPTION)
+
+    def dead_line(self) -> str:
+        return (f"dead — run {DEAD_RUN} ended failure at "
+                f"{self.died.astimezone(PT).strftime('%H:%M PT')} with no record")
+
+
+def _timed(card: ReadCard, at: datetime, n: int) -> None:
+    """Two passes over the record on its branch: the waiting row's time-only
+    hold, then its lift and timed re-run `n`."""
+    card.sweep(at)
+    card.sweep(at + timedelta(minutes=15))
+    assert card.receipts()[-1].count == f"timed re-run {n} of 2", card.bodies()
+
+
+def _dre_9094(monkeypatch, *, timed=1) -> ReadCard:
+    """DRE-9094's thread: a finished first run, the record's hold over a
+    record with a stamped waiting row and a row that does not wait, its
+    waiting hold lifted into timed re-runs — `timed` of them, every one but
+    the newest finished — and the newest dead after `⏳ 2/5`, the record's
+    hold posted again behind it."""
+    card = ReadCard(monkeypatch, WAITS_AND_FAILS)
+    assert proof_record_pr.is_record_hold(card.holds()[-1])
+    at = AFTER
+    for n in range(1, timed + 1):
+        _timed(card, at, n)
+        dispatched = at + timedelta(minutes=15)
+        if n < timed:
+            card.finishes(dispatched)
+            at = dispatched + timedelta(hours=2)
+    card.dies(dispatched)
+    assert proof_record_pr.is_record_hold(card.holds()[-1])
+    return card
+
+
+def test_dre_9094s_dead_run_is_read_past_the_records_hold_to_its_last_timed_re_run(
+        monkeypatch, capsys):
+    card = _dre_9094(monkeypatch)
+    capsys.readouterr()
+    fired = list(card.fired)
+    count = len(card.thread)
+
+    # The first pass reads the record on its branch: the waiting row's
+    # time-only hold, already due, is `_waiting`'s, never condition 4's.
+    when = card.died + timedelta(hours=3)
+    card.sweep(when)
+    lines = _lines(capsys)
+    assert not any("condition 4 (hold)" in line for line in lines), lines
+    assert card.fired == fired
+    (held,) = card.bodies()[count:]
+    assert proof_record.time_only(held) == STAMPED_AT
+    told = [line for line in lines if card.dead_line() in line]
+    assert told and not any("eligible:" in line for line in told), lines
+    assert any("read past" in line for line in told), told
+
+    # The next pass lifts it, and the run counts against the budget the dead
+    # run spent: the last timed re-run.
+    tally = card.sweep(when + timedelta(minutes=15))
+    lines = _lines(capsys)
+    reason = proof_dispatch.LAST_TIMED_REASON.format(at="2026-10-21 06:30 PT",
+                                                     sha7=HEAD[:7])
+    assert card.fired == [*fired, (CARD, reason)], lines
+    newest = card.receipts()[-1]
+    assert (newest.reason, newest.count) == (reason, "timed re-run 2 of 2")
+    assert tally.dispatched == 1
+    assert any(card.dead_line() in line and "eligible:" not in line
+               for line in lines), lines
+    assert not any(r.count.startswith("re-run") for r in card.receipts())
+
+
+@pytest.mark.parametrize("answer", ["in_progress", "unreadable"])
+def test_a_run_not_read_as_dead_is_still_held_on_the_records_hold(
+        monkeypatch, capsys, answer):
+    card = _dre_9094(monkeypatch)
+    card.answer = ({"status": "in_progress", "conclusion": None,
+                    "updated_at": _iso(card.died)} if answer == "in_progress"
+                   else reconcile.ReconcileReadError("HTTP 502: Bad Gateway"))
+    capsys.readouterr()
+    fired = list(card.fired)
+    count = len(card.thread)
+    card.sweep(card.died + timedelta(hours=3))
+    lines = _lines(capsys)
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    record_hold = card.holds()[-1]
+    assert any("condition 4 (hold)" in line and f"held by {record_hold}" in line
+               for line in lines), lines
+    assert not any("dead —" in line for line in lines), lines
+    assert card.read_as[-1] == ("running" if answer == "in_progress" else "unknown")
+
+
+def test_a_dead_run_on_a_spent_timed_budget_holds_once_for_an_operator(
+        monkeypatch, capsys):
+    card = _dre_9094(monkeypatch, timed=2)
+    timed = [r for r in card.receipts() if r.count.startswith("timed re-run")]
+    assert [r.count for r in timed] == ["timed re-run 1 of 2", "timed re-run 2 of 2"]
+    capsys.readouterr()
+    fired = list(card.fired)
+    exhausted = linear_ops.proof_waiting_line(proof_dispatch.TIMED_EXHAUSTED_OBSERVED,
+                                              proof_dispatch.TIMED_EXHAUSTED_NEEDS)
+
+    when = card.died + timedelta(hours=3)
+    for n in range(4):
+        card.sweep(when + timedelta(minutes=15 * n))
+    lines = _lines(capsys)
+    assert card.fired == fired, lines
+    assert card.holds().count(exhausted) == 1, card.holds()
+    assert any(f"2 timed re-runs on {BRANCH}" in line for line in lines), lines
+
+
+def test_an_operators_hold_beside_the_records_still_holds_a_dead_run(
+        monkeypatch, capsys):
+    card = _dre_9094(monkeypatch)
+    card._post(CARD, OPERATOR_HOLD)
+    capsys.readouterr()
+    fired = list(card.fired)
+    count = len(card.thread)
+    when = card.died + timedelta(hours=3)
+    # The lane read names it held at no request, as before.
+    card.sweep(when)
+    lines = _lines(capsys)
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    assert any(f"held by {OPERATOR_HOLD}" in line for line in lines), lines
+
+    # The thread read reads the dead run past the record's hold, and the
+    # operator's still holds.
+    one = proof_dispatch._Pass(
+        REPO, SLUG, live=True, linear=_Linear(card), read=card.read,
+        find_pr=lambda ident: None, run_state=card.run_state, release=None,
+        fire=card.fire, voices=fake_voices, now=when,
+        find_record=card.find_record, read_record=lambda pr, head: None)
+    with pytest.raises(proof_dispatch._Refused) as refused:
+        one.first_run(card.lane_read("Hand-work")[0])
+    lines = _lines(capsys)
+    assert refused.value.line.startswith(f"condition 4 (hold): held by {OPERATOR_HOLD}")
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    assert any(card.dead_line() in line and "read past" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("ended", ["dead", "never-started"])
+def test_a_dead_or_never_started_re_run_over_rows_that_do_not_wait_gets_re_run_2_of_2(
+        monkeypatch, capsys, ended):
+    card = ReadCard(monkeypatch, record_md(PLAIN))
+    card.sweep(AFTER)
+    reason = proof_dispatch.BRANCH_RERUN_REASON.format(sha7=HEAD[:7])
+    assert card.receipts()[-1].count == "re-run 1 of 2", card.bodies()
+    if ended == "dead":
+        card.dies(AFTER)
+        when = card.died + timedelta(hours=1)
+        reading = card.dead_line()
+    else:
+        when = AFTER + timedelta(minutes=45)
+        reading = "never-started — the proof-run receipt of 2026-10-21 06:45 PT"
+    capsys.readouterr()
+    count = len(card.thread)
+    tally = card.sweep(when)
+    lines = _lines(capsys)
+    assert card.fired[-1] == (CARD, reason), lines
+    newest = card.receipts()[-1]
+    assert (newest.reason, newest.count) == (reason, "re-run 2 of 2")
+    assert tally.dispatched == 1
+    # No time hold: nothing but the receipt is written.
+    assert [proof_run_state.receipt(b) for b in card.bodies()[count:]] == [newest]
+    assert any(reading in line and "eligible:" not in line for line in lines), lines
+
+
+def test_a_dead_run_with_no_record_on_its_branch_is_held_on_the_records_hold_as_before(
+        monkeypatch, capsys):
+    card = _dre_9094(monkeypatch)
+    card.github.branch = False
+    capsys.readouterr()
+    fired = list(card.fired)
+    count = len(card.thread)
+    card.sweep(card.died + timedelta(hours=3))
+    lines = _lines(capsys)
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    assert card.read_as[-1] == "dead"
+    assert any(f"condition 4 (hold): held by {card.holds()[-1]}" in line
+               for line in lines), lines

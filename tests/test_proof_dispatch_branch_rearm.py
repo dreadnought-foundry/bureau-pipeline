@@ -384,9 +384,10 @@ def test_no_chase_is_dispatched_on_a_record_hold_however_long_it_stands(
         monkeypatch, capsys):
     card = Rearm(monkeypatch, "Hand-work", record_md(PLAIN))
     _record_hold(card, record_md(PLAIN))
-    # The run is no longer finished, so the record is not read: ten days on,
-    # the record hold still stands and nothing chases it.
-    card.run = "dead"
+    # The run is in flight, so the record is not read: ten days on, the
+    # record hold still stands and nothing chases it. A dead run reads the
+    # record on its branch since DRE-9466 (test_proof_dispatch_branch_record).
+    card.run = "running"
     for day in (22, 25, 30):
         card.sweep(pt(day, 9, 0))
         lines = _lines(capsys)
