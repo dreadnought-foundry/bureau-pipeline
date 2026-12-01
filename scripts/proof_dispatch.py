@@ -2421,14 +2421,23 @@ class _Pass:
         got = self.run_state(self.repo, ident, comments, viewer,
                              read=self.read, now=self.now)
         why = "; ".join(got.lines)
-        if recorded and got.state != "finished":
+        # A run that died, or never began, after an earlier run left the
+        # record on its branch is read as a finished one (DRE-9466): the
+        # record's hold it leaves behind asks for the run it did not do.
+        source = (self._dead_on_branch(card) if recorded and chase is None
+                  and got.state in RERUN_AGAIN else None)
+        if recorded and got.state != "finished" and source is None:
             self._lift_or_hold(ident, lines, voices)
         if got.state == "someone-else":
             raise _condition(5, "run", why, "someone_else")
-        if got.state == "finished" and chase is None:
+        if (got.state == "finished" or source is not None) and chase is None:
             # A first run that finished left its record on its branch with no
             # pull request (DRE-8440): the re-run's rules read it there.
-            source = self._finished_on_branch(card, why)
+            if source is None:
+                source = self._finished_on_branch(card, why)
+            else:
+                _say(ident, f"run: {why} — the record's hold is read past, and "
+                            f"the record on {source.branch} decides")
             if recorded:
                 # ...and with it read, the record's hold and the re-run
                 # budget's are read past, as `rerunning` reads them (DRE-8451).
@@ -2459,6 +2468,22 @@ class _Pass:
             raise _condition(5, "run", f"{why}; {_said(refusal)}", "running")
         if source.kind != BRANCH_SOURCE:
             raise _condition(5, "run", why, "running")
+        self._held_back(source)
+        return source
+
+    def _dead_on_branch(self, card: dict) -> RecordSource | None:
+        """The branch source of a card carrying the record's hold whose run
+        reads `dead` or `never-started` (DRE-9466), read as
+        `_finished_on_branch` reads a finished one — or None when there is
+        none to read: no record branch, no record on it, a read that raised,
+        or a record pull request open. Then the record's hold holds, as
+        before."""
+        try:
+            source, _ = self._source(card)
+        except _Refused:
+            return None
+        if source.kind != BRANCH_SOURCE:
+            return None
         self._held_back(source)
         return source
 
