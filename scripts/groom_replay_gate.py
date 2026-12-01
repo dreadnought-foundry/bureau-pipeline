@@ -23,10 +23,10 @@ proposal a replay leaves behind.
   * `judge --proposal <proposal-verified.json> [--targets …] [--cases …]
     [--out …]` — one line per case, then a count line, then a `failed
     closed` line for each way the run failed closed; exit 1 when a case
-    whose `main.passes` is true fails its `expect` on the change, when such
-    a case was not checked, or when no case was checked at all.
+    steady on `main` fails its `expect` on the change, when such a case was
+    not checked, or when no case was checked at all.
 
-        groom-replay-gate: <case> expect=<expect> main=<pass|fail|none> head=<ended|none> search=<door|linear|none> <pass|fail|not judged>[ — REGRESSED| — UNCHECKED: <why>| — now passes]
+        groom-replay-gate: <case> expect=<expect> main=<pass|fail|none> head=<ended|none> search=<door|linear|none> <pass|fail|not judged>[ — REGRESSED| — UNCHECKED: <why>| — now passes| — not steady: <n> of 2 passes in a row]
         groom-replay-gate: <n> cases — <p> pass, <f> fail, <x> not judged, <r> regressed
         groom-replay-gate: failed closed — rate-limited: could not read <repo> for <case> (<card>), not a finding about this change — re-run all jobs: re-running only the failed job re-reads the same lookup
         groom-replay-gate: failed closed — <u> case(s) pass(es) on main and was/were not checked: <case> (<card>, <why>), …
@@ -35,17 +35,28 @@ proposal a replay leaves behind.
   * `record-main --proposal <proposal-verified.json> --at <ISO> [--cases …]`
     — the same lines, and each case's `main` block rewritten from a replay of
     `main`; never exits 1. It is the only writer of `main`. A card the replay
-    did not judge gets `passes: null` and its earlier block is not kept, as
-    the card says: its ratchet waits for the next replay that judges it.
+    did not judge gets `passes: null` and of its earlier block only the count
+    is kept, as the card says: its ratchet waits for the next replay that
+    judges it.
 
 ## The ratchet
 
 A case that has never passed on `main` exists precisely because the verify
 step got that card wrong, so it cannot block every change to the step. Only
-a case whose `main.passes` is true can fail a run — it is `regressed` when
-it ends, on the change, where it fails its `expect`. Every other case is
-reported as pass, fail or not judged, and one that passes is `now passes`:
-the next Sunday's replay on `main` records it once the change merges.
+a case steady on `main` can fail a run — it is `regressed` when it ends, on
+the change, where it fails its `expect`. Every other case is reported as
+pass, fail or not judged, and one that passes is `now passes`: the next
+Sunday's replay on `main` records it once the change merges.
+
+Steady is `groom_replay_cases.steady` (DRE-9503): `main.passes` is true and
+`main.passes_in_a_row` is at least `GATE_MIN_PASSES`, 2. `record-main`
+writes the count — the earlier count plus one when the replay judged the
+case and it passed, 0 when it failed, unchanged when it did not judge it —
+and `build` puts only a steady case in the gate set. A case that passes on
+`main` and is not yet steady ends its line `not steady: <n> of 2 passes in a
+row` and never fails the run: bureau-pipeline #1532 sat red on DRE-3701,
+whose answer flips between Cancel and Planning on one pin, because one
+Sunday's Cancel made it a merge gate.
 
 A case card is judged when its row in the verified proposal carries a
 `verify` record whose verdict is an answer — not `excluded`, and not
@@ -156,6 +167,7 @@ FAMILY = "groom"
 REGRESSED = "REGRESSED"
 UNCHECKED = "UNCHECKED"
 NOW_PASSES = "now passes"
+NOT_STEADY = "not steady: {n} of {need} passes in a row"
 FAILED_CLOSED = "failed closed"
 #: The verdicts that are no answer about the card: nothing judged it.
 NO_ANSWER = (groom_verify_agent.EXCLUDED, groom_verify_agent.UNVERIFIED)
@@ -340,12 +352,15 @@ def judge_case(case: dict, proposal: dict, search: dict[str, str]) -> dict:
     passes = groom_replay_cases.passes(case, head, judged=judged(proposal, card))
     result = {True: PASS, False: FAIL}.get(passes, NOT_JUDGED)
     on_main = (case.get("main") or {}).get("passes")
+    steady = groom_replay_cases.steady(case)
     return {"case": case["case"], "card": card, "expect": case["expect"],
             "main": _main_word(on_main), "head": head,
             "search": search.get(card, NO_SEARCH), "result": result,
             "passes": passes,
-            "regressed": on_main is True and passes is False,
-            "unchecked": on_main is True and passes is None,
+            "passes_in_a_row": groom_replay_cases.passes_in_a_row(case.get("main")),
+            "steady": steady,
+            "regressed": steady and passes is False,
+            "unchecked": steady and passes is None,
             "why": why_not_judged(proposal, card, head) if passes is None else None,
             "now_passes": on_main is not True and passes is True}
 
@@ -354,7 +369,10 @@ def case_line(judged_case: dict) -> str:
     j = judged_case
     tail = (f" — {REGRESSED}" if j["regressed"]
             else f" — {UNCHECKED}: {j['why']}" if j["unchecked"]
-            else f" — {NOW_PASSES}" if j["now_passes"] else "")
+            else f" — {NOW_PASSES}" if j["now_passes"]
+            else " — " + NOT_STEADY.format(n=j["passes_in_a_row"],
+                                           need=groom_replay_cases.GATE_MIN_PASSES)
+            if j["main"] == PASS and not j["steady"] else "")
     return (f"{TAG} {j['case']} expect={j['expect']} main={j['main']} "
             f"head={j['head'] or NO_SEARCH} search={j['search']} "
             f"{j['result']}{tail}")
@@ -412,14 +430,22 @@ def failed_closed(doc: dict) -> list[str]:
 # record-main                                                                  #
 # --------------------------------------------------------------------------- #
 
+def in_a_row(earlier: int, passes: bool | None) -> int:
+    """The passes in a row after one replay of `main`: one more on a pass,
+    0 on a fail, `earlier` when the replay did not judge the case."""
+    return {True: earlier + 1, False: 0}.get(passes, earlier)
+
+
 def record_main(cases: list[dict], proposal: dict, at: str) -> list[str]:
     """Rewrite each case's `main` block, in place, from a replay of `main`,
     and return the same lines `judge` prints — judged against the block it
     replaces."""
     lines, doc = judge(cases, proposal)
     for case, judged_case in zip(cases, doc["cases"]):
-        case["main"] = {"ended": judged_case["head"], "at": at,
-                        "passes": {PASS: True, FAIL: False}.get(judged_case["result"])}
+        passes = {PASS: True, FAIL: False}.get(judged_case["result"])
+        case["main"] = {"ended": judged_case["head"], "at": at, "passes": passes,
+                        "passes_in_a_row": in_a_row(judged_case["passes_in_a_row"],
+                                                    passes)}
     return lines
 
 
