@@ -45,6 +45,7 @@ import linear_ops  # noqa: E402
 import proof_dispatch  # noqa: E402
 import proof_release  # noqa: E402
 import proof_run_state  # noqa: E402
+import reconcile  # noqa: E402
 from test_proof_dispatch import (  # noqa: E402
     MET_ROW,
     NOT_MET_ROW,
@@ -147,14 +148,16 @@ class Fleet(Harness):
     """One pass in agent-bureau: pull requests and releases read per repo.
     Every injected reader keeps the `GH_READ_TOKEN` it was called under in
     `tokens` — the environment `reconcile.gh_read` reads its token from — and
-    a `repos/<owner>/<name>` read of a repo in `unseen` is refused."""
+    a `repos/<owner>/<name>` read of a repo in `unseen` answers 404, of one in
+    `refused` raises that repo's error."""
 
     def __init__(self, monkeypatch, board, *, prs, releases=None, unseen=(),
-                 sibling_token=SIBLING_TOKEN, **kw):
+                 refused=None, sibling_token=SIBLING_TOKEN, **kw):
         super().__init__(monkeypatch, board, **kw)
         self.repo_prs = prs
         self.releases = releases or {}
         self.unseen = set(unseen)
+        self.refused = refused or {}
         self.pr_reads: list = []
         self.tokens: list = []
         monkeypatch.setenv("GH_READ_TOKEN", READ_TOKEN)
@@ -167,6 +170,8 @@ class Fleet(Harness):
         self.tokens.append(("read", path, os.environ.get("GH_READ_TOKEN")))
         if path.removeprefix("repos/") in self.unseen:
             raise RuntimeError(f"gh: Not Found (HTTP 404) — {path}")
+        if path.removeprefix("repos/") in self.refused:
+            raise self.refused[path.removeprefix("repos/")]
         return None
 
     def find_pr(self, ident, repo=AB_REPO):
@@ -965,18 +970,67 @@ def test_a_sibling_repo_the_token_cannot_see_is_unread_never_unmerged(monkeypatc
     assert h.release_calls == []
 
 
-@pytest.mark.parametrize("pr", [None, OPEN_PR], ids=["no-pull-request", "open"])
+@pytest.mark.parametrize("pr, probes", [
+    (None, [SIBLING_TOKEN]),
+    (OPEN_PR, []),
+], ids=["no-pull-request", "open"])
 def test_a_readable_sibling_repo_with_no_merged_pull_request_is_not_merged(
-        monkeypatch, capsys, pr):
+        monkeypatch, capsys, pr, probes):
     """The repo reads, so an empty listing or an open pull request is GitHub's
-    answer: the refusal is today's, word for word."""
+    answer: the refusal is today's, word for word. A pull request read out of
+    the repo already proves it reads, so only an empty listing is probed."""
     h, tally = _sibling_pass(monkeypatch, pr=pr)
     lines = _about(_lines(capsys), D7251)
     assert h.fired == [] and tally.held == 1
     assert any(UNMERGED_LINE in line for line in lines), lines
     assert not any("could not be read" in line for line in lines), lines
-    assert h.probes(PORTICO_REPO) == [SIBLING_TOKEN]
+    assert h.probes(PORTICO_REPO) == probes
     assert ("find_pr", PORTICO_REPO, SIBLING_TOKEN) in h.tokens
+
+
+#: What `reconcile.gh_read` raises when the probe itself is refused rather
+#: than answered: a gateway error, and the sweep's own spent retry budget.
+BAD_GATEWAY = reconcile.ReconcileReadError(
+    f"gh api repos/{PORTICO_REPO} failed rc=1: HTTP 502: Bad gateway")
+SPENT_BUDGET = reconcile.ReconcileRateLimited(
+    f"gh api repos/{PORTICO_REPO} failed rc=1: HTTP 403: API rate limit exceeded")
+
+
+@pytest.mark.parametrize("error, words", [
+    (BAD_GATEWAY, "HTTP 502: Bad gateway"),
+    (SPENT_BUDGET, "HTTP 403: API rate limit exceeded"),
+], ids=["bad-gateway", "rate-limited"])
+@pytest.mark.parametrize("pr", [None, OPEN_PR], ids=["no-pull-request", "open"])
+def test_a_refused_probe_is_unread_in_githubs_words_never_a_permission(
+        monkeypatch, capsys, error, words, pr):
+    """The probe of the repo was refused, not answered: with no pull request
+    the line says the repo could not be read and carries GitHub's own words —
+    never `cannot see`, never `is not merged`. An open pull request was read
+    out of that repo, so it is not probed and its line is today's."""
+    h, tally = _sibling_pass(monkeypatch, pr=pr, refused={PORTICO_REPO: error})
+    lines = _about(_lines(capsys), D7251)
+    assert h.fired == [] and tally.held == 1
+    assert not any("cannot see" in line for line in lines), lines
+    if pr is None:
+        assert any(f"the fix DRE-7990's pull request on {PORTICO_REPO} could not be "
+                   f"read: reading {PORTICO_REPO} failed:" in line
+                   and words in line for line in lines), lines
+        assert not any("is not merged" in line for line in lines), lines
+        assert h.probes(PORTICO_REPO) == [SIBLING_TOKEN]
+    else:
+        assert any(UNMERGED_LINE in line for line in lines), lines
+        assert h.probes(PORTICO_REPO) == []
+
+
+def test_an_empty_token_is_never_read_as(monkeypatch):
+    """`reconcile.gh_read` reads an empty `GH_READ_TOKEN` as none and falls
+    back to `GH_TOKEN`, so `_read_as("")` would hand a sibling read the
+    write-capable identity: it refuses, and leaves the environment alone."""
+    monkeypatch.setenv("GH_READ_TOKEN", READ_TOKEN)
+    with pytest.raises(ValueError):
+        with proof_dispatch._read_as(""):
+            pytest.fail("an empty token was read as")
+    assert os.environ["GH_READ_TOKEN"] == READ_TOKEN
 
 
 def test_a_merged_sibling_fix_is_read_and_released_with_the_sibling_token(
@@ -1081,3 +1135,4 @@ def test_the_docstring_says_a_sibling_fix_is_read_with_the_sibling_token():
     section = doc.split("## The re-arm, once the budget is spent (DRE-7740)")[1].split("## ")[0]
     assert "GH_SIBLING_READ_TOKEN" in section and "DRE-9468" in section
     assert "cannot see" in section
+    assert "only on a 404" in section and "GitHub's own words" in section
