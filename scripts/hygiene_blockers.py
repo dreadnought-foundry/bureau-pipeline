@@ -47,16 +47,18 @@ row: it already stands in `Hand-work`, under its own hand-step hold, and its
 notice rides on that step.
 
 **A Hand-work notice names its step.** Whoever its `routed to:` line names,
-that line ends ` — its step: <bucket>, <why>`, the
+that line ends with `reconcile.step_clause` (DRE-9295) — the one function the
+Hand-work age alarm writes it with, read with `author` set to the pipeline's
+own user: ` — its step: <bucket>, <why>`, the
 `hold_placement.placement("hyg-hand-step", <group>)` row for the group the
-card's newest `hyg-hand-step` receipt names in its cause — a receipt the
-pipeline's own user wrote, `viewer { id }` read once a pass through
-`ctx.linear` and only when a `Hand-work` blocker carries such a receipt, so a
-look-alike anyone else posts counts for nothing. With none in the card's
-comment window it ends ` — its step: not classed yet`, or ` — its step: not
-read` when Linear cut the window short and the receipt may lie beyond it — the
-words `reconcile.step_clause` writes (DRE-9295). A viewer read that fails or
-names nobody plans nothing that pass, like any failed read.
+card's newest `hyg-hand-step` receipt that user wrote names in its cause, its
+`unreadable receipt` row when that cause does not read. `viewer { id }` is
+read once a pass through `ctx.linear`, and only when a `Hand-work` blocker
+carries a class receipt, so a look-alike anyone else posts counts for nothing.
+With none of the pipeline's in view it ends ` — its step: not read` on a card
+that wears its class label or whose window Linear cut short, and ` — its step:
+not classed yet` otherwise. A viewer read that fails or names nobody plans
+nothing that pass, like any failed read.
 
 The notice's first line, its cause and its `evidence:` line are what they were
 before DRE-9293: the first line and the cause are the core's idempotency key,
@@ -96,8 +98,6 @@ from zoneinfo import ZoneInfo
 
 import check_linear_identities
 import hygiene
-import hygiene_hand_step
-import linear_ops
 import prose_blockers
 import reconcile
 
@@ -125,16 +125,6 @@ NO_OWNER = "no owner to tell"
 #: blocker with no person owner goes.
 ROUTED = "routed to: "
 ROUTED_TO_STEP = "no person owner, so it rides on its own Hand-work step"
-
-#: The step clause a `Hand-work` notice's routed line ends with — the words
-#: `reconcile.step_clause` writes on the Hand-work age alarm (DRE-9295).
-STEP = " — its step: "
-NOT_CLASSED = f"{STEP}not classed yet"
-NOT_READ = f"{STEP}not read"
-UNPLACED = f"{STEP}unplaced"
-
-#: The tag of the class receipt the step clause reads.
-HAND_STEP = hygiene.TAGS[hygiene_hand_step.ACT]
 
 #: Who the reading key is — the pipeline's own Linear user, the author of
 #: every class receipt the step clause counts.
@@ -357,31 +347,6 @@ def pipeline_user(ctx: hygiene.Context) -> str:
     return me
 
 
-def class_receipts(card: dict) -> list:
-    """The `hyg-hand-step` receipts in the board card's comment window,
-    oldest→newest, whoever wrote them."""
-    out: list = []
-    for node in linear_ops.window_nodes(card.get("comments")):
-        head = hygiene.read_receipt((node or {}).get("body") or "")
-        if head and head["tag"] == HAND_STEP:
-            out.append((node, head["cause"]))
-    return out
-
-
-def step_clause(card: dict, me: str | None) -> str:
-    """` — its step: <bucket>, <why>` off the group the card's newest
-    pipeline-authored class receipt names in its cause, through
-    `hold_placement.placement` (`reconcile.placed_row`, DRE-9295)."""
-    mine = [(i, node, cause) for i, (node, cause) in enumerate(class_receipts(card))
-            if me and ((node.get("user") or {}).get("id")) == me]
-    if not mine:
-        return NOT_READ if linear_ops.window_is_partial(card.get("comments")) else NOT_CLASSED
-    _i, _node, group = max(mine, key=lambda m: (_when(m[1].get("createdAt"))
-                                                or datetime.min.replace(tzinfo=UTC), m[0]))
-    row = reconcile.placed_row(HAND_STEP, group, card.get("identifier"))
-    return f"{STEP}{row['bucket']}, {reconcile._why(row)}" if row else UNPLACED
-
-
 def standing() -> set:
     """The standing cards `config/hand-work-age.json` exempts."""
     with open(reconcile.HAND_WORK_AGE_CONFIG, encoding="utf-8") as fh:
@@ -426,7 +391,8 @@ def notice(card: dict, lane: str, since: datetime, evidence: str, read: dict,
     """The one action for a qualifying blocker, and its `Left` row when an
     `Intake` blocker has no owner to tell — or nothing, when it holds no open
     card up. `me` is the pipeline's own user, read when a `Hand-work` blocker
-    carries a class receipt."""
+    carries a class receipt — None only when none does, so no receipt counts
+    either way."""
     ident = card["identifier"]
     direct = [h for h in blocks(read[ident]) if read.get(h) is not None and not _closed(read[h])]
     if not direct:
@@ -434,7 +400,7 @@ def notice(card: dict, lane: str, since: datetime, evidence: str, read: dict,
     held, short = held_up(ident, read)
     who = owner(read[ident], machines)
     hand = lane == hygiene.HAND_WORK
-    step = step_clause(card, me) if hand else ""
+    step = reconcile.step_clause(card, author=me) if hand else ""
     if who is not None:
         if who.url is None:
             print(f"hygiene: blockers — {ident}'s owner {who.name} has no profile url on the "
@@ -486,7 +452,7 @@ def plan(board: hygiene.Board, ctx: hygiene.Context) -> list:
         return []
     try:
         machines = not_people()
-        classed = any(lane == hygiene.HAND_WORK and class_receipts(card)
+        classed = any(lane == hygiene.HAND_WORK and reconcile.class_receipts(card)
                       for card, lane, *_ in found)
         me = pipeline_user(ctx) if classed else None
         read = read_chains(ctx, [card["identifier"] for card, *_ in found])
