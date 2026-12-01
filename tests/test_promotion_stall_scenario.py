@@ -282,9 +282,9 @@ class _Sweeps:
                 kwargs["resolve_blockers"] = True
                 board = self._board()
                 stack.enter_context(patch.object(
-                    reconcile, "_fetch_backlog_linear",
-                    side_effect=lambda only, **_k: [c for c in board
-                                                    if c["identifier"] in only]))
+                    reconcile, "_live_queued_card",
+                    side_effect=lambda ident: [c for c in board
+                                               if c["identifier"] == ident]))
                 stack.enter_context(patch.object(
                     blocker_resolve, "resolve_blocker", side_effect=self.resolver))
             promoted = reconcile.promote_ready(active_count=active_count, **kwargs)

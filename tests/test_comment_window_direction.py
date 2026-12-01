@@ -53,6 +53,7 @@ os.environ.setdefault("GH_TOKEN", "x")
 
 import backlog_cutover  # noqa: E402
 import dead_run  # noqa: E402
+import door_reads  # noqa: E402
 import limit_recovery  # noqa: E402
 import linear_ops  # noqa: E402
 import medic_retry  # noqa: E402
@@ -515,8 +516,12 @@ def test_the_window_selection_has_one_definition():
     assert "hasNextPage" in linear_ops.COMMENT_WINDOW_GQL
     assert linear_ops.COMMENT_FIELDS in linear_ops.COMMENT_WINDOW_GQL
     sources = {
-        "reconcile._fetch_active_cards": inspect.getsource(reconcile._fetch_active_cards),
-        "reconcile.backlog_children": inspect.getsource(reconcile.backlog_children),
+        "reconcile._ACTIVE_CARDS_QUERY": reconcile._ACTIVE_CARDS_QUERY,
+        # The Backlog read is the read door's copy since DRE-9308, and the
+        # live re-check of one Queued card keeps the query it sent before.
+        "door_reads._card_selection": door_reads._card_selection(
+            linear_ops.COMMENT_WINDOW, True),
+        "reconcile._LIVE_QUEUED_QUERY": reconcile._LIVE_QUEUED_QUERY,
         "medic_retry.card_facts": inspect.getsource(medic_retry.card_facts),
         "backlog_cutover.POPULATION_QUERY": backlog_cutover.POPULATION_QUERY,
         "linear_ops._THREAD_QUERY": linear_ops._THREAD_QUERY,

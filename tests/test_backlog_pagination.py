@@ -70,6 +70,8 @@ def _backlog_card(n: int) -> dict:
         "title": f"card {n}",
         "description": "",
         "createdAt": "2026-08-01T00:00:00Z",
+        # The lane: the Backlog read keeps the cards in the queue (DRE-9308).
+        "state": {"name": "Backlog"},
         "parent": {"identifier": "DRE-1", "state": {"name": "In Progress"}},
         "labels": {"nodes": [{"name": "repo:bureau-pipeline"}]},
         "comments": {"nodes": []},
