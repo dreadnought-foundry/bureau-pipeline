@@ -768,7 +768,7 @@ def test_reach_then_judge_holds_a_regressed_case_and_passes_a_kept_one(
     written, said = _reach(repo, base, head, tmp_path)
     assert written == {"reached": "true", "cases": "1"}
     assert said.startswith(f"{gate.TAG} reach true cards=1 — scripts/groom_verify_agent.py")
-    ctx = {f"needs.reach.outputs.{k}": v for k, v in written.items()}
+    ctx = _ctx(**written)
     jobs = _jobs()
     assert _truthy(evaluate(jobs["replay"]["if"], ctx))
     assert _truthy(evaluate(jobs["judge"]["if"], ctx))
@@ -793,7 +793,7 @@ def test_reach_on_a_change_that_misses_the_verify_step_skips_the_replay(
     finally:
         _git(repo, "reset", "-q", "--hard", head)
     assert written == {"reached": "false", "cases": "1"}
-    ctx = {f"needs.reach.outputs.{k}": v for k, v in written.items()}
+    ctx = _ctx(**written)
     jobs = _jobs()
     assert not _truthy(evaluate(jobs["replay"]["if"], ctx))
     assert not _truthy(evaluate(jobs["judge"]["if"], ctx))
