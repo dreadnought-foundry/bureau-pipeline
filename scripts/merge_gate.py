@@ -51,6 +51,17 @@ D. DEPENDABOT POLICY (DRE-2039) — applies ONLY to `dependabot/**`
    updated dependency). EVERY update must be semver-minor or semver-patch
    to proceed to conditions 0-3 (currency, CI, bound critic APPROVE and
    the verifier all still gate — this condition never merges by itself).
+   Dependabot writes no `update-type` line for a requirement-range update
+   or a Docker tag (DRE-9525: seven such PRs waited on a person on
+   2026-12-01, four green and approved), so when the commits carry none at
+   all the level is proved from the second source, the PR's own diff
+   (`pulls/{pr}/files`, `diff_proof`): every changed line must pair up as
+   an old and new form of one requirement or one `FROM` image, each pair
+   inside its major. The proof is a `note=` line in the run log on every
+   decision after this condition; a pair that crosses or newly admits a
+   major, or a line the gate cannot pair, is `human`, and files that
+   cannot be read are `wait`. Commits that carry any `update-type` line
+   are judged by those lines alone, and the diff is not read.
    Any semver-major — or NO provable level at all — is `human`: majors
    are a person's call, the gate posts the honest "waiting for human
    merge" state once and does nothing (no update-branch either). An empty
@@ -589,6 +600,24 @@ _UPDATE_TYPE_RE = re.compile(
 )
 MERGEABLE_UPDATE_TYPES = frozenset({"minor", "patch"})
 
+# Condition D's second source (DRE-9525): Dependabot writes no `update-type:`
+# line for a requirement-range update or a Docker tag, so the level is proved
+# from the pull request's own diff — the `-`/`+` lines of `pulls/{pr}/files`.
+# A requirement line (requirements*.txt, or a quoted string in a
+# pyproject.toml): name, optional extras, comma-separated clauses.
+_REQUIREMENT_RE = re.compile(
+    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*"
+    r"(\[[^\]]*\])?\s*([^;]*?)\s*(;.*)?$"
+)
+_PYPROJECT_STRING_RE = re.compile(r"""^\s*(["'])([^"']*)\1\s*,?\s*$""")
+_CLAUSE_RE = re.compile(r"^(~=|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?$")
+# `FROM [--platform=…] <image>:<tag> [AS <stage>]`.
+_FROM_RE = re.compile(
+    r"^\s*FROM\s+((?:--platform=\S+\s+)?)(\S+)((?:\s+AS\s+\S+)?)\s*$", re.I
+)
+# A dotted numeric version, then a suffix that opens with a separator.
+_IMAGE_TAG_RE = re.compile(r"^(\d+(?:\.\d+)*)((?:[-_][A-Za-z0-9._-]*)?)$")
+
 # A full 40-hex SHA anywhere on the verdict line (`@<sha>`), as the
 # producers append it. Abbreviated SHAs deliberately do not bind.
 _SHA_RE = re.compile(r"@([0-9a-f]{40})")
@@ -1024,44 +1053,236 @@ def dependabot_update_types(commits) -> list:
     return levels
 
 
-def evaluate_dependabot(head_branch, pr_author, commits) -> Optional[Decision]:
-    """Condition D (DRE-2039). None = not a dependabot branch, or a genuine
+def _majors(spec: str) -> Optional[tuple]:
+    """The majors a requirement's clauses admit, as (lowest, highest) with
+    None for no ceiling — or None when the gate cannot read a clause. The
+    order of the clauses does not matter. A version with anything but dotted
+    numbers (a pre-release, an epoch, `===`) is not read: fail closed."""
+    lowest, highest = 0, None
+    for clause in (c.strip() for c in spec.split(",")) if spec.strip() else ():
+        m = _CLAUSE_RE.match(clause)
+        if not m:
+            return None
+        op, version, star = m.groups()
+        release = [int(part) for part in version.split(".")]
+        major = release[0]
+        if star and op != "==":
+            return None
+        if op == "!=":
+            continue
+        if op == "~=" and len(release) < 2:
+            return None
+        if op in (">=", ">", "==", "~="):
+            lowest = max(lowest, major)
+        if op in ("<=", "==", "~="):
+            top = major
+        elif op == "<":
+            # `<2` and `<2.0` stop below major 2; `<2.1` admits some of it.
+            top = major - 1 if not any(release[1:]) else major
+        else:
+            continue
+        highest = top if highest is None else min(highest, top)
+    if highest is not None and lowest > highest:
+        return None
+    return lowest, highest
+
+
+def _requirement(text: str) -> Optional[tuple]:
+    """(pairing key, label, range) for a requirement line, or None."""
+    m = _REQUIREMENT_RE.match(text)
+    if not m:
+        return None
+    name, extras, spec, marker = m.groups()
+    if _majors(spec) is None:
+        return None
+    extra_names = tuple(sorted(
+        e.strip().lower() for e in (extras or "[]")[1:-1].split(",") if e.strip()))
+    key = ("requirement", re.sub(r"[-_.]+", "-", name).lower(), extra_names,
+           (marker or "").strip())
+    return key, name + (extras or ""), spec
+
+
+def _pyproject_requirement(text: str) -> Optional[tuple]:
+    m = _PYPROJECT_STRING_RE.match(text)
+    return _requirement(m.group(2)) if m else None
+
+
+def _image(text: str) -> Optional[tuple]:
+    """(pairing key, image, tag) for a `FROM` line, or None. A digest stays
+    on the tag so the pair is found and then refused."""
+    m = _FROM_RE.match(text)
+    if not m:
+        return None
+    platform, ref, stage = m.groups()
+    base = ref.split("@", 1)[0]
+    name, sep, tag = base.rpartition(":")
+    if not sep or "/" in tag:
+        name = base
+    key = ("image", name, platform.strip(), stage.strip().lower())
+    return key, name, ref[len(name):].lstrip(":")
+
+
+def _line_reader(filename: str):
+    """The reader for a changed file's lines, or None for a file the gate
+    does not read — any changed line in it is unproven."""
+    base = filename.rsplit("/", 1)[-1]
+    if base == "Dockerfile" or base.endswith(".Dockerfile") or base.startswith("Dockerfile."):
+        return _image
+    if base == "pyproject.toml":
+        return _pyproject_requirement
+    if "requirements" in base and base.endswith(".txt"):
+        return _requirement
+    return None
+
+
+def _changed_lines(patch: str) -> list:
+    """The patch's `-` and `+` lines, in order, as (sign, text). Context
+    lines, `@@` headers and `\\ No newline` markers are not changes."""
+    return [(line[0], line[1:]) for line in patch.splitlines()
+            if line[:1] in ("-", "+")]
+
+
+def _crosses_major(key, before: str, after: str) -> Optional[str]:
+    """Why the pair is not proved same-major, or None when it is."""
+    if key[0] == "requirement":
+        old_low, old_high = _majors(before)
+        new_low, new_high = _majors(after)
+        if new_low != old_low:
+            return (f"moves the lowest admitted version from major {old_low} "
+                    f"to major {new_low}")
+        if old_high is not None and (new_high is None or new_high > old_high):
+            return (f"newly admits major {old_high + 1}"
+                    + (" and above" if new_high is None or new_high > old_high + 1 else ""))
+        return None
+    if "@" in before or "@" in after:
+        return "pins a digest, not a version tag — not proven"
+    old, new = _IMAGE_TAG_RE.match(before), _IMAGE_TAG_RE.match(after)
+    if not (old and new):
+        return "is not a dotted numeric version tag — not proven"
+    if old.group(2) != new.group(2):
+        return "changes the tag's suffix — not proven"
+    if old.group(1).split(".")[0] != new.group(1).split(".")[0]:
+        return "changes the tag's first number — a major"
+    return None
+
+
+def _not_proven(detail: str) -> Decision:
+    return Decision(
+        "human",
+        "dependabot PR carries no machine-readable update-type metadata, and "
+        f"its diff does not prove it minor/patch-only: {detail}; waiting for "
+        "human merge",
+    )
+
+
+def diff_proof(files) -> tuple[Optional[Decision], list]:
+    """Condition D's second source (DRE-9525): the semver level proved from
+    the pull request's changed files, `GET pulls/{pr}/files`. Every changed
+    line in every file must be one side of an old/new pair of the same
+    requirement (name and extras; a requirements*.txt line or a quoted
+    pyproject.toml string) or the same image (`FROM <image>:<tag>`), and
+    every pair must stay inside its major:
+
+      * a requirement range: the lowest version it admits keeps its major,
+        and the new range admits no major the old one excluded — an upper
+        bound raised past a major, or removed, is not proved;
+      * an image tag: both a dotted numeric version with the same suffix,
+        and the same first number — a digest or `latest` is not proved.
+
+    Returns (None, one `proved from the diff:` note per pair) when every pair
+    is proved; `human` naming the pair, the file or the line when one is not;
+    `wait` when there are no files to read — a failed read is never judged."""
+    if not isinstance(files, list) or not files or not all(
+            isinstance(f, dict) and isinstance(f.get("filename"), str)
+            and f["filename"] for f in files):
+        return Decision(
+            "wait",
+            "the dependabot PR's changed files could not be read (a failed "
+            "read, or no files) — wait; never judge the semver level on "
+            "unverifiable data",
+        ), []
+    notes = []
+    for f in files:
+        filename = f["filename"]
+        patch = f.get("patch")
+        if not isinstance(patch, str) or not patch:
+            return _not_proven(f"{filename} carries no patch"), []
+        reader = _line_reader(filename)
+        pairs = {}
+        for sign, text in _changed_lines(patch):
+            read = reader(text) if reader else None
+            if read is None:
+                return _not_proven(
+                    f"{filename} changes `{sign}{text}`, which is not a "
+                    "requirement or image tag the gate reads"), []
+            key, label, form = read
+            pairs.setdefault(key, ([], []))[sign == "+"].append((text, label, form))
+        for key, (old, new) in pairs.items():
+            if len(old) != len(new):
+                sign, (text, _, _) = (("-", old[len(new)]) if len(old) > len(new)
+                                      else ("+", new[len(old)]))
+                return _not_proven(
+                    f"{filename} changes `{sign}{text}`, which is not one side "
+                    "of an old and new form of the same requirement or image"), []
+            for (_, label, before), (_, _, after) in zip(old, new):
+                pair = f"{label} {before or '(any version)'} → {after or '(any version)'}"
+                problem = _crosses_major(key, before, after)
+                if problem:
+                    return _not_proven(f"{filename}: {pair} {problem}"), []
+                notes.append(f"proved from the diff: {pair}")
+    if not notes:
+        return _not_proven("the diff changes no line"), []
+    return None, notes
+
+
+def evaluate_dependabot(head_branch, pr_author, commits,
+                        files=None) -> tuple[Optional[Decision], list]:
+    """Condition D (DRE-2039). Returns (decision-or-None, notes), the shape
+    `evaluate_verifier` returns. None = not a dependabot branch, or a genuine
     Dependabot PR whose EVERY update is provably semver-minor/patch —
     proceed to conditions 0-3 (which all still gate; this never merges by
     itself). `human` = the gate will never merge this PR (major /
     unprovable level / not really Dependabot); the workflow posts the
     honest waiting-for-human state once and stops — no update-branch, no
-    fix-agent, nothing."""
+    fix-agent, nothing.
+
+    `files` is the pull request's changed files (DRE-9525), read only when
+    the commits carry no `update-type:` line at all: `diff_proof` then
+    decides, and its `proved from the diff:` lines are the notes — empty on
+    every other answer. The default (None) reproduces the pre-DRE-9525
+    behavior: no level is `human`."""
     if not (head_branch or "").startswith(DEPENDABOT_BRANCH_PREFIX):
-        return None
+        return None, []
     if pr_author != DEPENDABOT_LOGIN:
         return Decision(
             "human",
             f"branch {head_branch!r} is dependabot-named but the PR author "
             f"is {pr_author!r}, not {DEPENDABOT_LOGIN} — the gate only "
             "auto-merges genuine Dependabot PRs; waiting for human merge",
-        )
+        ), []
     if not commits:
         return Decision(
             "wait",
             "no commit record for the dependabot PR (listing blip?) — wait; "
             "never judge the semver level on unverifiable data",
-        )
+        ), []
     levels = dependabot_update_types(commits)
     if not levels:
+        if files is not None:
+            return diff_proof(files)
         return Decision(
             "human",
             "dependabot PR carries no machine-readable update-type metadata "
             "— cannot prove it is minor/patch-only; waiting for human merge",
-        )
+        ), []
     unsafe = sorted({lv for lv in levels if lv not in MERGEABLE_UPDATE_TYPES})
     if unsafe:
         return Decision(
             "human",
             f"dependabot PR includes a semver-{'/'.join(unsafe)} update — "
             "major version bumps are a human decision; waiting for human merge",
-        )
-    return None
+        ), []
+    return None, []
 
 
 def evaluate_conflict(merge_state) -> Optional[Decision]:
@@ -1757,6 +1978,7 @@ def _decide(
     verifier_scope: Optional[VerifierScope] = None,
     base_ref=None,
     default_branch=None,
+    pr_files=None,
 ) -> Decision:
     """The whole gate: conditions 0 → D → 1 → 2 → 3 → B → P → S → F → 4 → W
     → O, first blocker wins.
@@ -1844,25 +2066,34 @@ def _decide(
     `base_ref` / `default_branch` are condition B's record (DRE-8503), the
     pull request's `baseRefName` and the repository's `default_branch`,
     evaluated after 3 and before P. The defaults (None) reproduce the
-    pre-DRE-8503 behavior for every caller that never passes them."""
+    pre-DRE-8503 behavior for every caller that never passes them.
+
+    `pr_files` is condition D's second source (DRE-9525), the pull request's
+    changed files, read only for a genuine Dependabot PR whose commits name
+    no update type. Its `proved from the diff:` notes lead the notes of every
+    decision after D, ahead of the finished-check notes. The default (None)
+    reproduces the pre-DRE-9525 behavior."""
     blocked = evaluate_conflict(merge_state)
     if blocked:
         return blocked
 
-    blocked = evaluate_dependabot(head_branch, pr_author, pr_commits)
+    blocked, proof_notes = evaluate_dependabot(head_branch, pr_author,
+                                               pr_commits, pr_files)
     if blocked:
         return blocked
 
     blocked = evaluate_checks(check_runs, review_suites, unfinished_runs,
                               workflow_runs=workflow_runs)
     if blocked:
+        blocked.notes[:0] = proof_notes
         return blocked
     finished_notes = finished_check_notes(check_runs, review_suites,
                                           workflow_runs)
 
     def _noted(decision: Decision) -> Decision:
-        """DRE-6570: the checks condition 1 read as finished by record."""
-        decision.notes[:0] = finished_notes
+        """DRE-6570: the checks condition 1 read as finished by record —
+        behind DRE-9525's diff proof, which leads every decision after D."""
+        decision.notes[:0] = [*proof_notes, *finished_notes]
         return decision
 
     pr_commit_shas = commit_shas(pr_commits)
@@ -2027,6 +2258,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "(DRE-2039) and proves a carried verdict's "
                              "commit is still in this PR's history "
                              "(DRE-2340); an empty list is fail-closed")
+    parser.add_argument("--pr-files-file", default=None,
+                        help="raw `gh api --paginate --slurp` payload of GET "
+                             "pulls/{pr}/files — a Dependabot PR's diff, read "
+                             "when its commits name no update type (DRE-9525). "
+                             "Missing, not JSON or empty is `wait`; omitted "
+                             "reproduces the pre-DRE-9525 behavior")
     # Condition F's record (DRE-4486) — optional; omitting both reproduces
     # the pre-DRE-4486 behavior for every caller that never passes them.
     parser.add_argument("--fix-lane-file", default=None,
@@ -2361,6 +2598,16 @@ def main(argv=None) -> int:
         if not isinstance(pr_commits, list):
             _die("pr-commits payload is not a list")
 
+    # DRE-9525: a files record that cannot be read is no files, and condition
+    # D waits on it — never `human`, never a merge.
+    pr_files = None
+    if args.pr_files_file:
+        try:
+            with open(args.pr_files_file) as f:
+                pr_files = flatten_pages(json.load(f))
+        except (OSError, ValueError):
+            pr_files = []
+
     # DRE-4486: an unreadable lane file is NOT an idle lane. `read_lane`
     # turns every unprovable shape into the fail-closed Lane, and a file the
     # workflow never managed to write is handed to it as exactly that — the
@@ -2438,6 +2685,7 @@ def main(argv=None) -> int:
         proof=proof, workflow_runs=workflow_runs,
         verifier_scope=verifier_scope,
         base_ref=args.base_ref, default_branch=args.default_branch,
+        pr_files=pr_files,
     )
     if body_note:
         decision.notes.append(body_note)
