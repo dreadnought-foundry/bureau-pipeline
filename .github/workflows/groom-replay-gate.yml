@@ -13,7 +13,8 @@
 # `scripts/merge_gate.py`), so that pull request is held with no
 # branch-protection change. A pull request that does not touch the verify
 # step gets a green `reach` and two skipped jobs, which the gate counts as
-# green.
+# green. So does a Dependabot pull request, whatever it touches: the replay
+# cannot get its secrets there (Q2 below).
 #
 # NO `paths:` FILTER, on purpose: a filtered-out pull request gets no check
 # run at all (standards/engineering.md, CI rule 1). `reach` decides instead.
@@ -30,11 +31,16 @@
 # THE VENDOR PREMORTEM (standards/vendor-boundaries.md):
 #   Q1 — a person or the bot pool opens or pushes the pull request; the
 #        verify legs' `allowed_bots` in groomer.yml already admits the pool,
-#        the qa-bot and `github-actions`. A Dependabot pull request touches no
-#        verify-step path, so `reach` is false and nothing calls a model.
+#        the qa-bot and `github-actions`. Dependabot opens pull requests too,
+#        and a grouped actions bump moves pins in groomer.yml, which is itself
+#        a verify-step path, so `reach` is true on it (pull requests #1351 and
+#        #1551). `replay` and `judge` skip that head (Q2).
 #   Q2 — a same-repo pull request gets the repository's secrets, so the
 #        credentials are the ones `CLAUDE_AUTH_MODE` selects, through
-#        `claude-code-action`, as on the morning run.
+#        `claude-code-action`, as on the morning run. A Dependabot run gets
+#        GitHub's separate Dependabot store instead, empty for us, so
+#        `secrets: inherit` passes no `LINEAR_API_KEY`, which groomer.yml
+#        requires, and the replay fails before it starts (DRE-9533).
 #   Q3 — a push makes a new run on the new head and cancels the stale one
 #        (`concurrency` below); reopening runs again.
 #   Q4 — one reusable call per run, so the artifact names do not collide; one
@@ -113,9 +119,20 @@ jobs:
   # `mode: propose` with `replay` set re-checks the stored gate set, posts to
   # no card and writes no receipt; `judgement: "off"` asks no ranked read.
   # QUOTED: YAML 1.1 reads a bare `off` as the boolean False.
+  #
+  # NOT ON A DEPENDABOT HEAD (DRE-9533). A run Dependabot triggers gets
+  # GitHub's separate Dependabot secrets store, empty for us, so `secrets:
+  # inherit` passes no `LINEAR_API_KEY` and groomer.yml, which requires it,
+  # fails before a step runs. The replay is skipped on a `dependabot/` head
+  # branch or the Dependabot actor because the credentials are unavailable
+  # there, NOT because the change carries no risk: a grouped actions bump
+  # moves pins in groomer.yml, a verify-step path, and this gate does not
+  # check it. A skipped job is green to the merge gate. `judge` carries the
+  # same clause, or it fails on the artifact the replay never made. Every
+  # other head, `agent/` and `repair/` included, runs as before.
   replay:
     needs: reach
-    if: needs.reach.outputs.reached == 'true' && needs.reach.outputs.cases != '0'
+    if: needs.reach.outputs.reached == 'true' && needs.reach.outputs.cases != '0' && !startsWith(github.head_ref, 'dependabot/') && github.actor != 'dependabot[bot]'
     uses: ./.github/workflows/groomer.yml
     with:
       pipeline_ref: ${{ github.ref }}
@@ -126,14 +143,14 @@ jobs:
       intake_hold: ${{ vars.INTAKE_HOLD }}
     secrets: inherit
 
-  # The verdict. `!cancelled()` beside the same condition: whatever a verify
-  # leg did, the post job still writes the verified proposal, and this job
-  # judges it. Exits as `judge` exits, so this job fails on a regressed case,
+  # The verdict. `!cancelled()` beside the same condition, the Dependabot
+  # clause included: whatever a verify leg did, the post job still writes the
+  # verified proposal, and this job judges it. Exits as `judge` exits, so this job fails on a regressed case,
   # on an unchecked one — a case steady on `main` whose card the replay
   # did not judge, its reason named (Q5) — and on a run that checked no case.
   judge:
     needs: [reach, replay]
-    if: ${{ !cancelled() && needs.reach.outputs.reached == 'true' && needs.reach.outputs.cases != '0' }}
+    if: ${{ !cancelled() && needs.reach.outputs.reached == 'true' && needs.reach.outputs.cases != '0' && !startsWith(github.head_ref, 'dependabot/') && github.actor != 'dependabot[bot]' }}
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
