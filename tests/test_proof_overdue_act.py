@@ -23,6 +23,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_overdue_act.py -v
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import os
 import re
@@ -874,3 +875,81 @@ def test_it_runs_with_no_arguments_and_no_repo_reads_nothing():
                           cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.startswith(act.LINE)
+
+
+# --------------------------------------------------------------------------- #
+# the token the reads go out on (DRE-9506)                                     #
+# --------------------------------------------------------------------------- #
+
+import test_proof_overdue as tpo  # noqa: E402
+
+
+class Siblings(Several):
+    """`Several`, each card in an epic whose build sibling DRE-9201 merged in
+    agent-bureau — the release reading's one merge (`tpo.ReleaseGitHub`)."""
+
+    def card(self, ident):
+        issue = super().card(ident)
+        issue["parent"] = {"identifier": "DRE-1", "children": {"nodes": [
+            {"identifier": "DRE-9201", "title": "agent-bureau: the build",
+             "state": {"name": "Done"}, "labels": {"nodes": [{"name": "repo:agent-bureau"}]}}]}}
+        return issue
+
+
+class Dispatches(tpo.ReleaseGitHub):
+    """`tpo.ReleaseGitHub`, and the fire's `repos/<repo>/dispatches` answered."""
+
+    def __call__(self, args):
+        if args[0] == "api" and args[1].endswith("/dispatches"):
+            self.calls.append(list(args))
+            return ""
+        return super().__call__(args)
+
+
+def _act(world, monkeypatch, **seams) -> int:
+    """A live pass with the step's own `gh`, `fire`, release and split reads."""
+    monkeypatch.setattr(linear_ops, "cmd_comment", world.post)
+    return act.sweep(SANDBOX_REPO, world.repo, live=True, now=NOW, linear=_Linear(world),
+                     run_state=world.run_state, read=lambda path: None,
+                     deployed=world.deployed, **seams)
+
+
+def test_the_split_and_the_release_read_on_the_read_token_and_fire_on_gh_token(monkeypatch):
+    tpo.tokens(monkeypatch)
+    started = tpo.processes(monkeypatch, Dispatches(tpo.RECORD, branch=True))
+    world = Siblings({"DRE-8310": [told("unrepeatable", "x")],
+                      "DRE-8311": [told("release", "stable")]}, repo="agent-bureau")
+    assert _act(world, monkeypatch) == 0
+    fires = [(args, token) for args, token in started.started if args[1].endswith("/dispatches")]
+    reads = [(args, token) for args, token in started.started if (args, token) not in fires]
+    assert [token for _, token in fires] == [tpo.MAIN_TOKEN, tpo.MAIN_TOKEN], started.started
+    assert reads and {token for _, token in reads} == {tpo.READ_TOKEN}, started.started
+    said = [" ".join(args) for args, _ in reads]
+    # the split's record read (`unrecurring_rows`)
+    assert any("/git/ref/heads/agent/DRE-8310-proof-record" in s for s in said), said
+    assert any("/contents/architecture/proofs/logs.md" in s for s in said), said
+    # the release reading (`_released`)
+    assert any("head:agent/DRE-9201" in s for s in said), said
+    assert any("release.json" in s for s in said), said
+    assert [ident for ident, _ in world.posted] == ["DRE-8310", "DRE-8311"]
+
+
+def test_a_split_record_read_refused_through_the_reader_is_started_once(monkeypatch, capsys):
+    tpo.tokens(monkeypatch)
+
+    def refuse(args):
+        raise RuntimeError(tpo.RATE_LIMITED)
+    started = tpo.processes(monkeypatch, refuse)
+    world = Several({"DRE-8310": [told("unrepeatable", "x")],
+                     "DRE-8311": [told("unrepeatable", "x")]})
+    assert _act(world, monkeypatch, fire=world.fire) == 0
+    assert len(started.started) == 1 and started.tokens() == {tpo.READ_TOKEN}, started.started
+    assert world.fired == [] and world.posted == []
+    lines = _lines(capsys)
+    assert _line("DRE-8310", SKIPPED_RECORD) in lines, lines
+    assert _line("DRE-8311", LEFT) in lines, lines
+
+
+def test_the_act_defaults_to_the_reader():
+    source = inspect.getsource(act.sweep)
+    assert "proof_overdue.read_gh" in source and "proof_record._gh" not in source
