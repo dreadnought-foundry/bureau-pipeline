@@ -379,8 +379,9 @@ def lane_move(created_at: str, to_lane: str, from_lane: str | None = None) -> di
 
 def lane_history_node(ident: str, moves=(), *, first: int = 50) -> dict:
     """One `/lane-history` node: the newest `first` of `moves` (given newest
-    first), `hasNextPage` true when the card holds more, `endCursor` null."""
-    moves = list(moves)
+    first), `hasNextPage` true when the card holds more, `endCursor` null.
+    The moves are copied: a test that breaks one breaks only its own node."""
+    moves = json.loads(json.dumps(list(moves)))
     return {"identifier": ident,
             "history": {"pageInfo": {"hasNextPage": len(moves) > first, "endCursor": None},
                         "nodes": moves[:first]}}
