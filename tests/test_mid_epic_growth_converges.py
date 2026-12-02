@@ -389,7 +389,7 @@ class TestTheRecordCanBeHandedIn:
                     comment_page=page, total_comments=1850)
         report = mid_epic.refresh_epic_growth(ops, EPIC, issue=ops.record())
         assert report["comments"] == 1850
-        assert ops.counted == ["uuid-3164"]
+        assert ops.counted == [EPIC]  # by identifier since DRE-9310
 
 
 # ===========================================================================

@@ -94,6 +94,8 @@ SITECUSTOMIZE = textwrap.dedent('''
                 return _Resp(json.dumps({"errors": [{"message": "refused by the stub"}]}).encode())
             data = {"commentCreate": {"success": True},
                     "issueUpdate": {"success": True}}
+        elif "number: {in: $numbers}" in q:  # the read door's Linear copy (DRE-9310)
+            data = {"issues": {"nodes": [CARD]}}
         else:
             data = {"issue": CARD, "viewer": {"id": "u1"}}
         return _Resp(json.dumps({"data": data}).encode())
@@ -115,6 +117,9 @@ def _env(tmp_path, **extra):
         "LINEAR_IDENTITY": "fleet",
         "GITHUB_ACTIONS": "true",
         "STUB_LOG": str(log),
+        # The door's mode, as the workflow steps that run linear_ops.py pass
+        # it: a process with no BUREAU_READ prints a read-fallback line.
+        "BUREAU_READ": "off",
     }
     env.update(extra)
     return env, log

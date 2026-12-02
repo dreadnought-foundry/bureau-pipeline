@@ -721,12 +721,12 @@ def unrecorded_additions(children, green_lit_at, recorded_ids) -> list[str]:
 # convention break_glass and validate_card._bounce already use, so the pure core
 # above needs no API key and the tests need no network.
 
-# `id` — the UUID — is selected for ONE reason (DRE-3343): the comment count
-# the 1,800 cap warning is computed from is read by
-# `linear_ops.comment_count()`, whose filter takes an `ID!`. Bought here for no
-# extra request, so the count costs its own pages and nothing more. The count
-# itself is NOT a field on this query: Linear's `CommentConnection` has no
-# `totalCount` — proved against the live API, see `linear_ops`.
+# The comment count the 1,800 cap warning is computed from (DRE-3343) is read
+# by `linear_ops.comment_count()`, by the epic's identifier (DRE-9310): the
+# read door and its Linear copy match cards by identifier, so the UUID this
+# query selects is no longer what the count is read by. The count itself is
+# NOT a field on this query: Linear's `CommentConnection` has no `totalCount`
+# — proved against the live API, see `linear_ops`.
 #
 # `history(first: 50)` is the fifty NEWEST entries (DRE-5900): Linear's
 # `last: n` is the n OLDEST (DRE-5034, tests/fixtures/dre-5034-history-
@@ -925,14 +925,15 @@ def _comment_total(linear_ops, issue: dict) -> int | None:
     under 250 comments, for no request. Otherwise the count is paged by
     `linear_ops.comment_count`, exactly as DRE-3343 built it: an epic past its
     first page is the epic near the cap, and its count is never read off a
-    page that says there is more. An epic whose UUID the record did not carry
-    is not counted at all rather than guessed.
+    page that says there is more. It is handed the epic's identifier
+    (DRE-9310), and an epic whose identifier the record did not carry is not
+    counted at all rather than guessed.
     """
     page = issue.get("comments")
     if isinstance(page, dict) and not (page.get("pageInfo") or {}).get("hasNextPage"):
         return len(page.get("nodes") or [])
-    uuid = issue.get("id")
-    return linear_ops.comment_count(uuid) if uuid else None
+    identifier = issue.get("identifier")
+    return linear_ops.comment_count(identifier) if identifier else None
 
 
 def _build_growth(epic: str, issue: dict, add, amend, question=None) -> dict:

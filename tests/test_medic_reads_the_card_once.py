@@ -98,8 +98,18 @@ class _Linear:
         if "viewer" in query:
             return _Resp({"data": {"viewer": {"id": "fleet"},
                                    "issue": {"comments": window}}})
-        if "issue(id: $id) { id }" in query:
-            return _Resp({"data": {"issue": {"id": "uuid-5620"}}})
+        if "number: {in: $numbers}" in query:
+            # The read door's Linear copy (DRE-9310): the thread read and the
+            # comment's pre-read (`comments(first: 1)`) both ask it.
+            return _Resp({"data": {"issues": {"nodes": [{
+                "id": "uuid-5620", "identifier": CARD, "title": "t",
+                "description": "",
+                "state": {"name": "In Review"},
+                "labels": {"nodes": [{"name": "repo:agent-bureau"},
+                                     {"name": dead_run.HOLD_LABEL}]},
+                "children": {"nodes": []},
+                "comments": window,
+            }]}}})
         if "children(first: 1)" in query:
             return _Resp({"data": {"issue": {
                 "id": "uuid-5620", "identifier": CARD, "title": "t",

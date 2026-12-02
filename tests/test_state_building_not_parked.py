@@ -254,8 +254,16 @@ class _StartLaneBoard(_QueuedBoard):
 
     def gql(self, query, variables=None):
         q = " ".join(query.split())
-        if "issue(id: $id) { id identifier title description" in q:
-            return {"issue": self._issue}
+        if "number: {in: $numbers}" in q:
+            # The read door's Linear copy (`door_reads.linear_cards`, DRE-9310):
+            # the build dispatch's card read and the card's comment thread,
+            # which carries none.
+            assert (variables or {}).get("numbers") == [1822], variables
+            return {"issues": {"nodes": [{
+                **self._issue,
+                "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                             "nodes": []},
+            }]}}
         return super().gql(query, variables)
 
     def fire(self, card, repo, **kwargs):
@@ -313,11 +321,6 @@ class _EpicBoard(_StartLaneBoard):
         super().__init__(current_state_name, labels=("agent:planner",))
         self._issue["title"] = "[EPIC] portico: the whole thing"
 
-    def gql(self, query, variables=None):
-        q = " ".join(query.split())
-        if "comments" in q:
-            return {"issue": {**self._issue, "comments": {"nodes": []}}}
-        return super().gql(query, variables)
 
 
 @pytest.mark.parametrize("flags", [(), ("--held",)])

@@ -639,18 +639,25 @@ def test_comment_records_walks_past_the_window_when_asked_for_the_whole_thread()
     pages: list[str | None] = []
 
     def fake_gql(query, variables=None):
+        # The first page is the read door's Linear copy (`door_reads.linear_cards`,
+        # DRE-9310), sized by what it asks for: the window, or a whole thread's
+        # first page; each older page is asked of the card by cursor.
         v = variables or {}
-        if "comments(" not in " ".join(query.split()):
+        q = " ".join(query.split())
+        if "comments(" not in q:
             return {"viewer": {"id": "fleet"}}
         after = v.get("after")
         pages.append(after)
         start = int(after) if after else 0
-        size = linear_ops.COMMENT_WINDOW if after is None else 100
+        size = int(re.search(r"comments\(first: (\d+)", q).group(1))
         nodes = newest_first[start:start + size]
         conn = {"pageInfo": {"hasNextPage": start + len(nodes) < len(thread),
                              "endCursor": str(start + len(nodes))},
                 "nodes": nodes}
-        return {"viewer": {"id": "fleet"}, "issue": {"comments": conn}}
+        if "number: {in: $numbers}" in q:
+            assert after is None and v["numbers"] == [1]
+            return {"issues": {"nodes": [{"identifier": "DRE-1", "comments": conn}]}}
+        return {"issue": {"comments": conn}}
 
     with mock.patch.object(linear_ops, "gql", side_effect=fake_gql):
         windowed = linear_ops.comment_records("DRE-1")

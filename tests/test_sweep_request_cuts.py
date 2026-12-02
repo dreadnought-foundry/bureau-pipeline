@@ -239,6 +239,14 @@ class FakeLinear:
         )
 
     @property
+    def thread_reads(self) -> list[str]:
+        """Every read of one card's comments: a single-issue read, or the read
+        door's Linear copy of the card (`door_reads.linear_cards`), which a
+        thread read outside the door goes through since DRE-9310."""
+        return [q for q, _ in self.queries if "comments(" in q and (
+            self._single_issue(q) or (_EPIC_RECORDS_READ in q and "history(" not in q))]
+
+    @property
     def board_reads(self) -> int:
         return sum(1 for q, _ in self.queries if _BOARD_READ in q)
 
@@ -629,7 +637,7 @@ def test_an_exhausted_inline_window_costs_one_paged_read_per_pass():
     assert len(first) == linear_ops.COMMENT_WINDOW + 2
     assert again == first
     assert count == 2, "a receipt beyond the window still counts"
-    paged = [q for q, _ in fake.queries if "issue(id: $id)" in q and "comments(" in q]
+    paged = fake.thread_reads
     assert len(paged) == 2, (
         f"{len(paged)} comment page(s) read for one busy card — expected the "
         "window read plus its one newer page, once for the whole pass"
@@ -699,7 +707,7 @@ def test_outside_a_pass_the_readers_are_unchanged():
         reconcile.active_cards(reconcile.WATCHDOG_LANES)  # no open_pass()
         assert linear_ops.comment_bodies("DRE-8") == ["x"]
         assert linear_ops.comment_bodies("DRE-8") == ["x"]
-    assert fake.per_card_comment_reads == 2
+    assert len(fake.thread_reads) == 2
 
 
 # --------------------------------------------------------------------------

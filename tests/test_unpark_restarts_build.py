@@ -102,6 +102,8 @@ class _Board:
             return {"issue": {"history": {"nodes": []}}}
         if "issue(id: $id)" in q:
             return {"issue": copy.deepcopy(self.issue)}
+        if "number: {in: $numbers}" in q:  # the read door's Linear copy (DRE-9310)
+            return {"issues": {"nodes": [copy.deepcopy(self.issue)]}}
         raise AssertionError(f"unexpected gql query: {q}")
 
     def fire(self, card, repo, **kwargs):

@@ -1557,7 +1557,7 @@ def escalate(linear_ops, identifier: str, reason: str | None,
     times thrown away, so reading it here made EVERY verdict stale and parked
     cards a fresh verdict had just stood down — the two non-sweep callers
     (`planning_route._cmd_exit`, `_cmd_escalate`) lost DRE-3604/DRE-3654's
-    five-second window entirely. Both read the same `_THREAD_QUERY`, so the
+    five-second window entirely. Both read the same thread read, so the
     switch costs no extra request inside a pass; outside one it is the same
     read `comment_bodies` would have made. Nothing is written until it has
     been. A card

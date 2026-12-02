@@ -133,6 +133,12 @@ class FakeLinear:
             self.kinds.append("history")
             return {"issue": {"history": {"nodes": []}}}
         out: dict = {}
+        if "number: {in: $numbers}" in q:
+            # The read door's Linear copy (DRE-9310): a thread read, or — at
+            # `comments(first: 1)` — a pre-write's read of the card itself.
+            self.kinds.append("issue" if "comments(first: 1)" in q else "thread")
+            asked = {f"DRE-{n}" for n in v.get("numbers") or []}
+            return {"issues": {"nodes": [self._issue()] if CARD in asked else []}}
         if "issue(id" in q:
             if "workflowStates" in q:
                 self.kinds.append("snapshot")
@@ -446,7 +452,8 @@ def test_the_spoken_thread_reads_linear_when_the_snapshot_names_no_viewer(
     _new_process()
     with linear(monkeypatch) as lin:
         _quiet(spoken_thread.main, ["people", CARD])
-    assert lin.kinds == ["thread"]
+    # The thread off Linear, then the viewer on its own (DRE-9310).
+    assert lin.kinds == ["thread", "viewer"]
 
 
 def test_the_duplicate_guard_keeps_its_one_fresh_read(monkeypatch, tmp_path):
@@ -500,10 +507,19 @@ def _pre_agent(monkeypatch, *, snapshot_path=None) -> list[int]:
 def test_before_the_pre_agent_steps_read_the_card_ten_times(monkeypatch):
     """Eleven when the card arrived in Todo; since DRE-7660 it arrives in In
     Progress, the only start lane, so the move is a same-lane no-op: it keeps
-    its reads (the card, the states, the re-read) and writes nothing."""
+    its reads (the card, the states, the re-read) and writes nothing.
+
+    Since DRE-9310 the thread read no longer carries `viewer { id }`: the
+    spoken thread asks for the viewer in a request of its own, so the ten
+    card reads come with one viewer read beside them."""
     with linear(monkeypatch, lane="In Progress") as lin:
         _pre_agent(monkeypatch)
-    assert len(lin.reads) == 10
+    assert lin.reads == ["issue", "card", "thread",        # the gate
+                         "thread", "issue",                # the duplicate guard
+                         "issue",                          # the turn budget
+                         "thread", "viewer",               # the spoken thread
+                         "issue", "states", "issue"]       # the move
+    assert len([k for k in lin.reads if k != "viewer"]) == 10
     assert lin.writes == []
 
 
@@ -639,6 +655,14 @@ def urlopen(req, timeout=None, **kw):
         data = {"issue": {"history": {"nodes": []}}}
     elif "workflowStates" in q and "issue(" not in q:
         data = {"workflowStates": {"nodes": STATES}}
+    elif "number: {in: $numbers}" in q:  # the read door's Linear copy (DRE-9310)
+        data = {"issues": {"nodes": [{
+            "id": "uuid-DRE-77", "identifier": "DRE-77", "title": "Build it",
+            "state": {"name": _lane()},
+            "labels": {"nodes": [{"name": "repo:portico"}, {"name": "agent:engineer"}]},
+            "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                         "nodes": []},
+        }] if 77 in (v.get("numbers") or []) else []}}
     else:
         data = {"issue": {
             "id": "uuid-DRE-77", "identifier": "DRE-77", "title": "Build it",

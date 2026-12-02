@@ -44,7 +44,7 @@ import dead_run  # noqa: E402
 import linear_ops  # noqa: E402
 import validate_card  # noqa: E402
 
-from test_subissue_valid_children import FakeLinear  # noqa: E402
+from test_subissue_valid_children import EPIC, FakeLinear  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,7 +119,7 @@ class TestTheCreateSeamRefusesTheLoneLabel:
             with pytest.raises(linear_ops.LinearError) as exc:
                 with redirect_stdout(io.StringIO()):
                     linear_ops.cmd_subissue(
-                        "DRE-EPIC", "The split ledger regenerates itself daily",
+                        EPIC, "The split ledger regenerates itself daily",
                         str(f), "--label", "size:S", "--label", "needs-human",
                     )
         message = str(exc.value)
@@ -136,7 +136,7 @@ class TestTheCreateSeamRefusesTheLoneLabel:
         with patch.object(linear_ops, "gql", side_effect=fake.gql):
             with redirect_stdout(io.StringIO()):
                 linear_ops.cmd_subissue(
-                    "DRE-EPIC", "SIGN-OFF (OPERATOR): add the App to main's bypass list",
+                    EPIC, "SIGN-OFF (OPERATOR): add the App to main's bypass list",
                     str(f), "--label", "needs-human", "--label", "no-code",
                 )
         assert fake.created is not None
@@ -151,7 +151,7 @@ class TestTheCreateSeamRefusesTheLoneLabel:
         with patch.object(linear_ops, "gql", side_effect=fake.gql):
             with redirect_stdout(io.StringIO()):
                 linear_ops.cmd_subissue(
-                    "DRE-EPIC", "The split ledger regenerates itself daily", str(f),
+                    EPIC, "The split ledger regenerates itself daily", str(f),
                     "--label", "size:S",
                 )
         assert fake.created is not None

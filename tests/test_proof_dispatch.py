@@ -88,6 +88,27 @@ def comment(body: str, minutes_ago: float, user: str | None = VIEWER) -> dict:
             "user": {"id": user} if user else None}
 
 
+#: Who this key is, read on its own since DRE-9310 — once per process
+#: (`linear_ops.viewer_id`): the read door's Linear copy of a thread reads none.
+VIEWER_QUERY = "query { viewer { id } }"
+
+
+def _is_copy(query: str) -> bool:
+    """The read door's Linear copy of a card (`door_reads.linear_cards`), which
+    a thread read off the door goes through since DRE-9310."""
+    return "number: {in: $numbers}" in query
+
+
+def _copy_answer(variables: dict, newest_first: list) -> dict:
+    """The copy's answer: each asked card's node by its identifier, its
+    comments newest first, as Linear's are."""
+    return {"issues": {"nodes": [{
+        "id": f"uuid-DRE-{n}", "identifier": f"DRE-{n}",
+        "comments": {"nodes": list(newest_first),
+                     "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        for n in variables["numbers"]]}}
+
+
 def promoted(minutes_ago: float) -> dict:
     return comment("🧹 Auto-promoted Backlog → Hand-work: the proof is a "
                    "person's to confirm.", minutes_ago)
@@ -1325,15 +1346,15 @@ def test_the_read_bound_is_unchanged_whatever_the_turn(monkeypatch, capsys, turn
     def gql(query, variables=None):
         calls.append(query)
         variables = variables or {}
+        if _is_copy(query):
+            return _copy_answer(variables, [promoted(600)])
+        if query.strip() == VIEWER_QUERY:
+            return {"viewer": {"id": VIEWER}}
         if "issues(" in query:
             states = set(variables.get("states") or ())
             nodes = [c for c in cards if c["state"]["name"] in states]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "viewer { id }" in query and "comments" in query:
-            return {"viewer": {"id": VIEWER}, "issue": {"comments": {
-                "nodes": [promoted(600)],
-                "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
         if "inverseRelations" in query:
             return {"issue": detail(blockers={"DRE-6125": "In Progress"})}
         raise AssertionError(f"unexpected query {query[:80]}")
@@ -1575,7 +1596,8 @@ def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
     """The real readers — `reconcile.active_cards`, the card read, the thread
     read — over a faked transport that counts every request. `In Review`
     (DRE-5931) costs nothing more: the sweep's one board read serves it with
-    `Hand-work`, and `Green Light` is the other read."""
+    `Hand-work`, and `Green Light` is the other read. The viewer, which the
+    thread read no longer names (DRE-9310), is one more request a process."""
     import reconcile
 
     monkeypatch.delenv("BUREAU_READ", raising=False)
@@ -1586,15 +1608,15 @@ def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
     def gql(query, variables=None):
         calls.append(query)
         variables = variables or {}
+        if _is_copy(query):
+            return _copy_answer(variables, [promoted(600)])
+        if query.strip() == VIEWER_QUERY:
+            return {"viewer": {"id": VIEWER}}
         if "issues(" in query:
             states = set(variables.get("states") or ())
             nodes = [c for c in cards + green if c["state"]["name"] in states]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "viewer { id }" in query and "comments" in query:
-            return {"viewer": {"id": VIEWER}, "issue": {"comments": {
-                "nodes": [promoted(600)],
-                "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
         if "inverseRelations" in query:
             return {"issue": detail()}
         raise AssertionError(f"unexpected query {query[:80]}")
@@ -1608,8 +1630,13 @@ def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
         run_state=h.run_state, release=h.release, fire=h.fire,
         voices=fake_voices, now=NOW)
     lines = _lines(capsys)
-    assert len(calls) <= 8, calls
-    assert len(calls) == 2 + 2 * proof_dispatch.PROOF_CANDIDATES_PER_PASS
+    # Since DRE-9310 the thread read names no viewer: who this key is is its
+    # own request, read once for the whole process (`linear_ops.viewer_id`).
+    assert calls.count(VIEWER_QUERY) == 1, calls
+    reads = [q for q in calls if q != VIEWER_QUERY]
+    assert len(reads) <= 8, reads
+    assert len(reads) == 2 + 2 * proof_dispatch.PROOF_CANDIDATES_PER_PASS
+    assert len(calls) == len(reads) + 1
     deferred = [l for l in lines if "deferred — candidate cap, read on a later pass" in l]
     assert len(deferred) == 2 and tally.deferred == 2
 
@@ -2453,7 +2480,8 @@ def test_a_review_cap_park_costs_no_linear_read_beyond_the_return_branchs(
         monkeypatch, capsys):
     """The real readers over a counting transport: the board read and the
     Green Light read the return branch already makes, then the candidate's
-    one thread read — three requests, and the Green Light list is read once."""
+    one thread read and, since DRE-9310, the process's one viewer read — four
+    requests, and the Green Light list is read once."""
     import reconcile
 
     monkeypatch.delenv("BUREAU_READ", raising=False)
@@ -2465,15 +2493,15 @@ def test_a_review_cap_park_costs_no_linear_read_beyond_the_return_branchs(
     def gql(query, variables=None):
         calls.append(query)
         variables = variables or {}
+        if _is_copy(query):
+            return _copy_answer(variables, list(reversed(thread)))
+        if query.strip() == VIEWER_QUERY:
+            return {"viewer": {"id": VIEWER}}
         if "issues(" in query:
             states = set(variables.get("states") or ())
             nodes = [c for c in green if c["state"]["name"] in states]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "viewer { id }" in query and "comments" in query:
-            return {"viewer": {"id": VIEWER}, "issue": {"comments": {
-                "nodes": list(reversed(thread)),
-                "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
         raise AssertionError(f"unexpected query {query[:80]}")
 
     monkeypatch.setattr(linear_ops, "gql", gql)
@@ -2486,8 +2514,12 @@ def test_a_review_cap_park_costs_no_linear_read_beyond_the_return_branchs(
         run_state=h.run_state, release=h.release, fire=h.fire,
         voices=fake_voices, now=NOW, find_record=h.find_record)
     assert f"would: dispatch DRE-5930 — {RERUN}" in _lines(capsys)
-    assert len(calls) == 3, calls
-    assert len([q for q in calls if "issues(" in q]) == 2
+    # The thread through the read door's Linear copy, and who this key is,
+    # its own request since DRE-9310 (`linear_ops.viewer_id`), read once.
+    assert len(calls) == 4, calls
+    assert len([q for q in calls if _is_copy(q)]) == 1
+    assert calls.count(VIEWER_QUERY) == 1
+    assert len([q for q in calls if "issues(" in q and not _is_copy(q)]) == 2
 
 
 # --------------------------------------------------------------------------- #

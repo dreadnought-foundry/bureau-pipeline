@@ -37,6 +37,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/portico")
 os.environ.setdefault("REPO_SLUG", "portico")
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
@@ -387,7 +388,13 @@ def test_a_thread_the_door_cannot_prove_whole_is_left_to_linear(monkeypatch, lin
     linear_ops.comment_bodies("DRE-2")
     assert linear.reads == []
     linear_ops.comment_bodies("DRE-1")
-    assert [v.get("id") for _, v in linear.reads] == ["DRE-1"]
+    # One read of DRE-1's whole thread, through the read door's Linear copy
+    # (`door_reads.linear_cards`, DRE-9310): inside the pass, a first page of
+    # a hundred.
+    assert [v for _, v in linear.reads] == [{"numbers": [1]}]
+    assert [q for q, _ in linear.reads] == [" ".join((
+        door_reads._CARDS_QUERY % door_reads._card_selection(door_reads.PAGE, False)
+    ).split())]
     assert [(x["decision"], x["verdict"], x["reason"])
             for x in _lines(capsys.readouterr().out)] == [
         ("work-lanes", "FRESH", "-"), ("busy-threads", "UNKNOWN", "thread-incomplete"),

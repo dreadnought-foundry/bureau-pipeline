@@ -95,9 +95,16 @@ class LinearStub:
         payload = json.loads(req.data)
         query, variables = payload["query"], payload.get("variables") or {}
         self.sent.append(query)
-        return _Resp({"data": self.answer(query, variables.get("id"))})
+        return _Resp({"data": self.answer(query, variables)})
 
-    def answer(self, query: str, ident: str) -> dict:
+    def answer(self, query: str, variables: dict) -> dict:
+        if query.strip() == "query { viewer { id } }":
+            return {"viewer": {"id": "linear-viewer"}}
+        if "number: {in: $numbers}" in query:  # the read door's Linear copy (DRE-9310)
+            asked = [f"DRE-{n}" for n in variables.get("numbers") or []]
+            return {"issues": {"nodes": [
+                WORLD[i] for i in asked if i in WORLD]}}
+        ident = variables.get("id")
         node = WORLD[ident]
         if "project { id }" in query:  # get_issue
             return {"issue": {

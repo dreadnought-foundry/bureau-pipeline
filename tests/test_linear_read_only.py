@@ -91,6 +91,10 @@ SITECUSTOMIZE = textwrap.dedent('''
             data = {"workflowStates": {"nodes": STATES}}
         elif "team(id" in q:
             data = {"team": {"labels": {"nodes": []}}}
+        elif "number: {in: $numbers}" in q:
+            # The read door's Linear copy (DRE-9310): the thread read and
+            # the description / comment pre-reads ask it for the card.
+            data = {"issues": {"nodes": [CARD]}}
         else:
             data = {"issue": CARD, "viewer": {"id": "u1"}}
         return _Resp(json.dumps({"data": data}).encode())

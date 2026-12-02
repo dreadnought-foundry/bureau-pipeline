@@ -425,7 +425,9 @@ class TheStampIsReadOffTheWholeThread(unittest.TestCase):
 
 class _PagedLinear:
     """Linear's own order: newest first, `first:` windows, `after:` toward the
-    older."""
+    older. The first page is the read door's Linear copy
+    (`door_reads.linear_cards`, DRE-9310): an `issues` list whose node must
+    name the card; an older page is `issue(id:).comments(after:)`."""
 
     def __init__(self, bodies):
         self.newest_first = list(reversed(bodies))
@@ -435,13 +437,19 @@ class _PagedLinear:
         self.queries += 1
         v = variables or {}
         start = int(v["after"]) + 1 if v.get("after") else 0
-        size = (linear_ops.COMMENT_WINDOW if not v.get("after") else 100)
+        size = int(re.search(r"comments\(first: (\d+)", query).group(1))
         nodes = [{"body": b} for b in self.newest_first[start:start + size]]
-        return {"viewer": {"id": "fleet"}, "issue": {"comments": {
+        comments = {
             "pageInfo": {"hasNextPage": start + size < len(self.newest_first),
                          "endCursor": str(start + len(nodes) - 1)},
             "nodes": nodes,
-        }}}
+        }
+        if v.get("after"):
+            assert v["id"] == EPIC, v
+            return {"issue": {"comments": comments}}
+        assert "number: {in: $numbers}" in query, query
+        assert v == {"numbers": [int(EPIC.split("-")[1])]}, v
+        return {"issues": {"nodes": [{"identifier": EPIC, "comments": comments}]}}
 
 
 class CommentBodiesCanReadTheWholeThread(unittest.TestCase):
@@ -450,9 +458,10 @@ class CommentBodiesCanReadTheWholeThread(unittest.TestCase):
         fake = _PagedLinear(bodies)
         with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
             self.assertEqual(linear_ops.comment_bodies(EPIC, whole_thread=True), bodies)
-            self.assertEqual(fake.queries, 2, "the window, then one page of 100")
+            self.assertEqual(fake.queries, 2, "a first page of 100, then one older page of 100")
             self.assertEqual(linear_ops.comment_bodies(EPIC),
                              bodies[-linear_ops.COMMENT_WINDOW:])
+            self.assertEqual(fake.queries, 3, "the window is one request")
 
 
 if __name__ == "__main__":

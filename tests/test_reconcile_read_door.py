@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
+import re
 import sys
 from pathlib import Path
 from unittest import mock
@@ -1029,10 +1030,21 @@ def _epic(ident, count):
     return node
 
 
+def _copy_comments(q: str) -> int | None:
+    """How many comments a read of the read door's Linear copy of named cards
+    (`door_reads.linear_cards`) asks for, or None for any other read."""
+    if "number: {in: $numbers}" not in q or "history(" in q:
+        return None
+    match = re.search(r"comments\(first: (\d+)\)", q)
+    return int(match.group(1)) if match else None
+
+
 class ThreadLinear(Linear):
-    """Linear with the epics' threads behind it: the newest fifty plus the
-    viewer in one read, then 100-comment pages toward the oldest — exactly
-    what `linear_ops._fetch_thread` asks for."""
+    """Linear with the epics' threads behind it: since DRE-9310 a thread read
+    is the read door's Linear copy of the card (`door_reads.linear_cards`) —
+    its newest N comments, the viewer asked apart (`linear_ops.viewer_id`) —
+    then 100-comment pages toward the oldest — exactly what
+    `linear_ops._fetch_thread` asks for."""
 
     def __init__(self, *cards, threads, viewer="fleet-user"):
         super().__init__(*cards)
@@ -1054,11 +1066,17 @@ class ThreadLinear(Linear):
             self.queries.append(query)
             self.variables.append({})
             return {"viewer": {"id": self.viewer}}
-        if "viewer { id }" in q and "issue(id: $id)" in q:
+        size = _copy_comments(q)
+        if size is not None and v.get("numbers") and all(
+                f"DRE-{n}" in self.threads for n in v["numbers"]):
             self.queries.append(query)
             self.variables.append(dict(v))
-            return {"viewer": {"id": self.viewer},
-                    "issue": {"comments": self._page(v["id"], 0, linear_ops.COMMENT_WINDOW)}}
+            nodes = []
+            for n in v["numbers"]:
+                node = self._door_node(self.cards[f"DRE-{n}"], False)
+                node["comments"] = self._page(f"DRE-{n}", 0, size)
+                nodes.append(node)
+            return {"issues": {"nodes": nodes}}
         if "comments(first: 100, after: $after)" in q:
             self.queries.append(query)
             self.variables.append(dict(v))
@@ -1067,14 +1085,19 @@ class ThreadLinear(Linear):
         return super().gql(query, variables)
 
     def thread_reads(self, ident=None):
-        """The Linear requests spent on epic threads: the viewer, the window,
-        the older pages — of `ident` alone when named (the viewer excluded)."""
+        """The Linear requests spent on epic threads: the viewer, the copy's
+        first page, the older pages — of `ident` alone when named (the viewer
+        excluded)."""
         out = []
         for q, v in zip(self.queries, self.variables):
             q = " ".join(q.split())
-            if "viewer { id }" not in q and "comments(first: 100, after" not in q:
+            first = _copy_comments(q) is not None and bool(v.get("numbers")) and all(
+                f"DRE-{n}" in self.threads for n in v["numbers"])
+            if (q != "query { viewer { id } }" and not first
+                    and "comments(first: 100, after" not in q):
                 continue
-            if ident is None or v.get("id") == ident:
+            if ident is None or v.get("id") == ident or (
+                    first and int(ident.split("-")[1]) in v["numbers"]):
                 out.append(q)
         return out
 
@@ -1152,7 +1175,7 @@ def test_whole_epic_threads_come_from_the_door_and_only_the_viewer_from_linear(m
 
 def test_a_thread_the_door_cannot_prove_whole_is_read_from_linear_and_the_rest_reasked(
         monkeypatch, capsys):
-    expected, _ = _linear_rows(monkeypatch)
+    expected, today = _linear_rows(monkeypatch)
     kids, epics, threads = _epic_world()
     seen = _gate_stubs(monkeypatch)
     linear = ThreadLinear(*kids, *epics, threads=threads)
@@ -1161,12 +1184,15 @@ def test_a_thread_the_door_cannot_prove_whole_is_read_from_linear_and_the_rest_r
         assert reconcile.promote_ready(active_count=0) == 2
     # Asked twice at most: everything, then what the first answer did not name.
     assert [r["ids"] for r in _all_reads(door)] == [f"{_EPIC_A},{_EPIC_B}", _EPIC_B]
-    # The incomplete epic from Linear exactly as today: the newest fifty (with
-    # the viewer), then one older page for the other ten.
+    # The incomplete epic from Linear exactly as today: inside the pass, the
+    # read door's Linear copy's first page of a hundred (DRE-9310), which
+    # holds all sixty, so no older page — and the viewer asked once, apart.
     reads_a = linear.thread_reads(_EPIC_A)
-    assert len(reads_a) == 2
-    assert "comments(first: 50)" in reads_a[0] and "after: $after" in reads_a[1]
+    assert reads_a == today.thread_reads(_EPIC_A)
+    assert len(reads_a) == 1
+    assert "comments(first: 100)" in reads_a[0] and "after: $after" not in reads_a[0]
     assert linear.thread_reads(_EPIC_B) == []
+    assert linear.thread_reads() == [*reads_a, "query { viewer { id } }"]
     assert seen == expected
     assert bureau_read.enabled()
     assert capsys.readouterr().out.count(
@@ -1199,7 +1225,13 @@ def test_any_other_door_answer_reads_every_epic_thread_from_linear_as_today(
     # A `stale` answer is asked once more before the fallback (DRE-9250).
     assert len(_all_reads(door)) == (2 if answer == "stale" else 1)
     assert linear.thread_reads() == today
-    assert len(today) == 4  # each epic: the newest fifty with the viewer, one older page
+    # Each epic: the read door's Linear copy's first page of a hundred
+    # (DRE-9310), and one older page for the epic past it; the viewer once.
+    assert len(today) == 4
+    assert len(linear.thread_reads(_EPIC_A)) == 1
+    assert len(linear.thread_reads(_EPIC_B)) == 2
+    assert "after: $after" in linear.thread_reads(_EPIC_B)[1]
+    assert today.count("query { viewer { id } }") == 1
     assert seen == expected
     assert capsys.readouterr().out.count(
         f"promotion: epic threads — 0 from the door in one read, 2 read from Linear "

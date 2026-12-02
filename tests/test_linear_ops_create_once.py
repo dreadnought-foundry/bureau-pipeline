@@ -174,8 +174,8 @@ class SmallLinear:
             return "look"
         if "issue(id: $id) { id identifier title team" in q:
             return "get-issue"
-        if "issue(id: $id) { id }" in q:
-            return "comment-target"
+        if "number: {in: $numbers}" in q:
+            return "comment-target"  # the door's Linear copy (DRE-9310)
         if "issue(id: $id) { labels" in q:
             return "issue-labels"
         if "viewer" in q:
@@ -209,8 +209,11 @@ class SmallLinear:
                 "children": {"nodes": []},
             }}
         if op == "comment-target":
-            c = self.card(v["id"])
-            return {"issue": {"id": c["id"]} if c else None}
+            wanted = {f"DRE-{n}" for n in v["numbers"]}
+            return {"issues": {"nodes": [
+                {"id": c["id"], "identifier": c["identifier"], "title": c["title"],
+                 "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+                for c in self.cards if c["identifier"] in wanted]}}
         if op == "issue-labels":
             c = self.card(v["id"])
             return {"issue": {"labels": {"nodes": [{"name": n} for n in c["labels"]]}}}

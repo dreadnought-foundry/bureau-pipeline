@@ -42,7 +42,7 @@ import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
 import validate_card  # noqa: E402
 
-from test_subissue_valid_children import FakeLinear  # noqa: E402
+from test_subissue_valid_children import EPIC, FakeLinear  # noqa: E402
 
 BUILD_ROLES = ("agent:engineer", "agent:devops")
 PIPELINE_PARENT = ["repo:bureau-pipeline", "initiative:bureau", "agent:planner"]
@@ -58,7 +58,7 @@ def _subissue(fake, tmp_path, title, body=BODY, *flags):
     buf = io.StringIO()
     with patch.object(linear_ops, "gql", side_effect=fake.gql):
         with redirect_stdout(buf):
-            linear_ops.cmd_subissue("DRE-EPIC", title, str(f), *flags)
+            linear_ops.cmd_subissue(EPIC, title, str(f), *flags)
     return buf.getvalue()
 
 
@@ -143,9 +143,9 @@ class TestAChildEpicIsCreated:
 
     def test_blocked_by_flag_becomes_a_relation_and_the_parent_is_stripped(self, tmp_path):
         fake = FakeLinear(parent_labels=PIPELINE_PARENT)
-        body = BODY + "\n\n**Blocked by:** DRE-EPIC"
+        body = BODY + f"\n\n**Blocked by:** {EPIC}"
         _subissue(fake, tmp_path, "[EPIC] bureau-pipeline: x", body,
-                  "--epic", "--blocked-by", "DRE-100,DRE-EPIC")
+                  "--epic", "--blocked-by", f"DRE-100,{EPIC}")
         assert fake.relations == [("blk-100", "child-uuid")]
 
     def test_the_validate_card_gate_runs_and_the_planner_role_satisfies_it(self, tmp_path):

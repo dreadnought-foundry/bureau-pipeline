@@ -210,16 +210,21 @@ class LinearCard:
             return {"data": {"issue": {"comments": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}
         newest = list(reversed(card["comments"]))
+        first = re.search(r"comments\(first: (\d+)", query)
+        window = int(first.group(1)) if first else linear_ops.COMMENT_WINDOW
         issue = {
             "id": f"uuid-{CARD}", "identifier": CARD, "title": card["title"],
             "description": card["description"], "team": {"id": "team-1"},
             "state": {"id": "state-1", "name": card["state"], "type": "started"},
             "labels": {"nodes": [{"id": f"label-{n}", "name": n} for n in card["labels"]]},
             "children": {"nodes": []}, "project": None,
-            "comments": {"pageInfo": {"hasNextPage": len(newest) > linear_ops.COMMENT_WINDOW,
+            "comments": {"pageInfo": {"hasNextPage": len(newest) > window,
                                       "endCursor": None},
-                         "nodes": newest[:linear_ops.COMMENT_WINDOW]},
+                         "nodes": newest[:window]},
         }
+        if "number: {in: $numbers}" in query:  # the read door's Linear copy (DRE-9310)
+            asked = {f"DRE-{n}" for n in variables.get("numbers") or []}
+            return {"data": {"issues": {"nodes": [issue] if CARD in asked else []}}}
         return {"data": {"viewer": {"id": VIEWER}, "issue": issue}}
 
 

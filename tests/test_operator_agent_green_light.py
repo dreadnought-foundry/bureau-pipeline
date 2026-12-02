@@ -715,8 +715,9 @@ def test_a_waiting_row_never_gets_a_green_light_outcome(tmp_path, monkeypatch, c
 
 
 class Linear:
-    """Linear's API under the real `comment_records`: the thread query
-    answered from the board's cards, and every request kept."""
+    """Linear's API under the real `comment_records`: the thread read — the
+    read door's Linear copy since DRE-9310, `issues(filter: {number: {in:
+    $numbers}})` — answered from the board's cards, and every request kept."""
 
     def __init__(self, board: Board):
         self.board = board
@@ -726,12 +727,13 @@ class Linear:
         self.sent.append(query)
         if query.strip() == "query { viewer { id } }":
             return {"viewer": {"id": PIPELINE_USER}}
-        assert "comments(" in query, query
-        ident = (variables or {})["id"]
-        card = next(c for c in self.board.cards if c["identifier"] == ident)
-        return {"viewer": {"id": PIPELINE_USER}, "issue": {"comments": {
-            "pageInfo": {"hasNextPage": False, "endCursor": None},
-            "nodes": list(card["comments"]["nodes"])}}}
+        assert "number: {in: $numbers}" in query, query
+        asked = {f"DRE-{n}" for n in (variables or {})["numbers"]}
+        return {"issues": {"nodes": [
+            {**c, "comments": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": list(c["comments"]["nodes"])}}
+            for c in self.board.cards if c["identifier"] in asked]}}
 
     def viewer_queries(self) -> int:
         return sum(1 for q in self.sent if q.strip() == "query { viewer { id } }")
