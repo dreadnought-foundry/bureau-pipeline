@@ -820,6 +820,13 @@ jobs:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # DRE-7454: the escalation is a console alert, raised through the door.
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          # The read door's settings (DRE-9312), under names no script reads
+          # and handed to `repair_card.py close-superseded` alone, the one
+          # command here that reads a card, as groomer.yml's Groom step hands
+          # `targets` its own. The values are medic.yml's `classify` job's.
+          DOOR_READ: ${{ vars.BUREAU_READ || 'off' }}
+          DOOR_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          DOOR_PIPELINE_REF: ${{ inputs.pipeline_ref }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           WF_NAME: ${{ github.event.workflow_run.name }}
           # The branch the agent was SENT to — the card's, when one was filed
@@ -964,7 +971,10 @@ jobs:
               # green — main is green, and settle is the backstop.
               if [ -z "$CARD" ]; then
                 echo "no repair card was filed for this run — nothing to close"
-              elif ! python3 .bureau-pipeline/scripts/repair_card.py close-superseded \
+              # The card read asks the read door first, at a max-age of 300 s.
+              elif ! BUREAU_READ="$DOOR_READ" BUREAU_READ_AUDIENCE="$DOOR_READ_AUDIENCE" \
+                  BUREAU_PIPELINE_REF="$DOOR_PIPELINE_REF" BUREAU_READ_CARD_MAX_AGE=300 \
+                  python3 .bureau-pipeline/scripts/repair_card.py close-superseded \
                   --card "$CARD" --green-run "$GREEN_RUN" --green-url "$GREEN_URL" \
                   --workflow-name "$WF_NAME" \
                   --repo "$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" \

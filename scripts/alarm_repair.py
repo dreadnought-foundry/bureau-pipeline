@@ -32,7 +32,8 @@ For each alert in scope, oldest first, the card's WHOLE thread is read
 in one read: lane, labels, description, its `blocks` inverse relations with
 their states, and its live hold stamp (`hold.read_stamp`). Both ask the read
 door first (`linear_ops.card_via_door`, DRE-8902) and read Linear when it
-cannot answer. One action each:
+cannot answer — the card through the door's Linear copy,
+`door_reads.linear_cards` (DRE-9312). One action each:
 
   * `spent` — a contract receipt for this alert's `kind` and `raised_at`
     already stands. Once per raise: an alert resolved and raised again has a
@@ -117,6 +118,7 @@ from datetime import UTC, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import hold  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
@@ -276,35 +278,23 @@ def _alert_card(alert: dict) -> str | None:
     return card if isinstance(card, str) and _CARD.match(card) else None
 
 
-_CARD_QUERY = """query($id: String!) { issue(id: $id) {
-     id identifier title description
-     state { name }
-     labels { nodes { name } }
-     parent { identifier }
-     children(first: 1) { nodes { id } }
-     inverseRelations(first: 50) {
-       pageInfo { hasNextPage }
-       nodes { type issue { identifier state { name } } }
-     }
-   } }"""
-
-
 def read_card(card: str) -> dict:
     """The card with what the classes read off it — lane, labels,
     description, its parent, whether it has children, and its `blocks`
     inverse relations with each blocker's state — in one read. Raises when
     the card is not there.
 
-    The read door answers first (DRE-8902): its node carries every field
-    `_CARD_QUERY` selects. On None — a step that does not opt in, a door
-    that cannot answer, a card it does not serve — Linear, as before."""
+    The read door answers first (DRE-8902). On None — a step that does not
+    opt in, a door that cannot answer, a card it does not serve — the door's
+    Linear copy, `door_reads.linear_cards` (DRE-9312), whose node is the
+    door's own shape."""
     door = linear_ops.card_via_door(card, comments=50, relations=True)
     if door is not None:
         return door[0]
-    issue = ((linear_ops.gql(_CARD_QUERY, {"id": card}) or {}).get("issue")) or None
-    if not issue:
+    found = door_reads.linear_cards([card], comments=50, relations=True)
+    if not found:
         raise linear_ops.LinearError(f"issue {card} not found")
-    return issue
+    return found[0]
 
 
 def _labels(card: dict) -> list[str]:
