@@ -610,7 +610,7 @@ class FailureTest(unittest.TestCase):
 
     def test_a_lone_rate_limited_card_is_named_in_the_note_and_yesterdays_alert_stays(self):
         # An unread card is not an absent one (standards/console-honesty.md):
-        # the note names it, and the previous day's alert is left open.
+        # the note names it, and the newest open alert is left open (DRE-9581).
         refused = RuntimeError("gh: API rate limit exceeded for installation ID 1")
         world = World({"DRE-1": ("In Review", refused)})
         world.open_keys.add("proof_overdue:bureau-pipeline:2026-10-31")
