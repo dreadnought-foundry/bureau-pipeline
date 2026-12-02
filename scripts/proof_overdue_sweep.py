@@ -35,7 +35,7 @@ It never comments on a card in `Green Light`, the CEO's queue: such a card is
 counted in the note and named there as in Green Light, and nothing is posted
 on it.
 
-## The note — printed on every pass, raised once per PT day per repo
+## The note — printed on every pass, raised once per PT day per repo, at most one open
 
     proof-overdue: note · <slug> · <N> proof record(s) older than 7 days · oldest <DRE-n> (<age> days, class=<cls>)
 
@@ -47,10 +47,34 @@ or dry. When N is more than 0 a live pass raises it as one WARN console alert
 keyed `proof_overdue:<slug>:<YYYY-MM-DD>` — the day is in the key, the console
 holds one alert per key, and a raise of a key already open is the door's
 `repeat`, which delivers nothing, so the alert is delivered once per PT day.
-Every live pass then resolves the previous day's key, and on a day N is 0 it
-raises nothing and resolves that key alone — but only a pass that read every
-card: one that skipped a card leaves the previous day's key open, since the
-card it was raised for may still be overdue (`standards/console-honesty.md`).
+
+A repo then has at most one overdue-proof alert open, the newest (DRE-9581).
+Every pass reads the console's open alerts once, through
+`bureau_read.open_alerts`, and keeps those whose kind is
+`pipeline_notice:proof_overdue:<slug>:<YYYY-MM-DD>` — the whole slug between
+the two colons, so `portico` never takes a `portico-sandbox` key and another
+repo's alert is never touched. Then:
+
+* a pass that raised today's alert resolves every other open one of the
+  repo, whatever its day, a card skipped or not: today's alert already says
+  what is overdue and names the cards not read;
+* a pass with N at 0 that read every card raises nothing and resolves every
+  open one, today's included;
+* a pass with N at 0 that skipped a card — or whose raise of today's alert
+  did not land — leaves the newest open one, printing
+  `<key> left open — <why>`, and resolves the older ones: the card it was
+  raised for may still be overdue (`standards/console-honesty.md`);
+* when the open alerts cannot be read it falls back to the rule before
+  DRE-9581: it prints one line saying the older alerts were not checked, and
+  resolves the key of the day before when no card was skipped. An unread
+  answer resolves nothing else.
+
+Each resolve goes through `pipeline_notice.resolve_notice` with no recovery
+text, so closing an old copy delivers nothing, and a key no longer open is
+the door's `not-open`. A dry pass reads the open alerts too, prints one
+`would: resolve <key>` line per alert it would close and sends nothing. A
+pass cut at its time limit before the note reaches neither the raise nor a
+resolve.
 
 ## The reads, and the closing line (DRE-9506)
 
@@ -83,7 +107,8 @@ its rate limit — `gh_read_retry.is_rate_limit_refusal` on the error's whole
 text — is named as skipped on its own line and read on the next pass, the way
 the main sweep records a throttled read as degraded. No retry: an empty hourly
 bucket does not refill in the minute a retry waits, and the next pass is the
-retry. The note names it as not read, and the previous day's alert stays open.
+retry. The note names it as not read, and on a day nothing read is overdue
+the newest open alert stays open.
 
 A repo that is not a key of `config/repo-map.json` is not red either
 (DRE-8709): a new repo runs Reconcile before its routing pull request merges,
@@ -99,12 +124,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bureau_read  # noqa: E402 — the console's open alerts (DRE-9581)
 import gh_read_retry  # noqa: E402 — the one classifier of a rate-limit refusal
 import linear_ops  # noqa: E402 — the comment, and who wrote each one
 import pipeline_notice  # noqa: E402 — the console alert
@@ -122,6 +149,10 @@ LIVE_VARIABLE = "PROOF_DISPATCH_LIVE"
 #: The CEO's queue: a card here is counted and named, never commented on.
 GREEN_LIGHT = "Green Light"
 PT = ZoneInfo("America/Los_Angeles")
+#: Opens the console kind of every overdue-proof alert: `pipeline_notice`
+#: files a key `k` as the kind `pipeline_notice:k`.
+KIND_PREFIX = "pipeline_notice:proof_overdue:"
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: What each class waits on, and what the pipeline does next, in plain words.
 WAITS = {
@@ -301,20 +332,40 @@ def _tell(d, day: str, live: bool, reads=None) -> str | None:
     return None
 
 
+def open_keys(answer: dict, slug: str) -> list[str]:
+    """This repo's open overdue-proof keys in `bureau_read.open_alerts()`'s
+    answer, the oldest day first. The whole slug between the two colons must
+    match, so `portico` never takes a `portico-sandbox` key."""
+    days = set()
+    for row in answer.get("alerts") or []:
+        kind = row.get("kind") if isinstance(row, dict) else None
+        if not isinstance(kind, str) or not kind.startswith(KIND_PREFIX):
+            continue
+        owner, _, day = kind[len(KIND_PREFIX):].rpartition(":")
+        if owner == slug and _DAY.fullmatch(day):
+            days.add(day)
+    return [note_key(slug, d) for d in sorted(days)]
+
+
+def _resolve(keys, live: bool) -> None:
+    """Resolve each key with no recovery text, so closing one delivers
+    nothing; a dry pass names each instead."""
+    for k in keys:
+        if live:
+            pipeline_notice.resolve_notice(k)
+        else:
+            print(f"would: resolve {k}")
+
+
 def _alert(slug: str, day: str, note: str, count: int, live: bool,
            skipped=()) -> str | None:
-    """Raise the day's alert when anything is overdue, then resolve the
-    previous day's unless a card was not read; the failure, or None."""
-    key, previous = note_key(slug, day), note_key(slug, previous_day(day))
-    kept = (f"{TAG} {previous} left open — {len(skipped)} card(s) not read"
-            if skipped else None)
-    if not live:
-        if count:
-            print(f"would: raise {key} — {note}")
-        print(kept or f"would: resolve {previous}")
-        return None
-    failure = None
-    if count:
+    """Raise the day's alert when anything is overdue, then leave at most
+    one of the repo's overdue-proof alerts open; the failure, or None."""
+    key = note_key(slug, day)
+    failure, raised = None, bool(count)
+    if count and not live:
+        print(f"would: raise {key} — {note}")
+    elif count:
         outcome = pipeline_notice.raise_notice(
             key, severity="WARN",
             title=f"{count} proof record(s) in {slug} open more than "
@@ -323,10 +374,30 @@ def _alert(slug: str, day: str, note: str, count: int, live: bool,
         if outcome == "lost":
             print(f"{TAG} the alert {key} was not raised — the pipeline-notice line says why")
             failure = f"the alert {key} was not raised"
-    if kept:
-        print(kept)
+            raised = False
+    try:
+        found = open_keys(bureau_read.open_alerts(), slug)
+    except Exception as error:  # noqa: BLE001 — unread resolves nothing but the old rule's
+        previous = note_key(slug, previous_day(day))
+        print(f"{TAG} the console's open alerts could not be read — {_why(error)} — "
+              f"alerts of {slug} older than {previous} not checked")
+        if skipped:
+            print(f"{TAG} {previous} left open — {len(skipped)} card(s) not read")
+        else:
+            _resolve([previous], live)
+        return failure
+    if raised:
+        # Today's alert says what is overdue and names any card not read.
+        _resolve([k for k in found if k != key], live)
+    elif not skipped and not count:
+        _resolve(found, live)
     else:
-        pipeline_notice.resolve_notice(previous)
+        # Nothing said today: the newest open one may still be true.
+        why = (f"{len(skipped)} card(s) not read" if not count
+               else "today's alert was not raised")
+        if found:
+            print(f"{TAG} {found[-1]} left open — {why}")
+        _resolve(found[:-1], live)
     return failure
 
 
