@@ -22,9 +22,11 @@ from __future__ import annotations
 import importlib
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -74,10 +76,7 @@ def stub_bin(tmp_path):
     return bin_dir
 
 
-def _run(code: str, *, stub_bin: Path, env: dict | None = None,
-         timeout: int = 120) -> subprocess.CompletedProcess:
-    """Run `code` in a fresh interpreter, `scripts/` importable, the stub `gh`
-    first on PATH, and no token of the runner's own in its environment."""
+def _env(stub_bin: Path, env: dict | None) -> dict:
     base = {k: v for k, v in os.environ.items() if k not in TOKEN_VARS}
     base.update({
         "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -86,11 +85,42 @@ def _run(code: str, *, stub_bin: Path, env: dict | None = None,
         "PYTHONPATH": str(SCRIPTS),
     })
     base.update(env or {})
-    prelude = "import os, subprocess, sys\n"
+    return base
+
+
+def _argv(code: str) -> list[str]:
+    prelude = "import os, subprocess, sys, time\n"
+    return [sys.executable, "-c", prelude + textwrap.dedent(code)]
+
+
+def _run(code: str, *, stub_bin: Path, env: dict | None = None,
+         timeout: int = 120) -> subprocess.CompletedProcess:
+    """Run `code` in a fresh interpreter, `scripts/` importable, the stub `gh`
+    first on PATH, and no token of the runner's own in its environment."""
     return subprocess.run(  # nosec B603 — the test's own interpreter
-        [sys.executable, "-c", prelude + textwrap.dedent(code)],
-        cwd=ROOT, env=base, capture_output=True, text=True, timeout=timeout,
+        _argv(code), cwd=ROOT, env=_env(stub_bin, env),
+        capture_output=True, text=True, timeout=timeout,
     )
+
+
+def _cut(code: str, *, stub_bin: Path, env: dict | None = None,
+         timeout: int = 60) -> subprocess.CompletedProcess:
+    """Run `code` as `_run` does, and send it SIGTERM — as
+    `proof_step_limit.run_limited` cuts a step — once it prints `calling`."""
+    child = subprocess.Popen(  # nosec B603 — the test's own interpreter
+        _argv(code), cwd=ROOT, env=_env(stub_bin, env),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    head = []
+    for line in child.stdout:
+        head.append(line)
+        if line.strip() == "calling":
+            break
+    time.sleep(0.3)  # into the call, or the sleep, that follows
+    child.send_signal(signal.SIGTERM)
+    out, err = child.communicate(timeout=timeout)
+    return subprocess.CompletedProcess(child.args, child.returncode,
+                                       "".join(head) + out, err)
 
 
 def _lines(done: subprocess.CompletedProcess) -> list[str]:
@@ -289,6 +319,132 @@ def test_the_wrapper_calls_through_to_the_run_it_replaced(stub_bin, tokens):
 
 
 # --------------------------------------------------------------------------- #
+# a cut step                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_step_cut_mid_call_still_prints_what_it_counted(stub_bin, tokens):
+    """`proof_step_limit.py` cuts a step with SIGTERM, and Python's default
+    SIGTERM skips `atexit`: the longest pass, the one worth measuring most,
+    would print nothing. It prints the count it had, and still dies BY the
+    signal so the runner sees a kill."""
+    done = _cut("""
+        sys.argv[:] = ["proof_overdue_sweep.py"]
+        import gh_read_retry
+
+        read = os.environ["GH_READ_TOKEN"]
+        subprocess.run(["gh", "api", "a"], capture_output=True)
+        subprocess.run(["gh", "api", "b"], capture_output=True,
+                       env={**os.environ, "GH_TOKEN": read})
+        print("calling", flush=True)
+        subprocess.run(["gh", "api", "c"], capture_output=True,
+                       env={**os.environ, "GH_STUB": "hang"})
+        print("not cut", flush=True)
+    """, stub_bin=stub_bin, env=tokens)
+    assert done.returncode == -signal.SIGTERM, done.stderr
+    assert "not cut" not in done.stdout
+    assert _lines(done) == [f"{TAG} step=proof-overdue main=2 read-pool=1 workflow=0"]
+    _no_leak(done, tokens)
+
+
+@pytest.mark.parametrize("first", ["gh_calls", "linear_ops"])
+def test_a_cut_step_prints_both_reports_whichever_handler_came_first(
+        stub_bin, tokens, first):
+    """`linear_ops` reports its Linear spend on SIGTERM too, and a step imports
+    the two in either order (`reconcile.py` installs this counter first, through
+    `gh_read_retry`). Each handler hands the signal on to the one before it."""
+    imports = ["import gh_calls; gh_calls.install_for_main()", "import linear_ops"]
+    if first == "linear_ops":
+        imports.reverse()
+    done = _cut(f"""
+        sys.argv[:] = ["reconcile.py"]
+        {imports[0]}
+        {imports[1]}
+        # A process that made no Linear call reports nothing; stand in for one
+        # that did, by the name `linear_ops._on_sigterm` looks up.
+        linear_ops._report_budget_at_exit = lambda: print(
+            "linear-budget: reported", file=sys.stderr, flush=True)
+        subprocess.run(["gh", "api", "a"], capture_output=True)
+        print("calling", flush=True)
+        time.sleep(30)
+    """, stub_bin=stub_bin, env=tokens)
+    assert done.returncode == -signal.SIGTERM, done.stderr
+    assert _lines(done) == [f"{TAG} step=sweep main=1 read-pool=0 workflow=0"]
+    assert "linear-budget:" in done.stderr
+
+
+def test_a_handler_the_script_set_first_still_runs_and_the_line_prints_once(
+        stub_bin, tokens):
+    """A handler that exits the process runs `atexit` after this one has
+    printed: the line is still printed once."""
+    done = _cut("""
+        import signal
+
+        def mine(signum, frame):
+            print("mine ran", flush=True)
+            sys.exit(7)
+
+        signal.signal(signal.SIGTERM, mine)
+        sys.argv[:] = ["reconcile.py"]
+        import gh_calls
+        gh_calls.install_for_main()
+        subprocess.run(["gh", "api", "a"], capture_output=True)
+        print("calling", flush=True)
+        time.sleep(30)
+    """, stub_bin=stub_bin, env=tokens)
+    assert done.returncode == 7, done.stderr
+    assert "mine ran" in done.stdout.splitlines()
+    assert _lines(done) == [f"{TAG} step=sweep main=1 read-pool=0 workflow=0"]
+
+
+def test_an_ignored_sigterm_stays_ignored(stub_bin, tokens):
+    done = _run("""
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        sys.argv[:] = ["reconcile.py"]
+        import gh_calls
+        gh_calls.install_for_main()
+        print("ignored:", signal.getsignal(signal.SIGTERM) == signal.SIG_IGN)
+    """, stub_bin=stub_bin, env=tokens)
+    assert done.returncode == 0, done.stderr
+    assert "ignored: True" in done.stdout.splitlines()
+
+
+# --------------------------------------------------------------------------- #
+# what counts as a `gh` call                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_one_shot_iterable_is_left_whole_for_the_call():
+    """The wrapper must never change the call it observes: `Popen` accepts any
+    iterable, and reading the first word off a generator would eat it."""
+    import gh_calls
+
+    command = iter(["gh", "api", "a"])
+    assert gh_calls.is_gh((command,), {}) is False
+    assert list(command) == ["gh", "api", "a"]
+
+
+@pytest.mark.parametrize("command, want", [
+    (Path("/usr/bin/gh"), True),
+    ([Path("/usr/bin/gh"), "api"], True),
+    ((b"gh", b"api"), True),
+    ("gh api a", True),
+    (b"/usr/local/bin/gh api", True),
+    (Path("/usr/bin/git"), False),
+    (["git", "status"], False),
+    ([], False),
+    ("", False),
+    (None, False),
+])
+def test_is_gh_reads_every_shape_run_accepts(command, want):
+    import gh_calls
+
+    assert gh_calls.is_gh((command,), {}) is want
+    assert gh_calls.is_gh((), {"args": command}) is want
+
+
+# --------------------------------------------------------------------------- #
 # where it is installed                                                       #
 # --------------------------------------------------------------------------- #
 
@@ -319,12 +475,15 @@ def test_importing_each_step_script_installs_its_row(stub_bin, tokens, script, s
 @pytest.mark.parametrize("script", ["linear_ops.py", "proof_step_limit.py"])
 def test_any_other_script_installs_nothing(stub_bin, tokens, script):
     done = _run(f"""
+        import signal
         sys.argv[:] = ["{script}"]
         before = subprocess.run
         import gh_read_retry
         import gh_calls
+        before_sigterm = signal.getsignal(signal.SIGTERM)
         gh_calls.install_for_main()
         assert subprocess.run is before, "a counter was installed"
+        assert signal.getsignal(signal.SIGTERM) is before_sigterm, "a handler was set"
         print("installed:", gh_calls.installed_step())
         subprocess.run(["gh", "api", "a"], capture_output=True)
     """, stub_bin=stub_bin, env=tokens)
@@ -428,15 +587,48 @@ def test_the_docstring_says_what_read_pool_means_and_what_is_not_counted():
         assert uncounted in doc, uncounted
 
 
+def test_the_docstring_promises_six_lines_and_says_the_seventh_waits_on_dre_9511():
+    """`proof_record_pr.py` installs nothing yet: its install line is DRE-9511's.
+    The docstring must not promise a line nothing prints."""
+    import gh_calls
+
+    doc = " ".join((gh_calls.__doc__ or "").split())
+    assert "Each of the seven step scripts prints" not in doc
+    assert "six" in doc and "DRE-9511" in doc
+    assert "SIGTERM" in doc
+
+
+def test_proof_record_pr_installs_nothing_until_dre_9511(stub_bin, tokens):
+    """What the declaration says today about the seventh step, held by a test:
+    `proof_record_pr.py sweep` prints no line. DRE-9511 flips this."""
+    done = _run("""
+        sys.argv[:] = ["proof_record_pr.py", "sweep", "--repo", "o/r"]
+        import proof_record_pr
+        import gh_calls
+        print("installed:", gh_calls.installed_step())
+    """, stub_bin=stub_bin, env=tokens)
+    assert done.returncode == 0, done.stderr
+    assert "installed: None" in done.stdout.splitlines()
+    assert _lines(done) == []
+
+
 def test_proof_reach_declares_the_line_and_the_pool_selection():
     import proof_reach
 
     rows = {e["tag"]: e for e in proof_reach.load()["log_lines"]}
     line = rows[TAG]
     assert (line["printed_by"], line["constant"]) == ("scripts/gh_calls.py", "TAG")
-    assert "slot 1" in line["when"] and "decide" in line["when"]
+    when = line["when"]
+    assert "slot 1" in when and "decide" in when
+    assert "seven Reconcile sweep step scripts" not in when
+    assert "six" in when and "DRE-9511" in when
+    assert "SIGTERM" in when
+    assert "every subcommand" in when  # switch_reason.py's `check` prints it too
     pool = rows["dispatch-pool:"]
     assert (pool["printed_by"], pool["constant"]) == ("scripts/dispatch_pool.py", None)
+    for form in ("→ selected slot", "selector error", "no additional pool apps configured",
+                 "no repo to probe"):
+        assert form in pool["when"], form
     assert rows["github-calls:"] == {
         "tag": "github-calls:",
         "printed_by": "scripts/github_calls_reading.py",
