@@ -60,7 +60,9 @@ MOVED = (
     "reconcile.advance_unblocked_epics",
 )
 KEPT = ("reconcile._live_queued_card", "reconcile._unrouted_watchdog_cards")
-WAITING = ("reconcile._fetch_active_cards", "reconcile.complete_inverse_relations")
+#: The two rows DRE-9306 left waiting, which DRE-9551 kept on Linear by name.
+LAST_SORT_KEPT = ("reconcile._fetch_active_cards", "reconcile.complete_inverse_relations")
+LAST_SORT_CARD = "DRE-9551"
 
 WORLD = (
     # The merge path and the epic hook: DRE-10 blocks DRE-11 and DRE-12 in the
@@ -277,16 +279,16 @@ def test_none_of_the_nine_sends_linear_a_read_and_their_rows_are_gone():
         assert caller not in rows, caller
 
 
-def test_the_two_kept_reads_send_their_own_and_the_two_waiting_rows_stand():
+def test_the_two_kept_reads_send_their_own_and_the_two_last_sort_rows_are_kept():
     sites = clr.scan(ROOT)
     rows = _rows()
     for caller in KEPT:
         assert caller in sites, caller
         assert (rows[caller]["class"], rows[caller]["card"]) == ("kept", "DRE-9306"), caller
-    for caller in WAITING:
+    for caller in LAST_SORT_KEPT:
         assert caller in sites, caller
-        assert rows[caller]["class"] == "move", caller
-        assert rows[caller]["reason"].startswith("Waits for the console to serve "), caller
+        assert (rows[caller]["class"], rows[caller]["card"]) == ("kept", LAST_SORT_CARD), caller
+        assert rows[caller]["reason"].startswith("Kept on Linear by name: "), caller
 
 
 def _calls_in(func: str) -> set[str]:

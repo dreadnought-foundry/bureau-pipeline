@@ -11,6 +11,10 @@ tests pin, in order:
     row by row against the ledger — every fact about a row a build card
     removes held only while that row stands, and every pending row asserted
     pending only while the scan finds no site of its name;
+  * the last sort, of the 58 `move` rows left at `76c935e` (DRE-9551): 24
+    moving onto the read door's children and lane-history reads under a named
+    reader card, each held only while its row stands, and the rest kept by
+    name — the read door's seven Linear copies until DRE-9179;
   * each transport the scanner recognizes, on throwaway `scripts/` trees — and
     the shapes that are not sites (a mutation, a request to another host,
     `linear_ops`'s own plumbing, a new caller of a listed site);
@@ -79,11 +83,6 @@ KEPT_OPENING = "Kept on Linear by name: only Linear can say"
 SORT_CARD = "DRE-9306"
 MOVE_SENTENCE = "Moves onto the read door under {card}: the door's {read} read answers it whole."
 KEPT_SENTENCE = "Kept on Linear by name: {reason}."
-WAIT_SENTENCE = "Waits for the console to serve {reads}."
-COPY_REASON = (
-    "The read door's Linear copy of its {read} read: a reader moved onto the door "
-    "reads Linear through it when the door cannot answer, and its run names that in a "
-    "read-fallback: line. DRE-9179 removes it with the fallback.")
 #: What the four children rows say before their sentence: their docstring's
 #: reason and the sentence after it (DRE-8898).
 CHILDREN_REASON = (
@@ -226,86 +225,6 @@ KEPT_BY_NAME = {
          "one the branch names (review S7), and it reads other cards"),
 }
 
-CHILDREN = "a card's children by identifier"
-HISTORY = "a card's lane history"
-COMMENTS = "comment search"
-FORWARD = "a card's forward relations"
-
-
-def _reads(*reads: str) -> str:
-    return "; ".join(reads)
-
-
-#: The 53 rows that wait for a read the console does not serve yet: the reads
-#: each waits for, two or more joined with `; `.
-WAITING = {
-    "critic_score.read_card": CHILDREN,
-    "epic_cap._paged": CHILDREN,
-    "groom_readiness.read_epics": CHILDREN,
-    "linear_ops.cmd_child_descriptions": CHILDREN,
-    "linear_ops.cmd_children": CHILDREN,
-    "linear_ops.cmd_children_detail": CHILDREN,
-    "linear_ops.cmd_children_json": CHILDREN,
-    "proof_dispatch._epic_children": CHILDREN,
-    "proof_dispatch.card": CHILDREN,
-    "proof_overdue._epic_children": CHILDREN,
-    "proof_overdue_act.card": CHILDREN,
-    "reconcile._blocker_epic": CHILDREN,
-    "merge_sweep_gate.decide": CHILDREN,
-    "validate_card.cmd_check_children": CHILDREN,
-    "epic_todo_gate.lane_before_todo": HISTORY,
-    "linear_ops.lane_history": HISTORY,
-    "proof_overdue._lane_entry": HISTORY,
-    "rereview_watch._state_history": HISTORY,
-    "repo_held_epics._paged": HISTORY,
-    "reconcile._repo_held_read": HISTORY,
-    "epic_cap.read_epic": _reads(CHILDREN, HISTORY),
-    "mid_epic.read_epic": _reads(CHILDREN, HISTORY),
-    "proof_overdue.card": _reads(CHILDREN, HISTORY),
-    "reconcile._read_epic_records": _reads(CHILDREN, HISTORY),
-    "reconcile._read_one_epic_record": _reads(CHILDREN, HISTORY),
-    "planner_allowance.held_line": COMMENTS,
-    "reconcile._recent_urgent_moves": COMMENTS,
-    "shadow_replay.linear_critic_comments": COMMENTS,
-    "board_snapshot.read_board": _reads(CHILDREN, HISTORY, FORWARD),
-    "hygiene.linear": _reads(CHILDREN, HISTORY, FORWARD),
-    "break_glass.counts": "the closed lanes (Done, Canceled) on the board",
-    "break_glass.marker_provenance": "a card's label history, with who added each label",
-    "groom_context.read_closed_cards":
-        "the closed lanes (Done, Canceled) on the board, with when each card closed",
-    "groom_lookups._matched_work":
-        "when a card closed; a card's attachments; the parent of a card's parent",
-    "groom_priority.annotate": "a card's priority history; a comment's bot author",
-    "groom_verify.read_card":
-        "a card's attachments; a card's forward relations; a card's children by identifier",
-    "groom_verify_agent._read_card":
-        "a card's children by identifier; a card's lane history; a comment's bot author",
-    "groomer.read_population":
-        ("a card's project and cycle; a card's forward relations; a card's children by "
-         "identifier; when a card was archived"),
-    "linear_ops.find_by_pr_url": "a search of card descriptions for an exact text",
-    "linear_ops.repo_cards_by_title_prefix":
-        "a search of card titles by prefix, closed lanes included, with when each card closed",
-    "operator_agent_apply._receipt_url": "a comment's url",
-    "parts_cleanup.filed": "a search of card descriptions for an exact text",
-    "proof_dispatch._with_relation_times": "when a relation was made",
-    "proof_dispatch.blocking": "when a relation was made",
-    "proof_dispatch.lane": "when a relation was made",
-    "proof_dispatch.fix_card": _reads(CHILDREN, FORWARD),
-    "linear_ops.cmd_epics_in_flight":
-        "the whole team's board to every repo, not only to steward repos",
-    "plan_proof_reach.operator_cards":
-        "the whole team's board to every repo, not only to steward repos",
-    "proof_overdue._linear_lane_proofs":
-        "the Intake, Planning, Green Light and Triage lanes at repo scope",
-    "reconcile.advance_urgent_intake": "a card's priority history",
-    "reconcile.complete_inverse_relations": "a card's relations past their first page",
-    "reconcile._fetch_active_cards":
-        "the Green Light and Triage lanes, the whole team's, to every repo",
-    "proof_overdue.proofs":
-        "the board narrowed to the cards whose title opens with a given prefix",
-}
-
 #: The two new rows kept by name on this card, none of the 134: each pending
 #: until DRE-9308 gives its read the function its row names.
 NEW_KEPT = {
@@ -320,21 +239,156 @@ NEW_KEPT = {
          "`_fetch_active_cards` made for it before DRE-9308 gave it this name"),
 }
 
-#: The five rows of the read door's Linear copy, each `move` with no card and
-#: pending until DRE-9297's second card lands its function in `door_reads`.
+
+# ── the last sort: the 58 `move` rows left at `76c935e` (DRE-9551) ──────────
+#
+# On 2026-12-02, at `76c935e`, the ledger still held 58 `move` rows: the 53
+# DRE-9306 left waiting for a read the console did not serve, and the five rows
+# of the read door's Linear copy. DRE-9298 then added three reads to the door —
+# a card's children by identifier, a card's lane history, and comment search —
+# and DRE-9551 sorted all 58 against them, adding the two copy rows the door's
+# new reads need. These tables are the card's own, row by row. After it no row
+# waits: each is kept by name, or moves under a reader card of DRE-9299 that
+# removes its row.
+
+LAST_SORT_CARD = "DRE-9551"
+#: The opening a row waiting for the console carried before the last sort.
+WAITING_OPENING = "Waits for the console to serve "
+DOOR_KEPT_SENTENCE = ("Kept on Linear by name: the console does not serve {what}, which "
+                      "DRE-9258 does not add.")
+COPY_SENTENCE = (
+    "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `{read}` "
+    "read, which a reader moved onto the door reads when the door cannot answer, and its "
+    "run names that in a read-fallback: line. DRE-9179 removes it with the fallback.")
+SHADOW_ROW = "shadow_replay.linear_critic_comments"
+SHADOW_SENTENCE = (
+    "Kept on Linear by name: it asks for every comment holding a model id on the cards "
+    "carrying one label, over all time, and the door's comment search answers only inside "
+    "a time window and never past 250 matches; it runs only in Shadow Replay.")
+
+CHILDREN = ("children",)
+HISTORY = ("lane-history",)
+BOTH = ("children", "lane-history")
+
+
+def door_move_sentence(reads: tuple[str, ...], card: str) -> str:
+    """The moving sentence, for one door read or two."""
+    opening = f"Moves onto the read door under {card}: the door's "
+    if len(reads) == 1:
+        return f"{opening}`{reads[0]}` read answers it whole."
+    first, second = reads
+    return f"{opening}`{first}` and `{second}` reads answer it whole."
+
+#: The 24 rows the door's children and lane-history reads answer whole, at
+#: repo scope: the door reads that answer each, and the reader card that moves
+#: it. That card removes the row.
+DOOR_MOVING = {
+    "critic_score.read_card": (CHILDREN, "DRE-9558"),
+    "epic_cap.read_epic": (BOTH, "DRE-9557"),
+    "epic_todo_gate.lane_before_todo": (HISTORY, "DRE-9557"),
+    "groom_readiness.read_epics": (CHILDREN, "DRE-9558"),
+    "linear_ops.cmd_child_descriptions": (CHILDREN, "DRE-9555"),
+    "linear_ops.cmd_children": (CHILDREN, "DRE-9555"),
+    "linear_ops.cmd_children_detail": (CHILDREN, "DRE-9555"),
+    "linear_ops.cmd_children_json": (CHILDREN, "DRE-9555"),
+    "linear_ops.lane_history": (HISTORY, "DRE-9555"),
+    "merge_sweep_gate.decide": (CHILDREN, "DRE-9558"),
+    "mid_epic.read_epic": (BOTH, "DRE-9557"),
+    "proof_dispatch._epic_children": (CHILDREN, "DRE-9556"),
+    "proof_dispatch.card": (CHILDREN, "DRE-9556"),
+    "proof_overdue._epic_children": (CHILDREN, "DRE-9556"),
+    "proof_overdue._lane_entry": (HISTORY, "DRE-9556"),
+    "proof_overdue.card": (BOTH, "DRE-9556"),
+    "proof_overdue_act.card": (CHILDREN, "DRE-9556"),
+    "reconcile._blocker_epic": (CHILDREN, "DRE-9554"),
+    "reconcile._read_epic_records": (BOTH, "DRE-9554"),
+    "reconcile._read_one_epic_record": (BOTH, "DRE-9554"),
+    "reconcile._repo_held_read": (HISTORY, "DRE-9554"),
+    "repo_held_epics._paged": (HISTORY, "DRE-9554"),
+    "rereview_watch._state_history": (HISTORY, "DRE-9557"),
+    "validate_card.cmd_check_children": (CHILDREN, "DRE-9558"),
+}
+
+WHOLE_BOARD = "the whole team's board to every repo, not only to steward repos"
+WHOLE_COMMENTS = (
+    "the whole workspace's comment search to every repo, not only to steward repos, nor a "
+    "repo-scope comment search it has proved whole (this repo's answers `thread-unproved`)")
+CLOSED = "the closed lanes (Done, Canceled) on the board"
+DESCRIPTIONS = "a search of card descriptions for an exact text"
+RELATION_TIME = "when a relation was made"
+FORWARD = "a card's forward relations"
+
+#: The 28 rows kept by name on DRE-9551 with a `<what>`: what the console does
+#: not serve, word for word.
+DOOR_KEPT = {
+    "board_snapshot.read_board": FORWARD,
+    "break_glass.counts": CLOSED,
+    "break_glass.marker_provenance": "a card's label history, with who added each label",
+    "epic_cap._paged": WHOLE_BOARD,
+    "groom_context.read_closed_cards": CLOSED + ", with when each card closed",
+    "groom_lookups._matched_work":
+        "when a card closed; a card's attachments; the parent of a card's parent",
+    "groom_priority.annotate": "a card's priority history; a comment's bot author",
+    "groom_verify.read_card": "a card's attachments; a card's forward relations",
+    "groom_verify_agent._read_card": "a comment's bot author",
+    "groomer.read_population":
+        ("a card's project and cycle; a card's forward relations; when a card was "
+         "archived"),
+    "hygiene.linear": FORWARD,
+    "linear_ops.cmd_epics_in_flight": WHOLE_BOARD,
+    "linear_ops.find_by_pr_url": DESCRIPTIONS,
+    "linear_ops.repo_cards_by_title_prefix":
+        "a search of card titles by prefix, closed lanes included, with when each card closed",
+    "operator_agent_apply._receipt_url": "a comment's url",
+    "parts_cleanup.filed": DESCRIPTIONS,
+    "plan_proof_reach.operator_cards": WHOLE_BOARD,
+    "planner_allowance.held_line": WHOLE_COMMENTS,
+    "proof_dispatch._with_relation_times": RELATION_TIME,
+    "proof_dispatch.blocking": RELATION_TIME,
+    "proof_dispatch.fix_card": FORWARD,
+    "proof_dispatch.lane": RELATION_TIME,
+    "proof_overdue._linear_lane_proofs":
+        "the Intake, Planning, Green Light and Triage lanes at repo scope",
+    "proof_overdue.proofs":
+        "the board narrowed to the cards whose title opens with a given prefix",
+    "reconcile._fetch_active_cards":
+        "the Green Light and Triage lanes, the whole team's, to every repo",
+    "reconcile._recent_urgent_moves": WHOLE_COMMENTS,
+    "reconcile.advance_urgent_intake": "a card's priority history",
+    "reconcile.complete_inverse_relations": "a card's relations past their first page",
+}
+
+#: The three reads the door does not serve this repo's runs today, probed
+#: from the plan workflow on 2026-12-02: each would fall back to Linear on
+#: every run were it moved.
+UNSERVED_HERE = ("planner_allowance.held_line", "reconcile._recent_urgent_moves",
+                 "epic_cap._paged")
+
+#: The seven rows of the read door's Linear copy, each kept by name until
+#: DRE-9179 removes the fallback: the five `door_reads` holds and the two
+#: DRE-9553 adds, pending until their functions land.
 COPY_ROWS = {
-    "door_reads.linear_cards": "cards",
     "door_reads.linear_board": "board",
+    "door_reads.linear_cards": "cards",
     "door_reads.linear_dependents": "dependents",
     "door_reads.linear_search": "search",
     "door_reads.linear_workflow_states": "workflow-states",
+    "door_reads.linear_children": "children",
+    "door_reads.linear_lane_history": "lane-history",
 }
+NEW_COPY_ROWS = ("door_reads.linear_children", "door_reads.linear_lane_history")
+
+#: Every row DRE-9551 names with its own identifier: 28 + 1 + 7.
+LAST_SORT_KEPT = frozenset({*DOOR_KEPT, SHADOW_ROW, *COPY_ROWS})
+#: The 53 rows DRE-9306 left waiting, which DRE-9551 sorted.
+WAITING = frozenset({*DOOR_MOVING, *DOOR_KEPT, SHADOW_ROW})
 
 #: The rows with no site yet, each admitted by its row alone (rule 2,
 #: pending) until a later card lands its read: `_comment_look` reads through
-#: `_fetch_thread` today (DRE-9310), DRE-9308 names the sweep's two kept
-#: reads, and DRE-9297's second card writes the door's Linear copies. Each is
-#: asserted pending only while the scan finds no site of its name.
+#: `_fetch_thread` today (DRE-9310), DRE-9308 named the sweep's two kept
+#: reads, DRE-9297's second card wrote the door's first five Linear copies, and
+#: DRE-9553 writes its last two. Each is asserted pending only while the scan
+#: finds no site of its name.
 PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS)
 #: The sentence `_comment_look`'s reason carries while it is pending, and the
 #: one DRE-9310 writes in its place when the look sends its own read.
@@ -462,16 +516,21 @@ def _rows(path: Path = LEDGER) -> dict[str, dict]:
     return {row["caller"]: row for row in data["reads"]}
 
 
-@pytest.fixture(params=["as it stands", "with the 40 moving rows removed"])
+#: Every row a build or reader card removes with its read: DRE-9306's 40,
+#: and DRE-9551's 24.
+REMOVED_BY_A_MOVE = frozenset({*MOVING, *DOOR_MOVING})
+
+
+@pytest.fixture(params=["as it stands", "with every moving row removed"])
 def rows(request) -> dict[str, dict]:
-    """The ledger, and the ledger as it stands once DRE-9297's build cards have
-    removed every row of the first table: a fact about a row one of them
-    removes holds only while that row stands, so no build card edits a test
-    here."""
+    """The ledger, and the ledger as it stands once DRE-9297's build cards and
+    DRE-9299's reader cards have removed every row they move: a fact about a
+    row one of them removes holds only while that row stands, so no build or
+    reader card edits a test here."""
     rows = _rows()
     if request.param == "as it stands":
         return rows
-    return {caller: row for caller, row in rows.items() if caller not in MOVING}
+    return {caller: row for caller, row in rows.items() if caller not in REMOVED_BY_A_MOVE}
 
 
 #: The eleven rows that were `kept` before the sort, which it leaves as they are.
@@ -494,19 +553,26 @@ VIEWER_HALVES = {
 
 
 def _sorted_row(caller: str) -> dict:
-    """The row DRE-9306's tables give `caller`: its class, its card, and its
-    reason — the four children rows' docstring reason first, then the sort's
-    sentence, then a viewer half, then the new-caller sentence."""
+    """The row DRE-9306's and DRE-9551's tables give `caller`: its class, its
+    card, and its reason — the four children rows' docstring reason first, then
+    the sort's sentence, then a viewer half, then the new-caller sentence."""
     if caller in MOVING:
         read, mover = MOVING[caller]
         klass, card, sentence = "move", None, MOVE_SENTENCE.format(card=mover, read=read)
     elif caller in KEPT_BY_NAME or caller in NEW_KEPT:
         why = KEPT_BY_NAME.get(caller) or NEW_KEPT[caller]
         klass, card, sentence = "kept", SORT_CARD, KEPT_SENTENCE.format(reason=why)
-    elif caller in WAITING:
-        klass, card, sentence = "move", None, WAIT_SENTENCE.format(reads=WAITING[caller])
+    elif caller in DOOR_MOVING:
+        reads, mover = DOOR_MOVING[caller]
+        klass, card, sentence = "move", None, door_move_sentence(reads, mover)
+    elif caller in DOOR_KEPT:
+        klass, card = "kept", LAST_SORT_CARD
+        sentence = DOOR_KEPT_SENTENCE.format(what=DOOR_KEPT[caller])
+    elif caller == SHADOW_ROW:
+        klass, card, sentence = "kept", LAST_SORT_CARD, SHADOW_SENTENCE
     else:
-        klass, card, sentence = "move", None, COPY_REASON.format(read=COPY_ROWS[caller])
+        klass, card = "kept", LAST_SORT_CARD
+        sentence = COPY_SENTENCE.format(read=COPY_ROWS[caller])
     parts = [CHILDREN_REASON] if caller in CHILDREN_ROWS else []
     parts.append(sentence)
     if caller in VIEWER_HALVES:
@@ -571,14 +637,28 @@ def test_the_sort_holds_the_134_move_rows_once_each():
     assert not set(names) & (set(NEW_KEPT) | set(COPY_ROWS) | KEPT_BEFORE_THE_SORT)
     assert {read for read, _ in MOVING.values()} <= {
         "board", "cards", "dependents", "search", "workflow-states"}
+
+
+def test_the_last_sort_holds_the_58_move_rows_once_each_and_the_two_new_copies():
+    tables = (DOOR_MOVING, DOOR_KEPT, (SHADOW_ROW,), COPY_ROWS)
+    assert [len(t) for t in tables] == [24, 28, 1, 7]
+    names = [caller for table in tables for caller in table]
+    assert len(names) == len(set(names)) == 60
+    assert set(names) - set(NEW_COPY_ROWS) == WAITING | (set(COPY_ROWS) - set(NEW_COPY_ROWS))
+    assert len(LAST_SORT_KEPT) == 36
+    assert set(UNSERVED_HERE) <= set(DOOR_KEPT)
+    assert {read for reads, _ in DOOR_MOVING.values() for read in reads} == {
+        "children", "lane-history"}
+    assert {card for _, card in DOOR_MOVING.values()} == {
+        "DRE-9554", "DRE-9555", "DRE-9556", "DRE-9557", "DRE-9558"}
     assert set(COPY_ROWS.values()) == {"board", "cards", "dependents", "search",
-                                       "workflow-states"}
+                                       "workflow-states", "children", "lane-history"}
 
 
 def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
     for caller in [*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS]:
-        if caller in MOVING and caller not in rows:
-            continue  # its build card removed it with its read
+        if caller in REMOVED_BY_A_MOVE and caller not in rows:
+            continue  # its build or reader card removed it with its read
         assert rows.get(caller) == _sorted_row(caller), caller
 
 
@@ -591,6 +671,21 @@ def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
         assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
 
 
+def test_the_ledger_holds_114_rows_24_moving_and_90_kept_until_a_reader_removes_one(rows):
+    # The 112 rows at `76c935e` and the two new copy rows; each reader card of
+    # DRE-9299 removes the moving rows it moves, and no other row.
+    assert len(set(rows) | set(DOOR_MOVING)) == 114
+    assert not set(rows) & set(MOVING)
+    moving = {caller for caller, row in rows.items() if row["class"] == "move"}
+    assert moving == set(DOOR_MOVING) & set(rows)
+    kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
+    assert len(kept) == 90
+    assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
+    # The 54 kept at `76c935e`, which the last sort leaves as they were.
+    assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT}
+    assert len(kept - LAST_SORT_KEPT) == 54
+
+
 def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):
     for caller in [*KEPT_BY_NAME, *NEW_KEPT]:
         row = rows[caller]
@@ -598,36 +693,71 @@ def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(row
         assert row["reason"].startswith("Kept on Linear by name: "), caller
 
 
-def test_every_waiting_row_names_the_console_reads_it_waits_for(rows):
-    for caller, reads in WAITING.items():
+def test_no_row_waits_for_the_console_any_more(rows):
+    for caller, row in rows.items():
+        assert WAITING_OPENING not in row["reason"], caller
+        assert "Waits for the console" not in row["reason"], caller
+
+
+def test_every_row_the_door_now_answers_names_its_reader_card_while_it_stands(rows):
+    for caller, (reads, mover) in DOOR_MOVING.items():
+        if caller not in rows:
+            continue  # its reader card removed it with its read
         row = rows[caller]
         assert (row["class"], row["card"]) == ("move", None), caller
-        sentence = WAIT_SENTENCE.format(reads=reads)
+        sentence = door_move_sentence(reads, mover)
         if row["reason"].startswith(clr.STAYS_MARK):
-            assert f". {sentence}" in row["reason"], caller
+            assert row["reason"].startswith(f"{CHILDREN_REASON} {sentence}"), caller
         else:
             assert row["reason"].startswith(sentence), caller
-        for read in reads.split("; "):
-            assert read in row["reason"], caller
+    assert door_move_sentence(CHILDREN, "DRE-9558") == (
+        "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.")
+    assert door_move_sentence(BOTH, "DRE-9557") == (
+        "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` "
+        "reads answer it whole.")
 
 
-def test_every_moving_row_names_its_build_card_while_it_stands(rows):
-    for caller, (read, mover) in MOVING.items():
-        if caller not in rows:
-            continue
+def test_every_row_the_door_does_not_answer_is_kept_by_name_on_this_card(rows):
+    for caller, what in DOOR_KEPT.items():
         row = rows[caller]
-        assert (row["class"], row["card"]) == ("move", None), caller
-        assert row["reason"].startswith(MOVE_SENTENCE.format(card=mover, read=read)), caller
+        assert (row["class"], row["card"]) == ("kept", LAST_SORT_CARD), caller
+        assert row["reason"].startswith(
+            f"Kept on Linear by name: the console does not serve {what}, which DRE-9258 "
+            "does not add."), caller
+    shadow = rows[SHADOW_ROW]
+    assert shadow == {"caller": SHADOW_ROW, "class": "kept", "card": LAST_SORT_CARD,
+                      "reason": SHADOW_SENTENCE}
 
 
-def test_the_door_copy_rows_are_moves_with_no_card_and_the_cards_words(rows):
+def test_the_three_reads_the_door_does_not_serve_this_repo_are_kept_word_for_word(rows):
+    assert rows["epic_cap._paged"]["reason"] == (
+        "Kept on Linear by name: the console does not serve the whole team's board to every "
+        "repo, not only to steward repos, which DRE-9258 does not add.")
+    for caller in ("planner_allowance.held_line", "reconcile._recent_urgent_moves"):
+        assert rows[caller]["reason"] == (
+            "Kept on Linear by name: the console does not serve the whole workspace's comment "
+            "search to every repo, not only to steward repos, nor a repo-scope comment search "
+            "it has proved whole (this repo's answers `thread-unproved`), which DRE-9258 does "
+            "not add."), caller
+    for caller in UNSERVED_HERE:
+        assert (rows[caller]["class"], rows[caller]["card"]) == ("kept", LAST_SORT_CARD)
+
+
+def test_the_door_copy_rows_are_kept_until_dre_9179_in_the_cards_words(rows):
     for caller, read in COPY_ROWS.items():
-        assert rows[caller] == {"caller": caller, "class": "move", "card": None,
-                                "reason": COPY_REASON.format(read=read)}, caller
-    assert COPY_REASON.format(read="cards") == (
-        "The read door's Linear copy of its cards read: a reader moved onto the door "
-        "reads Linear through it when the door cannot answer, and its run names that in "
-        "a read-fallback: line. DRE-9179 removes it with the fallback.")
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": LAST_SORT_CARD,
+                                "reason": COPY_SENTENCE.format(read=read)}, caller
+    assert COPY_SENTENCE.format(read="cards") == (
+        "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `cards` "
+        "read, which a reader moved onto the door reads when the door cannot answer, and its "
+        "run names that in a read-fallback: line. DRE-9179 removes it with the fallback.")
+
+
+def test_the_three_door_served_test_files_assert_no_waiting_reason():
+    for name in ("test_repair_door_served_reads.py", "test_reconcile_door_served_reads.py",
+                 "test_proof_sweep_door_served_reads.py"):
+        text = (ROOT / "tests" / name).read_text(encoding="utf-8")
+        assert "Waits for the console" not in text, name
 
 
 def test_no_row_is_kept_without_a_card_no_reason_is_empty_and_none_is_unsorted(rows):
@@ -710,16 +840,21 @@ def test_a_combined_reads_viewer_half_follows_the_sorts_sentence(rows):
         if caller not in rows:
             continue  # its build card removed it with its read
         row = rows[caller]
-        assert (row["class"], row["card"]) == ("move", None), caller
-        opening = _sorted_row(caller)["reason"].split(" " + sentence)[0]
+        expected = _sorted_row(caller)
+        assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller
+        opening = expected["reason"].split(" " + sentence)[0]
         if caller == "agent_task_snapshot._from_linear":
             expected = f"{opening} {sentence}"
         else:
             expected = f"{opening} {sentence} {clr.NEW_CALLER_SENTENCE}"
         assert row["reason"] == expected, caller
         assert opening.startswith(("Moves onto the read door under ",
-                                   "Waits for the console to serve ")), caller
+                                   "Kept on Linear by name: ")), caller
     assert "hygiene.linear" in rows
+    # Hygiene is kept on this card, and its viewer sentence still follows the sort's.
+    assert rows["hygiene.linear"]["reason"].startswith(
+        "Kept on Linear by name: the console does not serve a card's forward relations, "
+        "which DRE-9258 does not add. Its two viewer reads, ")
     # Hygiene's two viewer reads ride on its one sender's row, never their own.
     assert not any("pipeline_user" in caller for caller in rows)
 
@@ -733,8 +868,7 @@ def test_kept_fetch_reason_is_the_cards_words():
 
 #: The openings a row with no docstring reason may carry.
 SORT_OPENINGS = ("Moves onto the read door under ", "Kept on Linear by name: ",
-                 "Waits for the console to serve ",
-                 "The read door's Linear copy of its ")
+                 "Kept on Linear by name until DRE-9179: ")
 
 
 def test_every_reason_opens_with_its_docstring_reason_or_one_of_the_sorts(rows):
@@ -753,9 +887,10 @@ def test_every_reason_opens_with_its_docstring_reason_or_one_of_the_sorts(rows):
         else:
             assert row["reason"].startswith(SORT_OPENINGS), caller
     # get_issue, _clobbered_terminal_state, find_open, find_open_prefix,
-    # viewer_id, the four children reads, `landed` (the look `_card_look`
-    # returns) and the pending `_comment_look` carry the mark.
-    assert stays == 11
+    # viewer_id, the four children reads while they stand (DRE-9555 moves
+    # them), `landed` (the look `_card_look` returns) and the pending
+    # `_comment_look` carry the mark.
+    assert stays == 11 - sum(1 for caller in CHILDREN_ROWS if caller not in rows)
     assert clr.DEFAULT_REASON == "Not yet moved to the door; part two of the switch-off decides."
 
 
@@ -775,22 +910,24 @@ def test_a_linear_ops_row_without_a_docstring_reason_is_its_sentence_then_the_ne
     for caller in ("linear_ops.comment_count", "linear_ops.lane_history",
                    "linear_ops.add_label"):
         if caller not in rows:
-            continue  # its build card removed it with its read
+            continue  # its build or reader card removed it with its read
         assert rows[caller]["reason"].endswith(
             ". " + clr.NEW_CALLER_SENTENCE), caller
         assert rows[caller]["reason"] == _sorted_row(caller)["reason"], caller
-    assert {"linear_ops.lane_history", "linear_ops.add_label"} <= set(rows)
+    assert "linear_ops.add_label" in rows
 
 
 def test_the_ledger_names_the_shapes_the_card_names(rows):
     for caller in NAMED_ROWS + ("plan_initiative_context.fetch",):
-        if caller in MOVING and caller not in rows:
+        if caller in REMOVED_BY_A_MOVE and caller not in rows:
             continue  # its build card removed it with its read
         assert caller in rows, caller
 
 
 def test_the_children_rows_say_the_store_holds_them_and_the_door_names_them_by_internal_id(rows):
     for caller in CHILDREN_ROWS:
+        if caller not in rows:
+            continue  # DRE-9555 removed it with its read
         reason = rows[caller]["reason"]
         assert reason.startswith(CHILDREN_REASON), caller
         assert "store holds a card's children" in reason, caller
@@ -1601,6 +1738,35 @@ def test_the_sweeps_two_kept_reads_landing_are_listed_kept_and_no_longer_pending
     for caller in NEW_KEPT:
         assert f"linear-reads-check: pending {caller}" not in out.splitlines()
     _assert_pending_rows(out, sites, _rows(scripts_copy / clr.LEDGER))
+
+
+def test_the_doors_two_new_copies_landing_are_listed_kept_and_no_longer_pending(scripts_copy):
+    # DRE-9553 lands each copy under the name its row gives; it edits no test here.
+    with (scripts_copy / "scripts" / "door_reads.py").open("a", encoding="utf-8") as f:
+        f.write(textwrap.dedent('''
+
+
+            def linear_children(identifier, *, lops=None):
+                return linear_ops.gql("query($id: String!) { issue(id: $id) { id } }",
+                                      {"id": identifier})
+
+
+            def linear_lane_history(identifier, *, lops=None):
+                return linear_ops.gql("query($id: String!) { issue(id: $id) { id } }",
+                                      {"id": identifier})
+        '''))
+    code, out = run_check(scripts_copy)
+    assert code == 0, out
+    sites = clr.scan(scripts_copy)
+    assert set(NEW_COPY_ROWS) <= set(sites)
+    for caller in NEW_COPY_ROWS:
+        assert f"linear-reads-check: pending {caller}" not in out.splitlines()
+    rows = _rows(scripts_copy / clr.LEDGER)
+    _assert_pending_rows(out, sites, rows)
+    found, listed, kept, pending, new, gone = summary(out)
+    assert kept == sum(1 for caller, row in rows.items()
+                       if row["class"] == "kept" and caller in sites)
+    assert all(rows[caller]["class"] == "kept" for caller in NEW_COPY_ROWS)
 
 
 # ── the CI job ───────────────────────────────────────────────────────────────
