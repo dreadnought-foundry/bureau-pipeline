@@ -19,7 +19,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_gh_calls.py -v
 """
 from __future__ import annotations
 
-import importlib
+import importlib.util
 import os
 import secrets
 import signal
@@ -541,7 +541,12 @@ def test_importing_reconcile_under_pytest_installs_nothing(capsys, monkeypatch):
 
     before = subprocess.run
     import reconcile  # noqa: F401 — the import is the act under test
-    importlib.reload(gh_read_retry)  # runs the import-time install again
+    # Runs the import-time install again, in a copy: reloading the module
+    # itself would leave `reconcile` holding the old functions, which
+    # `test_gh_read_retry.py` asserts are the very same objects.
+    spec = importlib.util.spec_from_file_location(
+        "gh_read_retry_again", gh_read_retry.__file__)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
     gh_calls.install_for_main()
     assert subprocess.run is before
     assert gh_calls.installed_step() is None

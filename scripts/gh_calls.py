@@ -4,9 +4,10 @@
 Nothing counted the `gh` calls a sweep step starts, so nobody could say what
 the sweep spends on the main bot (installation 123249480), which ran out nine
 times between 2026-11-30 6:41 PM and 2026-12-01 11:44 AM PT. This module is
-the count, and only the count: it moves no read. Each of the seven step
-scripts prints ONE line on stdout when it ends by itself (a return or
-`sys.exit`):
+the count, and only the count: it moves no read. A step script prints ONE
+line on stdout when it ends — by itself (a return or `sys.exit`), or cut by
+SIGTERM. Today six of the seven do; the seventh, `proof_record_pr.py`, prints
+none until DRE-9511 installs it:
 
     github-calls-per-token: step=<step> main=<n> read-pool=<n> workflow=<n>
 
@@ -59,12 +60,24 @@ double-counts nor prints a second line.
 
 `gh_read_retry` calls it at import, which covers `reconcile.py`,
 `proof_overdue_sweep.py`, `proof_overdue_act.py` and (through `reconcile`)
-`proof_dispatch.py` without an edit to them. `green_light_reply.py`,
-`switch_reason.py` and `proof_record_pr.py` reach `gh_read_retry` only
-through function-level imports, so each calls it at its own module top. The
-line is printed at exit (`atexit`), so a step `proof_step_limit.py` cuts
-prints none; its `proof-step-limit: cut` line says so already. `reconcile.py`
-prints it wherever else it runs too (`plan.yml`, `linear-sync.yml`).
+`proof_dispatch.py` without an edit to them. `green_light_reply.py` and
+`switch_reason.py` reach `gh_read_retry` only through function-level imports,
+so each calls it at its own module top. `proof_record_pr.py` is the same
+case and does not call it yet: its rows in `STEPS` and `SUBCOMMANDS` are
+pre-wired for DRE-9511, which adds the call, and are unreached today, so the
+`Close proof records that cannot merge` step prints no line. `reconcile.py`
+prints it wherever else it runs too (`plan.yml`, `linear-sync.yml`), and
+`switch_reason.py` under every subcommand, its CI guard's `check` included.
+
+The line is printed at exit (`atexit`), and on SIGTERM. `proof_step_limit.py`
+cuts a step with SIGTERM, and Python's default SIGTERM ends the process
+without `atexit`, so the longest pass, the one worth measuring most, would
+print nothing. The handler is `linear_ops`'s, copied: it prints the line, then
+hands the signal on to the handler the process had already set (`linear_ops`'s
+own, whichever of the two came first) or re-raises the default, so the step
+still dies by the signal. It leaves an ignored SIGTERM ignored and does
+nothing off the main thread. The line is printed once, however the process
+ends. A step SIGKILLed after `KILL_GRACE` prints none.
 
 ## What `read-pool` does and does not say
 
@@ -82,10 +95,13 @@ line selected slot 1 (`→ selected slot 1 (…)`, `selector error … (slot 1)`
 or `no additional pool apps configured`) counted main-bot calls under
 `read-pool`, sibling reads included. Read that line beside this one.
 
-## What the seven lines do not count
+## What the lines do not count
 
-The lines are the seven step scripts' own `gh` calls, not every GitHub call
-the job makes, and their sum is not the whole job. Uncounted:
+The lines are the step scripts' own `gh` calls, not every GitHub call the job
+makes, and their sum is not the whole job. Uncounted:
+
+  - the `Close proof records that cannot merge` step's calls, until DRE-9511;
+  - a step SIGKILLed after `proof_step_limit.py`'s grace, whose count is lost;
 
   - the `Proof overdue alarm` step (`proof_step_limit.py alarm`: one
     `gh run list` and up to `LOOK_BACK_RUNS` `gh run view` reads on
@@ -105,9 +121,11 @@ from __future__ import annotations
 import atexit
 import functools
 import os
+import signal
 import subprocess  # nosec B404 — wrapped, never called with new arguments here
 import sys
 import threading
+from collections.abc import Sequence
 
 #: Opens the line; `config/proof-reach.json` declares it.
 TAG = "github-calls-per-token:"
@@ -132,7 +150,7 @@ READ_POOL_VARS = ("GH_READ_TOKEN", "GH_SIBLING_READ_TOKEN")
 WORKFLOW_VARS = ("GH_DISPATCH_TOKEN",)
 
 _lock = threading.Lock()
-_state: dict = {"step": None, "counts": dict.fromkeys(COLUMNS, 0)}
+_state: dict = {"step": None, "counts": dict.fromkeys(COLUMNS, 0), "reported": False}
 
 
 def step_for(argv: list[str]) -> str | None:
@@ -155,13 +173,18 @@ def installed_step() -> str | None:
 
 
 def is_gh(args: tuple, kwargs: dict) -> bool:
-    """True iff the command `subprocess.run` was handed starts with `gh`."""
+    """True iff the command `subprocess.run` was handed starts with `gh`.
+
+    It indexes, never iterates: a one-shot iterable (a generator) is not
+    counted rather than losing its first word to the counter."""
     command = args[0] if args else kwargs.get("args")
     if isinstance(command, (str, bytes)):
         words = os.fsdecode(command).split()
         first = words[0] if words else ""
-    elif command:
-        first = os.fsdecode(next(iter(command)))
+    elif isinstance(command, os.PathLike):
+        first = os.fsdecode(command)
+    elif isinstance(command, Sequence) and len(command):
+        first = os.fsdecode(command[0])
     else:
         return False
     return os.path.basename(first) == "gh"
@@ -201,9 +224,43 @@ def _note(args: tuple, kwargs: dict) -> None:
 
 
 def _report_at_exit() -> None:
+    if _state["reported"]:
+        return
+    _state["reported"] = True
     try:
         print(line(), flush=True)
     except Exception:  # pragma: no cover — telemetry must never fail an exit
+        pass
+
+
+# A cut step still reports — `linear_ops._on_sigterm` and
+# `_install_sigterm_report`, copied (see the docstring above).
+_previous_sigterm: dict = {}
+
+
+def _on_sigterm(signum, frame) -> None:
+    _report_at_exit()
+    previous = _previous_sigterm.get("handler")
+    if callable(previous):
+        previous(signum, frame)
+        return
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _install_sigterm_report() -> None:
+    """Idempotent. Leaves an IGNORED SIGTERM ignored, and does nothing off the
+    main thread, where Python refuses a handler."""
+    try:
+        current = signal.getsignal(signal.SIGTERM)
+        if current == signal.SIG_IGN or (
+            getattr(current, "__module__", None) == __name__
+            and getattr(current, "__name__", None) == "_on_sigterm"
+        ):
+            return
+        _previous_sigterm["handler"] = current
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, OSError, AttributeError):  # pragma: no cover
         pass
 
 
@@ -225,3 +282,4 @@ def install_for_main() -> None:
     _state["step"] = step
     subprocess.run = run
     atexit.register(_report_at_exit)
+    _install_sigterm_report()
