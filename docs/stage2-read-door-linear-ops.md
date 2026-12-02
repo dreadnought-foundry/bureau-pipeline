@@ -300,7 +300,7 @@ one Linear request, the viewer query.
 | `get_issue(fresh=True)` | It is the DRE-2316 pre-write re-read, which must be live. |
 | `_clobbered_terminal_state` | It is the DRE-1877 history read-back of a write made seconds ago, and the door serves no history. |
 | `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. Since DRE-9310 `_comment_look` reads the thread and the viewer in its own body, never through `_fetch_thread` or the door's copy. |
-| `children`, `children-json`, `children-detail`, `child-descriptions` | The door's node lists a card's children by internal id, not identifier. |
+| `children`, `children-json`, `children-detail`, `child-descriptions` | Until DRE-9555 moves them onto the door's `children` read, which serves each child whole, identifier included (DRE-9551). DRE-8898 kept them here because the door's node lists a card's children by internal id. |
 | `find_open`, `find_open_prefix` | The door serves its fleet-wide search to the sweeps alone. |
 | `viewer_id` | Authorship is judged against this process's own key, and the door's viewer is the console's. |
 
@@ -419,11 +419,13 @@ Six more readers send Linear no read of their own; their rows left
   refused by the cancel itself.
 
 None of the six has a phase to skip, so each reads the copy on a
-`linear-hold`, as `card_via_door` does. Five rows stay as DRE-9306 sorted
+`linear-hold`, as `card_via_door` does. Four rows stay as DRE-9306 sorted
 them: `operator_agent_apply.blockers`, `operator_do.read_card`,
-`operator_agent_apply._linear_card` and `repair_card.repair_cards` are kept,
-and `merge_sweep_gate.decide` waits for the console to serve a card's
-children by identifier. The tests are `tests/test_repair_door_served_reads.py`.
+`operator_agent_apply._linear_card` and `repair_card.repair_cards` are kept.
+DRE-9306 left `merge_sweep_gate.decide` waiting for the console to serve a
+card's children by identifier; DRE-9551 marked it as moving onto the door's
+`children` read under DRE-9558, which removes its row. The tests are
+`tests/test_repair_door_served_reads.py`.
 
 ## The morning groom's reads (DRE-9313)
 

@@ -5153,7 +5153,10 @@ def cmd_state_of(identifier: str) -> None:
 def cmd_children(identifier: str) -> None:
     """Print how many children the card has.
 
-    It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier."""
+    It reads Linear until DRE-9555 moves it onto the door's `children` read,
+    which serves each child whole, identifier included (DRE-9551). It stayed
+    on Linear under DRE-8898 because the door's node lists a card's children
+    by internal id."""
     data = gql(
         """query($id: String!) { issue(id: $id) { children { nodes { id } } } }""",
         {"id": identifier},
@@ -5887,7 +5890,10 @@ def cmd_child_descriptions(identifier: str) -> None:
     as `description` — a childless epic or a body-less child prints nothing,
     so the caller reads "no design refs" rather than the step erroring out.
 
-    It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier.
+    It reads Linear until DRE-9555 moves it onto the door's `children` read,
+    which serves each child whole, identifier included (DRE-9551). It stayed
+    on Linear under DRE-8898 because the door's node lists a card's children
+    by internal id.
     """
     data = gql(
         """query($id: String!) {
@@ -5956,7 +5962,10 @@ def cmd_children_json(identifier: str) -> None:
     shape of every Done card. That send-back was the second of two, so the
     epic hit the bound and parked on a finding that was not a gap.
 
-    It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier.
+    It reads Linear until DRE-9555 moves it onto the door's `children` read,
+    which serves each child whole, identifier included (DRE-9551). It stayed
+    on Linear under DRE-8898 because the door's node lists a card's children
+    by internal id.
     """
     data = gql(
         """query($id: String!) {
@@ -6023,7 +6032,10 @@ def cmd_children_detail(identifier: str) -> None:
     does it carry, and what formally blocks it — so it gets its own read rather
     than widening the critics' one with fields they never look at.
 
-    It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier.
+    It reads Linear until DRE-9555 moves it onto the door's `children` read,
+    which serves each child whole, identifier included (DRE-9551). It stayed
+    on Linear under DRE-8898 because the door's node lists a card's children
+    by internal id.
     """
     data = gql(
         """query($id: String!) {

@@ -274,25 +274,25 @@
     {
       "caller": "linear_ops.cmd_child_descriptions",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
+      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
+      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children_detail",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
+      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children_json",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
+      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
       "card": null
     },
     {
