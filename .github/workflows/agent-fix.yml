@@ -1439,11 +1439,15 @@ jobs:
           # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS — "Set to `1` to disable all
           # background task functionality, including the `run_in_background`
           # parameter on Bash and subagent tools, auto-backgrounding, and the
-          # Ctrl+B shortcut" — and the 2.1.284 binary the install step above
-          # proves reads it: its Bash tool sets `canAutoBackground` false
-          # whenever the variable is set, so a command that reaches its
-          # timeout is stopped and handed back to the agent in the foreground
-          # instead of being moved out of reach. The agent keeps its turn and
+          # Ctrl+B shortcut" — and the binary the install step above proves
+          # reads it: its Bash tool sets `canAutoBackground` false whenever
+          # the variable is set. Read off the 2.1.284 binary for DRE-5271,
+          # and again off 2.1.321 on 2026-12-02 when DRE-5121 raised the pin
+          # to it (`Mf()` returns true on the variable, and the Bash tool
+          # passes `canAutoBackground` false whenever it does). So a command
+          # that reaches its timeout is stopped and handed back to the agent
+          # in the foreground instead of being moved out of reach. The agent
+          # keeps its turn and
           # can still commit and push. Pinned by
           # tests/test_fix_run_no_background_wait.py.
           #

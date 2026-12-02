@@ -2256,9 +2256,13 @@ jobs:
           # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS — "Set to `1` to disable all
           # background task functionality, including the `run_in_background`
           # parameter on Bash and subagent tools, auto-backgrounding, and the
-          # Ctrl+B shortcut" — read by the 2.1.284 binary the install step
-          # proves. A helper the planner starts now runs in the foreground, so
-          # its report is back before the planner's turn can end. Set on EVERY
+          # Ctrl+B shortcut" — and the binary the install step proves reads
+          # it. Read off the 2.1.284 binary for DRE-5564, and again off 2.1.321
+          # on 2026-12-02 when DRE-5121 raised the pin to it: `Mf()` returns
+          # true on the variable, and both the Bash tool's `run_in_background`
+          # and a subagent's background launch are refused whenever it does.
+          # A helper the planner starts now runs in the foreground, so its
+          # report is back before the planner's turn can end. Set on EVERY
           # model step in this workflow, the critics included: any agent here
           # that ends its turn on background work loses that work the same
           # way. Pinned by tests/test_planner_no_background_wait.py.

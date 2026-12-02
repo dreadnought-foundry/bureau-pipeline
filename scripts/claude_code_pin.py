@@ -42,8 +42,9 @@ DRE-3898) calls it — `supports` before a trial, and `latest-supporting`,
     apply --pin FILE [--root DIR] [--date YYYY-MM-DD]
         The raise itself, as text edits to every place DRE-3417's #511 raise
         touched: the installer default (and a line in its history), every
-        `claude-code-action` `uses:` sha with its version comment, the tests
-        that pin that sha by value, a `VENDOR_INSTALLS` row for the new pair,
+        `claude-code-action` `uses:` sha with its version comment, the test
+        lines that assert that sha is the live pin (a line that only records
+        a release is left alone), a `VENDOR_INSTALLS` row for the new pair,
         and the model's floor in `tests/test_model_cli_support.py`
         (`AHEAD_OF_ADOPTION` for a candidate no ladder names yet,
         `MINIMUM_CLAUDE_CODE` for one the config knows). `.github/` and `tests/`
@@ -763,10 +764,25 @@ def _installer_text(text: str, pin: dict, today: str) -> str:
 
 
 def _vendor_line(line: str, pin: dict) -> str:
+    """The line with the sha and its version comment moved; a card id beside
+    that version names the raise, so it becomes this one's (DRE-5121)."""
     old, new = pin["from"], pin["to"]
     line = line.replace(old["sha"], new["sha"])
-    return re.sub(r"(#\s*)" + re.escape(old["action"]) + r"(?![\d.])",
-                  lambda m: m.group(1) + new["action"], line, count=1)
+    return re.sub(r"(#\s*)" + re.escape(old["action"]) + r"(?![\d.])(\s*\(DRE-\d+\))?",
+                  lambda m: m.group(1) + new["action"] + (" (DRE-5121)" if m.group(2) else ""),
+                  line, count=1)
+
+
+def _states_the_live_pin(line: str, sha: str) -> bool:
+    """Whether a test line naming `sha` asserts what the tree pins today, so a
+    raise moves it: the `uses:` form (`@<sha>`), an assertion, or a line whose
+    comment says "live pin". Any other line records a release — a fixture, a
+    constant for a past raise — and rewriting it falsifies the record with no
+    test failing; the 2.1.321 raise did that to two of them."""
+    if sha not in line:
+        return False
+    return (f"@{sha}" in line or re.search(r"\bassert", line) is not None
+            or re.search(r"#.*\blive pin\b", line) is not None)
 
 
 def _pins_test_text(text: str, pin: dict) -> str:
@@ -775,7 +791,8 @@ def _pins_test_text(text: str, pin: dict) -> str:
     first, close = _one_block(lines, "VENDOR_INSTALLS = {", str(PINS_TEST))
     row = re.compile(r'^\s*"([0-9a-f]{40})":\s*"[\d.]+",')
     for i, line in enumerate(lines):
-        if old["sha"] in line and not (first < i < close and row.match(line)):
+        if (_states_the_live_pin(line, old["sha"])
+                and not (first < i < close and row.match(line))):
             lines[i] = _vendor_line(line, pin)
     if not any(new["sha"] in lines[i] for i in range(first + 1, close)):
         indent = "        "
@@ -941,7 +958,7 @@ def apply(pin, *, root=ROOT, today: str) -> list[Path]:
         text = path.read_text()
         if old["sha"] in text:
             edits[path] = "".join(
-                _vendor_line(line, pin) if old["sha"] in line else line
+                _vendor_line(line, pin) if _states_the_live_pin(line, old["sha"]) else line
                 for line in text.splitlines(keepends=True))
 
     originals = {path: path.read_text() for path in edits}
