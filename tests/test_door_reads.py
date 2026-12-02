@@ -411,7 +411,7 @@ SIGNATURES = {
 
 
 @pytest.mark.parametrize("name", sorted(SIGNATURES))
-def test_the_ten_functions_have_the_contracts_signatures(name):
+def test_the_fourteen_functions_have_the_contracts_signatures(name):
     params = inspect.signature(getattr(door_reads, name)).parameters.values()
     assert [(p.name, p.kind, p.default) for p in params] == SIGNATURES[name]
 

@@ -358,11 +358,15 @@ def test_linear_children_selects_exactly_the_doors_card(comments, include_archiv
 
 
 def test_linear_lane_history_selects_exactly_the_doors_lane_history():
-    """Each card's `history` is read as `/lane-history` serves it (DRE-9553)."""
+    """Each card's `history` is read as `/lane-history` serves it (DRE-9553),
+    in one batch of `issues` that names archived cards too, as `issue(id:)`
+    and the door's `Archived` lane do."""
     [sent] = _sent_by(door_reads.linear_lane_history, ["DRE-1"], first=20)
-    tree = selection_tree(sent[sent.index("{") + 1:])
-    assert tree["issue"] == bureau_read.LANE_HISTORY_FIELDS
+    assert _node_selection(sent) == bureau_read.LANE_HISTORY_FIELDS
     assert "history(first: 20)" in sent
+    assert re.search(r"issues\(first: %d, includeArchived: true," % door_reads.CARDS_PER_REQUEST,
+                     sent)
+    assert re.search(r"number:\s*\{in:\s*\$numbers\}", sent)
 
 
 # ── the values ──────────────────────────────────────────────────────────────

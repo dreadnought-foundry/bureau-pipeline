@@ -83,8 +83,14 @@ class FamilyLinear(FakeLinear):
     the door's: the copy puts them in the door's. A child in `archived` is
     left out unless the query says `includeArchived: true`; a child in
     `trashed` comes back with `trashed: true` (Linear keeps a trashed issue
-    among the archived ones). `history[X]` is X's history entries, newest
-    first, lane moves and every other kind of entry alike."""
+    among the archived ones). A card in neither `world` nor `archived` is one
+    Linear does not return: `{"issue": None}` for its children, and absent
+    from a batch of histories. `history[X]` is X's history entries, newest
+    first, lane moves and every other kind of entry alike, read in batches of
+    `issues(first: N, …, number: {in: $numbers})` that come back in Linear's
+    order, never the order asked; an archived card is in a batch only when
+    the query says `includeArchived: true`, as Linear's `issues` leaves it
+    out otherwise."""
 
     def __init__(self, cards: dict | None = None):
         super().__init__(cards if cards is not None else family())
@@ -115,6 +121,8 @@ class FamilyLinear(FakeLinear):
 
     def _children(self, query, variables):
         ident = variables["id"]
+        if ident not in self.world and ident not in self.archived:
+            return {"issue": None}
         every = list(self.world.values())
         if "includeArchived: true" in query:
             every += list(self.archived.values())
@@ -133,15 +141,28 @@ class FamilyLinear(FakeLinear):
             "pageInfo": {"hasNextPage": end < len(kids), "endCursor": str(end)},
             "nodes": nodes}}}
 
+    def history_reads(self) -> list[tuple[str, dict]]:
+        return [(q, v) for q, v in self.sent if "history(" in q]
+
     def _history(self, query, variables):
-        ident = variables["id"]
-        if ident not in self.world:
-            return {"issue": None}
-        entries = list(self.history.get(ident, []))
+        assert re.search(r"number:\s*\{in:\s*\$numbers\}", query), query
+        numbers = [int(n) for n in variables["numbers"]]
+        assert len(numbers) <= self._first(query, "issues"), "a batch Linear would cut short"
+        every = dict(self.world)
+        if "includeArchived: true" in query:
+            every.update(self.archived)
         n = self._first(query, "history")
-        return {"issue": {"identifier": ident, "history": {
-            "pageInfo": {"hasNextPage": len(entries) > n, "endCursor": f"h{min(n, len(entries))}"},
-            "nodes": entries[:n]}}}
+        nodes = []
+        for number in sorted(numbers):  # Linear's order, never the order asked
+            ident = f"DRE-{number}"
+            if ident not in every:
+                continue
+            entries = list(self.history.get(ident, []))
+            nodes.append({"identifier": ident, "history": {
+                "pageInfo": {"hasNextPage": len(entries) > n,
+                             "endCursor": f"h{min(n, len(entries))}"},
+                "nodes": entries[:n]}})
+        return {"issues": {"nodes": nodes}}
 
 
 def entry(created_at: str, to_lane: str | None = None, from_lane: str | None = None) -> dict:
@@ -418,6 +439,7 @@ def test_a_copy_under_a_mode_prints_nothing(read, mode, family_linear, monkeypat
 
 
 def test_linear_children_reads_a_card_of_130_children_whole_in_two_pages(family_linear):
+    family_linear.world["DRE-99"] = card("DRE-99", "In Progress", children=True)
     for n in range(100, 230):
         family_linear.world[f"DRE-{n}"] = card(f"DRE-{n}", "Queued", parent="DRE-99",
                                                created=f"2026-09-01T00:{n // 60:02d}:"
@@ -484,7 +506,18 @@ def test_linear_children_reads_a_full_relation_page_to_the_end(family_linear):
 
 
 def test_linear_children_of_a_card_with_none_is_empty(family_linear):
+    assert "DRE-4" in family_linear.world  # a card Linear holds, with no children
     assert door_reads.linear_children("DRE-4") == []
+    assert len(family_linear.children_reads()) == 1
+
+
+def test_linear_children_raises_for_a_card_linear_does_not_return(family_linear):
+    """A card Linear answers `{"issue": null}` for — absent, trashed, another
+    tenant's — has no children to read, and is never said to have none."""
+    assert "DRE-404" not in family_linear.world
+    with pytest.raises(linear_ops.LinearError,
+                       match="DRE-404: Linear returned no card — its children cannot be read"):
+        door_reads.linear_children("DRE-404")
     assert len(family_linear.children_reads()) == 1
 
 
@@ -534,7 +567,30 @@ def test_linear_lane_history_answers_each_card_once_in_the_order_asked(family_li
     family_linear.history["DRE-2"] = [entry("2026-10-01T00:00:00.000Z", "Queued")]
     got = door_reads.linear_lane_history(["dre-2", "DRE-1", "DRE-2"])
     assert [n["identifier"] for n in got] == ["DRE-2", "DRE-1"]
-    assert [v["id"] for _q, v in family_linear.sent] == ["DRE-2", "DRE-1"]
+    # one request for both, each once; Linear hands them back DRE-1 first
+    assert [v["numbers"] for _q, v in family_linear.history_reads()] == [[2, 1]]
+
+
+def test_linear_lane_history_reads_fifty_cards_in_one_request(family_linear):
+    """The door serves 50 cards in one `/lane-history`; the copy asks Linear
+    once for them, never once per card (one quota, shared by every run)."""
+    fifty = [f"DRE-{n}" for n in range(149, 99, -1)]
+    for ident in fifty:
+        family_linear.world[ident] = card(ident, "Queued")
+        family_linear.history[ident] = [entry("2026-10-01T00:00:00.000Z", "Queued")]
+    got = door_reads.linear_lane_history(fifty)
+    assert len(family_linear.history_reads()) == 1
+    assert [n["identifier"] for n in got] == fifty
+    assert all(len(n["history"]["nodes"]) == 1 for n in got)
+
+
+def test_linear_lane_history_reads_an_archived_card(family_linear):
+    """`issue(id:)` answers an archived card, and the door holds one in its
+    `Archived` lane; Linear's `issues` leaves one out unless asked."""
+    family_linear.history["DRE-13"] = [entry("2026-09-04T00:00:00.000Z", "Done", "Queued")]
+    [node] = door_reads.linear_lane_history(["DRE-13"])
+    assert node["identifier"] == "DRE-13"
+    assert node["history"]["nodes"][0]["toState"] == {"name": "Done"}
 
 
 def test_linear_lane_history_raises_for_a_card_linear_does_not_return(family_linear):
@@ -545,6 +601,23 @@ def test_linear_lane_history_raises_for_a_card_linear_does_not_return(family_lin
 def test_the_copys_lane_history_is_the_doors_for_a_card_of_lane_moves(door, family_linear):
     served = bureau_read.lane_history(["DRE-1"], max_age=120).nodes
     copied = door_reads.linear_lane_history(["DRE-1"])
+    assert copied == served
+
+
+def test_the_copys_children_are_the_doors_but_for_the_comment_cursor(door, family_linear):
+    """The door's children with `Archived` left out, and the copy a reader
+    falls back to, field for field. The one difference is the documented
+    one: with `comments=0` a child with a thread is `hasNextPage: true` off
+    both, with the door's cursor and with none off the copy."""
+    served = door_reads.children(PARENT)
+    copied = door_reads.linear_children(PARENT)
+    assert [n["identifier"] for n in served] == ["DRE-12", "DRE-11"]
+    for node in served:
+        info = node["comments"]["pageInfo"]
+        if info["hasNextPage"]:
+            assert info["endCursor"] is not None
+            info["endCursor"] = None
+    assert all(n["comments"]["pageInfo"]["endCursor"] is None for n in copied)
     assert copied == served
 
 
