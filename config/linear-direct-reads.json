@@ -15,21 +15,21 @@
     },
     {
       "caller": "board_snapshot.read_board",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a card's forward relations.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's forward relations, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "break_glass.counts",
-      "class": "move",
-      "reason": "Waits for the console to serve the closed lanes (Done, Canceled) on the board.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "break_glass.marker_provenance",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's label history, with who added each label.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's label history, with who added each label, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "check_linear_identities.viewer_of",
@@ -58,62 +58,74 @@
     {
       "caller": "critic_score.read_card",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "door_reads.linear_board",
-      "class": "move",
-      "reason": "The read door's Linear copy of its board read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `board` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_cards",
-      "class": "move",
-      "reason": "The read door's Linear copy of its cards read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `cards` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
+    },
+    {
+      "caller": "door_reads.linear_children",
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `children` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_dependents",
-      "class": "move",
-      "reason": "The read door's Linear copy of its dependents read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `dependents` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
+    },
+    {
+      "caller": "door_reads.linear_lane_history",
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `lane-history` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_search",
-      "class": "move",
-      "reason": "The read door's Linear copy of its search read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `search` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_workflow_states",
-      "class": "move",
-      "reason": "The read door's Linear copy of its workflow-states read: a reader moved onto the door reads Linear through it when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `workflow-states` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "card": "DRE-9551"
     },
     {
       "caller": "epic_cap._paged",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole team's board to every repo, not only to steward repos, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "epic_cap.read_epic",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
       "card": null
     },
     {
       "caller": "epic_todo_gate.lane_before_todo",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
       "card": null
     },
     {
       "caller": "groom_context.read_closed_cards",
-      "class": "move",
-      "reason": "Waits for the console to serve the closed lanes (Done, Canceled) on the board, with when each card closed.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, with when each card closed, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "groom_context.read_initiatives",
@@ -123,33 +135,33 @@
     },
     {
       "caller": "groom_lookups._matched_work",
-      "class": "move",
-      "reason": "Waits for the console to serve when a card closed; a card's attachments; the parent of a card's parent.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve when a card closed; a card's attachments; the parent of a card's parent, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "groom_priority.annotate",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's priority history; a comment's bot author.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's priority history; a comment's bot author, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "groom_readiness.read_epics",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "groom_verify.read_card",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's attachments; a card's forward relations; a card's children by identifier.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's attachments; a card's forward relations, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "groom_verify_agent._read_card",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a comment's bot author.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a comment's bot author, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "groomer.accepted_draft",
@@ -171,9 +183,9 @@
     },
     {
       "caller": "groomer.read_population",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's project and cycle; a card's forward relations; a card's children by identifier; when a card was archived.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's project and cycle; a card's forward relations; when a card was archived, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "hand_work_migration.current_lane",
@@ -213,9 +225,9 @@
     },
     {
       "caller": "hygiene.linear",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a card's forward relations. Its two viewer reads, hygiene_green_light.pipeline_user and hygiene_triage's pipeline_user, stay on Linear under DRE-9172 when the rest moves. A new caller of this function is not a new read site.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's forward relations, which DRE-9258 does not add. Its two viewer reads, hygiene_green_light.pipeline_user and hygiene_triage's pipeline_user, stay on Linear under DRE-9172 when the rest moves. A new caller of this function is not a new read site.",
+      "card": "DRE-9551"
     },
     {
       "caller": "lane_contract._live_board",
@@ -262,32 +274,32 @@
     {
       "caller": "linear_ops.cmd_child_descriptions",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children_detail",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_children_json",
       "class": "move",
-      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Waits for the console to serve a card's children by identifier. A new caller of this function is not a new read site.",
+      "reason": "It stays on Linear (DRE-8898): the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door names them by internal id rather than identifier: that is the door's shape, not something the store lacks. Moves onto the read door under DRE-9555: the door's `children` read answers it whole. A new caller of this function is not a new read site.",
       "card": null
     },
     {
       "caller": "linear_ops.cmd_epics_in_flight",
-      "class": "move",
-      "reason": "Waits for the console to serve the whole team's board to every repo, not only to steward repos. A new caller of this function is not a new read site.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole team's board to every repo, not only to steward repos, which DRE-9258 does not add. A new caller of this function is not a new read site.",
+      "card": "DRE-9551"
     },
     {
       "caller": "linear_ops.cmd_oneoff",
@@ -303,9 +315,9 @@
     },
     {
       "caller": "linear_ops.find_by_pr_url",
-      "class": "move",
-      "reason": "Waits for the console to serve a search of card descriptions for an exact text. A new caller of this function is not a new read site.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a search of card descriptions for an exact text, which DRE-9258 does not add. A new caller of this function is not a new read site.",
+      "card": "DRE-9551"
     },
     {
       "caller": "linear_ops.find_open",
@@ -334,7 +346,7 @@
     {
       "caller": "linear_ops.lane_history",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history. A new caller of this function is not a new read site.",
+      "reason": "Moves onto the read door under DRE-9555: the door's `lane-history` read answers it whole. A new caller of this function is not a new read site.",
       "card": null
     },
     {
@@ -345,9 +357,9 @@
     },
     {
       "caller": "linear_ops.repo_cards_by_title_prefix",
-      "class": "move",
-      "reason": "Waits for the console to serve a search of card titles by prefix, closed lanes included, with when each card closed. A new caller of this function is not a new read site.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a search of card titles by prefix, closed lanes included, with when each card closed, which DRE-9258 does not add. A new caller of this function is not a new read site.",
+      "card": "DRE-9551"
     },
     {
       "caller": "linear_ops.viewer_id",
@@ -358,13 +370,13 @@
     {
       "caller": "merge_sweep_gate.decide",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "mid_epic.read_epic",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
       "card": null
     },
     {
@@ -381,9 +393,9 @@
     },
     {
       "caller": "operator_agent_apply._receipt_url",
-      "class": "move",
-      "reason": "Waits for the console to serve a comment's url.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a comment's url, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "operator_agent_apply.blockers",
@@ -411,9 +423,9 @@
     },
     {
       "caller": "parts_cleanup.filed",
-      "class": "move",
-      "reason": "Waits for the console to serve a search of card descriptions for an exact text.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a search of card descriptions for an exact text, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "plan_initiative_context.block",
@@ -429,15 +441,15 @@
     },
     {
       "caller": "plan_proof_reach.operator_cards",
-      "class": "move",
-      "reason": "Waits for the console to serve the whole team's board to every repo, not only to steward repos.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole team's board to every repo, not only to steward repos, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "planner_allowance.held_line",
-      "class": "move",
-      "reason": "Waits for the console to serve comment search.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole workspace's comment search to every repo, not only to steward repos, nor a repo-scope comment search it has proved whole (this repo's answers `thread-unproved`), which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "planner_allowance.read",
@@ -460,73 +472,73 @@
     {
       "caller": "proof_dispatch._epic_children",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "proof_dispatch._with_relation_times",
-      "class": "move",
-      "reason": "Waits for the console to serve when a relation was made.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_dispatch.blocking",
-      "class": "move",
-      "reason": "Waits for the console to serve when a relation was made.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_dispatch.card",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "proof_dispatch.fix_card",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's forward relations.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's forward relations, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_dispatch.lane",
-      "class": "move",
-      "reason": "Waits for the console to serve when a relation was made.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_overdue._epic_children",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "proof_overdue._lane_entry",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `lane-history` read answers it whole.",
       "card": null
     },
     {
       "caller": "proof_overdue._linear_lane_proofs",
-      "class": "move",
-      "reason": "Waits for the console to serve the Intake, Planning, Green Light and Triage lanes at repo scope.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the Intake, Planning, Green Light and Triage lanes at repo scope, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_overdue.card",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `children` and `lane-history` reads answer it whole.",
       "card": null
     },
     {
       "caller": "proof_overdue.proofs",
-      "class": "move",
-      "reason": "Waits for the console to serve the board narrowed to the cards whose title opens with a given prefix.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the board narrowed to the cards whose title opens with a given prefix, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "proof_overdue_act.card",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
       "card": null
     },
     {
@@ -550,14 +562,14 @@
     {
       "caller": "reconcile._blocker_epic",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9554: the door's `children` read answers it whole.",
       "card": null
     },
     {
       "caller": "reconcile._fetch_active_cards",
-      "class": "move",
-      "reason": "Waits for the console to serve the Green Light and Triage lanes, the whole team's, to every repo.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the Green Light and Triage lanes, the whole team's, to every repo, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "reconcile._live_queued_card",
@@ -568,25 +580,25 @@
     {
       "caller": "reconcile._read_epic_records",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9554: the door's `children` and `lane-history` reads answer it whole.",
       "card": null
     },
     {
       "caller": "reconcile._read_one_epic_record",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier; a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9554: the door's `children` and `lane-history` reads answer it whole.",
       "card": null
     },
     {
       "caller": "reconcile._recent_urgent_moves",
-      "class": "move",
-      "reason": "Waits for the console to serve comment search.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole workspace's comment search to every repo, not only to steward repos, nor a repo-scope comment search it has proved whole (this repo's answers `thread-unproved`), which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "reconcile._repo_held_read",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9554: the door's `lane-history` read answers it whole.",
       "card": null
     },
     {
@@ -597,9 +609,9 @@
     },
     {
       "caller": "reconcile.advance_urgent_intake",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's priority history.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's priority history, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "reconcile.card_state",
@@ -609,9 +621,9 @@
     },
     {
       "caller": "reconcile.complete_inverse_relations",
-      "class": "move",
-      "reason": "Waits for the console to serve a card's relations past their first page.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve a card's relations past their first page, which DRE-9258 does not add.",
+      "card": "DRE-9551"
     },
     {
       "caller": "release_linear._default_call",
@@ -628,7 +640,7 @@
     {
       "caller": "repo_held_epics._paged",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9554: the door's `lane-history` read answers it whole.",
       "card": null
     },
     {
@@ -640,14 +652,14 @@
     {
       "caller": "rereview_watch._state_history",
       "class": "move",
-      "reason": "Waits for the console to serve a card's lane history.",
+      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
       "card": null
     },
     {
       "caller": "shadow_replay.linear_critic_comments",
-      "class": "move",
-      "reason": "Waits for the console to serve comment search.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: it asks for every comment holding a model id on the cards carrying one label, over all time, and the door's comment search answers only inside a time window and never past 250 matches; it runs only in Shadow Replay.",
+      "card": "DRE-9551"
     },
     {
       "caller": "stacked_landing.card_state",
@@ -664,7 +676,7 @@
     {
       "caller": "validate_card.cmd_check_children",
       "class": "move",
-      "reason": "Waits for the console to serve a card's children by identifier.",
+      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
       "card": null
     },
     {
