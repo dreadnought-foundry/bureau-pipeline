@@ -183,7 +183,8 @@ class ReplayBoard(AlarmRepairBoard):
         raise linear_ops.LinearError("offline in this replay: a read the board does not serve")
 
     def gql(self, query, variables=None, **kw):
-        if not query.lstrip().startswith("mutation") and not (variables or {}).get("id"):
+        if (not query.lstrip().startswith("mutation") and not (variables or {}).get("id")
+                and "numbers" not in (variables or {})):
             raise linear_ops.LinearError("offline in this replay: a read the board does not serve")
         if query.lstrip().startswith("mutation") and "issueRelationCreate" not in query:
             self.refused.append(" ".join(query.split())[:80])

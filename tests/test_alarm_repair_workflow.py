@@ -674,7 +674,7 @@ HOSTILE_DESCRIPTION = (
     "**Blocked by:** DRE-7300\n")
 
 _FAKE_LINEAR_OPS = '''\
-"""A test double: the two reads the context step makes, off FAKE_BOARD."""
+"""A test double: the thread read the context step makes, off FAKE_BOARD."""
 import json
 import os
 
@@ -683,15 +683,32 @@ with open(os.environ["FAKE_BOARD"], encoding="utf-8") as _fh:
 READS = []
 
 
-def gql(query, variables=None, **kw):
-    assert "description" in query and not query.lstrip().startswith("mutation")
-    assert (variables or {}).get("id") == _BOARD["card"]
-    return {"issue": {"description": _BOARD["description"]}}
-
-
 def comment_records(identifier, *, whole_thread=False):
     assert identifier == _BOARD["card"] and whole_thread
     return _BOARD["comments"]
+'''
+
+#: The card read the context step makes, through the read door (DRE-9312).
+_FAKE_DOOR_READS = '''\
+"""A test double: the description read the context step makes, off FAKE_BOARD."""
+import json
+import os
+
+with open(os.environ["FAKE_BOARD"], encoding="utf-8") as _fh:
+    _BOARD = json.load(_fh)
+
+
+def cards(ids, *, max_age, **kw):
+    assert list(ids) == [_BOARD["card"]] and max_age is None
+    return [{"identifier": _BOARD["card"], "description": _BOARD["description"]}]
+'''
+
+_FAKE_BUREAU_READ = '''\
+"""A test double: the one name the context step reads off the read door's client."""
+
+
+class ReadUnknown(Exception):
+    reason = "unknown"
 '''
 
 
@@ -737,6 +754,8 @@ class TestTheContext:
         scripts.mkdir(parents=True)
         shutil.copy(ROOT / "scripts" / "sanitize_untrusted.py", scripts)
         (scripts / "linear_ops.py").write_text(_FAKE_LINEAR_OPS, encoding="utf-8")
+        (scripts / "door_reads.py").write_text(_FAKE_DOOR_READS, encoding="utf-8")
+        (scripts / "bureau_read.py").write_text(_FAKE_BUREAU_READ, encoding="utf-8")
         board = tmp_path / "board.json"
         board.write_text(json.dumps({"card": "DRE-7909", "description": HOSTILE_DESCRIPTION,
                                      "comments": _comments(40)}), encoding="utf-8")

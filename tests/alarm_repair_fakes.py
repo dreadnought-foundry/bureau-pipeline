@@ -261,6 +261,15 @@ class AlarmRepairBoard:
                 card.relations.append(blocker.identifier)
             self.events.append(("relation", card.identifier, blocker.identifier))
             return {"issueRelationCreate": {"success": True}}
+        if "numbers" in variables:
+            # The read door's Linear copy, `door_reads.linear_cards` (DRE-9312).
+            nodes = []
+            for number in variables["numbers"]:
+                identifier = f"DRE-{number}"
+                self.reads.append(("gql", identifier))
+                if identifier in self.cards:  # Linear leaves a card it lacks out
+                    nodes.append(copy.deepcopy(self._node(self.cards[identifier])))
+            return {"issues": {"nodes": nodes}}
         identifier = variables.get("id")
         self.reads.append(("gql", identifier))
         return {"issue": copy.deepcopy(self._node(self._card(identifier)))}

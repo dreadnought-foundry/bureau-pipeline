@@ -240,11 +240,19 @@ class TriageRepairBoard:
 
     def gql(self, query, variables=None, **kw):
         """The single-issue reads `answer_into_card`, `hold` and
-        `triage_repair` make."""
-        identifier = (variables or {}).get("id")
-        card = self._card(identifier)
+        `triage_repair` make, and the read door's Linear copy
+        (`door_reads.linear_cards`, DRE-9312) they read through."""
         if query.lstrip().startswith("mutation"):
             raise AssertionError(f"an unexpected mutation reached the board: {query[:80]}")
+        if "numbers" in (variables or {}):
+            idents = [f"DRE-{n}" for n in variables["numbers"]]
+            return {"issues": {"nodes": [
+                {"identifier": i, "state": {"name": self.cards[i].lane},
+                 **self._issue(query, self.cards[i])}
+                for i in idents if i in self.cards]}}
+        return {"issue": self._issue(query, self._card((variables or {}).get("id")))}
+
+    def _issue(self, query: str, card) -> dict:
         issue: dict = {"description": card.description}
         if "labels" in query:
             node = self._board_node(card)
@@ -255,7 +263,7 @@ class TriageRepairBoard:
             issue["parent"] = ({"identifier": parent.identifier,
                                 "state": {"name": parent.lane}}
                                if parent is not None else None)
-        return {"issue": issue}
+        return issue
 
     # --- the writes -------------------------------------------------------
 

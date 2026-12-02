@@ -424,8 +424,9 @@ class TheRealLinearSeamTest(unittest.TestCase):
                  "description": card_body(tests), "createdAt": FILED}
 
         def gql(query, variables=None, **kw):
+            # The read door's Linear copy, `door_reads.linear_cards` (DRE-9312).
             sent["gql"].append((query, variables))
-            return {"issue": issue}
+            return {"issues": {"nodes": [issue]}}
 
         def cmd_state(identifier, state_name, *flags, **kw):
             sent["state"].append((identifier, state_name, flags, kw))
@@ -456,7 +457,8 @@ class TheRealLinearSeamTest(unittest.TestCase):
         self.assertEqual(result, repair_card.CLOSED_SUPERSEDED)
         self.assertEqual(len(sent["gql"]), 1)
         query, variables = sent["gql"][0]
-        self.assertEqual(variables, {"id": CARD})
+        self.assertEqual(variables, {"numbers": [int(CARD.split("-")[1])]})
+        self.assertIn("number: {in: $numbers}", query)
         for field in ("state { name }", "description", "createdAt"):
             self.assertIn(field, query)
 
