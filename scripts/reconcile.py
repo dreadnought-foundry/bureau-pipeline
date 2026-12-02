@@ -296,6 +296,7 @@ import reviewer_down  # noqa: E402
 # that module's writer. It composes no hold body and spells none of its
 # strings.
 import reviewer_environment  # noqa: E402
+import sign_in_health  # noqa: E402 — DRE-9341: no build promoted into a refused Claude sign-in
 import spoken_thread  # noqa: E402 — DRE-6414: whose voice answered the growth question
 import standing_defect_alert  # noqa: E402 — DRE-8632: a standing card defect is a console alert
 import crashed_review_alert  # noqa: E402 — DRE-8690: a review stuck at its cap is a console alert
@@ -8823,6 +8824,46 @@ def takes_no_slot(bodies) -> bool:
     )
 
 
+def dispatches_a_build(bodies) -> bool:
+    """Is a RUN dispatched at this card when it is promoted? FLEET alone
+    (`routing_verdict.is_promotable`) — the one verdict that signs in to
+    Claude, so the one the sign-in hold holds (DRE-9341). False for a card
+    bound for a person, one with no verdict, and one carrying two: the gates
+    below refuse those as they always have. Pure: no Linear read."""
+    try:
+        verdict = routing_verdict.verdict_on(bodies)
+    except routing_verdict.ConflictingVerdicts:
+        return False
+    return verdict is not None and routing_verdict.is_promotable(verdict)
+
+
+def _say_sign_in_hold(candidates: list, index: int, sign_in) -> None:
+    """The sign-in hold's ONE line per sweep (DRE-9341, in the WIP budget's
+    shape, DRE-2918): how many builds it holds and the lowest-numbered.
+
+    Said at the FIRST card held, where the count is already exact: the
+    answer stands for the rest of the pass, and every later card of this
+    repo's that a build would be dispatched at, carrying no open blocker, is
+    held at the top of the loop."""
+    held = [
+        c for c in candidates[index:]
+        if card_repo(c) == REPO_SLUG
+        and open_agent_blocker(c) is None
+        and dispatches_a_build(card_comment_bodies(c))
+    ]
+    # Never empty in a pass: the card being held is one of them. A live
+    # re-check that read a verdict the board did not is the one way it could
+    # be, and then the card being held is the line's one.
+    held = held or [candidates[index]]
+    lowest = min(held, key=lambda c: int(c["identifier"].split("-")[1]))
+    print(
+        f"promotion: {len(held)} build(s) held — this repo's Claude sign-in is "
+        f"refused (HTTP {sign_in.status}), so no build is promoted this pass; "
+        f"lowest-numbered {lowest['identifier']} — a person must reconnect the "
+        "sign-in"
+    )
+
+
 def _newest_limit_marker_at(records: list) -> datetime | None:
     """When the thread's newest limit marker was posted, or None — the
     reading `_limit_marker_created_at` makes off a board card, made here off
@@ -9034,6 +9075,23 @@ def promote_ready(
     and clocks the one whose plan run is dead (`clock_planning_epics`,
     DRE-8815). Never on a `--promote-only` pass, which reads only a merge's
     dependents.
+
+    And a build is never promoted into a Claude sign-in Anthropic refuses
+    (DRE-9341). At the first FLEET card the pass has decided to move — every
+    gate above passed, the WIP cap included — the repo's sign-in is probed
+    ONCE (`sign_in_health`), and the answer stands for every later FLEET card
+    of the pass. On `refused` no FLEET card moves: each stays in Queued,
+    untouched on the board, and the first pass whose probe is not refused
+    promotes it. Every later FLEET card is held at the top of the loop, beside
+    the WIP cap and before any gate that buys a read, and the held cards are
+    said in ONE line. Each is recorded under the `sign-in-refused` held tag,
+    so an idle board says "a person must act" — a refused sign-in is mended
+    by a person reconnecting it, never by a sweep. A WORKBENCH, OPERATOR or
+    `PROOF:` card is carried to Hand-work as ever — nothing is dispatched for
+    it, so nothing signs in. A pass with no FLEET card to move asks no probe
+    at all: every probe is a real call against the serving account's limit,
+    so one is spent only where a build is about to be. Either way the pass
+    says which in one `sign-in-hold:` line.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -9108,6 +9166,11 @@ def promote_ready(
     # And the cap's answer, where this pass asked it (DRE-6618) — once per
     # epic: `start`, `queue`, or None for a hold the pass left standing.
     cap_asked: dict[str, str | None] = {}
+    # The repo's Claude sign-in (DRE-9341): asked at most once per pass, at
+    # the first FLEET card about to move, as a `sign_in_health.Answer`. None
+    # means the pass has not asked — and, after the loop, had no build to.
+    sign_in: sign_in_health.Answer | None = None
+    sign_in_reported = False  # the held builds' line is ONE per sweep (DRE-2918)
     # THE ORDER, and the only rule that decides it (DRE-6567): Urgent first,
     # then card number ascending within each. Every gate below decides
     # WHETHER a card goes, never in what order. By number alone, an Urgent
@@ -9226,6 +9289,19 @@ def promote_ready(
                 not waiting_on or epic_parent_admits(
                     card, (waiting_on.get("state") or {}).get("name"))),
                 active=active_count, cap=MAX_WIP)
+            continue
+        # The sign-in hold (DRE-9341), once the pass KNOWS the sign-in is
+        # refused: every later FLEET card is held here, beside the WIP cap and
+        # before any gate below that buys a Linear read (the stale verdict's
+        # lane history, the live re-check). The answer is already in hand, so
+        # no probe is spent. Said ONCE per sweep, by whichever block holds the
+        # first card — in practice the probe's own, below.
+        if (sign_in is not None and sign_in.answer == sign_in_health.REFUSED
+                and blocker is None and dispatches_a_build(bodies)):
+            if not sign_in_reported:
+                sign_in_reported = True
+                _say_sign_in_hold(candidates, index, sign_in)
+            stand(card["identifier"], sign_in_health.HOLD_TAG, None)
             continue
         if card_is_epic(card, bodies):
             print(
@@ -9712,6 +9788,27 @@ def promote_ready(
             # Left in Backlog wearing the label, like the stand-down above.
             stand(card["identifier"], HOLD_LABEL, hold.STAMP_PREFIX)
             continue
+        # The sign-in hold (DRE-9341), asked LAST and only for a card a build
+        # is dispatched at — `by_hand_note` is None for FLEET alone. Lazily,
+        # because every probe is a real call against the serving account's
+        # limit: a pass that moves no FLEET card spends none. A held card is
+        # left untouched on the board — no comment, no label, no move — and
+        # stands under a HELD tag: a refused sign-in is mended by a person
+        # reconnecting it, never by a sweep, so an idle board must say "a
+        # person must act" (`promotion_stall.idle_board`). Undated, so it is
+        # never clocked into a stall receipt. Every later FLEET card is held
+        # at the top of the loop; the held cards are said in ONE line, and
+        # the pass's `sign-in-hold:` line below says what Anthropic said.
+        # `unknown` holds nothing (the probe fails open).
+        if by_hand_note is None:
+            if sign_in is None:
+                sign_in = sign_in_health.check(os.environ)
+            if sign_in.answer == sign_in_health.REFUSED:
+                if not sign_in_reported:
+                    sign_in_reported = True
+                    _say_sign_in_hold(candidates, index, sign_in)
+                stand(card["identifier"], sign_in_health.HOLD_TAG, None)
+                continue
         try:
             # MARKS FIRST, then the move (DRE-3385). The nudge loop leaves a
             # hand-built card alone BECAUSE of the label, so a card that lands
@@ -9771,6 +9868,15 @@ def promote_ready(
             spent += 1
         if not parent:
             parentless += 1
+    # The sign-in hold's ONE line per pass (DRE-9341), every pass: held, not
+    # held with the probe's answer, or not probed because nothing would have
+    # been dispatched.
+    if sign_in is None:
+        print(sign_in_health.not_probed_line(REPO_SLUG))
+    elif sign_in.answer == sign_in_health.REFUSED:
+        print(sign_in_health.held_line(REPO_SLUG, sign_in.status, sign_in.reason))
+    else:
+        print(sign_in_health.none_line(REPO_SLUG, sign_in.answer, sign_in.reason))
     # The parentless count is printed on EVERY sweep, zero included: the new
     # path is meant to be visible rather than inferred from a total, and "no
     # line" and "none promoted" must not render the same (DRE-2735). The

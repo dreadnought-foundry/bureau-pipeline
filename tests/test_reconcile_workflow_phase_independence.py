@@ -70,10 +70,22 @@ DOOR_VARIABLES = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE",
                   "BUREAU_PIPELINE_REF")
 
 #: A step after `Sweep` that is exempt from the rule, by name, with the reason
-#: it should NOT run after a failed sweep. Empty today: every phase after the
-#: sweep is its own process with its own status, and none depends on the
-#: sweep having passed.
-ALLOWED: dict[str, str] = {}
+#: it should NOT run after a failed sweep. Every PHASE after the sweep is its
+#: own process with its own status, and none depends on the sweep having
+#: passed. The two exempt steps are not phases: they are the run's
+#: death-cause receipt and its upload (DRE-9341 handed the Sweep step a
+#: Claude credential for the sign-in probe, so `check_death_receipts.py`
+#: counts this job as one that runs a model). The guard requires them to
+#: run on EVERY run — a scoped pass and a refused gate included — so they
+#: carry a bare `always()`, which this rule would refuse.
+ALLOWED: dict[str, str] = {
+    "Keep the run's death-cause receipt": (
+        "the receipt is written on every run, the runs that died before the "
+        "Sweep included (check_death_receipts.py rule 3)"),
+    "Upload the death-cause receipt": (
+        "the receipt's upload follows the receipt on every run "
+        "(check_death_receipts.py rule 6)"),
+}
 
 _STATUS_FUNCTIONS = ("success()", "failure()", "always()", "cancelled()")
 

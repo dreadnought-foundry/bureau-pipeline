@@ -114,6 +114,11 @@ NOT_UPLOADING = {
     # the output, uploaded as `groom-verdict-<card>` — and the agent-log roles
     # carry no trust-list entry for it (agent-log-stack.ts, DRE-4343).
     ("groomer.yml", "verify"),
+    # The reconcile sweep (DRE-9341) holds the Claude OAuth token for the
+    # promotion pass's sign-in probe alone: one raw `max_tokens` 1 call, no
+    # agent and no transcript, so there is no working log to keep. Its death
+    # receipt records the Sweep step's outcome, as the groomer's does.
+    ("reconcile.yml", "sweep"),
 }
 
 #: Uploading jobs whose upload is not yet handed the run's effort (DRE-5356).

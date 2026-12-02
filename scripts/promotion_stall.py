@@ -31,10 +31,14 @@ already runs for an epic's prose defect, generalized.
   children stands until a person asks again, and the record names the epic.
 * `HELD_TAGS` — a FACT about the card after the pass, never a log line:
   `needs-human` (left in Queued wearing the label), `agent-blocker` (left with
-  an open `🛑 Agent blocked` marker), `stale-verdict`, `live-recheck`. A person
-  was already told once; these are counted for the idle-board alarm and never
-  clocked per card. `first_seen` is the receipt the hold left where one exists,
-  and None for a label a person applied by hand.
+  an open `🛑 Agent blocked` marker), `stale-verdict`, `live-recheck`, and
+  `sign-in-refused` (a FLEET card held because the repo's Claude sign-in is
+  refused, DRE-9341 — `sign_in_health.HOLD_TAG`; only a person reconnecting
+  the sign-in lifts it). A person was already told once — the sign-in hold
+  posts nothing on the card, so the idle board is where it is told; these are
+  counted for the idle-board alarm and never clocked per card. `first_seen` is
+  the receipt the hold left where one exists, and None for a label a person
+  applied by hand or a hold that left no receipt.
 * Everything else is a declared wait — a `blockedBy` relation, the WIP
   budget, a PARKED card, `wave-not-green-lit`, `prose-blocker-no-relation` and
   the rest — and the caller builds no record for it: each already says what
@@ -111,7 +115,8 @@ LIVE_CONCLUSIONS = ("success", "neutral", "skipped")
 #: is the hold label itself, named through its one definition: this tuple reads
 #: the label and applies nothing, and a literal here would read to
 #: `hold.py check` as a card created already held.
-HELD_TAGS = (dead_run.HOLD_LABEL, "agent-blocker", "stale-verdict", "live-recheck")
+HELD_TAGS = (dead_run.HOLD_LABEL, "agent-blocker", "stale-verdict", "live-recheck",
+             "sign-in-refused")
 
 STALL_TAG = "promotion-stalled"
 STALL_MARK = "🚨 promotion-stalled:"

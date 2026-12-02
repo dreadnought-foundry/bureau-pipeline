@@ -204,9 +204,24 @@ def _no_live_linear_key(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _no_live_sign_in(monkeypatch) -> None:
+    """No test probes a real Claude sign-in (DRE-9341).
+
+    `reconcile.promote_ready` asks `sign_in_health.probe` before it moves a
+    FLEET card, and the probe is one real `/v1/messages` call with
+    `CLAUDE_CODE_OAUTH_TOKEN`. CI carries no such token; an engineer agent
+    runs this suite with one in its environment, and there every promotion
+    test would spend a call against the serving account's limit. Without the
+    token the probe sends nothing and answers `unknown`, which holds nothing —
+    so a promotion test reads exactly as it did before the probe existed. A
+    test that needs the token sets its own."""
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
 @pytest.fixture(autouse=True)
 def fresh_sweep_board(monkeypatch, tmp_path_factory):
     _no_live_linear_key(monkeypatch)
+    _no_live_sign_in(monkeypatch)
     _no_ambient_event(monkeypatch)
     _no_model_home(monkeypatch)
     _own_runner_temp(monkeypatch, tmp_path_factory)

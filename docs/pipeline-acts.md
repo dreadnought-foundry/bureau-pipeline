@@ -735,7 +735,8 @@ Triage and every other lane are never clocked, nor is an epic carrying
 `repo:` label names another repo.
 
 The holds (`HELD_TAGS` — the hold label, an open agent-blocker, a stale
-verdict, a refused live re-check) are never clocked per card, but they count
+verdict, a refused live re-check, a build held because the repo's Claude
+sign-in is refused) are never clocked per card, but they count
 toward the **idle board**: a sweep at WIP 0 that dispatched nothing while cards
 stand refused or held prints `promotion: idle board — WIP 0/<cap>: …`, and
 adds an `idle board — WIP 0/<cap>: …` ledger entry once the oldest dated

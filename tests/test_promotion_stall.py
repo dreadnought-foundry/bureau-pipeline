@@ -95,8 +95,12 @@ def test_clocked_is_true_for_exactly_the_six_clocked_tags():
 
 
 def test_clocked_is_false_for_held_tags_declared_waits_and_none():
+    """The fifth held tag is the sign-in hold (DRE-9341): a refused Claude
+    sign-in holds every build until a person reconnects it, so it counts for
+    the idle-board alarm, and is never clocked per card."""
     assert promotion_stall.HELD_TAGS == (
         "needs-human", "agent-blocker", "stale-verdict", "live-recheck",
+        "sign-in-refused",
     )
     for tag in (*promotion_stall.HELD_TAGS, "wave-not-green-lit", "routing-not-fleet",
                 "prose-blocker-no-relation", "stranded-watchdog", None):
