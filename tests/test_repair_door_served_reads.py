@@ -53,6 +53,7 @@ import hold  # noqa: E402
 import linear_ops  # noqa: E402
 import medic_retry  # noqa: E402
 import repair_card  # noqa: E402
+import step_shell  # noqa: E402
 import triage_repair  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
 
@@ -183,7 +184,9 @@ def _unknown(door: FakeDoor, reason: str = "lane-not-held") -> None:
 
 
 def _workflow(name: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    """The workflow as it runs: a step that delegates to `scripts/<name>.sh`
+    reads back with that script as its `run`, as Red-Main Repair's `Report` does."""
+    return yaml.safe_load(step_shell.workflow_source(WORKFLOWS / name))
 
 
 def _step(workflow: str, job: str, name: str) -> dict:
@@ -265,13 +268,13 @@ WANT = {
 }
 READERS = tuple(WANT)
 #: The comments each reader asks the door for.
-DOOR_COMMENTS = {"context": "50", "alarm": "50", "lineage": "1",
+DOOR_COMMENTS = {"context": "1", "alarm": "50", "lineage": "1",
                  "hold": str(linear_ops.COMMENT_WINDOW), "medic": str(linear_ops.COMMENT_WINDOW),
                  "close": "1"}
 #: The copy each reader reads when the door does not answer: its card, the
 #: comments and whether relations — what it read from Linear before.
 COPY = {
-    "context": [("cards", (ALARM,), 50, False)],
+    "context": [("cards", (ALARM,), 1, False)],
     "alarm": [("cards", (ALARM,), 50, True)],
     "lineage": [("cards", (ALARM,), 1, False)],
     "hold": [("cards", (ALARM,), linear_ops.COMMENT_WINDOW, False)],
@@ -467,7 +470,7 @@ def _report() -> dict:
 _CLOSE = re.compile(r'BUREAU_READ="\$DOOR_READ".*?--history-file \S+', re.S)
 
 
-def test_red_main_repairs_report_step_names_the_doors_settings_as_medic_classify_does():
+def test_red_main_repairs_report_step_hands_the_doors_settings_medic_classifys_values():
     env = _report().get("env") or {}
     classify = _workflow("medic.yml")["jobs"]["classify"]["env"]
     assert env["DOOR_READ"] == classify["BUREAU_READ"] == "${{ vars.BUREAU_READ || 'off' }}"

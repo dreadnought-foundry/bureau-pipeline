@@ -926,13 +926,17 @@ class TestOperatorStep:
 # --------------------------------------------------------------------------- #
 
 
-def _issue(labels, bodies):
-    """The one read `hold` makes, shaped as Linear answers it (newest first)."""
-    return {"issue": {
+def _issue(labels, bodies, ident="DRE-1"):
+    """The one read `hold` makes, shaped as Linear answers the copy's
+    `issues(... number: {in: $numbers})` (newest first). The node carries its
+    `identifier`: `door_reads.linear_cards` keys on it and drops a node
+    without one (DRE-9312)."""
+    return {"issues": {"nodes": [{
+        "identifier": ident,
         "labels": {"nodes": [{"name": n} for n in labels]},
         "comments": {"pageInfo": {"hasNextPage": False},
                      "nodes": [{"body": b} for b in reversed(bodies)]},
-    }}
+    }]}}
 
 
 class TestApplyAndLift:

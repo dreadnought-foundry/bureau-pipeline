@@ -190,7 +190,12 @@ class _Linear:
                 raise OSError("connection refused")
             nodes = [{"identifier": self.open_card}] if self.open_card else []
             return _Resp({"data": {"issues": {"nodes": nodes}}})
-        return _Resp({"data": {"issue": {
+        # The card read: `door_reads.linear_cards`' copy, one request for every
+        # number asked, each node keyed on its `identifier` (DRE-9312).
+        numbers = (payload.get("variables") or {}).get("numbers")
+        assert numbers is not None, query
+        return _Resp({"data": {"issues": {"nodes": [{
+            "identifier": f"DRE-{number}",
             "title": "Pipeline failure: Reconcile",
             "description": "the sweep died",
             "state": {"name": "Planning"},
@@ -199,7 +204,7 @@ class _Linear:
                 {"body": "failed again; diagnosis unchanged",
                  "createdAt": "2026-10-02T19:00:00Z"},
             ]},
-        }}})
+        } for number in numbers]}}})
 
 
 def _target(branch, workflow="Reconcile", *, linear=None, head_sha="",
