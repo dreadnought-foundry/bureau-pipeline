@@ -17052,7 +17052,9 @@ def restart_dead_plan_runs() -> None:
     run's classifier stamps it, so a run that died before classifying leaves
     an unshaped card. A card shaped anything else (a one-off) is left alone,
     because its run classifies and moves it and plans nothing. Then, cheapest
-    first: this repo's `repo:` label; no `needs-human` or `hand-built`; not
+    first: not another repo's card (`_another_repos_card`, Planning's one
+    reading — an unlabelled card is everybody's, since assigning a `repo:`
+    label is what Planning does); no `needs-human` or `hand-built`; not
     routed PARKED, whose plan runs are never read; no limit death, whether or
     not its wait has ended, and not answered by the limit recovery this pass
     (`_limit_recovered`) — a re-run skips the planner's duplicate guard, so a
@@ -17060,20 +17062,40 @@ def restart_dead_plan_runs() -> None:
     the critics, and a thread that could not be read is never "not with the
     critics"; a readable newest plan run, because an unreadable listing read
     as "no plan run" would fresh-dispatch every card in Planning; a run that
-    is dead or absent; `PLAN_RESTART_MINUTES` since the run ended and since the
-    card entered Planning, so the medic goes first; and no restart receipt
-    for that run, whoever wrote it.
+    is dead or absent and ended `PLAN_RESTART_MINUTES` ago, so the medic goes
+    first; no restart receipt for that run, whoever wrote it — read off the
+    board's own comment window, so it comes before the one Linear request
+    left; and `PLAN_RESTART_MINUTES` since the card entered Planning. The
+    receipt names a run, so it cannot be asked before the run is known: the
+    run listing is read once per pass whatever this pass asks of it.
 
-    A dead run is re-run, failed jobs only, the call limit recovery makes. A
-    card with no plan run among the listed ones gets a fresh plan dispatch
-    with `trigger_state="planning"`, so the planner's duplicate guard drops it
-    if the card has left Planning. A restart that went through puts the card
-    on `_plan_restarted`, which the Planning watchdog reads later in the pass,
-    then posts `plan_restart`'s receipt once. A refused rerun whose run is
-    going again was restarted elsewhere; any other refusal, and a failed
-    dispatch, goes on `_write_failures`. A card whose one restart also dies is
-    the `promotion-stalled` alarm's when children wait on it in Queued, and
-    the Planning stall exit's otherwise.
+    A dead run in THIS repo's plan listing is this repo's to re-run, label or
+    no label: the listing matched the card by its `bureau-card:` job name, and
+    only this repo's sweep can see it. A card with no run in the listing is
+    dispatched a fresh plan run only when it carries this repo's label, since
+    nothing else says which repo should plan it and every repo's sweep reads
+    the same card.
+
+    The card is read again through the door before either write, and nothing
+    is written for a card that has left Planning since the board was read. A
+    dead run is re-run, failed jobs only, the call limit recovery makes. A
+    rerun GitHub refuses on a run that is going again was restarted
+    elsewhere. A rerun refused on a run still dead — a conclusion with no
+    failed jobs to re-run, or a run past its re-run window — gets one fresh
+    plan dispatch in its place, under the same run's receipt, so no later
+    pass asks GitHub again (DRE-1921: every retry at a vendor boundary is
+    bounded). That fresh start is the sweep's once per card: on a card that
+    already carries a sweep receipt, a refused rerun is recorded as degraded
+    and left to the Planning stall exit, because restarting fresh after every
+    refusal would never end and its receipts would keep the stall clock from
+    running. A card with no plan run among the listed ones gets a fresh plan
+    dispatch with `trigger_state="planning"`, so the planner's duplicate guard
+    drops it if the card has left Planning by the time it starts. A restart
+    that went through puts the card on `_plan_restarted`, which the Planning
+    watchdog reads later in the pass, then posts `plan_restart`'s receipt
+    once. A failed dispatch goes on `_write_failures`. A card whose one
+    restart also dies is the `promotion-stalled` alarm's when children wait on
+    it in Queued, and the Planning stall exit's otherwise.
 
     Its own guard, as `recover_limit_deaths` has: a fault in here is logged
     and never costs the sweep the rest of its pass.
@@ -17082,27 +17104,7 @@ def restart_dead_plan_runs() -> None:
 
     now = datetime.now(UTC)
     window = timedelta(minutes=PLAN_RESTART_MINUTES)
-    queued: list = []  # the Queued lane, read once and only when a line needs it
     say = _plan_restart_say
-
-    def backstop(ident: str) -> str:
-        if not queued:
-            try:
-                queued.append(backlog_children())
-            except Exception as e:  # noqa: BLE001 — it only words a log line
-                print(f"{PLAN_RESTART_PREFIX}: the Queued lane could not be read "
-                      f"({type(e).__name__}: {e})", file=sys.stderr)
-                queued.append(None)
-        if queued[0] is None:
-            return ("the promotion-stalled alarm takes it from here if cards wait "
-                    "on it in Queued, and the Planning stall exit otherwise")
-        waiting = [c for c in queued[0]
-                   if ((c.get("parent") or {}).get("identifier")) == ident]
-        if waiting:
-            return (f"the promotion-stalled alarm takes it from here, since "
-                    f"{len(waiting)} card(s) wait on it in Queued")
-        return (f"the Planning stall exit takes it from here, parking it in "
-                f"{PARKED_STATE} once it stands {PLANNING_MINUTES} minutes unchanged")
 
     def restart(card: dict) -> bool:
         ident = card["identifier"]
@@ -17113,13 +17115,9 @@ def restart_dead_plan_runs() -> None:
                 "and plans nothing, so it is not restarted")
             return False
         slug = card_repo(card)
-        if slug is None:
-            say(f"{ident} carries no repo: label — no sweep restarts its plan run")
-            return False
-        if slug != REPO_SLUG:
-            whose = ("that repo's sweep restarts its plan run" if _another_repos_card(card)
-                     else "it is not on the routing rail, so no sweep restarts its plan run")
-            say(f"{ident} is labeled repo:{slug} — {whose}")
+        if _another_repos_card(card):
+            say(f"{ident} is labeled repo:{slug} — that repo's sweep restarts its "
+                "plan run")
             return False
         labels = {(lbl.get("name") or "").lower()
                   for lbl in (card.get("labels") or {}).get("nodes", [])}
@@ -17171,12 +17169,24 @@ def restart_dead_plan_runs() -> None:
             say(f"{ident}'s newest plan run {run.id} is "
                 f"{run.conclusion or run.status} — Planning is working")
             return False
+        if run is None and slug != REPO_SLUG:
+            unrouted = ("carries no repo: label" if slug is None
+                        else f"is labeled repo:{slug}, which is not on the routing rail")
+            say(f"{ident} {unrouted} and has no plan run among {REPO}'s newest "
+                f"{promotion_stall.PLAN_RUNS_PAGE} — nothing says which repo should "
+                "plan it, so no sweep dispatches it a fresh one")
+            return False
         subject = f"plan run {run.id}" if run is not None else "missing plan run"
         ended = _moment(run.updated_at) if run is not None else None
         if ended is not None and now - ended < window:
             say(f"{ident}'s {subject} ended {(now - ended).total_seconds() / 60:.0f} "
                 f"minute(s) ago — too young; the medic goes first, and this pass "
                 f"waits {PLAN_RESTART_MINUTES} minutes")
+            return False
+        run_id = run.id if run is not None else None
+        if plan_restart.restarted(bodies, run_id, epic=ident):
+            say(f"{ident}'s {subject} was already restarted once — "
+                f"{_plan_restart_backstop(card)}")
             return False
         try:
             entered = _planning_entered_at(card)
@@ -17192,13 +17202,12 @@ def restart_dead_plan_runs() -> None:
                 f"minute(s) ago — too young; the medic goes first, and this pass "
                 f"waits {PLAN_RESTART_MINUTES} minutes")
             return False
-        run_id = run.id if run is not None else None
-        if plan_restart.restarted(bodies, run_id, epic=ident):
-            say(f"{ident}'s {subject} was already restarted once — {backstop(ident)}")
+        fresh = _planning_card_now(ident)
+        if fresh is None:
             return False
         if run is not None:
-            return _rerun_dead_plan_run(ident, run)
-        return _dispatch_fresh_plan_run(card, promotion_stall.PLAN_RUNS_PAGE)
+            return _rerun_dead_plan_run(fresh, run, bodies)
+        return _dispatch_fresh_plan_run(fresh, None)
 
     try:
         read = mine = restarted = 0
@@ -17225,9 +17234,70 @@ def restart_dead_plan_runs() -> None:
               file=sys.stderr)
 
 
-def _rerun_dead_plan_run(ident: str, run) -> bool:
+def _plan_restart_backstop(card: dict) -> str:
+    """Which alarm takes a card the sweep already restarted once, named off the
+    children the board read carries — the Queued lane is never read to word a
+    log line (DRE-2929: a per-card read there is the sweep's dearest term)."""
+    if ((card.get("children") or {}).get("nodes")):
+        return ("the promotion-stalled alarm takes it from here once its children "
+                "have waited on it in Queued, and the Planning stall exit if none do")
+    return (f"the Planning stall exit takes it from here, parking it in "
+            f"{PARKED_STATE} once it stands {PLANNING_MINUTES} minutes unchanged")
+
+
+def _planning_card_now(ident: str) -> dict | None:
+    """The card read fresh, or None — with its line — when it could not be read
+    or has left Planning since the board was read: a card promoted earlier in
+    this pass must not be re-planned on the snapshot.
+
+    Read the way `_redispatch_epic_start` reads its epic, through the read
+    door's Linear copy (`door_reads.linear_cards`), which selects every field
+    `plan_run.payload` sends. A `plan_run.CARD_QUERY` read here would be a new
+    direct Linear read site, which `check_linear_reads.py` refuses until its
+    ledger row has merged on its own (DRE-9164) — so the card is read through
+    a listed one."""
+    try:
+        found = door_reads.linear_cards([ident], lops=linear_ops)
+    except Exception as e:  # noqa: BLE001 — an unread card is not restarted
+        found, why = None, f"{type(e).__name__}: {e}"
+    else:
+        why = "Linear returned no such card"
+    fresh = found[0] if found else None
+    if fresh is None:
+        _read_failures.append(f"plan restart {ident}: {why}")
+        print(f"ERROR: plan restart: {ident} could not be read ({why})", file=sys.stderr)
+        _plan_restart_say(f"{ident} could not be read before its restart ({why}) — "
+                          "nothing restarted; the next pass asks again")
+        return None
+    lane = (fresh.get("state") or {}).get("name")
+    if lane and lane != PLANNING_LANE[0]:
+        _plan_restart_say(f"{ident} is in {lane} now, not Planning — nothing restarted")
+        return None
+    return fresh
+
+
+def _sweep_restarted(bodies: list[str], ident: str) -> bool:
+    """Has the sweep restarted this card's plan before, for any run?"""
+    for body in bodies:
+        found = plan_restart.parse(body)
+        if found and found["epic"] == ident and found["by"] == plan_restart.BY_SWEEP:
+            return True
+    return False
+
+
+def _rerun_dead_plan_run(card: dict, run, bodies: list[str]) -> bool:
     """Re-run a dead plan run's failed jobs, the call limit recovery makes,
-    then post the receipt. True only when the rerun went through."""
+    then post the receipt. True only when a restart went through.
+
+    A refusal is classified before anything is retried (DRE-1921). A run
+    going again was restarted elsewhere. A run still dead is one GitHub will
+    not re-run — no failed jobs to re-run, or past its re-run window — and
+    asking again next pass would get the same answer, so the plan is started
+    fresh in its place, once, under that run's receipt. A card the sweep has
+    restarted before is not started fresh again: its refusal is degraded,
+    not red, and the Planning stall exit, whose clock this pass leaves
+    running, parks it with its reason."""
+    ident = card["identifier"]
     try:
         gh_dispatch("run", "rerun", run.id, "--failed", "--repo", REPO)
     except ReconcileWriteError as e:
@@ -17237,12 +17307,19 @@ def _rerun_dead_plan_run(ident: str, run) -> bool:
                               "restarted elsewhere; GitHub refused this pass's "
                               "rerun, and nothing is posted")
             return False
-        err = f"{ident}: gh run rerun {run.id} --failed was refused — {e}"
-        _write_failures.append(err)
-        print(f"ERROR: {err}", file=sys.stderr)
-        _plan_restart_say(f"{ident}'s plan run {run.id} was not restarted — GitHub "
-                          "refused the rerun; no receipt posted")
-        return False
+        if _sweep_restarted(bodies, ident):
+            _degrade("restart_dead_plan_runs", f"{ident}'s plan run {run.id} rerun", e,
+                     then="the sweep has restarted this card once already, so the "
+                          "Planning stall exit takes it", state="refused")
+            _plan_restart_say(f"{ident}'s plan run {run.id} ended "
+                              f"{run.conclusion or 'dead'} and GitHub refused its "
+                              "rerun; the sweep has restarted this card once already, "
+                              f"so nothing more — {_plan_restart_backstop(card)}")
+            return False
+        _plan_restart_say(f"{ident}'s plan run {run.id} ended {run.conclusion or 'dead'} "
+                          f"and GitHub refused its rerun ({e}) — starting a fresh plan "
+                          "run in its place")
+        return _dispatch_fresh_plan_run(card, run)
     _plan_restarted.add(ident)
     _surface_once(ident, plan_restart.once_key(ident, run.id), plan_restart.receipt(
         ident, run.id, by=plan_restart.BY_SWEEP, cause=plan_restart.CAUSE_DEAD_RUN))
@@ -17251,37 +17328,16 @@ def _rerun_dead_plan_run(ident: str, run) -> bool:
     return True
 
 
-def _dispatch_fresh_plan_run(card: dict, page: int) -> bool:
-    """Dispatch a fresh plan run for a card with no plan run among the newest
-    `page` listed, then post the `[no-run]` receipt. True only on a confirmed
-    dispatch.
+def _dispatch_fresh_plan_run(card: dict, run) -> bool:
+    """Dispatch a fresh plan run for `card`, read fresh by `_planning_card_now`,
+    then post the receipt. True only on a confirmed dispatch.
 
-    The card is read fresh for the payload the way `_redispatch_epic_start`
-    reads its epic, through the read door's Linear copy
-    (`door_reads.linear_cards`), which selects every field `plan_run.payload`
-    sends. A `plan_run.CARD_QUERY` read here would be a new direct Linear read
-    site, which `check_linear_reads.py` refuses until its ledger row has merged
-    on its own (DRE-9164) — so the card is read through a listed one."""
+    `run` is None for a card with no plan run among the newest listed — the
+    `[no-run]` receipt — or the dead run GitHub refused to re-run, whose own
+    receipt this dispatch posts, so no later pass asks GitHub to re-run it."""
     ident = card["identifier"]
     try:
-        found = door_reads.linear_cards([ident], lops=linear_ops)
-    except Exception as e:  # noqa: BLE001 — an unread card is not dispatched
-        found, why = None, f"{type(e).__name__}: {e}"
-    else:
-        why = "Linear returned no such card"
-    fresh = found[0] if found else None
-    if fresh is None:
-        _read_failures.append(f"plan restart {ident}: {why}")
-        print(f"ERROR: plan restart: {ident} could not be read ({why})", file=sys.stderr)
-        _plan_restart_say(f"{ident} could not be read for its plan dispatch ({why}) — "
-                          "nothing dispatched; the next pass asks again")
-        return False
-    lane = (fresh.get("state") or {}).get("name")
-    if lane and lane != PLANNING_LANE[0]:
-        _plan_restart_say(f"{ident} is in {lane} now, not Planning — nothing dispatched")
-        return False
-    try:
-        ok, err = plan_run.fire(fresh, REPO,
+        ok, err = plan_run.fire(card, REPO,
                                 trigger_state=review_rerun.TRIGGER_STATE_PLANNING,
                                 event=plan_run.PLAN_EVENT)
     except Exception as e:  # noqa: BLE001 — a dispatch that raised did not happen
@@ -17293,11 +17349,17 @@ def _dispatch_fresh_plan_run(card: dict, page: int) -> bool:
         _plan_restart_say(f"{ident}'s fresh plan run was not dispatched — no receipt "
                           "posted")
         return False
+    run_id = run.id if run is not None else None
+    cause = plan_restart.CAUSE_NO_RUN if run is None else plan_restart.CAUSE_DEAD_RUN
     _plan_restarted.add(ident)
-    _surface_once(ident, plan_restart.once_key(ident, None), plan_restart.receipt(
-        ident, None, by=plan_restart.BY_SWEEP, cause=plan_restart.CAUSE_NO_RUN))
-    _plan_restart_say(f"{ident} has no plan run among the newest {page} — dispatched a "
-                      "fresh plan run once and posted the receipt")
+    _surface_once(ident, plan_restart.once_key(ident, run_id), plan_restart.receipt(
+        ident, run_id, by=plan_restart.BY_SWEEP, cause=cause))
+    if run is None:
+        import promotion_stall  # noqa: PLC0415 — the listing's page size
+        why = f"{ident} has no plan run among the newest {promotion_stall.PLAN_RUNS_PAGE}"
+    else:
+        why = f"{ident}'s plan run {run.id} could not be re-run"
+    _plan_restart_say(f"{why} — dispatched a fresh plan run once and posted the receipt")
     return True
 
 
@@ -18217,10 +18279,10 @@ def main(
             # before `flag_stranded`, because the Planning watchdog reads
             # `_plan_restarted` so it does not park a card restarted a moment ago.
             restart_dead_plan_runs,
-            # DRE-5901, beside the limit recovery because it answers the same
-            # question for the default branch's CI: a run that GitHub never
-            # gave a machine is re-run once, so the release train is not
-            # stranded on it.
+            # DRE-5901, beside the limit recovery and the plan restart
+            # because it answers their question for the default branch's CI:
+            # a run that GitHub never gave a machine is re-run once, so the
+            # release train is not stranded on it.
             rerun_runner_lost_ci,
             restart_answered_blockers,
             # DRE-3665, beside the review dispatch because they read the same
