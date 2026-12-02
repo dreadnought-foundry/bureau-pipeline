@@ -7454,14 +7454,20 @@ def card_state(identifier: str) -> str:
     return data["issue"]["state"]["name"]
 
 
-#: EVERYTHING the sweep's per-epic readers need, selected ONCE (DRE-3642).
+#: EVERYTHING the sweep's per-epic readers need, in ONE shape (DRE-3642).
 #: The union, not the intersection: the close needs the children's states, the
 #: epic gate needs the description and the inverse relations, and the growth
 #: record needs the children's `createdAt` and the epic's state history. A
 #: consumer that needs a field nobody selected reads `None` and decides on it —
 #: which is how `children(first: 1)` once reported "no children" for every epic
-#: on the board (DRE-3044) — so the shape is stated here, once, and the two
-#: queries below are the same selection asked for many epics or for one.
+#: on the board (DRE-3044) — so the shape is stated here, once.
+#:
+#: Since DRE-9554 nothing sends it: `_read_epic_records` builds each record in
+#: exactly this shape from three door reads — the epic's own fields through
+#: `door_reads.cards`, its children through `door_reads.children`, its lane
+#: moves through `door_reads.lane_history` — each falling back to Linear only
+#: through its `door_reads.linear_*` copy, named. The door serves every child,
+#: so the record's children are all of them, never the first 250.
 #:
 #: The first comment page is the growth report's (DRE-3644): a first page that
 #: is also the last answers the count with no request at all — every epic
@@ -7482,36 +7488,28 @@ EPIC_RECORD_GQL = """
     INVERSE_RELATIONS_GQL,
 )
 
-#: How many epics one PAGE of the record asks for. Eight, not the 100 every
-#: other paged read here uses, because this selection is far heavier per node:
-#: 250 children + 50 history entries + 20 relations + 250 comment ids = 570
-#: apiece. Linear prices a request on the nodes it could return, so an
-#: oversized page is a query it can refuse outright — and a refused batch
-#: would fall back to the per-epic reads this cut exists to remove,
-#: permanently and quietly. The yardstick is the one heavy query this repo
-#: KNOWS Linear answers: `backlog_children`, at 100 cards × a 50-comment
-#: window = 5,000 nodes, live since DRE-2929. 8 × 570 = 4,560 is at or under
-#: it; 9 × 570 = 5,130 is not (DRE-3644 — it was 25 × 320 before the comment
-#: page joined the record). `tests/test_growth_rides_the_record.py` recomputes
-#: the weight off the query's own `first:`/`last:` numbers, so a connection
-#: widened later fails there rather than here. A board with more active epics
-#: than this pages, exactly as the 260-card Backlog read pages, and still
-#: costs the pass a handful of requests rather than two per epic. It cannot be
-#: measured from CI — no test here reaches Linear — so it is set
-#: conservatively on purpose.
+#: How many epics one `door_reads.cards` read of the record asks for. Eight,
+#: because the record is heavy per node: 250 children + 50 history entries +
+#: 20 relations + 250 comments = 570 apiece. The door's own cards read is one
+#: request either way; its Linear copy (`door_reads.linear_cards`) sends the
+#: ids it is handed in one request, and Linear prices a request on the nodes
+#: it could return, so an oversized one is a query it can refuse outright.
+#: The yardstick is the one heavy query this repo KNOWS Linear answers:
+#: `backlog_children`, at 100 cards × a 50-comment window = 5,000 nodes, live
+#: since DRE-2929. 8 × 570 = 4,560 is at or under it; 9 × 570 = 5,130 is not
+#: (DRE-3644). `tests/test_growth_rides_the_record.py` recomputes the weight
+#: off `EPIC_RECORD_GQL`'s own `first:`/`last:` numbers, so a connection
+#: widened later fails there rather than here.
 EPIC_RECORD_PAGE = 8
-
-_EPIC_RECORDS_QUERY = """query($after: String, $numbers: [Float!]) {
-           issues(first: %d, after: $after, filter: {
-             team: {key: {eq: "DRE"}},
-             number: {in: $numbers}
-           }) { nodes {%s
-           } pageInfo { hasNextPage endCursor } } }""" % (
-    EPIC_RECORD_PAGE, EPIC_RECORD_GQL,
-)
-
-_EPIC_RECORD_QUERY = """query($id: String!) { issue(id: $id) {%s
-         } }""" % EPIC_RECORD_GQL
+#: The epic's first comment page, the growth report's (DRE-3644), and its
+#: newest lane moves, its green light's (DRE-5034): `EPIC_RECORD_GQL`'s own
+#: `comments(first: 250)` and `history(first: 50)`.
+EPIC_RECORD_COMMENTS = 250
+EPIC_RECORD_HISTORY = 50
+#: How fresh the door's answer for an epic record must be: the children
+#: read's own bound, so the epic, its children and its lane moves are read
+#: to one bound.
+EPIC_RECORD_MAX_AGE = bureau_read.CHILDREN_MAX_AGE
 
 
 def epic_records(identifiers: Iterable[str]) -> dict[str, dict]:
@@ -7547,24 +7545,32 @@ def epic_record_gap(identifier: str) -> str:
 
 
 def _read_epic_records(identifiers: list[str]) -> None:
-    """Fill the pass's record for `identifiers` — one paged read, or the old
-    per-epic reads once if that read fails as a whole.
+    """Fill the pass's record for `identifiers` — the batched reads, or each
+    epic alone once if the batch fails as a whole.
+
+    Three reads through the door (DRE-9554), each falling back to Linear only
+    through its `door_reads.linear_*` copy, which names the read: the epics'
+    own fields (`door_reads.cards`, `EPIC_RECORD_PAGE` epics a read), their
+    lane moves (`door_reads.lane_history`, one read for up to fifty), and each
+    epic's children (`door_reads.children`). `_epic_record` puts the three
+    together in `EPIC_RECORD_GQL`'s shape.
 
     The fallback is the point of the guard: a Linear hiccup on the batch would
     otherwise take EVERY epic's record out at once, which is a fail-safe gate
     blocking every child on the board and an epic close that closes nothing.
-    Paying the old per-epic price for one sweep is the cheap outcome.
+    Paying the per-epic price for one sweep is the cheap outcome. An epic
+    whose children cannot be read is a gap of its own, never the others'.
 
     The one error it does NOT retry is a spent quota: nine more requests
     against an exhausted limit cannot succeed and deepen it, which is the medic
     loop DRE-1921 ended. Those epics are gaps, the fail-safes hold, and the
-    next sweep reads a refilled bucket.
+    next sweep reads a refilled bucket. A `linear-hold` answer from the door
+    is the same bucket seen from the console: the phase is skipped
+    (`BoardHeld`), and Linear is not asked.
     """
-    askable, numbers = [], []
+    askable = []
     for ident in identifiers:
-        try:
-            numbers.append(int(ident.split("-")[1]))
-        except (IndexError, ValueError):
+        if not door_reads._numbers([ident]):
             _epic_record_gaps[ident] = (
                 f"{ident!r} is not a Linear identifier the batched read can ask for"
             )
@@ -7573,19 +7579,28 @@ def _read_epic_records(identifiers: list[str]) -> None:
     if not askable:
         return
     try:
-        nodes = linear_ops.gql_paged(_EPIC_RECORDS_QUERY, {"numbers": numbers})
+        nodes = []
+        for start in range(0, len(askable), EPIC_RECORD_PAGE):
+            nodes += _epic_record_read("cards", door_reads.cards,
+                                       askable[start:start + EPIC_RECORD_PAGE],
+                                       max_age=EPIC_RECORD_MAX_AGE,
+                                       comments=EPIC_RECORD_COMMENTS, relations=True,
+                                       lops=linear_ops)
+        answered = {node.get("identifier"): node for node in nodes if node.get("identifier")}
+        found = [ident for ident in askable if ident in answered]
+        moves: dict[str, dict] = {}
+        for start in range(0, len(found), bureau_read.LANE_HISTORY_IDS_MAX):
+            for node in _epic_record_read(
+                    "lane-history", door_reads.lane_history,
+                    found[start:start + bureau_read.LANE_HISTORY_IDS_MAX],
+                    max_age=EPIC_RECORD_MAX_AGE, first=EPIC_RECORD_HISTORY,
+                    scope="repo", lops=linear_ops):
+                moves[str(node.get("identifier") or "").upper()] = node
     except linear_ops.LinearRateLimited as e:
-        # Not a hiccup — the bucket is dry. Retrying per epic cannot answer and
-        # deepens it (DRE-1921); every epic is a gap and the consumers say so.
-        for ident in askable:
-            _epic_record_gaps[ident] = str(e)
-        print(
-            f"epic-records: the batched read of {len(askable)} epic(s) was "
-            f"refused by the quota ({e}) — NOT retried one at a time, which "
-            f"cannot succeed against a spent bucket",
-            file=sys.stderr,
-        )
+        _epic_records_refused(askable, e)
         return
+    except BoardHeld:
+        raise  # the phase is skipped, and Linear is not asked
     except Exception as e:  # noqa: BLE001 — any other failure falls back, once
         # The count, never the identifiers: the epics that ARE read are not a
         # failure and must not appear in a failure line (DRE-3148's log reads
@@ -7598,32 +7613,100 @@ def _read_epic_records(identifiers: list[str]) -> None:
         for ident in askable:
             _read_one_epic_record(ident)
         return
-    answered = {
-        node.get("identifier"): node for node in nodes if node.get("identifier")
-    }
     for ident in askable:
-        record = answered.get(ident)
-        if record is None:
+        if ident not in answered:
             _epic_record_gaps[ident] = (
-                "Linear did not answer for it in this pass's batched epic read"
+                "neither the door nor Linear answered for it in this pass's batched "
+                "epic read"
             )
-        else:
-            _epic_records[ident] = record
-    complete_inverse_relations([_epic_records[i] for i in askable if i in _epic_records])
+    for ident in found:
+        try:
+            children = _epic_record_read("children", door_reads.children, ident,
+                                         max_age=EPIC_RECORD_MAX_AGE, scope="repo",
+                                         include_archived=False, lops=linear_ops)
+        except linear_ops.LinearRateLimited as e:
+            _epic_records_refused([i for i in found if i not in _epic_records], e)
+            return
+        except BoardHeld:
+            raise
+        except Exception as e:  # noqa: BLE001 — one epic's gap, never the others'
+            _epic_record_gaps[ident] = f"its children could not be read: {e or type(e).__name__}"
+            continue
+        _epic_records[ident] = _epic_record(answered[ident], children, moves.get(ident))
+    complete_inverse_relations([_epic_records[i] for i in found if i in _epic_records])
+
+
+def _epic_record_read(read: str, ask, *args, **kwargs):
+    """One door read of the epic record, through `door_reads`: its nodes, or
+    `BoardHeld` when the door says Linear's bucket is held (`linear-hold`) —
+    the phase is skipped and its Linear copy is never read. A pass already
+    held asks nothing."""
+    if _door_hold:
+        raise BoardHeld(_door_hold[0])
+    try:
+        return ask(*args, **kwargs)
+    except bureau_read.ReadUnknown as e:  # `door_reads` raises only a skip
+        _door_hold.append(e.reason)
+        raise BoardHeld(e.reason) from e
+
+
+def _epic_records_refused(identifiers: list[str], e: Exception) -> None:
+    """A spent quota: every epic is a gap, and none is retried one at a time."""
+    # Not a hiccup — the bucket is dry. Retrying per epic cannot answer and
+    # deepens it (DRE-1921); every epic is a gap and the consumers say so.
+    for ident in identifiers:
+        _epic_record_gaps[ident] = str(e)
+    print(
+        f"epic-records: the batched read of {len(identifiers)} epic(s) was "
+        f"refused by the quota ({e}) — NOT retried one at a time, which "
+        f"cannot succeed against a spent bucket",
+        file=sys.stderr,
+    )
+
+
+def _epic_record(card: dict, children: list[dict], moves: dict | None) -> dict:
+    """One epic's record in `EPIC_RECORD_GQL`'s shape, from its card node,
+    its children and its lane-history node: exactly the fields the Linear
+    read selected, so every consumer reads it as it read Linear's."""
+    return {
+        "id": card.get("id"),
+        "identifier": card.get("identifier"),
+        "description": card.get("description"),
+        "state": card.get("state"),
+        "children": {"nodes": [{"identifier": c.get("identifier"),
+                                "createdAt": c.get("createdAt"),
+                                "state": c.get("state")} for c in children]},
+        "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
+                              for m in ((moves or {}).get("history") or {}).get("nodes") or []]},
+        "inverseRelations": card.get("inverseRelations"),
+        "comments": card.get("comments"),
+    }
 
 
 def _read_one_epic_record(identifier: str) -> None:
-    """One epic, the old way — the fallback's unit, and isolated like the phase
-    it replaces: one epic Linear will not answer for is a gap in the record,
-    never the other eight epics' gap too."""
+    """One epic, alone — the fallback's unit, and isolated like the phase it
+    replaces: one epic neither the door nor Linear will answer for is a gap
+    in the record, never the other eight epics' gap too. The same three reads
+    as the batch, for one epic; a `linear-hold` skips the phase."""
     try:
-        issue = (linear_ops.gql(_EPIC_RECORD_QUERY, {"id": identifier}) or {}).get("issue")
+        found = _epic_record_read("cards", door_reads.cards, [identifier],
+                                  max_age=EPIC_RECORD_MAX_AGE, comments=EPIC_RECORD_COMMENTS,
+                                  relations=True, lops=linear_ops)
+        if not found:
+            _epic_record_gaps[identifier] = "Linear returned no issue for it"
+            return
+        (moves,) = _epic_record_read("lane-history", door_reads.lane_history, [identifier],
+                                     max_age=EPIC_RECORD_MAX_AGE, first=EPIC_RECORD_HISTORY,
+                                     scope="repo", lops=linear_ops)
+        children = _epic_record_read("children", door_reads.children, identifier,
+                                     max_age=EPIC_RECORD_MAX_AGE, scope="repo",
+                                     include_archived=False, lops=linear_ops)
+    except BoardHeld:
+        raise  # the phase is skipped, and Linear is not asked
     except Exception as e:  # noqa: BLE001 — the reason travels to the consumer
         _epic_record_gaps[identifier] = str(e) or type(e).__name__
         return
-    if not issue:
-        _epic_record_gaps[identifier] = "Linear returned no issue for it"
-        return
+    issue = _epic_record(found[0], children, moves)
     complete_inverse_relations([issue])
     _epic_records[identifier] = issue
 
@@ -7657,32 +7740,50 @@ def _fetch_epic_relations(epic_identifier: str) -> dict | None:
     }
 
 
-#: The promotion gate's read of an In Progress blocker (DRE-6407): the shape
-#: `epic_cap.buildable()` and `counts_against_cap()` already read, children
-#: page `hasNextPage` included. Its own single-issue read, never a widening of
-#: `EPIC_RECORD_GQL` — that page is weighed against the 5,000-node yardstick
-#: and `tests/test_growth_rides_the_record.py` pins the weight.
-_BLOCKER_EPIC_QUERY = """query($id: String!) { issue(id: $id) {%s
-         } }""" % epic_cap.IN_MOTION_NODE
-
-
 def _blocker_epic(identifier: str) -> dict | None:
     """The blocker epic, read once per pass; None when it could not be read,
     with the reason in `_blocker_epic_gaps`. Isolated like
     `_read_one_epic_record`: an unreadable blocker holds the epics it blocks,
-    and is never asked for twice in a pass."""
+    and is never asked for twice in a pass.
+
+    The promotion gate's read of an In Progress blocker (DRE-6407), in the
+    shape `epic_cap.buildable()` and `counts_against_cap()` read
+    (`epic_cap.IN_MOTION_NODE`, children page `hasNextPage` included). Its
+    own reads, never a widening of the epic record: the epic's own fields
+    through `door_reads.cards` and its children through `door_reads.children`
+    (DRE-9554), each falling back to Linear only through its copy. Both serve
+    every child and every label, so neither page has a next one. A
+    `linear-hold` answer skips the phase, and Linear is not asked."""
     if identifier in _blocker_epics:
         return _blocker_epics[identifier]
     if identifier in _blocker_epic_gaps:
         return None
     try:
-        issue = (linear_ops.gql(_BLOCKER_EPIC_QUERY, {"id": identifier}) or {}).get("issue")
+        found = _epic_record_read("cards", door_reads.cards, [identifier],
+                                  max_age=EPIC_RECORD_MAX_AGE, comments=1, lops=linear_ops)
+        children = (_epic_record_read("children", door_reads.children, identifier,
+                                      max_age=EPIC_RECORD_MAX_AGE, scope="repo",
+                                      include_archived=False, lops=linear_ops)
+                    if found else [])
+    except BoardHeld:
+        raise  # the phase is skipped, never a gap
     except Exception as e:  # noqa: BLE001 — the reason travels to the epic-gate line
         _blocker_epic_gaps[identifier] = str(e) or type(e).__name__
         return None
-    if not issue:
+    if not found:
         _blocker_epic_gaps[identifier] = "Linear returned no issue for it"
         return None
+    epic = found[0]
+    issue = {
+        **{k: epic.get(k) for k in ("identifier", "title", "priority", "createdAt", "state")},
+        "children": {"pageInfo": {"hasNextPage": False}, "nodes": [
+            {"identifier": c.get("identifier"), "title": c.get("title"),
+             "state": c.get("state"),
+             "labels": {"nodes": (c.get("labels") or {}).get("nodes") or [],
+                        "pageInfo": {"hasNextPage": False}},
+             "children": c.get("children")}
+            for c in children]},
+    }
     _blocker_epics[identifier] = issue
     return issue
 
@@ -18699,18 +18800,29 @@ def _wip_cap_held(card: dict) -> bool:
 # the scoped `--promote-only` or `--close-only` passes.
 #
 # Unknown is not held: a read that fails prints one line and fails nothing.
-# The module sends every read through the `gql` it is handed and writes only
-# through `hold` and `linear_ops`, so a read is told from a write by the seam
-# it failed in, and a failed write lands on `_write_failures`.
+# The module sends every read through the `read` seam it is handed and writes
+# only through `hold` and `linear_ops`, so a read is told from a write by the
+# seam it failed in, and a failed write lands on `_write_failures`.
 
 
 class _RepoHeldUnread(Exception):
     """A read of the held repo's pass that did not answer."""
 
 
-def _repo_held_read(query: str, variables: dict | None = None) -> dict:
+def _repo_held_read(read, *args, **kwargs):
+    """The read seam the held repo's pass is handed: one `door_reads` read
+    (DRE-9554), which asks the door and falls back to Linear only through its
+    named copy — this wrapper sends Linear no read of its own. A failed read
+    is `_RepoHeldUnread`; a `linear-hold` answer skips the phase
+    (`BoardHeld`), and Linear is not asked. A pass already held asks
+    nothing."""
+    if _door_hold:
+        raise BoardHeld(_door_hold[0])
     try:
-        return linear_ops.gql(query, variables)
+        return read(*args, **kwargs)
+    except bureau_read.ReadUnknown as e:  # `door_reads` raises only a skip
+        _door_hold.append(e.reason)
+        raise BoardHeld(e.reason) from e
     except linear_ops.LinearError as e:
         raise _RepoHeldUnread(str(e)) from e
 
@@ -18745,7 +18857,7 @@ def post_repo_held_notice() -> None:
                              os.environ.get("MAX_WIP"),
                              os.environ.get("BUREAU_MAX_WIP"))
     _run_repo_held("held", "repo-held notice", lambda: repo_held_epics.hold_pass(
-        REPO_SLUG, holds, gql=_repo_held_read))
+        REPO_SLUG, holds, read=_repo_held_read))
 
 
 def lift_wip_cap_holds() -> None:
@@ -18753,7 +18865,7 @@ def lift_wip_cap_holds() -> None:
     hold on this repo's Queued cards (`repo_held_epics.lift_pass`)."""
     _run_repo_held("lifted", f"{repo_held_epics.HOLD_REASON} lift",
                    lambda: repo_held_epics.lift_pass(
-        REPO_SLUG, MAX_WIP, gql=_repo_held_read))
+        REPO_SLUG, MAX_WIP, read=_repo_held_read))
 
 
 def off_rail_notice(phase: str, would: str) -> str:
