@@ -114,9 +114,40 @@ def _kids(*states):
     return {"issue": {"children": {"nodes": [{"state": {"name": s}} for s in states]}}}
 
 
+def _epics_with_kids(*states, timing_out_on=None):
+    """A fake `gql` for the pass's epic record, read off the door through the
+    read door's Linear copies (DRE-9554): every epic asked for is In
+    Progress, and each has children in `states`. `timing_out_on` is the epic
+    whose children read times out the way a socket read does."""
+
+    def fake(query, variables=None):
+        v = variables or {}
+        flat = " ".join(query.split())
+        if "trashed" in flat:
+            if v.get("id") == timing_out_on:
+                raise TimeoutError("The read operation timed out")
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"identifier": f"{v['id']}-kid-{n}",
+                           "createdAt": "2026-09-01T00:00:00.000Z",
+                           "state": {"name": s}, "trashed": None}
+                          for n, s in enumerate(states)]}}}
+        if "$numbers" in flat:
+            # The epics' cards, or their lane moves.
+            return {"issues": {"nodes": [{
+                "id": f"uuid-DRE-{n}", "identifier": f"DRE-{n}", "description": "",
+                "state": {"name": "In Progress"}, "history": {"nodes": []},
+                "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+            } for n in v["numbers"]]}}
+        return _kids(*states)
+
+    return fake
+
+
 def test_all_children_done_closes_epic():
     """Fixture: every child Done → epic moves to Done with a logged comment."""
-    with patch.object(reconcile.linear_ops, "gql", return_value=_kids("Done", "Done", "Done")), \
+    with patch.object(reconcile.linear_ops, "gql", side_effect=_epics_with_kids("Done", "Done", "Done")), \
         patch.object(reconcile.linear_ops, "cmd_state") as state, \
         patch.object(reconcile.linear_ops, "cmd_comment") as comment:
         reconcile.close_finished_epics({"DRE-1496"})
@@ -126,7 +157,7 @@ def test_all_children_done_closes_epic():
 
 def test_one_child_not_done_leaves_epic_open():
     """Fixture: any non-terminal child → epic untouched (no state write)."""
-    with patch.object(reconcile.linear_ops, "gql", return_value=_kids("Done", "In Progress", "Done")), \
+    with patch.object(reconcile.linear_ops, "gql", side_effect=_epics_with_kids("Done", "In Progress", "Done")), \
         patch.object(reconcile.linear_ops, "cmd_state") as state, \
         patch.object(reconcile.linear_ops, "cmd_comment") as comment:
         reconcile.close_finished_epics({"DRE-1496"})
@@ -136,7 +167,7 @@ def test_one_child_not_done_leaves_epic_open():
 
 def test_childless_epic_left_open():
     """An epic with zero children is never inferred closed (nothing to read)."""
-    with patch.object(reconcile.linear_ops, "gql", return_value=_kids()), \
+    with patch.object(reconcile.linear_ops, "gql", side_effect=_epics_with_kids()), \
         patch.object(reconcile.linear_ops, "cmd_state") as state:
         reconcile.close_finished_epics({"DRE-9999"})
     state.assert_not_called()
@@ -144,7 +175,7 @@ def test_childless_epic_left_open():
 
 def test_all_canceled_no_done_leaves_epic_open():
     """All children terminal but NONE Done → not a completion; stays open."""
-    with patch.object(reconcile.linear_ops, "gql", return_value=_kids("Canceled", "Canceled")), \
+    with patch.object(reconcile.linear_ops, "gql", side_effect=_epics_with_kids("Canceled", "Canceled")), \
         patch.object(reconcile.linear_ops, "cmd_state") as state:
         reconcile.close_finished_epics({"DRE-9999"})
     state.assert_not_called()
@@ -160,12 +191,7 @@ def _gql_timing_out_on(bad_epic: str, *, then=("Done", "Done")):
     """A fake `gql` keyed on the epic id: `bad_epic` times out the way a socket
     read does, every other epic answers with all-Done children."""
 
-    def fake(query, variables=None):
-        if variables and variables.get("id") == bad_epic:
-            raise TimeoutError("The read operation timed out")
-        return _kids(*then)
-
-    return fake
+    return _epics_with_kids(*then, timing_out_on=bad_epic)
 
 
 def test_one_epic_timing_out_does_not_stop_the_others():
@@ -248,7 +274,7 @@ def test_roll_up_whose_child_epics_are_all_done_closes():
     """(a) Three child epics all Done → the parent goes to Done with the
     `🏁 Epic complete` receipt, and the chain behind it is advanced."""
     with patch.object(reconcile.linear_ops, "gql",
-                      return_value=_child_epics("Done", "Done", "Done")), \
+                      side_effect=_epics_with_kids("Done", "Done", "Done")), \
         patch.object(reconcile.linear_ops, "cmd_state") as state, \
         patch.object(reconcile.linear_ops, "cmd_comment") as comment, \
         patch.object(reconcile, "advance_unblocked_epics") as advance_chain:
@@ -265,7 +291,7 @@ def test_roll_up_with_an_open_child_epic_stays_where_it_is():
     """(b) One child epic still In Progress → the parent is not moved and
     nothing is posted on it."""
     with patch.object(reconcile.linear_ops, "gql",
-                      return_value=_child_epics("Done", "In Progress", "Done")), \
+                      side_effect=_epics_with_kids("Done", "In Progress", "Done")), \
         patch.object(reconcile.linear_ops, "cmd_state") as state, \
         patch.object(reconcile.linear_ops, "cmd_comment") as comment, \
         patch.object(reconcile, "advance_unblocked_epics") as advance_chain:
@@ -291,7 +317,7 @@ def test_roll_up_in_backlog_is_never_promoted(monkeypatch, capsys):
         "inverseRelations": {"nodes": []},
     }
     with patch.object(reconcile.linear_ops, "gql",
-                      return_value=_child_epics("Done", "In Progress", "Done")), \
+                      side_effect=_epics_with_kids("Done", "In Progress", "Done")), \
         patch.object(reconcile.linear_ops, "cmd_advance") as advance, \
         patch.object(reconcile.linear_ops, "cmd_state") as state, \
         patch.object(reconcile.linear_ops, "cmd_comment") as comment:
@@ -453,7 +479,8 @@ class MergeBoard(budget.EpicBoard):
 
     def gql(self, query, variables=None):
         v = variables or {}
-        if "$numbers" in query and budget._EPIC_RECORD_READ not in query:
+        if ("$numbers" in query and budget._EPIC_RECORD_READ not in query
+                and budget._EPIC_HISTORY_READ not in query):
             self.queries.append(query)
             nodes = [{"identifier": self.merged, "state": {"name": "Done"},
                       "parent": {"identifier": EPIC, "state": {"name": self.parent_state}}}]
@@ -633,18 +660,27 @@ class BuiltOutLinear:
     def gql(self, query, variables=None):
         v = variables or {}
         flat = " ".join(query.split())
-        if "$numbers" in query:
-            return {"issues": {"nodes": [self.record()],
-                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "issue(id: $id)" in flat and "labels(first: 10)" in flat:
-            self.full_reads.append(v.get("id"))
-            return {"issue": {
+        if "$numbers" in flat and "comments(first: 1)" in flat:
+            # `_blocker_epic`'s read: the epic's own fields through the read
+            # door's Linear copy (DRE-9554), then its children below.
+            self.full_reads.append(f"DRE-{v['numbers'][0]}")
+            return {"issues": {"nodes": [{
                 "identifier": self.identifier, "title": f"[EPIC] {self.identifier}",
                 "priority": 3, "createdAt": "2026-10-20T00:00:00Z",
-                "state": {"name": self.state},
-                "children": {"nodes": list(self.kids),
-                             "pageInfo": {"hasNextPage": self.more}},
-            }}
+                "state": {"name": self.state}}]}}
+        if "$numbers" in query:
+            # The pass's epic record: its card, and its lane moves (DRE-9554).
+            return {"issues": {"nodes": [self.record()],
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "issue(id: $id)" in flat and "trashed" in flat:
+            # The epic's children (`door_reads.linear_children`, DRE-9554):
+            # titles and labels with them, so the record and the full read
+            # take theirs off one answer. `more` is a page that claims another
+            # with no cursor to read it by.
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": self.more, "endCursor": None},
+                "nodes": [dict(k, createdAt="2026-10-24T00:00:00Z", trashed=None)
+                          for k in self.kids]}}}
         raise reconcile.linear_ops.LinearError(f"BuiltOutLinear: unexpected {flat[:80]}")
 
 
@@ -778,7 +814,9 @@ def test_an_unreadable_full_read_skips_the_epic_out_loud(capsys):
     fake = BuiltOutLinear(_dre_7912_kids())
 
     def failing(query, variables=None):
-        if "labels(first: 10)" in query:
+        # The full read's first half: the epic's own fields, through the read
+        # door's Linear copy (DRE-9554).
+        if "$numbers" in query and "comments(first: 1)" in " ".join(query.split()):
             raise TimeoutError("The read operation timed out")
         return fake.gql(query, variables)
 
@@ -822,12 +860,3 @@ def test_the_lane_contract_states_the_build_done_close():
     queued = lanes["Queued"]["clauses"]["exit"]["text"]
     assert "follow-on" in queued and "DRE-7948" in queued
 
-
-@pytest.fixture(autouse=True)
-def _epic_record_copies(monkeypatch):
-    """Since DRE-9554 the epic record reads an epic's children and lane moves
-    through the read door's own reads; off the door, their Linear copies are
-    answered off the card node this suite's fake serves."""
-    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
-
-    epic_record_fakes.children_and_history_off_the_card(monkeypatch)
