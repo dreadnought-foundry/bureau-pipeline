@@ -203,7 +203,7 @@
       "tag": "proof-record-pr:",
       "printed_by": "scripts/proof_record_pr.py",
       "constant": "TAG",
-      "when": "every `decide` run since DRE-8437, one line on stdout: the decision word (opened, reopened, kept-open, closed-and-held, held or no-record), the card and why"
+      "when": "every `decide` run since DRE-8437, and every live `Dispatch proof runs` pass of the reconcile sweep, since DRE-9603, that opens a finished run's record left on its branch (`open_left`); one line on stdout: the decision word (opened, reopened, kept-open, closed-and-held, held or no-record), the card and why"
     },
     {
       "tag": "proof-record-sweep:",

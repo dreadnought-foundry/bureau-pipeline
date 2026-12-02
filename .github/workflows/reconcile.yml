@@ -551,6 +551,8 @@ jobs:
           GH_SIBLING_READ_TOKEN: ${{ steps.sibling_reader.outputs.token }}
           REPO: ${{ github.repository }}
           PROOF_DISPATCH_LIVE: ${{ vars.PROOF_DISPATCH_LIVE }}
+          # DRE-9603: the body `open_left` rebuilds goes through the name guard (DRE-8168), as proof-task's body refresh does.
+          NAME_GUARD_LIVE: ${{ vars.NAME_GUARD_LIVE }}
           # DRE-6439: a dry pass names why it is dry — the switch's off line.
           PROOF_DISPATCH_LIVE_OFF_UNTIL: ${{ vars.PROOF_DISPATCH_LIVE_OFF_UNTIL }}
           # DRE-7287: the model a proof shadow runs on, beside each confirmed
