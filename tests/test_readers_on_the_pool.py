@@ -899,8 +899,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
         self.assertEqual(branch, "main")
         self.assertEqual([c[1] for c in calls + branch_calls], [self.READER] * 2)
         out = printed.getvalue()
-        self.assertIn("DEGRADED", out.upper())
-        self.assertIn("job 9's annotations", out)
+        self.assertIn("DEGRADED: runner-lost: job 9's annotations unreadable", out)
         self.assertIn("4266600", out, "the refusal names the bot that refused")
         for main_bot in ("123249480", "main bot", "main App", "on GH_TOKEN"):
             self.assertNotIn(main_bot, out)
