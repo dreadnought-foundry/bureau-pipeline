@@ -252,14 +252,26 @@ def test_an_unknown_viewer_calls_nobody_a_person():
 # --------------------------------------------------------------------------
 # what the agent is handed
 # --------------------------------------------------------------------------
-def _thread(*nodes, viewer=FLEET):
-    return {"viewer": {"id": viewer} if viewer else None,
-            "issue": {"comments": {"nodes": list(reversed(nodes))}}}
+def _thread(*nodes, viewer=FLEET, card=CARD):
+    """Linear as the thread read meets it since DRE-9310: the read door's
+    Linear copy answers the card's comments, newest first
+    (`number: {in: $numbers}`), and the viewer is its own
+    `query { viewer { id } }`. Anything else is a read nobody expected."""
+    def gql(query, variables=None):
+        if "number: {in: $numbers}" in query:
+            return {"issues": {"nodes": [{
+                "id": f"uuid-{card}", "identifier": card,
+                "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                             "nodes": list(reversed(nodes))}}]}}
+        if query.strip() == "query { viewer { id } }":
+            return {"viewer": {"id": viewer} if viewer else None}
+        raise AssertionError(f"unexpected Linear read: {query}")
+    return gql
 
 
 def _people(card=CARD, *nodes, viewer=FLEET):
-    with patch.object(linear_ops, "gql", return_value=_thread(*nodes,
-                                                              viewer=viewer)):
+    with patch.object(linear_ops, "gql", _thread(*nodes, viewer=viewer,
+                                                 card=card)):
         buf = io.StringIO()
         with redirect_stdout(buf):
             code = spoken_thread.main(["people", card])
@@ -295,7 +307,7 @@ def test_the_people_render_defangs_a_spoofed_fence():
 
 
 def test_the_thread_render_labels_every_comment_in_order():
-    with patch.object(linear_ops, "gql", return_value=_thread(
+    with patch.object(linear_ops, "gql", _thread(
             node(QUESTION), node(V.ANSWER_COMMENT), node("Go.", by=PERSON))):
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -366,8 +378,8 @@ DECISION_PARK = ("🙋 The proof run asks a decision only the CEO can make:\n\n"
 
 def _answer(*nodes, card=CARD, viewer=FLEET):
     """`main(["answer", card])` over a stubbed thread: (exit code, stdout)."""
-    with patch.object(linear_ops, "gql", return_value=_thread(*nodes,
-                                                              viewer=viewer)):
+    with patch.object(linear_ops, "gql", _thread(*nodes, viewer=viewer,
+                                                 card=card)):
         buf = io.StringIO()
         with redirect_stdout(buf):
             code = spoken_thread.main(["answer", card])

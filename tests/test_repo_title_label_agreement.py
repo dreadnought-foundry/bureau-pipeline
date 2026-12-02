@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import linear_ops  # noqa: E402
 import validate_card  # noqa: E402
 
-from test_subissue_valid_children import FakeLinear, _run_subissue  # noqa: E402
+from test_subissue_valid_children import EPIC, FakeLinear, _run_subissue  # noqa: E402
 
 
 class TestTitleRepoSlug:
@@ -159,7 +159,7 @@ class TestTheCreateSeamRefusesTheMismatch:
                 f.write_text(body)
                 with redirect_stdout(io.StringIO()):
                     linear_ops.cmd_subissue(
-                        "DRE-EPIC",
+                        EPIC,
                         "bureau-pipeline: add the pipeline-acts row",
                         str(f),
                     )

@@ -62,7 +62,7 @@ import groomer  # noqa: E402
 import linear_ops  # noqa: E402
 import prose_blockers  # noqa: E402
 
-from test_subissue_valid_children import FakeLinear  # noqa: E402
+from test_subissue_valid_children import EPIC, FakeLinear  # noqa: E402
 
 
 # An identifier no fixture names, so the self-id and parent-id strips in the
@@ -224,7 +224,7 @@ def test_all_three_read_the_shared_module(module):
 # ---------------------------------------------------------------------------
 # The door: an unresolvable blocker id is refused, never swallowed
 # ---------------------------------------------------------------------------
-UNRESOLVABLE = "DRE-4242"  # FakeLinear knows DRE-EPIC and DRE-100 only
+UNRESOLVABLE = "DRE-4242"  # FakeLinear knows EPIC (DRE-4100) and DRE-100 only
 
 
 def test_add_blocked_by_raises_on_an_unresolvable_id():
@@ -250,7 +250,7 @@ def _subissue(fake, tmp_path, body, *flags):
     buf = io.StringIO()
     with patch.object(linear_ops, "gql", side_effect=fake.gql):
         with redirect_stdout(buf):
-            linear_ops.cmd_subissue("DRE-EPIC", "Build a widget", str(f), *flags)
+            linear_ops.cmd_subissue(EPIC, "Build a widget", str(f), *flags)
     return buf.getvalue()
 
 

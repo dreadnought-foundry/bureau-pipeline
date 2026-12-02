@@ -171,6 +171,11 @@ class FakeLinear:
                 {"createdAt": ENTERED_IN_PROGRESS, "toState": {"name": "In Progress"}},
                 {"createdAt": "2026-10-18T16:30:00.000Z", "toState": {"name": "Queued"}},
             ]}}}}
+        if "number: {in: $numbers}" in q:
+            # The comment thread, through the read door's Linear copy (DRE-9310).
+            if "thread" in self.fail:
+                return {"errors": [{"message": "thread unreadable"}]}
+            return {"data": {"issues": {"nodes": [self._issue()]}}}
         if "comments(" in q and "description" not in q:
             if "thread" in self.fail:
                 return {"errors": [{"message": "thread unreadable"}]}

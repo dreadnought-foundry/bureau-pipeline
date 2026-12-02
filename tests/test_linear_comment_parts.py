@@ -128,6 +128,8 @@ SITECUSTOMIZE = textwrap.dedent('''
         with open(os.environ["STUB_LOG"], "a") as f:
             f.write(json.dumps(payload) + "\\n")
         state = _load()
+        if "number: {in: $numbers}" in payload["query"]:  # the read door's Linear copy (DRE-9310)
+            return _Resp({"data": {"issues": {"nodes": [_card(state["comments"])]}}})
         if not payload["query"].lstrip().startswith("mutation"):
             return _Resp({"data": {"issue": _card(state["comments"]), "viewer": {"id": "u1"}}})
         body = payload["variables"]["input"]["body"]
@@ -164,6 +166,9 @@ def _env(tmp_path, **extra):
         "GITHUB_ACTIONS": "true",
         "STUB_LOG": str(tmp_path / "requests.jsonl"),
         "STUB_STATE": str(tmp_path / "linear-state.json"),
+        # The door's mode, as the workflow steps that run linear_ops.py pass
+        # it: a process with no BUREAU_READ prints a read-fallback line.
+        "BUREAU_READ": "off",
     }
     env.update({k: str(v) for k, v in extra.items()})
     return env

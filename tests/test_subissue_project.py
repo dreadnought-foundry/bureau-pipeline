@@ -12,7 +12,10 @@ nothing guesses one. The project rides on the ONE read of the parent
 (`get_issue`), never a second; the fake answers `project` only when that read
 selects it, the way Linear answers only what a query asks for.
 
-The harness is `FakeLinear` from tests/test_subissue_valid_children.py.
+The harness is `FakeLinear` from tests/test_subissue_valid_children.py, and
+its parent epic `EPIC` (a numbered card: the parent's planning-shape stamp is
+read through the read door's Linear copy, which reads only `DRE-<digits>`,
+DRE-9310).
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import linear_ops  # noqa: E402
 
 from test_oneoff_card_creation import FakeLinear as FakeOneoffLinear  # noqa: E402
 from test_oneoff_card_creation import GOOD_BODY, PLAN_LABELS  # noqa: E402
-from test_subissue_valid_children import FakeLinear  # noqa: E402
+from test_subissue_valid_children import EPIC, FakeLinear  # noqa: E402
 
 PARENT = ["repo:atlas", "initiative:bureau", "agent:planner"]
 BODY = "**Repo:** atlas\n\nBuild it.\n\n## Acceptance criteria\n- [ ] done"
@@ -52,7 +55,7 @@ class ProjectLinear(FakeLinear):
         q = " ".join(query.split())
         if "issue(id: $id) { id identifier title team" in q:
             issue = dict(self._issues.get((variables or {})["id"]) or {})
-            if (variables or {}).get("id") == "DRE-EPIC":
+            if (variables or {}).get("id") == EPIC:
                 self.parent_reads += 1
                 if "project { id }" in q:
                     issue["project"] = self.project
@@ -65,7 +68,7 @@ def _subissue(fake, tmp_path, title="Build a widget", body=BODY, *flags):
     f.write_text(body)
     with patch.object(linear_ops, "gql", side_effect=fake.gql):
         with redirect_stdout(io.StringIO()):
-            linear_ops.cmd_subissue("DRE-EPIC", title, str(f), *flags)
+            linear_ops.cmd_subissue(EPIC, title, str(f), *flags)
     return fake.created
 
 
