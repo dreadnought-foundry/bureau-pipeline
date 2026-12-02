@@ -635,6 +635,24 @@ def test_a_refused_rerun_on_a_card_the_sweep_already_restarted_is_not_chained(ca
     assert "Planning stall exit" in line or "promotion-stalled" in line, line
 
 
+@pytest.mark.parametrize("run_view", [None, {"id": int(RUN)}],
+                         ids=["status-read-failed", "status-missing"])
+def test_a_refused_rerun_whose_status_could_not_be_read_is_left_alone(capsys, run_view):
+    """The refusal and the status read go to the same boundary, so the blip
+    that refused the rerun can fail the read too, while the run is going
+    again. An unread status is never read as still dead: no fresh dispatch
+    and no receipt, which would stand the medic down on a run nobody read —
+    degraded, not red, and the next pass asks again."""
+    p = Pass([card()], runs={EPIC: plan()}, rerun_error=REFUSED, run_view=run_view).run()
+    assert len(p.rerun_calls()) == 1, p.reruns
+    assert p.fired == [] and p.receipts() == []
+    assert EPIC not in reconcile._plan_restarted
+    assert reconcile._write_failures == []
+    assert any(EPIC in d for d in reconcile._degraded), reconcile._degraded
+    line = _line_for(capsys.readouterr().out, EPIC)
+    assert "status could not be read" in line and "next pass" in line, line
+
+
 def test_a_failed_dispatch_in_place_of_a_refused_rerun_is_a_write_failure():
     p = Pass([card()], runs={EPIC: plan()}, rerun_error=REFUSED, run_view=STILL_DEAD,
              fire_result=(False, f"dispatch {EPIC}: rc=1 403")).run()
