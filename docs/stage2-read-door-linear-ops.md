@@ -399,7 +399,7 @@ Six more readers send Linear no read of their own; their rows left
   keep `card_via_door` as their door branch (above) and read their fallback
   through `door_reads.linear_cards`;
 * alarm-repair.yml's `Assemble the alarm's context` step reads the card's
-  description through `door_reads.cards([card], max_age=None)`; its thread
+  description through `door_reads.cards([card], max_age=None, comments=1)`; its thread
   read, `linear_ops.comment_records`, is unchanged;
 * `triage_repair._lineage` reads through `door_reads.cards` at the step's own
   `BUREAU_READ_CARD_MAX_AGE`, held to the card's floor;
@@ -412,6 +412,11 @@ Six more readers send Linear no read of their own; their rows left
   BUREAU_PIPELINE_REF="$DOOR_PIPELINE_REF" BUREAU_READ_CARD_MAX_AGE=300`, the
   way groomer.yml's `Groom` step hands `targets` its own, so no other command
   in the step changes how it reads.
+  The step's shell is `scripts/repair_report.sh`, moved out of the workflow
+  with `step_shell.py move` when these lines took it past the run-block
+  ceiling. No `BUREAU_READ_CARD_SEEN_AFTER` floor is handed: a card missing
+  from the door's snapshot falls to the Linear copy, and a stale lane is
+  refused by the cancel itself.
 
 None of the six has a phase to skip, so each reads the copy on a
 `linear-hold`, as `card_via_door` does. Five rows stay as DRE-9306 sorted
