@@ -327,9 +327,10 @@ class AStallIsNeverAUsageLimitTest(LogFileMixin, unittest.TestCase):
         job = yaml.safe_load(MEDIC.read_text())["jobs"]["retry"]
         self.assertIn("github.event.workflow_run.run_attempt == 1", job["if"])
         self.assertIn("needs.classify.outputs.limit != 'true'", job["if"])
-        self.assertEqual(1, len(job["steps"]))
-        self.assertIn("gh run rerun", job["steps"][0]["run"])
-        self.assertIn("--failed", job["steps"][0]["run"])
+        # DRE-9487 added a plan run's attempt check and receipt around it.
+        (rerun,) = [s for s in job["steps"] if s.get("name") == "Rerun failed jobs once"]
+        self.assertIn("gh run rerun", rerun["run"])
+        self.assertIn("--failed", rerun["run"])
 
     def test_the_second_stall_is_declined_and_is_still_not_a_limit(self):
         stall = stream_watchdog.stall_from_log(REAL_STALL)

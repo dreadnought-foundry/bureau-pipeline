@@ -328,7 +328,9 @@ class TheAskStepTest(unittest.TestCase):
             "always() && steps.target.outputs.kind == 'card' && "
             "steps.verdict.outputs.step == 'ask-person' && "
             "steps.waiting.outputs.waiting != 'true' && "
-            "steps.redmain.outputs.held != 'true'", _flat(self.step["if"]))
+            "steps.redmain.outputs.held != 'true' && "
+            # DRE-9487: a plan run's epic is never moved.
+            "github.event.workflow_run.name != 'Agent Plan'", _flat(self.step["if"]))
         cond = self.step["if"]
         base = {"steps.target.outputs.kind": "card",
                 "steps.verdict.outputs.step": "ask-person",

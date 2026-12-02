@@ -678,7 +678,8 @@ class TheMedicIsWiredToItTest(unittest.TestCase):
         self.assertNotIn("out_of_memory", self.jobs["retry"]["if"])
 
     def test_the_retry_job_reruns_the_failed_jobs_and_names_the_attempt(self):
-        (step,) = self.jobs["retry"]["steps"]
+        (step,) = [s for s in self.jobs["retry"]["steps"]
+                   if s.get("name") == "Rerun failed jobs once"]
         self.assertIn("gh run rerun", step["run"])
         self.assertIn("--failed", step["run"])
         self.assertNotIn("(attempt 1 failed)", step["run"])
@@ -692,7 +693,7 @@ def _rules() -> tuple:
             medic_retry.RULE_TURN_EXHAUSTION, medic_retry.RULE_STALLED_REPEAT,
             medic_retry.RULE_OUT_OF_MEMORY, medic_retry.RULE_OUT_OF_MEMORY_FIRST,
             medic_retry.RULE_REFUSED_BY_DESIGN, medic_retry.RULE_SUPERSEDED,
-            medic_retry.RULE_FAILED_SERVICE)
+            medic_retry.RULE_FAILED_SERVICE, medic_retry.RULE_ROTATION)
 
 
 _CLASSES = ("normal", "out_of_memory", "stalled_no_stream", "environment_crash",
@@ -731,7 +732,8 @@ def _unwrapped(value: str) -> str:
 
 class TheRetryJobsAttemptsTest(unittest.TestCase):
     """DRE-8239: the `retry` job admits a first kill on attempt 2, and no
-    condition at all on attempt 3 or later."""
+    condition at all on attempt 3 or later. DRE-9487 admits a plan run's
+    credential-rotation rerun on attempt 2 beside it."""
 
     @classmethod
     def setUpClass(cls):
@@ -745,7 +747,8 @@ class TheRetryJobsAttemptsTest(unittest.TestCase):
     def test_on_attempt_2_only_a_first_kill_is_admitted(self):
         admitted = {c["needs.classify.outputs.rule"]
                     for c in _retry_contexts((2,)) if fires(self.gate, c)}
-        self.assertEqual({medic_retry.RULE_OUT_OF_MEMORY_FIRST}, admitted)
+        self.assertEqual({medic_retry.RULE_OUT_OF_MEMORY_FIRST,
+                          medic_retry.RULE_ROTATION}, admitted)
 
     def test_attempt_1_is_unchanged(self):
         # Every rule but a refusal still retries attempt 1 — the gate's

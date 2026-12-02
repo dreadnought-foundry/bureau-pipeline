@@ -606,13 +606,36 @@ jobs:
   # decision, so an ABSENT output means the step never ran at all, and that must
   # leave the long-standing behaviour of every watched workflow untouched.
   #
-  # ATTEMPT 1, AND ONE CASE OF ATTEMPT 2 (DRE-8239): a run's first
+  # ATTEMPT 1, AND TWO CASES OF ATTEMPT 2 (DRE-8239): a run's first
   # out-of-memory kill keeps this retry when it comes on attempt 2 — the medic's
   # retry of attempt 1 was spent on something else, a cancellation on
   # agent-bureau CI run 40596656325 — and the gate says so as `rule ==
   # out-of-memory-first-kill`. `run_attempt <= 2` is the ceiling: no condition
   # here retries attempt 3 or later, and a test walks every combination to
   # keep it so.
+  #
+  # …AND A PLAN RUN THE TOKEN RENEWAL KILLED (DRE-9487, `rule ==
+  # credential-rotation-rerun`). On 2026-12-01 agent-bureau `Agent Plan` run
+  # 46696542091 (epic DRE-9339) died on attempt 2 when the console's Claude
+  # token renewal revoked the token under its planner; the gate said
+  # `retry=true`, and this `if:` declined it because attempt 1's retry had been
+  # spent on an unrelated failure. A person re-ran it 37 minutes later. The
+  # gate names the rule once per run, so it is admitted on attempt 2 beside a
+  # first kill, and the ceiling still holds.
+  #
+  # A PLAN RUN IS RE-RUN ONLY IF NOBODY ELSE HAS (DRE-9487). A person can
+  # re-run a dead plan run, and the sweep is to restart one too (DRE-9492,
+  # not yet built), so before the rerun of an `Agent Plan` run
+  # `attempt-current` reads the run's newest attempt off GitHub, and
+  # `current=false latest=<n>` re-runs nothing. A read that fails is
+  # `current=false latest=unread` and FAILS OPEN — the rerun runs, with a
+  # warning: nothing else is known to restart a plan run nobody restarted,
+  # and a duplicate attempt costs less than a dead epic nobody was told
+  # about. Every other workflow skips the read and reruns exactly as before.
+  # After a rerun that succeeded under the rotation rule, the shared
+  # `plan_restart` receipt goes on the epic once (`restart-receipt`), the
+  # receipt a sweep would read before restarting that run; a post that
+  # fails is a warning, never a failed job.
   #
   # `stall_record` carries a copy of this `if:` as its RETRYING value
   # (DRE-6995), and a test holds the two equal: change one, change both.
@@ -622,7 +645,8 @@ jobs:
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       github.event.workflow_run.run_attempt <= 2 &&
       (github.event.workflow_run.run_attempt == 1 ||
-       needs.classify.outputs.rule == 'out-of-memory-first-kill') &&
+       needs.classify.outputs.rule == 'out-of-memory-first-kill' ||
+       needs.classify.outputs.rule == 'credential-rotation-rerun') &&
       needs.classify.outputs.infra_crash != 'true' &&
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
@@ -632,13 +656,70 @@ jobs:
     # The short lane, same as `classify` above (DRE-4276).
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    # Whose Linear hour the receipt spends: see `classify`.
+    env:
+      LINEAR_IDENTITY: fleet
+      # The read door, held to the failed run's end: see `classify` (DRE-8900).
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+      BUREAU_READ_CARD_MAX_AGE: "300"
+      BUREAU_READ_CARD_SEEN_AFTER: ${{ github.event.workflow_run.updated_at }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.workflow_run.name == 'Agent Plan'
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+      - name: Is the failed attempt still the newest?
+        id: current
+        if: github.event.workflow_run.name == 'Agent Plan'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPO: ${{ github.repository }}
+        run: |
+          OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py attempt-current \
+            --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --repo "$REPO") || OUT=""
+          case "$OUT" in
+            current=true|"current=false latest="*) ;;
+            *) OUT="current=false latest=unread" ;;
+          esac
+          if [ "$OUT" = "current=false latest=unread" ]; then
+            echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic cannot tell whether anyone re-ran it, and it is re-run anyway."
+          fi
+          echo "$OUT"
+          for PAIR in $OUT; do echo "$PAIR" >> "$GITHUB_OUTPUT"; done
       - name: Rerun failed jobs once
+        id: rerun
+        if: >
+          github.event.workflow_run.name != 'Agent Plan' ||
+          steps.current.outputs.current == 'true' ||
+          steps.current.outputs.latest == 'unread'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "retrying ${{ github.event.workflow_run.name }} run ${{ github.event.workflow_run.id }} (attempt ${{ github.event.workflow_run.run_attempt }} failed)"
           gh run rerun ${{ github.event.workflow_run.id }} --failed --repo ${{ github.repository }}
+      - name: Say on the epic that its plan run was re-run
+        id: restart_receipt
+        if: >
+          steps.rerun.outcome == 'success' &&
+          needs.classify.outputs.rule == 'credential-rotation-rerun'
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          # env, not inline (DRE-1996): the card came off the failed run.
+          CARD: ${{ needs.classify.outputs.card }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          python3 .bureau-pipeline/scripts/medic_retry.py restart-receipt \
+            --card "$CARD" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --cause credential-rotation \
+            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${CARD} was re-run on the renewed token, and the receipt saying so could not be posted, so a later rotation death of this run may be re-run again."
 
   # The refusal, said out loud (DRE-2954). A retry that silently does not
   # happen is indistinguishable from a gate that was never asked — and the
@@ -793,7 +874,8 @@ jobs:
             ${{ (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
             github.event.workflow_run.run_attempt <= 2 &&
             (github.event.workflow_run.run_attempt == 1 ||
-             needs.classify.outputs.rule == 'out-of-memory-first-kill') &&
+             needs.classify.outputs.rule == 'out-of-memory-first-kill' ||
+             needs.classify.outputs.rule == 'credential-rotation-rerun') &&
             needs.classify.outputs.infra_crash != 'true' &&
             needs.classify.outputs.class != 'upstream_5xx' &&
             needs.classify.outputs.class != 'linear_ratelimited' &&
@@ -1139,6 +1221,9 @@ jobs:
             --count twice --subject "$SUBJECT" \
             || echo "::warning title=Environment hold not written::$CARD is held because ${SUBJECT} could not run Claude twice on ${HEAD_SHA} (${SIGNATURE}), and the receipt could not be posted. Nothing has been re-dispatched. Check: ${CHECK}."
 
+  # A plan run's credential-rotation rerun (DRE-9487, `rule ==
+  # credential-rotation-rerun`) is already re-running when this job would
+  # start, so it is not diagnosed: a paid diagnosis would race the rerun.
   diagnose:
     needs: classify
     if: >
@@ -1152,6 +1237,7 @@ jobs:
       needs.classify.outputs.class != 'standing_defect' &&
       needs.classify.outputs.rule != 'refused-by-design' &&
       needs.classify.outputs.rule != 'superseded-on-default' &&
+      needs.classify.outputs.rule != 'credential-rotation-rerun' &&
       needs.classify.outputs.limit != 'true'
     # NOT the short lane (DRE-4276): this is the one job in the file that
     # spends a Claude run — the diagnosis agent below, up to twenty minutes
@@ -1246,7 +1332,7 @@ jobs:
       # used to hold the fleet's Linear key and find its card itself — "search
       # Linear (GraphQL via curl …)" — an open-ended reader on the hour that
       # ran out on 2026-10-02, with nothing counting what it spent. What it
-      # needs is knowable before it starts: the head branch's card, or the
+      # needs is knowable before it starts: the run's card, or the
       # red-main repair card, or no card. This step resolves that and leaves
       # the card's facts and newest comments in a snapshot the agent reads.
       #
@@ -1260,6 +1346,16 @@ jobs:
       # alert. There is no search for a "Pipeline failure: <workflow>" card —
       # a repeat failure is a raise of the same key, answered `repeat`.
       #
+      # THE RUN'S CARD, AS THE RETRY GATE READS IT (DRE-9487). A plan run is
+      # a `repository_dispatch` on the default branch, so its head names no
+      # card; its failed log names the epic, on the plan job's name. On
+      # 2026-12-01 run 46696542091's diagnosis read the branch alone, came out
+      # `notice`, and the one resume below never ran. So the failed log is
+      # fetched the way `classify` fetches it — stderr kept, a fetch that
+      # fails leaving an empty file and never a failed step — and handed over
+      # as `--log`: `diagnosis-target` resolves through `card_for_run`, the
+      # gate's own function, so the two never name different cards.
+      #
       # `|| OUT=""`: no answer here must not cost the diagnosis. The delivery
       # step below resolves the target itself when this one could not, and
       # the agent is told the snapshot may be missing.
@@ -1267,15 +1363,21 @@ jobs:
         id: target
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           # env, not inline (DRE-1996): both are agent-influenced text.
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          LOG="${RUNNER_TEMP:-/tmp}/medic-target-log.txt"
+          gh run view "$RUN_ID" --log-failed --repo "$GITHUB_REPOSITORY" \
+            > "$LOG" 2>&1 || : > "$LOG"
           OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py diagnosis-target \
             --branch "$HEAD_BRANCH" --workflow "$FAILED_WORKFLOW" \
             --head-sha "$HEAD_SHA" --default-branch "$DEFAULT_BRANCH" \
+            --log "$LOG" \
             --snapshot .bureau-pipeline/medic-card-snapshot.json) || OUT=""
           echo "$OUT" >> "$GITHUB_OUTPUT"
           echo "$OUT"
@@ -1769,13 +1871,52 @@ jobs:
           echo "step=$STEP" >> "$GITHUB_OUTPUT"
           echo "diagnosis class: $CLASS, step: ${STEP:-none}"
 
+      # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
+      # This job can take twenty minutes before the resume fires, and in that
+      # time a person — or the sweep, once DRE-9492 builds its restart, which
+      # is not live yet — may have re-run the run, whose attempt 3 could end
+      # and be re-run as attempt 4. Before
+      # the resume of an `Agent Plan` run, `attempt-current` reads the run's
+      # newest attempt off GitHub — never the receipt — and prints
+      # `current=true`, or `current=false latest=<n|unread>`. The resume runs
+      # only on `current=true`. A read that fails re-runs nothing, with a
+      # warning, and "Deliver the diagnosis" still raises the notice: an
+      # unread attempt is unknown, never "someone restarted it". Asked only
+      # where the resume would otherwise run, and for no other workflow.
+      - name: Is the failed attempt still the newest?
+        id: current
+        if: >
+          github.event.workflow_run.name == 'Agent Plan' &&
+          github.event.workflow_run.run_attempt == 2 &&
+          needs.classify.outputs.retry != 'false' &&
+          steps.verdict.outputs.step == 'requeue-once' &&
+          steps.waiting.outputs.waiting != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPO: ${{ github.repository }}
+        run: |
+          OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py attempt-current \
+            --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --repo "$REPO") || OUT=""
+          case "$OUT" in
+            current=true|"current=false latest="*) ;;
+            *)
+              echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic resumes nothing and the diagnosis is delivered."
+              OUT="current=false latest=unread" ;;
+          esac
+          echo "$OUT"
+          for PAIR in $OUT; do echo "$PAIR" >> "$GITHUB_OUTPUT"; done
+
       - name: Resume the failed run once
         id: resume
         if: >
           github.event.workflow_run.run_attempt == 2 &&
           needs.classify.outputs.retry != 'false' &&
           steps.verdict.outputs.step == 'requeue-once' &&
-          steps.waiting.outputs.waiting != 'true'
+          steps.waiting.outputs.waiting != 'true' &&
+          (github.event.workflow_run.name != 'Agent Plan' ||
+           steps.current.outputs.current == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -1795,6 +1936,29 @@ jobs:
             --report .bureau-pipeline/medic-report.md --attempt "$RUN_ATTEMPT" \
             --run-url "$RUN_URL" --workflow "$FAILED_WORKFLOW" >> "$GITHUB_STEP_SUMMARY" \
             || echo "::warning title=Resume not summarized::${FAILED_WORKFLOW} was re-run, but the report could not be written to this run's summary. Failed run: ${RUN_URL}"
+
+      # THE RESUME, SAID ON THE EPIC (DRE-9487): a plan run the step above
+      # re-ran gets `plan_restart`'s shared receipt on its epic once, cause
+      # `transient-infrastructure`, through `restart-receipt` — the receipt
+      # the sweep is to read before it restarts a plan run (DRE-9492, not yet
+      # built). Only after a resume that started; a post that fails is a
+      # warning.
+      - name: Say on the epic that its plan run was resumed
+        id: resume_receipt
+        if: >
+          steps.resume.outputs.resumed == 'true' &&
+          steps.target.outputs.kind == 'card' &&
+          github.event.workflow_run.name == 'Agent Plan'
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          TARGET: ${{ steps.target.outputs.target }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          python3 .bureau-pipeline/scripts/medic_retry.py restart-receipt \
+            --card "$TARGET" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --cause transient-infrastructure \
+            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${TARGET} was resumed, and the receipt saying so could not be posted."
 
       # THE REPORT, KEPT OFF A WAITING CARD (DRE-7799). Step `waiting` read
       # the card's newest limit-death marker as standing, so nothing below
@@ -1863,6 +2027,22 @@ jobs:
       # receipt after it, through this one call rather than a copy of it
       # (DRE-7799) — `pipeline_act.py check` fails an anchor found any other
       # number of times. Never on a waiting card (step `waiting`).
+      #
+      # A PLAN RUN'S EPIC (DRE-9487). Its diagnosis is posted on the epic, as
+      # any `card` target's is, and the epic is never moved (the three steps
+      # below that move a card stand down for `Agent Plan`). Until DRE-9487 a
+      # plan run's diagnosis was the console notice, and that notice is what
+      # told a person — so for an `Agent Plan` run this step ALSO raises the
+      # same notice, `medic:<repo>:<workflow file>` at WARN with the epic in
+      # its title, whenever the run was not resumed: the step is any but
+      # `requeue-once`, or it is `requeue-once` and the resume did not start
+      # and nobody else is known to have re-run the run (`attempt-current`
+      # said `current=true`, or `latest=unread`, or did not run). When it
+      # said `current=false latest=<n>`, a person or another medic run
+      # already re-ran it: no notice, and the report on the epic says the
+      # run was re-run as attempt <n>, so the medic did not resume it. A
+      # resumed plan run raises nothing. Every other workflow is delivered as
+      # before.
       - name: Deliver the diagnosis
         id: deliver
         if: >
@@ -1885,6 +2065,11 @@ jobs:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # DRE-9487: whether a plan run was resumed, or re-run by someone else.
+          STEP: ${{ steps.verdict.outputs.step }}
+          RESUMED: ${{ steps.resume.outputs.resumed }}
+          CURRENT: ${{ steps.current.outputs.current }}
+          LATEST: ${{ steps.current.outputs.latest }}
         run: |
           REPORT=.bureau-pipeline/medic-report.md
           if [ ! -s "$REPORT" ]; then
@@ -1892,6 +2077,26 @@ jobs:
             exit 0
           fi
           TITLE="${TITLE:-Pipeline failure: ${FAILED_WORKFLOW}}"
+          # DRE-9487: a plan run's epic gets the report, and the notice too
+          # unless the run was resumed or someone else already re-ran it.
+          PLAN_NOTICE=false
+          if [ "${KIND:-}" = card ] && [ "${FAILED_WORKFLOW,,}" = "agent plan" ]; then
+            if [ "$STEP" = requeue-once ] && [ "$RESUMED" = true ]; then
+              echo "plan run resumed — the diagnosis goes on ${TARGET}, and no notice is raised"
+            elif [ "$STEP" = requeue-once ] && [ "$CURRENT" = false ] && [[ "$LATEST" =~ ^[0-9]+$ ]]; then
+              RERUN_REPORT="${RUNNER_TEMP:-/tmp}/medic-report-rerun.md"
+              {
+                cat "$REPORT"
+                echo ""
+                echo "This plan run was already re-run, as attempt ${LATEST}, by a person or another medic run, so the medic did not resume it."
+              } > "$RERUN_REPORT"
+              REPORT="$RERUN_REPORT"
+              echo "plan run already re-run as attempt ${LATEST} — no notice is raised"
+            else
+              PLAN_NOTICE=true
+              TITLE="${TITLE} (epic ${TARGET})"
+            fi
+          fi
           case "${KIND:-}" in
             card|repair-card) ;;
             *)
@@ -1904,7 +2109,11 @@ jobs:
               fi
               if [ -n "$REPAIR" ]; then KIND=repair-card; TARGET="$REPAIR"; else KIND=notice; fi ;;
           esac
-          if [ "$KIND" = "notice" ]; then
+          if [ "$KIND" != "notice" ]; then
+            python3 .bureau-pipeline/scripts/linear_ops.py comment "$TARGET" --body-file="$REPORT" --act=run-failure-diagnosed \
+              || echo "::warning title=Diagnosis not posted::The diagnosis could not be posted on ${TARGET}. Failed run: ${RUN_URL}"
+          fi
+          if [ "$KIND" = "notice" ] || [ "$PLAN_NOTICE" = true ]; then
             BODY=.bureau-pipeline/medic-notice.md
             if ! python3 .bureau-pipeline/scripts/medic_retry.py failure-card-body \
                 --report "$REPORT" --workflow "$FAILED_WORKFLOW" --branch "$HEAD_BRANCH" \
@@ -1921,9 +2130,6 @@ jobs:
                 --fallback-title "$TITLE" --fallback-lane Planning \
                 --fallback-label "repo:${SLUG}" \
               || { echo "::warning title=Diagnosis not raised::The diagnosis could not be raised on the console or filed as '${TITLE}'. The report is in this run's log below. Failed run: ${RUN_URL}"; cat "$REPORT"; }
-          else
-            python3 .bureau-pipeline/scripts/linear_ops.py comment "$TARGET" --body-file="$REPORT" --act=run-failure-diagnosed \
-              || echo "::warning title=Diagnosis not posted::The diagnosis could not be posted on ${TARGET}. Failed run: ${RUN_URL}"
           fi
 
       # SEND-TO-PLANNING (DRE-7799): the card as written cannot be built, so
@@ -1942,13 +2148,20 @@ jobs:
       #
       # `always()`: a step with no status function is skipped once an earlier
       # step failed, and the diagnosis agent is the step most likely to.
+      #
+      # NEVER A PLAN RUN'S EPIC (DRE-9487), here or in the two moves below: an
+      # epic in Planning is the planner's, and an epic In Progress is one the
+      # CEO approved. For `Agent Plan` the receipt says ` moved=no` and names
+      # the epic's lane, and "Deliver the diagnosis" raises the console notice
+      # that tells a person.
       - name: Send the card back to Planning
         id: planning
         if: >
           always() &&
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'send-to-planning' &&
-          steps.waiting.outputs.waiting != 'true'
+          steps.waiting.outputs.waiting != 'true' &&
+          github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           TARGET: ${{ steps.target.outputs.target }}
@@ -2007,7 +2220,8 @@ jobs:
           always() &&
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
-          steps.waiting.outputs.waiting != 'true'
+          steps.waiting.outputs.waiting != 'true' &&
+          github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # The bot, for the pull-request and check-run reads (DRE-8004).
@@ -2143,7 +2357,8 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
           steps.waiting.outputs.waiting != 'true' &&
-          steps.redmain.outputs.held != 'true'
+          steps.redmain.outputs.held != 'true' &&
+          github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           TARGET: ${{ steps.target.outputs.target }}
@@ -2229,6 +2444,9 @@ jobs:
       # the card once main is green on them. This is the one
       # receipt for the park too, never a second write: `pipeline_act.py
       # check` fails the act's anchor found any other number of times.
+      # A plan run's epic is never moved (DRE-9487): on every step but
+      # `requeue-once` — which resumes the run and moves nothing — the
+      # receipt is ` moved=no` with the epic's lane, and its reason says why.
       # `always()`, for the reason the move above gives. A write that fails
       # warns, as the medic's other notes do.
       - name: Write the medic's receipt
@@ -2260,12 +2478,20 @@ jobs:
           HELD_LANE: ${{ steps.redmain.outputs.lane }}
           HELD_REASON: ${{ steps.redmain.outputs.reason }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
+          # env, not inline (DRE-1996): the run name is agent-influenced text.
+          FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
         run: |
           S=.bureau-pipeline/scripts
           REPORT=.bureau-pipeline/medic-report.md
           MOVED=yes
           REASON=""
           MOVED_TO=()
+          if [ "${FAILED_WORKFLOW,,}" = "agent plan" ] && [ "$STEP" != requeue-once ]; then
+            # DRE-9487: the medic never moves a plan run's epic.
+            STEP_OF_PLAN=true
+          else
+            STEP_OF_PLAN=false
+          fi
           case "$STEP" in
             requeue-once)
               if [ "$RESUMED" != true ]; then MOVED=no; fi ;;
@@ -2290,6 +2516,11 @@ jobs:
                 REASON="the comment posted just before this receipt asks a person to settle it."
               fi ;;
           esac
+          if [ "$STEP_OF_PLAN" = true ]; then
+            MOVED=no
+            MOVED_TO=()
+            REASON="this is a plan run's epic, and the medic never moves an epic: one in Planning is the planner's, and one In Progress is one the CEO approved. The diagnosis above is on the epic, and the console notice for the failed run tells a person."
+          fi
           NOT_MOVED=()
           if [ "$MOVED" = no ]; then
             LANE=$(python3 "$S/linear_ops.py" state-of "$TARGET") || LANE=""

@@ -190,7 +190,10 @@ class TheResumeFollowsTheStepTest(unittest.TestCase):
             "needs.classify.outputs.retry != 'false' && "
             "steps.verdict.outputs.step == 'requeue-once' && "
             # DRE-7799: a card waiting out a limit is the wait's.
-            "steps.waiting.outputs.waiting != 'true'",
+            "steps.waiting.outputs.waiting != 'true' && "
+            # DRE-9487: a plan run nobody else has re-run since.
+            "(github.event.workflow_run.name != 'Agent Plan' || "
+            "steps.current.outputs.current == 'true')",
             _flat(self._cond()))
 
     def test_it_resumes_attempt_2_on_requeue_once(self):

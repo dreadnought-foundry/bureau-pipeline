@@ -453,7 +453,10 @@ class TheRequeueOnceTest(unittest.TestCase):
             "github.event.workflow_run.run_attempt == 2 && "
             "needs.classify.outputs.retry != 'false' && "
             "steps.verdict.outputs.step == 'requeue-once' && "
-            "steps.waiting.outputs.waiting != 'true'",
+            "steps.waiting.outputs.waiting != 'true' && "
+            # DRE-9487: a plan run nobody else has re-run since.
+            "(github.event.workflow_run.name != 'Agent Plan' || "
+            "steps.current.outputs.current == 'true')",
             _flat(_step("resume")["if"]))
 
 

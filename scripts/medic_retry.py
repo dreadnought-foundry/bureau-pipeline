@@ -74,6 +74,26 @@ this module is where the medic asks them:
      the way an unreadable card does, and a file that reads no single column
      keeps it too, saying why.
 
+ONE RETRY PAST ATTEMPT 1 THAT IS NOT A REFUSAL — **A PLAN RUN THE TOKEN
+RENEWAL KILLED IS RE-RUN ONCE** (DRE-9487). On 2026-12-01 agent-bureau `Agent
+Plan` run 46696542091 (epic DRE-9339) died on attempt 2 because the console's
+Claude token renewal revoked the token under its planner, and the run's
+receipt step printed the `credential-rotation:` line
+(`credential_rotation.in_log`), which says a re-run on the renewed token is
+the remedy. The gate answered `retry=true`, and medic.yml's `retry` job still
+declined attempt 2: the medic's one retry had been spent on attempt 1's
+unrelated failure. So a rotation death of an `Agent Plan` run (the run's name,
+compared without case) is `RULE_ROTATION` on attempt 1 or 2, which the `retry`
+job admits on attempt 2, once per run: the card's thread carrying a
+`plan_restart` receipt for the run with cause `credential-rotation` — which
+the `retry` job posts after the rerun — spends it, read over the card's WHOLE
+thread (`rotation_thread`). Every refusal above
+outranks it. It needs the card read: with the card unread there is no receipt,
+no `needs-human` and no `hand-built` to read, so the rule is not considered
+and the warning says so. A `hand-built` card declines it as parked — that
+label is read for this rule alone, and every other workflow on such a card
+gets the answer it always got.
+
 Rule 1 is for runs that START WORK (Stage 2 fix #23). A build, a fix or a plan
 rerun is new agent work on a card a person has said stop to. A Linear Sync
 rerun starts no agent: it finishes bookkeeping for work that already merged.
@@ -147,7 +167,12 @@ CLI:
         [--run-url <url>]
     python3 medic_retry.py diagnosis-target --branch <head-ref> \
         --workflow <failed workflow's name> --snapshot <file> \
+        [--log <the failed run's log>] \
         [--head-sha <sha>] [--default-branch <name>]
+    python3 medic_retry.py attempt-current --run-id <id> --attempt <n> \
+        --repo <owner/name>
+    python3 medic_retry.py restart-receipt --card <DRE-N> --run-id <id> \
+        --attempt <n> --cause <credential-rotation|transient-infrastructure>
     python3 medic_retry.py repair-card --workflow <name> --head-sha <sha> \
         --branch <head-ref> --default-branch <name>
     python3 medic_retry.py failure-card-body --report <file> --workflow <name> \
@@ -163,6 +188,13 @@ prints the diagnosis the medic raises, criteria appended, which is also its
 fallback card's description (DRE-6521, `failure_card_body`);
 `notice-workflow-file` prints the workflow part of the medic's notice key
 (DRE-7453, `notice_key`).
+
+`attempt-current` (DRE-9487) prints `current=true` when the run's newest
+attempt is still the failed one, and `current=false latest=<n|unread>`
+otherwise — medic.yml asks it before either rerun of a plan run, so a run a
+person or another medic run already re-ran is not re-run again
+(`attempt_current`). `restart-receipt` posts `plan_restart`'s shared receipt on
+the card once, after a rerun of a plan run (`restart_receipt`).
 
 `decide` prints four `key=value` lines for `$GITHUB_OUTPUT` — `retry`, `rule`,
 `card`, `detail` — one line each, and exits 0 whatever it decides. `post`
@@ -183,12 +215,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_agent_result  # noqa: E402
+import credential_rotation  # noqa: E402
 import dead_run  # noqa: E402
 from lane_contract import QUEUE_LANES  # noqa: E402 — the park lane, under either name (DRE-6745)
 import execution_result  # noqa: E402
 import hold  # noqa: E402
 import out_of_memory  # noqa: E402
 import pipeline_act  # noqa: E402
+import plan_restart  # noqa: E402
+from routing_verdict import HAND_BUILT_LABEL  # noqa: E402
 import runner_service  # noqa: E402
 import stream_watchdog  # noqa: E402
 
@@ -238,6 +273,16 @@ RULE_SUPERSEDED = "superseded-on-default"
 # runner on a service the column its run reads still names, so a retry would
 # land back on it — GitHub evaluates `runs-on` again at re-run time.
 RULE_FAILED_SERVICE = "failed-service-still-named"
+
+# DRE-9487. Not a refusal: a plan run the token renewal killed, re-run once on
+# the renewed token. Named because medic.yml's `retry` job admits it on
+# attempt 2, beside a first kill, and posts the shared receipt after it.
+RULE_ROTATION = "credential-rotation-rerun"
+
+# The one workflow the rotation rule re-runs: the plan run's calling stub,
+# "Agent Plan". Matched whole and without case, the way medic.yml's `==`
+# compares it — a build run's rotation death is DRE-7802's wait, not a rerun.
+PLAN_WORKFLOW = "agent plan"
 
 # The one event the superseded rule reads. A `pull_request` run's commit is the
 # PR's own, and a `schedule` or `workflow_dispatch` run asks about the branch
@@ -453,6 +498,39 @@ def superseded_on_default(event, branch, default_branch, head_sha, tip_sha, *,
     )
 
 
+def is_plan_workflow(workflow_name) -> bool:
+    """Is the failed run a plan run — `Agent Plan`, compared without case?"""
+    return str(workflow_name or "").strip().lower() == PLAN_WORKFLOW
+
+
+def rotation_spent(bodies, run_id) -> bool:
+    """Has this run's one rotation rerun been spent? True when the card's
+    thread carries a `plan_restart` receipt for the run with cause
+    `credential-rotation`. Another cause — the medic's own resume after a
+    diagnosis — spends nothing here."""
+    return plan_restart.restarted(list(bodies or ()), str(run_id or "").strip() or None,
+                                  cause=plan_restart.CAUSE_ROTATION)
+
+
+def rotation_thread(card: str, window) -> list:
+    """The thread `rotation_spent` reads: the card's WHOLE thread, oldest→
+    newest. Unlike the park and the turn-cap witness, the rotation receipt is
+    an idempotency mark rather than the newest of its kind, so on a busy epic
+    it can sit past `card_facts`'s fifty newest comments — read there, the run
+    would take a second rotation rerun. A read that fails falls back to
+    `window`, said out loud: the worst a buried receipt then costs is that one
+    extra rerun, since the gate admits attempts 1 and 2 only."""
+    import linear_ops  # local: only the Linear seam needs it
+
+    try:
+        return linear_ops.comment_bodies(card, whole_thread=True)
+    except Exception as e:  # noqa: BLE001 — any Linear/transport failure
+        print(f"::warning::medic retry gate: could not read {card}'s whole "
+              f"thread ({e}) — the rotation receipt was looked for in its "
+              f"fifty newest comments only.", file=sys.stderr)
+        return list(window)
+
+
 def decide(
     *,
     parked_because: str = "",
@@ -464,6 +542,14 @@ def decide(
     superseded: str = "",
     first_kill: bool = False,
     failed_service: str = "",
+    rotation: bool = False,
+    workflow: str = "",
+    card: str = "",
+    attempt="",
+    run_id: str = "",
+    card_read: bool = False,
+    labels=(),
+    thread=(),
 ) -> Decision:
     """Retry this failed run, or decline and say why.
 
@@ -479,6 +565,16 @@ def decide(
 
     `failed_service` (DRE-8817) is `failed_service_refusal`'s sentence: asked
     after every refusal above and before a first kill's retry is admitted.
+
+    `rotation` (DRE-9487) is the failed log's `credential-rotation:` line. It
+    is `RULE_ROTATION` — a retry medic.yml admits on attempt 2 — when the
+    failed workflow is `Agent Plan`, a `card` was resolved and its facts were
+    read (`card_read`), the `attempt` is 1 or 2, and the card's `thread`
+    carries no rotation receipt for `run_id` (`rotation_spent`). Every
+    refusal above outranks it. Where it would fire and the card's `labels`
+    carry `hand-built`, it declines as parked instead: that label is read
+    here and nowhere else. With the card unread, or the rerun spent, the
+    answer is exactly the one this function gave before the rule.
     """
     if parked_because:
         return Decision(
@@ -519,6 +615,17 @@ def decide(
         )
     if failed_service:
         return Decision(DECLINE, RULE_FAILED_SERVICE, failed_service)
+    if (rotation and card_read and card and is_plan_workflow(workflow)
+            and _attempt(attempt) in (1, 2) and not rotation_spent(thread, run_id)):
+        if HAND_BUILT_LABEL in [(name or "").strip() for name in labels or ()]:
+            return Decision(
+                DECLINE,
+                RULE_PARKED,
+                f"the card is parked for a human: it carries the "
+                f"'{HAND_BUILT_LABEL}' label, so a person builds it and the "
+                f"medic does not re-run its plan run on the renewed token",
+            )
+        return Decision(RETRY, RULE_ROTATION)
     return Decision(RETRY, RULE_OUT_OF_MEMORY_FIRST if first_kill else RULE_NONE)
 
 
@@ -953,7 +1060,10 @@ def card_facts(identifier: str, *, detail: bool = False) -> dict:
     marker — this run's park, this run's turn-cap witness — so a window taken
     from the other end of a busy card's thread would answer with a park from a
     previous life of the card, or with nothing at all, and the medic would
-    retry a card the pipeline had just parked.
+    retry a card the pipeline had just parked. The third reader, the rotation
+    rule's `rotation_spent` (DRE-9487), is not a newest-marker read — it asks
+    whether a receipt exists at all — so it reads the whole thread instead
+    (`rotation_thread`) and falls back to this window only when that read fails.
 
     The read door answers first (DRE-8900): `linear_ops.card_via_door` with
     the same fifty-comment window, under the job's
@@ -1000,7 +1110,7 @@ def card_facts(identifier: str, *, detail: bool = False) -> dict:
 # --------------------------------------------------------------------------- #
 
 # Where a diagnosis lands, as `diagnosis_target` answers it:
-TARGET_CARD = "card"  # the head branch names a card: comment on it
+TARGET_CARD = "card"  # the run names a card (`card_for_run`): comment on it
 TARGET_REPAIR_CARD = "repair-card"  # the red-main repair card is open: comment on it
 TARGET_NOTICE = "notice"  # no card: raise the medic's console alert (DRE-7453)
 TARGET_UNKNOWN = "unknown"  # the repair search did not answer: ask again first
@@ -1076,13 +1186,23 @@ def open_repair_card(branch: str, workflow: str, head_sha: str,
 
 
 def diagnosis_target(branch: str, workflow: str, snapshot_path: str = "", *,
-                     head_sha: str = "", default_branch: str = "") -> dict:
+                     head_sha: str = "", default_branch: str = "",
+                     log_text: str = "") -> dict:
     """Which card the diagnosis goes to, and that card as the agent will see it.
 
     Before Stage 2 fix #23 the diagnosis agent held the fleet's Linear key and
     found its card itself, with whatever queries it chose. Everything it needed
-    is knowable before it starts: the head branch's card, or the red-main
-    repair card open for this run, or no card at all.
+    is knowable before it starts: the run's card, or the red-main repair card
+    open for this run, or no card at all.
+
+    The run's card is `card_for_run(branch, log_text)` — the retry gate's own
+    function, so the gate and the diagnosis never name different cards
+    (DRE-9487). A plan run is a `repository_dispatch` on the default branch,
+    so its head names nothing, and its failed log names the epic
+    (`bureau-card: DRE-N` on the plan job's name, DRE-3223). On 2026-12-01 run
+    46696542091's diagnosis read the branch alone, resolved to `notice`, and
+    the medic's one resume never ran. A build run's branch still wins over
+    any card its log quotes.
 
     On the default branch the red-main repair card is looked for (DRE-6521):
     an open one is the target, as `repair-card`, and the diagnosis is a
@@ -1103,7 +1223,7 @@ def diagnosis_target(branch: str, workflow: str, snapshot_path: str = "", *,
     Never raises — no answer here must not cost the diagnosis.
     """
     title = failure_card_title(workflow)
-    card = card_from_branch(branch)
+    card = card_for_run(branch, log_text)
     snapshot: dict = {"failure_title": title}
     if card:
         kind, target = TARGET_CARD, card
@@ -1202,6 +1322,112 @@ def post_declined(identifier: str, decision: Decision, run_url: str = "") -> Non
     linear_ops.cmd_comment(identifier, body)
 
 
+# --------------------------------------------------------------------------- #
+# a plan run, re-run once (DRE-9487)                                           #
+# --------------------------------------------------------------------------- #
+
+#: What `attempt-current` prints when the newest attempt could not be read.
+#: Never read as "someone re-ran it": the `retry` job's rerun fails open on it,
+#: and the diagnosis, which resumes nothing on it, still raises its notice.
+LATEST_UNREAD = "unread"
+
+#: The causes the medic restarts a plan run for (`plan_restart`'s own words).
+MEDIC_CAUSES = (plan_restart.CAUSE_ROTATION, plan_restart.CAUSE_TRANSIENT)
+
+
+def latest_attempt(run_id: str, repo: str) -> int | None:
+    """The run's newest attempt off `gh run view <id> --json attempt`, or None
+    when the read fails or answers no whole number."""
+    import subprocess  # local: only this read shells out
+
+    try:
+        done = subprocess.run(
+            ["gh", "run", "view", str(run_id), "--repo", str(repo), "--json", "attempt"],
+            capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    try:
+        value = json.loads(done.stdout or "")
+    except ValueError:
+        return None
+    attempt = value.get("attempt") if isinstance(value, dict) else None
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+        return None
+    return attempt
+
+
+def attempt_current(run_id: str, failed_attempt, repo: str) -> str:
+    """`current=true` when the run's newest attempt is still the failed one,
+    else `current=false latest=<n|unread>`.
+
+    Asked before either medic rerun of a plan run. The diagnosis can run for
+    twenty minutes before the resume fires, and a person — or the sweep, once
+    DRE-9492 builds its restart, which is not live yet — may have re-run the
+    run meanwhile, so without it their attempt 3 could end and the medic
+    re-run it as attempt 4. It reads GitHub only, never the receipt: the
+    medic's own `transient-infrastructure` receipt from attempt 1 must not stop
+    attempt 2's rotation rerun. What an unread attempt costs is medic.yml's to
+    say: the `retry` job re-runs anyway, the diagnosis resumes nothing and
+    raises its notice."""
+    latest = latest_attempt(run_id, repo)
+    if latest is None:
+        print(f"::warning::medic: could not read the newest attempt of run "
+              f"{run_id or '?'} — whether anyone re-ran it is unknown.",
+              file=sys.stderr)
+        return f"current=false latest={LATEST_UNREAD}"
+    if latest == _attempt(failed_attempt):
+        return "current=true"
+    return f"current=false latest={latest}"
+
+
+def restart_receipt(card: str, run_id: str, *, attempt, cause: str) -> bool:
+    """Post `plan_restart`'s shared receipt on the card once — by the medic,
+    for `cause`, naming the failed attempt. True when it was posted or was
+    already there; False, with a `::warning::`, when the thread could not be
+    read or the post did not land, so medic.yml warns and never fails.
+
+    "Once" is a comment that already opens with `plan_restart.once_key`, read
+    over the WHOLE thread: a busy epic must not bury the receipt
+    `rotation_spent` reads before the next rotation rerun. A card or run id
+    the key cannot name is the same warning, and nothing is read or posted."""
+    import linear_ops  # local: only the Linear seam needs it
+    # `plan_restart.receipt` composes through `pipeline_act.receipt` (the
+    # act's declared emission, DRE-9486). Bound by that name so the act guard
+    # (`check_act_receipts`) reads the body below as composed, which it is.
+    from plan_restart import receipt
+
+    try:
+        key = plan_restart.once_key(card, run_id)
+    except ValueError as e:
+        print(f"::warning::medic: no restart receipt for card {card!r}, run "
+              f"{run_id!r} — {e}.", file=sys.stderr)
+        return False
+    body = receipt(card, run_id, by=plan_restart.BY_MEDIC, cause=cause,
+                   attempt=_attempt(attempt))
+    try:
+        bodies = linear_ops.comment_bodies(card, whole_thread=True)
+    except Exception as e:  # noqa: BLE001 — any Linear/transport failure
+        print(f"::warning::medic: could not read {card}'s thread ({e}), so the "
+              f"'{key}' receipt was not posted.", file=sys.stderr)
+        return False
+    if any((existing or "").startswith(key) for existing in bodies):
+        print(f"{card} already carries '{key}' — not posting a second.")
+        return True
+    try:
+        landed = linear_ops.cmd_comment(card, body)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::medic: the '{key}' receipt could not be posted on "
+              f"{card} ({e}).", file=sys.stderr)
+        return False
+    if landed is not None:
+        print(f"::warning::medic: the '{key}' receipt could not be posted on "
+              f"{card} ({landed}).", file=sys.stderr)
+        return False
+    return True
+
+
 def _read(path: str) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -1251,7 +1477,10 @@ def _decide_cli(args) -> int:
     log_text = _read(args.log)
     card = card_for_run(args.branch, log_text)
     stall = stream_watchdog.stall_from_log(log_text)
+    # DRE-9487: the one reader of the rotation line the receipt step prints.
+    rotation = credential_rotation.in_log(log_text)
     parked, witness, repeat = "", "", ""
+    facts = None
     write_snapshot(args.snapshot, card or "", None)
     if card:
         try:
@@ -1259,11 +1488,18 @@ def _decide_cli(args) -> int:
         except Exception as e:  # noqa: BLE001 — any Linear/transport failure
             # Fail OPEN: see the module docstring. Loud, because a retry taken
             # without the park read is the one this card exists to prevent.
+            # The rotation rerun is the exception, and the line says so: it
+            # reads its receipt, `needs-human` and `hand-built` off the card.
+            unconsidered = (
+                " The credential-rotation rerun was not considered because the "
+                "card could not be read."
+                if rotation and is_plan_workflow(args.workflow) else "")
             print(
                 f"::warning::medic retry gate: could not read {card} ({e}) — "
-                f"deciding on the run's own log alone.",
+                f"deciding on the run's own log alone.{unconsidered}",
                 file=sys.stderr,
             )
+            facts = None
         else:
             write_snapshot(args.snapshot, card, facts)
             # Stage 2 fix #23: a bookkeeping rerun is not new work, so the park
@@ -1327,6 +1563,12 @@ def _decide_cli(args) -> int:
         elif note:
             print(f"medic retry gate: {note}, so the retry is taken as before.",
                   file=sys.stderr)
+    # DRE-9487: the rotation receipt is looked for over the whole thread, and
+    # only where the rotation rule could fire — every other read is the window.
+    thread = [receipt.get("body") or "" for receipt in (facts or {}).get("comments") or ()]
+    if (rotation and card and facts is not None and is_plan_workflow(args.workflow)
+            and _attempt(args.run_attempt) in (1, 2)):
+        thread = rotation_thread(card, thread)
     decision = decide(
         parked_because=parked,
         execution=execution_from_log(log_text),
@@ -1341,6 +1583,16 @@ def _decide_cli(args) -> int:
             args.tip_sha, run_id=args.run_id,
         ),
         failed_service=failed_service,
+        # DRE-9487: a plan run the token renewal killed, re-run once — only
+        # on a card whose facts were read.
+        rotation=rotation,
+        workflow=args.workflow,
+        card=card or "",
+        attempt=args.run_attempt,
+        run_id=args.run_id,
+        card_read=facts is not None,
+        labels=(facts or {}).get("labels") or (),
+        thread=thread,
     )
     if (decision.retry
             and reads_the_tip(args.event, args.branch, args.default_branch)
@@ -1426,6 +1678,23 @@ def main(argv=None) -> int:
     # first, by the title the repair loop files it under.
     target.add_argument("--head-sha", default="")
     target.add_argument("--default-branch", default="")
+    # DRE-9487: the failed run's log, so a plan run's diagnosis finds its
+    # epic the way the retry gate does (`card_for_run`). A missing or empty
+    # file is a log that names no card.
+    target.add_argument("--log", default="")
+
+    # DRE-9487: is the failed attempt still the run's newest?
+    current = sub.add_parser("attempt-current")
+    current.add_argument("--run-id", required=True)
+    current.add_argument("--attempt", required=True)
+    current.add_argument("--repo", required=True)
+
+    # DRE-9487: the shared plan-run restart receipt, posted once.
+    restart = sub.add_parser("restart-receipt")
+    restart.add_argument("--card", required=True)
+    restart.add_argument("--run-id", required=True)
+    restart.add_argument("--attempt", required=True)
+    restart.add_argument("--cause", required=True, choices=MEDIC_CAUSES)
 
     # DRE-6521: the same repair-card lookup, asked again by the delivery step
     # immediately before it creates a card.
@@ -1465,7 +1734,8 @@ def main(argv=None) -> int:
     if args.command == "diagnosis-target":
         found = diagnosis_target(args.branch, args.workflow, args.snapshot,
                                  head_sha=args.head_sha,
-                                 default_branch=args.default_branch)
+                                 default_branch=args.default_branch,
+                                 log_text=_read(args.log) if args.log else "")
         # Three `key=value` lines for $GITHUB_OUTPUT, each one line.
         print(f"kind={found['kind']}")
         print(f"target={found['target']}")
@@ -1494,6 +1764,13 @@ def main(argv=None) -> int:
     if args.command == "notice-workflow-file":
         print(notice_workflow_file(args.path, args.repo))
         return 0
+    if args.command == "attempt-current":
+        # One line, exit 0 whatever it read: the step reads the line.
+        print(attempt_current(args.run_id, args.attempt, args.repo))
+        return 0
+    if args.command == "restart-receipt":
+        return 0 if restart_receipt(args.card, args.run_id, attempt=args.attempt,
+                                    cause=args.cause) else 1
     if args.command == "post":
         decision = Decision(DECLINE, args.rule, args.detail)
         print(declined_comment(decision, run_url=args.run_url))
