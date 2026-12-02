@@ -11210,8 +11210,15 @@ def retrigger_dead_heads() -> None:
             continue
         sha = pr["headRefOid"]
         total = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                              "--jq", ".total_count")
-        if total.strip() not in ("", "0"):
+                              "--jq", ".total_count").strip()
+        if not total:
+            # Unread is never zero (DRE-2034): a pool installation that
+            # refuses `checks` answers empty, and this is the one read of the
+            # sweep that writes on what it sees (DRE-9510).
+            print(f"dead head: PR #{pr['number']} {sha[:8]} check-runs "
+                  "unreadable — not re-pushing this sweep")
+            continue
+        if total != "0":
             continue
         commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
         when = (commit.get("committer") or {}).get("date")
