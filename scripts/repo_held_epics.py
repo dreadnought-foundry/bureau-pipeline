@@ -39,7 +39,8 @@ Every read goes through the read door (DRE-9554): the cards through
 `door_reads.board` and the epics' lane moves through `door_reads.lane_history`,
 at this repo's scope, each falling back to Linear only through its
 `door_reads.linear_*` copy, which names the read. Neither pass sends Linear a
-read of its own. A caller hands each pass a `read` seam, called with the
+read of its own; `_paged` stays only for the two readers outside this module
+that page a board the console does not serve. A caller hands each pass a `read` seam, called with the
 `door_reads` read and its arguments, so it can tell a failed read from a
 failed write by the seam it failed in.
 
@@ -48,6 +49,7 @@ Import-safe: no I/O at import, and no REPO or LINEAR_API_KEY read.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -89,6 +91,23 @@ MAX_AGE = bureau_read.BOARD_MAX_AGE
 #: The epic's newest lane moves, its green light's (DRE-5034).
 HISTORY_FIRST = 50
 
+#: A repo's cards in `$states` wearing the hold. Since DRE-9554 the two passes
+#: here read through the read door and send it nowhere: it is the read
+#: `inherited_red_main.held_cards` sends through `_paged`, for its Triage cards.
+HELD_QUERY = """query($needle: String!, $states: [String!]!, $after: String) {
+  issues(first: 50, after: $after, filter: {
+    team: {key: {eq: "DRE"}},
+    and: [
+      {labels: {name: {containsIgnoreCase: $needle}}},
+      {labels: {name: {eqIgnoreCase: %s}}}
+    ],
+    state: {name: {in: $states}}
+  }) { nodes {
+    id identifier state { name } labels { nodes { name } }
+    %s
+  } pageInfo { hasNextPage endCursor } } }""" % (json.dumps(hold.HOLD_LABEL),
+                                                 linear_ops.COMMENT_WINDOW_GQL)
+
 _LIFTED = f"{hold.LIFT_PREFIX} reason={HOLD_REASON} because={LIFT_KIND} "
 
 
@@ -103,6 +122,29 @@ class _Unreadable(Exception):
 # --------------------------------------------------------------------------- #
 # reads                                                                        #
 # --------------------------------------------------------------------------- #
+
+
+def _paged(gql, query: str, variables: dict) -> list:
+    """Every node of one Linear read, through the `gql` handed in. One request
+    unless Linear says more lie past the page.
+
+    Neither pass here calls it since DRE-9554: they read through the read
+    door. It stays for the two readers that page a board the console does
+    not serve through it — `inherited_red_main.held_cards`, this repo's held
+    Triage cards, and `reconcile.medic_discharge_cards`, its Queued cards and
+    the Done cards closed in the last day — so its row in
+    `config/linear-direct-reads.json` is kept by name."""
+    nodes: list = []
+    after = None
+    seen: set = set()
+    while True:
+        conn = (gql(query, {**variables, "after": after}) or {}).get("issues") or {}
+        nodes += conn.get("nodes") or []
+        info = conn.get("pageInfo") or {}
+        after = info.get("endCursor")
+        if not info.get("hasNextPage") or not after or after in seen:
+            return nodes
+        seen.add(after)
 
 
 def _direct(read, *args, **kwargs):

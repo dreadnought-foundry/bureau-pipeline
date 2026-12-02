@@ -614,6 +614,12 @@
       "card": "DRE-9306"
     },
     {
+      "caller": "repo_held_epics._paged",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, which DRE-9258 does not add. The held-repo pass no longer reads through it (DRE-9554): `reconcile.medic_discharge_cards` pages this repo's Queued cards and the Done cards closed in the last day through it, and `inherited_red_main.held_cards` this repo's held Triage cards.",
+      "card": "DRE-9554"
+    },
+    {
       "caller": "rereview_watch._lane",
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `rereview_watch.py check`, the one command that calls it.",
