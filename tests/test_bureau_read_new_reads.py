@@ -633,12 +633,19 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
 
 
 def test_no_reader_calls_the_three_reads_yet():
-    """DRE-9299's cards move the readers; this card moves none."""
+    """DRE-9299's cards move the readers; this card moves none.
+
+    `door_reads.py` is not a reader: it is the door-first wrapper (DRE-9553)
+    the readers will call, so it is skipped — and a reader calling the wrapper's
+    `children` / `lane_history` is caught here the same as one calling
+    `bureau_read` directly."""
     call = re.compile(r"\b(?:bureau_read|_br|br)\.(children|lane_history|comment_search)\b"
-                      r"|from bureau_read import [^\n]*\b(children|lane_history|comment_search)\b")
+                      r"|from bureau_read import [^\n]*\b(children|lane_history|comment_search)\b"
+                      r"|\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
+                      r"|from door_reads import [^\n]*\b(children|lane_history)\b")
     callers = []
     for path in sorted((ROOT / "scripts").rglob("*.py")):
-        if path.name == "bureau_read.py":
+        if path.name in ("bureau_read.py", "door_reads.py"):
             continue
         if call.search(path.read_text(encoding="utf-8", errors="replace")):
             callers.append(str(path.relative_to(ROOT)))
