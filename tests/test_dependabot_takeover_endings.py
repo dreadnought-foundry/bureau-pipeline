@@ -487,6 +487,17 @@ class FinishedIsLeftAlone(_Settle):
         self.assertEqual(fake.reads, [])
         self.assertNothingWritten(state, fake)
 
+    def test_a_pull_request_in_no_known_state_cancels_nothing(self):
+        # Ending B writes a terminal lane, so it fires on a state read as
+        # CLOSED or MERGED, never on one that is merely not OPEN.
+        for pr_state in (None, "", "DRAFT"):
+            with self.subTest(state=pr_state):
+                reconcile._write_failures.clear()
+                fake = FakeLinear({"DRE-9600": "Planning"})
+                state, fake = settle([{**dependabot_pr(4772), "state": pr_state}], fake=fake)
+                self.assertEqual(fake.reads, [])
+                self.assertNothingWritten(state, fake)
+
     def test_a_done_or_canceled_card_is_left_alone(self):
         for lane in ("Done", "Canceled"):
             with self.subTest(lane=lane):
