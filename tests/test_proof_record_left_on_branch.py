@@ -32,8 +32,11 @@ dispatcher now opens each (`proof_record_pr.open_left`) from
 `_finished_on_branch` and refuses the card `BRANCH_OPENED`, posting nothing
 on it — the pull request's `opened` event starts the critic. A second pass
 reads `kept-open`; a closed unmerged pull request is reopened; the body is
-rebuilt through `proof_pr_body.refresh` and the name guard; not live it is
-`would: open`; a refused create is the pass's failure and is tried again.
+the record's, through `proof_pr_body.guarded` and the name guard, and goes in
+with the create (or onto a closed pull request before it is reopened), so no
+pull request is ever left open with a placeholder body; not live it is
+`would: open`; a refused write is the pass's failure, opens nothing, and is
+tried again.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_record_left_on_branch.py -v
 """
@@ -285,24 +288,34 @@ class BranchGitHub:
 
     def _write(self, args: list) -> str:
         """The three writes the opener makes, each recorded; `refuse` names
-        the ones GitHub refuses. An edit's body is read from its file."""
+        the ones GitHub refuses. A body GitHub accepted is kept in `bodies`,
+        and the body of each open pull request in `open_bodies()`."""
         verb = args[1]
-        if verb == "edit":
-            name = args[args.index("--body-file") + 1]
-            self.bodies.append(Path(name).read_text(encoding="utf-8"))
         self.writes.append(args)
         if verb in self.refuse:
             raise RuntimeError(f"gh pr {verb} failed rc=1: {self.refuse[verb]}")
+        body = args[args.index("--body") + 1] if "--body" in args else None
+        if body is not None:
+            self.bodies.append(body)
+        if verb == "edit":
+            for p in self.pulls:
+                if str(p["number"]) == args[2]:
+                    p["body"] = body
         if verb == "create":
             assert args[args.index("--head") + 1] == self.branch, args
             number = 99 + len(self.pulls)
-            self.pulls.append({"number": number, "state": "OPEN", "mergedAt": None})
+            self.pulls.append({"number": number, "state": "OPEN", "mergedAt": None,
+                               "body": body})
             return f"https://github.com/{REPO}/pull/{number}\n"
         if verb == "reopen":
             for p in self.pulls:
                 if str(p["number"]) == args[2]:
                     p["state"] = "OPEN"
         return ""
+
+    def open_bodies(self) -> list:
+        """The body of every open pull request on the branch."""
+        return [p.get("body") for p in self.pulls if p["state"] == "OPEN"]
 
     def created(self) -> list:
         return [w for w in self.writes if w[1] == "create"]
@@ -715,6 +728,13 @@ def opened_line(card: LeftCard, word: str) -> str:
         branch=branch_of(card.card), sha7=card.github.head[:7], word=word)
 
 
+def record_body(which: str) -> str:
+    """The body the record renders to, the name guard unset."""
+    import proof_pr_body
+    return proof_pr_body.render(which, proof_record_pr.CARD_URL.format(identifier=which),
+                                LEFT[which].text)
+
+
 def _title(card: LeftCard) -> str:
     return card.lane_read(card.lane)[0]["title"]
 
@@ -732,6 +752,7 @@ def test_the_two_records_can_merge_as_the_cards_have_them():
 @pytest.mark.parametrize("which", OPENS)
 def test_a_finished_runs_record_that_can_merge_is_opened_once_and_nothing_is_posted(
         monkeypatch, capsys, which):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
     card = LeftCard(monkeypatch, LEFT[which])
     count = len(card.thread)
     tally = card.sweep(READ_AT)
@@ -739,8 +760,9 @@ def test_a_finished_runs_record_that_can_merge_is_opened_once_and_nothing_is_pos
     (create,) = card.github.created()
     assert create[create.index("--head") + 1] == branch_of(which)
     assert create[create.index("--title") + 1] == f"PROOF record: {_title(card)}"
-    assert create[create.index("--body") + 1] == proof_record_pr._body(
-        which, proof_record_pr.CARD_URL.format(identifier=which))
+    # The record's body goes in with the create: never the placeholder.
+    assert create[create.index("--body") + 1] == record_body(which)
+    assert card.github.open_bodies() == [record_body(which)]
     # Nothing on the card: no comment, no hold, no note, no dispatch.
     assert card.fired == [] and len(card.thread) == count, card.bodies()[count:]
     assert card.comments == []
@@ -760,12 +782,15 @@ def test_a_finished_runs_record_that_can_merge_is_opened_once_and_nothing_is_pos
 
 
 def test_a_closed_unmerged_pull_request_is_reopened(monkeypatch, capsys):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
     card = LeftCard(monkeypatch, DRE_9117)
     card.github.pulls = [{"number": 41, "state": "CLOSED", "mergedAt": None}]
     count = len(card.thread)
     tally = card.sweep(READ_AT)
     out = capsys.readouterr().out
-    assert [w[:3] for w in card.github.writes if w[1] != "edit"] == [["pr", "reopen", "41"]]
+    # Its body is the record's before it is reopened.
+    assert [w[:3] for w in card.github.writes] == [["pr", "edit", "41"], ["pr", "reopen", "41"]]
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
     assert card.github.created() == []
     assert f"{proof_record_pr.TAG} reopened DRE-9117 — " in out, out
     assert opened_line(card, "reopened") in out
@@ -778,7 +803,7 @@ def test_a_refused_reopen_opens_one_new_pull_request(monkeypatch, capsys):
     card.github.refuse = {"reopen": "GraphQL: Could not open the pull request"}
     tally = card.sweep(READ_AT)
     out = capsys.readouterr().out
-    assert [w for w in card.github.pr_writes() if w != "edit"] == ["reopen", "create"]
+    assert card.github.pr_writes() == ["edit", "reopen", "create"]
     assert len(card.github.created()) == 1
     assert f"{proof_record_pr.TAG} opened DRE-8310 — " in out, out
     assert opened_line(card, "opened") in out
@@ -789,7 +814,7 @@ def test_a_merged_pull_request_is_never_reopened(monkeypatch, capsys):
     card = LeftCard(monkeypatch, DRE_9117)
     card.github.pulls = [{"number": 41, "state": "MERGED", "mergedAt": "2026-11-30T10:00:00Z"}]
     card.sweep(READ_AT)
-    assert [w for w in card.github.pr_writes() if w != "edit"] == ["create"]
+    assert card.github.pr_writes() == ["create"]
 
 
 def _roster_read(monkeypatch) -> list:
@@ -815,8 +840,9 @@ def test_the_body_is_rebuilt_from_the_record_through_the_name_guard(
         card.github.pulls = [{"number": 41, "state": "CLOSED", "mergedAt": None}]
     card.sweep(READ_AT)
     out = capsys.readouterr().out
-    assert card.github.pr_writes()[-1] == "edit"
+    assert card.github.pr_writes() == (["create"] if word == "opened" else ["edit", "reopen"])
     (body,) = card.github.bodies
+    assert card.github.open_bodies() == [body]
     assert "**Status: proving**" in body and "| routingPolicy answers groupError null |" in body
     assert body.endswith("<!-- through the seam -->\n")
     assert "a roster" in seen
@@ -848,6 +874,7 @@ def test_not_live_it_would_open_and_writes_nothing(monkeypatch, capsys, which):
 
 
 def test_a_refused_create_is_the_passes_failure_and_is_tried_again(monkeypatch, capsys):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
     card = LeftCard(monkeypatch, DRE_9117)
     card.github.refuse = {"create": "HTTP 502: Bad Gateway"}
     count = len(card.thread)
@@ -863,6 +890,62 @@ def test_a_refused_create_is_the_passes_failure_and_is_tried_again(monkeypatch, 
     out = capsys.readouterr().out
     assert len(card.github.pulls) == 1 and tally.failures == []
     assert opened_line(card, "opened") in out
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
+
+
+def _roster_unreadable(monkeypatch) -> None:
+    import name_roster
+    monkeypatch.setenv("NAME_GUARD_LIVE", "true")
+
+    def unreadable(**kw):
+        raise name_roster.RosterUnreadable("HTTP 403: Resource not accessible")
+    monkeypatch.setattr(name_roster, "read", unreadable)
+
+
+#: Every way the record's body may fail to land (DRE-9603, the critic's
+#: finding on #1593): GitHub refuses the create, or the body write before a
+#: reopen, or the name guard cannot read its roster. Each opens nothing, so
+#: no pull request is ever open with the placeholder `_body`, and the next
+#: pass, GitHub healthy, opens it with the record's body.
+REFUSED = {
+    "create": ([], {"create": "HTTP 502: Bad Gateway"}, "502"),
+    "edit": ([{"number": 41, "state": "CLOSED", "mergedAt": None}],
+             {"edit": "HTTP 502: Bad Gateway"}, "502"),
+    "roster": ([], {}, "roster unreadable"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_a_body_that_does_not_land_leaves_nothing_open_and_the_next_pass_lands_it(
+        monkeypatch, capsys, case):
+    pulls, refuse, said = REFUSED[case]
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    if case == "roster":
+        _roster_unreadable(monkeypatch)
+    card = LeftCard(monkeypatch, DRE_9117)
+    card.github.pulls = [dict(p) for p in pulls]
+    card.github.refuse = dict(refuse)
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    capsys.readouterr()
+    assert card.github.open_bodies() == []
+    assert "reopen" not in card.github.pr_writes()
+    (failure,) = tally.failures
+    assert "DRE-9117" in failure and said in failure, failure
+    assert len(card.thread) == count
+
+    # The next pass, GitHub and the roster healthy: the pull request opens
+    # with the record's body, and the alarm is clear because the work is.
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    card.github.refuse = {}
+    tally = card.sweep(READ_AT + timedelta(minutes=15))
+    out = capsys.readouterr().out
+    assert tally.failures == []
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
+    assert f"{proof_record_pr.TAG} " in out
+    placeholder = proof_record_pr._body("DRE-9117", proof_record_pr.CARD_URL.format(
+        identifier="DRE-9117"))
+    assert placeholder not in card.github.bodies
 
 
 BLOCKING = {
@@ -914,9 +997,9 @@ def test_open_left_names_the_contract(capsys):
         "opened", "reopened", "kept-open")
     gh = BranchGitHub(DRE_9117)
     url = proof_record_pr.CARD_URL.format(identifier="DRE-9117")
-    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group",
+    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group", DRE_9117.text,
                                      live=True, gh=gh.cli) == "opened"
-    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group",
+    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group", DRE_9117.text,
                                      live=True, gh=gh.cli) == "kept-open"
     assert len(gh.created()) == 1
     out = capsys.readouterr().out
