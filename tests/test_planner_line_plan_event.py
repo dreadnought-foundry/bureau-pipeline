@@ -206,6 +206,13 @@ ROUTED_SITES = {
 EPIC_START_SITES = {
     ("reconcile.py", "_redispatch_epic_start"),
 }
+# Asks for a fresh plan run for a card in Planning that has none (DRE-9492:
+# the sweep's one restart of a plan run that never started), so it pins
+# PLAN_EVENT too — a one-off-looking card with no shape stamp is still owed a
+# plan, never a build.
+PLAN_RESTART_SITES = {
+    ("reconcile.py", "_dispatch_fresh_plan_run"),
+}
 
 
 def _fire_calls() -> list[tuple[str, str, ast.Call]]:
@@ -233,7 +240,7 @@ def _fire_calls() -> list[tuple[str, str, ast.Call]]:
 def test_every_fire_call_site_is_classified():
     sites = {(name, fn) for name, fn, _ in _fire_calls()}
     assert sites == (LABEL_RULE_SITES | ROUTED_SITES
-                     | EPIC_START_SITES | BUILD_SITES), (
+                     | EPIC_START_SITES | PLAN_RESTART_SITES | BUILD_SITES), (
         "a plan_run.fire call site was added or moved — say whether it asks "
         "for a plan (it must pass event=plan_run.PLAN_EVENT) or keeps "
         f"the label rule: {sorted(sites)}")
@@ -242,7 +249,7 @@ def test_every_fire_call_site_is_classified():
 def test_no_plan_call_site_can_produce_agent_execute():
     found = 0
     for name, fn, node in _fire_calls():
-        if (name, fn) not in EPIC_START_SITES:
+        if (name, fn) not in EPIC_START_SITES | PLAN_RESTART_SITES:
             continue
         found += 1
         event = [kw.value for kw in node.keywords if kw.arg == "event"]
@@ -251,7 +258,7 @@ def test_no_plan_call_site_can_produce_agent_execute():
         assert (isinstance(value, ast.Attribute) and value.attr == "PLAN_EVENT"
                 and isinstance(value.value, ast.Name) and value.value.id == "plan_run"), (
             f"{name}:{fn} must pass event=plan_run.PLAN_EVENT, not {ast.unparse(value)}")
-    assert found == len(EPIC_START_SITES)
+    assert found == len(EPIC_START_SITES | PLAN_RESTART_SITES)
     assert plan_run.PLAN_EVENT == "agent-plan"
 
 
