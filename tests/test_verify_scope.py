@@ -390,7 +390,8 @@ class TheChangedFilesReadGoesOutOnTheReadPool(unittest.TestCase):
     while its hour was empty — `HTTP 403: API rate limit exceeded for
     installation ID 123249480` — and a sweep six minutes earlier read the
     spares at 5,334 / 5,494 / 4,466. The read now goes out on a read-pool
-    token, and the boot token is its fallback when that mint fails."""
+    token, and the boot token is its fallback when that mint fails — and
+    its last try when the read-pool slot is refused."""
 
     @staticmethod
     def _steps() -> list[dict]:
@@ -440,6 +441,47 @@ class TheChangedFilesReadGoesOutOnTheReadPool(unittest.TestCase):
                 self.assertEqual(expr, "!inputs.shadow")
                 self.assertFalse(self._decide(expr, {"inputs": {"shadow": True}}))
                 self.assertTrue(self._decide(expr, {"inputs": {"shadow": False}}))
+
+    def test_the_scope_read_carries_the_boot_token_for_its_last_try(self):
+        self.assertEqual(_scope_step()["env"]["BOOT_TOKEN"], "${{ steps.app.outputs.token }}")
+
+    # The stub answers only on the boot token: a read-pool slot the selector
+    # read as healthy and GitHub then refused on every call.
+    _BOOT_ONLY = ('if [ "$GH_TOKEN" = ghs_boot ]; then cat "$LISTING"; exit 0; fi\n'
+                  f'echo "{GH_REFUSED}" >&2\nexit 1\n')
+
+    def _read(self, gh_script: str, *, gh_token: str, boot_token: str) -> dict:
+        return TheWorkflowStepRunsTheRealGate._exec(
+            MULTI_SYSTEM_FILES, gh_script=gh_script,
+            extra_env={"VERIFY_DIFF_READ_WAIT": "0",
+                       "GH_TOKEN": gh_token, "BOOT_TOKEN": boot_token})
+
+    def test_a_refused_read_pool_slot_is_read_once_more_on_the_boot_token(self):
+        # Slot 1 is held back from the read pick, so it is the one bucket the
+        # three tries never touched; one more try there decides the scope.
+        got = self._read(self._BOOT_ONLY, gh_token="ghs_read", boot_token="ghs_boot")
+        self.assertEqual(got["code"], 0, got["output"])
+        self.assertEqual(got["outputs"].get("in_scope"), "true", got["output"])
+        self.assertNotIn("read_failed", got["outputs"])
+        self.assertEqual(got["calls"], 4)
+
+    def test_both_tokens_refused_still_fails_the_read_with_the_pinned_line(self):
+        got = self._read(f'echo "{GH_REFUSED}" >&2\nexit 1\n',
+                         gh_token="ghs_read", boot_token="ghs_boot")
+        self.assertNotEqual(got["code"], 0, got["output"])
+        self.assertEqual(got["outputs"].get("read_failed"), "true", got["outputs"])
+        self.assertNotIn("in_scope", got["outputs"])
+        self.assertIn(SCOPE_READ_ERROR.replace("$PR", "1"), got["output"])
+        self.assertIn(GH_REFUSED, got["output"])
+        self.assertEqual(got["calls"], 4)
+
+    def test_the_boot_token_is_not_asked_a_fourth_time_when_it_was_the_reader(self):
+        # The read mint failed (or was skipped), so the three tries were
+        # already on the boot token: a drained main bot is not asked again.
+        got = self._read(f'echo "{GH_REFUSED}" >&2\nexit 1\n',
+                         gh_token="ghs_boot", boot_token="ghs_boot")
+        self.assertEqual(got["outputs"].get("read_failed"), "true", got["outputs"])
+        self.assertEqual(got["calls"], 3)
 
     def test_a_shadow_replay_still_lists_the_compare_and_calls_no_gh(self):
         step = _scope_step()

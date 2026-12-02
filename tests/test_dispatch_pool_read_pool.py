@@ -30,9 +30,11 @@ WHAT THIS SUITE PINS.
     (default `PROBE_SAMPLES` = 2): any refused sample marks the slot refused,
     otherwise the SMALLEST `x-ratelimit-remaining` is the reading.
   * The flag is set on the three selector sites whose token only ever reads,
-    and the check that it is nowhere else is DISCOVERED from the workflows —
-    a site whose pool pick also feeds a write-capable mint fails this suite if
-    it carries the flag, whatever anybody remembers about it.
+    and on Verify's separate read pick. The check that it is nowhere else
+    reads EVERY pick in every consumer, whatever its id, against a named map,
+    and a pick that also feeds a write-capable mint fails this suite if it
+    carries the flag — DISCOVERED from the workflows, whatever anybody
+    remembers about it.
 
 THE SEVEN READER-MINT SITES, in or out:
 
@@ -546,6 +548,16 @@ class TheSevenSitesTest(unittest.TestCase):
                     f"{'set' if flagged(name) else 'unset'} and should not be",
                 )
 
+    def test_every_flagged_pick_in_every_consumer_is_named_here(self):
+        # Every pick, whatever its id: a flagged pick added under a new id in
+        # any consumer fails here until it is named.
+        expected = {name: [] for name in CONSUMERS}
+        expected.update({name: ["pool"] for name in READ_ONLY_SITES})
+        expected["verify.yml"] = ["read_pool"]
+        got = {name: sorted(str(p.get("id")) for p in selectors(name) if is_flagged(p))
+               for name in CONSUMERS}
+        self.assertEqual(got, expected)
+
     def test_the_flag_is_set_on_the_selector_step_and_nowhere_else(self):
         for name in READ_ONLY_SITES:
             with self.subTest(workflow=name):
@@ -593,9 +605,10 @@ class TheSevenSitesTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertEqual(sorted(pool_fed_mints(name)), expected[name])
 
-    def test_the_four_excluded_sites_are_excluded_for_the_reason_the_card_gives(self):
-        # verify and red-main-repair have no separate reading step at all:
-        # the pick IS the worker token.
+    def test_the_four_excluded_worker_picks_are_excluded_for_the_reason_the_card_gives(self):
+        # verify's and red-main-repair's worker pick IS the worker token.
+        # verify's separate read pick is covered by
+        # test_verifys_read_pick_is_flagged_and_its_worker_pick_is_not.
         for name in ("verify.yml", "red-main-repair.yml"):
             with self.subTest(workflow=name):
                 self.assertEqual(sorted(pool_fed_mints(name)), ["worker"])

@@ -375,6 +375,12 @@ class VerifyReadsTheChangedFilesOnTheReadPoolTest(unittest.TestCase):
         self.assertNotIn("scope gate", boot)
         self.assertNotIn("must not spend", raw)
         self.assertNotIn("pool it will never use", raw)
+        # ...and the block above the first probe says what it does spend.
+        above = raw.split("      - name: Mint pool probe token (2)", 1)[0]
+        block = above.rsplit("\n\n", 1)[-1]
+        flat = re.sub(r"\s*\n\s*#\s*", " ", block)
+        self.assertIn("PROBE_SAMPLES", flat)
+        self.assertIn("every live run, in scope or not", flat)
 
     def test_the_pool_scripts_docstring_names_verifys_read_pick(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "scripts",
