@@ -103,11 +103,18 @@ def is_our_dispatch(run) -> bool:
     """True for a run that a `DISPATCH_EVENT` dispatch produced.
 
     GitHub titles a `repository_dispatch` run with its type, so that is the
-    only place the type survives on the record. A record with no title at all
-    is accepted rather than dropped: the listing is already scoped to the
-    trigger event, and a missing field is not evidence of another type.
+    only place the type survives on the record. The trigger event is read
+    off the record too, never asked of GitHub as `?event=`: on 2026-12-02
+    that filtered page trailed the workflow's own run list by more than the
+    whole wait budget, and two harness runs on main timed out with their run
+    in plain sight (DRE-9566). A record missing either field is accepted
+    rather than dropped — a missing field is not evidence of another trigger
+    or another type.
     """
     if not isinstance(run, dict):
+        return False
+    event = run.get("event")
+    if event is not None and event != TRIGGER_EVENT:
         return False
     title = run.get("display_title")
     return title is None or title == DISPATCH_EVENT
@@ -180,15 +187,14 @@ class AgentTaskParses(framework.Scenario):
     def workflow_runs(self, ctx) -> list:
         """This workflow's runs that OUR kind of dispatch produced.
 
-        Listed by the trigger event GitHub records (`repository_dispatch`),
-        then narrowed to the dispatch type by `display_title` — the stub
+        Listed unfiltered, then narrowed on each record to the trigger event
+        GitHub records (`repository_dispatch`) and the dispatch type by
+        `display_title` (`is_our_dispatch`, DRE-9566) — the stub
         fires on `agent-execute` only, but a run of another type would still
         list here if the stub ever grew a second `types:` entry.
         """
         try:
-            runs = ctx.gh.list_workflow_runs_for(
-                ctx.repo, WORKFLOW_FILE, event=TRIGGER_EVENT
-            )
+            runs = ctx.gh.list_workflow_runs_for(ctx.repo, WORKFLOW_FILE)
         except GitHubError as e:
             if e.status == 404:
                 raise ScenarioFailure(
