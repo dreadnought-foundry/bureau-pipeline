@@ -60,6 +60,9 @@ def fix_job_env(monkeypatch, door, issuer) -> None:
 def test_a_fresh_door_answers_the_same_labels_and_comments(linear, monkeypatch, capsys):
     from_linear = hold._read_card(CARD)
     assert len(linear.sent) == 1, "the baseline is today's one Linear read"
+    # The baseline sets no `BUREAU_READ`, so the door's copy names it (DRE-9312).
+    (unset,) = fallback_lines(capsys.readouterr().err)
+    assert "reason=mode-unset" in unset
     linear.sent.clear()
     with door_at(linear.path, at(JOB_START, 30)) as (door, issuer):
         fix_job_env(monkeypatch, door, issuer)
@@ -83,6 +86,8 @@ def test_with_the_door_off_it_is_todays_read(linear, monkeypatch):
         assert door.requests == []
     assert hold.HOLD_LABEL in labels
     assert len(linear.sent) == 1
+    # Today's read is the door's Linear copy (DRE-9312).
+    assert "number: {in: $numbers}" in linear.sent[0]
     assert "labels { nodes { name } }" in linear.sent[0]
 
 

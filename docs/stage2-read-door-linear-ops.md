@@ -71,7 +71,7 @@ card reads ask the door through `card_via_door` directly:
 `medic_retry.card_facts` (the retry gate and the diagnosis snapshot) and
 `hold._read_card` (`hold.py reason`, and a lift that reads the live stamp).
 Both read the same fifty-comment window as before and fall back to it on
-`None`. The tests are `tests/test_agent_runs_read_door.py`,
+`None`, through the door's Linear copy, `door_reads.linear_cards` (DRE-9312). The tests are `tests/test_agent_runs_read_door.py`,
 `tests/test_medic_card_facts_door.py` and `tests/test_hold_read_door.py`.
 
 A standalone workflow — one that runs in bureau-pipeline and checks out no
@@ -92,7 +92,7 @@ is the seam's idempotency check (`hygiene._receipts_on`) on a card the board
 does not carry or whose window is partial; `read` reads the board and
 `summary` the standing card's window off Linear, and `summary`'s comment asks
 the door only for the card's `id`, which never changes. `alarm_repair.read_card` asks `card_via_door(card, comments=50,
-relations=True)` first. Those runs read cards of every repo; a card the door
+relations=True)` first, and on `None` reads `door_reads.linear_cards` (DRE-9312). Those runs read cards of every repo; a card the door
 does not serve them reads Linear after one `read=cards reason=not-found` line.
 
 **Inside the Reconcile sweep nothing changes.** `reconcile.yml` sets no
@@ -389,3 +389,38 @@ rows left `config/linear-direct-reads.json` with the code:
 The two that never asked the door read the copy on a `linear-hold`, as
 `card_via_door` does: neither has a phase to skip. The review snapshot keeps
 its skip. The tests are `tests/test_planning_door_served_reads.py`.
+
+## The repair and medic paths' card reads (DRE-9312)
+
+Six more readers send Linear no read of their own; their rows left
+`config/linear-direct-reads.json` with the code:
+
+* `alarm_repair.read_card`, `hold._read_card` and `medic_retry.card_facts`
+  keep `card_via_door` as their door branch (above) and read their fallback
+  through `door_reads.linear_cards`;
+* alarm-repair.yml's `Assemble the alarm's context` step reads the card's
+  description through `door_reads.cards([card], max_age=None, comments=1)`; its thread
+  read, `linear_ops.comment_records`, is unchanged;
+* `triage_repair._lineage` reads through `door_reads.cards` at the step's own
+  `BUREAU_READ_CARD_MAX_AGE`, held to the card's floor;
+* `repair_card.read_card` (`_CloseOps`, `repair_card.py close-superseded`)
+  reads through `door_reads.cards` at the max-age Red-Main Repair's `Report`
+  step hands that one command. The step's `env:` names the door's settings
+  `DOOR_READ`, `DOOR_READ_AUDIENCE` and `DOOR_PIPELINE_REF`, which no script
+  reads, and the command is prefixed `BUREAU_READ="$DOOR_READ"
+  BUREAU_READ_AUDIENCE="$DOOR_READ_AUDIENCE"
+  BUREAU_PIPELINE_REF="$DOOR_PIPELINE_REF" BUREAU_READ_CARD_MAX_AGE=300`, the
+  way groomer.yml's `Groom` step hands `targets` its own, so no other command
+  in the step changes how it reads.
+  The step's shell is `scripts/repair_report.sh`, moved out of the workflow
+  with `step_shell.py move` when these lines took it past the run-block
+  ceiling. No `BUREAU_READ_CARD_SEEN_AFTER` floor is handed: a card missing
+  from the door's snapshot falls to the Linear copy, and a stale lane is
+  refused by the cancel itself.
+
+None of the six has a phase to skip, so each reads the copy on a
+`linear-hold`, as `card_via_door` does. Five rows stay as DRE-9306 sorted
+them: `operator_agent_apply.blockers`, `operator_do.read_card`,
+`operator_agent_apply._linear_card` and `repair_card.repair_cards` are kept,
+and `merge_sweep_gate.decide` waits for the console to serve a card's
+children by identifier. The tests are `tests/test_repair_door_served_reads.py`.

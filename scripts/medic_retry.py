@@ -1069,25 +1069,22 @@ def card_facts(identifier: str, *, detail: bool = False) -> dict:
     the same fifty-comment window, under the job's
     `BUREAU_READ_CARD_SEEN_AFTER` — the failed run's end, so a park the run
     posted seconds before it ended is never missing from the answer. Its node
-    carries every field read below, in Linear's shape. On None this is
-    today's one Linear read.
+    carries every field read below, in Linear's shape. On None this is one
+    read of the door's Linear copy, `door_reads.linear_cards` (DRE-9312),
+    whose node is the door's own shape, title and description included.
 
     Imported locally so the decision core above stays importable (and testable)
     with no Linear key and no network.
     """
+    import door_reads  # local: only this function needs the Linear seam
     import linear_ops  # local: only this function needs the Linear seam
 
     served = linear_ops.card_via_door(identifier, comments=linear_ops.COMMENT_WINDOW)
     if served is not None:
         data = served[0]
     else:
-        data = linear_ops.gql(
-            """query($id: String!) { issue(id: $id) {
-                 %sstate { name } labels { nodes { name } }
-                 %s } }""" % ("title description " if detail else "",
-                              linear_ops.COMMENT_WINDOW_GQL),
-            {"id": identifier},
-        )["issue"] or {}
+        found = door_reads.linear_cards([identifier], comments=linear_ops.COMMENT_WINDOW)
+        data = found[0] if found else {}
     facts = {
         "state": (data.get("state") or {}).get("name") or "",
         "labels": [

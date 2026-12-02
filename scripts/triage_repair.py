@@ -227,6 +227,8 @@ from datetime import UTC, datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answer_into_card  # noqa: E402
 import board_snapshot  # noqa: E402
+import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import hold  # noqa: E402
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
@@ -1032,16 +1034,22 @@ def _sibling_files(directory: str | None) -> list[tuple[str, str]]:
     return [(name, _read(directory, name)) for _n, name in found]
 
 
-_LINEAGE_QUERY = """query($id: String!) { issue(id: $id) {
-     labels { nodes { name } }
-     parent { identifier state { name } }
-   } }"""
-
-
 def _lineage(card: str) -> dict:
     """The card's labels, and its parent with the parent's lane — the facts
-    that decide the seam a sibling is filed through. One read."""
-    issue = (linear_ops.gql(_LINEAGE_QUERY, {"id": card}) or {}).get("issue") or {}
+    that decide the seam a sibling is filed through. One read.
+
+    Off the read door first (DRE-9312), at the step's own
+    `BUREAU_READ_CARD_MAX_AGE` and held to the card's floor, so the repair's
+    own claim is never read stale; else the door's Linear copy,
+    `door_reads.linear_cards`. A `linear-hold` reads the copy too, as
+    `card_via_door` does: the split has no phase to skip."""
+    try:
+        found = door_reads.cards([card], max_age=None, comments=1)
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: {card} unknown ({held.reason}) — read from Linear: "
+              "the split has no phase to skip", file=sys.stderr)
+        found = door_reads.linear_cards([card], comments=1)
+    issue = found[0] if found else {}
     parent = issue.get("parent") or {}
     return {"labels": _labels(issue),
             "parent": parent.get("identifier") or "",

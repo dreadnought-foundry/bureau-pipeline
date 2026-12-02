@@ -53,7 +53,8 @@ SLUG = "atlas"
 
 
 def _doc() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text())
+    # The `Report` step's shell lives in scripts/repair_report.sh (DRE-9312).
+    return yaml.safe_load(step_shell.workflow_source(WORKFLOW))
 
 
 def _steps(job: str) -> list[dict]:

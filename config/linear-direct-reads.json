@@ -2,18 +2,6 @@
   "schema": "linear-direct-reads/1",
   "reads": [
     {
-      "caller": "alarm-repair.yml#repair/Assemble the alarm's context",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "alarm_repair.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "answer_into_card._read_description",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the description it then rewrites.",
@@ -260,12 +248,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "hold._read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "hygiene.linear",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a card's forward relations. Its two viewer reads, hygiene_green_light.pipeline_user and hygiene_triage's pipeline_user, stay on Linear under DRE-9172 when the rest moves. A new caller of this function is not a new read site.",
@@ -408,12 +390,6 @@
       "class": "kept",
       "reason": "It stays on Linear (DRE-8898): authorship is judged against this process's own key, and the door's viewer is the console's. Kept on Linear by name: only Linear can say who a key is, and the console's store holds the console's own key, never this process's, so the pipeline tells its own comments from everyone else's by asking Linear, at most once per key. A new caller of this function is not a new read site.",
       "card": "DRE-9172"
-    },
-    {
-      "caller": "medic_retry.card_facts",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "merge_sweep_gate.decide",
@@ -680,12 +656,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "repair_card.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "repair_card.repair_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `repair_card.py settle`, and the sweep hands `settle` its own board (`reconcile._RepairSettleOps`).",
@@ -726,12 +696,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "triage_repair._lineage",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "validate_card.cmd_check_children",

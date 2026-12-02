@@ -49,7 +49,9 @@ def src(workflow: str) -> str:
 
 
 def doc(workflow: str) -> dict:
-    return yaml.safe_load(src(workflow))
+    # Read through any step's delegation to scripts/<name>.sh, so a step whose
+    # shell moved out (the `Report` step, DRE-9312) is read as it runs.
+    return yaml.safe_load(step_shell.workflow_source(os.path.join(WF_DIR, workflow)))
 
 
 def _on(d: dict) -> dict:

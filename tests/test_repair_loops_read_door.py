@@ -44,6 +44,7 @@ sys.path.insert(0, str(TESTS))
 
 import alarm_repair  # noqa: E402
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import hold  # noqa: E402
 import hygiene  # noqa: E402
 import linear_ops  # noqa: E402
@@ -639,7 +640,9 @@ def test_alarm_apply_reads_linear_when_the_door_is_older_than_the_claim(
     assert [o["outcome"] for o in outcomes if o] == [alarm_repair.STARTED,
                                                      alarm_repair.DIAGNOSED]
     by_caller = callers(proc.stderr)
-    assert by_caller.get("door_reads.linear_cards") == 1, by_caller
+    # The thread and the card, each through the door's Linear copy (DRE-9312).
+    assert by_caller.get("door_reads.linear_cards") == 2, by_caller
+    assert "alarm_repair.read_card" not in by_caller, by_caller
     lines = fallback_lines(proc.stderr)
     assert lines and all("read=cards reason=older-than-needed" in ln for ln in lines), lines
 
@@ -821,6 +824,12 @@ def _case(board: LinearBoard, case: str, ident: str = "DRE-7") -> None:
               relations_partial=partial)
 
 
+#: The one Linear read `alarm_repair.read_card` makes when the door does not
+#: answer: the door's Linear copy, its card with fifty comments and its
+#: relations (DRE-9312).
+_COPY_QUERY = door_reads._CARDS_QUERY % door_reads._card_selection(50, True)
+
+
 def _decided(issue: dict) -> dict:
     alert = {"kind": KIND, "severity": "WARN", "title": "t", "raised_at": LONG_AGO}
     row = alarm_repair._record(alert, "DRE-7", alarm_repair.REPAIR, "why", issue, [])
@@ -830,8 +839,7 @@ def _decided(issue: dict) -> dict:
 @pytest.mark.parametrize("case", sorted(CARD_CASES))
 def test_read_card_off_the_door_decides_as_linears_answer_does(case, door, linear):
     _case(linear, case)
-    from_linear = alarm_repair.linear_ops.gql(alarm_repair._CARD_QUERY,
-                                              {"id": "DRE-7"})["issue"]
+    (from_linear,) = door_reads.linear_cards(["DRE-7"], comments=50, relations=True)
     door.world = linear.door_world()
     linear.clear_sent()
     issue = alarm_repair.read_card("DRE-7")
@@ -865,7 +873,7 @@ def test_an_unknown_door_reads_linear_once_and_says_so(door, linear, capsys):
     door.routes["/cards"] = door.unknown("stale")
     issue = alarm_repair.read_card("DRE-7")
     assert issue["identifier"] == "DRE-7"
-    assert linear.sent() == [alarm_repair._CARD_QUERY]
+    assert linear.sent() == [_COPY_QUERY]
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=stale" in line
 
@@ -883,7 +891,7 @@ def test_a_card_the_door_does_not_serve_reads_linear_and_the_door_stays(door, li
     linear.clear_sent()
     issue = alarm_repair.read_card("DRE-7")
     assert issue["identifier"] == "DRE-7"
-    assert linear.sent() == [alarm_repair._CARD_QUERY]
+    assert linear.sent() == [_COPY_QUERY]
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards reason=not-found" in line
     linear.clear_sent()
