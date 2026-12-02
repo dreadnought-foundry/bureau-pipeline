@@ -14780,12 +14780,26 @@ def settle_dependabot_takeovers() -> None:
       * a takeover MERGED and the dependabot pull request already closed or
         merged → nothing, and no Linear read.
       * no merged takeover and the dependabot pull request OPEN → nothing.
-      * Ending B — no merged takeover and the dependabot pull request closed
-        or merged → `_settle_takeover_card`.
+      * Ending B — no merged takeover and the dependabot pull request read
+        as CLOSED or MERGED → `_settle_takeover_card`. A state the listing
+        does not spell as one of the three writes nothing.
 
-    A closed pull request whose card is already terminal still costs its head
-    search and one card read each sweep while it stays in the listing's
-    window — bounded by the window's 30 — and writes nothing.
+    A closed pull request whose takeover never merged costs its head search
+    and Linear reads each sweep while it stays in the listing's window —
+    bounded by the window's 30. Its card, read fresh, is one read when the
+    card is terminal and two when it is live (the `count_comments` read-back
+    of the overtaken note); the cancel itself adds one more, because
+    `cmd_state` to a terminal lane reads the card again and the fresh read
+    filled no memo.
+
+    The threads come off `gh pr list --json comments`, which gh cuts at its
+    page; this listing does not read long threads whole as `_open_pr_listing`
+    does (DRE-7510), and neither does `_dependabot_takeover_listing`. A
+    Dependabot thread past the page can hide the superseded note; while that
+    pull request is still OPEN (its close refused), Ending A posts the note
+    once more, and once it is CLOSED nothing is written, so the cost is a
+    repeated note. A hidden receipt hides the pull request from this step,
+    which then writes nothing for it.
 
     Fleet repos only, as the filer. A failed head search writes nothing for
     that pull request; it, a refused close, comment or state write are
@@ -14834,8 +14848,12 @@ def settle_dependabot_takeovers() -> None:
             if _post_pr_note(number, dependabot_takeover.superseded_note(merged_url)):
                 _pr_state_write(number, "close")
             continue
-        if state == "OPEN":
-            continue  # the takeover is still to merge; nothing is closed before it does
+        if state not in ("CLOSED", "MERGED"):
+            # OPEN: the takeover is still to merge, and nothing is closed
+            # before it does. Anything else is a state this step cannot read,
+            # and the branch below writes a terminal lane, so it fires only
+            # on a state read as finished.
+            continue
         has_open_pr = any((h.get("state") or "").upper() == "OPEN" for h in heads)
         try:
             _settle_takeover_card(card, url, state, has_open_pr)

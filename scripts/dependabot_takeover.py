@@ -301,7 +301,9 @@ OVERTAKEN_MARKER = "🔀 takeover-overtaken:"
 #: The lanes a takeover card waits in before any agent starts it: filed into
 #: Planning, waiting in Green Light on a question, or queued behind the
 #: sweep's promotion. A card read in one of them, with no open pull request,
-#: is canceled when its Dependabot pull request goes first.
+#: is canceled when its Dependabot pull request goes first. This is the
+#: `Canceled` lane's eighth class in `config/lane-contract.json`, which names
+#: each lane here — a lane added to the tuple is declared there first.
 TAKEOVER_CANCEL_LANES = ("Intake", "Planning", "Green Light", "Triage") + QUEUE_LANES
 
 
