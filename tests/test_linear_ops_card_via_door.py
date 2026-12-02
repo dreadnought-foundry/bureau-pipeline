@@ -638,7 +638,7 @@ def test_the_comment_command_names_its_pre_read_when_the_door_cannot_answer(tmp_
     assert proc.returncode == 0, proc.stderr
     assert _sent_like(sent, [TARGET_QUERY, "commentCreate"]), sent
     (line,) = [ln for ln in proc.stderr.splitlines() if ln.startswith("linear-read:")]
-    assert "site=door_reads.linear_cards " in line
+    assert "site=linear_ops.comment " in line
     assert line.endswith("caller=door_reads.linear_cards")
 
 

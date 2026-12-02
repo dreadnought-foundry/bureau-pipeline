@@ -489,7 +489,7 @@ def comment_count(identifier: str) -> int | None:
 
     try:
         nodes = door_reads.cards([identifier], max_age=bureau_read.BOARD_MAX_AGE,
-                                 comments="all")
+                                 comments="all", lops=sys.modules[__name__])
         if not nodes:
             raise LinearError("no such card")
         thread = nodes[0].get("comments") or {}
@@ -2307,8 +2307,8 @@ def _linear_state_list(team_id: str | None, team_key: str | None,
         # door itself was asked first, by `state_id_and_type`.
         import door_reads
 
-        _workflow_states[slot] = door_reads.linear_workflow_states(team_id=team_id,
-                                                                   team_key=team_key)
+        _workflow_states[slot] = door_reads.linear_workflow_states(
+            team_id=team_id, team_key=team_key, lops=sys.modules[__name__])
     return _workflow_states[slot]
 
 
@@ -2448,11 +2448,12 @@ def _redispatch_in_place(identifier: str) -> bool:
     import door_reads
 
     try:
-        found = door_reads.cards([identifier], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE)
+        found = door_reads.cards([identifier], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE,
+                                 lops=sys.modules[__name__])
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
               "a card read has no phase to skip", file=sys.stderr)
-        found = door_reads.linear_cards([identifier])
+        found = door_reads.linear_cards([identifier], lops=sys.modules[__name__])
     card = found[0] if found else None
     if not card:
         print(f"ERROR: {identifier} could not be read, so its build was not re-dispatched")
@@ -3143,7 +3144,7 @@ def _comment_target(identifier: str) -> str:
     served = card_via_door(identifier, comments=1, floor=False)
     if served is not None and served[0].get("id"):
         return served[0]["id"]
-    found = door_reads.linear_cards([identifier], comments=1)
+    found = door_reads.linear_cards([identifier], comments=1, lops=sys.modules[__name__])
     issue = found[0] if found else {}
     if not issue.get("id"):
         raise LinearError(f"comment: Linear has no card {identifier!r}")
@@ -5336,7 +5337,8 @@ def _fetch_thread(identifier: str, *, whole: bool = False,
         if nodes is not None:
             return nodes, None
     found = door_reads.linear_cards(
-        [identifier], comments="all" if whole or _pass["open"] else COMMENT_WINDOW)
+        [identifier], comments="all" if whole or _pass["open"] else COMMENT_WINDOW,
+        lops=sys.modules[__name__])
     return window_nodes((found[0] if found else {}).get("comments")), None
 
 
@@ -5860,7 +5862,7 @@ def cmd_description(identifier: str) -> None:
     if served is not None:
         sys.stdout.write(served[0].get("description") or "")
         return
-    found = door_reads.linear_cards([identifier], comments=1)
+    found = door_reads.linear_cards([identifier], comments=1, lops=sys.modules[__name__])
     sys.stdout.write((found[0] if found else {}).get("description") or "")
 
 

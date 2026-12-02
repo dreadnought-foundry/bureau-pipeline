@@ -414,11 +414,11 @@ def test_a_comment_run_from_bash_names_the_command_as_its_site():
     assert "commented on DRE-1" in proc.stdout
     lines = proc.stderr.splitlines()
     (read,) = _reads(lines)
-    # The comment's pre-read is the read door's Linear copy since DRE-9310:
-    # the first frame outside linear_ops.py is that copy, so it is both the
-    # site and the caller.
+    # The comment's pre-read is the read door's Linear copy since DRE-9310,
+    # sent through this process's own `linear_ops`: the command is the site,
+    # and the copy the caller.
     assert (read["site"], read["caller"], read["count"]) == (
-        "door_reads.linear_cards", "door_reads.linear_cards", "1")
+        "linear_ops.comment", "door_reads.linear_cards", "1")
     assert read["reader"] == "local / - / linear_ops.py"
     assert any(ln.startswith("linear-calls: 2 request(s)") for ln in lines)
 
