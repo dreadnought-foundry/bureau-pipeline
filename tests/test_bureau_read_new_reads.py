@@ -224,6 +224,29 @@ def test_lane_history_first_defaults_to_50(monkeypatch):
     assert door.requests[0]["query"]["first"] == "50"
 
 
+def test_lane_history_asks_a_duplicate_id_once_so_the_answer_can_be_shorter(monkeypatch):
+    """Duplicates are dropped, case-insensitively, before the ask: one node per
+    DISTINCT card, in the order each was first named — not one per entry."""
+    with FakeIssuer() as issuer, _door() as door:
+        _point(monkeypatch, door, issuer)
+        read = bureau_read.lane_history(["DRE-1", "dre-1", "DRE-5", "DRE-1"],
+                                        max_age=120)
+    assert [n["identifier"] for n in read.nodes] == ["DRE-1", "DRE-5"]
+    (asked,) = door.requests
+    assert asked["query"]["ids"] == "DRE-1,DRE-5"
+
+
+def test_lane_history_bounds_distinct_ids_not_entries(monkeypatch):
+    """51 entries naming 50 distinct cards is within the bound."""
+    fifty = [f"DRE-{i}" for i in range(1, 51)]
+    with FakeIssuer() as issuer, _door() as door:
+        door.routes["/lane-history"] = (200, door.envelope(
+            [lane_history_node(i) for i in fifty]))
+        _point(monkeypatch, door, issuer)
+        read = bureau_read.lane_history(fifty + ["DRE-1"], max_age=120)
+    assert len(read.nodes) == 50
+
+
 def test_lane_history_answering_other_ids_or_order_is_malformed(monkeypatch):
     with FakeIssuer() as issuer, _door() as door:
         door.routes["/lane-history"] = (200, door.envelope(
@@ -592,7 +615,15 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
     with FakeIssuer() as issuer, _door() as door:
         _point(monkeypatch, door, issuer)
         bureau_read.lane_history(["DRE-1"], max_age=120, first=1)
-        bureau_read.lane_history(["DRE-1"] * 50, max_age=120, first=250)
+        # Fifty DISTINCT identifiers: duplicates are asked once, so fifty
+        # copies of one id would test a single-id ask, not the upper edge.
+        fifty = [f"DRE-{i}" for i in range(1, 51)]
+        door.routes["/lane-history"] = (200, door.envelope(
+            [lane_history_node(i) for i in fifty]))
+        read = bureau_read.lane_history(fifty, max_age=120, first=250)
+        assert [n["identifier"] for n in read.nodes] == fifty
+        assert door.requests[-1]["query"]["ids"] == ",".join(fifty)
+        del door.routes["/lane-history"]
         bureau_read.children("DRE-1", max_age=120, comments=50)
         bureau_read.comment_search("x", since="2026-11-01T00:00:00-07:00", max_age=120)
     assert len(door.requests) == 4
