@@ -19,7 +19,9 @@ card across passes whose thread grows with every write. Its hold is the one
   * a record with a row that does not wait decided as DRE-8451 re-arms it,
     never refused (`tests/test_proof_dispatch_branch_rearm.py` has the rest);
   * a branch read that raised refused, nothing posted;
-  * a branch that is gone, then a head with no record, each told once;
+  * a branch that is gone, then a head with no record, each told once (a
+    branch that adds no single record is DRE-9598's, in
+    `tests/test_proof_record_left_on_branch.py`);
   * the spent-with-nothing-new shortcut over the branch's head;
   * a run that died, or never started, after an earlier run left the
     record: read past the record's hold to the re-run's rules, its run read
@@ -60,7 +62,9 @@ from test_proof_dispatch import (  # noqa: E402
 CARD = "DRE-8470"
 BRANCH = f"agent/{CARD}-proof-record"
 RECORD = "docs/proof-dre-8470.md"
-DESCRIPTION = f"Prove the Sunday report.\n\n**Files:** {RECORD}\n"
+#: No `**Files:**` line: the record is found from what its branch adds
+#: (DRE-9598), never from the card.
+DESCRIPTION = "Prove the Sunday report.\n"
 HEAD = "b7a9c3e" + "1" * 33
 NEW_HEAD = "d4e5f60" + "2" * 33
 PT = ZoneInfo("America/Los_Angeles")
@@ -120,6 +124,15 @@ class GitHub:
         self.reads.append(path)
         if self.fail is not None:
             raise self.fail
+        # The record is found from what the branch adds over the default
+        # branch (DRE-9598): the repository's read, then the compare.
+        if path == f"repos/{REPO}":
+            return {"full_name": REPO, "default_branch": "main"}
+        if path == f"repos/{REPO}/compare/main...{BRANCH}":
+            if not self.branch:
+                raise reconcile.ReconcileReadError(NOT_FOUND.format(path=path))
+            return {"files": [{"filename": RECORD, "status": "added"},
+                              {"filename": "scripts/report.py", "status": "modified"}]}
         if "/git/ref/heads/" in path:
             assert path == f"repos/{REPO}/git/ref/heads/{BRANCH}", path
             if not self.branch:

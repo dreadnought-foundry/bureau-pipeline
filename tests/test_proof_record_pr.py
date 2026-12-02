@@ -108,6 +108,14 @@ class FakeGH:
     def __call__(self, args: list) -> str:
         args = list(args)
         self.calls.append(args)
+        if args == ["api", f"repos/{REPO}"]:
+            return json.dumps({"full_name": REPO, "default_branch": "main"})
+        if args[0] == "api" and args[1].startswith(f"repos/{REPO}/compare/main..."):
+            # The branch's compare over main (DRE-9598): it adds the record.
+            branch = args[1].split("...", 1)[1]
+            if branch not in self.branches:
+                raise RuntimeError("HTTP 404: Not Found")
+            return json.dumps({"files": [{"filename": PATH, "status": "added"}]})
         if args[0] == "api" and "/git/ref/heads/" in args[1]:
             branch = args[1].split("/git/ref/heads/", 1)[1]
             if branch not in self.branches:
@@ -478,6 +486,24 @@ def test_no_branch_is_no_record_and_writes_nothing():
     gh, thread = FakeGH({HEAD: WAITING}, branches=()), Thread()
     assert decide(gh, thread) == "no-record"
     assert gh.writes() == [] and thread.holds() == []
+
+
+def test_dre_8312_with_no_files_line_and_no_pull_request_is_held_not_no_record():
+    """DRE-9598: DRE-8312's card names no `**Files:**` line, and its branch
+    adds one record and its evidence images. `main` printed `no-record`; the
+    record is now found from what the branch adds, and its rows wait."""
+    import test_proof_record_left_on_branch as left_on_branch
+    left = left_on_branch.DRE_8312
+    gh, holds = left_on_branch.BranchGitHub(left), []
+    word = prp.decide(left_on_branch.REPO, left.card,
+                      f"https://linear.app/x/issue/{left.card}", "PROOF: the page",
+                      gh=gh.cli, comment=lambda card, o, n: holds.append((card, o, n)),
+                      observe=lambda card, text: None, voices=lambda card: [], now=NOW,
+                      description=left_on_branch.description(left))
+    assert left.files is None
+    assert word == prp.HELD
+    assert [card for card, *_ in holds] == [left.card]
+    assert gh.pulls == [], "nothing opened"
 
 
 def test_a_record_that_cannot_be_read_is_no_record():

@@ -59,7 +59,9 @@ or read the hold. Both now do, through this module:
 4. **The record finder**, new: the ONE `.md` file the pull request ADDS under
    `docs/` or `architecture/` (`find_record`, over `gh pr view --json files`),
    read at a given sha through the contents API (`fetch`). No match, or two, is
-   no record — never a fixed path.
+   no record — never a fixed path. With no pull request open, the branch is
+   judged by the same rule over GitHub's compare with the default branch
+   (`branch_record`, DRE-9598) — never the card's `**Files:**` line.
 
 `shortfall` is the one judgment both halves make over a record. `gather` is the
 merge gate's feed: `python3 proof_record.py gather` writes the record the gate
@@ -93,7 +95,6 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import linear_ops  # noqa: E402 — the proof line's mark and tags, spelled once
-import plan_footprint  # noqa: E402 — ONE parse of a card's `**Files:**` line
 import proof_reach  # noqa: E402 — the cause words, spelled once
 import spoken_thread  # noqa: E402 — who said each comment, signature checked
 
@@ -795,26 +796,33 @@ def _one_line(text, limit: int = 300) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def find_record(files) -> tuple:
+def _under(files: list) -> list:
+    """The entries of a read file list that are `.md` files under `RECORD_DIRS`."""
+    return [f for f in files if f["path"].startswith(RECORD_DIRS) and f["path"].endswith(".md")]
+
+
+def find_record(files, subject: str = "the pull request") -> tuple:
     """`(path, None)` for the single `.md` file the pull request ADDS under
     `RECORD_DIRS`, or `(None, why)` — no such file, two or more, or a file
     list that cannot be read. `files` is `gh pr view --json files`'s list;
-    each entry carries `path` and `changeType`."""
+    each entry carries `path` and `changeType`. `subject` names what adds
+    them in `why`: a branch's files are judged by this same rule
+    (`branch_record`, DRE-9598)."""
     if not isinstance(files, list):
-        return None, "the pull request's file list could not be read"
+        return None, f"{subject}'s file list could not be read"
     entries = [f for f in files if isinstance(f, dict) and isinstance(f.get("path"), str)]
     if len(entries) != len(files):
-        return None, "the pull request's file list could not be read"
-    under = [f for f in entries if f["path"].startswith(RECORD_DIRS) and f["path"].endswith(".md")]
+        return None, f"{subject}'s file list could not be read"
+    under = _under(entries)
     added = [f["path"] for f in under if f.get("changeType") == ADDED]
     if len(added) == 1:
         return added[0], None
     if len(added) > 1:
-        return None, (f"the pull request adds {len(added)} records — {', '.join(added)} — "
+        return None, (f"{subject} adds {len(added)} records — {', '.join(added)} — "
                       "and a proof record is one file")
     others = ", ".join(f"{f['path']} ({str(f.get('changeType') or 'unknown').lower()})"
                        for f in under)
-    return None, ("the pull request adds no .md file under " + " or ".join(RECORD_DIRS)
+    return None, (f"{subject} adds no .md file under " + " or ".join(RECORD_DIRS)
                   + (f" — it touches {others}" if others else ""))
 
 
@@ -857,11 +865,66 @@ def fetch(repo: str, files, ref: str, gh=None) -> Record:
 #: blob's sha, and the record branch's head commit it was read at.
 Blob = namedtuple("Blob", "path sha commit")
 
+#: The record a branch adds over the default branch (DRE-9598). `added` is
+#: every `.md` the branch ADDS under `RECORD_DIRS`, in path order; `path` is
+#: that one path when `added` holds exactly one, else None, and `why` is then
+#: `find_record`'s reason — None when `path` is set.
+BranchRecord = namedtuple("BranchRecord", "path added why")
 
-def _blob_path(repo: str, branch: str, description: str, gh) -> tuple:
+#: GitHub's compare names a file's change in lower case, `gh pr view` in
+#: `find_record`'s words: one rule judges both lists (DRE-9598).
+_COMPARE_STATUS = {"added": ADDED, "removed": "DELETED", "modified": "MODIFIED",
+                   "renamed": "RENAMED", "copied": "COPIED", "changed": "CHANGED",
+                   "unchanged": "UNCHANGED"}
+
+
+def _read_json(gh, path: str):
+    """`gh api <path>` parsed — RuntimeError on a read GitHub refused, and on
+    an answer that is not JSON."""
+    try:
+        return json.loads(gh(["api", path]) or "null")
+    except ValueError as exc:
+        raise RuntimeError(f"{path} answered no JSON: {_one_line(exc)}") from exc
+
+
+def branch_record(repo: str, branch: str, gh=None) -> BranchRecord:
+    """The record `branch` adds over the repository's default branch
+    (DRE-9598): the files GitHub's compare lists, read as `find_record`
+    reads a pull request's — `status: "added"` is `ADDED` — so a branch and
+    its pull request are judged by one rule. Two reads through `gh`: the
+    repository, for its `default_branch`, then
+    `repos/<repo>/compare/<default>...<branch>`. Raises RuntimeError on a
+    read GitHub refused, or an answer that is not one; a branch adding no
+    record, or two or more, is GitHub's answer — a `BranchRecord` with no
+    `path` and every record it adds in `added`. Its callers are
+    `_blob_path`, `proof_dispatch._branch_source` and
+    `proof_overdue._record`; none of them reads a card's `**Files:**` line."""
+    gh = gh or _gh
+    about = _read_json(gh, f"repos/{repo}")
+    default = about.get("default_branch") if isinstance(about, dict) else None
+    if not isinstance(default, str) or not default:
+        raise RuntimeError(f"repos/{repo} answered no default branch")
+    path = f"repos/{repo}/compare/{quote(default)}...{quote(branch)}"
+    compared = _read_json(gh, path)
+    listed = compared.get("files", []) if isinstance(compared, dict) else None
+    if not isinstance(listed, list) or not all(
+            isinstance(f, dict) and isinstance(f.get("filename"), str) for f in listed):
+        raise RuntimeError(f"{path} answered no file list")
+    files = [{"path": f["filename"],
+              "changeType": _COMPARE_STATUS.get(str(f.get("status")),
+                                                str(f.get("status") or "").upper())}
+             for f in listed]
+    found, why = find_record(files, subject="the branch")
+    added = tuple(sorted(f["path"] for f in _under(files) if f["changeType"] == ADDED))
+    return BranchRecord(found, added, why)
+
+
+def _blob_path(repo: str, branch: str, gh) -> tuple:
     """`(path, None)` for the record the branch's open pull request adds
-    (`find_record`, the file the gate and the body read), else the one `.md`
-    under `RECORD_DIRS` the card's `**Files:**` line names; `(None, why)`."""
+    (`find_record`, the file the gate and the body read), else for the one
+    `.md` the branch adds over the default branch under `RECORD_DIRS`
+    (`branch_record`, DRE-9598); `(None, why)`. The card's `**Files:**` line
+    is not read. A read GitHub refused raises."""
     prs = json.loads(gh(["pr", "list", "--repo", repo, "--head", branch,
                          "--state", "open", "--json", "number"]) or "null")
     if not isinstance(prs, list):
@@ -870,15 +933,8 @@ def _blob_path(repo: str, branch: str, description: str, gh) -> tuple:
         view = json.loads(gh(["pr", "view", str(prs[0]["number"]), "--repo", repo,
                               "--json", "files"]) or "null")
         return find_record(view.get("files") if isinstance(view, dict) else None)
-    try:
-        named = plan_footprint.declared_files(description or "")
-    except plan_footprint.FootprintMissing:
-        return None, f"no open pull request of {branch} and no **Files:** line"
-    records = sorted(p for p in named if p.startswith(RECORD_DIRS) and p.endswith(".md"))
-    if len(records) != 1:
-        return None, (f"no open pull request of {branch}, and the **Files:** line names "
-                      f"{len(records)} records")
-    return records[0], None
+    found = branch_record(repo, branch, gh)
+    return found.path, found.why
 
 
 def record_blob(repo: str, card: str, description: str = "", gh=None) -> tuple:
@@ -887,7 +943,9 @@ def record_blob(repo: str, card: str, description: str = "", gh=None) -> tuple:
     record file, or a read that failed. Never raises: a run with no baseline
     reports as it did before one existed, so nothing is called unchanged
     without both reads in hand. The BLOB is what a caller compares: a resumed
-    run always moves the head with its merge of main (DRE-8162)."""
+    run always moves the head with its merge of main (DRE-8162). With no open
+    pull request the record is the one the branch adds (`branch_record`,
+    DRE-9598); `description` is kept for its callers and no longer read."""
     gh = gh or _gh
     branch = f"agent/{card}-proof-record"
     try:
@@ -896,7 +954,7 @@ def record_blob(repo: str, card: str, description: str = "", gh=None) -> tuple:
     except (RuntimeError, ValueError, TypeError, KeyError) as exc:
         return None, f"{branch} could not be read: {_one_line(exc)}"
     try:
-        path, why = _blob_path(repo, branch, description, gh)
+        path, why = _blob_path(repo, branch, gh)
         if path is None:
             return None, why
         doc = json.loads(gh(["api", f"repos/{repo}/contents/{quote(path)}?ref={commit}"])

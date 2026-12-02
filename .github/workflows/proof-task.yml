@@ -1130,9 +1130,15 @@ jobs:
       # always moves the head with its merge of main, and DRE-8162's run
       # delivered only that merge and was reported as a record. The result
       # step reads the blob again at the head and fails a run that left it
-      # unchanged. `proof_record.py blob` prints nothing on a first run (no
-      # branch) or a read that failed, so the outputs are empty and the result
-      # step reports as it did before. It never stops the run.
+      # unchanged. With no record pull request open, the baseline is the one
+      # `.md` the branch ADDS over the default branch under `docs/` or
+      # `architecture/` (`proof_record.branch_record`, DRE-9598), never the
+      # card's `**Files:**` line: a branch record whose card named no single
+      # record gets a baseline, and is judged as every other re-run is.
+      # `proof_record.py blob` prints nothing on a first run (no branch), a
+      # branch adding no single record, or a read that failed, so the outputs
+      # are empty and the result step reports as it did before. It never stops
+      # the run.
       - name: Read the record as the run found it
         id: record_baseline
         if: '!inputs.shadow'
@@ -2372,8 +2378,9 @@ jobs:
           CARD: ${{ github.event.client_payload.identifier }}
           CARD_URL: ${{ github.event.client_payload.url }}
           CARD_TITLE: ${{ steps.card.outputs.title }}
-          # The sanitized description: with no pull request open, `decide`
-          # finds the record through the card's `**Files:**` line.
+          # The sanitized description, passed through. With no pull request
+          # open, `decide` finds the record from what the branch adds over the
+          # default branch (DRE-9598), never the card's `**Files:**` line.
           CARD_DESCRIPTION: ${{ steps.card.outputs.description }}
           ESCALATION_FILE: /tmp/agent-escalation.txt
         run: |
