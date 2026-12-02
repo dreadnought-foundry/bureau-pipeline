@@ -99,7 +99,7 @@ REASONS = (
 LIFT_KINDS = ("run-started", "repo-on-rail", "new-head", "unpark-marker",
               "blockers-terminal", "cap-restored", "inherited-checks-green",
               "manual")
-READERS = ("sweep", "fix-dispatch", "medic", "limit-recovery")
+READERS = ("sweep", "fix-dispatch", "medic", "limit-recovery", "build")
 
 #: A planner-filed operator step: a person does it once its blockers are
 #: Done (DRE-6426). Lifted when every blockedBy relation is terminal.
