@@ -294,6 +294,7 @@ import blocker_prose  # noqa: E402 — ONE anchored blocker-prose grammar (DRE-2
 import bureau_read  # noqa: E402 — the console's record of groom decisions (DRE-7821)
 import console_receipt  # noqa: E402 — ONE reader of a console-signed decision (DRE-3754)
 import dead_run  # noqa: E402 — ONE Pacific clock for a time a person reads
+import door_reads  # noqa: E402 — the card reads the door answers whole (DRE-9313)
 import groom_context  # noqa: E402 — the context pack (DRE-3150)
 import groom_judgement  # noqa: E402 — the one ranked read (DRE-3150)
 import groom_memory  # noqa: E402 — the newest decision per card (DRE-7822)
@@ -5732,37 +5733,36 @@ def _thread_card(args) -> str | None:
 #: the same.
 OFF_THE_OFFER = ("not-doing", "cancel")
 
-#: The state read of the cards a hold names (DRE-7826): one alias per card,
-#: every card in ONE request, the ids as variables.
-HOLD_NODE = "identifier state { name }"
-
-
-def hold_states_query(count: int) -> str:
-    params = ", ".join(f"$i{n}: String!" for n in range(count))
-    aliases = " ".join(f"n{n}: issue(id: $i{n}) {{ {HOLD_NODE} }}"
-                       for n in range(count))
-    return f"query({params}) {{ {aliases} }}"
-
-
 def hold_states(lops, ids: list[str]) -> dict[str, str | None]:
-    """`{card: state name}` for every card a hold names, read in one Linear
-    request (DRE-7826) — None for a card Linear returned no state for, and
-    for every card when the request failed: a hold whose card cannot be read
-    stays, and the page says so. No request at all when no hold names one."""
+    """`{card: state name}` for every card a hold names, in one read
+    (DRE-7826) — None for a card no state was read for, and for every card
+    when the read failed: a hold whose card cannot be read stays, and the
+    page says so. No read at all when no hold names one.
+
+    Off the read door first (DRE-9313) at the board's own bound — no groom
+    step names a card max-age — else `door_reads.linear_cards` over `lops`,
+    one request. A `linear-hold` keeps every hold, as a failed read does,
+    and Linear is not asked."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         return {}
     try:
-        data = lops.gql(hold_states_query(len(ids)),
-                        {f"i{n}": card for n, card in enumerate(ids)}) or {}
+        nodes = door_reads.cards(ids, max_age=bureau_read.BOARD_MAX_AGE, comments=1,
+                                 lops=lops)
+    except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+        bureau_read.note_skip("the groom's hold states", held.reason)
+        print(f"groomer: the states of {', '.join(ids)} could not be read — the read "
+              f"door says {held.reason}; every hold on them stays", file=sys.stderr)
+        return dict.fromkeys(ids)
     except Exception as e:  # noqa: BLE001 — an unread card keeps its hold
         print(f"groomer: the states of {', '.join(ids)} could not be read — "
               f"{' '.join(str(e).split())}; every hold on them stays",
               file=sys.stderr)
         return dict.fromkeys(ids)
-    return {card: (((data.get(f"n{n}") or {}).get("state") or {}).get("name")
+    found = {str(n.get("identifier") or "").upper(): n for n in nodes if isinstance(n, dict)}
+    return {card: (((found.get(str(card).upper()) or {}).get("state") or {}).get("name")
                    or None)
-            for n, card in enumerate(ids)}
+            for card in ids}
 
 
 def pacific_day(iso: str) -> str:
@@ -6089,10 +6089,6 @@ def post_record(lops, card: str, path: str, *, dry_run: bool = False) -> int:
     return 0
 
 
-#: The one read of a Rewrite first card's description (DRE-6666).
-DESCRIPTION_QUERY = """query($id: String!) { issue(id: $id) { description } }"""
-
-
 def _drafts_to_post(lops, proposal: dict) -> list[dict]:
     """The Rewrite first rows whose draft `post` writes this run (DRE-6666).
 
@@ -6102,15 +6098,26 @@ def _drafts_to_post(lops, proposal: dict) -> list[dict]:
     stands: the row carries its PT date as `draft_stands` and nothing is
     posted. A card whose body changed since gets a new draft, which
     supersedes the older one. An empty proposal is never posted, so neither
-    is any draft of it."""
+    is any draft of it.
+
+    The description is read off the read door first (DRE-9313) at the
+    board's own bound — no groom step names a card max-age — else
+    `door_reads.linear_cards` over `lops`. The read has no phase to skip, so
+    a `linear-hold` reads the copy, as `linear_ops.card_via_door` does."""
     if not proposal["batch"]["cards"] and not proposal["outcomes"]["dead"]:
         return []
     out = []
     for row in proposal["outcomes"].get(REWRITE) or []:
         if not isinstance(row.get("draft"), str) or not row.get("body_digest"):
             continue
-        issue = (lops.gql(DESCRIPTION_QUERY, {"id": row["identifier"]})
-                 or {}).get("issue") or {}
+        try:
+            found = door_reads.cards([row["identifier"]], max_age=bureau_read.BOARD_MAX_AGE,
+                                     comments=1, lops=lops)
+        except bureau_read.ReadUnknown as held:
+            print(f"read-door: {row['identifier']} unknown ({held.reason}) — read from "
+                  "Linear: the draft read has no phase to skip", file=sys.stderr)
+            found = door_reads.linear_cards([row["identifier"]], comments=1, lops=lops)
+        issue = found[0] if found else {}
         standing = standing_draft(lops.comment_records(row["identifier"]),
                                   body_digest(issue.get("description")))
         if standing is None:

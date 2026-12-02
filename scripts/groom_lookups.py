@@ -56,9 +56,9 @@ owner is not answered by this leg reading `[]` for it. That rule is DRE-5458's
 ## Before the legs, and after them (DRE-5458)
 
   * `cards` — in the groom job, which holds the Linear key: each target row's
-    paths (`paths_of`), and ONE Linear request per file-naming card for the
-    newer cards naming those paths. It writes the row's `lookups` block, which
-    the `owner` legs read.
+    paths (`paths_of`), and the newer cards naming those paths — the read
+    door's search first (DRE-9313), else ONE Linear request per file-naming
+    card. It writes the row's `lookups` block, which the `owner` legs read.
   * `fold` — in the verify leg: every leg's document folded into the rows,
     and each looked-up card's `ok` decided **per card**. A mapped card is `ok`
     only when the repo its own files live in answered, whatever the other
@@ -105,6 +105,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402 — the read door's search, before Linear's
 import dispatch_pool  # noqa: E402 — the one case-insensitive header reader
+import door_reads  # noqa: E402 — Linear's search, the door's copy (DRE-9313)
 import groomer  # noqa: E402 — `_FILE_REF`, the one reader of a card's paths
 import linear_ops  # noqa: E402 — `LinearSearchTooFast`, the refusal waited out
 import sanitize_untrusted  # noqa: E402 — Linear text is fenced data
@@ -779,18 +780,6 @@ def paths_of(row) -> tuple[list[str], int]:
     return found[:MAX_PATHS], max(0, len(found) - MAX_PATHS)
 
 
-def _search_query(n: int, prefix: str = "p") -> str:
-    """One document, one aliased `searchIssues` field per path (`p<i>`) or
-    per problem term (`t<i>`); each term a variable, so a path is never
-    spliced into the query text."""
-    params = ", ".join(f"${prefix}{i}: String!" for i in range(n))
-    fields = "\n".join(
-        f"  {prefix}{i}: searchIssues(term: ${prefix}{i}, first: {SEARCH_FIRST}) "
-        "{ nodes { identifier title createdAt state { name } } }"
-        for i in range(n))
-    return f"query({params}) {{\n{fields}\n}}"
-
-
 # --------------------------------------------------------------------------- #
 # matched work — the problem search (DRE-7236)                                 #
 # --------------------------------------------------------------------------- #
@@ -864,10 +853,17 @@ class _Held(Exception):
         self.reason = reason
 
 
-def _door_search(terms: list[str]) -> dict | None:
+#: What a skip names, for each of the two searches `_door_search` asks.
+PROBLEM_SEARCH = "the groom's problem search"
+NEWER_CARDS_SEARCH = "the groom's newer-cards lookup"
+
+
+def _door_search(terms: list[str], what: str = PROBLEM_SEARCH) -> dict | None:
     """Every term's nodes from the read door, or None when the door is off
     or could not answer them all — then Linear answers every term, so one
-    card's answer is never half the door's."""
+    card's answer is never half the door's. Both searches ask it: the
+    problem search over its terms, the newer-cards lookup over its paths
+    (DRE-9313); `what` is the one a `linear-hold` skip names."""
     if not bureau_read.enabled():
         # A stopped door is never asked, so the client cannot name this
         # Linear read: it is named here (DRE-8796). `off` prints nothing.
@@ -880,7 +876,7 @@ def _door_search(terms: list[str]) -> dict | None:
                                              scope="fleet").nodes
         except bureau_read.ReadUnknown as unknown:
             if unknown.skip:
-                bureau_read.note_skip("the groom's problem search", unknown.reason)
+                bureau_read.note_skip(what, unknown.reason)
                 raise _Held(unknown.reason) from unknown
             return None
     return found
@@ -904,15 +900,18 @@ class _Unanswered(Exception):
     message is the search's `why`."""
 
 
-def _search(lops, waits: _Waits, query: str, variables: dict) -> dict:
-    """One Linear search — the problem search or the newer-cards lookup —
-    through the search-speed refusal (DRE-7613). Refused, it waits
-    `SEARCH_WAIT_SECONDS` and asks once more, while the call's waits stay
-    within `SEARCH_WAIT_BUDGET_SECONDS`. A second refusal, or one the budget
-    cannot wait for, raises `_Unanswered` naming it; any other failure is
-    raised as it came."""
+def _search(lops, waits: _Waits, terms: list[str]) -> dict:
+    """`{term: nodes}`: one Linear search — the problem search or the
+    newer-cards lookup — through the door's Linear copy,
+    `door_reads.linear_search` over `lops` (DRE-9313), every term one alias
+    of one document, and through the search-speed refusal (DRE-7613), which
+    the copy raises as it came. Refused, it waits `SEARCH_WAIT_SECONDS` and
+    asks once more, while the call's waits stay within
+    `SEARCH_WAIT_BUDGET_SECONDS`. A second refusal, or one the budget cannot
+    wait for, raises `_Unanswered` naming it; any other failure is raised as
+    it came."""
     try:
-        return lops.gql(query, variables) or {}
+        return door_reads.linear_search(terms, first=SEARCH_FIRST, lops=lops)
     except linear_ops.LinearSearchTooFast as refused:
         if waits.spent + SEARCH_WAIT_SECONDS > SEARCH_WAIT_BUDGET_SECONDS:
             raise _Unanswered(SEARCH_WAIT_SPENT.format(
@@ -921,18 +920,11 @@ def _search(lops, waits: _Waits, query: str, variables: dict) -> dict:
     waits.spent += SEARCH_WAIT_SECONDS
     _wait(SEARCH_WAIT_SECONDS)
     try:
-        return lops.gql(query, variables) or {}
+        return door_reads.linear_search(terms, first=SEARCH_FIRST, lops=lops)
     except linear_ops.LinearSearchTooFast as refused:
         raise _Unanswered(SEARCH_REFUSED_AGAIN.format(
             condition=linear_ops.SEARCH_TOO_FAST_CONDITION,
             n=SEARCH_WAIT_SECONDS)) from refused
-
-
-def _linear_search(lops, terms: list[str], waits: _Waits) -> dict:
-    found = _search(lops, waits, _search_query(len(terms), prefix="t"),
-                    {f"t{i}": t for i, t in enumerate(terms)})
-    return {t: (found.get(f"t{i}") or {}).get("nodes") or []
-            for i, t in enumerate(terms)}
 
 
 def _candidates(row: dict, hits: dict) -> list[tuple[str, list[str], str]]:
@@ -1078,7 +1070,7 @@ def _matched_work(row: dict, lops, holds_key: bool, waits: _Waits) -> dict:
         except _Held as held:
             return _unsearched(DOOR_HELD.format(reason=held.reason), terms)
         if hits is None:
-            hits, source = _linear_search(lops, terms, waits), "linear"
+            hits, source = _search(lops, waits, terms), "linear"
         work = {"searched": True, "source": source, "why": None,
                 "terms": terms, "cards": []}
         ranked = _candidates(row, hits)
@@ -1097,10 +1089,14 @@ def cards(rows, *, lops, now) -> list[dict]:
     An excluded row carries `lookups: null`. A row whose body names no file
     is asked nothing: `looked_up: false`, `ok: true`. Every other row —
     an unmapped one included, since the legs span every repo in the map — is
-    looked up: ONE `lops.gql` request for the newer cards naming its paths,
-    with `ok: null` until `fold` decides it. A request Linear refuses is named
-    in `newer_cards_why` and the next card is asked; the card is not failed
-    for it. Linear's cost: one request per file-naming, non-excluded row.
+    looked up for the newer cards naming its paths, with `ok: null` until
+    `fold` decides it: the read door's search first (`_door_search`, as the
+    problem search asks it, DRE-9313), and when the door is off or cannot
+    answer every path, ONE Linear request through `door_reads.linear_search`.
+    A door saying Linear's bucket is held (`linear-hold`) is named in
+    `newer_cards_why` and Linear is not asked; so is a request Linear
+    refuses, and the next card is asked; the card is not failed for it.
+    Linear's cost: at most one request per file-naming, non-excluded row.
 
     Every row also gets `matched_work` (DRE-7236) — written FIRST, so a row
     that names no file is searched like any other, and never touching a
@@ -1119,7 +1115,8 @@ def cards(rows, *, lops, now) -> list[dict]:
     The card's `problem_terms` are asked of the read door's search first
     (`bureau_read.search`, `scope=fleet`); when the door is off, has no
     token, or cannot answer every term, Linear's `searchIssues` answers them
-    all in ONE aliased document — `source` says which. The Done cards found
+    all in ONE aliased document, `door_reads.linear_search` — `source` says
+    which. The Done cards found
     (`MAX_CANDIDATES` of them) are re-read in ONE more Linear request for
     their lane, completion, labels, attachments and `MAX_ANCESTRY` levels of
     parents; those completed after the card was created, never the card
@@ -1171,14 +1168,18 @@ def cards(rows, *, lops, now) -> list[dict]:
             look["newer_cards_why"] = NO_CREATED_AT
             continue
         try:
-            found = _search(lops, waits, _search_query(len(paths)),
-                            {f"p{i}": p for i, p in enumerate(paths)})
+            found = _door_search(paths, NEWER_CARDS_SEARCH)
+            if found is None:
+                found = _search(lops, waits, paths)
+        except _Held as held:
+            look["newer_cards_why"] = DOOR_HELD.format(reason=held.reason)
+            continue
         except Exception as e:  # noqa: BLE001 — a refused read is named, not fatal
             look["newer_cards_why"] = _clean(_one_line(e)) or type(e).__name__
             continue
         seen: set[str] = set()
-        for i, path in enumerate(paths):
-            for node in ((found.get(f"p{i}") or {}).get("nodes") or []):
+        for path in paths:
+            for node in (found.get(path) or []):
                 if not isinstance(node, dict):
                     continue
                 ident = node.get("identifier")
