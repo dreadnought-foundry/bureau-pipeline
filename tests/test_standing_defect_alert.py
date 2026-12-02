@@ -301,7 +301,7 @@ _STOOD_DOWN = (
     "retrigger_dead_heads", "flag_no_checks_prs", "flag_unowned_prs",
     "fix_approved_but_red", "retry_dead_fix_runs", "redispatch_standing_verdicts",
     "recover_limit_deaths", "restart_dead_plan_runs", "restart_answered_blockers",
-    "card_dependabot_prs",
+    "card_dependabot_prs", "file_dependabot_takeovers",
     "review_dependabot_prs", "recover_crashed_reviews",
     "report_fleet_reviewer_outage", "check_dependabot_capacity",
     "report_intake_depth", "repair_frozen_planning_holds", "close_finished_epics",
