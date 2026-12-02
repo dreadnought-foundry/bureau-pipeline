@@ -574,3 +574,21 @@ jobs:
         run: |
           if [ -e "$TRUSTED_PIPELINE" ]; then chmod -R u+w "$TRUSTED_PIPELINE"; fi
           rm -rf "$TRUSTED_PIPELINE"
+
+      # LAST, whatever happened (DRE-9342). `continue-on-error` turns a model
+      # step that died green, so a run whose model died concluded `success`
+      # and self-medic.yml never heard. This step reads the model step's
+      # `outcome`, which stays `failure`, and fails the leg, so the run
+      # concludes `failure`. The path is this file's, written as a literal.
+      - name: Fail the run when a model step died
+        id: model_death_guard
+        if: ${{ always() }}
+        env:
+          REPAIR_OUTCOME: ${{ steps.repair.outcome }}
+        run: |
+          dead=0
+          if [ "$REPAIR_OUTCOME" = "failure" ]; then
+            echo "scheduled-model-death: .github/workflows/alarm-repair.yml step repair is_error — failing the run"
+            dead=1
+          fi
+          exit "$dead"

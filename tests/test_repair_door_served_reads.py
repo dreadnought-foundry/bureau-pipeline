@@ -66,7 +66,8 @@ STEP_MAX_AGE = 300
 MOVED = ("alarm-repair.yml#repair/Assemble the alarm's context", "alarm_repair.read_card",
          "triage_repair._lineage", "hold._read_card", "medic_retry.card_facts",
          "repair_card.read_card")
-#: The rows DRE-9306 sorted as staying: four kept, one waiting.
+#: The rows DRE-9306 sorted as staying: four kept, and one DRE-9551 marked
+#: as moving onto the door's children read under DRE-9558, which removes it.
 STAYING = ("operator_agent_apply.blockers", "operator_do.read_card",
            "operator_agent_apply._linear_card", "repair_card.repair_cards",
            "merge_sweep_gate.decide")
@@ -311,14 +312,16 @@ def test_none_of_the_six_sends_linear_a_read_and_their_rows_are_gone():
     assert not [c for c, row in rows.items() if "under DRE-9312" in row["reason"]]
 
 
-def test_the_five_rows_that_do_not_move_stand_as_dre_9306_sorted_them():
+def test_the_five_rows_that_do_not_move_here_stand_as_dre_9306_and_dre_9551_sorted_them():
     sites = clr.scan(ROOT)
     rows = _rows()
     for caller in STAYING:
         assert caller in sites, caller
         assert caller in rows, caller
-    # Waiting: the console serves no child's lane by identifier yet.
-    assert rows["merge_sweep_gate.decide"]["reason"].startswith("Waits for the console")
+    # Moving: the door's children read answers it whole, under DRE-9558.
+    gate = rows["merge_sweep_gate.decide"]
+    assert (gate["class"], gate["card"]) == ("move", None)
+    assert gate["reason"].startswith("Moves onto the read door under DRE-9558: ")
     for caller in STAYING[:4]:
         assert rows[caller]["class"] == "kept", caller
         assert rows[caller]["card"] == "DRE-9306", caller

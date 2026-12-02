@@ -18,7 +18,7 @@ one to `hold.apply`.
 
 ## The vocabulary
 
-Thirteen reasons, eight lift kinds and four readers, as exact strings:
+Thirteen reasons, eight lift kinds and five readers, as exact strings:
 
 - **Reasons:** `stranded-no-run`, `no-route`, `review-cap-spent`,
   `dead-run-cap`, `turn-cap-park`, `epic-rereview-twice`, `plan-critic-bound`,
@@ -29,8 +29,10 @@ Thirteen reasons, eight lift kinds and four readers, as exact strings:
   card is Done or Canceled. It is a rule, not a row.
 - **Readers:** `sweep` (`reconcile.held`, `reconcile.live_promotion_refusal`),
   `fix-dispatch` (`reconcile.card_parked_for_human`, asked by
-  `reconcile.fix_dispatch_blocked`), `medic` (`medic_retry.park_reason`) and
-  `limit-recovery` (`limit_recovery._held`). Both `sweep` readers let one
+  `reconcile.fix_dispatch_blocked`), `medic` (`medic_retry.park_reason`),
+  `limit-recovery` (`limit_recovery._held`) and `build`
+  (`dedupe_dispatch.decide`, asked by `dedupe_dispatch.cmd_gate` before a
+  build run moves its own card, DRE-9340). Both `sweep` readers let one
   held card through: a person's card under a `manual` hold
   (`promotion_wait.admits_manual_hold`, DRE-8646, below).
 
@@ -555,8 +557,10 @@ card, never noticing it: a held card whose limit-death marker has stood past
 receipt and turns the sweep red as a standing defect, with no label or lane
 change (DRE-4208).
 
-Every row names all four readers today, so no reader's answer changed when
-they moved onto the registry. A later card that lets a reader through for one
+Every row names the four readers `sweep`, `fix-dispatch`, `medic` and
+`limit-recovery`, so no reader's answer changed when they moved onto the
+registry. Only the rows carrying `dead-run-cap` or `turn-cap-park` also name
+`build` (DRE-9340). A later card that lets a reader through for one
 reason changes that row's `readers`, and nothing else. The one exception is
 not a row: `manual` has none, so the sweep's two promotion lines ask
 `promotion_wait.admits_manual_hold` after `respects` and let a person's card

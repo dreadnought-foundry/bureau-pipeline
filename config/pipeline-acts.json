@@ -1737,9 +1737,9 @@
     },
     {
       "file": "scripts/dedupe_dispatch.py",
-      "anchor": "🤖 Duplicate dispatch skipped",
+      "anchor": "🤖 Dispatch skipped",
       "kind": "undeclared-act",
-      "means": "A second dispatch for a card that already has one is refused, and the run says it created no branch or PR.",
+      "means": "A dispatch is refused, and the run says what it did not do: a second dispatch for a card that already has one, a card held for a person (DRE-9340).",
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible. It is the DRE-1254 false-receipt class read the right way round: the receipt follows the dispatch's real outcome."
     },
     {

@@ -10,7 +10,9 @@ that does, `scripts/proof_overdue_sweep.py`:
     mark somebody else posted;
   * nothing posted on a card in `Green Light`, which the note names instead;
   * the note line on every pass, one WARN alert a day keyed on the PT day,
-    the previous day's key resolved;
+    and at most one of the repo's overdue-proof alerts left open — every
+    earlier day's resolved off the console's open alerts, not only the
+    previous day's (DRE-9581);
   * a dry run that writes nothing, and a card or write that fails turning the
     step red only after every other card is handled — except a card read
     GitHub refused for its rate limit, which is named, skipped and read on
@@ -30,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -43,6 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
+import bureau_read  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_notice  # noqa: E402
 import proof_overdue  # noqa: E402
@@ -88,7 +92,8 @@ class World:
     thread as the pipeline's, so a later pass reads it back."""
 
     def __init__(self, cards, threads=None, *, list_error=None, post_errors=(),
-                 capped=(), thread_errors=(), door="up"):
+                 capped=(), thread_errors=(), door="up", slug=SLUG, alerts_error=None):
+        self.slug, self.alerts_error = slug, alerts_error
         self.cards = dict(cards)
         self.threads = {k: list(v) for k, v in (threads or {}).items()}
         self.list_error = list_error
@@ -97,10 +102,11 @@ class World:
         self.door = door
         self.posted, self.raised, self.resolved, self.read = [], [], [], []
         self.open_keys = set()
+        self.resolved_with, self.alert_reads = [], 0
 
     # proof_overdue.LinearReads, as the sweep hands it to `reading`
     def proofs(self, slug):
-        assert slug == SLUG, slug
+        assert slug == self.slug, slug
         if self.list_error:
             raise self.list_error
         return list(self.cards)
@@ -148,22 +154,35 @@ class World:
         self.open_keys.add(key)
         return "raised"
 
-    def resolve_notice(self, key, **_):
+    def resolve_notice(self, key, **kw):
         self.resolved.append(key)
+        self.resolved_with.append(kw)
         if key in self.open_keys:
             self.open_keys.discard(key)
             return "resolved"
         return "not-open"
 
-    def run(self, now, *, live=True):
+    # bureau_read: the console's open alerts, every open key as the door serves it
+    def open_alerts(self):
+        self.alert_reads += 1
+        if self.alerts_error:
+            raise self.alerts_error
+        return {"schema": bureau_read.SCHEMA,
+                "alerts": [{"kind": f"pipeline_notice:{k}", "severity": "WARN",
+                            "title": k, "raised_at": "2026-12-02T19:31:00Z", "card": None}
+                           for k in sorted(self.open_keys)]}
+
+    def run(self, now, *, live=True, **kw):
         out = io.StringIO()
         with mock.patch.object(proof_overdue, "reading", self.reading), \
                 mock.patch.object(linear_ops, "comment_records", self.comment_records), \
                 mock.patch.object(linear_ops, "cmd_comment", self.cmd_comment), \
                 mock.patch.object(pipeline_notice, "raise_notice", self.raise_notice), \
                 mock.patch.object(pipeline_notice, "resolve_notice", self.resolve_notice), \
+                mock.patch.object(bureau_read, "open_alerts", self.open_alerts), \
                 redirect_stdout(out):
-            status = sweep_mod.sweep(SLUG, now=now, live=live, linear=self, gh=lambda a: "")
+            status = sweep_mod.sweep(self.slug, now=now, live=live, linear=self,
+                                     gh=lambda a: "", **kw)
         return status, out.getvalue()
 
     def posted_on(self, card):
@@ -380,6 +399,190 @@ class NoteTest(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# at most one open overdue-proof alert per repo (DRE-9581)                     #
+# --------------------------------------------------------------------------- #
+
+#: 2026-12-02 11:31 AM PT, when the console held 18 open overdue-proof alerts.
+DEC_2 = _pt(2026, 12, 2, 11, 31, -8)
+PORTICO_DAYS = ("2026-11-05", "2026-11-08", "2026-11-10", "2026-11-12", "2026-11-14",
+                "2026-11-15", "2026-11-20", "2026-11-26", "2026-11-27", "2026-11-28",
+                "2026-11-29", "2026-12-02")
+AGENT_BUREAU_DAYS = ("2026-11-05", "2026-11-12", "2026-11-27", "2026-11-30", "2026-12-01")
+RATE_LIMITED = RuntimeError("gh: API rate limit exceeded for installation ID 1")
+#: A read refused for anything but the rate limit: red, and still not read.
+REFUSED = RuntimeError("HTTP 403: Resource not accessible by integration")
+
+
+def _keys(slug, days):
+    return {sweep_mod.note_key(slug, day) for day in days}
+
+
+class OneOpenAlertTest(unittest.TestCase):
+    """DRE-9581: only the previous day's key was ever resolved, so a day whose
+    every pass skipped a card or was cut left its alert open for good — 15 of
+    the 18 open on 2026-12-02 were old copies. Every pass now reads the
+    console's open alerts and leaves at most one of its repo's open."""
+
+    def test_the_portico_replay_resolves_the_eleven_earlier_keys(self):
+        world = World({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0)),
+                       "DRE-8101": ("In Review", _diag("DRE-8101", age=15.0)),
+                       "DRE-8800": ("In Review", _diag("DRE-8800", age=9.0))},
+                      slug="portico")
+        world.open_keys |= _keys("portico", PORTICO_DAYS)
+        status, out = world.run(DEC_2)
+        self.assertEqual(0, status, out)
+        self.assertEqual(["proof_overdue:portico:2026-12-02"], [k for k, _ in world.raised])
+        self.assertEqual(sorted(_keys("portico", PORTICO_DAYS[:-1])), sorted(world.resolved))
+        self.assertEqual(11, len(world.resolved))
+        self.assertEqual({"proof_overdue:portico:2026-12-02"}, world.open_keys)
+        self.assertEqual(1, world.alert_reads)
+
+    def test_every_resolve_carries_no_recovery_text(self):
+        world = World({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0))},
+                      slug="portico")
+        world.open_keys |= _keys("portico", PORTICO_DAYS)
+        world.run(DEC_2)
+        self.assertEqual(11, len(world.resolved_with))
+        for kw in world.resolved_with:
+            self.assertIsNone(kw.get("recovery_title"), kw)
+            self.assertIsNone(kw.get("recovery_body"), kw)
+
+    def test_the_agent_bureau_replay_with_a_card_skipped_resolves_all_five(self):
+        world = World({"DRE-6008": ("In Review", _diag("DRE-6008", age=30.0)),
+                       "DRE-9000": ("In Review", RATE_LIMITED)}, slug="agent-bureau")
+        world.open_keys |= _keys("agent-bureau", AGENT_BUREAU_DAYS)
+        status, out = world.run(DEC_2)
+        self.assertEqual(0, status, out)
+        self.assertEqual(["proof_overdue:agent-bureau:2026-12-02"],
+                         [k for k, _ in world.raised])
+        self.assertIn("not read (rate limit): DRE-9000", world.raised[0][1]["body"])
+        self.assertEqual(sorted(_keys("agent-bureau", AGENT_BUREAU_DAYS)),
+                         sorted(world.resolved))
+        self.assertEqual({"proof_overdue:agent-bureau:2026-12-02"}, world.open_keys)
+
+    def test_nothing_overdue_and_every_card_read_resolves_every_one_today_included(self):
+        world = World({"DRE-7934": ("In Review", None)}, slug="portico")
+        world.open_keys |= _keys("portico", PORTICO_DAYS)
+        status, out = world.run(DEC_2)
+        self.assertEqual(0, status, out)
+        self.assertEqual([], world.raised)
+        self.assertEqual(sorted(_keys("portico", PORTICO_DAYS)), sorted(world.resolved))
+        self.assertEqual(set(), world.open_keys)
+
+    def test_nothing_overdue_and_a_card_skipped_keeps_the_newest_and_resolves_the_older(self):
+        # The newest is 2026-11-30, two days back: the rule is the newest open
+        # one, not the previous day's key.
+        days = ("2026-11-05", "2026-11-12", "2026-11-27", "2026-11-30")
+        world = World({"DRE-6008": ("In Review", None),
+                       "DRE-9000": ("In Review", RATE_LIMITED)}, slug="agent-bureau")
+        world.open_keys |= _keys("agent-bureau", days)
+        status, out = world.run(DEC_2)
+        self.assertEqual(0, status, out)
+        self.assertEqual([], world.raised)
+        self.assertEqual(sorted(_keys("agent-bureau", days[:-1])), sorted(world.resolved))
+        self.assertEqual({"proof_overdue:agent-bureau:2026-11-30"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:agent-bureau:2026-11-30 left open — "
+                      "1 card(s) not read", _lines(out))
+
+    def test_a_pass_that_could_read_no_card_keeps_todays_alert_and_resolves_the_older(self):
+        # An unread card is not an absent one, whatever refused the read
+        # (standards/console-honesty.md): a 403 on every card leaves the
+        # morning's live alert standing and closes only the older copies.
+        world = World({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0)),
+                       "DRE-8101": ("In Review", _diag("DRE-8101", age=15.0)),
+                       "DRE-8800": ("In Review", _diag("DRE-8800", age=9.0))},
+                      slug="portico")
+        world.run(DEC_2)
+        self.assertEqual({"proof_overdue:portico:2026-12-02"}, world.open_keys)
+        world.open_keys |= _keys("portico", ("2026-11-28", "2026-11-29"))
+        for card in world.cards:
+            world.cards[card] = ("In Review", REFUSED)
+        world.resolved.clear()
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual(sorted(_keys("portico", ("2026-11-28", "2026-11-29"))),
+                         sorted(world.resolved))
+        self.assertEqual({"proof_overdue:portico:2026-12-02"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:portico:2026-12-02 left open — "
+                      "3 card(s) not read", _lines(out))
+
+    def test_nothing_overdue_and_a_card_refused_keeps_the_newest_and_resolves_the_older(self):
+        days = ("2026-11-05", "2026-11-27", "2026-11-30")
+        world = World({"DRE-6008": ("In Review", None),
+                       "DRE-9000": ("In Review", REFUSED)}, slug="agent-bureau")
+        world.open_keys |= _keys("agent-bureau", days)
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual([], world.raised)
+        self.assertEqual(sorted(_keys("agent-bureau", days[:-1])), sorted(world.resolved))
+        self.assertEqual({"proof_overdue:agent-bureau:2026-11-30"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:agent-bureau:2026-11-30 left open — "
+                      "1 card(s) not read", _lines(out))
+        # The rate-limit wording stays the rate limit's: a refused card is
+        # named on its own line, not in the note's `not read (rate limit)`.
+        note = next(line for line in _lines(out) if line.startswith("proof-overdue: note"))
+        self.assertNotIn("DRE-9000", note)
+
+    def test_unreadable_open_alerts_and_a_card_refused_resolve_nothing(self):
+        world = World({"DRE-7934": ("In Review", None),
+                       "DRE-8101": ("In Review", REFUSED)}, slug="portico",
+                      alerts_error=bureau_read.ReadUnknown(
+                          "unavailable", "the door answered 503", unavailable=True))
+        world.open_keys |= {"proof_overdue:portico:2026-12-01"}
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual([], world.resolved)
+        self.assertEqual({"proof_overdue:portico:2026-12-01"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:portico:2026-12-01 left open — "
+                      "1 card(s) not read", _lines(out))
+
+    def test_unreadable_open_alerts_resolve_at_most_yesterdays_key(self):
+        for cards, expected in (({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0))},
+                                 ["proof_overdue:portico:2026-12-01"]),
+                                ({"DRE-7934": ("In Review", None)},
+                                 ["proof_overdue:portico:2026-12-01"]),
+                                ({"DRE-7934": ("In Review", None),
+                                  "DRE-8101": ("In Review", RATE_LIMITED)}, [])):
+            world = World(cards, slug="portico", alerts_error=bureau_read.ReadUnknown(
+                "unavailable", "the door answered 503", unavailable=True))
+            world.open_keys |= _keys("portico", PORTICO_DAYS) | {
+                "proof_overdue:portico:2026-12-01"}
+            with self.subTest(cards=sorted(cards)):
+                status, out = world.run(DEC_2)
+                self.assertEqual(0, status, out)
+                self.assertEqual(expected, world.resolved)
+                said = [line for line in _lines(out) if "not checked" in line]
+                self.assertEqual(1, len(said), out)
+                self.assertTrue(said[0].startswith("proof-overdue: "), said)
+
+    def test_another_repos_alerts_are_never_resolved(self):
+        others = {"proof_overdue:portico-sandbox:2026-11-30",
+                  "proof_overdue:portico-sandbox:2026-12-02",
+                  "proof_overdue:agent-bureau:2026-11-05",
+                  "medic:portico:2026-11-30"}
+        for answer in (_diag("DRE-7934", age=40.0), None):
+            world = World({"DRE-7934": ("In Review", answer)}, slug="portico")
+            world.open_keys |= _keys("portico", PORTICO_DAYS) | others
+            with self.subTest(overdue=answer is not None):
+                world.run(DEC_2)
+                self.assertTrue(world.resolved)
+                self.assertEqual(set(), others & set(world.resolved))
+                self.assertTrue(others <= world.open_keys)
+
+    def test_a_dry_pass_says_each_resolve_it_would_send_and_sends_none(self):
+        world = World({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0))},
+                      slug="portico")
+        world.open_keys |= _keys("portico", PORTICO_DAYS) | {
+            "proof_overdue:portico-sandbox:2026-11-30"}
+        status, out = world.run(DEC_2, live=False)
+        self.assertEqual(0, status, out)
+        self.assertEqual(([], [], []), (world.posted, world.raised, world.resolved))
+        would = [line for line in _lines(out) if line.startswith("would: resolve ")]
+        self.assertEqual(sorted(f"would: resolve {k}"
+                                for k in _keys("portico", PORTICO_DAYS[:-1])), sorted(would))
+
+
+# --------------------------------------------------------------------------- #
 # the dry run                                                                  #
 # --------------------------------------------------------------------------- #
 
@@ -389,6 +592,7 @@ class DryRunTest(unittest.TestCase):
     def test_a_dry_pass_writes_nothing_and_says_what_it_would(self):
         world = World({"DRE-6008": ("In Review", _diag()),
                        "DRE-6673": ("Green Light", _diag("DRE-6673", age=20.0))})
+        world.open_keys.add("proof_overdue:bureau-pipeline:2026-10-31")
         status, out = world.run(NOON, live=False)
         self.assertEqual(0, status)
         self.assertEqual(([], [], []), (world.posted, world.raised, world.resolved))
@@ -461,7 +665,7 @@ class FailureTest(unittest.TestCase):
 
     def test_a_lone_rate_limited_card_is_named_in_the_note_and_yesterdays_alert_stays(self):
         # An unread card is not an absent one (standards/console-honesty.md):
-        # the note names it, and the previous day's alert is left open.
+        # the note names it, and the newest open alert is left open (DRE-9581).
         refused = RuntimeError("gh: API rate limit exceeded for installation ID 1")
         world = World({"DRE-1": ("In Review", refused)})
         world.open_keys.add("proof_overdue:bureau-pipeline:2026-10-31")
@@ -478,7 +682,9 @@ class FailureTest(unittest.TestCase):
         world.run(NOON)
         self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-31"], world.resolved)
 
-    def test_a_rate_limited_card_beside_an_overdue_one_raises_but_resolves_nothing(self):
+    def test_a_rate_limited_card_beside_an_overdue_one_raises_and_resolves_the_older(self):
+        # DRE-9581: today's alert names the card not read, so an older copy
+        # adds nothing and is resolved, skip or no skip.
         refused = RuntimeError("gh: API rate limit exceeded for installation ID 1")
         world = World({"DRE-1": ("In Review", refused),
                        "DRE-2": ("In Review", _diag("DRE-2"))})
@@ -487,7 +693,7 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(["proof_overdue:bureau-pipeline:2026-11-01"],
                          [k for k, _ in world.raised])
         self.assertIn("not read (rate limit): DRE-1", world.raised[0][1]["body"])
-        self.assertEqual([], world.resolved)
+        self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-31"], world.resolved)
 
     def test_a_dry_pass_with_a_rate_limited_card_would_not_resolve(self):
         refused = RuntimeError("gh: API rate limit exceeded for installation ID 1")
@@ -535,12 +741,18 @@ class FailureTest(unittest.TestCase):
         self.assertIn("DRE-1", out)
         self.assertIn("DRE-2", out)
 
-    def test_an_alert_that_does_not_land_is_red(self):
+    def test_an_alert_that_does_not_land_is_red_and_the_newest_open_one_stays(self):
+        # Today's alert did not land, so it says nothing: the newest one
+        # still open stands in for it and only the older ones are resolved.
         world = World({"DRE-1": ("In Review", _diag("DRE-1"))}, door="down")
-        status, _ = world.run(NOON)
+        world.open_keys |= {"proof_overdue:bureau-pipeline:2026-10-30",
+                            "proof_overdue:bureau-pipeline:2026-10-31"}
+        status, out = world.run(NOON)
         self.assertEqual(1, status)
         self.assertEqual(1, len(world.posted_on("DRE-1")))
-        self.assertTrue(world.resolved)
+        self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-30"], world.resolved)
+        self.assertIn("proof-overdue: proof_overdue:bureau-pipeline:2026-10-31 left open — "
+                      "today's alert was not raised", _lines(out))
 
     def test_an_unread_list_is_red_and_writes_nothing(self):
         world = World({}, list_error=RuntimeError("Linear answered 500"))
@@ -606,10 +818,11 @@ class OffRailTest(unittest.TestCase):
         self.repo_map = Path(self._dir.name) / "repo-map.json"
         self.repo_map.write_text(json.dumps({SLUG: "dreadnought-foundry/bureau-pipeline"}),
                                  encoding="utf-8")
-        self.swept = []
+        self.swept, self.until = [], []
         for patch in (mock.patch.object(proof_overdue, "REPO_MAP", self.repo_map),
                       mock.patch.object(sweep_mod, "sweep",
-                                        lambda slug: self.swept.append(slug) or 0),
+                                        lambda slug, **kw: self.swept.append(slug)
+                                        or self.until.append(kw.get("until")) or 0),
                       mock.patch.dict(os.environ)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -637,7 +850,16 @@ class OffRailTest(unittest.TestCase):
         status, out, err = self._main(SLUG)
         self.assertEqual(0, status, out + err)
         self.assertEqual([SLUG], self.swept)
+        self.assertEqual([None], self.until)
         self.assertNotIn("routing rail", out)
+
+    def test_the_step_hands_the_sweep_its_deadline(self):
+        # DRE-9587: `--until` is the step's `UNTIL`, in epoch seconds.
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), mock.patch.object(sys, "stderr", err):
+            status = sweep_mod.main(["--repo", SLUG, "--until", "1796000120"])
+        self.assertEqual(0, status, out.getvalue() + err.getvalue())
+        self.assertEqual([1796000120], self.until)
 
 
 # --------------------------------------------------------------------------- #
@@ -650,10 +872,46 @@ class DocstringTest(unittest.TestCase):
     def test_it_says_when_what_and_the_key(self):
         doc = " ".join((sweep_mod.__doc__ or "").split())
         self.assertIn("once per PT day", doc)
+        # DRE-9581: the rule is every earlier open alert, never the previous day's alone.
+        self.assertIn("at most one", doc)
+        self.assertIn("bureau_read.open_alerts", doc)
+        self.assertIn("whatever its day", doc)
+        self.assertNotIn("resolves the previous day's key", doc)
         self.assertIn("authored_by_pipeline", doc)
         self.assertIn("never comments on a card in `Green Light`", doc)
         self.assertIn("printed on every pass", doc)
         self.assertIn("proof_overdue:<slug>:<YYYY-MM-DD>", doc)
+
+    def test_it_says_how_a_pass_ends_inside_its_time(self):
+        # DRE-9587: the read deadline, the reserve, the order, and what still cuts.
+        doc = " ".join((sweep_mod.__doc__ or "").split())
+        for words in ("--until", "until − RESERVE", "RESERVE", "not read (out of time):",
+                      "ended at its time limit · <k> of <n> cards read · <s> s left",
+                      "ROTATION_MINUTES", "not told today first", "slot mod n",
+                      "With no `--until`", "what still counts as cut",
+                      "three passes in a row"):
+            with self.subTest(words=words):
+                self.assertIn(words, doc)
+
+    def test_the_step_limits_docstring_says_a_sweep_that_ends_itself_is_not_cut(self):
+        import proof_step_limit
+        doc = " ".join((proof_step_limit.__doc__ or "").split())
+        for words in ("DRE-9587", "ended at its time limit", "its own read deadline",
+                      "the act"):
+            with self.subTest(words=words):
+                self.assertIn(words, doc)
+
+    def test_the_steps_comment_says_it(self):
+        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+        at = lines.index("      - name: Proof overdue")
+        start = at
+        while lines[start - 1].strip().startswith("#"):
+            start -= 1
+        comment = " ".join(line.strip().lstrip("#").strip() for line in lines[start:at])
+        for words in ("DRE-9587", '--until "$UNTIL"', "ended at its time limit",
+                      "still counts as cut"):
+            with self.subTest(words=words):
+                self.assertIn(words, comment)
 
 
 # --------------------------------------------------------------------------- #
@@ -668,6 +926,8 @@ class ConfigTest(unittest.TestCase):
         entry = next(e for e in doc["log_lines"] if e["tag"] == "proof-overdue:")
         self.assertEqual(("scripts/proof_overdue_sweep.py", "TAG"),
                          (entry["printed_by"], entry["constant"]))
+        # DRE-9587: the line a pass that stopped reading for time prints.
+        self.assertIn("ended at its time limit", entry["when"])
         self.assertEqual([], proof_reach.check(ROOT))
 
     def test_the_unconverted_entry(self):
@@ -713,6 +973,9 @@ sys.exit(int(os.environ.get("{exit_var}") or 0))
 #: the cut tests run it at.
 BUDGET = "UNTIL=$(( $(date +%s) + 120 ))"
 SHORT = "UNTIL=$(( $(date +%s) + 2 ))"
+#: The sweep's argv as `StepRunTest._called` reads it: since DRE-9587 the
+#: sweep is handed the step's `UNTIL` as its own deadline.
+SWEEP_CALL = ["proof_overdue_sweep.py", "--repo", "widgets", "--until", "UNTIL"]
 
 
 class StepShapeTest(unittest.TestCase):
@@ -784,9 +1047,16 @@ class StepRunTest(unittest.TestCase):
                               env=env, capture_output=True, text=True, timeout=60)
 
     def _called(self):
+        """Each call's argv, the epoch seconds after `--until` read as `UNTIL`."""
         if not self.calls.exists():
             return []
-        return [json.loads(line) for line in self.calls.read_text().splitlines() if line]
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines() if line]
+        for argv in calls:
+            if "--until" in argv:
+                at = argv.index("--until") + 1
+                self.assertRegex(argv[at], r"^\d+$")
+                argv[at] = "UNTIL"
+        return calls
 
     def test_with_no_stub_it_reads_nothing(self):
         self._ship_act()
@@ -798,7 +1068,7 @@ class StepRunTest(unittest.TestCase):
     def test_without_the_action_step_it_says_so_and_runs_the_sweep(self):
         done = self._run()
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-        self.assertEqual([["proof_overdue_sweep.py", "--repo", "widgets"]], self._called())
+        self.assertEqual([SWEEP_CALL], self._called())
         self.assertIn("proof-overdue: action step not shipped yet", done.stdout)
         self.assertIn("proof-overdue: note · widgets", self.summary.read_text(encoding="utf-8"))
 
@@ -806,7 +1076,7 @@ class StepRunTest(unittest.TestCase):
         self._ship_act()
         done = self._run()
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-        self.assertEqual([["proof_overdue_sweep.py", "--repo", "widgets"],
+        self.assertEqual([SWEEP_CALL,
                           ["proof_overdue_act.py"]], self._called())
         self.assertNotIn("not shipped yet", done.stdout)
 
@@ -825,7 +1095,8 @@ class StepRunTest(unittest.TestCase):
     def test_both_commands_run_through_the_limit_on_one_budget(self):
         run = _step(STEP)["run"]
         self.assertEqual(1, run.count(BUDGET))
-        for part, script in (("sweep", 'proof_overdue_sweep.py --repo "$REPO_SLUG"'),
+        for part, script in (("sweep", 'proof_overdue_sweep.py --repo "$REPO_SLUG" '
+                                       '--until "$UNTIL"'),
                              ("act", "proof_overdue_act.py")):
             with self.subTest(script=script):
                 self.assertIn('python3 .bureau-pipeline/scripts/proof_step_limit.py run '
@@ -836,7 +1107,7 @@ class StepRunTest(unittest.TestCase):
         self._ship_act()
         done = self._run(sweep_sleep=30, short=True)
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-        self.assertEqual([["proof_overdue_sweep.py", "--repo", "widgets"]], self._called())
+        self.assertEqual([SWEEP_CALL], self._called())
         text = self.summary.read_text(encoding="utf-8")
         # `date +%s` truncates, so the script reads 1 to 2 s left of the
         # shortened budget: `limit=1s` when its clock read crosses a second.
@@ -878,11 +1149,325 @@ class StepRunTest(unittest.TestCase):
         self.assertNotIn("proof-step-limit: cut", text)
         self.assertNotIn("· reading", text)
 
+    def test_a_sweep_that_stops_reading_for_time_lifts_its_line_and_is_not_cut(self):
+        """DRE-9587: a sweep that ends at its own read deadline is not a cut,
+        and the summary carries its `ended at its time limit` line."""
+        self._ship_act()
+        ended = "proof-overdue: ended at its time limit · 7 of 22 cards read · 31 s left"
+        (self.scripts / "proof_overdue_sweep.py").write_text(_FAKE.format(
+            line="proof-overdue: DRE-8632 · reading\\n" + ended, exit_var="SWEEP_EXIT",
+            sleep_var="SWEEP_SLEEP"), encoding="utf-8")
+        done = self._run()
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        text = self.summary.read_text(encoding="utf-8")
+        self.assertIn(ended, text.splitlines())
+        self.assertNotIn("proof-step-limit: cut", text)
+        self.assertNotIn("· reading", text)
+
     def test_a_failed_sweep_inside_the_budget_stays_red(self):
         self._ship_act()
         done = self._run(sweep_exit=1, short=True)
         self.assertEqual(1, done.returncode)
         self.assertNotIn("proof-step-limit: cut", self.summary.read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------- #
+# the pass ends by itself inside its time (DRE-9587)                           #
+# --------------------------------------------------------------------------- #
+
+#: The fake clock's start, in epoch seconds.
+START = 1_796_000_000.0
+#: 2026-12-02 11:36 AM PT: agent-bureau's Reconcile run 46953497000.
+RUN_46953497000 = _pt(2026, 12, 2, 11, 36, -8)
+#: The 17 cards that run read, in its order, and each card's seconds: the
+#: first twelve at the top of their logged 2 to 9, DRE-9036 seen past 16.
+REPLAYED = (("DRE-6008", 9), ("DRE-7329", 9), ("DRE-8228", 9), ("DRE-8310", 9),
+            ("DRE-8311", 9), ("DRE-8312", 9), ("DRE-8313", 9), ("DRE-8415", 9),
+            ("DRE-8432", 9), ("DRE-8529", 9), ("DRE-8556", 9), ("DRE-8624", 9),
+            ("DRE-8657", 8), ("DRE-8673", 11), ("DRE-8677", 16), ("DRE-8836", 29),
+            ("DRE-9036", 30))
+ENDED = "proof-overdue: ended at its time limit · "
+
+
+class ClockWorld(World):
+    """`World` on a fake clock. Each card's read takes `costs[card]` seconds;
+    a read the read deadline falls inside moves the clock to the deadline and
+    is stopped there, as the sweep's timer stops a real one. A thread read
+    and every write take no time. `thread` serves the comments posted so far,
+    as Linear's nodes, and the card's read asks for it as `gather` does."""
+
+    def __init__(self, cards, costs, *, until_in=120.0, **kw):
+        super().__init__(cards, **kw)
+        self.costs = dict(costs)
+        self.until_in = until_in
+        self.reset()
+
+    def reset(self, until_in=None):
+        """A fresh pass: the clock at START and the deadline `until_in` away."""
+        self.clock = START
+        self.until = START + (self.until_in if until_in is None else until_in)
+        self.spans, self.events, self.thread_reads = [], [], []
+        self.read = []
+
+    @property
+    def deadline(self):
+        return self.until - sweep_mod.RESERVE
+
+    def time(self):
+        return self.clock
+
+    def thread(self, ident):
+        self.thread_reads.append(ident)
+        self.events.append(("thread", ident))
+        return ([{"body": r["body"],
+                  "user": {"id": "pipeline" if r.get("authored_by_pipeline") else "someone"}}
+                 for r in self.threads.get(ident, [])], "pipeline")
+
+    def reading(self, card, *, now, gh=None, linear=None):
+        start = self.clock
+        assert start < self.deadline, f"{card} started at the read deadline"
+        self.events.append(("card", card))
+        linear.thread(card)
+        end = start + self.costs[card]
+        if end > self.deadline:
+            self.clock = self.deadline
+            self.spans.append((card, start, self.clock))
+            raise sweep_mod.OutOfTime()
+        self.clock = end
+        self.spans.append((card, start, end))
+        return super().reading(card, now=now, gh=gh, linear=linear)
+
+    def run(self, now, *, live=True, **kw):
+        kw.setdefault("until", self.until)
+        kw.setdefault("clock", self.time)
+        return super().run(now, live=live, **kw)
+
+    def told_on(self, card, day):
+        return [b for b in self.posted_on(card) if b.startswith(f"{sweep_mod.MARK} {day} ")]
+
+
+def _overdue(numbers, lane="In Review"):
+    return {f"DRE-{n}": (lane, _diag(f"DRE-{n}", age=10.0)) for n in numbers}
+
+
+def _note(out):
+    return next(line for line in _lines(out) if line.startswith("proof-overdue: note"))
+
+
+def _slot_time(slot):
+    """The start of a 15-minute slot of 2026-12-02, Pacific."""
+    return _pt(2026, 12, 2, 0, 0, -8) + timedelta(minutes=15 * slot)
+
+
+class EndsInsideItsTimeTest(unittest.TestCase):
+    """DRE-9587: agent-bureau's pass was cut at its 120 s limit on 12 of its
+    last 12 full passes, always on the same card, and a cut pass wrote
+    nothing. With `--until` the pass stops reading in time and writes."""
+
+    def test_twenty_cards_at_ten_seconds_end_before_the_deadline_and_write(self):
+        cards = _overdue(range(9001, 9021))
+        world = ClockWorld(cards, {c: 10 for c in cards})
+        with mock.patch.object(sweep_mod, "_alert", wraps=sweep_mod._alert) as alert:
+            status, out = world.run(RUN_46953497000)
+        self.assertEqual(0, status, out)
+        self.assertLess(world.clock, world.until)
+        self.assertEqual(1, alert.call_count)
+        lines = _lines(out)
+        note = _note(out)
+        read = world.read
+        unread = sorted(set(cards) - set(read), key=lambda c: int(c.split("-")[1]))
+        self.assertTrue(read and unread, out)
+        self.assertIn(f"· {len(read)} proof record(s) older than 7 days", note)
+        self.assertTrue(note.endswith(" · not read (out of time): " + ", ".join(unread)), note)
+        ended = (f"{ENDED}{len(read)} of 20 cards read · "
+                 f"{int(world.until - world.clock)} s left")
+        self.assertIn(ended, lines)
+        self.assertLess(lines.index(note), lines.index(ended))
+        self.assertGreaterEqual(world.until - world.clock, sweep_mod.RESERVE)
+        self.assertEqual(sorted(read), sorted(c for c, _ in world.posted))
+        self.assertEqual([sweep_mod.note_key(SLUG, "2026-12-02")], [k for k, _ in world.raised])
+        self.assertIn("not read (out of time): ", world.raised[0][1]["body"])
+
+    def test_the_replay_of_run_46953497000(self):
+        costs = dict(REPLAYED) | {f"DRE-{n}": 9 for n in range(9100, 9105)}
+        cards = {c: ("In Review", _diag(c, age=10.0)) for c in costs}
+        world = ClockWorld(cards, costs, slug="agent-bureau")
+        status, out = world.run(RUN_46953497000)
+        self.assertEqual(0, status, out)
+        self.assertLess(len(world.read), 17, out)
+        for card, start, end in world.spans:
+            with self.subTest(card=card):
+                self.assertLess(start, world.deadline)
+                self.assertLessEqual(end, world.until - sweep_mod.RESERVE)
+        self.assertEqual(sorted(world.read), sorted(c for c, _ in world.posted))
+        self.assertEqual([sweep_mod.note_key("agent-bureau", "2026-12-02")],
+                         [k for k, _ in world.raised])
+        self.assertGreaterEqual(world.until - world.clock, sweep_mod.RESERVE)
+        self.assertIn(f"{ENDED}{len(world.read)} of 22 cards read · ", out)
+
+    def test_a_slow_card_started_just_before_the_read_deadline_is_stopped_there(self):
+        cards = _overdue(range(9001, 9004))
+        world = ClockWorld(cards, {"DRE-9001": 65, "DRE-9002": 29, "DRE-9003": 1})
+        status, out = world.run(_slot_time(0))
+        self.assertEqual(0, status, out)
+        self.assertEqual(["DRE-9001"], world.read)
+        stopped = world.spans[1]
+        self.assertEqual(("DRE-9002", START + 65, world.deadline), stopped)
+        self.assertIn("not read (out of time): DRE-9002, DRE-9003", _note(out))
+
+    def test_a_real_read_running_at_the_read_deadline_is_stopped_and_its_child_with_it(self):
+        world = World(_overdue((9001,)))
+        pidfile = Path(tempfile.mkdtemp()) / "pid"
+        self.addCleanup(shutil.rmtree, pidfile.parent, True)
+
+        def slow(card, **_):
+            subprocess.run(["sh", "-c", f'echo $$ > "{pidfile}"; exec sleep 30'], check=False)
+            return None
+        world.reading = slow
+        began = time.monotonic()
+        status, out = world.run(NOON, until=time.time() + sweep_mod.RESERVE + 1)
+        took = time.monotonic() - began
+        self.assertLess(took, 3, out)
+        self.assertEqual(0, status, out)
+        self.assertIn("not read (out of time): DRE-9001", _note(out))
+        pid = int(pidfile.read_text().strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_each_thread_is_read_at_most_once_and_before_the_first_card(self):
+        cards = _overdue(range(9001, 9021))
+        for slot in (0, 7, 46, 95):
+            world = ClockWorld(cards, {c: 10 for c in cards})
+            with self.subTest(slot=slot):
+                world.run(_slot_time(slot))
+                self.assertEqual(sorted(cards), sorted(world.thread_reads))
+                first_card = next(i for i, (kind, _) in enumerate(world.events)
+                                  if kind == "card")
+                self.assertEqual(20, first_card, world.events[:25])
+                self.assertTrue(all(kind == "card" for kind, _ in world.events[first_card:]))
+
+    def test_the_next_pass_reads_every_card_the_first_did_not_reach_first(self):
+        cards = _overdue(range(9001, 9021))
+        world = ClockWorld(cards, {c: 10 for c in cards})
+        world.run(_slot_time(46))
+        told = set(world.read)
+        self.assertTrue(told and len(told) < 20)
+        world.reset(until_in=400)   # long enough to read every card
+        world.run(_slot_time(47))
+        self.assertEqual(20, len(world.read), world.read)
+        last_untold = max(i for i, c in enumerate(world.read) if c not in told)
+        first_told = min(i for i, c in enumerate(world.read) if c in told)
+        self.assertLess(last_untold, first_told, world.read)
+
+    def test_the_order_turns_so_cards_never_told_do_not_hold_the_first_places(self):
+        cards = {f"DRE-{n}": ("In Review", None) for n in range(9001, 9009)}
+        cards |= _overdue((9009, 9010), lane="Green Light")
+        cards |= _overdue(range(9011, 9021))
+        world = ClockWorld(cards, {c: 20 for c in cards})
+        for slot in range(40, 60):
+            world.reset()
+            world.run(_slot_time(slot))
+            self.assertLessEqual(len(world.read), 3)
+        for n in range(9001, 9021):
+            card = f"DRE-{n}"
+            with self.subTest(card=card):
+                self.assertEqual(1 if n >= 9011 else 0,
+                                 len(world.told_on(card, "2026-12-02")))
+                self.assertEqual(len(world.told_on(card, "2026-12-02")),
+                                 len(world.posted_on(card)))
+
+    def test_enough_passes_tell_every_card_once(self):
+        cards = _overdue(range(9001, 9021))
+        world = ClockWorld(cards, {c: 10 for c in cards})
+        for slot in range(60, 70):
+            world.reset()
+            world.run(_slot_time(slot))
+        for card in cards:
+            with self.subTest(card=card):
+                self.assertEqual(1, len(world.told_on(card, "2026-12-02")))
+                self.assertEqual(1, len(world.posted_on(card)))
+
+    def test_nothing_overdue_read_and_cards_unread_for_time_raise_and_resolve_nothing(self):
+        cards = {f"DRE-{n}": ("In Review", None) for n in range(9001, 9021)}
+        world = ClockWorld(cards, {c: 10 for c in cards})
+        yesterday = sweep_mod.note_key(SLUG, "2026-12-01")
+        world.open_keys.add(yesterday)
+        status, out = world.run(_slot_time(46))
+        self.assertEqual(0, status, out)
+        self.assertEqual([], world.raised)
+        self.assertEqual([], world.resolved)
+        self.assertEqual({yesterday}, world.open_keys)
+        self.assertIn("· 0 proof record(s) older than 7 days · oldest none", _note(out))
+        self.assertIn("not read (out of time): ", _note(out))
+
+    def test_a_thread_read_stopped_at_the_deadline_reads_no_card(self):
+        cards = _overdue(range(9001, 9006))
+        world = ClockWorld(cards, {c: 1 for c in cards})
+        calls = []
+
+        def stuck(ident):
+            calls.append(ident)
+            if len(calls) == 3:
+                world.clock = world.deadline
+                raise sweep_mod.OutOfTime()
+            return [], "pipeline"
+        world.thread = stuck
+        status, out = world.run(_slot_time(0))
+        self.assertEqual(0, status, out)
+        self.assertEqual([], world.read)
+        self.assertNotIn("· reading", out)
+        self.assertIn("not read (out of time): " + ", ".join(sorted(cards)), _note(out))
+        self.assertIn(f"{ENDED}0 of 5 cards read · ", out)
+
+    def test_the_constants(self):
+        self.assertEqual(45, sweep_mod.RESERVE)
+        self.assertEqual(15, sweep_mod.ROTATION_MINUTES)
+        self.assertTrue(issubclass(sweep_mod.OutOfTime, BaseException))
+        # A broad `except Exception` in a reader never swallows the stop.
+        self.assertFalse(issubclass(sweep_mod.OutOfTime, Exception))
+
+
+class NoDeadlineTest(unittest.TestCase):
+    """DRE-9587: with no `--until` the pass is byte for byte main's."""
+
+    BOARD = {"DRE-8101": ("In Review", _diag("DRE-8101", age=15.0)),
+             "DRE-7934": ("Green Light", _diag("DRE-7934", age=40.0)),
+             "DRE-9000": ("In Review", RATE_LIMITED),
+             "DRE-6008": ("In Review", None),
+             "DRE-8800": ("In Review", _diag("DRE-8800", age=9.0, cls="date",
+                                             waits_on="2026-12-09T00:00:00Z"))}
+    OUT = (
+        "proof-overdue: PROOF_DISPATCH_LIVE is true — live; PT day 2026-12-02\n"
+        "proof-overdue: DRE-8101 · reading\n"
+        "proof-overdue: DRE-7934 · reading\n"
+        "proof-overdue: DRE-9000 · reading\n"
+        "proof-overdue: DRE-9000 · skipped — GitHub refused the read for its rate limit; "
+        "it is read on the next pass\n"
+        "proof-overdue: DRE-6008 · reading\n"
+        "proof-overdue: DRE-8800 · reading\n"
+        "proof-overdue: DRE-7934 · in Green Light — counted in the note, nothing posted\n"
+        "proof-overdue: DRE-8101 · told — ⏳ proof-overdue: 2026-12-02 · class=release · "
+        "action=rerun-on-release · waits-on=DRE-7001 · age=15.0d\n"
+        "proof-overdue: DRE-8800 · told — ⏳ proof-overdue: 2026-12-02 · class=date · "
+        "action=rerun-on-date · waits-on=2026-12-09T00:00:00Z · age=9.0d\n"
+        "proof-overdue: note · bureau-pipeline · 3 proof record(s) older than 7 days · "
+        "oldest DRE-7934 (40.0 days, class=release) · in Green Light: DRE-7934 · "
+        "not read (rate limit): DRE-9000\n"
+        "proof-overdue: github-reads 0 on GH_READ_TOKEN\n")
+
+    def test_the_output_and_the_order_of_reads_are_mains(self):
+        world = World(self.BOARD)
+        threads = []
+        world.thread = lambda ident: threads.append(ident) or ([], "pipeline")
+        world.open_keys.add("proof_overdue:bureau-pipeline:2026-12-01")
+        with mock.patch.dict(os.environ, {"GH_READ_TOKEN": "pool"}), \
+                mock.patch("signal.setitimer") as timer:
+            status, out = world.run(DEC_2)
+        self.assertEqual(0, status)
+        self.assertEqual(self.OUT, out)
+        self.assertEqual(list(self.BOARD), world.read)
+        self.assertEqual([], threads)
+        timer.assert_not_called()
 
 
 if __name__ == "__main__":
@@ -925,6 +1510,8 @@ class Board:
 
 def _pass(monkeypatch, capsys, board, gh=None):
     monkeypatch.setattr(linear_ops, "comment_records", lambda *a, **k: [])
+    monkeypatch.setattr(bureau_read, "open_alerts",
+                        lambda: {"schema": bureau_read.SCHEMA, "alerts": []})
     code = sweep_mod.sweep("agent-bureau", now=tpo.NOW, live=False, linear=board, gh=gh)
     return code, capsys.readouterr().out.splitlines()
 

@@ -951,7 +951,9 @@ def test_proof_overdues_budget_and_its_two_commands_are_unchanged():
             for argv in _limited(run)] == [
         (["python3", ".bureau-pipeline/scripts/proof_step_limit.py", "run"],
          "Proof overdue / sweep", "$UNTIL",
-         ["python3", ".bureau-pipeline/scripts/proof_overdue_sweep.py", "--repo", "$REPO_SLUG"]),
+         # DRE-9587: the sweep is handed the same deadline, its own read deadline's base.
+         ["python3", ".bureau-pipeline/scripts/proof_overdue_sweep.py", "--repo", "$REPO_SLUG",
+          "--until", "$UNTIL"]),
         (["python3", ".bureau-pipeline/scripts/proof_step_limit.py", "run"],
          "Proof overdue / act", "$UNTIL",
          ["python3", ".bureau-pipeline/scripts/proof_overdue_act.py"])]

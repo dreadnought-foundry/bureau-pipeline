@@ -56,13 +56,14 @@ NOW = datetime(2026, 10, 2, 21, 0, tzinfo=timezone.utc)
 #: The five rows DRE-9306 marked as moving under this card.
 MOVED = ("proof_dispatch.states", "proof_gap.epic_of", "proof_record_stuck._one",
          "switch_reason.read_states", "hygiene.newest_summary_digest")
-#: The rows this card once held and does not move, as DRE-9306 sorted them.
+#: The rows this card once held and does not move, each kept on Linear by
+#: name: three by DRE-9306, and the two it left waiting by DRE-9551.
 STANDING = {
-    "proof_shadow.__call__": "kept",
-    "proof_shadow.read_cards": "kept",
-    "rereview_watch._lane": "kept",
-    "proof_overdue.proofs": "move",
-    "proof_overdue._linear_lane_proofs": "move",
+    "proof_shadow.__call__": ("kept", "DRE-9306"),
+    "proof_shadow.read_cards": ("kept", "DRE-9306"),
+    "rereview_watch._lane": ("kept", "DRE-9306"),
+    "proof_overdue.proofs": ("kept", "DRE-9551"),
+    "proof_overdue._linear_lane_proofs": ("kept", "DRE-9551"),
 }
 
 DIGEST = "abcdef012345"
@@ -266,17 +267,13 @@ def test_none_of_the_five_sends_linear_a_read_and_their_rows_are_gone():
         assert caller not in rows, caller
 
 
-def test_the_rows_this_card_does_not_move_stand_as_dre_9306_sorted_them():
+def test_the_rows_this_card_does_not_move_stand_as_they_were_sorted():
     sites = clr.scan(ROOT)
     rows = _rows()
-    for caller, klass in STANDING.items():
+    for caller, (klass, sorted_by) in STANDING.items():
         assert caller in sites, caller
-        assert rows[caller]["class"] == klass, caller
-        if klass == "kept":
-            assert rows[caller]["card"] == "DRE-9306", caller
-            assert rows[caller]["reason"].startswith("Kept on Linear by name: "), caller
-        else:
-            assert rows[caller]["reason"].startswith("Waits for the console to serve "), caller
+        assert (rows[caller]["class"], rows[caller]["card"]) == (klass, sorted_by), caller
+        assert rows[caller]["reason"].startswith("Kept on Linear by name: "), caller
 
 
 def test_the_dispatchers_card_states_query_is_gone():

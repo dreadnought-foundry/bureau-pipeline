@@ -642,7 +642,7 @@ class TheOneOffParkHasItsRowTest(unittest.TestCase):
         self.assertEqual([(e["reason"], e["lifts"]) for e in row["reasons"]],
                          [("plan-critic-bound", "manual")])
         self.assertEqual(row["reasons"][0]["tried_first"]["receipt"], "plan_bound.py exit")
-        self.assertEqual(row["readers"], list(hold.READERS))
+        self.assertEqual(row["readers"], [r for r in hold.READERS if r != "build"])
 
     def test_discovery_finds_the_site_once_and_the_row_matches_it(self):
         sites = [s for s in hold.discover(str(ROOT)) if s.scope == ONE_OFF_PARK]

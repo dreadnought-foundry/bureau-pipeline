@@ -287,7 +287,7 @@ def test_a_stamped_one_off_is_handed_back_as_one_build(monkeypatch, tmp_path, ca
     assert gh.dispatched[0]["client_payload"]["identifier"] == CARD
     assert lin.writes == []
     assert len(lin.posted) == 1
-    assert lin.posted[0].startswith(f"🤖 Duplicate dispatch skipped: {HAND_BACK}. ")
+    assert lin.posted[0].startswith(f"🤖 Dispatch skipped: {HAND_BACK}. ")
     assert "This run planned nothing and moved no lane." in lin.posted[0]
     assert f"plan-gate: {CARD} handed back as agent-execute" in capsys.readouterr().out
 

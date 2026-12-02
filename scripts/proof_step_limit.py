@@ -57,6 +57,17 @@ each with its own console notice:
   pass counts as cut when the step ran its whole budget (`--budget`, 120 s),
   whichever command was cut. `--key-prefix` takes only the two keys.
 
+  Since DRE-9587 the sweep is handed the same `--until` and stops reading
+  at its own read deadline, `RESERVE` seconds before it, so it writes its
+  comments, note and alert and ends by itself, printing
+  `proof-overdue: ended at its time limit · …` when cards were left unread.
+  Such a pass leaves no cut line, and this alarm reads it as ended by
+  itself; `run` still cuts a sweep that overruns. The act has no deadline
+  of its own and runs in what the sweep left: a pass whose act is cut is
+  still a cut pass, by its log and by the look-back, and the overdue key
+  resolves only after three passes in a row in which the sweep and the act
+  both end by themselves.
+
 Each reads this repo's previous completed runs of the calling workflow
 (`GITHUB_WORKFLOW_REF`), at most `LOOK_BACK_RUNS` of them, as `GH_READ_TOKEN`,
 newest first, their `gh run view` calls at most `READS_AT_ONCE` at a time,

@@ -188,6 +188,10 @@ class FakeDoor(_Server):
 
     `split_history` is the body `GET /split-history` answers (DRE-6054):
     outside the lane envelope, with `since` echoed back from the query.
+
+    `alerts`, when set to a list, is the console's open alerts `GET /alerts`
+    answers (DRE-9581), outside the lane envelope as the door serves them;
+    left None, `/alerts` is not routed and answers 404.
     """
 
     def __init__(self, world: dict | None = None, *, as_of: str = "2026-10-02T20:00:00.000Z",
@@ -204,6 +208,8 @@ class FakeDoor(_Server):
         self.fleet: tuple | None = None
         self.incomplete_threads: set[str] = set()
         self.split_history: dict = split_history_body()
+        #: The open alert rows `/alerts` serves, or None for no route (DRE-9581).
+        self.alerts: list | None = None
         #: identifier → its lane moves, newest first, as `lane_move` builds
         #: them: what `/lane-history` serves (DRE-9304).
         self.lane_history: dict = {}
@@ -311,6 +317,8 @@ class FakeDoor(_Server):
             if set(query) != {"since"}:
                 return 400, {"error": {"code": "BAD_REQUEST"}}
             return 200, {**self.split_history, "since": query["since"]}
+        if endpoint == "/alerts" and self.alerts is not None:
+            return 200, {"schema": SCHEMA, "alerts": list(self.alerts)}
         return 404, {"error": {"code": "NOT_FOUND"}}
 
     def _shaped(self, node: dict, query: dict) -> dict:
