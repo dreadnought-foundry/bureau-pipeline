@@ -451,14 +451,28 @@ def _cmd_dispatch(args) -> int:
     Imported here rather than at module scope so `ceiling` and `card-set` — the
     two seams that must never fail — carry no Linear client at all.
 
+    The card is read off the read door first (DRE-9311), at a dispatch's
+    max-age: Reconcile's `Sweep` step runs this through `rereview_watch` and
+    names no `BUREAU_READ_CARD_MAX_AGE`, so the read names its own. It is held
+    to the card's floor, so the plan job's own writes are never read stale.
+    When the door cannot answer it is read from the door's Linear copy,
+    `door_reads.linear_cards`, and a `linear-hold` reads the copy too, as
+    `card_via_door` does: a dispatch has no phase to skip.
+
     Non-zero on a failed dispatch, and the error printed: DRE-2034's rule is
     that a receipt is never written on an unconfirmed dispatch, and the step
     that writes one reads this exit code.
     """
-    import linear_ops  # noqa: PLC0415 — see the docstring
+    import bureau_read  # noqa: PLC0415 — see the docstring
+    import door_reads  # noqa: PLC0415 — see the docstring
     try:
-        card = (linear_ops.gql(plan_run.CARD_QUERY, {"id": args.epic}) or
-                {}).get("issue")
+        try:
+            found = door_reads.cards([args.epic], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE)
+        except bureau_read.ReadUnknown as held:
+            print(f"read-door: {args.epic} unknown ({held.reason}) — read from Linear: "
+                  "a dispatch has no phase to skip", file=sys.stderr)
+            found = door_reads.linear_cards([args.epic])
+        card = found[0] if found else None
     except Exception as exc:  # noqa: BLE001 — an unreadable card is not a crash
         print(f"ERROR: review rerun {args.epic}: could not read the card: {exc}",
               file=sys.stderr)

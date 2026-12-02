@@ -1952,11 +1952,6 @@ def label_routed(card: dict) -> Decision | None:
     )
 
 
-PARENT_QUERY = """query($id: String!) {
-  issue(id: $id) { parent { identifier } }
-}"""
-
-
 def roll_up_parent(lops, identifier: str, *, doc: dict | None = None) -> str | None:
     """The roll-up this card is a child epic of, or None (DRE-5800).
 
@@ -1966,15 +1961,19 @@ def roll_up_parent(lops, identifier: str, *, doc: dict | None = None) -> str | N
     known to be a roll-up, and the card keeps the seam floor it always had.
 
     The parent is read off the read door first (`linear_ops.card_via_door`,
-    DRE-8903), in a step that opts in, and from `PARENT_QUERY` when the door
-    does not answer or `lops` has no door seam.
+    DRE-8903), in a step that opts in, and from the door's Linear copy,
+    `door_reads.linear_cards` (DRE-9311), when the door does not answer or
+    `lops` has no door seam.
     """
+    import door_reads
+
     via_door = getattr(lops, "card_via_door", None)
     served = via_door(identifier, comments=1) if via_door is not None else None
     if served is not None:
         issue = served[0]
     else:
-        issue = (lops.gql(PARENT_QUERY, {"id": identifier}) or {}).get("issue") or {}
+        found = door_reads.linear_cards([identifier], comments=1, lops=lops)
+        issue = found[0] if found else {}
     parent = (issue.get("parent") or {}).get("identifier")
     if not parent:
         return None

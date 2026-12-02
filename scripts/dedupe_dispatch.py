@@ -162,6 +162,7 @@ from typing import Callable, Optional
 
 import card_pr  # ONE line between "abandoned" and "shipped" (DRE-2316)
 import dead_run
+import door_reads  # the read door's Linear copy, for the hand-back (DRE-9311)
 import lane_contract
 import lane_scope
 import linear_ops
@@ -794,16 +795,6 @@ def _plan_siblings(identifier: str, own_run_id: str) -> list:
 
 # --- condition (f): the hand-back's reads and its one fire (DRE-7110) ---------
 
-#: The card as the hand-back reads it: the fields `plan_run.fire` builds its
-#: payload from, its children, when it was created, and its newest comments —
-#: the window `reconcile.build_started` reads the start receipt off.
-_HAND_BACK_QUERY = """query($id: String!) { issue(id: $id) {
-     id identifier title description createdAt state { name }
-     labels { nodes { name } }
-     children(first: 1) { nodes { identifier } }
-     %s } }""" % linear_ops.COMMENT_WINDOW_GQL
-
-
 def _one_off_card(identifier: str) -> Optional[dict]:
     """The card, when it is a stamped one-off with no children
     (`stamped_one_off`); None otherwise, and None when either read fails —
@@ -820,23 +811,22 @@ def _one_off_card(identifier: str) -> Optional[dict]:
     `created_at` (`_door_seen_after`) — a copy from before the planner's
     last edits would send the build the old title, description or labels.
     A thread the door cannot vouch for, an older `as_of`, a re-run or an
-    unreadable `created_at` make today's two Linear reads, the thread's
-    without asking the door a second time."""
+    unreadable `created_at` read the same card from the door's Linear copy,
+    `door_reads.linear_cards` with every comment (DRE-9311) — one read of
+    the fields and the whole thread, without asking the door a second time.
+    A card Linear does not return is an unreadable card."""
     try:
         dispatched = _door_seen_after()
         served = (linear_ops.card_via_door(identifier, comments="all", seen_after=dispatched)
                   if dispatched is not None else None)
         if served is not None:
             issue = served[0]
-            bodies = [c.get("body") or ""
-                      for c in linear_ops.window_nodes(issue.get("comments"))]
         else:
-            issue = linear_ops.gql(_HAND_BACK_QUERY, {"id": identifier})["issue"]
-            if _door_opted_in():
-                nodes, _me = linear_ops._fetch_thread(identifier, whole=True, door=False)
-                bodies = [c.get("body") or "" for c in nodes]
-            else:
-                bodies = linear_ops.comment_bodies(identifier, whole_thread=True)
+            found = door_reads.linear_cards([identifier], comments="all")
+            if not found:
+                raise linear_ops.LinearError(f"Linear returned no card {identifier}")
+            issue = found[0]
+        bodies = [c.get("body") or "" for c in linear_ops.window_nodes(issue.get("comments"))]
     except Exception as e:  # noqa: BLE001 — an unreadable card is today's decision
         print(f"hand-back read failed ({e}) — deciding as before",
               file=sys.stderr)

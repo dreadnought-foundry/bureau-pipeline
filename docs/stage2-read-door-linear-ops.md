@@ -314,9 +314,10 @@ names the max-age:
 * `planning_route._read_returned_child` reads the card, and its parent when it
   has one, with `comments=1`. `_read_epic_wait` reads the epic with
   `relations=True`, under `bureau_read.RELATIONS_MAX_AGE`. Either falls back to
-  its own query (`_FAMILY_QUERY`, `_WAIT_QUERY`) on `None`, and the epic's also
-  on `inverseRelations.pageInfo.hasNextPage`. The epic's lane history and its
-  blockers' own reads are unchanged.
+  the door's Linear copy, `door_reads.linear_cards`, on `None` (DRE-9311) — the
+  card and then its parent; the epic with its relations, read to the end — and
+  the epic's also on `inverseRelations.pageInfo.hasNextPage`. The epic's lane
+  history and its blockers' own reads are unchanged.
 * `dedupe_dispatch`'s lane and label reads ask whether the card moved while
   the dispatch sat in the queue. They pass the run's `created_at` as
   `seen_after`, so the door's node is taken only when its `as_of` is at or
@@ -326,8 +327,9 @@ names the max-age:
   `seen_after`, because its card is what the build is dispatched with. A
   re-run or an unreadable `created_at` skips the door. If the door cannot
   vouch for the thread, or its `as_of` is older than the dispatch, the card
-  falls back to today's two Linear reads, with one `read-fallback:` line. The
-  run's `created_at` is read off GitHub once per process.
+  and its whole thread are one read of `door_reads.linear_cards` with
+  `comments="all"` (DRE-9311), with one `read-fallback:` line. The run's
+  `created_at` is read off GitHub once per process.
 
 ## The fallback lines
 
@@ -362,3 +364,28 @@ through `scripts/door_reads.py`, and their rows left
 
 A step that passes no `BUREAU_READ` at all is named by the copy's own
 `read-fallback: … reason=mode-unset` line.
+
+## The planning, build and review steps' card reads (DRE-9311)
+
+Eight more readers outside `linear_ops` send Linear no read of their own; their
+rows left `config/linear-direct-reads.json` with the code:
+
+* `planning_classify.roll_up_parent`, `planning_route._read_returned_child`,
+  `planning_route._read_epic_wait` and `dedupe_dispatch._one_off_card` keep
+  `card_via_door` as their door branch (above) and read their fallback through
+  `door_reads.linear_cards`;
+* `agent_task_snapshot._from_linear` and `card_snapshot._from_linear`, the
+  Linear halves of a `take` that asks the door first, read the card through
+  `door_reads.linear_cards` at the fifty-newest window. The build snapshot's
+  viewer stays on Linear through `linear_ops.viewer_id` (DRE-9172), and its
+  lane's id and type, and the team's lanes, come from
+  `door_reads.workflow_states`;
+* `review_rerun._cmd_dispatch` reads through `door_reads.cards` at
+  `bureau_read.DISPATCH_CARDS_MAX_AGE`, because Reconcile's `Sweep` step runs
+  it through `rereview_watch` and names no max-age;
+* `validate_card._fetch_card` reads through `door_reads.cards` at the step's
+  own `BUREAU_READ_CARD_MAX_AGE` (`max_age=None`), held to the card's floor.
+
+The two that never asked the door read the copy on a `linear-hold`, as
+`card_via_door` does: neither has a phase to skip. The review snapshot keeps
+its skip. The tests are `tests/test_planning_door_served_reads.py`.

@@ -2,12 +2,6 @@
   "schema": "linear-direct-reads/1",
   "reads": [
     {
-      "caller": "agent_task_snapshot._from_linear",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole. Its viewer half, the viewer { id } it reads beside the card, stays on Linear under DRE-9172 when the card half moves, through linear_ops.viewer_id.",
-      "card": null
-    },
-    {
       "caller": "alarm-repair.yml#repair/Assemble the alarm's context",
       "class": "move",
       "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
@@ -50,12 +44,6 @@
       "card": null
     },
     {
-      "caller": "card_snapshot._from_linear",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "check_linear_identities.viewer_of",
       "class": "kept",
       "reason": "Kept on Linear by name: only Linear can say who a key is — the operator's identity check asks each key which user it belongs to, and the console's store holds the console's own key, never the one being checked.",
@@ -83,12 +71,6 @@
       "caller": "critic_score.read_card",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier.",
-      "card": null
-    },
-    {
-      "caller": "dedupe_dispatch._one_off_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
       "card": null
     },
     {
@@ -536,24 +518,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "planning_classify.roll_up_parent",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "planning_route._read_epic_wait",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "planning_route._read_returned_child",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_dispatch._epic_children",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier.",
@@ -746,12 +710,6 @@
       "card": null
     },
     {
-      "caller": "review_rerun._cmd_dispatch",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "shadow_replay.linear_critic_comments",
       "class": "move",
       "reason": "Waits for the console to serve comment search.",
@@ -773,12 +731,6 @@
       "caller": "triage_repair._lineage",
       "class": "move",
       "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "validate_card._fetch_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9311: the door's cards read answers it whole.",
       "card": null
     },
     {
