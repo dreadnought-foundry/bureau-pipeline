@@ -94,6 +94,16 @@ Not live — `PROOF_DISPATCH_LIVE` is not exactly `true` — it prints
 `would: close #<n>` and writes nothing. A list of `LIST_LIMIT` open pull
 requests is full, and the sweep says so.
 
+Its reads — the listing, each pull request's files and each record's text —
+go out on `GH_READ_TOKEN` through `proof_overdue.read_gh`, the ambient
+`GH_TOKEN` when it is unset, so they spend the read pool, not the main bot;
+the close stays on `GH_TOKEN` (DRE-9511). The reader keeps `proof_record._gh`'s
+contract, so a refused read is said as before. `sweep(read=…)` takes the
+reads; a caller that passes `gh` and no `read` gets every call on its `gh`.
+The step prints DRE-9509's `github-calls-per-token:` line at exit: the module
+installs `gh_calls` at its top, which counts under `sweep` only, so a proof
+run's `decide` prints none.
+
 A LEAF, like `proof_record`: nothing here imports `proof_dispatch` or
 `reconcile`, which reads `os.environ["REPO"]` when it is imported. The proof
 run's `Open the record pull request only when it can merge` step calls
@@ -121,6 +131,10 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_calls  # noqa: E402 — the step's closing count, under `sweep` only (DRE-9509)
+
+gh_calls.install_for_main()
+
 import linear_ops  # noqa: E402 — the hold line, its writer and the thread read
 import proof_cause_park  # noqa: E402 — how a press-named criterion is reworded
 import proof_record  # noqa: E402 — the record at the head, read as the gate reads it
@@ -430,18 +444,25 @@ def is_live(env=None) -> bool:
 
 def sweep(repo: str, *, gh: Callable | None = None, comment: Callable | None = None,
           live: bool, voices: Callable | None = None, now: datetime | None = None,
-          observe: Callable | None = None) -> int:
+          observe: Callable | None = None, read: Callable | None = None) -> int:
     """Close every open record pull request whose record cannot merge, with
     the hold on its card — see the module docstring. Returns the exit code:
-    1 when the list or a write was refused."""
+    1 when the list or a write was refused. `read` makes the reads and `gh`
+    the close; with neither, the reads go out on the read token (DRE-9511)."""
+    if read is None:
+        if gh is None:
+            import proof_overdue  # noqa: PLC0415 — its reader, `proof_overdue.read_gh`
+            read = proof_overdue.read_gh
+        else:
+            read = gh
     gh = gh or proof_record._gh
     comment = comment or linear_ops.cmd_proof_waiting
     observe = observe or linear_ops.cmd_proof_observed
     voices = voices or linear_ops.read_card_voices
     now = now or datetime.now(timezone.utc)
     try:
-        pulls = json.loads(gh(["pr", "list", "--repo", repo, "--state", "open", "--limit",
-                               str(LIST_LIMIT), "--json", "number,headRefName,headRefOid"])
+        pulls = json.loads(read(["pr", "list", "--repo", repo, "--state", "open", "--limit",
+                                 str(LIST_LIMIT), "--json", "number,headRefName,headRefOid"])
                            or "null")
         if not isinstance(pulls, list):
             raise ValueError("the answer was not a list")
@@ -459,14 +480,14 @@ def sweep(repo: str, *, gh: Callable | None = None, comment: Callable | None = N
         number, branch = pr["number"], pr["headRefName"]
         card = _CARD.fullmatch(branch).group(1)
         try:
-            view = json.loads(gh(["pr", "view", str(number), "--repo", repo, "--json", "files"])
-                              or "null")
+            view = json.loads(read(["pr", "view", str(number), "--repo", repo, "--json",
+                                    "files"]) or "null")
             files = view.get("files") if isinstance(view, dict) else None
         except (RuntimeError, ValueError) as exc:
             files = None
             print(f"{SWEEP_TAG} #{number}: its files could not be read: "
                   f"{proof_record._one_line(exc)}")
-        found = proof_record.fetch(repo, files, pr.get("headRefOid") or "", gh)
+        found = proof_record.fetch(repo, files, pr.get("headRefOid") or "", read)
         verdict = can_merge(found.text)
         if verdict.ok:
             kept += 1

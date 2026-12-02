@@ -6,8 +6,8 @@ the sweep spends on the main bot (installation 123249480), which ran out nine
 times between 2026-11-30 6:41 PM and 2026-12-01 11:44 AM PT. This module is
 the count, and only the count: it moves no read. A step script prints ONE
 line on stdout when it ends — by itself (a return or `sys.exit`), or cut by
-SIGTERM. Today six of the seven do; the seventh, `proof_record_pr.py`, prints
-none until DRE-9511 installs it:
+SIGTERM. All seven do, the seventh, `proof_record_pr.py`, since DRE-9511
+installed it:
 
     github-calls-per-token: step=<step> main=<n> read-pool=<n> workflow=<n>
 
@@ -63,9 +63,9 @@ double-counts nor prints a second line.
 `proof_dispatch.py` without an edit to them. `green_light_reply.py` and
 `switch_reason.py` reach `gh_read_retry` only through function-level imports,
 so each calls it at its own module top. `proof_record_pr.py` is the same
-case and does not call it yet: its rows in `STEPS` and `SUBCOMMANDS` are
-pre-wired for DRE-9511, which adds the call, and are unreached today, so the
-`Close proof records that cannot merge` step prints no line. `reconcile.py`
+case and calls it at its module top too (DRE-9511), so the `Close proof
+records that cannot merge` step prints its line, and its `SUBCOMMANDS` row
+keeps a proof run's `decide` from printing one. `reconcile.py`
 prints it wherever else it runs too (`plan.yml`, `linear-sync.yml`), and
 `switch_reason.py` under every subcommand, its CI guard's `check` included.
 
@@ -100,7 +100,6 @@ or `no additional pool apps configured`) counted main-bot calls under
 The lines are the step scripts' own `gh` calls, not every GitHub call the job
 makes, and their sum is not the whole job. Uncounted:
 
-  - the `Close proof records that cannot merge` step's calls, until DRE-9511;
   - a step SIGKILLed after `proof_step_limit.py`'s grace, whose count is lost;
 
   - the `Proof overdue alarm` step (`proof_step_limit.py alarm`: one
