@@ -62,7 +62,7 @@ REASONS = (
 LIFT_KINDS = ("run-started", "repo-on-rail", "new-head", "unpark-marker",
               "blockers-terminal", "cap-restored", "inherited-checks-green",
               "manual")
-READERS = ("sweep", "fix-dispatch", "medic", "limit-recovery")
+READERS = ("sweep", "fix-dispatch", "medic", "limit-recovery", "build")
 CONTRACT = {
     "stranded-no-run": "run-started",
     "no-route": "repo-on-rail",
@@ -678,7 +678,12 @@ class TestReasonOfAndRespects:
                 continue
             lifters = {hold.LIFTERS[e["reason"]] for e in row["reasons"]
                        if e["reason"] in hold.LIFTERS}
-            assert sorted(row["readers"]) == sorted(set(READERS) - lifters), row
+            # A build run stands down only for a build-death hold (DRE-9340):
+            # `build` is named on exactly the rows carrying one.
+            build_death = {e["reason"] for e in row["reasons"]} & {"dead-run-cap",
+                                                                   "turn-cap-park"}
+            unnamed = lifters | (set() if build_death else {"build"})
+            assert sorted(row["readers"]) == sorted(set(READERS) - unnamed), row
 
 
 # --------------------------------------------------------------------------- #

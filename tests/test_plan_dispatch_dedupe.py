@@ -524,7 +524,7 @@ def test_cmd_plan_gate_skip_emits_output_and_one_receipt(_gh_output):
     # Machine-marker prefix: reconcile's blocker gate reads any NON-machine
     # comment as a human reply (reconcile._AGENT_COMMENT_PREFIXES).
     assert body.startswith("🤖"), "skip receipt must carry a machine marker prefix"
-    assert "Duplicate dispatch skipped" in body, (
+    assert body.startswith("🤖 Dispatch skipped: "), (
         "the receipt must be the shape the build-run dedupe already uses"
     )
     assert "/actions/runs/34281711446" in body, "the receipt names its own run"
@@ -604,7 +604,7 @@ def test_plan_gate_is_a_cli_verb():
 
 def test_the_two_gates_share_one_receipt_writer():
     """One `cmd_comment` call site in this module, so the act registry's
-    single `🤖 Duplicate dispatch skipped` declaration keeps matching exactly
+    single `🤖 Dispatch skipped` declaration keeps matching exactly
     one site (check_act_receipts.py refuses a declaration matching two)."""
     source = (ROOT / "scripts" / "dedupe_dispatch.py").read_text()
     assert source.count("linear_ops.cmd_comment(") == 1
