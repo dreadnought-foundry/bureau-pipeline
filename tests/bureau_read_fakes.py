@@ -204,6 +204,11 @@ class FakeDoor(_Server):
         self.fleet: tuple | None = None
         self.incomplete_threads: set[str] = set()
         self.split_history: dict = split_history_body()
+        #: identifier → its lane moves, newest first, as `lane_move` builds
+        #: them: what `/lane-history` serves (DRE-9304).
+        self.lane_history: dict = {}
+        #: The comments every `/comment-search` answers, newest first (DRE-9301).
+        self.comment_search: list = []
         self.requests: list[dict] = []
 
     def decline_fleet(self, reason: str | None = None, *, status: int | None = None) -> None:
@@ -236,6 +241,15 @@ class FakeDoor(_Server):
     def unknown(self, reason: str) -> tuple:
         return 200, self.envelope(verdict="UNKNOWN", reason=reason)
 
+    def comment_search_envelope(self, comments=(), *, verdict: str = "FRESH",
+                                reason: str | None = None, unproved: int = 0) -> dict:
+        """`GET /comment-search`'s envelope (DRE-9301): the matching comments
+        under `comments`, the door's `unproved` count, and no `issues`."""
+        env = self.envelope(list(comments), verdict=verdict, reason=reason,
+                            nodes_key="comments")
+        env["unproved"] = unproved
+        return env
+
     def answer(self, endpoint: str, query: dict):
         for key in (endpoint, endpoint.rsplit("/", 1)[-1]):
             if key in self.routes:
@@ -266,6 +280,28 @@ class FakeDoor(_Server):
                      and any(r.get("type") == "blocks" and r["issue"]["identifier"] == ident
                              for r in ((n.get("inverseRelations") or {}).get("nodes") or []))]
             return 200, self.envelope(nodes)
+        if endpoint.startswith("/cards/") and endpoint.endswith("/children"):
+            # DRE-9302's shape: every child of `ident`, in every lane the
+            # store holds, each the node `/cards` serves, oldest first.
+            ident = endpoint.split("/")[2]
+            if ident not in self.world:
+                return 404, {"error": {"code": "NOT_FOUND"}}
+            kids = sorted((n for n in self.world.values()
+                           if (n.get("parent") or {}).get("identifier") == ident),
+                          key=lambda n: (n["createdAt"], n["identifier"]))
+            return 200, self.envelope([self._shaped(n, query) for n in kids])
+        if endpoint == "/lane-history":
+            # DRE-9304's shape: one node per asked id, in the order asked,
+            # each the card's newest `first` lane moves, newest first.
+            ids = [x for x in query.get("ids", "").split(",") if x]
+            if any(i not in self.world for i in ids):
+                return 404, {"error": {"code": "NOT_FOUND"}}
+            first = int(query.get("first") or 50)
+            return 200, self.envelope([lane_history_node(
+                i, self.lane_history.get(i, ()), first=first) for i in ids])
+        if endpoint == "/comment-search":
+            # DRE-9301's shape: `comments` and `unproved`, and no `issues`.
+            return 200, self.comment_search_envelope(self.comment_search)
         if endpoint == "/workflow-states":
             return 200, self.envelope(
                 [{"id": "s1", "name": "Todo", "type": "unstarted"}],
@@ -331,6 +367,32 @@ class FakeDoor(_Server):
 
     def asked(self, endpoint: str) -> list[dict]:
         return [r for r in self.requests if r["path"].endswith(endpoint)]
+
+
+def lane_move(created_at: str, to_lane: str, from_lane: str | None = None) -> dict:
+    """One lane move as `/lane-history` serves it (DRE-9304): `fromState` is
+    null when the store does not know the lane the card left."""
+    return {"createdAt": created_at,
+            "fromState": {"name": from_lane} if from_lane is not None else None,
+            "toState": {"name": to_lane}}
+
+
+def lane_history_node(ident: str, moves=(), *, first: int = 50) -> dict:
+    """One `/lane-history` node: the newest `first` of `moves` (given newest
+    first), `hasNextPage` true when the card holds more, `endCursor` null.
+    The moves are copied: a test that breaks one breaks only its own node."""
+    moves = json.loads(json.dumps(list(moves)))
+    return {"identifier": ident,
+            "history": {"pageInfo": {"hasNextPage": len(moves) > first, "endCursor": None},
+                        "nodes": moves[:first]}}
+
+
+def comment_hit(comment_id: str, card_id: str, body: str, *,
+                created: str = "2026-11-20T10:00:00.000Z", labels=()) -> dict:
+    """One `/comment-search` node, exactly `COMMENT_SEARCH_FIELDS` (DRE-9301)."""
+    return {"id": comment_id, "createdAt": created, "body": body,
+            "issue": {"identifier": card_id,
+                      "labels": {"nodes": [{"name": name} for name in labels]}}}
 
 
 #: Every key a served split-history row carries — DRE-6054's response, exactly.

@@ -293,7 +293,7 @@
       "tag": "read-fallback:",
       "printed_by": "scripts/bureau_read.py",
       "constant": "FALLBACK_TAG",
-      "when": "every read of the board, cards, dependents, workflow states or search that falls back to Linear in `BUREAU_READ=on`, since DRE-8794: one line on stderr per fallback, naming the reader (workflow, job and script), the read and the reason; never in `off` or `shadow`, and never for a `linear-hold` skip"
+      "when": "every read of the board, cards, dependents, workflow states or search that falls back to Linear in `BUREAU_READ=on`, since DRE-8794, and since DRE-9552 every UNKNOWN of the three reads `children`, `lane-history` and `comment-search` in `BUREAU_READ=on` (asked in `on` only, never in `shadow`), named by those names: one line on stderr per fallback, naming the reader (workflow, job and script), the read and the reason; never in `off` or `shadow`, and never for a `linear-hold` skip"
     },
     {
       "tag": "read-fallback-alert:",
