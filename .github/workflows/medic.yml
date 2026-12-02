@@ -623,16 +623,19 @@ jobs:
   # gate names the rule once per run, so it is admitted on attempt 2 beside a
   # first kill, and the ceiling still holds.
   #
-  # A PLAN RUN IS RE-RUN ONLY IF NOBODY ELSE HAS (DRE-9487). The sweep
-  # (DRE-9492) restarts a dead plan run too, so before the rerun of an
-  # `Agent Plan` run `attempt-current` reads the run's newest attempt off
-  # GitHub, and the rerun runs only on `current=true`. A read that fails is
-  # `current=false latest=unread` and re-runs nothing: the sweep's restart is
-  # the backstop for a run nobody restarted. Every other workflow skips the
-  # read and reruns exactly as before. After a rerun that succeeded under the
-  # rotation rule, the shared `plan_restart` receipt goes on the epic once
-  # (`restart-receipt`), so the sweep never restarts that run again; a post
-  # that fails is a warning, never a failed job.
+  # A PLAN RUN IS RE-RUN ONLY IF NOBODY ELSE HAS (DRE-9487). A person can
+  # re-run a dead plan run, and the sweep is to restart one too (DRE-9492,
+  # not yet built), so before the rerun of an `Agent Plan` run
+  # `attempt-current` reads the run's newest attempt off GitHub, and
+  # `current=false latest=<n>` re-runs nothing. A read that fails is
+  # `current=false latest=unread` and FAILS OPEN — the rerun runs, with a
+  # warning: nothing else is known to restart a plan run nobody restarted,
+  # and a duplicate attempt costs less than a dead epic nobody was told
+  # about. Every other workflow skips the read and reruns exactly as before.
+  # After a rerun that succeeded under the rotation rule, the shared
+  # `plan_restart` receipt goes on the epic once (`restart-receipt`), the
+  # receipt a sweep would read before restarting that run; a post that
+  # fails is a warning, never a failed job.
   #
   # `stall_record` carries a copy of this `if:` as its RETRYING value
   # (DRE-6995), and a test holds the two equal: change one, change both.
@@ -683,17 +686,19 @@ jobs:
             --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --repo "$REPO") || OUT=""
           case "$OUT" in
             current=true|"current=false latest="*) ;;
-            *)
-              echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic re-runs nothing. The sweep restarts a plan run nobody restarted."
-              OUT="current=false latest=unread" ;;
+            *) OUT="current=false latest=unread" ;;
           esac
+          if [ "$OUT" = "current=false latest=unread" ]; then
+            echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic cannot tell whether anyone re-ran it, and it is re-run anyway."
+          fi
           echo "$OUT"
           for PAIR in $OUT; do echo "$PAIR" >> "$GITHUB_OUTPUT"; done
       - name: Rerun failed jobs once
         id: rerun
         if: >
           github.event.workflow_run.name != 'Agent Plan' ||
-          steps.current.outputs.current == 'true'
+          steps.current.outputs.current == 'true' ||
+          steps.current.outputs.latest == 'unread'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -714,7 +719,7 @@ jobs:
           python3 .bureau-pipeline/scripts/medic_retry.py restart-receipt \
             --card "$CARD" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
             --cause credential-rotation \
-            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${CARD} was re-run on the renewed token, and the receipt saying so could not be posted. The sweep reads that receipt before it restarts a plan run."
+            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${CARD} was re-run on the renewed token, and the receipt saying so could not be posted, so a later rotation death of this run may be re-run again."
 
   # The refusal, said out loud (DRE-2954). A retry that silently does not
   # happen is indistinguishable from a gate that was never asked — and the
@@ -1867,9 +1872,10 @@ jobs:
           echo "diagnosis class: $CLASS, step: ${STEP:-none}"
 
       # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
-      # The sweep (DRE-9492) restarts a dead plan run fifteen minutes after
-      # it ended, and this job can take twenty before the resume fires — so
-      # the sweep's attempt 3 could end and be re-run as attempt 4. Before
+      # This job can take twenty minutes before the resume fires, and in that
+      # time a person — or the sweep, once DRE-9492 builds its restart, which
+      # is not live yet — may have re-run the run, whose attempt 3 could end
+      # and be re-run as attempt 4. Before
       # the resume of an `Agent Plan` run, `attempt-current` reads the run's
       # newest attempt off GitHub — never the receipt — and prints
       # `current=true`, or `current=false latest=<n|unread>`. The resume runs
@@ -1933,9 +1939,10 @@ jobs:
 
       # THE RESUME, SAID ON THE EPIC (DRE-9487): a plan run the step above
       # re-ran gets `plan_restart`'s shared receipt on its epic once, cause
-      # `transient-infrastructure`, through `restart-receipt`, so the
-      # reconcile sweep never restarts that run a second time. Only after a
-      # resume that started; a post that fails is a warning.
+      # `transient-infrastructure`, through `restart-receipt` — the receipt
+      # the sweep is to read before it restarts a plan run (DRE-9492, not yet
+      # built). Only after a resume that started; a post that fails is a
+      # warning.
       - name: Say on the epic that its plan run was resumed
         id: resume_receipt
         if: >
@@ -1951,7 +1958,7 @@ jobs:
           python3 .bureau-pipeline/scripts/medic_retry.py restart-receipt \
             --card "$TARGET" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
             --cause transient-infrastructure \
-            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${TARGET} was resumed, and the receipt saying so could not be posted. The sweep reads that receipt before it restarts a plan run."
+            || echo "::warning title=Restart receipt not posted::Run ${RUN_ID} of ${TARGET} was resumed, and the receipt saying so could not be posted."
 
       # THE REPORT, KEPT OFF A WAITING CARD (DRE-7799). Step `waiting` read
       # the card's newest limit-death marker as standing, so nothing below
@@ -2031,8 +2038,8 @@ jobs:
       # `requeue-once`, or it is `requeue-once` and the resume did not start
       # and nobody else is known to have re-run the run (`attempt-current`
       # said `current=true`, or `latest=unread`, or did not run). When it
-      # said `current=false latest=<n>`, the sweep, a person or another medic
-      # run already re-ran it: no notice, and the report on the epic says the
+      # said `current=false latest=<n>`, a person or another medic run
+      # already re-ran it: no notice, and the report on the epic says the
       # run was re-run as attempt <n>, so the medic did not resume it. A
       # resumed plan run raises nothing. Every other workflow is delivered as
       # before.
@@ -2081,7 +2088,7 @@ jobs:
               {
                 cat "$REPORT"
                 echo ""
-                echo "This plan run was already re-run, as attempt ${LATEST}, by the sweep, a person or another medic run, so the medic did not resume it."
+                echo "This plan run was already re-run, as attempt ${LATEST}, by a person or another medic run, so the medic did not resume it."
               } > "$RERUN_REPORT"
               REPORT="$RERUN_REPORT"
               echo "plan run already re-run as attempt ${LATEST} — no notice is raised"

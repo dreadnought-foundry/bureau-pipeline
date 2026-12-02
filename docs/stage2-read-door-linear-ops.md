@@ -56,7 +56,7 @@ the max-age in the job-level `env:` of every job that reads Linear:
 |---|---|---|
 | agent-task.yml `execute` | 60 | the job's start |
 | agent-fix.yml `fix` | 300 | the job's start |
-| medic.yml `classify`, `retry_declined`, `stall_record`, `backoff`, `environment_hold`, `diagnose` | 300 | the failed run's end, `${{ github.event.workflow_run.updated_at }}` |
+| medic.yml `classify`, `retry`, `retry_declined`, `stall_record`, `backoff`, `environment_hold`, `diagnose` | 300 | the failed run's end, `${{ github.event.workflow_run.updated_at }}` |
 
 The Medic's retry gate must see the park, the turn-cap receipt or the hold
 receipt the failed run posted seconds before it ended. An age bound cannot

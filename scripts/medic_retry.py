@@ -86,7 +86,8 @@ unrelated failure. So a rotation death of an `Agent Plan` run (the run's name,
 compared without case) is `RULE_ROTATION` on attempt 1 or 2, which the `retry`
 job admits on attempt 2, once per run: the card's thread carrying a
 `plan_restart` receipt for the run with cause `credential-rotation` — which
-the `retry` job posts after the rerun — spends it. Every refusal above
+the `retry` job posts after the rerun — spends it, read over the card's WHOLE
+thread (`rotation_thread`). Every refusal above
 outranks it. It needs the card read: with the card unread there is no receipt,
 no `needs-human` and no `hand-built` to read, so the rule is not considered
 and the warning says so. A `hand-built` card declines it as parked — that
@@ -190,8 +191,8 @@ fallback card's description (DRE-6521, `failure_card_body`);
 
 `attempt-current` (DRE-9487) prints `current=true` when the run's newest
 attempt is still the failed one, and `current=false latest=<n|unread>`
-otherwise — medic.yml asks it before either rerun of a plan run, so a run the
-sweep, a person or another medic run already re-ran is not re-run again
+otherwise — medic.yml asks it before either rerun of a plan run, so a run a
+person or another medic run already re-ran is not re-run again
 (`attempt_current`). `restart-receipt` posts `plan_restart`'s shared receipt on
 the card once, after a rerun of a plan run (`restart_receipt`).
 
@@ -509,6 +510,25 @@ def rotation_spent(bodies, run_id) -> bool:
     diagnosis — spends nothing here."""
     return plan_restart.restarted(list(bodies or ()), str(run_id or "").strip() or None,
                                   cause=plan_restart.CAUSE_ROTATION)
+
+
+def rotation_thread(card: str, window) -> list:
+    """The thread `rotation_spent` reads: the card's WHOLE thread, oldest→
+    newest. Unlike the park and the turn-cap witness, the rotation receipt is
+    an idempotency mark rather than the newest of its kind, so on a busy epic
+    it can sit past `card_facts`'s fifty newest comments — read there, the run
+    would take a second rotation rerun. A read that fails falls back to
+    `window`, said out loud: the worst a buried receipt then costs is that one
+    extra rerun, since the gate admits attempts 1 and 2 only."""
+    import linear_ops  # local: only the Linear seam needs it
+
+    try:
+        return linear_ops.comment_bodies(card, whole_thread=True)
+    except Exception as e:  # noqa: BLE001 — any Linear/transport failure
+        print(f"::warning::medic retry gate: could not read {card}'s whole "
+              f"thread ({e}) — the rotation receipt was looked for in its "
+              f"fifty newest comments only.", file=sys.stderr)
+        return list(window)
 
 
 def decide(
@@ -1040,7 +1060,10 @@ def card_facts(identifier: str, *, detail: bool = False) -> dict:
     marker — this run's park, this run's turn-cap witness — so a window taken
     from the other end of a busy card's thread would answer with a park from a
     previous life of the card, or with nothing at all, and the medic would
-    retry a card the pipeline had just parked.
+    retry a card the pipeline had just parked. The third reader, the rotation
+    rule's `rotation_spent` (DRE-9487), is not a newest-marker read — it asks
+    whether a receipt exists at all — so it reads the whole thread instead
+    (`rotation_thread`) and falls back to this window only when that read fails.
 
     The read door answers first (DRE-8900): `linear_ops.card_via_door` with
     the same fifty-comment window, under the job's
@@ -1304,8 +1327,8 @@ def post_declined(identifier: str, decision: Decision, run_url: str = "") -> Non
 # --------------------------------------------------------------------------- #
 
 #: What `attempt-current` prints when the newest attempt could not be read.
-#: Never read as "someone re-ran it": the medic re-runs nothing on it, and the
-#: delivery still raises its notice.
+#: Never read as "someone re-ran it": the `retry` job's rerun fails open on it,
+#: and the diagnosis, which resumes nothing on it, still raises its notice.
 LATEST_UNREAD = "unread"
 
 #: The causes the medic restarts a plan run for (`plan_restart`'s own words).
@@ -1339,18 +1362,19 @@ def attempt_current(run_id: str, failed_attempt, repo: str) -> str:
     """`current=true` when the run's newest attempt is still the failed one,
     else `current=false latest=<n|unread>`.
 
-    Asked before either medic rerun of a plan run. The sweep (DRE-9492)
-    restarts a dead plan run once fifteen minutes have passed since it ended,
-    and the diagnosis can run for twenty before the resume fires — so without
-    it the sweep's attempt 3 could end and the medic re-run it as attempt 4.
-    It reads GitHub only, never the receipt: the medic's own
-    `transient-infrastructure` receipt from attempt 1 must not stop attempt
-    2's rotation rerun."""
+    Asked before either medic rerun of a plan run. The diagnosis can run for
+    twenty minutes before the resume fires, and a person — or the sweep, once
+    DRE-9492 builds its restart, which is not live yet — may have re-run the
+    run meanwhile, so without it their attempt 3 could end and the medic
+    re-run it as attempt 4. It reads GitHub only, never the receipt: the
+    medic's own `transient-infrastructure` receipt from attempt 1 must not stop
+    attempt 2's rotation rerun. What an unread attempt costs is medic.yml's to
+    say: the `retry` job re-runs anyway, the diagnosis resumes nothing and
+    raises its notice."""
     latest = latest_attempt(run_id, repo)
     if latest is None:
         print(f"::warning::medic: could not read the newest attempt of run "
-              f"{run_id or '?'} — nothing is re-run on an unread attempt; the "
-              f"sweep's restart is the backstop for a run nobody restarted.",
+              f"{run_id or '?'} — whether anyone re-ran it is unknown.",
               file=sys.stderr)
         return f"current=false latest={LATEST_UNREAD}"
     if latest == _attempt(failed_attempt):
@@ -1365,15 +1389,21 @@ def restart_receipt(card: str, run_id: str, *, attempt, cause: str) -> bool:
     read or the post did not land, so medic.yml warns and never fails.
 
     "Once" is a comment that already opens with `plan_restart.once_key`, read
-    over the WHOLE thread: a busy epic must not bury the receipt the sweep
-    reads before it restarts anything."""
+    over the WHOLE thread: a busy epic must not bury the receipt
+    `rotation_spent` reads before the next rotation rerun. A card or run id
+    the key cannot name is the same warning, and nothing is read or posted."""
     import linear_ops  # local: only the Linear seam needs it
     # `plan_restart.receipt` composes through `pipeline_act.receipt` (the
     # act's declared emission, DRE-9486). Bound by that name so the act guard
     # (`check_act_receipts`) reads the body below as composed, which it is.
     from plan_restart import receipt
 
-    key = plan_restart.once_key(card, run_id)
+    try:
+        key = plan_restart.once_key(card, run_id)
+    except ValueError as e:
+        print(f"::warning::medic: no restart receipt for card {card!r}, run "
+              f"{run_id!r} — {e}.", file=sys.stderr)
+        return False
     body = receipt(card, run_id, by=plan_restart.BY_MEDIC, cause=cause,
                    attempt=_attempt(attempt))
     try:
@@ -1533,6 +1563,12 @@ def _decide_cli(args) -> int:
         elif note:
             print(f"medic retry gate: {note}, so the retry is taken as before.",
                   file=sys.stderr)
+    # DRE-9487: the rotation receipt is looked for over the whole thread, and
+    # only where the rotation rule could fire — every other read is the window.
+    thread = [receipt.get("body") or "" for receipt in (facts or {}).get("comments") or ()]
+    if (rotation and card and facts is not None and is_plan_workflow(args.workflow)
+            and _attempt(args.run_attempt) in (1, 2)):
+        thread = rotation_thread(card, thread)
     decision = decide(
         parked_because=parked,
         execution=execution_from_log(log_text),
@@ -1556,7 +1592,7 @@ def _decide_cli(args) -> int:
         run_id=args.run_id,
         card_read=facts is not None,
         labels=(facts or {}).get("labels") or (),
-        thread=[receipt.get("body") or "" for receipt in (facts or {}).get("comments") or ()],
+        thread=thread,
     )
     if (decision.retry
             and reads_the_tip(args.event, args.branch, args.default_branch)
