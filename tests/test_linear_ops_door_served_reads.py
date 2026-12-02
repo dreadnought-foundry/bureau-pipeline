@@ -78,7 +78,7 @@ class Transport:
     viewer and the look's own thread read."""
 
     def __init__(self, *cards, older=None):
-        self.world = {c["identifier"]: c for c in cards}
+        self.world = {c["identifier"]: copy.deepcopy(c) for c in cards}
         self.older = dict(older or {})
         self.reads: list[tuple[str, dict]] = []
 
