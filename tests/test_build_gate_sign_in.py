@@ -328,7 +328,8 @@ def test_the_guard_carries_the_token_the_agent_signs_in_with():
 def test_the_new_step_comes_after_the_guard_and_before_in_progress():
     steps = _steps()
     at = {s.get("id") or s.get("name"): i for i, s in enumerate(steps)}
-    guard, handback, mine = at["dedupe"], at["handback"], at[NEW_STEP]
+    mine = next(i for i, s in enumerate(steps) if s.get("name") == NEW_STEP)
+    guard, handback = at["dedupe"], at["handback"]
     # The design answer's hand-back keeps its place directly after the guard
     # (tests/test_design_answer_handback_wiring.py); this step is the next.
     assert (guard, handback, mine) == (guard, guard + 1, guard + 2)
