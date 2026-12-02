@@ -2701,6 +2701,12 @@ def standing_draft(records: list[dict], digest: str) -> dict | None:
     return None
 
 
+#: The drain's read of an accepted card's description (DRE-6667), kept on
+#: Linear: it reads the description it then rewrites. `post`'s read of a
+#: Rewrite first card's description reads through the door (DRE-9313).
+DESCRIPTION_QUERY = """query($id: String!) { issue(id: $id) { description } }"""
+
+
 def accepted_draft(lops, identifier: str) -> dict | None:
     """The draft the drain writes over an accepted card's body (DRE-6667):
     `{"draft", "draft_pid", "previous"}`, or None when there is none.
