@@ -872,15 +872,23 @@ at every limit — 200 long comments, 50 relations each way, 50 children and
 50 labels of 40 characters — adds 64,013 characters, under the 65,000 target
 and roughly 16,000 tokens. A label name is the one field not held to a
 length, so that figure assumes labels of that size. It also
-excludes six kinds before any agent runs, never by the
-model: `parent epic with <n> open child(ren)` (a child not Done, Canceled or
+excludes seven kinds before any agent runs, never by the
+model, and reads them in this order: `parent epic with <n> open child(ren)` (a child not Done, Canceled or
 Duplicate — an epic with no open child is judged like any card),
 `sandbox fixture filed by a proof run` (DRE-7783: a card whose title opens
 `SANDBOX FIXTURE (proof DRE-` and which carries the label
 `repo:agent-bureau-demo` — the card a proof run files on the sandbox and
-leaves in its Intake as the proof record's residue, DRE-7772; a card with only
-one of the two is judged like any card, and the open-children reason is read
-before it), `hand-built` or `operator-step` (whichever hand mark the card carries, read
+leaves in its Intake as the proof record's residue, DRE-7772; the
+open-children reason is read before it, and a proof quotes it),
+`sandbox card, groomed by the sandbox groom proposal` (DRE-9563: any other
+card carrying the label `repo:agent-bureau-demo`, whatever its title, its
+other labels or its hand marks — the label alone decides it, and it is read
+before the hand marks; the sandbox groom proposal grooms such a card, so the
+real one leaves it where it is, and a real card for the sandbox project is
+moved by hand. Until DRE-9563 a card with the label and no fixture title was
+judged like any card, and on 2026-12-01 the real proposal `41bb8fb57f00`
+listed two seeded demo cards for Planning; neither sandbox reason is applied
+on the sandbox groom proposal), `hand-built` or `operator-step` (whichever hand mark the card carries, read
 off `routing_verdict.hand_marks` — a person builds it), `moved into Intake on YYYY-MM-DD` (a move from another lane in
 the last seven days; it reads the move, not its author, since a move carries
 no signature and the console's move for the CEO looks like any workflow's),
@@ -902,7 +910,10 @@ renumbered from 1 (DRE-5858) — so the spare follows every card the rules
 placed — it goes on no Cancel list and nothing moves it, and the page
 names it under `## Verified against main` with its reason, and it waits in
 `not-now` with the reason `excluded without judgement: <reason>`. It is judged
-again on a morning none of the six holds. `groom_verify_agent.py exclusion
+again on a morning none of the seven holds. Two of the seven are decided
+before the others, in `targets`: `board context unread: <why>` and `repo not in
+config/repo-map.json: <slug>` come first, and only a card read and mapped is
+asked the rest, in the order above. `groom_verify_agent.py exclusion
 --card <ID>` reads one card the same way and prints `exclusion: <ID> <reason>`
 or `exclusion: <ID> none`, writing nothing — a proof quotes that line for its
 fixture.
@@ -1424,6 +1435,21 @@ The rows it writes:
   lists, a switched-off repo holds it back by the table's Repo cell, and a
   card that left Intake is `already gone`.
 
+**A sandbox card is held back on every route (DRE-9563).** The real proposal
+no longer offers a card labeled `repo:agent-bureau-demo`, but an approved
+proposal posted before that change can name one — on the Planning list, the
+Cancel list, in a `groom-added` decision or as an accepted Rewrite first row.
+The drain reads the label off the read it already makes of every card it
+would write to, before anything moves, so it makes no Linear request it did
+not make before. Such a card is `held back`, why `sandbox card, groomed by the
+sandbox groom proposal`, and nothing is written to it: no `groom-moved` note,
+no cycle, no lane change, no `groom-rewritten` note, no description write and
+no `groom-cancelled` note, and its rewrite draft is never read. It is counted
+under `held back`, and every other card on the batch moves as before. The rows
+that already hold a card win over it, in this order: the CEO's Don't do or
+Hold and a switched-off repo (such a card is never read), `rewrite not
+accepted`, and `already gone`.
+
 ### What the drain wrote down
 
 Afterwards the drain posts ONE comment to the proposal card (DRE-3326,
@@ -1464,7 +1490,7 @@ read exactly as before.
 
 Its five counts answer five different questions: **moved** is the approved
 Planning list that went, **held back** is what the CEO excluded on either list,
-or what sits in a repo the CEO switched off, and is still in Intake, **added** is what the CEO reached into the lane for,
+or what sits in a repo the CEO switched off, or a sandbox card (DRE-9563), and is still in Intake, **added** is what the CEO reached into the lane for,
 **cancelled** is the agreed Cancel list that went to `Canceled`, and **refused**
 counts the *decisions* the drain would not honour — a marker the pipeline wrote,
 a decline with no reason, an exclusion naming a card on neither list. `#` is the
@@ -1788,7 +1814,16 @@ DRE-8780. The card is named in committed config,
 cannot read one. A sandbox proposal is never drained: a `drain` with
 `sandbox` set refuses before any write, and `groomer.py drain` refuses the
 sandbox groom card outright. Its failure neither fails nor holds the real
-proposal, and with `sandbox` off a run is exactly what it was.
+proposal. The real proposal, with `sandbox` off, leaves every card labeled
+`repo:agent-bureau-demo` where it is (DRE-9563): verify excludes it from the
+Planning list and its spares as `sandbox card, groomed by the sandbox groom
+proposal`, `propose` refuses it a Cancel row from every writer and lists it
+under `cancels_refused` with that reason, and the drain holds it back if an
+approved proposal posted before that change names it. `_build` tells
+`propose` which proposal it builds — `sandbox=True` on a sandbox run only,
+handed to both of `verify_proposal`'s proposals — so the sandbox proposal
+still cancels its own superseded demo card. Over a lane with no such card a
+real run is exactly what it was.
 
 The cost D5 stated — on demand means it runs when someone remembers, and
 anything relying on remembering eventually does not happen — no longer applies

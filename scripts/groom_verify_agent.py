@@ -37,8 +37,11 @@ says why one card would be excluded and writes nothing (DRE-7783).
     `EXCLUDE_DAYS` days, a card whose board context could not be read,
     (DRE-5746) a card whose repo is not a key of `config/repo-map.json`, and
     (DRE-7783) a sandbox fixture filed by a proof run (DRE-7772) — titled
-    `SANDBOX FIXTURE (proof DRE-…` and labeled `repo:agent-bureau-demo`.
-    An excluded card gets no agent, its verdict is `excluded`, and `apply`
+    `SANDBOX FIXTURE (proof DRE-…` and labeled `repo:agent-bureau-demo` —
+    and (DRE-9563), the seventh, any other card carrying that label, with
+    `EXCLUDE_SANDBOX_CARD`: the sandbox groom proposal grooms it, and the
+    real one never offers it. Neither sandbox exclusion is applied on the sandbox
+    proposal. An excluded card gets no agent, its verdict is `excluded`, and `apply`
     drops it from the batch and leaves it where it is on the board. And each
     card's `lookups` block, through `groom_lookups.cards` (DRE-5458): the
     lookup state it leads to is read first in `judge`, carried on every
@@ -111,6 +114,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import execution_result  # noqa: E402 — the one loader of the execution file
 import groom_context  # noqa: E402 — the pack's sections, for the stop's suffix
 import groom_lookups  # noqa: E402 — the lookups before the agent (DRE-5458)
+import groom_sandbox  # noqa: E402 — the sandbox card's label and reason (DRE-9563)
 import groom_verify  # noqa: E402 — the spare count and source names
 import groomer  # noqa: E402 — proposal_id, assert_disjoint
 import linear_ops  # noqa: E402 — the Linear read `targets` makes
@@ -279,9 +283,9 @@ EXCLUDE_DAYS = 7
 #: `board context unread: <why>` when Linear would not say who the pipeline's
 #: own key is — exact; DRE-5307 names its own unread cards with it.
 VIEWER_UNREAD = "the pipeline's own Linear identity could not be read"
-#: The exclusion reasons, exact (DRE-5306) — four read off the card, and the
-#: fifth, `UNMAPPED`, off the repo map (DRE-5746). Decided in `targets`,
-#: never by the model.
+#: The exclusion reasons, exact (DRE-5306) — read off the card, but the
+#: fifth, `UNMAPPED`, off the repo map (DRE-5746). Seven since DRE-9563.
+#: Decided in `targets`, never by the model.
 EXCLUDE_EPIC = "parent epic with {n} open {children}"
 #: The CEO's mark, the routing vocabulary's own constant (DRE-6226): a
 #: person builds this card. `exclusion` reads every hand mark, this one among
@@ -296,10 +300,15 @@ EXCLUDE_UNREAD = "board context unread: {why}"
 EXCLUDE_SANDBOX_FIXTURE = "sandbox fixture filed by a proof run"
 SANDBOX_FIXTURE_TITLE_OPENER = "SANDBOX FIXTURE (proof DRE-"
 SANDBOX_FIXTURE_REPO_LABEL = "repo:agent-bureau-demo"
+#: The seventh (DRE-9563): any other card carrying the sandbox's label, on
+#: the real proposal. The sandbox groom proposal grooms it (DRE-8782), so the
+#: real one leaves it where it is. The reason is `groom_sandbox`'s, defined
+#: there once, and the label is read through `groom_sandbox.labeled`.
+EXCLUDE_SANDBOX_CARD = groom_sandbox.SANDBOX_CARD_REASON
 
 
 def _exclusion_re() -> re.Pattern:
-    """The six reasons' exact shape. The label reason is whichever hand mark
+    """The seven reasons' exact shape. The label reason is whichever hand mark
     `exclusion` found, read off the vocabulary each time (DRE-6226), so
     `operator-step` is a reason the moment OPERATOR is marked with it. Read as
     `_EXCLUSION_RE`, the name it has always had."""
@@ -308,7 +317,8 @@ def _exclusion_re() -> re.Pattern:
         r"(parent epic with [1-9]\d* open (child|children)|" + marks
         + r"|moved into Intake on \d{4}-\d{2}-\d{2}|board context unread: \S.*"
         r"|repo not in config/repo-map\.json: \S+|"
-        + re.escape(EXCLUDE_SANDBOX_FIXTURE) + ")")
+        + re.escape(EXCLUDE_SANDBOX_FIXTURE) + "|"
+        + re.escape(EXCLUDE_SANDBOX_CARD) + ")")
 
 
 INTAKE = "Intake"
@@ -400,7 +410,7 @@ def _defanged(text: str) -> str:
 
 
 def is_exclusion(reason) -> bool:
-    """Is this one of the six exclusion reasons, in its exact shape?"""
+    """Is this one of the seven exclusion reasons, in its exact shape?"""
     return isinstance(reason, str) and bool(_exclusion_re().fullmatch(reason))
 
 
@@ -658,20 +668,30 @@ def exclusion(issue: dict, *, now: datetime,
     """Why the card sits out the morning's judgement, or None. Decided here,
     over what Linear said, and never by the model.
 
-    `sandbox` is the sandbox groom proposal's (DRE-8782): its fixtures are
-    exactly the cards it grooms, so the DRE-7783 fixture exclusion is not
-    applied there. Every other exclusion is."""
+    `sandbox` is the sandbox groom proposal's (DRE-8782): its fixtures and
+    its demo cards are exactly the cards it grooms, so neither the DRE-7783
+    fixture exclusion nor the DRE-9563 sandbox-card exclusion is applied
+    there. Every other exclusion is.
+
+    The order: an epic with an open child, then a proof run's fixture, then
+    any other sandbox card, then the hand marks and a recent move into
+    Intake."""
     n = groomer.open_children(issue)
     if n:
         return EXCLUDE_EPIC.format(n=n, children="child" if n == 1
                                    else "children")
     labels = {(label.get("name") or "").lower() for label in _nodes(issue, "labels")}
-    # A proof run's fixture on the sandbox (DRE-7783): both marks, or the
-    # card is judged as any other.
+    # A proof run's fixture on the sandbox (DRE-7783): both marks give this
+    # reason, which a proof quotes.
     if (not sandbox
             and str(issue.get("title") or "").startswith(SANDBOX_FIXTURE_TITLE_OPENER)
             and SANDBOX_FIXTURE_REPO_LABEL in labels):
         return EXCLUDE_SANDBOX_FIXTURE
+    # Any other card with the sandbox's label (DRE-9563): the label alone
+    # decides it, whatever the title, and before the hand marks. The sandbox
+    # groom proposal grooms it; the real one leaves it where it is.
+    if not sandbox and groom_sandbox.labeled(issue):
+        return EXCLUDE_SANDBOX_CARD
     for mark in routing_verdict.hand_marks():
         if mark.lower() in labels:
             return mark.lower()

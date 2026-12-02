@@ -81,7 +81,7 @@ STOOD_DOWN = (
     "flag_unowned_prs", "name_unmovable_proof_records", "flag_unlanded_work",
     "flag_stranded_fixes", "fix_approved_but_red", "retry_dead_fix_runs",
     "redispatch_standing_verdicts", "recover_limit_deaths", "rerun_runner_lost_ci",
-    "restart_answered_blockers", "card_dependabot_prs", "review_dependabot_prs",
+    "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "review_dependabot_prs",
     "recover_crashed_reviews", "report_fleet_reviewer_outage",
     "check_dependabot_capacity", "settle_repair_cards", "report_fix_concurrency",
     "report_evicted_fix_runs", "flag_stranded", "report_intake_depth",
@@ -304,7 +304,8 @@ def _pass(board: Board, *, promote_only=False, promotion=None, spies=()):
             side_effect=AssertionError("a real subprocess on this pass")))
         # The GitHub listings the PR-side phases read first: empty, so they
         # find no pull request to act on.
-        for listing in ("_dependabot_pr_listing", "_open_pr_listing", "_build_runs_in_flight"):
+        for listing in ("_dependabot_pr_listing", "_dependabot_takeover_listing",
+                        "_open_pr_listing", "_build_runs_in_flight"):
             stack.enter_context(mock.patch.object(reconcile, listing, return_value=[]))
         stack.enter_context(mock.patch.object(linear_ops, "gql", side_effect=board.gql))
         stack.enter_context(mock.patch.object(linear_ops, "requests_made",

@@ -286,6 +286,24 @@
       }
     },
     {
+      "name": "dependabot-taken-over",
+      "tag": "dependabot-takeover",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "The critic rejected a dependabot pull request, which nothing else picks up, so the sweep filed a takeover card that makes the same update on an agent branch of its own, and told the pull request which card it is.",
+      "state": "unchanged",
+      "next_actor": "plan.yml",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is dispatched back whose run could be late — scripts/reconcile.py files the card into Planning like any other card, and .github/workflows/plan.yml's classification, then its build and its review, are what move it next, each on its own act.",
+      "why": "DRE-9541, from 2026-12-01: eight dependabot pull requests the critic sent back sat open with nobody on them (agent-bureau #4772, #4773 and #4778; bureau-pipeline #1551; foundry #201, #205 and #207; portico #1114), because the fix loop works only agent/* and repair/* branches — dependabot rewrites its own — and the automation card (DRE-3665) is bookkeeping nothing dispatches. `reconcile.file_dependabot_takeovers` files one card per such pull request and posts this receipt on it. The tag is a live key: `dependabot_takeover.receipt_card` reads it back off the worker bot's comments, and a receipt naming a card is what stops a second card for the same pull request whatever head it was bound to, so it may never be reworded. The emitter is `scripts/dependabot_takeover.py`, not `reconcile.py`, because the tag is written only there (`RECEIPT_TAG`, `receipt_detail`). Its state is `unchanged`: the card is created in Planning and nothing moves in the same pass. It discharges nothing.",
+      "emits": {
+        "file": "scripts/dependabot_takeover.py",
+        "anchor": "this pull request will be closed when that merges"
+      }
+    },
+    {
       "name": "review-retried-after-crash",
       "tag": "crashed-review-redispatch",
       "adopted": true,
@@ -3169,6 +3187,27 @@
       "kind": "not-an-act",
       "means": "The dependabot card's record that its pull request closed without merging and the card was canceled with it (DRE-3665).",
       "why": "It reports an outcome of the work — dependabot superseded its own pull request, or a person closed it — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself; the same class as the merge→Done seam's `✅ Merged` line, from the other end. Its only reader is a person looking at the card, and the state change beside it is the machine-readable half."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "dependabot_takeover.superseded_note(",
+      "kind": "not-an-act",
+      "means": "A dependabot pull request whose takeover card's pull request merged records, before the sweep closes it, that the takeover merged and the default branch carries the update — naming the merged pull request by URL (DRE-9542).",
+      "why": "It reports an OUTCOME of the work — the takeover's own pull request merged — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself; the same class as the dependabot card's `cancel_note`. The close beside it is the machine-readable half, and `card_dependabot_prs` cancels the automation card off that close as it does for any. It opens with its own idempotency key (dependabot_takeover.SUPERSEDED_MARKER), read back off the pull request's worker-bot comments so a second sweep never posts it again; a trailer beside that key would be a second grammar over a comment whose presence is load-bearing. `gh pr close` is not declared: `_pr_state_write` posts no comment."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "dependabot_takeover.cancel_note(",
+      "kind": "not-an-act",
+      "means": "A takeover card nobody had started records, beside its move to Canceled, that its dependabot pull request was closed or merged first, so the takeover is not needed (DRE-9542).",
+      "why": "It reports an OUTCOME of the work — dependabot superseded the update, or it was approved and merged, before any agent started — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself; the same class as the dependabot card's `cancel_note`. Its only reader is a person looking at the card, and the move to Canceled beside it is the machine-readable half: a canceled card is terminal, so the sweep reads it and writes nothing a second time. It carries its own marker (dependabot_takeover.CANCELED_MARKER) for a person to search by."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "dependabot_takeover.overtaken_note(",
+      "kind": "not-an-act",
+      "means": "A takeover card already under way, or with a pull request open, records that its dependabot pull request was closed or merged first and that it is not canceled, and tells the agent to write the `nothing-to-change` blocker if the default branch already carries the versions (DRE-9542).",
+      "why": "It reports an OUTCOME of the work — the dependabot pull request went first — and leaves the card where it is, because canceling under a running build races it; it is not a refusal, a recovery, a hold or a progress act the pipeline chose for itself. The action it points at is the agent's own `nothing-to-change` blocker, whose resolver is the act that cancels the card. It opens with its own idempotency key (dependabot_takeover.OVERTAKEN_MARKER), read back off the card's comments with `count_comments` so a second sweep never posts it again; a trailer beside that key would be a second grammar over a comment whose presence is load-bearing."
     },
     {
       "file": ".github/workflows/plan.yml",

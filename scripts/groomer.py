@@ -1637,7 +1637,8 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
             readiness: dict | None = None,
             memory: dict | None = None, excluded_reasons=None,
             put_back=None, rewritten_back=None,
-            held_until=(), back_on_offer=(), recorded_cancel=()) -> dict:
+            held_until=(), back_on_offer=(), recorded_cancel=(),
+            sandbox: bool = False) -> dict:
     """The whole population, sequenced, with one outcome per card.
 
     `judgement` is a `groom_judgement.Judgement` (or a bare
@@ -1708,6 +1709,15 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
     on the Planning list with the reason named. With it, `sweep` records what
     the sweep read and moved and every Cancel row DRE-4727's walk would not
     have put in the batch cycles (`outside_batch`).
+
+    `sandbox` says this is the sandbox groom proposal (DRE-8782), which
+    `_build` passes on a sandbox run only. It writes no key: `_build` marks
+    the record afterwards, as it always has. False, the real proposal, and a
+    card labeled `groom_sandbox.REPO_LABEL` is refused a Cancel row from
+    every writer with `groom_sandbox.SANDBOX_CARD_REASON` (DRE-9563) — asked
+    after `cancel_refusal` and before `cancel_proof_refusal`, so it keeps its
+    place and is listed under `cancels_refused`. The sandbox proposal grooms
+    those cards, and never asks it.
 
     `readiness` is the morning's board facts for the readiness rules
     (`groom_readiness.facts`, read in `_build`, DRE-6665). Every card left in
@@ -1836,8 +1846,13 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
             source, proof = to_cancel[identifier][0], proofs[identifier]
         else:
             continue
+        # A sandbox card on the real proposal (DRE-9563): the sandbox groom
+        # proposal grooms it, so the real one cancels it on nobody's word.
         refusal = (cancel_refusal({"identifier": identifier,
                                    "open_children": open_children(card)})
+                   or (groom_sandbox.SANDBOX_CARD_REASON
+                       if not sandbox and groom_sandbox.labeled(card)
+                       else None)
                    or cancel_proof_refusal({"identifier": identifier,
                                             "source": source, "proof": proof,
                                             "children": child_count(card)}))
@@ -4962,17 +4977,26 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
         now = ((issue or {}).get("state") or {}).get("name")
         if now != lane:
             gone[row["identifier"]] = now or "a lane this run could not read"
+    # A sandbox card (DRE-9563), off the same read: the real proposal never
+    # offers one now, but an approved proposal posted before that could name
+    # one on any route — the Planning list, the Cancel list, an addition or
+    # an accepted rewrite. It is held back and nothing is written to it. A
+    # card already gone keeps that row.
+    sandboxed = {identifier for identifier, issue in issues.items()
+                 if identifier not in gone and groom_sandbox.labeled(issue)}
     # Each accepted rewrite's draft (DRE-6667), read before anything is
     # written: the card's description and its whole thread, for the newest
     # draft the pipeline wrote against that very body. None is a refused
     # row, never a write.
     drafts = {row["identifier"]: accepted_draft(lops, row["identifier"])
               for row in plan["moving"]
-              if row["outcome"] == "rewritten" and row["identifier"] not in gone}
-    # The same pure plan with any gone card taken out of the writes, so each
-    # one's row says what happened to it and nothing is written to it.
+              if row["outcome"] == "rewritten" and row["identifier"] not in gone
+              and row["identifier"] not in sandboxed}
+    # The same pure plan with any gone card and any sandbox card taken out of
+    # the writes, so each one's row says what happened to it and nothing is
+    # written to it.
     plan = _drain_plan(record, decisions, lane=lane, held=held, gone=gone,
-                       drafts=drafts)
+                       drafts=drafts, sandbox=sandboxed)
 
     rewritten = []
     for row in plan["moving"]:
@@ -5034,7 +5058,7 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
 
 def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
                 gone: dict | None = None,
-                drafts: dict | None = None) -> dict:
+                drafts: dict | None = None, sandbox=()) -> dict:
     """Both lists minus the exclusions and the held repos, plus the additions,
     and the table row every card involved gets.
 
@@ -5052,6 +5076,14 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
     `gone` maps a card to the lane it is in now when it has left `lane` since
     the proposal (DRE-4733): it is taken out of every write and its row says
     `already gone`, with that lane as the why.
+
+    `sandbox` is the cards whose read carries `groom_sandbox.REPO_LABEL`
+    and that are not gone (DRE-9563): on any route — the Planning list, the
+    Cancel list, an addition, an accepted rewrite — each is `held back`
+    with `groom_sandbox.SANDBOX_CARD_REASON` as its why, and is in neither
+    `moving` nor `cancelling`. It is read last: the CEO's exclusion or hold,
+    a switched-off repo, `rewrite not accepted` and `already gone` each keep
+    the row they give.
 
     Nothing is rationed (DRE-8619): every card left after the exclusions,
     the held repos and the gone cards is in `moving`, in the record's order.
@@ -5072,6 +5104,7 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
     to_rewrite = record.get("rewrite") or []
     on_rewrite = {row["identifier"] for row in to_rewrite}
     gone = gone or {}
+    sandbox = set(sandbox or ())
     switched_off = set(held)
     in_batch = {row["identifier"] for row in record["batch"]}
     to_cancel = record.get("cancel") or []
@@ -5128,6 +5161,16 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
                      "why": gone[identifier]})
         return True
 
+    def sandboxed(row) -> bool:
+        """A sandbox card (DRE-9563) — held back, its row written, and
+        nothing written to it."""
+        if row["identifier"] not in sandbox:
+            return False
+        held_back.append(row)
+        rows.append({"identifier": row["identifier"], "outcome": "held back",
+                     "why": groom_sandbox.SANDBOX_CARD_REASON})
+        return True
+
     for row in record["batch"]:
         identifier = row["identifier"]
         if kept(row):
@@ -5139,7 +5182,7 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
                 added.pop(identifier)["tag"],
                 f"`{ADD_TAG}` names a card already in the approved batch",
                 identifier))
-        if left(identifier):
+        if left(identifier) or sandboxed(row):
             continue
         moving.append({**row, "outcome": "moved"})
         rows.append({"identifier": identifier, "outcome": "moved",
@@ -5147,7 +5190,8 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
                             f"{row['position']}"})
 
     for identifier, mark in added.items():
-        if left(identifier):
+        if left(identifier) or sandboxed({"identifier": identifier,
+                                          "position": None}):
             continue
         moving.append({"identifier": identifier, "position": None,
                        "outcome": "added"})
@@ -5167,7 +5211,7 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
             rows.append({"identifier": identifier, "outcome": "held back",
                          "why": "rewrite not accepted"})
             continue
-        if left(identifier):
+        if left(identifier) or sandboxed(row):
             continue
         draft = drafts.get(identifier) if drafts is not None else {}
         if draft is None:
@@ -5192,7 +5236,7 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
         if identifier in added:
             # Its row is the addition's, written above: it went to Planning.
             continue
-        if kept(row) or left(identifier):
+        if kept(row) or left(identifier) or sandboxed(row):
             continue
         cancelling.append({**row, "outcome": "cancelled"})
         rows.append({"identifier": identifier, "outcome": "cancelled",
@@ -5281,7 +5325,7 @@ def drained_record(result: dict) -> str:
     The counts answer five different questions and none of them substitutes
     for another: `moved` is the approved Planning list that went, `held back`
     is what the CEO excluded on either list, or what sits in a repo the CEO
-    switched off, and is still in the lane, `added`
+    switched off, or a sandbox card (DRE-9563), and is still in the lane, `added`
     is what the CEO reached in for, `cancelled` is the agreed Cancel list that
     went to Canceled, and `refused` counts the DECISIONS the drain would not
     honour — a marker the pipeline wrote, a decline with no reason, an
@@ -5637,6 +5681,11 @@ def _build(args) -> dict:
                    recorded_cancel=memory["recorded_cancel"],
                    repo_priority=tuple(p for p in args.priority.split(",") if p),
                    readiness=_readiness(linear_ops, on_offer, judgement))
+    if sandbox:
+        # Before either proposal is built, so `propose` — and both of
+        # `verify_proposal`'s calls to it — knows it is the sandbox's and
+        # cancels its own demo cards (DRE-9563). A real run passes nothing.
+        shaping["sandbox"] = True
     if getattr(args, "verify", False):
         # After `propose` and before anything is posted, so the id the CEO
         # approves covers the checked lists (DRE-4966).

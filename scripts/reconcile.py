@@ -167,6 +167,7 @@ import critic_score  # noqa: E402
 import dead_run  # noqa: E402 — ONE source for the dead-run tags and cap
 import dedupe_dispatch  # noqa: E402 — ONE parse of the `bureau-card:` job name (DRE-4830)
 import dependabot_card  # noqa: E402 — ONE join between a dependabot PR and its card (DRE-3665)
+import dependabot_takeover  # noqa: E402 — the takeover card for a rejected dependabot PR (DRE-9540)
 import dependency_cycle  # noqa: E402 — DRE-3539: the loop across the epic and card gates
 import door_reads  # noqa: E402 — DRE-9308: the read door's Linear copies, the sweep's fallback
 # DRE-3262: ONE grammar for "the rescue could not push and the work is in an
@@ -14331,11 +14332,15 @@ def _dependabot_pr_listing() -> list[dict]:
     again. That is the one place the silent helper is sanctioned (see `gh`);
     the loud read discipline (DRE-2034) is for readers whose fabricated
     emptiness would be ACTED on, which a filer's never is.
+
+    `comments` rides along for `settle_dependabot_takeovers` (DRE-9542), which
+    reads the takeover receipt and its own superseded note off the thread; an
+    empty listing settles nothing there either.
     """
     out = _gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
         "--search", "author:app/dependabot sort:updated-desc",
-        "--json", "number,url,title,body,headRefName,author,state",
+        "--json", "number,url,title,body,headRefName,author,state,comments",
     )
     try:
         return json.loads(out or "[]")
@@ -14532,6 +14537,332 @@ def card_dependabot_prs() -> None:
             f"per-sweep filing cap ({DEPENDABOT_CARD_CAP}) — the next sweep files "
             "them oldest-first"
         )
+
+
+# A dependabot pull request the critic rejected gets a takeover card (DRE-9541).
+# The fix loop works only `agent/*` and `repair/*` branches, because dependabot
+# rewrites its own, and the automation card above is bookkeeping nothing
+# dispatches — so on 2026-12-01 eight rejected bumps sat open with nobody on
+# them (agent-bureau #4772, #4773, #4778; bureau-pipeline #1551; foundry #201,
+# #205, #207; portico #1114). The card makes the same update on an agent branch
+# of its own; `dependabot_takeover` says what it is and which pull request
+# earns one, and this sweep files it and tells the pull request.
+#
+# The pace is DEPENDABOT_CARD_CAP's lesson again: each card dispatches a build
+# once Planning classifies it, so at most this many are filed per sweep, oldest
+# first, and the tail is reported. The listing's limit is the page `gh` is
+# asked for; the author filter keeps every other pull request off it, so a
+# busy repo cannot push a dependabot one past the end.
+DEPENDABOT_TAKEOVER_CAP = 3
+DEPENDABOT_TAKEOVER_LIST_LIMIT = 100
+
+
+def _dependabot_takeover_listing() -> list[dict]:
+    """This repo's open dependabot pull requests, with their threads — the
+    verdict that makes one a candidate and the receipt that settles it are
+    both comments. Read as the READ token (`_gh_as_reader`), silent like the
+    other dependabot listings: an empty or unparseable answer files nothing
+    this pass and the next sweep asks again."""
+    out = _gh_as_reader(
+        "pr", "list", "--repo", REPO, "--state", "open",
+        "--limit", str(DEPENDABOT_TAKEOVER_LIST_LIMIT),
+        "--search", "author:app/dependabot",
+        "--json", "number,url,title,body,headRefName,headRefOid,author,comments",
+    )
+    try:
+        prs = json.loads(out or "[]")
+    except (TypeError, ValueError):
+        prs = None
+    if not isinstance(prs, list):
+        print("dependabot takeovers: listing unreadable — nothing filed this sweep",
+              file=sys.stderr)
+        return []
+    if len(prs) >= DEPENDABOT_TAKEOVER_LIST_LIMIT:
+        print(f"dependabot takeovers: the listing returned {len(prs)} pull requests, "
+              f"its limit ({DEPENDABOT_TAKEOVER_LIST_LIMIT}) — it may be cut short, "
+              "and a pull request past the end waits for a sweep that reaches it")
+    return prs
+
+
+def _post_takeover_receipt(pr: dict, card: str) -> None:
+    """Tell the pull request its card, bound to its current head, through
+    `_post_pr_note` — the worker bot, and a failed post recorded with the pull
+    request's number rather than raised: the card exists, and the next sweep
+    finds it in Linear by its join line and posts again.
+
+    `--body`, not `--body-file`: the receipt is one fixed-size line plus the
+    trailer, and `check_act_receipts` can prove a Python poster's body is
+    composed only when it can read it off the call."""
+    receipt = pipeline_act.receipt(
+        "dependabot-taken-over",
+        dependabot_takeover.receipt_detail(card, pr.get("headRefOid") or ""),
+    )
+    if _post_pr_note(pr["number"], receipt):
+        print(f"dependabot takeover: PR #{pr['number']} now names {card}")
+
+
+def file_dependabot_takeovers() -> None:
+    """DRE-9541: one takeover card per dependabot pull request the critic
+    rejected, linked on the pull request, never filed twice.
+
+    A candidate is whatever `dependabot_takeover.is_takeover_candidate` says —
+    a dependabot-authored `dependabot/*` head whose newest QA-bot verdict is
+    REQUEST_CHANGES bound to that head. Only the review starts this; a red
+    check or a missing verdict files nothing. Per candidate, oldest first:
+
+      * a worker-bot receipt on the thread names a card → nothing, whatever
+        head it was bound to. A new head rejected again is the same work, and
+        the card already exists.
+      * no receipt → the card is looked up in Linear by its join line
+        (`find_by_pr_url(url, prefix=TAKES_OVER_PREFIX)`); found, the receipt
+        is posted again and nothing is filed. A deleted comment is not a
+        missing card.
+      * neither → the card is filed into the create lane, where Planning
+        classifies it like any other card (no move in the same pass), and the
+        receipt is posted. Paced by DEPENDABOT_TAKEOVER_CAP; a re-post takes
+        no slot.
+
+    The Linear lookup runs before the cap, so it is bounded by the
+    candidates, not by the cap — accepted on purpose: a re-post needs the
+    lookup to know it is one, and a candidate is a rejected dependabot pull
+    request with no receipt, which the receipt then settles for every later
+    sweep, so the lookup is paid about once per pull request.
+
+    Fleet repos only, as `card_dependabot_prs`: the harness sandbox runs this
+    sweep and is not on the repo map. The card's repo is REPO_SLUG, the repo
+    this sweep runs in, never read off the pull request. A Linear refusal or a
+    refused comment is recorded with the pull request's number and the next
+    pull request is still handled; a rate limit is the run's own exit code.
+    """
+    if REPO_SLUG not in validate_card.VALID_SLUGS:
+        print(
+            f"dependabot takeovers: {REPO_SLUG!r} is not a repo on the repo map — "
+            "no card is filed here (the harness sandbox runs this sweep too)"
+        )
+        return
+    candidates = sorted(
+        (p for p in _dependabot_takeover_listing()
+         if isinstance(p, dict) and dependabot_takeover.is_takeover_candidate(p)),
+        key=lambda p: p.get("number") or 0,
+    )
+    filed = 0
+    deferred = 0
+    for pr in candidates:
+        number, url = pr.get("number"), pr.get("url") or ""
+        if dependabot_takeover.receipt_card(pr.get("comments"), is_worker_bot_comment):
+            continue
+        try:
+            card = linear_ops.find_by_pr_url(url, prefix=dependabot_takeover.TAKES_OVER_PREFIX)
+            if card:
+                print(f"dependabot takeover: PR #{number} already has {card} in Linear "
+                      "and its receipt is gone — posting it again, not re-filing")
+            else:
+                if filed >= DEPENDABOT_TAKEOVER_CAP:
+                    deferred += 1
+                    continue
+                verdict = dependabot_takeover.newest_critic_verdict(pr)
+                issue = linear_ops.create_card(
+                    dependabot_takeover.takeover_title(REPO_SLUG, number, pr.get("title")),
+                    dependabot_takeover.takeover_body(pr, REPO_SLUG, verdict[0] if verdict else None),
+                    repo_slug=REPO_SLUG,
+                    labels=dependabot_takeover.takeover_labels(REPO_SLUG),
+                )
+                card = issue["identifier"]
+                filed += 1
+                print(f"dependabot takeover: PR #{number} was rejected by the critic — "
+                      f"filed {card} to make the update on an agent branch")
+        except linear_ops.LinearRateLimited:
+            raise  # the run's own exit code (DRE-2923), never swallowed here
+        except linear_ops.LinearError as e:
+            err = f"dependabot takeover: PR #{number} — Linear refused: {e}"
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
+            continue
+        _post_takeover_receipt(pr, card)
+    if deferred:
+        print(
+            f"dependabot takeovers: {deferred} pull request(s) deferred past the "
+            f"per-sweep filing cap ({DEPENDABOT_TAKEOVER_CAP}) — the next sweep files "
+            "them oldest-first"
+        )
+
+
+# The two endings of a takeover (DRE-9542). Dependabot usually closes its own
+# pull request once the version is on the default branch, but not always, and a
+# pull request left open beside a merged takeover still shows as rejected and
+# waiting on a person. The other way round, a takeover card whose Dependabot
+# pull request was superseded, or approved and merged, before any agent started
+# is work nobody needs. `settle_dependabot_takeovers` reads the receipt
+# `file_dependabot_takeovers` posted and settles the pair.
+#
+# The head search finds the takeover's own pull request at any age — a page of
+# the newest pull requests would not reach one that merged long ago. GitHub's
+# `head:` qualifier matches by prefix, so only `agent/<card>-…` heads are kept.
+DEPENDABOT_TAKEOVER_HEAD_LIMIT = 10
+
+
+def _takeover_heads(card: str) -> list[dict]:
+    """The pull requests on `card`'s own `agent/<card>-…` branches, in every
+    state. Through `gh_read`, the loud read: a refused or unparseable answer
+    raises `ReconcileReadError` (`ReconcileRateLimited` for a quota refusal)
+    rather than answer "no pull request", which Ending B would act on."""
+    out = gh_read(
+        "pr", "list", "--repo", REPO, "--state", "all",
+        "--limit", str(DEPENDABOT_TAKEOVER_HEAD_LIMIT),
+        "--search", f"head:agent/{card}",
+        "--json", "number,url,state,headRefName",
+    )
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError as e:
+        raise ReconcileReadError(f"the head search for {card} answered unparseable JSON: {e}") from e
+    if not isinstance(rows, list):
+        raise ReconcileReadError(f"the head search for {card} answered {type(rows).__name__}, not a list")
+    # `head:agent/DRE-947` also finds `agent/DRE-9470-…`; the dash ends the id.
+    prefix = f"agent/{card}-".lower()
+    return [r for r in rows if isinstance(r, dict)
+            and str(r.get("headRefName") or "").lower().startswith(prefix)]
+
+
+def _settle_takeover_card(card: str, url: str, pr_state: str, has_open_pr: bool) -> None:
+    """Ending B: the Dependabot pull request at `url` closed or merged first,
+    and no takeover pull request merged. Reads the card once, as it is now.
+
+      * Done or Canceled (any terminal type) → left alone.
+      * a waiting lane (`TAKEOVER_CANCEL_LANES`) and no open pull request →
+        Canceled, conditional on the lane read, then the reason. A card that
+        moved since the read is refused and gets no comment.
+      * anything else — In Progress, In Review, Hand-work, or an open pull
+        request in any lane → never canceled, since that races a running
+        build; told once, read back by its marker, to write the
+        `nothing-to-change` blocker if the default branch already carries the
+        versions.
+
+    A Linear error propagates to the caller, which records it.
+    """
+    issue = linear_ops.get_issue(card, fresh=True)
+    lane = (issue.get("state") or {}).get("name") or ""
+    if (issue.get("state") or {}).get("type") in ("completed", "canceled"):
+        return
+    if lane in dependabot_takeover.TAKEOVER_CANCEL_LANES and not has_open_pr:
+        print(f"dependabot takeover: {url} was {pr_state.lower()} before {card} started "
+              f"— canceling it from {lane!r}")
+        if linear_ops.cmd_state(card, "Canceled", expect=(lane,)) is False:
+            print(f"dependabot takeover: {card} left {lane!r} since it was read — not canceled")
+            return
+        linear_ops.cmd_comment(card, dependabot_takeover.cancel_note(url, pr_state))
+        return
+    if linear_ops.count_comments(card, dependabot_takeover.OVERTAKEN_MARKER):
+        return  # already told
+    print(f"dependabot takeover: {url} was {pr_state.lower()} while {card} is in {lane!r}"
+          f"{' with a pull request open' if has_open_pr else ''} — telling it, not canceling")
+    linear_ops.cmd_comment(card, dependabot_takeover.overtaken_note(url, pr_state))
+
+
+def settle_dependabot_takeovers() -> None:
+    """DRE-9542: the two endings of a dependabot takeover.
+
+    Reads `_dependabot_pr_listing` — dependabot's 30 most recently touched
+    pull requests in every state, with their threads. A pull request with no
+    worker-bot `dependabot-takeover` receipt is skipped and costs no request.
+    One that carries this step's superseded note is settled: closed if it is
+    somehow still open, otherwise left alone, either way with no request. Each
+    other one makes ONE head search for its card (`_takeover_heads`), then:
+
+      * Ending A — a takeover pull request MERGED and the dependabot pull
+        request is OPEN: the superseded note naming the merged pull request
+        goes first, as the worker bot, then the pull request is closed. A
+        refused note closes nothing; the next sweep tries again. Nothing is
+        ever closed before the takeover merges, and a dependabot pull request
+        whose own takeover never merged (one canceled as `nothing-to-change`,
+        say) is left to dependabot. `card_dependabot_prs` cancels the
+        automation card on a later pass, as it does for any close.
+      * a takeover MERGED and the dependabot pull request already closed or
+        merged → nothing, and no Linear read.
+      * no merged takeover and the dependabot pull request OPEN → nothing.
+      * Ending B — no merged takeover and the dependabot pull request read
+        as CLOSED or MERGED → `_settle_takeover_card`. A state the listing
+        does not spell as one of the three writes nothing.
+
+    A closed pull request whose takeover never merged costs its head search
+    and Linear reads each sweep while it stays in the listing's window —
+    bounded by the window's 30. Its card, read fresh, is one read when the
+    card is terminal and two when it is live (the `count_comments` read-back
+    of the overtaken note); the cancel itself adds one more, because
+    `cmd_state` to a terminal lane reads the card again and the fresh read
+    filled no memo.
+
+    The threads come off `gh pr list --json comments`, which gh cuts at its
+    page; this listing does not read long threads whole as `_open_pr_listing`
+    does (DRE-7510), and neither does `_dependabot_takeover_listing`. A
+    Dependabot thread past the page can hide the superseded note; while that
+    pull request is still OPEN (its close refused), Ending A posts the note
+    once more, and once it is CLOSED nothing is written, so the cost is a
+    repeated note. A hidden receipt hides the pull request from this step,
+    which then writes nothing for it.
+
+    Fleet repos only, as the filer. A failed head search writes nothing for
+    that pull request; it, a refused close, comment or state write are
+    recorded on `_write_failures` and the next pull request is still handled.
+    A rate limit, GitHub's or Linear's, is the run's own exit code.
+    """
+    if REPO_SLUG not in validate_card.VALID_SLUGS:
+        print(
+            f"dependabot takeovers: {REPO_SLUG!r} is not a repo on the repo map — "
+            "nothing is settled here (the harness sandbox runs this sweep too)"
+        )
+        return
+    prs = sorted(
+        (p for p in _dependabot_pr_listing() if isinstance(p, dict) and is_dependabot_pr(p)),
+        key=lambda p: p.get("number") or 0,
+    )
+    for pr in prs:
+        number, url = pr.get("number"), pr.get("url") or ""
+        state = (pr.get("state") or "").upper()
+        comments = pr.get("comments")
+        card = dependabot_takeover.receipt_card(comments, is_worker_bot_comment)
+        if not card:
+            continue
+        if dependabot_takeover.carries_superseded_note(comments, is_worker_bot_comment):
+            if state == "OPEN":
+                print(f"dependabot takeover: PR #{number} already says {card}'s pull request "
+                      "merged and is still open — closing it")
+                _pr_state_write(number, "close")
+            continue
+        try:
+            heads = _takeover_heads(card)
+        except ReconcileRateLimited:
+            raise
+        except ReconcileReadError as e:
+            err = f"dependabot takeover: PR #{number} — searching {card}'s pull requests failed: {e}"
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
+            continue
+        merged = next((h for h in heads if (h.get("state") or "").upper() == "MERGED"), None)
+        if merged is not None:
+            if state != "OPEN":
+                continue  # both are finished: nothing to settle
+            merged_url = merged.get("url") or ""
+            print(f"dependabot takeover: {card}'s pull request {merged_url} merged — "
+                  f"closing PR #{number} as superseded")
+            if _post_pr_note(number, dependabot_takeover.superseded_note(merged_url)):
+                _pr_state_write(number, "close")
+            continue
+        if state not in ("CLOSED", "MERGED"):
+            # OPEN: the takeover is still to merge, and nothing is closed
+            # before it does. Anything else is a state this step cannot read,
+            # and the branch below writes a terminal lane, so it fires only
+            # on a state read as finished.
+            continue
+        has_open_pr = any((h.get("state") or "").upper() == "OPEN" for h in heads)
+        try:
+            _settle_takeover_card(card, url, state, has_open_pr)
+        except linear_ops.LinearRateLimited:
+            raise
+        except linear_ops.LinearError as e:
+            err = f"dependabot takeover: PR #{number} — settling {card} failed: {e}"
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
 
 
 # Crashed-review recovery for agent PRs (DRE-2282). A PR whose critic
@@ -18648,6 +18979,16 @@ def main(
             # would otherwise flag the stamp as an edit after the read).
             card_dependabot_prs,
             review_dependabot_prs,
+            # DRE-9541, right after the review dispatch because it acts on
+            # what that review said: a dependabot pull request the critic
+            # rejected gets a takeover card an agent builds, since the fix
+            # loop never works dependabot's own branch.
+            file_dependabot_takeovers,
+            # DRE-9542, right after the filer because it reads the receipt the
+            # filer posts: a merged takeover closes its dependabot pull
+            # request, and a dependabot pull request that goes first cancels
+            # a takeover nobody started.
+            settle_dependabot_takeovers,
             recover_crashed_reviews,
             # DRE-3435, immediately after it because the two read the SAME
             # open-pull-request listing: that one re-dispatches per head, this

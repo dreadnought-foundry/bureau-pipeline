@@ -207,6 +207,8 @@ def test_in_qa_nudge_dispatches_the_selfhost_stub():
         mocks["review_dependabot_prs"] = MagicMock()
     if hasattr(reconcile, "card_dependabot_prs"):
         mocks["card_dependabot_prs"] = MagicMock()
+        mocks["file_dependabot_takeovers"] = MagicMock()
+        mocks["settle_dependabot_takeovers"] = MagicMock()
     with patch.multiple(reconcile, **mocks), patch.object(reconcile.linear_ops, "cmd_comment"):
         reconcile.main()
     targets = [c.args[0] for c in mocks["_nudge"].call_args_list]
@@ -401,6 +403,8 @@ def test_main_runs_the_dependabot_backstop():
         "retry_dead_fix_runs": MagicMock(),
         "review_dependabot_prs": MagicMock(),
         "card_dependabot_prs": MagicMock(),
+        "file_dependabot_takeovers": MagicMock(),
+        "settle_dependabot_takeovers": MagicMock(),
         "close_finished_epics": MagicMock(),
         "promote_ready": MagicMock(return_value=0),
         "flag_stranded": MagicMock(return_value=set()),

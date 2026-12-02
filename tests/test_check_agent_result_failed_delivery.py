@@ -220,6 +220,8 @@ def _sweep(cards, dispatch_ok=True, prior=0):
         "restart_answered_blockers": mock.MagicMock(),
         "review_dependabot_prs": mock.MagicMock(),
         "card_dependabot_prs": mock.MagicMock(),
+        "file_dependabot_takeovers": mock.MagicMock(),
+        "settle_dependabot_takeovers": mock.MagicMock(),
         "recover_crashed_reviews": mock.MagicMock(),
         "check_dependabot_capacity": mock.MagicMock(),
         "close_finished_epics": mock.MagicMock(),

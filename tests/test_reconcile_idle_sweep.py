@@ -145,6 +145,8 @@ def _pass(board: TeamBoard, *, stub=()):
         # run for real and find no pull request to act on.
         stack.enter_context(mock.patch.object(reconcile, "_dependabot_pr_listing",
                                               return_value=[]))
+        stack.enter_context(mock.patch.object(reconcile, "_dependabot_takeover_listing",
+                                              return_value=[]))
         stack.enter_context(mock.patch.object(reconcile, "_open_pr_listing", return_value=[]))
         # And the build-run listing the no-run watchdog asks before it stamps
         # (DRE-5743): empty, so a strand of this repo's is still stamped.
@@ -201,7 +203,7 @@ def test_an_idle_pass_runs_the_fleet_phases_and_skips_the_repo_ones():
 def test_a_demo_card_in_motion_runs_the_pass_as_before(capsys):
     board = TeamBoard(*_busy_elsewhere(),
                       card("DRE-90", "In Progress", labels=(f"repo:{DEMO}",)))
-    stubs = ("recover_limit_deaths", "card_dependabot_prs", "report_fleet_reviewer_outage",
+    stubs = ("recover_limit_deaths", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "report_fleet_reviewer_outage",
              "settle_repair_cards", "flag_stranded", "report_intake_depth",
              "advance_urgent_intake", "repair_frozen_planning_holds",
              "move_hand_built_to_review", "carry_epics_out_of_todo",
@@ -277,7 +279,7 @@ def test_a_busy_pass_at_a_cap_above_zero_asks_the_lift_once(capsys):
     straight after the idle check and before the board read (DRE-7755)."""
     board = TeamBoard(*_busy_elsewhere(),
                       card("DRE-90", "In Progress", labels=(f"repo:{DEMO}",)))
-    stubs = ("recover_limit_deaths", "card_dependabot_prs", "report_fleet_reviewer_outage",
+    stubs = ("recover_limit_deaths", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "report_fleet_reviewer_outage",
              "settle_repair_cards", "flag_stranded", "report_intake_depth",
              "advance_urgent_intake", "repair_frozen_planning_holds",
              "move_hand_built_to_review", "carry_epics_out_of_todo",

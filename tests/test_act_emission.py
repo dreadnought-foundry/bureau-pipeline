@@ -285,6 +285,35 @@ def _drive_dependabot_receipt(mp):
     )
 
 
+@site("dependabot-taken-over", "dependabot-taken-over")
+def _drive_dependabot_takeover(mp):
+    """DRE-9541. One candidate — a Dependabot head the QA bot rejected at that
+    head — so the sweep files its card and posts the receipt naming it."""
+    head = "d34db33fcafe1234d34db33fcafe1234d34db33f"
+    pr = {
+        "number": 7,
+        "url": "https://github.com/dreadnought-foundry/bureau-pipeline/pull/7",
+        "title": "chore(deps): bump a dependency from 1.0.0 to 1.1.0",
+        "headRefName": "dependabot/pip/a-dependency-1.1.0",
+        "headRefOid": head,
+        "author": {"login": "app/dependabot"},
+        "body": "Bumps a-dependency from 1.0.0 to 1.1.0.\n",
+        "comments": [{
+            "author": {"login": "agent-bureau-qa-bot"},
+            "body": f"🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:defect @{head}\n\n"
+                    "## For the fixing agent\n\n### 1. BLOCKING — a finding\n",
+            "url": "https://github.com/dreadnought-foundry/bureau-pipeline/pull/7#issuecomment-1",
+        }],
+    }
+    mp.setattr(reconcile, "_dependabot_takeover_listing", lambda: [pr])
+    mp.setattr(reconcile.validate_card, "VALID_SLUGS", {reconcile.REPO_SLUG})
+    mp.setattr(reconcile.linear_ops, "find_by_pr_url", lambda *_a, **_k: None)
+    mp.setattr(reconcile.linear_ops, "create_card",
+               lambda *_a, **_k: {"identifier": "DRE-1", "url": "u"})
+    _pr_recorder(mp)
+    reconcile.file_dependabot_takeovers()
+
+
 @site("review-retried-after-crash", "review-retried-after-crash")
 def _drive_rereview_receipt(mp):
     mp.setattr(reconcile, "review_workflow", lambda: "qa-review.yml")
