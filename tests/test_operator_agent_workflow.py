@@ -141,6 +141,9 @@ def _evaluate(expr: str, values: dict) -> bool:
     body = str(expr).strip()
     if body.startswith("${{") and body.endswith("}}"):
         body = body[3:-2]
+    # A bare `true`/`false` literal, never one inside quotes.
+    body = re.sub(r"(?<![\w'])true(?![\w'])", "True", body)
+    body = re.sub(r"(?<![\w'])false(?![\w'])", "False", body)
     for name, value in sorted(values.items(), key=lambda kv: -len(kv[0])):
         body = body.replace(name, repr(value))
     body = body.replace("cancelled()", "False")
@@ -220,7 +223,9 @@ class TestTheClock:
         on = _on(_doc())
         assert set(on) == {"workflow_dispatch"}
         inputs = on["workflow_dispatch"]["inputs"]
-        assert set(inputs) == {"dry_run", "do_dry_run"}
+        # `drill_dead_model` is DRE-9342's drill, held by
+        # tests/test_scheduled_model_death_fails.py.
+        assert set(inputs) == {"dry_run", "do_dry_run", "drill_dead_model"}
         assert inputs["dry_run"]["type"] == "boolean"
         assert inputs["dry_run"]["default"] is True
 
@@ -367,6 +372,9 @@ class TestDecideDryRun:
             "EVENT": "${{ github.event_name }}",
             "DISPATCH_DRY_RUN": "${{ inputs.dry_run }}",
             SWITCH: "${{ vars.OPERATOR_AGENT_LIVE }}",
+            # DRE-9342's drill forces a dry run
+            # (tests/test_scheduled_model_death_fails.py).
+            "DRILL_DEAD_MODEL": "${{ inputs.drill_dead_model }}",
         }
         assert _job("decide")["outputs"]["dry_run"] == "${{ steps.mode.outputs.dry_run }}"
 
@@ -611,8 +619,12 @@ class TestSelectCards:
         for name in ("Mint the model-home read token", "Select the model",
                      "Install Claude Code (asserted)", MODEL_STEP):
             gate = _step("decide", name)["if"]
-            assert _evaluate(gate, {"steps.select.outputs.count": "2"}), name
-            assert not _evaluate(gate, {"steps.select.outputs.count": "0"}), name
+            no_drill = {"inputs.drill_dead_model": False}
+            assert _evaluate(gate, {"steps.select.outputs.count": "2", **no_drill}), name
+            assert not _evaluate(gate, {"steps.select.outputs.count": "0", **no_drill}), name
+            # DRE-9342's drill runs them with no card, so its model step dies.
+            drill = {"inputs.drill_dead_model": True}
+            assert _evaluate(gate, {"steps.select.outputs.count": "0", **drill}), name
 
 
 # --------------------------------------------------------------------------- #

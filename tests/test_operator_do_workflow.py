@@ -267,6 +267,9 @@ class TestDecideDoDryRun:
             "DRY_RUN": "${{ steps.mode.outputs.dry_run }}",
             "DISPATCH_DO_DRY_RUN": "${{ inputs.do_dry_run }}",
             SWITCH: "${{ vars.OPERATOR_AGENT_DO_LIVE }}",
+            # DRE-9342's drill forces a do dry run
+            # (tests/test_scheduled_model_death_fails.py).
+            "DRILL_DEAD_MODEL": "${{ inputs.drill_dead_model }}",
         }
         assert _job("decide")["outputs"]["do_dry_run"] == "${{ steps.do_mode.outputs.do_dry_run }}"
 
