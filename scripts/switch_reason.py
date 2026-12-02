@@ -35,8 +35,9 @@ with no state is `unread`, never terminal.
     python3 scripts/switch_reason.py
 
 prints `switches: <reading line>` for every row of the catalog, in its order,
-then the `linear-budget:` trailer — the sweep's `Read the switches` step runs it
-on every full pass. A switch's cards are read in ONE request (`read_states`),
+then the `linear-budget:` trailer and, last, the step's closing
+`github-calls-per-token:` line (DRE-9509) — the sweep's `Read the switches`
+step runs it on every full pass. A switch's cards are read in ONE request (`read_states`),
 and in none when the switch is on or its companion names no card. That request
 asks the read door first (DRE-9309), and Linear only through the door's copy,
 `door_reads.linear_cards`, when the door cannot answer. A read that fails —
@@ -105,6 +106,8 @@ from types import SimpleNamespace
 from typing import Mapping, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gh_calls  # noqa: E402 — the step's GitHub-call count (DRE-9509)
+gh_calls.install_for_main()
 import pipeline_act  # noqa: E402 — import-safe: no I/O at import
 import pipeline_notice  # noqa: E402 — import-safe: no I/O at import (DRE-7455)
 import prose_blockers  # noqa: E402 — import-safe: no I/O at import

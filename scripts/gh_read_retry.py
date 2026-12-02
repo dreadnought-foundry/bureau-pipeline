@@ -66,6 +66,17 @@ import sys
 import time
 from typing import Callable, Sequence
 
+# The sweep steps' GitHub-call count (DRE-9509): installed here, at import, so
+# every step script that imports this seam at its top counts its `gh` calls
+# with no edit of its own. It does nothing in any other process. A lone copy
+# of this file, as a workflow harness lays one out, has no counter beside it.
+try:
+    import gh_calls
+except ImportError:  # pragma: no cover — a copy without its siblings
+    gh_calls = None
+if gh_calls is not None:
+    gh_calls.install_for_main()
+
 #: How many times a read is attempted when GitHub answers with a BRIEF refusal,
 #: and how long it waits between attempts (DRE-4109). Three attempts, ~15s then
 #: ~45s: under a minute of waiting in the worst case, which sits well inside
