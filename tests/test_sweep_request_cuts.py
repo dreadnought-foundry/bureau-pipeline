@@ -83,6 +83,9 @@ import validate_card  # noqa: E402
 #: green-light history, one `viewer` read for authorship, and ONE paged read of
 #: the epics for the close's children states and the gate's relations together
 #: (DRE-3642 — it was a read per epic for each of them) — nothing per card.
+#: Since DRE-9554 that record is three door reads, and off the door three
+#: copies: the epics' cards and lane moves batched, their children one read
+#: per epic.
 SWEEP_BUDGET = 30
 
 #: What one merge-sync may spend on Linear READS: card-done's one read of the
@@ -90,7 +93,12 @@ SWEEP_BUDGET = 30
 #: door, the scope's read of the merged card is the read door's two copies
 #: since DRE-9308 — the card, then its relations and the cards they name —
 #: three requests where `merge_sweep_gate.QUERY` was one: 15 became 17.
-MERGE_SYNC_BUDGET = 17
+#: Since DRE-9554 the passes' epic record is the read door's three copies off
+#: the door — the epics' cards, their lane moves, and one children read per
+#: epic (`door_reads.linear_children`) — where one paged read carried all
+#: three (measured 2026-12-02: 17 before, 20 after). With the door on, none
+#: of the three is a Linear request.
+MERGE_SYNC_BUDGET = 20
 
 FLEET = "user-the-fleet-key"
 SOMEONE_ELSE = "user-somebody-else"
@@ -236,6 +244,9 @@ class FakeLinear:
         the board already made, bought again."""
         return sum(
             1 for q, _ in self.queries if self._single_issue(q) and "comments(" in q
+            # The epic record's children copy reads a card's children, not
+            # its comments (DRE-9554).
+            and "trashed" not in q
         )
 
     @property
@@ -275,10 +286,17 @@ class FakeLinear:
     def _find(self, ident: str) -> dict | None:
         return self.cards.get(ident)
 
-    def _copy_node(self, card: dict) -> dict:
+    def _copy_node(self, card: dict, *, wide_comments: bool = False) -> dict:
         """`card` as the read door's copy reads it: its inverse relations
-        carry every card whose forward relation blocks it."""
+        carry every card whose forward relation blocks it. `wide_comments`
+        is a 250-comment page: every comment the card holds, up to that."""
         node = copy.deepcopy(card)
+        if wide_comments:
+            held = [*((card.get("comments") or {}).get("nodes") or []),
+                    *(card.get("older_comments") or [])]
+            node["comments"] = {"nodes": held[:250],
+                                "pageInfo": {"hasNextPage": len(held) > 250,
+                                             "endCursor": None}}
         node["inverseRelations"] = {
             "pageInfo": {"hasNextPage": False, "endCursor": None},
             "nodes": list(card["inverseRelations"]["nodes"]) + [
@@ -339,14 +357,17 @@ class FakeLinear:
         if _EPIC_RECORDS_READ in q and "history(" not in q:
             # The read door's Linear copy of its cards read (DRE-9308): the
             # cards named, each with the relations that name it a dependent.
+            # The epic record asks for its first 250 comments (DRE-9554), and
+            # gets every comment the card holds up to that, as Linear would.
             keep = {int(n) for n in v.get("numbers") or ()}
+            wide = "comments(first: 250)" in q
             return {"issues": {"nodes": [
-                self._copy_node(c) for c in self.cards.values()
+                self._copy_node(c, wide_comments=wide) for c in self.cards.values()
                 if int(c["identifier"].split("-")[1]) in keep]}}
         if _EPIC_RECORDS_READ in q:
-            # The pass's epic records, one paged read for every epic named
-            # (DRE-3642) — the close's children states and the gate's
-            # relations, which used to be two requests per epic.
+            # The read door's Linear copy of the lane-history read
+            # (`door_reads.linear_lane_history`, DRE-9554): the epic records'
+            # lane moves, every epic named in one request.
             keep = {int(n) for n in v.get("numbers") or ()}
             nodes = [
                 self._epic_record(c) for c in self.cards.values()
@@ -369,6 +390,14 @@ class FakeLinear:
         card = self._find(v.get("id", ""))
         if card is None:
             return {"issue": None, "viewer": {"id": FLEET}}
+
+        if "trashed" in q and "children(first: " in q:
+            # The read door's Linear copy of a card's children
+            # (`door_reads.linear_children`, DRE-9554): every child, one page.
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(self._copy_node(c), trashed=None) for c in self.cards.values()
+                          if (c.get("parent") or {}).get("identifier") == card["identifier"]]}}}
 
         if "relations(first: 100, after: $after)" in q and "inverseRelations" not in q:
             # The read door's copy of a card's dependents (DRE-9308): its own
