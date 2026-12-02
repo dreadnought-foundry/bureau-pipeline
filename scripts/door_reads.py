@@ -65,8 +65,11 @@ to learn it; a reader that pages a thread asks `cards` for it.
 
 `lane_history` is one node per card asked, in the order asked
 (`bureau_read.LANE_HISTORY_FIELDS`): its newest lane moves, newest first.
-`linear_lane_history` asks Linear once per `CARDS_PER_REQUEST` cards, as
-`linear_cards` does, so the door's 50 are one request either way. Known
+`linear_lane_history` asks Linear for its cards in batches, as `linear_cards`
+does, each sized off `first` so one request weighs no more than
+`KNOWN_ANSWERED_WEIGHT` nodes (the `backlog_children` yardstick
+`reconcile.EPIC_RECORD_PAGE` names): the door's 50 are one request at the
+default `first`, three at the deepest. It reads `DRE` cards only. Known
 difference: the door serves `first` lane moves, and `linear_lane_history`
 reads `first` history entries and keeps the ones that move a lane, so it can
 hold fewer; a reader that needs every move reads `hasNextPage` and asks again
@@ -123,6 +126,15 @@ TEAM_KEY = "DRE"
 _CARD_ID = re.compile(r"(?P<team>[A-Z]+)-(?P<number>[0-9]+)")
 #: How many cards one `linear_cards` request asks Linear for.
 CARDS_PER_REQUEST = 50
+#: The most nodes one batched history request may ask for. Linear prices a
+#: request on the nodes it could return, so an oversized page is a query it
+#: can refuse outright — and the copy is read when the door is already
+#: degraded. The yardstick is the one heavy query this repo KNOWS Linear
+#: answers, as `reconcile.EPIC_RECORD_PAGE` names it: `backlog_children`, at
+#: 100 cards × a 50-comment window = 5,000 nodes, live since DRE-2929.
+#: `tests/test_door_reads_new_reads.py` recomputes each sent request's weight
+#: off its own `first:` numbers, so a connection widened later fails there.
+KNOWN_ANSWERED_WEIGHT = 100 * 50
 #: How deep one page of a whole thread, or of a card's own relations, is read.
 PAGE = 100
 #: How many relations a card node carries inline, and how a FULL page is read
@@ -198,12 +210,13 @@ _CHILDREN_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
              trashed
              } } } }""" % PAGE
 
-#: Up to `CARDS_PER_REQUEST` cards' newest history entries, newest first, in
-#: one request, as `_CARDS_QUERY` reads cards: `%%d` is `first`. Linear's
-#: `issues` leaves an archived card out unless asked, where `issue(id:)` and
-#: the door's `Archived` lane answer one, so it is asked.
+#: Up to `_history_batch(first)` cards' newest history entries, newest
+#: first, in one request, as `_CARDS_QUERY` reads cards: the first `%%d` is
+#: that batch, the second `first`. Linear's `issues` leaves an archived card
+#: out unless asked, where `issue(id:)` and the door's `Archived` lane answer
+#: one, so it is asked.
 _HISTORY_QUERY = """query($numbers: [Float!]) {
-           issues(first: %d, includeArchived: true, filter: {
+           issues(first: %%d, includeArchived: true, filter: {
              team: {key: {eq: "%s"}},
              number: {in: $numbers}
            }) { nodes {
@@ -211,7 +224,7 @@ _HISTORY_QUERY = """query($numbers: [Float!]) {
              history(first: %%d) {
                pageInfo { hasNextPage }
                nodes { createdAt fromState { name } toState { name } }
-             } } } }""" % (CARDS_PER_REQUEST, TEAM_KEY)
+             } } } }""" % TEAM_KEY
 
 #: The lane the store keeps an archived card in, which `children` leaves out
 #: unless asked, as Linear's `children { … }` leaves archived issues out.
@@ -409,6 +422,24 @@ def _identifiers(ids) -> list[str]:
     return out
 
 
+def _numbers(idents) -> dict[str, int]:
+    """Each of `idents` that is a `TEAM_KEY` card, to its card number, in the
+    order asked: the cards a batched `issues` read can ask Linear for."""
+    numbers: dict[str, int] = {}
+    for ident in idents:
+        parts = _CARD_ID.fullmatch(ident)
+        if parts and parts.group("team") == TEAM_KEY:
+            numbers[ident] = int(parts.group("number"))
+    return numbers
+
+
+def _history_batch(first: int) -> int:
+    """How many cards one history request asks for at `first` entries each:
+    `CARDS_PER_REQUEST`, or fewer when that many would weigh over
+    `KNOWN_ANSWERED_WEIGHT` — 50 at the default `first=50`, 20 at 250."""
+    return max(1, min(CARDS_PER_REQUEST, KNOWN_ANSWERED_WEIGHT // first))
+
+
 def _terms(terms) -> list[str]:
     """`terms`, stripped, each once, in the order asked; a blank is no term.
     These are the keys `search` and `linear_search` answer under."""
@@ -504,11 +535,7 @@ def linear_cards(ids, *, comments=50, relations=False, lops=None) -> list[dict]:
     on stderr; a refusal by the quota stops the top-up of every card after
     it."""
     first = _count(comments, whole=True)
-    numbers: dict[str, int] = {}
-    for ident in _identifiers(ids):
-        parts = _CARD_ID.fullmatch(ident)
-        if parts and parts.group("team") == TEAM_KEY:
-            numbers[ident] = int(parts.group("number"))
+    numbers = _numbers(_identifiers(ids))
     if not numbers:
         return []
     lops = linear_ops if lops is None else lops
@@ -784,27 +811,30 @@ def linear_lane_history(ids, *, first=50, lops=None) -> list[dict]:
     `bureau_read.LANE_HISTORY_FIELDS`: the entries of the card's newest
     `first` history entries that carry a `toState`, in Linear's order (newest
     first), and `hasNextPage` Linear's page's, `endCursor` None as the door
-    serves it. One request per `CARDS_PER_REQUEST` cards, as `linear_cards`
-    reads them — the door's whole 50 in one — archived cards included.
+    serves it, archived cards included. Cards are asked in batches sized
+    off `first` so one request never weighs more than
+    `KNOWN_ANSWERED_WEIGHT` nodes, the `backlog_children` yardstick
+    `reconcile.EPIC_RECORD_PAGE` names: the door's whole 50 in one request
+    at the default `first=50`, and three of 20, 20 and 10 at `first=250`.
 
     The door serves `first` lane MOVES; this reads `first` ENTRIES, of which
     only the lane moves are kept, so it can hold fewer. A reader that needs
     every move reads `hasNextPage` and asks again with a larger `first`. A
     card Linear does not return raises `LinearError`: the answer is one node
-    per card asked, never a shorter list."""
+    per card asked, never a shorter list. The copy reads `TEAM_KEY` cards
+    only, as `linear_cards` does: another team's identifier is a card it
+    cannot read, and raises so, with nothing sent and no read named."""
     wanted = _history_args(ids, first)
-    numbers: dict[str, int] = {}
-    for ident in wanted:
-        parts = _CARD_ID.fullmatch(ident)
-        if parts and parts.group("team") == TEAM_KEY:
-            numbers[ident] = int(parts.group("number"))
+    numbers = _numbers(wanted)
     lops = linear_ops if lops is None else lops
-    _name_mode_unset("lane-history")
-    query = _HISTORY_QUERY % first
+    batch = _history_batch(first)
+    query = _HISTORY_QUERY % (batch, first)
     asked = list(numbers.values())
+    if asked:
+        _name_mode_unset("lane-history")
     found: dict[str, dict] = {}
-    for start in range(0, len(asked), CARDS_PER_REQUEST):
-        data = lops.gql(query, {"numbers": asked[start:start + CARDS_PER_REQUEST]})
+    for start in range(0, len(asked), batch):
+        data = lops.gql(query, {"numbers": asked[start:start + batch]})
         for node in ((data or {}).get("issues") or {}).get("nodes") or []:
             found[str(node.get("identifier") or "").upper()] = node
     out: list[dict] = []
