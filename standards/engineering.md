@@ -60,7 +60,10 @@ is the floor. Every rule here exists because its violation shipped a bug.
   docs by the same rule, and source there stays code (DRE-5311). Plain-text
   evidence — a `.txt` or `.log` capture such as a saved email or a log
   excerpt — counts as docs under `architecture/` only; under the two design
-  folders and anywhere else it stays code (DRE-7330). A root `models.json` counts as DATA, beside
+  folders and anywhere else it stays code (DRE-7330). A learnings record —
+  a `.jsonl` file under a root `.mulch/`, one line per recorded learning —
+  counts as docs; `mulch.config.yaml` and every other format there stay code,
+  and so does a `.mulch/` inside application source (DRE-9544). A root `models.json` counts as DATA, beside
   `config/` and `agents.yaml`: it is the Anthropic catalog snapshot, derived
   from the vendor's model list and refreshed by hand, and there is no RED
   test to write for a list somebody else publishes (DRE-3879, CEO's signed

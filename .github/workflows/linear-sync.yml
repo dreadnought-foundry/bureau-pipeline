@@ -236,12 +236,15 @@ jobs:
           # comment — ask the door for it first (`linear_ops.card_via_door`,
           # DRE-8899), at most BUREAU_READ_CARD_MAX_AGE old: 60 seconds,
           # because the card has just merged. The workflow-state list for the
-          # Done asks the door too. Everything else stays on Linear, each read
-          # named by its `read-fallback:` line or its `linear-reads:` caller:
-          # the write path's own reads, `stacked_landing.py`'s other cards, and
-          # `proof_gap.epic_of`'s parent read for a fix card a PROOF record
-          # with gaps files. A dependabot head names no card, so its run reads
-          # Linear as it always did.
+          # Done asks the door too, and so does `proof_gap.epic_of`'s parent
+          # read for a fix card a PROOF record with gaps files (DRE-9309), at
+          # the board's max-age: the door answers it for the merged card, and
+          # for a stacked card `stacked_landing.py` closes it reads the copy
+          # under a `read-fallback:` line. Everything else stays on Linear,
+          # each read named by its `read-fallback:` line or its
+          # `linear-reads:` caller: the write path's own reads and
+          # `stacked_landing.py`'s other cards. A dependabot head names no
+          # card, so its run reads Linear as it always did.
           BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}

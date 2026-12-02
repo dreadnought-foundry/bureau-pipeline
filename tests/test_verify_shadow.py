@@ -98,11 +98,16 @@ MAIN_STEPS = [
     (CHECKOUT + "#2", None),
     ("Resolve PR", None),
     ("Read the card once (read door, else one Linear read)", None),
+    # DRE-9545: the changed-files read goes out on a read-pool token, so the
+    # probes run before the scope decision, ungated on it, and the read pick
+    # and its mint run in every live run, never in a shadow replay.
+    ("Mint pool probe token (2)", "env.BUREAU_APP_ID_2 != ''"),
+    ("Mint pool probe token (3)", "env.BUREAU_APP_ID_3 != ''"),
+    ("Mint pool probe token (4)", "env.BUREAU_APP_ID_4 != ''"),
+    ("Select read-pool app (changed-files read)", "!inputs.shadow"),
+    ("Mint read token (selected read-pool app)", "!inputs.shadow"),
     ("Decide scope (multi-system / UI?)", None),
     ("Out of scope — skip (no verdict, no block)", "steps.scope.outputs.in_scope != 'true'"),
-    ("Mint pool probe token (2)", IN_SCOPE + " && env.BUREAU_APP_ID_2 != ''"),
-    ("Mint pool probe token (3)", IN_SCOPE + " && env.BUREAU_APP_ID_3 != ''"),
-    ("Mint pool probe token (4)", IN_SCOPE + " && env.BUREAU_APP_ID_4 != ''"),
     ("Select dispatch-pool app", IN_SCOPE),
     ("Mint worker token (selected pool app)", IN_SCOPE),
     ("Take the GitHub-calls before points", None),

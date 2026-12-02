@@ -318,7 +318,8 @@ def test_the_medic_retries_it_once(tmp_path, capsys):
     gate = " ".join(retry["if"].split())
     assert "github.event.workflow_run.run_attempt == 1" in gate
     assert "needs.classify.outputs.limit != 'true'" in gate
-    (step,) = retry["steps"]
+    # DRE-9487 added a plan run's attempt check and receipt around it.
+    (step,) = [s for s in retry["steps"] if s.get("name") == "Rerun failed jobs once"]
     assert "gh run rerun" in step["run"] and "--failed" in step["run"]
 
 

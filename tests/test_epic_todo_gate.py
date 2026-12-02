@@ -313,8 +313,21 @@ class _Board:
                 "labels": {"nodes": [{"name": n} for n in self.labels]},
                 "children": {"nodes": [{"id": "kid"}] if self.children else []},
             }}
-        if "issue(id: $id) { id }" in q:
-            return {"issue": {"id": "card-uuid"}}
+        if "number: {in: $numbers}" in q:  # the read door's Linear copy (DRE-9310)
+            if 3621 not in v["numbers"]:
+                return {"issues": {"nodes": []}}
+            window = int(re.search(r"comments\(first:\s*(\d+)", q).group(1))
+            nodes = [{"body": b, "createdAt": "2026-09-30T08:00:00.000Z",
+                      "user": {"id": "fleet"}} for b in reversed(self.comments)]
+            return {"issues": {"nodes": [{
+                "id": "card-uuid", "identifier": "DRE-3621", "title": self.title,
+                "description": "", "state": {"name": self.current},
+                "labels": {"nodes": [{"name": name} for name in self.labels]},
+                "children": {"nodes": [{"id": "kid"}] if self.children else []},
+                "comments": {"pageInfo": {"hasNextPage": len(nodes) > window,
+                                          "endCursor": None},
+                             "nodes": nodes[:window]},
+            }]}}
         if "workflowStates" in q:
             return {"workflowStates": {"nodes": [
                 {"id": i, "name": n, "type": t} for n, (i, t) in self.STATES.items()]}}

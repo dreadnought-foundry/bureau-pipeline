@@ -163,10 +163,25 @@ def _headings(rendered: str) -> list[str]:
     return [line for line in rendered.splitlines() if line.startswith("### ")]
 
 
+def _linear(*nodes):
+    """Linear as the thread read meets it since DRE-9310: the read door's
+    Linear copy answers the card's comments, newest first
+    (`number: {in: $numbers}`), and the viewer is its own
+    `query { viewer { id } }`. Anything else is a read nobody expected."""
+    def gql(query, variables=None):
+        if "number: {in: $numbers}" in query:
+            return {"issues": {"nodes": [{
+                "id": f"uuid-{CARD}", "identifier": CARD,
+                "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                             "nodes": list(reversed(nodes))}}]}}
+        if query.strip() == "query { viewer { id } }":
+            return {"viewer": {"id": FLEET}}
+        raise AssertionError(f"unexpected Linear read: {query}")
+    return gql
+
+
 def _render(mode, *nodes):
-    thread = {"viewer": {"id": FLEET},
-              "issue": {"comments": {"nodes": list(reversed(nodes))}}}
-    with patch.object(linear_ops, "gql", return_value=thread):
+    with patch.object(linear_ops, "gql", _linear(*nodes)):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             assert spoken_thread.main([mode, CARD]) == 0

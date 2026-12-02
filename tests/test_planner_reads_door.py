@@ -317,7 +317,9 @@ def test_classify_sends_no_linear_query_before_its_stamp(linear, monkeypatch, tm
     before = linear.queries()[:fields.index("commentCreate")]
     assert before == [], before
     callers = {line.split("caller=")[-1] for line in linear_ops.read_lines()}
+    # The thread read and the comment's pre-read read Linear through the read
+    # door's copy since DRE-9310, so the copy is the caller a fallback names.
     for reader in ("planning_classify.roll_up_parent", "critic_score.read_card",
-                   "linear_ops._fetch_thread", "linear_ops._comment_target"):
+                   "door_reads.linear_cards"):
         assert reader not in callers
     assert {r["query"]["ids"] for r in door.asked("/cards")} == {"DRE-7"}

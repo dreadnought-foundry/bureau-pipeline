@@ -59,16 +59,19 @@ $ … __type(name: "CommentConnection") { fields { name } }
 edges, nodes, pageInfo
 ```
 
-`Issue` carries no comment count either. So `linear_ops.comment_count()` pages
-comment ids, 250 to a page — and the cap is what makes that affordable: an
-issue cannot exceed eight pages, by Linear's own limit. Page one is not a
+`Issue` carries no comment count either. So `linear_ops.comment_count()` counts
+the card's whole thread, read by its identifier off the read door first and
+through the door's Linear copy, 100 comments a page, when the door cannot
+answer (DRE-9310) — and the cap is what makes that affordable: an issue cannot
+exceed twenty such pages, by Linear's own limit. Page one is not a
 request of its own any more: since DRE-3644 it rides the sweep's batched epic
 record (`reconcile.EPIC_RECORD_GQL` selects `comments(first: 250)`), so an epic
 under 250 comments costs NOTHING — its first page comes back with
 `hasNextPage: false` and is the count. Only an epic past that page is paged by
-`comment_count()`, which walks it from the start: up to eight requests for an
-epic near the cap, and that is precisely the epic the warning exists for.
-Measured live on 2026-09-13: DRE-2668, 2,000 comments, 8 requests.
+`comment_count()`, which reads it whole: up to twenty requests for an epic near
+the cap off Linear, and that is precisely the epic the warning exists for.
+Measured live on 2026-09-13, at 250 ids a page before DRE-9310: DRE-2668, 2,000
+comments, 8 requests.
 `sweep-spend: report_epic_growth <n> request(s)` is where that cost shows up
 per pass (DRE-3639), so a cut can be made against a number rather than a guess.
 

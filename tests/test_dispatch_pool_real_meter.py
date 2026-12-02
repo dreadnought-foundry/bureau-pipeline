@@ -548,20 +548,29 @@ class EveryConsumerStillPassesTheChoiceDownstreamTest(unittest.TestCase):
         raise AssertionError(f"{name}: no dispatch_pool.py select step")
 
     def test_all_eight_consumers_select_and_feed_a_mint_from_the_choice(self):
+        # Every pick, not only the first: Verify has a read pick, `read_pool`,
+        # beside its worker pick (DRE-9545).
         for name in CONSUMERS:
             with self.subTest(workflow=name):
-                sel_i, sel = self._selector(name)
-                self.assertEqual(sel.get("id"), "pool")
-                env = sel.get("env") or {}
-                for n in (1, 2, 3, 4):
-                    self.assertIn(dispatch_pool.token_env_name(n), env)
-                self.assertIn("BUREAU_POOL_KEY", env)
-                downstream = [
-                    s for s in all_steps(name)[sel_i + 1:]
-                    if "create-github-app-token" in (s.get("uses") or "")
-                    and "steps.pool.outputs.n" in yaml.safe_dump(s.get("with") or {})
-                ]
-                self.assertTrue(downstream, f"{name}: no mint reads steps.pool.outputs.n")
+                steps = all_steps(name)
+                picks = [(i, s) for i, s in enumerate(steps)
+                         if "dispatch_pool.py select" in (s.get("run") or "")]
+                self.assertTrue(picks, f"{name}: no dispatch_pool.py select step")
+                self.assertEqual([s.get("id") for _, s in picks].count("pool"), 1)
+                for sel_i, sel in picks:
+                    pick = sel.get("id")
+                    self.assertIn(pick, ("pool", "read_pool"))
+                    env = sel.get("env") or {}
+                    for n in (1, 2, 3, 4):
+                        self.assertIn(dispatch_pool.token_env_name(n), env)
+                    self.assertIn("BUREAU_POOL_KEY", env)
+                    downstream = [
+                        s for s in steps[sel_i + 1:]
+                        if "create-github-app-token" in (s.get("uses") or "")
+                        and f"steps.{pick}.outputs.n" in yaml.safe_dump(s.get("with") or {})
+                    ]
+                    self.assertTrue(downstream,
+                                    f"{name}: no mint reads steps.{pick}.outputs.n")
 
     def test_the_harness_probes_the_sandbox_its_tokens_are_scoped_to(self):
         _, sel = self._selector("harness.yml")

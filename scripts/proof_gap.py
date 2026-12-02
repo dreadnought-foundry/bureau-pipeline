@@ -52,6 +52,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bureau_read  # noqa: E402 — the board's max-age, and the door's skip
+import door_reads  # noqa: E402 — the epic's read, door first (DRE-9309)
 import linear_ops  # noqa: E402 — the create seam, the thread and the comment writer
 import pipeline_act  # noqa: E402 — the receipt's trailer
 import proof_reach  # noqa: E402 — the cause words and what each means, spelled once
@@ -255,15 +257,28 @@ def close_lines(gaps, fix: dict | None) -> str:
 
 
 def epic_of(identifier: str) -> str | None:
-    """The card's parent, or None — when it has none, or Linear could not say."""
+    """The card's parent, or None — when it has none, or neither the door nor
+    Linear could say.
+
+    Read through the door first (DRE-9309), at the board's max-age, with no
+    floor: the parent is the one field read, and neither step that runs this
+    writes it. A Linear Sync `Card → Done` run is served the card its branch
+    names; any other card there — a stacked card `stacked_landing.py` closes —
+    is refused, and read from `door_reads.linear_cards` under its
+    `read-fallback:` line. A `linear-hold` reads the copy too, as
+    `linear_ops.card_via_door` does: a card read has no phase to skip."""
     try:
-        data = linear_ops.gql(
-            "query($id: String!) { issue(id: $id) { parent { identifier } } }",
-            {"id": identifier})
+        try:
+            nodes = door_reads.cards([identifier], max_age=bureau_read.BOARD_MAX_AGE,
+                                     comments=1, floor=False)
+        except bureau_read.ReadUnknown as held:
+            print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
+                  "a card read has no phase to skip", file=sys.stderr)
+            nodes = door_reads.linear_cards([identifier], comments=1)
     except linear_ops.LinearError as exc:
         print(f"proof-gap: {identifier}'s epic could not be read: {exc}", file=sys.stderr)
         return None
-    return (((data or {}).get("issue") or {}).get("parent") or {}).get("identifier")
+    return ((nodes[0] if nodes else {}).get("parent") or {}).get("identifier")
 
 
 def repo_slug_of(labels, pr_url: str) -> str:

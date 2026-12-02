@@ -36,10 +36,13 @@ with no state is `unread`, never terminal.
 
 prints `switches: <reading line>` for every row of the catalog, in its order,
 then the `linear-budget:` trailer — the sweep's `Read the switches` step runs it
-on every full pass. A switch's cards are read in ONE Linear request
-(`read_states`), and in none when the switch is on or its companion names no
-card. A read that fails leaves every card of that switch `unread`, so its
-reason never reads as cleared, and the pass still exits 0.
+on every full pass. A switch's cards are read in ONE request (`read_states`),
+and in none when the switch is on or its companion names no card. That request
+asks the read door first (DRE-9309), and Linear only through the door's copy,
+`door_reads.linear_cards`, when the door cannot answer. A read that fails —
+and a `linear-hold`, which asks Linear nothing — leaves every card of that
+switch `unread`, so its reason never reads as cleared, and the pass still
+exits 0.
 
 ## The receipt and the alarm (DRE-6437)
 
@@ -84,7 +87,8 @@ are DISCOVERED, never listed: every `vars.<NAME>_LIVE` under
 
 Import-safe and pure: no I/O at import, and every function but `load`,
 `discover`, `problems` and `main` reads only its arguments; `read_states`
-reaches Linear only through the `gql` it is handed, and the receipt phase only
+reaches the read door through `door_reads`, imported when it runs, and Linear
+only through the `gql` it is handed, and the receipt phase only
 through the `linear` and the `notices` it is handed.
 """
 
@@ -97,6 +101,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Mapping, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -330,29 +335,30 @@ def problems(doc: dict | None = None, root: str | None = None) -> list:
 
 PREFIX = "switches:"
 
-#: The named cards' states, by number — the `issues(filter: …)` shape
-#: `linear_ops.find_open_prefix` uses, so a switch naming any number of cards
-#: costs one request.
-_STATES_QUERY = """query($numbers: [Float!]) {
-           issues(first: 50, filter: {
-             team: {key: {eq: "DRE"}},
-             number: {in: $numbers}
-           }) { nodes { identifier state { name } } } }"""
-
-
 def read_states(cards, *, gql) -> dict:
-    """Each named card's Linear state name, keyed by id, in ONE `gql` request.
+    """Each named card's state name, keyed by id, in ONE request.
 
-    No cards is no request. A card Linear does not answer for is absent, which
-    `reading` prints as unread. A refusal raises — `gql`'s own exception.
+    Read through the read door first, at the board's max-age (DRE-9309), and
+    from its Linear copy, `door_reads.linear_cards`, through the `gql` handed
+    here, when the door cannot answer. No cards is no request. A card neither
+    answers for is absent, which `reading` prints as unread. A refusal raises
+    — `gql`'s own exception — and so does a `linear-hold`, after its one
+    `read-door: skipped` line, with no Linear read: the switch reads unread.
     """
+    import bureau_read  # noqa: PLC0415 — the imports stay off the pure path
+    import door_reads  # noqa: PLC0415
+
     cards = tuple(cards)
     if not cards:
         return {}
-    data = gql(_STATES_QUERY,
-               {"numbers": [int(card.split("-")[1]) for card in cards]})
+    try:
+        nodes = door_reads.cards(cards, max_age=bureau_read.BOARD_MAX_AGE, comments=1,
+                                 lops=SimpleNamespace(gql=gql))
+    except bureau_read.ReadUnknown as held:
+        bureau_read.note_skip(f"{PREFIX} the read of {', '.join(cards)}", held.reason)
+        raise
     states = {}
-    for node in (data.get("issues") or {}).get("nodes") or []:
+    for node in nodes:
         ident = node.get("identifier")
         if ident in cards:
             states[ident] = (node.get("state") or {}).get("name")

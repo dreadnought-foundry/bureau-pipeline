@@ -45,12 +45,20 @@ BODY = ("# Raise the org Actions budget\n\n**What to do**\n\nAn operator raises 
         "- [ ] the budget reads the new figure")
 
 
+#: The parent epic the sub-issue is filed under. A number, because the create
+#: seam reads the parent's planning-shape stamp through the read door's Linear
+#: copy (DRE-9310), which reads only a `DRE-<digits>` card.
+EPIC = "DRE-4100"
+
+
 class Board(FakeLinear):
     """FakeLinear plus the card the create made, and its write layer.
 
     The created card's labels are read off the create's `labelIds`; `add_label`
     and `cmd_comment` are stubbed against that card, so what the seam writes
-    after the create is what a reader of the card would see."""
+    after the create is what a reader of the card would see. The parent epic
+    `EPIC` is answered here — its record, and its stamped thread as the read
+    door's Linear copy returns it."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -60,6 +68,20 @@ class Board(FakeLinear):
 
     def gql(self, query, variables=None, **_kw):
         q = " ".join(query.split())
+        v = variables or {}
+        if "number: {in: $numbers}" in q:  # the read door's Linear copy (DRE-9310)
+            assert v["numbers"] == [int(EPIC.split("-")[1])], v
+            return {"issues": {"nodes": [{
+                "id": "epic-uuid", "identifier": EPIC,
+                "comments": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [{"body": b, "createdAt": "2026-09-01T00:00:00.000Z",
+                               "user": None}
+                              for b in reversed(self.parent_comments)]},
+            }]}}
+        if "issue(id: $id) { id identifier title team" in q and v.get("id") == EPIC:
+            return {"issue": {"id": "epic-uuid", "identifier": EPIC,
+                              "team": {"id": "team-1"}, "state": {"name": "Planning"}}}
         if "teams(filter:" in q:
             return {"teams": {"nodes": [{"id": "team-1"}]}}
         if "workflowStates" in q:
@@ -97,7 +119,7 @@ def _run(board, fn, *args):
 def _subissue(board, tmp_path, *flags):
     f = tmp_path / "card.md"
     f.write_text(BODY)
-    return _run(board, linear_ops.cmd_subissue, "DRE-EPIC",
+    return _run(board, linear_ops.cmd_subissue, EPIC,
                 "Raise the org Actions budget", str(f), *flags)
 
 

@@ -524,7 +524,9 @@ def test_the_window_selection_has_one_definition():
         "reconcile._LIVE_QUEUED_QUERY": reconcile._LIVE_QUEUED_QUERY,
         "medic_retry.card_facts": inspect.getsource(medic_retry.card_facts),
         "backlog_cutover.POPULATION_QUERY": backlog_cutover.POPULATION_QUERY,
-        "linear_ops._THREAD_QUERY": linear_ops._THREAD_QUERY,
+        # The comment look's own read, which stays on Linear (DRE-9310); every
+        # other thread read is the read door's copy above.
+        "linear_ops._comment_look": inspect.getsource(linear_ops._comment_look),
     }
     for name, source in sources.items():
         assert (

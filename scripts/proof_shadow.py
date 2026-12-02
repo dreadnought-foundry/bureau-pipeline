@@ -121,7 +121,7 @@ _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: Each card's state and first 100 comments, by number — the `issues(filter: …)`
-#: shape `switch_reason._STATES_QUERY` uses, so ten cards cost one request.
+#: shape `door_reads._CARDS_QUERY` uses, so ten cards cost one request.
 CARDS_QUERY = """query($numbers: [Float!]) {
            issues(first: 50, filter: {
              team: {key: {eq: "DRE"}},

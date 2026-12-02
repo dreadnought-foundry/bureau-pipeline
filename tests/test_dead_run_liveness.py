@@ -68,17 +68,23 @@ RUN_URL = "https://github.com/dreadnought-foundry/agent-bureau/actions/runs/2912
 
 
 def _comments_payload(nodes):
-    """Linear comments query payload: [(body, createdAt-minutes-ago), ...],
-    written oldest→newest and served NEWEST FIRST, the order Linear answers a
-    comment window in (DRE-3250)."""
+    """Linear comments payload: [(body, createdAt-minutes-ago), ...], written
+    oldest→newest and served NEWEST FIRST, the order Linear answers a comment
+    window in (DRE-3250). The thread is read through the read door's Linear
+    copy (`door_reads.linear_cards`, DRE-9310), so it answers that query's
+    shape: the card's node, carrying its identifier, in `issues.nodes`."""
     return {
-        "issue": {
-            "comments": {
-                "nodes": [
-                    {"body": b, "createdAt": _iso(age)}
-                    for b, age in reversed(list(nodes))
-                ]
-            }
+        "issues": {
+            "nodes": [{
+                "identifier": "DRE-2023",
+                "comments": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [
+                        {"body": b, "createdAt": _iso(age)}
+                        for b, age in reversed(list(nodes))
+                    ],
+                },
+            }]
         }
     }
 

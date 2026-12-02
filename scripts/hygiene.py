@@ -68,6 +68,9 @@ targets of every leg — and, on a dry run, every write a lane proposed, each
 listed under its lane as `would` (DRE-6248). It posts when an action was executed or the digest
 differs from the newest summary's, and posts nothing otherwise — a left row is
 reported when it appears and when it goes, never every hour in between. The
+newest summary is read off the card through the read door first (DRE-9309), at
+the job's `BUREAU_READ_CARD_MAX_AGE`, and from Linear only through the door's
+copy, `door_reads.linear_cards`, when the door cannot answer. The
 summary is a report, not an act: the registry's `unconverted` block declares it
 `not-an-act`.
 
@@ -106,6 +109,8 @@ from zoneinfo import ZoneInfo  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_snapshot  # noqa: E402 — the one board read, and the read-only seam
+import bureau_read  # noqa: E402 — the door's skip (DRE-9309)
+import door_reads  # noqa: E402 — the standing card's read, door first (DRE-9309)
 import github_output  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
@@ -1023,13 +1028,21 @@ def digest(targets) -> str:
 
 def newest_summary_digest(card: str) -> str | None:
     """One read of the standing card's comment window: the digest on its
-    newest comment opening `SUMMARY_MARK`, or None when it has none."""
-    data = linear_ops.gql(
-        "query($id: String!) { issue(id: $id) { %s } }" % linear_ops.COMMENT_WINDOW_GQL,
-        {"id": card},
-    )
-    nodes = ((data.get("issue") or {}).get("comments") or {}).get("nodes") or []
-    for node in nodes:  # newest first, as Linear answers the window
+    newest comment opening `SUMMARY_MARK`, or None when it has none.
+
+    Read through the read door first (DRE-9309), at the job's own
+    `BUREAU_READ_CARD_MAX_AGE`, and from `door_reads.linear_cards` when it
+    cannot answer. A `linear-hold` reads the copy too, as
+    `linear_ops.card_via_door` does: the summary has no phase to skip."""
+    window = linear_ops.COMMENT_WINDOW
+    try:
+        found = door_reads.cards([card], max_age=None, comments=window)
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: {card} unknown ({held.reason}) — read from Linear: "
+              "a card read has no phase to skip", file=sys.stderr)
+        found = door_reads.linear_cards([card], comments=window)
+    nodes = ((found[0] if found else {}).get("comments") or {}).get("nodes") or []
+    for node in nodes:  # newest first, as Linear and the door answer the window
         match = _SUMMARY_LINE.match(node.get("body") or "")
         if match:
             return match.group("digest")

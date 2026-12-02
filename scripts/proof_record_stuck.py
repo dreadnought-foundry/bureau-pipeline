@@ -34,7 +34,10 @@ closed within `DAY_HOURS` resolves its card's key, unless the card has a record
 still open. A card whose comment window is partial is read whole, as the
 dispatcher reads it, so a hold or review-cap stamp older than the window still
 counts. Nothing here moves a lane, writes a label or touches the pull
-request. A card that cannot be read names nothing, said in the log; a note that
+request. The card is read through the read door first (DRE-9309), and from
+`door_reads.linear_cards` when it cannot answer; a `linear-hold` skips the
+record this pass, in one `read-door: skipped` line, with no Linear read. A
+card that cannot be read names nothing, said in the log; a note that
 does not land, and an alert the door lost, are failures that turn the sweep red.
 """
 
@@ -44,6 +47,8 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 
+import bureau_read
+import door_reads
 import hold
 import linear_ops
 import pipeline_notice
@@ -63,10 +68,6 @@ DISPATCHER_LANES = (proof_dispatch.FIRST_RUN_LANE, proof_dispatch.RETURN_LANE,
 LIST_FIELDS = "number,url,headRefName,isDraft,createdAt,files"
 LIST_LIMIT = 100
 CLOSED_FIELDS = "number,headRefName,closedAt"
-
-CARD_QUERY = """query($id: String!) { issue(id: $id) {
-             identifier state { name } labels { nodes { name } } %s } }""" % (
-    linear_ops.COMMENT_WINDOW_GQL)
 
 
 def _when(stamp) -> datetime | None:
@@ -190,10 +191,16 @@ def _one(pr: dict, now: datetime) -> str | None:
     number = pr.get("number")
     ident = reconcile.branch_card(pr.get("headRefName") or "")
     try:
-        card = (linear_ops.gql(CARD_QUERY, {"id": ident}) or {}).get("issue")
-        if not card:
+        # The door first, at the board's max-age (DRE-9309); its Linear copy
+        # when it cannot answer. A `linear-hold` skips this record's read.
+        nodes = door_reads.cards([ident], max_age=bureau_read.BOARD_MAX_AGE,
+                                 comments=linear_ops.COMMENT_WINDOW)
+        if not nodes:
             raise LookupError(f"Linear answered no card for {ident}")
-        card = _whole(card)
+        card = _whole(nodes[0])
+    except bureau_read.ReadUnknown as held:
+        bureau_read.note_skip(f"{PREFIX} #{number} ({ident})", held.reason)
+        return None
     except Exception as error:  # noqa: BLE001 — unread names nothing
         print(f"{PREFIX} #{number}: {ident} could not be read ({error}) — "
               "nothing named this sweep")

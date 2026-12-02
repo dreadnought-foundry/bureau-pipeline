@@ -15,12 +15,14 @@ own `pipeline-notice:` line are the real ones.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -173,8 +175,23 @@ def closing(out: str) -> str:
     return line
 
 
+def _with_the_copy(board: TriageRepairBoard):
+    """The board's `gql`, plus the read door's Linear copy of a card
+    (`door_reads.linear_cards`, DRE-9310) — the read `linear_ops.py
+    description` makes of the open fallback card: the board's node for each
+    card asked for by number."""
+    def gql(query, variables=None, **kw):
+        if "number: {in: $numbers}" in query:
+            asked = set((variables or {}).get("numbers") or ())
+            return {"issues": {"nodes": [
+                copy.deepcopy(board._board_node(c)) for c in board.cards.values()
+                if int(c.identifier.split("-")[1]) in asked]}}
+        return board.gql(query, variables, **kw)
+    return gql
+
+
 def run(board: TriageRepairBoard, now: datetime = NOW) -> int:
-    with board.patched():
+    with board.patched(), patch.object(linear_ops, "gql", side_effect=_with_the_copy(board)):
         return triage_unrepaired.run(now=now)
 
 

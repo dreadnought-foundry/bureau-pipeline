@@ -391,6 +391,8 @@ def urlopen(req, *a, **k):
     sent.append(query)
     if "commentCreate" in query:
         return R({"data": {"commentCreate": {"success": True}}})
+    if "number: {in: $numbers}" in query:  # the read door's Linear copy (DRE-9310)
+        return R({"data": {"issues": {"nodes": [ISSUE]}}})
     return R({"data": {"issue": ISSUE}})
 
 urllib.request.urlopen = urlopen
@@ -412,8 +414,11 @@ def test_a_comment_run_from_bash_names_the_command_as_its_site():
     assert "commented on DRE-1" in proc.stdout
     lines = proc.stderr.splitlines()
     (read,) = _reads(lines)
+    # The comment's pre-read is the read door's Linear copy since DRE-9310,
+    # sent through this process's own `linear_ops`: the command is the site,
+    # and the copy the caller.
     assert (read["site"], read["caller"], read["count"]) == (
-        "linear_ops.comment", "linear_ops._comment_target", "1")
+        "linear_ops.comment", "door_reads.linear_cards", "1")
     assert read["reader"] == "local / - / linear_ops.py"
     assert any(ln.startswith("linear-calls: 2 request(s)") for ln in lines)
 

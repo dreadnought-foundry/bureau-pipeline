@@ -164,14 +164,21 @@ class FakeLinear:
         self.card_errors = dict(card_errors or {})
         self.epic_reads: list[str] = []
         self.card_reads: list[str] = []
+        self.thread_reads: list[str] = []
 
     def gql(self, query, variables=None):
         v = variables or {}
         flat = " ".join(query.split())
         if "$numbers" in query and "history(" not in query:
+            ident = f"DRE-{v['numbers'][0]}"
+            if ident == self.waiting["identifier"]:
+                # The waiting epic's own thread (`_standing_hold`'s
+                # `comment_timeline`), through the read door's Linear copy
+                # since DRE-9310: no hold on it. Not a blocker read.
+                self.thread_reads.append(ident)
+                return {"issues": {"nodes": [self.waiting]}}
             # The blocker's title and parent, through the read door's copy of
             # its cards read, by number (DRE-9308).
-            ident = f"DRE-{v['numbers'][0]}"
             self.card_reads.append(ident)
             if ident in self.card_errors:
                 raise self.card_errors[ident]

@@ -431,6 +431,51 @@ class ClassifyPathTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(check_tdd_commits.classify_path(path), "code")
 
+    # --- learnings records under .mulch/ (DRE-9544) -----------------------
+    #
+    # agent-bureau #4764 (`make mulch-sync`, branch `bot/mulch-sync`) was one
+    # commit appending two lines to `.mulch/expertise/architecture.jsonl`. The
+    # path classified as `code`, and no RED test can precede a line of notes,
+    # so every learnings sweep failed the gate. A `.jsonl` under a root
+    # `.mulch/` is a record — matched by prefix, decided by extension.
+
+    def test_a_learnings_record_under_mulch_is_docs(self):
+        for path in (
+            # The exact path that stranded #4764.
+            ".mulch/expertise/architecture.jsonl",
+            ".mulch/expertise/architecture.JSONL",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(check_tdd_commits.classify_path(path), "docs")
+
+    def test_a_learnings_commit_is_a_docs_commit(self):
+        self.assertEqual(
+            check_tdd_commits.commit_categories(commit(
+                [".mulch/expertise/architecture.jsonl"],
+                "chore(mulch): sweep recorded learnings into main",
+            )),
+            {"docs"},
+        )
+
+    def test_everything_else_under_or_beside_mulch_stays_code(self):
+        # The limits of DRE-9544, pinned: the prefix is the ROOT `.mulch/`,
+        # and only `.jsonl` moves — the tool's own config and any other
+        # format there stay code, and so does `.jsonl` anywhere else.
+        for path in (
+            "console/.mulch/expertise/x.jsonl",
+            "scripts/data/records.jsonl",
+            ".mulch/mulch.config.yaml",
+            ".mulch/hooks/sync.py",
+            ".mulch/expertise/x.json",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(check_tdd_commits.classify_path(path), "code")
+
+    def test_the_mulch_readme_is_still_docs(self):
+        self.assertEqual(
+            check_tdd_commits.classify_path(".mulch/README.md"), "docs"
+        )
+
     def test_the_existing_docs_rules_are_unchanged(self):
         self.assertEqual(check_tdd_commits.classify_path("docs/runbook.html"), "docs")
         self.assertEqual(check_tdd_commits.classify_path("docs/self-hosting.md"), "docs")
@@ -583,6 +628,37 @@ class CheckCommitsTest(unittest.TestCase):
     def test_source_under_architecture_still_needs_a_test(self):
         ok, reason = check_tdd_commits.check_commits([
             commit(["architecture/tools/render.py"], "feat: render diagrams"),
+        ])
+        self.assertFalse(ok)
+        self.assertEqual(reason, check_tdd_commits.FAILURE_MESSAGE)
+
+    # --- learnings records under .mulch/ (DRE-9544) -----------------------
+
+    def test_the_learnings_sweep_passes(self):
+        # agent-bureau #4764 replayed: head `bot/mulch-sync`, base `main`, one
+        # commit, one path (two lines added, none removed). The sha and path
+        # are recorded; the subject is CHOSEN, not recorded — it is the pull
+        # request's title, `chore(mulch): sweep recorded learnings into main`.
+        commits = [{
+            "sha": "4edbb012970f02ec12893b61b758d921175b3fa4",
+            "subject": "chore(mulch): sweep recorded learnings into main",
+            "paths": [".mulch/expertise/architecture.jsonl"],
+        }]
+        ok, reason = check_tdd_commits.check_commits(commits)
+        self.assertTrue(ok, reason)
+        self.assertEqual(
+            reason, "exempt: no non-test code changed (docs/ops/tests only)"
+        )
+        ok, reason = check_tdd_commits.check_floor(commits)
+        self.assertTrue(ok, reason)
+
+    def test_a_learning_beside_source_still_needs_a_test(self):
+        # Which files need a test first, never whether the rule applies.
+        ok, reason = check_tdd_commits.check_commits([
+            commit([
+                ".mulch/expertise/architecture.jsonl",
+                "scripts/reconcile.py",
+            ], "feat: a learning and a change together"),
         ])
         self.assertFalse(ok)
         self.assertEqual(reason, check_tdd_commits.FAILURE_MESSAGE)
@@ -1917,6 +1993,30 @@ class GeneratedRegionStandardTest(unittest.TestCase):
         # …and the scope of that proof. The standard claiming an exemption
         # wider than the code grants is the document the code contradicts.
         self.assertIn("_GENERATED_REGION_PROOFS", bullet)
+
+
+class MulchRecordStandardTest(unittest.TestCase):
+    """DRE-9544: the learnings records the check reads as docs are named
+    where the rule is written — the standard's paragraph listing the record
+    folders, and the module docstring's `docs =` list."""
+
+    def test_the_standard_names_mulch_records_beside_the_record_folders(self):
+        text = (ROOT / "standards" / "engineering.md").read_text()
+        marker = "The rule as it is ENFORCED, in one sentence."
+        self.assertIn(marker, text, "the enforced-rule bullet is gone")
+        bullet = text.split(marker, 1)[1].split("\n- **", 1)[0]
+        # The paragraph that lists the record folders.
+        for card in ("DRE-3763", "DRE-5311", "DRE-7330"):
+            self.assertIn(card, bullet)
+        self.assertIn(".mulch/", bullet)
+        self.assertIn(".jsonl", bullet)
+
+    def test_the_docstring_docs_list_names_mulch_records(self):
+        doc = check_tdd_commits.__doc__
+        self.assertIn("docs =", doc)
+        docs_list = doc.split("docs =", 1)[1].split("ops  =", 1)[0]
+        self.assertIn(".mulch/", docs_list)
+        self.assertIn(".jsonl", docs_list)
 
 
 class WorkflowWiringTest(unittest.TestCase):

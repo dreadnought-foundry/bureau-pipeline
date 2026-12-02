@@ -743,7 +743,8 @@ so a five-minute-old answer is safe:
     and a relation page the door says is not whole is topped up from Linear;
   * `thread` — `/cards?comments=all`, with the viewer from
     `linear_ops.viewer_id()`;
-  * `states` — `/cards` without relations.
+  * `states` — `/cards` without relations. Its Linear read, `LinearReads.states`,
+    is the door's Linear copy, `door_reads.linear_cards` (DRE-9309).
 
 An UNKNOWN answer falls back to the `LinearReads` method it overrides. A
 `linear-hold` falls back to nothing, because Linear is the held bucket: the
@@ -795,6 +796,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402 — the read door the pass reads through (DRE-8910)
 import canceled_check  # noqa: E402 — the workflow run a check belongs to (DRE-8177)
 import card_pr  # noqa: E402
+import door_reads  # noqa: E402 — the card states' Linear copy (DRE-9309)
 import epic_cap  # noqa: E402 — an epic in a fix set is built out as the sweep reads it (DRE-8250)
 import hold  # noqa: E402 — the sweep's review-cap stamp, read as the holds lane reads it
 import hold_deadline  # noqa: E402 — when an event hold is chased (DRE-7967)
@@ -1157,12 +1159,6 @@ LANE_RELATIONS_QUERY = """query($numbers: [Float!]) { issues(first: %d, filter: 
 #: What a marked card's relations read as when that request failed or did
 #: not answer for it: not read to the end, so the card is read as a candidate.
 UNREAD_RELATIONS = {"pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes": []}
-#: The states of the cards card holds name (DRE-8593), every one in ONE
-#: request — for a candidate's holds on the thread read, and for every card
-#: hold the Hand-work lane read shows.
-CARD_STATES_QUERY = """query($numbers: [Float!]) { issues(first: %d, filter: {
-                 team: {key: {eq: "DRE"}}, number: {in: $numbers}}) { nodes {
-                   identifier state { name } } } }""" % LANE_RELATIONS_CARDS
 
 #: How old a read door answer the pass can take, in seconds (DRE-8910), sent
 #: as `X-Bureau-Max-Age` on every door request `DoorReads` makes.
@@ -1282,13 +1278,13 @@ class LinearReads:
 
     def states(self, identifiers: list) -> dict:
         """Each named card's state, by identifier, in one request (DRE-8593)
-        — at most `LANE_RELATIONS_CARDS` of them. A card Linear did not answer
-        for is absent, and a failed read raises."""
-        numbers = [int(i.split("-")[1]) for i in identifiers[:LANE_RELATIONS_CARDS]]
-        data = linear_ops.gql(CARD_STATES_QUERY, {"numbers": numbers})
+        — at most `LANE_RELATIONS_CARDS` of them, read through the door's
+        Linear copy, `door_reads.linear_cards` (DRE-9309), with one comment
+        each, since only the state is read. A card Linear did not answer for
+        is absent, and a failed read raises."""
+        nodes = door_reads.linear_cards(identifiers[:LANE_RELATIONS_CARDS], comments=1)
         return {node.get("identifier"): (node.get("state") or {}).get("name")
-                for node in ((data or {}).get("issues") or {}).get("nodes") or []
-                if node.get("identifier")}
+                for node in nodes if node.get("identifier")}
 
 
 def _door_asked(read_name: str, read, *args, **kwargs):

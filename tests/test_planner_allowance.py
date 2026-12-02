@@ -77,10 +77,18 @@ def _headers(remaining, limit=LIMIT) -> dict:
 
 
 VIEWER = json.dumps({"data": {"viewer": {"id": "u-planner"}}}).encode()
-ISSUE = json.dumps({"data": {"issue": {
-    "id": "issue-uuid", "identifier": "DRE-1", "title": "t", "team": {"id": "team"},
-    "state": {"id": "s", "name": "Planning", "type": "started"},
-    "labels": {"nodes": []}, "children": {"nodes": []}, "project": None}}}).encode()
+def _issue(card="DRE-1") -> bytes:
+    """Linear answering `cmd_comment`'s card read — the read door's Linear
+    copy since DRE-9310 (`issues(filter: {number: {in: $numbers}})`), whose
+    node must carry the card's own identifier or it is dropped."""
+    return json.dumps({"data": {"issues": {"nodes": [{
+        "id": "issue-uuid", "identifier": card, "title": "t",
+        "state": {"name": "Planning"}, "labels": {"nodes": []},
+        "children": {"nodes": []},
+        "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                     "nodes": []}}]}}}).encode()
+
+
 CREATED = json.dumps({"data": {"commentCreate": {"success": True}}}).encode()
 
 
@@ -97,14 +105,14 @@ def _refused(remaining=0, limit=LIMIT):
     return _ratelimited_400(_headers(remaining, limit))
 
 
-def _post():
+def _post(card="DRE-1"):
     """A receipt that lands: `cmd_comment` reads the card, then creates."""
-    return [_Resp(ISSUE, _headers(None, None)), _Resp(CREATED, _headers(None, None))]
+    return [_Resp(_issue(card), _headers(None, None)), _Resp(CREATED, _headers(None, None))]
 
 
-def _post_refused():
+def _post_refused(card="DRE-1"):
     """A receipt Linear refuses: the card read answers, the create is refused."""
-    return [_Resp(ISSUE, _headers(None, None)), _refused(0)]
+    return [_Resp(_issue(card), _headers(None, None)), _refused(0)]
 
 
 def _held_body(card, at, *, run="9", remaining=312):
@@ -156,6 +164,8 @@ def _kind(payload) -> str:
         return "read"
     if "commentCreate" in q:
         return "post:" + payload["variables"]["input"]["body"].split(" · ")[0].split(": ")[1]
+    if "number: {in: $numbers}" in q:  # the card read, through the door's copy
+        return "card"
     if "comments(" in q:
         return "line"
     return "card"
@@ -451,7 +461,8 @@ def test_three_held_cards_at_hold_max_stagger_in_the_ceos_order(wire, monkeypatc
     _order(monkeypatch, ["DRE-13", "DRE-11", "DRE-12"])
     slept = {}
     for card, at in cards.items():
-        wire(_read(312), _post(), *_low_until_hold_max(), _line(held_line), _post())
+        wire(_read(312), _post(card), *_low_until_hold_max(), _line(held_line),
+             _post(card))
         out, clock = _wait(card=card, clock=_Clock(at))
         assert out == {"start": "true", "because": "hold-max"}
         slept[card] = clock.slept[-1]
@@ -465,7 +476,7 @@ def test_two_held_cards_with_a_good_read_start_in_the_ceos_order(wire, monkeypat
     _order(monkeypatch, ["DRE-22", "DRE-21"])
     slept = {}
     for card, at in cards.items():
-        wire(_read(312), _post(), _read(4200), _line(held_line), _post())
+        wire(_read(312), _post(card), _read(4200), _line(held_line), _post(card))
         out, clock = _wait(card=card, clock=_Clock(at))
         assert out == {"start": "true", "because": "allowance-ok"}
         slept[card] = clock.slept[-1]
@@ -477,7 +488,7 @@ def test_with_the_door_failing_held_cards_start_oldest_held_first(wire, capsys):
     held_line = [_node(c, _held_body(c, at), at) for c, at in cards.items()]
     slept = {}
     for card, at in cards.items():
-        wire(_read(312), _post(), _read(4200), _line(held_line), _post())
+        wire(_read(312), _post(card), _read(4200), _line(held_line), _post(card))
         _, clock = _wait(card=card, clock=_Clock(at))
         slept[card] = clock.slept[-1]
     assert slept == {"DRE-21": 0, "DRE-22": STAGGER}

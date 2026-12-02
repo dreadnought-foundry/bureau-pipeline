@@ -14,15 +14,16 @@ The one function is `linear_ops.card_via_door`:
 It returns the door's node for that one card (the `bureau_read.CARD_FIELDS`
 shape, plus `inverseRelations` with `relations=True`, asked under
 `bureau_read.RELATIONS_MAX_AGE`) and the `DoorRead` it came in. On `None` the
-caller makes its own Linear read, exactly as before.
+caller reads Linear through the read door's Linear copy,
+`door_reads.linear_cards` (DRE-9310), with the comment count it read before.
 
 ## The reads that ask the door
 
 | Read | What it asks the door | Notes |
 |---|---|---|
 | `_fetch_thread`: `_thread`, `_thread_and_viewer`, `comment_timeline`, `count_comments`, `first_comment_at`, `comment_bodies`, `comment_records`, `dump-comments` (with and without `--with-authors`), `count-comments`, and `spoken_thread.py` through `_thread_and_viewer` | `comments=all` for a whole-thread read or inside a pass, else `comments=50` (`COMMENT_WINDOW`) | The door's comment nodes arrive newest first, as Linear's do, and go through `window_nodes`, so every reader still gets oldest→newest. `comments=all` is FRESH only on a thread the door marks whole (`thread-incomplete` otherwise), so a reader that asks for the whole thread never gets part of one. |
-| `cmd_comment`'s pre-read, `_comment_target(identifier)` | `comments=1`, no floor | `_card_read_once`'s memo answers first. When neither the memo nor the door answers, its own Linear query asks for the card's `id` alone, `query($id: String!) { issue(id: $id) { id } }`, and the `linear-read:` line names `caller=linear_ops._comment_target`. |
-| `description` (`cmd_description`) | `comments=1` | The card's `description` off the door's node. |
+| `cmd_comment`'s pre-read, `_comment_target(identifier)` | `comments=1`, no floor | `_card_read_once`'s memo answers first. When neither the memo nor the door answers, the card is read through `door_reads.linear_cards` with one comment (DRE-9310), and the `linear-read:` line names `caller=door_reads.linear_cards`. |
+| `description` (`cmd_description`) | `comments=1` | The card's `description` off the door's node, else off `door_reads.linear_cards`' (DRE-9310). |
 
 The comment fields every reader here selects (`COMMENT_FIELDS` =
 `body createdAt user { id }`) are exactly the door's comment node.
@@ -56,7 +57,7 @@ the max-age in the job-level `env:` of every job that reads Linear:
 |---|---|---|
 | agent-task.yml `execute` | 60 | the job's start |
 | agent-fix.yml `fix` | 300 | the job's start |
-| medic.yml `classify`, `retry_declined`, `stall_record`, `backoff`, `environment_hold`, `diagnose` | 300 | the failed run's end, `${{ github.event.workflow_run.updated_at }}` |
+| medic.yml `classify`, `retry`, `retry_declined`, `stall_record`, `backoff`, `environment_hold`, `diagnose` | 300 | the failed run's end, `${{ github.event.workflow_run.updated_at }}` |
 
 The Medic's retry gate must see the park, the turn-cap receipt or the hold
 receipt the failed run posted seconds before it ended. An age bound cannot
@@ -97,7 +98,8 @@ does not serve them reads Linear after one `read=cards reason=not-found` line.
 **Inside the Reconcile sweep nothing changes.** `reconcile.yml` sets no
 `BUREAU_READ_CARD_MAX_AGE`, so `card_via_door` is never asked in its steps.
 The pass cache answers first, as before, and a cache miss reaches
-`_fetch_thread`, which reads Linear (`caller=linear_ops._fetch_thread`). Linear
+`_fetch_thread`, which reads Linear through the read door's copy
+(`caller=door_reads.linear_cards`, DRE-9310). Linear
 Sync's after-merge sweep, `reconcile.py --conflicts-only`, does set the
 variable (DRE-8899). There a thread read asks the door. A `pull_request` run's
 token is refused for any card but the one its head branch names, so that read
@@ -272,10 +274,11 @@ The door's `viewer.id` is the console's key. Authorship is judged against this
 process's own key, and `authored_by_pipeline` is the credential the plan
 critic's round counting trusts (DRE-2721). So:
 
-* on a door answer `_fetch_thread` returns `(nodes, None)`, and
-  `_thread_and_viewer` takes the viewer from `viewer_id()`, Linear's
-  `viewer { id }`, named `caller=linear_ops.viewer_id` on the `linear-read:`
-  line;
+* `_fetch_thread` returns `(nodes, None)` on a door answer and, since
+  DRE-9310, on a read of the door's Linear copy too, which reads no viewer
+  (DRE-9172); `_thread_and_viewer` takes the viewer from `viewer_id()`,
+  Linear's `viewer { id }`, named `caller=linear_ops.viewer_id` on the
+  `linear-read:` line;
 * a reader that needs no viewer (`_thread`, `comment_bodies`,
   `count_comments`, `comment_timeline`) makes no viewer read;
 * agent-task's card snapshot keeps the door's viewer as it came, so
@@ -296,7 +299,7 @@ one Linear request, the viewer query.
 | `get_issue` | It is the write path's read now, and it selects `team { id }`, `state { id type }` and `project { id }`, which the door's node does not carry. |
 | `get_issue(fresh=True)` | It is the DRE-2316 pre-write re-read, which must be live. |
 | `_clobbered_terminal_state` | It is the DRE-1877 history read-back of a write made seconds ago, and the door serves no history. |
-| `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. |
+| `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. Since DRE-9310 `_comment_look` reads the thread and the viewer in its own body, never through `_fetch_thread` or the door's copy. |
 | `children`, `children-json`, `children-detail`, `child-descriptions` | The door's node lists a card's children by internal id, not identifier. |
 | `find_open`, `find_open_prefix` | The door serves its fleet-wide search to the sweeps alone. |
 | `viewer_id` | Authorship is judged against this process's own key, and the door's viewer is the console's. |
@@ -336,3 +339,26 @@ names its own. `linear-hold` returns `None` with no fallback line, because a
 card read has no phase to skip. The tests are
 `tests/test_linear_ops_card_via_door.py` and
 `tests/test_linear_ops_own_writes.py`.
+
+## The Linear reads go through the door's copy (DRE-9310)
+
+None of these readers sends Linear a read of its own any more; each reads
+through `scripts/door_reads.py`, and their rows left
+`config/linear-direct-reads.json` with the code:
+
+* `_fetch_thread`, `_comment_target` and `cmd_description` keep
+  `card_via_door` as their door branch and read their fallback through
+  `door_reads.linear_cards`, with the comment count they read before;
+* the lane lookup's Linear list, `_linear_state_list`, reads through
+  `door_reads.linear_workflow_states(team_id=…, team_key=…)` — the state
+  cache, the door's own list and the rename fallbacks are unchanged;
+* `_redispatch_in_place` reads the card a restart re-dispatches through
+  `door_reads.cards` at `bureau_read.DISPATCH_CARDS_MAX_AGE`; a `linear-hold`
+  reads the copy, since a re-dispatch has no phase to skip;
+* `comment_count` takes the card's identifier, not its UUID, and reads its
+  whole thread through `door_reads.cards` at `bureau_read.BOARD_MAX_AGE`
+  (`comments="all"`). A skip, an absent card, a thread that says there is
+  more, or any error is None with its `comment-count: unknown` line.
+
+A step that passes no `BUREAU_READ` at all is named by the copy's own
+`read-fallback: … reason=mode-unset` line.

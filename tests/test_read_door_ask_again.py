@@ -37,7 +37,7 @@ import bureau_read  # noqa: E402
 import linear_ops  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
 from test_linear_ops_card_via_door import (  # noqa: E402
-    DOOR_ENVS, THREADS, LinearStub, door_card)
+    DOOR_ENVS, THREAD_QUERY, THREADS, LinearStub, door_card)
 
 FLOOR = "2026-11-06T18:00:00Z"
 LINE = "read-door: asked again "
@@ -209,7 +209,7 @@ def test_a_second_answer_still_older_falls_back_once(card_door, linear, waits, c
 def test_the_caller_then_reads_linear_as_today(card_door, linear, waits, capsys):
     _two_card_answers(card_door, _iso(-3), _iso(-1))
     assert linear_ops.comment_bodies("DRE-1") == [c["body"] for c in THREADS["DRE-1"]]
-    assert linear.thread_reads() == [linear_ops._THREAD_QUERY]
+    assert linear.thread_reads() == [THREAD_QUERY]
     assert len(card_door.asked("/cards")) == 2
     assert len(lines(capsys.readouterr().err, bureau_read.FALLBACK_TAG)) == 1
 

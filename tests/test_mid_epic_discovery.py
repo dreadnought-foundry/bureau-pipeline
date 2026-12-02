@@ -1128,6 +1128,12 @@ class _FakeOps:
     def count_comments(self, identifier, needle, **kw):
         return sum(1 for i, b in self.comments if i == identifier and needle in b)
 
+    def comment_count(self, identifier):
+        """The whole thread's count, read by the card's IDENTIFIER — the
+        contract `linear_ops.comment_count` has had since DRE-9310, and what
+        `mid_epic._comment_total` hands it now the epic record carries one."""
+        return len(self.comments_on(identifier))
+
     def comment_bodies(self, identifier):
         return self.comments_on(identifier)
 
@@ -1187,9 +1193,9 @@ class _CreatingOps(_FakeOps):
     def cmd_subissue(self, parent, title, body, *flags):
         path = self.tmp_path / "sibling.md"
         path.write_text(body)
-        with patch.object(linear_ops, "gql", side_effect=self.board.gql), \
+        with patch.object(linear_ops, "gql", side_effect=self._parent_gql(parent)), \
                 contextlib.redirect_stdout(io.StringIO()):
-            issue = linear_ops.cmd_subissue("DRE-EPIC", title, str(path), *flags)
+            issue = linear_ops.cmd_subissue(parent, title, str(path), *flags)
         lane = next(name for name in self.board.lanes
                     if f"state-{name.lower()}" == self.board.created["stateId"])
         issue = {**issue, "state": lane, "parent": parent, "title": title}
@@ -1197,6 +1203,38 @@ class _CreatingOps(_FakeOps):
         self.children.append((issue["identifier"], AFTER))
         self.log.append(("subissue", issue["identifier"], title))
         return issue
+
+    def _parent_gql(self, parent):
+        """The board, with the parent epic answered as itself (DRE-9310).
+
+        The create seam reads the parent's planning-shape stamp through the
+        read door's Linear copy, which only reads a `DRE-<digits>` card — so
+        the parent is the epic this suite files under, by its own number, and
+        its record and its stamped thread are answered here. Every other read
+        and write (labels, lanes, the create) is the board's."""
+        board = self.board
+        number = int(parent.split("-", 1)[1])
+
+        def gql(query, variables=None, **kw):
+            v = variables or {}
+            q = " ".join(query.split())
+            if "number: {in: $numbers}" in q:  # the read door's Linear copy
+                assert v["numbers"] == [number], v
+                return {"issues": {"nodes": [{
+                    "id": "epic-uuid", "identifier": parent,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [{"body": b, "createdAt": GREEN_LIGHT, "user": None}
+                                  for b in reversed(board.parent_comments)],
+                    },
+                }]}}
+            if "issue(id: $id) { id identifier title team" in q and v.get("id") == parent:
+                return {"issue": {"id": "epic-uuid", "identifier": parent,
+                                  "team": {"id": "team-1"},
+                                  "state": {"name": "Planning"}}}
+            return board.gql(query, variables, **kw)
+
+        return gql
 
 
 class _PromotionBoard:

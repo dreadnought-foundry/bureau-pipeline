@@ -1464,8 +1464,10 @@ class Summary:
         def gql(query, variables=None):
             self.reads.append(variables)
             assert not query.lstrip().startswith("mutation")
-            return {"issue": {"comments": {"pageInfo": {"hasNextPage": False},
-                                           "nodes": nodes}}}
+            # `door_reads.linear_cards`' read of the card (DRE-9309).
+            assert variables == {"numbers": [int(SUMMARY_CARD.split("-")[1])]}
+            return {"issues": {"nodes": [{"identifier": SUMMARY_CARD, "comments": {
+                "pageInfo": {"hasNextPage": False}, "nodes": nodes}}]}}
 
         monkeypatch.setattr(linear_ops, "gql", gql)
         monkeypatch.setattr(linear_ops, "cmd_comment",
