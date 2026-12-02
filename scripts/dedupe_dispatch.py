@@ -39,6 +39,16 @@ The decision (any condition skips; all unreadable → proceed):
     `turn-cap-park`, and `respects` fails closed, so a `needs-human` with no
     live stamp (a person's own hold) and a stamp no row registers are refused
     too. Every other registered hold builds as before.
+(h) THE CLAUDE SIGN-IN IS REFUSED (DRE-9415) — asked LAST, and only when
+    nothing above refused: `sign_in_gate` calls `sign_in_health.probe` once,
+    so a run already refused for its own reason spends no call on the serving
+    account, and the guard adds at most one call per build started. Only
+    `refused` skips, with a reason opening `sign-in refused — `; agent-task.yml
+    then writes the card back to the queue lane with `--park`, where the
+    sweep's sign-in hold (DRE-9341) keeps it until the sign-in works. `healthy`
+    and `unknown` (an empty token included) proceed. This is the one step every
+    BUILD run passes, whoever dispatched it — fix, review, plan, medic and
+    proof runs do not pass it.
 
 ## WHY (g): THE DRE-9331 LOOP (2026-11-30)
 
@@ -194,6 +204,7 @@ import mid_epic  # ONE answer to "is this an epic" (DRE-3038)
 import plan_run  # ONE build dispatch, for the hand-back (DRE-7110)
 import planning_route  # the one-off shape's name
 import routing_verdict  # ONE tolerant read of the shape stamp
+import sign_in_health  # ONE answer to "does the sign-in still work" (DRE-9341)
 import stranded_fix  # the run statuses that are in flight
 
 # The heartbeat contract, shared with reconcile.py (RUN_MARKER / _RUN_ID) —
@@ -324,6 +335,38 @@ def decide(
         False,
         f"no live run, no open or merged agent PR, and {identifier} is not past "
         "being built — proceeding",
+    )
+
+
+#: How a sign-in skip's reason opens. agent-task.yml's step that returns the
+#: card to the queue lane runs on exactly this opening (DRE-9415).
+SIGN_IN_REFUSED = "sign-in refused — "
+
+
+def sign_in_gate(identifier: str, decision: Decision,
+                 probe: Callable[[], str]) -> Decision:
+    """`decision`, or a skip when the repo's Claude sign-in is refused (DRE-9415).
+
+    A build reaches the model through more than one door — the sweep's
+    promotion, a twin waiting in the card's concurrency group, limit
+    recovery's re-entry, the sweep's not-started re-dispatch — and the sweep's
+    sign-in hold (DRE-9341) closes only the first. This guard is the one step
+    every build run passes, so it closes the rest.
+
+    A decision that already skips comes back as it is and `probe` is never
+    called: a duplicate, a shipped card or a held card is refused for its own
+    reason, and spends no call on the serving account. Otherwise `probe()` is
+    called once — so the guard adds at most one probe per build started —
+    and only `refused` skips. `healthy` and `unknown` proceed (fail open)."""
+    if decision.skip:
+        return decision
+    if probe() != sign_in_health.REFUSED:
+        return decision
+    return Decision(
+        True,
+        f"{SIGN_IN_REFUSED}{identifier}'s Claude sign-in is refused, so this run "
+        "starts no build, spends no strike and returns the card to "
+        f"{lane_contract.QUEUE_LANE}",
     )
 
 
@@ -1081,6 +1124,8 @@ def cmd_gate(identifier: str) -> None:
         labels=labels,
         hold_bodies=hold_bodies,
     )
+    decision = sign_in_gate(identifier, decision,
+                            lambda: sign_in_health.probe(os.environ))
     if decision.skip:
         _receipt(identifier, decision, "This run created no branch or PR.")
     _emit(decision.skip, decision.reason)
