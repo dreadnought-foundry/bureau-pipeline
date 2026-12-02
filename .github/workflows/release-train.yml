@@ -549,10 +549,13 @@ jobs:
       # annotated EVERY release-train run with the Node 20 deprecation notice.
       # v6.0.0 is the first release whose manifest declares node24 (its release
       # notes call the runtime its breaking change, and it needs runner
-      # v2.327.1+, which the hosted runners are long past); v6.3.1 is the
-      # newest (DRE-9561, taking over Dependabot's PR #1551; v6.3.0 before it
-      # came by hand from v6.2.4 in DRE-4336 after Dependabot's grouped PR #452
-      # was refused for its other half). The two majors crossed change nothing
+      # v2.327.1+, which the hosted runners are long past). The pin is v6.3.1
+      # because that is what Dependabot's PR #1551 proposed and DRE-9561 took
+      # over; v6.3.2 is the newest release, a separate bump, and its
+      # `action.yml` is byte-identical to v6.3.1's, so the three inputs this
+      # step passes are unchanged there as well. v6.3.0 before it came by hand
+      # from v6.2.4 in DRE-4336 after Dependabot's grouped PR #452 was refused
+      # for its other half. The two majors crossed change nothing
       # we pass — v5.0.0's break was invalid BOOLEAN input handling and this
       # step passes none, and v6's was the runtime itself. v6.3.0 added one
       # optional input, `translate-env-variables`, which this step does not

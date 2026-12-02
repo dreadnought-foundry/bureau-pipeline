@@ -114,8 +114,8 @@ MINT_WITH = {
 }
 # The pinned action's declared inputs that ask for repository variables: none
 # in v3.2.0, v3.3.0 or v3.4.0 (DRE-7230; v3.4.0's `action.yml` is
-# byte-identical to v3.3.0's, DRE-9561). A model-home mint asks for no `permission-*`
-# subset unless it is one of these.
+# byte-identical to v3.3.0's, DRE-9561). A model-home mint asks for no
+# `permission-*` subset unless it is one of these.
 VARIABLES_INPUTS: tuple[str, ...] = ()
 PERMISSION_PREFIX = "permission-"
 
