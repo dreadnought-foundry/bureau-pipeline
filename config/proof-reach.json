@@ -354,6 +354,18 @@
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
       "when": "every Operator Agent run (DRE-8744): one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step. Since DRE-8928 it is also printed for the `do` step: the do mode line of the `Decide do dry run` step, and by the `do` job (the env line, and scripts/operator_do.py's `would run:`, `ran:` and `do refused` lines), by the `close` job (the env line and `do-close`'s `closed`, `close waits`, `nothing owed` and `write refused` lines) and by the `credentials` job (the credential lines). Since DRE-9052 (part 3) the decide step's log also holds `operator-agent: <CARD> triggered — <hand-work entry|hand-work-overdue alarm> at <YYYY-MM-DD HH:MM> PT · <action>` after a triggered card's own line and `operator-agent: <CARD> left in Green Light — <why>` for a Green Light row the agent does not take, and the `apply` job prints `operator-agent: <CARD> moved — Green Light → Planning` or `operator-agent: <CARD> not moved — it is in <lane> now` for a `repair` or `answer`"
+    },
+    {
+      "tag": "github-calls-per-token:",
+      "printed_by": "scripts/gh_calls.py",
+      "constant": "TAG",
+      "when": "since DRE-9509, one line on stdout at the exit of each of the seven Reconcile sweep step scripts that ends by itself (Sweep's `reconcile.py`, Dispatch proof runs' `proof_dispatch.py`, Close proof records that cannot merge's `proof_record_pr.py` under its `sweep` subcommand only, so a proof run's `decide` prints none, Proof overdue's `proof_overdue_sweep.py` and `proof_overdue_act.py`, `green_light_reply.py` and `switch_reason.py`), and of `reconcile.py` wherever else it runs (`plan.yml`, `linear-sync.yml`); none when `proof_step_limit.py` cuts the step. It counts the `gh` calls the process started by the token each ran with: `main` (`GH_TOKEN`), `read-pool` (`GH_READ_TOKEN` or `GH_SIBLING_READ_TOKEN`) and `workflow` (`GH_DISPATCH_TOKEN`) — a count, never a meter's rise, unlike `github-calls:`. `read-pool` counts the main bot's calls in a run whose `dispatch-pool:` line selected slot 1, the sibling reader's included, because that reader is minted from the same selected slot. The seven lines are not the whole job: the `Proof overdue alarm` step, the `proof_step_limit.py run --alarm` wrapper, `Select dispatch-pool app`'s probes, the token mints and checkouts, and any call not made through a `gh` process are uncounted"
+    },
+    {
+      "tag": "dispatch-pool:",
+      "printed_by": "scripts/dispatch_pool.py",
+      "constant": null,
+      "when": "every Reconcile run, on stderr in the `Select dispatch-pool app` step's log, and in each other workflow that runs `dispatch_pool.py select`: `dispatch-pool: slot1=<…> slot2=<…> … → selected slot <n> (<reason>)`, or `dispatch-pool: selector error (…) — using the original worker app (slot 1)`, or `dispatch-pool: no additional pool apps configured — using the original worker app only`. It names the App the run's read token, and its sibling reader, were minted from: slot 1 is the main App"
     }
   ],
   "causes": [

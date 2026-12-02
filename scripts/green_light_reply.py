@@ -82,6 +82,8 @@ from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gh_calls  # noqa: E402 — the step's GitHub-call count (DRE-9509)
+gh_calls.install_for_main()
 import console_receipt  # noqa: E402
 import epic_cap  # noqa: E402
 import linear_ops  # noqa: E402

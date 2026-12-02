@@ -105,6 +105,8 @@ from types import SimpleNamespace
 from typing import Mapping, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gh_calls  # noqa: E402 — the step's GitHub-call count (DRE-9509)
+gh_calls.install_for_main()
 import pipeline_act  # noqa: E402 — import-safe: no I/O at import
 import pipeline_notice  # noqa: E402 — import-safe: no I/O at import (DRE-7455)
 import prose_blockers  # noqa: E402 — import-safe: no I/O at import
