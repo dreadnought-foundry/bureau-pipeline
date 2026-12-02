@@ -78,6 +78,8 @@ DO_STEPS = (
     RUN_STEP,
     POST_STEP,
     "Remove the trusted copy and the sealed files",
+    # DRE-9342: last, whatever happened (tests/test_scheduled_model_death_fails.py).
+    "Fail the run when a model step died",
 )
 CLOSE_STEPS = (ENV_STEP, "Check out bureau-pipeline", PR_MINT_STEP, CLOSE_STEP)
 CREDENTIAL_STEPS = ("Check out bureau-pipeline", PROBE_STEP)

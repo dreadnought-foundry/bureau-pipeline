@@ -286,9 +286,12 @@ class TestTheClock:
     def test_no_line_says_the_run_is_scheduled_or_hourly(self):
         """Every line of the file that says `hourly` or `schedul…` is the kept
         `schedule` branch of the two `Decide` steps or a comment saying that
-        branch can no longer fire."""
+        branch can no longer fire. The `scheduled-model-death:` line the model
+        death guard prints (DRE-9342) is a fixed name the drill and the proof
+        quote, not a claim that the run is scheduled, so it is read past."""
         hits = [line.strip() for line in _text().splitlines()
-                if re.search(r"hourly|schedul|once an hour|next scheduled pass", line, re.I)]
+                if re.search(r"hourly|schedul|once an hour|next scheduled pass",
+                             line.replace("scheduled-model-death:", ""), re.I)]
         code = [h for h in hits if not h.startswith("#")]
         assert code == ['if [ "$EVENT" = "schedule" ]; then'] * 2, code
         comments = [h for h in hits if h.startswith("#")]

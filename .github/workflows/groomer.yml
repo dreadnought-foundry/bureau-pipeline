@@ -1059,6 +1059,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      # LAST, whatever happened (DRE-9342). The receipt above records how the
+      # model died; `continue-on-error` still turned the step green, so the
+      # leg and the run concluded `success`. This step reads the model step's
+      # `outcome`, which stays `failure`, and fails the leg, so the run
+      # concludes `failure` — and `post` still runs under `always()`. The path
+      # is this reusable file's, written as a literal, never the caller's.
+      - name: Fail the run when a model step died
+        id: model_death_guard
+        if: ${{ always() }}
+        env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+        run: |
+          dead=0
+          if [ "$CLAUDE_OUTCOME" = "failure" ]; then
+            echo "scheduled-model-death: .github/workflows/groomer.yml step claude is_error — failing the run"
+            dead=1
+          fi
+          exit "$dead"
+
   # THE POST (DRE-4972). Nothing reaches the card until here, so a crash
   # before this job leaves no marker and the next run starts clean.
   #
