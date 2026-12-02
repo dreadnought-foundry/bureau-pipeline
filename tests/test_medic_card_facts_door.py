@@ -82,6 +82,9 @@ def test_a_fresh_door_answers_the_same_facts_with_no_linear_request(detail, line
     a_busy_card(linear)
     from_linear = medic_retry.card_facts(CARD, detail=detail)
     assert len(linear.sent) == 1, "the baseline is today's one Linear read"
+    # The baseline sets no `BUREAU_READ`, so the door's copy names it (DRE-9312).
+    (unset,) = fallback_lines(capsys.readouterr().err)
+    assert "reason=mode-unset" in unset
     linear.sent.clear()
     with door_at(linear.path, at(RUN_END, 2)) as (door, issuer):
         job_env(monkeypatch, "classify", door, issuer)
@@ -101,6 +104,8 @@ def test_an_unknown_door_makes_todays_one_linear_read(linear, monkeypatch, capsy
         job_env(monkeypatch, "classify", door, issuer)
         facts = medic_retry.card_facts(CARD)
     assert len(linear.sent) == 1
+    # Today's read is the door's Linear copy (DRE-9312).
+    assert "number: {in: $numbers}" in linear.sent[0]
     assert "state { name } labels { nodes { name } }" in linear.sent[0]
     assert facts["state"] == "In Review"
     (line,) = fallback_lines(capsys.readouterr().err)

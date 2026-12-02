@@ -81,7 +81,8 @@ def other(identifier, state, description="", title=None):
 class FakeLinear:
     """Linear as the check reads it: one query per checked card (its
     comments, its relations, its siblings and the cards a search finds), and
-    one per replacement a Cancel names."""
+    one per replacement a Cancel names — through the read door's Linear copy,
+    `door_reads.linear_cards`, since DRE-9313."""
 
     def __init__(self, details=None, lanes=None, fail=()):
         self.details = dict(details or {})
@@ -90,6 +91,14 @@ class FakeLinear:
         self.asked: list[str] = []
 
     def gql(self, query, variables=None):
+        if "numbers" in (variables or {}):  # a replacement's lane, the copy's read
+            asked = [f"DRE-{n}" for n in variables["numbers"]]
+            self.asked.extend(asked)
+            if self.fail & set(asked):
+                raise RuntimeError(f"linear answered 500 for {', '.join(asked)}")
+            return {"issues": {"nodes": [
+                {"identifier": i, "state": {"name": self.lanes[i]}}
+                for i in asked if i in self.lanes]}}
         ident = (variables or {}).get("id")
         self.asked.append(ident)
         if ident in self.fail:

@@ -1551,7 +1551,7 @@ jobs:
         # that absence as a stop. Failing the job here would take the decision
         # with it.
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -1898,7 +1898,7 @@ jobs:
         # A revision that dies must reach the step below, which reads it as
         # unfinished and parks the card for the operator.
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -2241,7 +2241,7 @@ jobs:
         id: claude
         if: steps.route.outputs.mode == 'plan'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -2256,9 +2256,13 @@ jobs:
           # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS — "Set to `1` to disable all
           # background task functionality, including the `run_in_background`
           # parameter on Bash and subagent tools, auto-backgrounding, and the
-          # Ctrl+B shortcut" — read by the 2.1.284 binary the install step
-          # proves. A helper the planner starts now runs in the foreground, so
-          # its report is back before the planner's turn can end. Set on EVERY
+          # Ctrl+B shortcut" — and the binary the install step proves reads
+          # it. Read off the 2.1.284 binary for DRE-5564, and again off 2.1.321
+          # on 2026-12-02 when DRE-5121 raised the pin to it: `Mf()` returns
+          # true on the variable, and both the Bash tool's `run_in_background`
+          # and a subagent's background launch are refused whenever it does.
+          # A helper the planner starts now runs in the foreground, so its
+          # report is back before the planner's turn can end. Set on EVERY
           # model step in this workflow, the critics included: any agent here
           # that ends its turn on background work loses that work the same
           # way. Pinned by tests/test_planner_no_background_wait.py.
@@ -2529,7 +2533,7 @@ jobs:
         id: claude_retry
         if: (steps.route.outputs.mode == 'plan') && steps.plan_cap.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -3257,7 +3261,7 @@ jobs:
       - name: First critic — round 1 (before the CEO reads it)
         id: prea
         if: steps.route.outputs.mode == 'plan' && steps.kids.outputs.count != '0' && steps.escalated.outputs.escalated != 'true'
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -3438,7 +3442,7 @@ jobs:
         id: replan
         if: steps.pre1.outputs.action == 'hold' && steps.pre1.outputs.bound != 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -3553,7 +3557,7 @@ jobs:
         id: replan_retry
         if: (steps.pre1.outputs.action == 'hold' && steps.pre1.outputs.bound != 'true') && steps.replan_cap.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -3789,7 +3793,7 @@ jobs:
       - name: First critic — round 2
         id: preb
         if: steps.pre1.outputs.action == 'hold' && steps.pre1.outputs.bound != 'true'
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -4385,7 +4389,7 @@ jobs:
         id: posta
         if: steps.route.outputs.mode == 'review' && steps.allowance.outputs.start == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -5070,7 +5074,7 @@ jobs:
         id: postreplan
         if: steps.route.outputs.mode == 'review' && steps.post1.outputs.action == 'hold' && steps.allowance.outputs.start == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -5216,7 +5220,7 @@ jobs:
         id: postreplan_retry
         if: (steps.route.outputs.mode == 'review' && steps.post1.outputs.action == 'hold' && steps.allowance.outputs.start == 'true') && steps.postreplan_cap.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -5937,7 +5941,7 @@ jobs:
         id: rollup
         if: steps.shape.outputs.route == 'roll-up'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -6113,7 +6117,7 @@ jobs:
         id: rollup_retry
         if: (steps.shape.outputs.route == 'roll-up') && steps.rollup_cap.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}

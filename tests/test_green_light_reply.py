@@ -758,7 +758,12 @@ def test_without_repo_or_slug_nothing_is_read_and_it_exits_2(unset):
     assert done.returncode == 2, done.stderr
     assert len([line for line in done.stderr.splitlines() if line.strip()]) == 1
     assert "REPO" in done.stderr
-    last = done.stdout.splitlines()[-1]
+    # The step's GitHub-call count closes stdout at exit (DRE-9509); the
+    # budget trailer is the line before it.
+    *rest, calls = done.stdout.splitlines()
+    assert calls == ("github-calls-per-token: step=green-light-reply "
+                     "main=0 read-pool=0 workflow=0")
+    last = rest[-1]
     assert last.startswith("linear-budget:")
     # Nothing was read: no rate-limit headers were ever seen.
     assert "unknown" in last, last

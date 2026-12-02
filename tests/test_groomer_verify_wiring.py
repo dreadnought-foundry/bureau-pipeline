@@ -7,10 +7,10 @@ authorize:
   the door's four settings and an OIDC token, behind the read door's
   identity check (`bureau_read.py check-ref`). `groomer.py propose` shares the
   Groom step with it, so the settings are scoped to each command, and the
-  stub grants `id-token: write`. Since DRE-7821 `propose` is handed the
-  door's address, audience and ref — enough to read the console's record of
-  groom decisions, which is asked whatever the mode says — and never
-  `BUREAU_READ`, so every board read it makes still goes to Linear;
+  stub grants `id-token: write`. Since DRE-9313 `propose` is handed all
+  four, as `groomer.py post` is in the post job: their board and card reads
+  ask the door first (`door_reads`), and the console's record of groom
+  decisions is asked whatever the mode says (DRE-7821);
 * the routing reader, `groom_routing.py`, in its own per-owner job beside the
   lookups, on a token holding `actions: read` and nothing else, folded into the
   targets after the lookups' fold;
@@ -59,10 +59,10 @@ DOOR = {
     "BUREAU_PIPELINE_REF": "inputs.pipeline_ref",
 }
 
-#: The three of them `groomer.py propose` is handed (DRE-7821): the door's
-#: address, audience and ref, for the record of groom decisions. Never the
-#: mode, so every board read `propose` makes still goes to Linear.
-PROPOSE_DOOR = ("BUREAU_READ_URL", "BUREAU_READ_AUDIENCE", "BUREAU_PIPELINE_REF")
+#: What `groomer.py propose` and `groomer.py post` are each handed (DRE-9313):
+#: all four, so the groom's door-answerable reads ask the door first. Until
+#: DRE-9313 `propose` got every one but the mode (DRE-7821).
+GROOMER_DOOR = tuple(DOOR)
 
 #: sha256 of the `lookup` job's text on main before this card, from its
 #: `  lookup:` line to the next line at job indent. Its nine minutes are sized
@@ -265,13 +265,12 @@ def _groom_env(**overrides) -> dict:
 # --------------------------------------------------------------------------- #
 
 class TheDoorReachesTheTargetsReadOnlyTest(_RunsSteps):
-    """`targets` reads through the door; `propose` reads only the console's
-    record of groom decisions there (DRE-7821). The two share the Groom step —
-    tests/test_groomer_wiring.py pins both there, and the job's
-    `verify_matrix` output off that step's id — so the door's settings ride
-    in the step's `env:` under names nothing reads, and are handed to each
-    command as the door's own names: all four to `targets`, and to `propose`
-    every one but the mode, so its board reads stay on Linear."""
+    """`targets` and `propose` read through the door (DRE-7242, DRE-9313).
+    The two share the Groom step — tests/test_groomer_wiring.py pins both
+    there, and the job's `verify_matrix` output off that step's id — so the
+    door's settings ride in the step's `env:` under names nothing reads, and
+    are handed to each command as the door's own names: all four to each,
+    and none to the replay or the drain."""
 
     def setUp(self):
         super().setUp()
@@ -289,11 +288,11 @@ class TheDoorReachesTheTargetsReadOnlyTest(_RunsSteps):
         self._assert_handed(
             _prefix(self.groom["run"], "groom_verify_agent.py", "targets"), DOOR)
 
-    def test_the_propose_command_carries_the_doors_address_and_not_its_mode(self):
+    def test_the_propose_command_carries_the_doors_four_settings(self):
         prefix = _prefix(self.groom["run"], "groomer.py", "propose")
-        self.assertNotIn("BUREAU_READ", prefix,
-                         "propose is handed the mode, so its board reads leave Linear")
-        self._assert_handed(prefix, PROPOSE_DOOR)
+        self.assertIn("BUREAU_READ", prefix,
+                      "propose is not handed the mode, so its reads never ask the door")
+        self._assert_handed(prefix, GROOMER_DOOR)
 
     def test_no_step_running_propose_holds_the_doors_settings(self):
         found = 0
@@ -306,15 +305,15 @@ class TheDoorReachesTheTargetsReadOnlyTest(_RunsSteps):
                                  f"{step.get('name')!r} hands propose {key}")
         self.assertEqual(found, 1, "propose runs in exactly one step")
 
-    def test_propose_runs_with_the_doors_address_and_targets_with_all_four(self):
+    def test_propose_and_targets_each_run_with_all_four(self):
         proc = self.run_step(self.groom, _groom_env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         calls = {(c["script"], c["argv"][0]): c["door"] for c in self.recorded()}
         self.assertEqual(calls[("groomer.py", "propose")], {
-            "BUREAU_READ_URL": "https://door.example",
+            "BUREAU_READ": "on", "BUREAU_READ_URL": "https://door.example",
             "BUREAU_READ_AUDIENCE": "door-audience",
             "BUREAU_PIPELINE_REF": "main"},
-            "propose is not handed exactly the door's address, audience and ref")
+            "propose is not handed exactly the door's four settings")
         self.assertEqual(calls[("groom_verify_agent.py", "targets")], {
             "BUREAU_READ": "on", "BUREAU_READ_URL": "https://door.example",
             "BUREAU_READ_AUDIENCE": "door-audience",
@@ -633,6 +632,63 @@ class TheReplayGroomsTest(_RunsSteps):
         self.assertEqual(self.scripts_run(), [("groomer.py", "drain")])
 
 
+#: The door's settings as the post step's `env:` holds them for its run.
+POST_DOOR_ENV = {"DOOR_READ": "on", "DOOR_READ_URL": "https://door.example",
+                 "DOOR_READ_AUDIENCE": "door-audience", "DOOR_PIPELINE_REF": "main"}
+
+
+class ThePostReadsThroughTheDoorTest(_RunsSteps):
+    """`groomer.py post` reads the Rewrite first rows' descriptions through
+    the door (DRE-9313), so the post step hands it the door's four settings
+    the way the Groom step hands `targets` its own: under `DOOR_*` names in
+    the step's `env:`, and as the door's own names on that one command."""
+
+    def setUp(self):
+        super().setUp()
+        self.post = _named(self.doc["jobs"]["post"], POST_STEP)
+        self.env = self.post.get("env") or {}
+        (self.ws / "proposal-verified.json").write_text("{}")
+
+    def test_the_step_env_holds_the_doors_settings_under_names_nothing_reads(self):
+        for name, key in (("DOOR_READ", "BUREAU_READ"), ("DOOR_READ_URL", "BUREAU_READ_URL"),
+                          ("DOOR_READ_AUDIENCE", "BUREAU_READ_AUDIENCE"),
+                          ("DOOR_PIPELINE_REF", "BUREAU_PIPELINE_REF")):
+            self.assertEqual(_expression(self.env.get(name)), DOOR[key], name)
+        for key in DOOR:
+            self.assertNotIn(key, self.env, f"the whole step is handed {key}")
+
+    def test_the_post_command_carries_the_doors_four_settings(self):
+        prefix = _prefix(self.post["run"], "groomer.py", "post")
+        self.assertEqual(sorted(prefix), sorted(GROOMER_DOOR))
+        for key, value in prefix.items():
+            self.assertTrue(value.startswith("$"), f"{key} is not read from env")
+            self.assertEqual(_expression(self.env.get(value.lstrip("$"))), DOOR[key], key)
+
+    def test_post_runs_with_all_four(self):
+        proc = self.run_step(self.post, {"CARD": "DRE-1", "DRY_RUN": "", "REPLAY": "",
+                                         **POST_DOOR_ENV})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        [call] = self.recorded()
+        self.assertEqual((call["script"], call["argv"][0]), ("groomer.py", "post"))
+        self.assertEqual(call["door"], {
+            "BUREAU_READ": "on", "BUREAU_READ_URL": "https://door.example",
+            "BUREAU_READ_AUDIENCE": "door-audience", "BUREAU_PIPELINE_REF": "main"})
+
+    def test_no_other_command_in_the_step_is_handed_them(self):
+        proc = self.run_step(self.post, {"CARD": "DRE-1", "DRY_RUN": "",
+                                         "REPLAY": "stored.json", **POST_DOOR_ENV})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        [report] = self.recorded()
+        self.assertEqual((report["script"], report["door"]), ("groom_replay.py", {}))
+        run = self.post["run"]
+        command = run[run.index("BUREAU_READ="):run.index("groomer.py post")]
+        rest = run.replace(command, "")
+        for name in ("$DOOR_READ", "$DOOR_READ_URL", "$DOOR_READ_AUDIENCE",
+                     "$DOOR_PIPELINE_REF"):
+            self.assertIn(name, command, name)
+            self.assertNotIn(name, rest, name)
+
+
 class TheReplayPostsNothingTest(_RunsSteps):
     def setUp(self):
         super().setUp()
@@ -643,7 +699,7 @@ class TheReplayPostsNothingTest(_RunsSteps):
 
     def _post(self, replay: str) -> subprocess.CompletedProcess:
         return self.run_step(self.post, {"CARD": "DRE-1", "DRY_RUN": "",
-                                         "REPLAY": replay})
+                                         "REPLAY": replay, **POST_DOOR_ENV})
 
     def test_a_replay_posts_to_no_card_and_reports(self):
         proc = self._post("stored.json")

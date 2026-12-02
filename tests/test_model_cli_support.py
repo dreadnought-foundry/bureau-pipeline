@@ -93,6 +93,9 @@ MINIMUM_CLAUDE_CODE = {
 # `claude_code_pin.py apply` writes a row here for a model the config does not
 # know, and into MINIMUM_CLAUDE_CODE for one it does.
 AHEAD_OF_ADOPTION = {
+    # Raised by claude_code_pin.py apply on 2026-12-01 (DRE-5121): Claude
+    # Code 2.1.284 does not run it at full strength.
+    "claude-fable-5-2": "2.1.321",
 }
 
 _EXACT_VERSION = re.compile(r"^\d+\.\d+\.\d+$")

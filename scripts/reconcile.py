@@ -2758,11 +2758,18 @@ _CANONICAL_SNAPSHOT_ENDPOINT = validate_card.CANONICAL_SNAPSHOT_ENDPOINT
 
 def live_rail_slugs() -> frozenset[str] | None:
     """The slug set of the canonical routing snapshot at bureau-pipeline@main,
-    or None when it can't be read/parsed. The silent gh() is fine here — None
-    is this caller's own fallback (defer the claim, per flag_stranded), and it
-    must never collapse to an empty set, which would read as "flag everything".
+    or None when it can't be read/parsed. The silent `_gh_as_reader()` is fine
+    here — None is this caller's own fallback (defer the claim, per
+    flag_stranded), and it must never collapse to an empty set, which would
+    read as "flag everything".
+
+    On the read token (DRE-9510), although bureau-pipeline is another
+    repository than the sweep's own and the pool token is scoped to the
+    sweep's: bureau-pipeline is public (`visibility: public`, read
+    2026-12-02), and a public repository's contents are readable with any
+    token. This read relies on it staying public.
     """
-    raw = gh(
+    raw = _gh_as_reader(
         "api", "-H", "Accept: application/vnd.github.raw+json",
         _CANONICAL_SNAPSHOT_ENDPOINT,
     )
@@ -5815,7 +5822,7 @@ def head_content_id_for(pr: dict) -> str | None:
     head = pr.get("headRefOid")
     if not base or not head:
         return None
-    raw = gh("api", f"repos/{REPO}/compare/{base}...{head}")
+    raw = _gh_as_reader("api", f"repos/{REPO}/compare/{base}...{head}")
     if not raw:
         return None  # unreadable — never act on fabricated data (DRE-2034)
     try:
@@ -5839,7 +5846,7 @@ def pr_commit_shas_for(pr: dict) -> frozenset:
     number = pr.get("number")
     if not number:
         return frozenset()
-    raw = gh("api", f"repos/{REPO}/pulls/{number}/commits?per_page=100")
+    raw = _gh_as_reader("api", f"repos/{REPO}/pulls/{number}/commits?per_page=100")
     if not raw:
         return frozenset()  # unreadable — never act on fabricated data
     try:
@@ -10406,7 +10413,7 @@ def unstick_conflicts() -> None:
             "treating as BUSY and deferring the whole sweep; no PR dispatched"
         )
         return
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         # headRefOid + comments since DRE-4378: the no-fix-agent hold is said
         # once per (pull request, head sha) and counted off this same thread,
@@ -10433,7 +10440,7 @@ def unstick_conflicts() -> None:
         time.sleep(CONFLICT_POLL_SECONDS)
         still_unknown = []
         for pr in pending:
-            fresh = json.loads(gh(
+            fresh = json.loads(_gh_as_reader(
                 "pr", "view", str(pr["number"]), "--repo", REPO,
                 "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
             ) or "{}")
@@ -10910,7 +10917,7 @@ def refresh_stale_merge_refs() -> None:
         )
         return
     try:
-        prs = json.loads(gh(
+        prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
             "--json", "number,headRefName,headRefOid,baseRefName,"
             "mergeStateStatus,isDraft,comments",
@@ -11111,7 +11118,7 @@ def _repush_refusal(pr: dict, commit: dict) -> str | None:
     number = pr["number"]
     status = pr.get("mergeStateStatus")
     if status in (None, "", "UNKNOWN"):
-        fresh = json.loads(gh(
+        fresh = json.loads(_gh_as_reader(
             "pr", "view", str(number), "--repo", REPO,
             "--json", "number,headRefName,mergeStateStatus",
         ) or "{}")
@@ -11166,7 +11173,7 @@ def _repush_depth(commit: dict) -> int:
         if len(parents) != 1:
             break
         node = json.loads(
-            gh("api", f"repos/{REPO}/git/commits/{parents[0]['sha']}") or "{}"
+            _gh_as_reader("api", f"repos/{REPO}/git/commits/{parents[0]['sha']}") or "{}"
         )
     return depth
 
@@ -11195,7 +11202,7 @@ def retrigger_dead_heads() -> None:
     the check-run and commit reads have already established that the PR is a
     candidate at all — the common case (a PR with checks) spends nothing.
     """
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,mergeStateStatus,headRefOid",
     ) or "[]")
@@ -11203,10 +11210,18 @@ def retrigger_dead_heads() -> None:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
         sha = pr["headRefOid"]
-        total = gh("api", f"repos/{REPO}/commits/{sha}/check-runs", "--jq", ".total_count")
-        if total.strip() not in ("", "0"):
+        total = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
+                              "--jq", ".total_count").strip()
+        if not total:
+            # Unread is never zero (DRE-2034): a pool installation that
+            # refuses `checks` answers empty, and this is the one read of the
+            # sweep that writes on what it sees (DRE-9510).
+            print(f"dead head: PR #{pr['number']} {sha[:8]} check-runs "
+                  "unreadable — not re-pushing this sweep")
             continue
-        commit = json.loads(gh("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
+        if total != "0":
+            continue
+        commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
         when = (commit.get("committer") or {}).get("date")
         if not when or age_minutes(when) < 15:
             continue  # fresh push — give GitHub a minute to spin up checks
@@ -11277,7 +11292,7 @@ def resync_desynced_heads() -> None:
     linear-sync's `closed` trigger, whose jobs all require `merged == true`.
     """
     try:
-        prs = json.loads(gh(
+        prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
             "--json", "number,headRefName,headRefOid,comments",
         ) or "[]")
@@ -11471,13 +11486,13 @@ _default_branch: str | None = None
 def open_prs(limit: int = 50) -> list[dict]:
     """Open PRs with the fields the watchdogs need.
 
-    Uses the SILENT ``gh`` with an empty-list fallback, the same shape every
+    Uses the SILENT ``_gh_as_reader`` with an empty-list fallback, the same shape every
     sibling PR-level backstop uses and the case ``gh``'s own docstring blesses:
     an unreadable listing means this sweep reports nothing, not that it invents
     a finding. The sweep only ever ADDS a notice, so a blip costs one delayed
     warning — and the next sweep is fifteen minutes away.
     """
-    return json.loads(gh(
+    return json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", str(limit),
         "--json", "number,headRefName,isDraft,updatedAt,comments",
     ) or "[]")
@@ -11624,7 +11639,7 @@ def flag_no_checks_prs() -> None:
     discipline, applied at the backstop level).
     """
     try:
-        prs = json.loads(gh(
+        prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
             "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft",
         ) or "[]")
@@ -11652,8 +11667,8 @@ def _flag_one_silent_pr(pr: dict) -> None:
     sha = pr.get("headRefOid") or ""
     if not sha:
         return
-    statuses = gh("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                  "--jq", "[.check_runs[].status]")
+    statuses = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
+                             "--jq", "[.check_runs[].status]")
     if not statuses:
         return  # unreadable — never alarm on a fabricated empty (DRE-2034)
     try:
@@ -11661,7 +11676,7 @@ def _flag_one_silent_pr(pr: dict) -> None:
             return  # check runs exist (completed or in flight) — visible
     except ValueError:
         return
-    commit = json.loads(gh("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
+    commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
     when = (commit.get("committer") or {}).get("date")
     if not when or age_minutes(when) < NO_CHECKS_MINUTES:
         return  # fresh head — spin-up and the re-push repair go first
@@ -11703,13 +11718,15 @@ def _flag_one_silent_pr(pr: dict) -> None:
 def default_branch() -> str:
     """REPO's default branch, read at most once per sweep.
 
-    Silent gh() with a `main` fallback: this helper HAS its own answer, and a
+    Silent `_gh_as_reader()` (the read token when set, DRE-9510) with a
+    `main` fallback: this helper HAS its own answer, and a
     wrong base only makes the compare below unreadable, which the caller
     already treats as "say nothing this sweep".
     """
     global _default_branch
     if _default_branch is None:
-        _default_branch = gh("api", f"repos/{REPO}", "--jq", ".default_branch") or "main"
+        _default_branch = _gh_as_reader(
+            "api", f"repos/{REPO}", "--jq", ".default_branch") or "main"
     return _default_branch
 
 
@@ -11783,7 +11800,7 @@ def pr_head_refs() -> dict[str, int | None] | None:
     the set of refs it always was, and asks GitHub nothing more.
     """
     try:
-        raw = gh(
+        raw = _gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "all",
             "--limit", "100", "--json", "headRefName,number",
         )
@@ -11986,7 +12003,8 @@ def _flag_one_unlanded_branch(branch: dict, pr_refs,
         return None  # the proof dispatcher's branch, and the hold says why
     if name in pr_refs or not sha:
         return None  # a PR exists (any state) — every other backstop applies
-    pulls = gh("api", f"repos/{REPO}/commits/{sha}/pulls", "--jq", "[.[].number]")
+    pulls = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/pulls",
+                          "--jq", "[.[].number]")
     if not pulls:
         return UNLANDED_UNREAD  # a 403 is not "no PR was ever opened" (DRE-2034)
     try:
@@ -11998,7 +12016,7 @@ def _flag_one_unlanded_branch(branch: dict, pr_refs,
             seen[name] = {"pr": numbers[0]}
         return None  # a PR older than the listing window — confirmed, not guessed
     base = default_branch()
-    raw = gh(
+    raw = _gh_as_reader(
         "api", f"repos/{REPO}/compare/{base}...{name}",
         "--jq", "{ahead: .ahead_by, last: ([.commits[].commit.committer.date] | last)}",
     )
@@ -12340,7 +12358,7 @@ def merged_prs(limit: int = STRANDED_MERGED_LIMIT) -> list[dict] | None:
     has merged", which here would mean "nothing is stranded".
     """
     try:
-        raw = gh(
+        raw = _gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "merged",
             "--limit", str(limit), "--json",
             "number,headRefName,baseRefName,mergedAt,url",
@@ -12415,7 +12433,7 @@ def _stranded_on(pr: dict):
     exists, or None. One compare per candidate, and an unreadable one says
     nothing — never alarm on a fabricated empty (DRE-2034)."""
     branch, base = pr.get("headRefName"), pr.get("baseRefName")
-    raw = gh("api", f"repos/{REPO}/compare/{base}...{branch}")
+    raw = _gh_as_reader("api", f"repos/{REPO}/compare/{base}...{branch}")
     try:
         compare = json.loads(raw) if raw else None
     except ValueError:
@@ -12641,10 +12659,11 @@ def _head_check_runs(sha: str) -> list[dict] | None:
     unpaged read returned 30, none of them a `Console backend` check. A raised
     `per_page` alone is the same cut with a higher ceiling. The pages are
     flattened by `unfixable_checks._check_runs`, which the merge gate reads
-    through too. Silent `gh()`, as the reads this replaced were: an empty or
+    through too. Silent `_gh_as_reader()` (DRE-9510), as the reads this
+    replaced were silent `gh()`: an empty or
     unreadable answer is None, and each caller keeps its own answer for it."""
-    out = gh("api", "--paginate", "--slurp",
-             f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
+    out = _gh_as_reader("api", "--paginate", "--slurp",
+                        f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
     if not out:
         return None
     try:
@@ -12721,10 +12740,11 @@ _LIMIT_UNREAD = object()
 def _read_job_limit(check: dict):
     """The time limit one job's annotations name ("15-minute"), None when they
     name none, or `_LIMIT_UNREAD` when they could not be read. A job's id IS
-    its check run's id; silent `gh()`, on GH_TOKEN, as `_check_run_annotations`
-    reads — an empty answer is a failed read, since an empty list is `[]`."""
-    notes = gh("api", f"repos/{REPO}/check-runs/{check.get('id')}"
-               "/annotations?per_page=100")
+    its check run's id; silent `_gh_as_reader()`, on the token
+    `_check_run_annotations` reads with — an empty answer is a failed read,
+    since an empty list is `[]`."""
+    notes = _gh_as_reader("api", f"repos/{REPO}/check-runs/{check.get('id')}"
+                          "/annotations?per_page=100")
     if not notes:
         return _LIMIT_UNREAD
     try:
@@ -12854,7 +12874,8 @@ def _runner_gate(pr: dict, run_id, run: dict) -> runner_service.Gate:
         if not isinstance(job, dict) or job.get("conclusion") not in runner_service.FAILED:
             continue
         name = job.get("name") or f"job {job.get('id')}"
-        notes = gh("api", f"repos/{REPO}/check-runs/{job.get('id')}/annotations?per_page=100")
+        notes = _gh_as_reader(
+            "api", f"repos/{REPO}/check-runs/{job.get('id')}/annotations?per_page=100")
         try:
             notes = json.loads(notes) if notes else None
         except ValueError:
@@ -12984,7 +13005,7 @@ def fix_approved_but_red() -> None:
     # backoff failed OPEN at every one of these sites.
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
     ) or "[]")
@@ -13032,7 +13053,7 @@ def fix_approved_but_red() -> None:
                 "moves; going on to the next (DRE-6583)"
             )
             continue
-        commit = json.loads(gh("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
+        commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
         when = (commit.get("committer") or {}).get("date")
         if not when or age_minutes(when) < 20:
             continue
@@ -13169,7 +13190,7 @@ def retry_dead_fix_runs() -> None:
     # backoff failed OPEN at every one of these sites.
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         # headRefOid since DRE-4378: the no-fix-agent hold binds the head it
         # was said about, so a new commit is told again and this one is not.
@@ -13265,7 +13286,7 @@ def redispatch_standing_verdicts() -> None:
     # backoff failed OPEN at every one of these sites.
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
     ) or "[]")
@@ -13811,8 +13832,8 @@ def _thread_worth_fetching(pr: dict) -> bool:
 
 def _pr_thread(pr_number: int) -> list:
     """The PR's comments in REST shape — the payload fix_context parses."""
-    raw = gh("api", "--paginate", "--slurp",
-             f"repos/{REPO}/issues/{pr_number}/comments?per_page=100")
+    raw = _gh_as_reader("api", "--paginate", "--slurp",
+                        f"repos/{REPO}/issues/{pr_number}/comments?per_page=100")
     try:
         return fix_context.flatten_pages(json.loads(raw or "[]"))
     except (ValueError, json.JSONDecodeError) as e:
@@ -13952,7 +13973,7 @@ def restart_answered_blockers() -> None:
     # backoff failed OPEN at every one of these sites.
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         # headRefOid since DRE-4378: the no-fix-agent hold binds the head it
         # was said about, so a new commit is told again and this one is not.
@@ -14211,7 +14232,7 @@ def review_dependabot_prs() -> None:
     deferred tail is reported, never silently dropped. DIRTY PRs are
     skipped: dependabot rebases its own conflicts, which re-arms the new
     head."""
-    prs = json.loads(gh(
+    prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
         "mergeStateStatus,comments",
@@ -14305,14 +14326,14 @@ def _dependabot_pr_listing() -> list[dict]:
     filter by author, so the search qualifier does; `sort:updated-desc` keeps
     the 30 most recently touched, which is where every transition is.
 
-    The SILENT `gh()`, exactly as `review_dependabot_prs` reads the same
-    listing: this is a PR-level backstop where an empty answer means "do
+    The SILENT `_gh_as_reader()`, exactly as `review_dependabot_prs` reads
+    the same listing: this is a PR-level backstop where an empty answer means "do
     nothing" — no card is filed, none is closed, and the next sweep asks
     again. That is the one place the silent helper is sanctioned (see `gh`);
     the loud read discipline (DRE-2034) is for readers whose fabricated
     emptiness would be ACTED on, which a filer's never is.
     """
-    out = gh(
+    out = _gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
         "--search", "author:app/dependabot sort:updated-desc",
         "--json", "number,url,title,body,headRefName,author,state",
@@ -14782,7 +14803,7 @@ def _open_pr_listing() -> list[dict] | None:
     if _pr_listing is not None:
         return _pr_listing
     try:
-        prs = json.loads(gh(
+        prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
             "--json", "number,headRefName,headRefOid,baseRefName,"
             "mergeStateStatus,isDraft,comments",
@@ -17003,19 +17024,24 @@ def _check_run_annotations(job_id, step: str = "runner-lost",
     """One job's annotations (a job's id IS its check run's id), or None when
     they could not be read.
 
-    On GH_TOKEN, the main App, because it is the token proven to hold the
-    Checks permission (it writes the head-bound review check,
-    publish_review_check.py). Not GH_DISPATCH_TOKEN: the stub grants the
-    workflow's own token `actions` and `contents` and no `checks`. Not
-    GH_READ_TOKEN: the pool Apps' checks permission was never verified.
-    Read only for a cancelled default-branch CI run, or a failed job of a
+    On GH_READ_TOKEN when reconcile.yml sets it, else the ambient GH_TOKEN
+    (DRE-9510), the swap `_gh_as_reader` makes. Checked on 2026-12-02: `GET
+    /apps/<slug>` answered `checks: write` for agent-bureau-bot-2, -3 and -4,
+    the Apps' DECLARED set, not proof of what an installation has accepted;
+    and `_MergeRefReads.runs_named` and `decide` already read `check-runs`
+    on the pool through `gh_read`, which raises on a refusal. Not
+    GH_DISPATCH_TOKEN: the stub grants the workflow's own token `actions` and
+    `contents` and no `checks`. A refusal is the pool bot's, and its
+    `DEGRADED:` line quotes what GitHub said, naming that bot. Read only for a cancelled default-branch CI run, or a failed job of a
     Verify run that ended with no verdict (DRE-9529), so it costs nothing on
     a pass with neither. `step` and `then` are the reader's words for the
     `DEGRADED:` line.
     """
     args = ("api", f"repos/{REPO}/check-runs/{job_id}/annotations?per_page=100")
+    read_token = os.environ.get("GH_READ_TOKEN")
     p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
         ["gh", *args], capture_output=True, text=True, check=False,
+        env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
     )
     if p.returncode != 0:
         _degrade(step, f"job {job_id}'s annotations",
@@ -17034,7 +17060,8 @@ class _RunnerLostOps:
     """`runner_lost.Client` for this sweep (DRE-5901): the Actions reads and
     the re-run go out on GH_DISPATCH_TOKEN, as every other Actions call here
     does (`_actions_read`, `gh_dispatch` — the App token 403s on Actions);
-    the annotations on GH_TOKEN (`_check_run_annotations`). An unreadable
+    the annotations on GH_READ_TOKEN when it is set, else GH_TOKEN
+    (`_check_run_annotations`). An unreadable
     answer is None and a `DEGRADED:` line, never an empty list.
 
     `branch` is the default branch the step read (DRE-9214), which after a
@@ -17164,13 +17191,15 @@ def _asks_for_a_wait(headers: dict) -> bool:
 
 def _reread_default_branch() -> tuple[str | None, dict, str, bool]:
     """One `gh api -i repos/:r`, on the same token `default_branch()` reads
-    with: (the branch or None, the answer's headers, what GitHub said when it
+    with — GH_READ_TOKEN when it is set, else GH_TOKEN (DRE-9510): (the branch or None, the answer's headers, what GitHub said when it
     refused, whether that refusal was a rate limit — by its words or by its
     headers). `-i` because the headers are what say how long a limit wants."""
+    read_token = os.environ.get("GH_READ_TOKEN")
     try:
         p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
             ["gh", "api", "-i", f"repos/{REPO}"], capture_output=True, text=True,
             check=False, timeout=RUNNER_LOST_READ_TIMEOUT,
+            env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
         )
     except subprocess.TimeoutExpired:
         return None, {}, f"no answer in {RUNNER_LOST_READ_TIMEOUT} s", False

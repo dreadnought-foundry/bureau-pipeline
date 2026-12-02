@@ -259,7 +259,11 @@ jobs:
       # (DRE-1996), and the cards that block it (blockers.json). The directory
       # is emptied first, so nothing in it predates the agent. The alert's
       # title, kind and age go to the prompt as one sanitized line each. Raw
-      # values travel through env, never the shell line or argv.
+      # values travel through env, never the shell line or argv. The
+      # description is read off the read door at the job's max-age, else
+      # from its Linear copy (`door_reads`, DRE-9312), with one comment, as
+      # triage_repair's `_lineage` reads it; the thread is read by
+      # `linear_ops.comment_records`, as before.
       - name: Assemble the alarm's context
         id: context
         if: steps.claim.outputs.claimed == 'true'
@@ -280,6 +284,8 @@ jobs:
           import json, os, sys
           from datetime import datetime, timezone
           sys.path.insert(0, os.path.join(os.environ["TRUSTED_PIPELINE"], "scripts"))
+          import bureau_read
+          import door_reads
           import linear_ops
           import sanitize_untrusted
 
@@ -299,8 +305,13 @@ jobs:
           write("alert.json", json.dumps(record, ensure_ascii=False, indent=2) + "\n")
           write("blockers.json", json.dumps(record.get("blockers") or [], ensure_ascii=False,
                                             indent=2) + "\n")
-          issue = linear_ops.gql("query($id: String!) { issue(id: $id) { description } }",
-                                 {"id": card}).get("issue") or {}
+          try:
+              found = door_reads.cards([card], max_age=None, comments=1)
+          except bureau_read.ReadUnknown as held:
+              print(f"read-door: {card} unknown ({held.reason}) — read from Linear: "
+                    "the context has no phase to skip", file=sys.stderr)
+              found = door_reads.linear_cards([card], comments=1)
+          issue = found[0] if found else {}
           write("card.md", fenced(f"The description of {card}, as its author wrote it.",
                                   sanitize_untrusted.sanitize_body(issue.get("description") or "")))
           newest = linear_ops.comment_records(card, whole_thread=True)[-30:]
@@ -437,7 +448,7 @@ jobs:
         id: repair
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           # BACKGROUND TASKS OFF (DRE-5564) — see plan.yml's Plan epic step.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"

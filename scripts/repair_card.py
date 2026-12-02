@@ -1206,17 +1206,25 @@ def close_superseded(*, card: str, green_run: str, green_url: str,
 class _CloseOps:
     """The Linear seam `close-superseded` writes through."""
 
-    _QUERY = """query($id: String!) { issue(id: $id) {
-         identifier description createdAt state { name }
-       } }"""
-
     def read_card(self, identifier: str) -> dict:
         """The card as it is now: its lane, its body and when it was filed —
-        what the close and `_flaky_fix` decide on."""
-        import linear_ops
+        what the close and `_flaky_fix` decide on.
 
-        issue = (linear_ops.gql(self._QUERY, {"id": identifier}) or {}).get(
-            "issue") or {}
+        Off the read door first (DRE-9312), at the `BUREAU_READ_CARD_MAX_AGE`
+        Red-Main Repair's `Report` step hands this command, and held to the
+        card's floor; else the door's Linear copy, `door_reads.linear_cards`.
+        A `linear-hold` reads the copy too, as `card_via_door` does: the close
+        has no phase to skip."""
+        import bureau_read
+        import door_reads
+
+        try:
+            found = door_reads.cards([identifier], max_age=None, comments=1)
+        except bureau_read.ReadUnknown as held:
+            print(f"read-door: {identifier} unknown ({held.reason}) — read from "
+                  "Linear: the close has no phase to skip", file=sys.stderr)
+            found = door_reads.linear_cards([identifier], comments=1)
+        issue = found[0] if found else {}
         return {
             "state": (issue.get("state") or {}).get("name") or "",
             "description": issue.get("description") or "",

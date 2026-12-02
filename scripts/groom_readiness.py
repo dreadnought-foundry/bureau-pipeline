@@ -43,16 +43,18 @@ before anything here runs (DRE-3403).
 ## How the named cards are read
 
 In two steps (`read_named`, `read_epics`), and neither aliases
-`epic_cap.IN_MOTION_NODE` over a list. The light read asks `NAMED_NODE` for at
-most `NAMED_PAGE` ids a request; the epic read asks `IN_MOTION_NODE` once for
+`epic_cap.IN_MOTION_NODE` over a list. The light read asks for at most
+`NAMED_PAGE` ids a request, off the read door first (`door_reads.cards`,
+DRE-9313), and keeps `NAMED_FIELDS` of each; the epic read asks `IN_MOTION_NODE` once for
 each named card the light read shows In Progress and an epic. The in-flight
 epics are read too (DRE-7814): every card the in-flight lanes hold that is an
 epic and In Progress gets the same single-issue `EPIC_QUERY` request, and one
 a `depends on` line already names is read once, not twice — bounded by the
-epic cap's In Progress epics. A read that fails — `lops.gql` raises, or Linear
-returns no issue — leaves that card `unread`, and an unread card holds every
-card naming it, on a line or by a file. Nothing is retried in the run; the
-next morning reads again.
+epic cap's In Progress epics. A read that fails — the read raises, the door
+says Linear's bucket is held (`linear-hold`: Linear is not asked), or neither
+the door nor Linear returns the card — leaves that card `unread`, and an
+unread card holds every card naming it, on a line or by a file. Nothing is
+retried in the run; the next morning reads again.
 
 Run: python3 scripts/groom_readiness.py check
 """
@@ -68,6 +70,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answer_into_card  # noqa: E402 — the CEO's decisions block, one heading
+import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
+import door_reads  # noqa: E402 — the light read, off the door first (DRE-9313)
 import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), IN_MOTION_NODE
 import groomer  # noqa: E402 — file references, repo labels, the boilerplate rule
 import mid_epic  # noqa: E402 — the one reading of "is this card an epic"
@@ -109,18 +113,18 @@ PARENT_NOT_STARTED = ("Intake", "Planning", "Green Light", *QUEUE_LANES,
 #: Rule 4 reads a `##` or `###` heading whose text contains this, any case.
 DECIDE = "decide before building"
 
-# The light read's page and node. Linear prices a request on the nodes it COULD
-# return (`epic_cap.py` records the 5,000-node yardstick). One alias is the
-# issue, its state, a one-wide children connection and its one probe — about
-# four nodes — so fifty aliases are about two hundred, far under the yardstick,
-# and the number of distinct ids a morning's `depends on` lines name is not
-# bounded, so the page is what bounds a request. `IN_MOTION_NODE` is NOT
-# aliased over a list: Linear prices it at up to 1,200 nodes, which is why
+# The light read's page and record. The number of distinct ids a morning's
+# `depends on` lines name is not bounded, so the page is what bounds a
+# request: at most `NAMED_PAGE` ids each, read off the door first and else
+# from its Linear copy, `door_reads.linear_cards` — one request for up to its
+# `CARDS_PER_REQUEST` (DRE-9313). The record kept of each card is
+# `NAMED_FIELDS`: its identifier, title, lane and one-wide children probe,
+# what the light read selected from Linear before it moved. `IN_MOTION_NODE`
+# is NOT read over a list: Linear prices it at up to 1,200 nodes, which is why
 # `epic_cap.IN_MOTION_PAGE` is four, and why the epic read below is one
-# request per epic. `tests/test_groom_readiness.py` recomputes the alias
-# weight off the selection's own `first:`.
+# request per epic.
 NAMED_PAGE = 50
-NAMED_NODE = "identifier title state { name } children(first: 1) { nodes { id } }"
+NAMED_FIELDS = ("identifier", "title", "state", "children")
 
 #: The epic read: one single-issue request per named epic In Progress, the
 #: shape `reconcile._BLOCKER_EPIC_QUERY` reads a blocker epic with.
@@ -239,37 +243,46 @@ def depends_on_missing(verdicts: dict | None) -> int:
                "depends on" not in (getattr(v, "reasons", None) or {}))
 
 
-def named_query(count: int) -> str:
-    """The light read for `count` ids: one alias each, every alias selecting
-    exactly `NAMED_NODE`, the ids as variables."""
-    params = ", ".join(f"$i{n}: String!" for n in range(count))
-    aliases = " ".join(f"n{n}: issue(id: $i{n}) {{ {NAMED_NODE} }}"
-                       for n in range(count))
-    return f"query({params}) {{ {aliases} }}"
-
-
 def _why(e: BaseException) -> str:
     return " ".join((str(e) or type(e).__name__).split())
 
 
+#: Why a named card is unread when the door said Linear's bucket is held.
+DOOR_HELD = ("the read door says {reason}: Linear was not asked, so its held "
+             "bucket is not spent")
+
+
 def read_named(lops, ids: list[str]) -> dict:
     """`{id: light record}` for every id, `NAMED_PAGE` a request — or
-    `{id: {"unread": why}}` when its request raised or Linear returned no
-    issue for it. One attempt each; nothing is retried in the run."""
+    `{id: {"unread": why}}` when its read raised, the door said Linear's
+    bucket is held, or neither the door nor Linear returned the card. One
+    attempt each; nothing is retried in the run.
+
+    Read off the read door first (DRE-9313) at the board's own bound — no
+    groom step names a card max-age — else `door_reads.linear_cards` over
+    `lops`. The record is `NAMED_FIELDS` of the card's node."""
     out: dict = {}
     ids = list(ids)
     for start in range(0, len(ids), NAMED_PAGE):
         chunk = ids[start:start + NAMED_PAGE]
-        variables = {f"i{n}": identifier for n, identifier in enumerate(chunk)}
         try:
-            data = lops.gql(named_query(len(chunk)), variables) or {}
+            nodes = door_reads.cards(chunk, max_age=bureau_read.BOARD_MAX_AGE, comments=1,
+                                     lops=lops)
+        except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+            bureau_read.note_skip("the groom's readiness light read", held.reason)
+            for identifier in chunk:
+                out[identifier] = {"unread": DOOR_HELD.format(reason=held.reason)}
+            continue
         except Exception as e:  # noqa: BLE001 — an unread card holds, never guesses
             for identifier in chunk:
                 out[identifier] = {"unread": _why(e)}
             continue
-        for n, identifier in enumerate(chunk):
-            node = data.get(f"n{n}")
-            out[identifier] = node if isinstance(node, dict) else {"unread": NO_ISSUE}
+        found = {str(n.get("identifier") or "").upper(): n
+                 for n in nodes if isinstance(n, dict)}
+        for identifier in chunk:
+            node = found.get(str(identifier).upper())
+            out[identifier] = ({k: node.get(k) for k in NAMED_FIELDS}
+                               if node is not None else {"unread": NO_ISSUE})
     return out
 
 

@@ -39,6 +39,11 @@ request. The card is read through the read door first (DRE-9309), and from
 record this pass, in one `read-door: skipped` line, with no Linear read. A
 card that cannot be read names nothing, said in the log; a note that
 does not land, and an alert the door lost, are failures that turn the sweep red.
+
+Both pull request listings, the open and the closed, are reads, and go out on
+`GH_READ_TOKEN` through `reconcile._gh_as_reader` — the ambient `GH_TOKEN`
+when it is unset — so they spend the read pool, not the main bot (DRE-9511).
+The reader is as silent as `reconcile.gh`: an unread listing is an empty one.
 """
 
 from __future__ import annotations
@@ -239,8 +244,8 @@ def sweep(now: datetime | None = None) -> list:
     """Name every open proof record of this repo nothing can move; returns
     the failures the sweep records."""
     now = now or datetime.now(timezone.utc)
-    out = reconcile.gh("pr", "list", "--repo", reconcile.REPO, "--state", "open",
-                       "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS)
+    out = reconcile._gh_as_reader("pr", "list", "--repo", reconcile.REPO, "--state", "open",
+                                  "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS)
     try:
         prs = json.loads(out) if out else None
     except ValueError:
@@ -272,9 +277,9 @@ def resolve_closed(open_cards: set, now: datetime) -> None:
     A card in `open_cards` keeps its alert: a record of it still stands, and
     resolving would let the next raise deliver the alert anew. A record never
     alerted resolves too; the door answers `not-open`, which is no failure."""
-    out = reconcile.gh("pr", "list", "--repo", reconcile.REPO, "--state", "closed",
-                       "--limit", str(LIST_LIMIT), "--search", "sort:updated-desc",
-                       "--json", CLOSED_FIELDS)
+    out = reconcile._gh_as_reader("pr", "list", "--repo", reconcile.REPO, "--state", "closed",
+                                  "--limit", str(LIST_LIMIT), "--search", "sort:updated-desc",
+                                  "--json", CLOSED_FIELDS)
     try:
         prs = json.loads(out or "[]")
     except ValueError:

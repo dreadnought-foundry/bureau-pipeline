@@ -521,7 +521,11 @@ class Board:
              "created_at": "2026-10-10T14:00:00.000Z"})
 
     def gql(self, query, variables=None):
-        return {"issue": {"description": self.bodies[(variables or {})["id"]]}}
+        """A Rewrite first card's description, as the read door's Linear
+        copy (`door_reads.linear_cards`, DRE-9313) reads it."""
+        asked = [f"DRE-{n}" for n in (variables or {})["numbers"]]
+        return {"issues": {"nodes": [{"identifier": i, "description": self.bodies[i]}
+                                     for i in asked]}}
 
     def __getattr__(self, name):
         import linear_ops
@@ -629,7 +633,7 @@ def test_an_empty_proposal_posts_no_draft_and_reads_no_rewrite_card(tmp_path):
                                            whole_thread=whole_thread)
 
         def gql(self, query, variables=None):
-            reads.append((variables or {}).get("id"))
+            reads.extend(f"DRE-{n}" for n in (variables or {}).get("numbers") or ())
             return super().gql(query, variables)
 
     board = Watched({i: _body(i) for i in REWRITE})

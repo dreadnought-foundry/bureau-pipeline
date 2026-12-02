@@ -37,6 +37,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import linear_ops  # noqa: E402
+import step_shell  # noqa: E402
 import validate_card  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -297,7 +298,9 @@ class TheRedMainAlertStillLandsInTriage(unittest.TestCase):
     WORKFLOW = ROOT / ".github" / "workflows" / "red-main-repair.yml"
 
     def _scripts(self):
-        doc = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
+        # Through the delegation lines: the `Report` step's alert is raised
+        # from scripts/repair_report.sh (DRE-9312).
+        doc = yaml.safe_load(step_shell.workflow_source(self.WORKFLOW))
         return [(step.get("name", "<unnamed>"), step.get("run") or "")
                 for job in doc["jobs"].values()
                 for step in job.get("steps", [])]

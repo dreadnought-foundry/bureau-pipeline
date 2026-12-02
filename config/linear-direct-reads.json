@@ -2,18 +2,6 @@
   "schema": "linear-direct-reads/1",
   "reads": [
     {
-      "caller": "alarm-repair.yml#repair/Assemble the alarm's context",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "alarm_repair.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "answer_into_card._read_description",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the description it then rewrites.",
@@ -128,12 +116,6 @@
       "card": null
     },
     {
-      "caller": "groom_context.read_epics",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's board read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_context.read_initiatives",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's initiatives are not cards.",
@@ -143,12 +125,6 @@
       "caller": "groom_lookups._matched_work",
       "class": "move",
       "reason": "Waits for the console to serve when a card closed; a card's attachments; the parent of a card's parent.",
-      "card": null
-    },
-    {
-      "caller": "groom_lookups._search",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's search read answers it whole.",
       "card": null
     },
     {
@@ -164,18 +140,6 @@
       "card": null
     },
     {
-      "caller": "groom_readiness.read_named",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "groom_verify._card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_verify.read_card",
       "class": "move",
       "reason": "Waits for the console to serve a card's attachments; a card's forward relations; a card's children by identifier.",
@@ -185,12 +149,6 @@
       "caller": "groom_verify_agent._read_card",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a comment's bot author.",
-      "card": null
-    },
-    {
-      "caller": "groomer._drafts_to_post",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
       "card": null
     },
     {
@@ -204,12 +162,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's cycles are not cards.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "groomer.hold_states",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "groomer.read_cycles",
@@ -258,12 +210,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it asserts what Linear itself holds — the lanes on Linear's own board, and the cards in each — so the console's copy of the board cannot answer for it.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "hold._read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "hygiene.linear",
@@ -408,12 +354,6 @@
       "class": "kept",
       "reason": "It stays on Linear (DRE-8898): authorship is judged against this process's own key, and the door's viewer is the console's. Kept on Linear by name: only Linear can say who a key is, and the console's store holds the console's own key, never this process's, so the pipeline tells its own comments from everyone else's by asking Linear, at most once per key. A new caller of this function is not a new read site.",
       "card": "DRE-9172"
-    },
-    {
-      "caller": "medic_retry.card_facts",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "merge_sweep_gate.decide",
@@ -680,12 +620,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "repair_card.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "repair_card.repair_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `repair_card.py settle`, and the sweep hands `settle` its own board (`reconcile._RepairSettleOps`).",
@@ -726,12 +660,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "triage_repair._lineage",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9312: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "validate_card.cmd_check_children",
