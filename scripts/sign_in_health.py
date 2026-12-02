@@ -24,6 +24,19 @@ is about to be promoted) and the build guard (DRE-9415, once per build run).
 `unknown` never holds anything: the probe fails open, so a flaky probe or a
 repo that builds on an API key is never stopped by it.
 
+ONE refusal is asked again, at once, and only a second is `refused`. The
+console renews the Claude token chain about every eight hours and revokes the
+previous access token as it does (DRE-5856), so a probe landing inside a
+renewal can be refused for a sign-in that is fine. That is the house answer to
+a single 401 (`bureau_read`, DRE-9250).
+
+`check(env)` returns an `Answer`: the word, the HTTP status, and WHY in a few
+words. A refusal keeps what Anthropic said (`revoked`, `expired`, `invalid`,
+or `unrecognized`, and the first words of its message), so the operator who
+reads the hold learns what to repair. An `unknown` says what made it unknown
+(no token, a network error, the status, or a probe error), because "nothing
+was sent" and "the answer was unreadable" must not render the same.
+
 The probe signs in with `CLAUDE_CODE_OAUTH_TOKEN` ALONE, building its own
 header block. It never calls `model_fallback.auth_headers()`: that seam
 prefers `ANTHROPIC_API_KEY` whenever one is set, and builds sign in with the
@@ -41,14 +54,22 @@ from __future__ import annotations
 
 import json
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from typing import NamedTuple
 
 from model_fallback import ANTHROPIC_VERSION, OAUTH_BETA
 
 #: The sweep's log tag — one line per promotion pass (config/proof-reach.json).
 TAG = "sign-in-hold:"
+
+#: The record a held card stands under in the promotion pass: one of
+#: `promotion_stall.HELD_TAGS`, counted for the idle-board alarm and never
+#: clocked per card. Spelled there too, because that module imports nothing
+#: of the sweep's; a test holds the two the same.
+HOLD_TAG = "sign-in-refused"
 
 #: The smallest model in models.json's catalog, and the family the console's
 #: own usage probe calls. A test holds it to the catalog, so a catalog that
@@ -69,6 +90,28 @@ REFUSED_STATUSES = frozenset({401, 403})
 HEALTHY_4XX = frozenset({400, 429})
 #: The probe's model is gone — nothing about the sign-in.
 MODEL_GONE_STATUS = 404
+
+#: How much of Anthropic's message a refusal keeps — `bureau_read`'s
+#: `FIRST_WORDS`, the length the estate already logs a 401 body at.
+FIRST_WORDS = 80
+
+#: What a refusal says it was, read off Anthropic's message, first match wins.
+REFUSAL_KINDS = ("revoked", "expired", "invalid")
+UNRECOGNIZED = "unrecognized"
+
+#: The failures that are the network's, not the probe's: urllib's own
+#: (URLError is an OSError), a socket timeout, a reset.
+NETWORK_ERRORS = (OSError, TimeoutError)
+
+
+class Answer(NamedTuple):
+    """One probe's answer: the word, the HTTP status it was read from (None
+    when nothing came back, or nothing was sent), and why in a few words —
+    empty for `healthy`."""
+
+    answer: str
+    status: int | None
+    reason: str
 
 
 def classify(status: int | None) -> str:
@@ -93,13 +136,36 @@ def _headers(token: str) -> dict[str, str]:
     }
 
 
-def check(env: Mapping[str, str]) -> tuple[str, int | None]:
-    """`probe`'s answer and the HTTP status it was read from (None when no
-    answer came back, or nothing was sent). The sweep's held line names the
-    status, so it asks this; `probe` is the one-word contract."""
-    token = (env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
-    if not token:
-        return UNKNOWN, None
+def _words(body: bytes, token: str) -> str:
+    """Anthropic's message off an error body, on one short line: the
+    envelope's `error.message` where the body is one, else the body itself.
+    The token is never repeated, and the words are cut AFTER it is taken out,
+    so a cut cannot leave half of it behind."""
+    text = body.decode("utf-8", "replace")
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict) and isinstance(doc.get("error"), dict) \
+            and isinstance(doc["error"].get("message"), str):
+        text = doc["error"]["message"]
+    text = text.replace(token, "[token]")
+    text = "".join(" " if ch == '"' or unicodedata.category(ch)[0] in ("C", "Z")
+                   else ch for ch in text)
+    return " ".join(text.split())[:FIRST_WORDS].strip()
+
+
+def _refusal(body: bytes, token: str) -> str:
+    """Why Anthropic refused: its kind, then its own words."""
+    words = _words(body, token)
+    lowered = words.lower()
+    kind = next((k for k in REFUSAL_KINDS if k in lowered), UNRECOGNIZED)
+    said = f'Anthropic said "{words}"' if words else "Anthropic said nothing"
+    return f"{kind}: {said}"
+
+
+def _ask(token: str) -> Answer:
+    """ONE request, and the answer it gave."""
     payload = json.dumps({
         "model": PROBE_MODEL,
         "max_tokens": 1,
@@ -107,13 +173,25 @@ def check(env: Mapping[str, str]) -> tuple[str, int | None]:
     }).encode()
     req = urllib.request.Request(
         MESSAGES_URL, data=payload, headers=_headers(token), method="POST")
+    body = b""
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:  # nosec B310 — fixed https URL
             status = resp.status
     except urllib.error.HTTPError as e:  # non-2xx — the common probe outcome
         status = e.code
-    except Exception:  # noqa: BLE001 — network error, timeout: unknown, fail open
-        return UNKNOWN, None
+        try:
+            body = e.read() or b""
+        except Exception:  # noqa: BLE001 — an unreadable body is said as nothing
+            body = b""
+    except NETWORK_ERRORS as e:  # the network's fault: unknown, fail open
+        return Answer(UNKNOWN, None, f"network error: {type(e).__name__}")
+    except Exception as e:  # noqa: BLE001 — a probe bug, said as one, fail open
+        return Answer(UNKNOWN, None, f"probe error: {type(e).__name__}: {e}"[:120])
+    answer = classify(status)
+    if answer == REFUSED:
+        return Answer(answer, status, _refusal(body, token))
+    if answer == HEALTHY:
+        return Answer(answer, status, "")
     if status == MODEL_GONE_STATUS:
         print(
             f"WARNING: sign-in probe model {PROBE_MODEL} answered HTTP 404 — the model is "
@@ -121,24 +199,49 @@ def check(env: Mapping[str, str]) -> tuple[str, int | None]:
             "until PROBE_MODEL names a catalog model",
             file=sys.stderr,
         )
-    return classify(status), status
+        return Answer(answer, status, f"HTTP 404: probe model {PROBE_MODEL} is gone")
+    return Answer(answer, status, f"HTTP {status}")
+
+
+def check(env: Mapping[str, str]) -> Answer:
+    """`probe`'s answer, the HTTP status it was read from, and why. The
+    sweep's lines name the status and the reason, so it asks this; `probe`
+    is the one-word contract.
+
+    A refusal is asked again, once, at once: only a second refusal is
+    `refused`. Any other second answer is the answer, and says the first
+    was refused."""
+    token = (env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+    if not token:
+        return Answer(UNKNOWN, None, "no sign-in token to probe")
+    first = _ask(token)
+    if first.answer != REFUSED:
+        return first
+    second = _ask(token)
+    if second.answer == REFUSED:
+        return second
+    first_said = f"the first ask was refused (HTTP {first.status}) and the second was not"
+    return second._replace(
+        reason=f"{second.reason}; {first_said}" if second.reason else first_said)
 
 
 def probe(env: Mapping[str, str]) -> str:
     """`refused`, `healthy` or `unknown` for the sign-in `env` carries.
     `unknown` never holds anything."""
-    return check(env)[0]
+    return check(env).answer
 
 
-def held_line(slug: str, status: int | None) -> str:
-    """The pass's one line when a refused sign-in held its builds."""
-    return (f"{TAG} {slug} — Claude sign-in refused (HTTP {status}) — "
+def held_line(slug: str, status: int | None, reason: str) -> str:
+    """The pass's one line when a refused sign-in held its builds, naming
+    what Anthropic said."""
+    return (f"{TAG} {slug} — Claude sign-in refused (HTTP {status}, {reason}) — "
             "no build promoted this pass")
 
 
-def none_line(slug: str, answer: str) -> str:
-    """The pass's one line when the probe was asked and held nothing."""
-    return f"{TAG} {slug} — none ({answer})"
+def none_line(slug: str, answer: str, reason: str = "") -> str:
+    """The pass's one line when the probe was asked and held nothing — and,
+    for `unknown`, why nothing could be read."""
+    return f"{TAG} {slug} — none ({answer}: {reason})" if reason else f"{TAG} {slug} — none ({answer})"
 
 
 def not_probed_line(slug: str) -> str:
