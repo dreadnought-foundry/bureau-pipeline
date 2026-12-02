@@ -592,29 +592,31 @@ def test_the_docstring_says_what_read_pool_means_and_what_is_not_counted():
         assert uncounted in doc, uncounted
 
 
-def test_the_docstring_promises_six_lines_and_says_the_seventh_waits_on_dre_9511():
-    """`proof_record_pr.py` installs nothing yet: its install line is DRE-9511's.
-    The docstring must not promise a line nothing prints."""
+def test_the_docstring_says_all_seven_print_the_seventh_since_dre_9511():
+    """`proof_record_pr.py` installs its row at its module top since DRE-9511.
+    The docstring must no longer say the seventh step prints none."""
     import gh_calls
 
     doc = " ".join((gh_calls.__doc__ or "").split())
-    assert "Each of the seven step scripts prints" not in doc
-    assert "six" in doc and "DRE-9511" in doc
+    assert "six of the seven" not in doc and "until DRE-9511" not in doc
+    assert "seven" in doc and "DRE-9511" in doc
     assert "SIGTERM" in doc
 
 
-def test_proof_record_pr_installs_nothing_until_dre_9511(stub_bin, tokens):
-    """What the declaration says today about the seventh step, held by a test:
-    `proof_record_pr.py sweep` prints no line. DRE-9511 flips this."""
+def test_importing_proof_record_pr_under_sweep_installs_its_row(stub_bin, tokens):
+    """The seventh step since DRE-9511: `proof_record_pr.py sweep` installs
+    the counter when the module is imported, and prints its line at exit."""
     done = _run("""
         sys.argv[:] = ["proof_record_pr.py", "sweep", "--repo", "o/r"]
+        before = subprocess.run
         import proof_record_pr
+        assert subprocess.run is not before, "nothing was installed"
         import gh_calls
         print("installed:", gh_calls.installed_step())
     """, stub_bin=stub_bin, env=tokens)
     assert done.returncode == 0, done.stderr
-    assert "installed: None" in done.stdout.splitlines()
-    assert _lines(done) == []
+    assert "installed: proof-record-sweep" in done.stdout.splitlines()
+    assert _lines(done) == [f"{TAG} step=proof-record-sweep main=0 read-pool=0 workflow=0"]
 
 
 def test_proof_reach_declares_the_line_and_the_pool_selection():
@@ -625,8 +627,8 @@ def test_proof_reach_declares_the_line_and_the_pool_selection():
     assert (line["printed_by"], line["constant"]) == ("scripts/gh_calls.py", "TAG")
     when = line["when"]
     assert "slot 1" in when and "decide" in when
-    assert "seven Reconcile sweep step scripts" not in when
-    assert "six" in when and "DRE-9511" in when
+    assert "seven Reconcile sweep step scripts" in when
+    assert "six" not in when and "until DRE-9511" not in when and "DRE-9511" in when
     assert "SIGTERM" in when
     assert "every subcommand" in when  # switch_reason.py's `check` prints it too
     pool = rows["dispatch-pool:"]
