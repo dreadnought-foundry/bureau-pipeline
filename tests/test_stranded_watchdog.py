@@ -658,3 +658,146 @@ def test_promote_only_skips_the_watchdog():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------
+# DRE-9600: a declared standing card is never stranded
+# --------------------------------------------------------------------------
+# A standing card only receives posts and is never built, so no run is ever
+# coming. On 2026-12-01 at 8:50 AM PT the bureau-pipeline sweep posted the
+# no-run alarm on the weekly parts list (DRE-9421), labeled it needs-human and
+# stamped `stranded-no-run … lifts=run-started` — a hold no run could ever
+# lift, and a minute later the console raised `pipeline_stuck:DRE-9421`.
+# `config/hand-work-age.json`'s `standing` list declares those cards; the
+# watchdog now reads it on the pass, the way `_hand_work_age` does.
+_PARTS_WEEKLY = "DRE-9421"
+_PARTS_TITLE = "Weekly parts list — new shared parts and where to reject one"
+
+
+def _parts_weekly(identifier=_PARTS_WEEKLY, labels=("repo:bureau-pipeline", "no-code")):
+    """DRE-9421 as the sweep read it on 2026-12-01 at 8:50 AM PT: in
+    Hand-work, no person mark, no routing verdict, no run receipt, not held,
+    and far older than the watchdog's age limit."""
+    card = _card(identifier=identifier, state="Hand-work", labels=labels,
+                 minutes_stale=reconcile.WATCHDOG_MINUTES + 24 * 60)
+    card["title"] = _PARTS_TITLE
+    return card
+
+
+def _run_standing(cards, capsys):
+    """Run flag_stranded over `cards` (no comments on any) as bureau-pipeline's
+    sweep; returns (flagged, cmd_comment, add_label, cmd_advance, out, err)."""
+    cards = [dict(card, comments={"nodes": []}) for card in cards]
+
+    def by_lane(states=reconcile.SWEEP_STATES):
+        return [c for c in cards if c["state"]["name"] in states]
+
+    capsys.readouterr()
+    with patch.object(reconcile, "REPO_SLUG", "bureau-pipeline"), patch.object(
+        reconcile, "active_cards", side_effect=by_lane
+    ), patch.object(
+        reconcile.linear_ops, "comment_bodies", side_effect=_no_per_card_fetch
+    ), patch.object(
+        reconcile.linear_ops, "cmd_comment"
+    ) as comment, patch.object(
+        reconcile.linear_ops, "add_label"
+    ) as add_label, patch.object(
+        reconcile.linear_ops, "cmd_advance"
+    ) as advance, patch.object(
+        reconcile, "_door_lane_still", return_value=True
+    ):
+        flagged = reconcile.flag_stranded()
+    got = capsys.readouterr()
+    return flagged, comment, add_label, advance, got.out, got.err
+
+
+def _written_to(mock, ident):
+    return [c.args[1] for c in mock.call_args_list if c.args[0] == ident]
+
+
+def _watchdog_lines(out, ident):
+    return [ln for ln in out.splitlines()
+            if ln.startswith(f"watchdog: {ident} ")]
+
+
+def test_dre_9421_replay_the_standing_card_is_left_alone(capsys):
+    """The replay: before DRE-9600 this wrote the 🚨 comment, the needs-human
+    label and the `🔒 hold: reason=stranded-no-run` stamp. Now nothing is
+    written, the card is not returned, and nothing is left for the stuck-card
+    alert to be raised on."""
+    flagged, comment, add_label, advance, out, _ = _run_standing(
+        [_parts_weekly()], capsys)
+    assert _PARTS_WEEKLY not in flagged
+    written = _written_to(comment, _PARTS_WEEKLY)
+    assert not any(reconcile.WATCHDOG_TAG in b for b in written), written
+    assert not any(b.startswith("🔒 hold:") for b in written), written
+    assert not [c for c in add_label.call_args_list if c.args[0] == _PARTS_WEEKLY]
+    advance.assert_not_called()
+
+
+def test_the_standing_card_gets_one_watchdog_line_saying_why(capsys):
+    _, _, _, _, out, _ = _run_standing([_parts_weekly()], capsys)
+    lines = _watchdog_lines(out, _PARTS_WEEKLY)
+    assert len(lines) == 1, out
+    assert "a standing card" in lines[0]
+    assert "no run is expected" in lines[0]
+
+
+def test_a_card_in_the_same_state_off_the_list_is_still_flagged(capsys):
+    """Only the declared list is skipped: the same card under another number
+    is stranded exactly as today — the comment, the label, the stamp."""
+    other = "DRE-7001"
+    flagged, comment, add_label, _, _, _ = _run_standing(
+        [_parts_weekly(identifier=other)], capsys)
+    assert other in flagged
+    written = _written_to(comment, other)
+    assert written[0].startswith(f"🚨 {reconcile.WATCHDOG_TAG}: no agent run has started")
+    assert any(b.startswith("🔒 hold: reason=stranded-no-run ") for b in written), written
+    add_label.assert_any_call(other, reconcile.HOLD_LABEL)
+
+
+def test_a_standing_card_off_the_rail_is_not_flagged_no_route(capsys):
+    """Both classes: a standing card whose `repo:` label is not on the
+    dispatch rail is neither stamped `no-route` nor moved to Triage."""
+    card = _parts_weekly(labels=("repo:ghost-product", "no-code"))
+    flagged, comment, add_label, advance, out, _ = _run_standing([card], capsys)
+    assert _PARTS_WEEKLY not in flagged
+    assert not _written_to(comment, _PARTS_WEEKLY)
+    add_label.assert_not_called()
+    advance.assert_not_called()
+    assert len(_watchdog_lines(out, _PARTS_WEEKLY)) == 1, out
+
+
+def test_the_standing_list_is_read_from_the_file_on_the_pass(tmp_path, monkeypatch, capsys):
+    """No identifier lives in the code: a file naming a different card skips
+    that card, and DRE-9421 — no longer on it — is flagged."""
+    import json
+
+    doc = json.loads(Path(reconcile.HAND_WORK_AGE_CONFIG).read_text())
+    doc["standing"] = [{"card": "DRE-7001", "why": "a test's standing card"}]
+    moved = tmp_path / "hand-work-age.json"
+    moved.write_text(json.dumps(doc))
+    monkeypatch.setattr(reconcile, "HAND_WORK_AGE_CONFIG", str(moved))
+    flagged, comment, _, _, out, _ = _run_standing(
+        [_parts_weekly(), _parts_weekly(identifier="DRE-7001")], capsys)
+    assert flagged == {_PARTS_WEEKLY}
+    assert not _written_to(comment, "DRE-7001")
+    assert "a standing card" in _watchdog_lines(out, "DRE-7001")[0]
+
+
+@pytest.mark.parametrize("content", [None, "{not json", '{"hours": 24}'],
+                         ids=["missing", "not-json", "no-standing-key"])
+def test_an_unreadable_list_skips_nothing_and_never_fails_the_sweep(
+        content, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "hand-work-age.json"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(reconcile, "HAND_WORK_AGE_CONFIG", str(path))
+    monkeypatch.setattr(reconcile, "_write_failures", [])
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    flagged, _, _, _, _, err = _run_standing([_parts_weekly()], capsys)
+    assert flagged == {_PARTS_WEEKLY}
+    said = [ln for ln in err.splitlines() if "standing" in ln]
+    assert len(said) == 1, err
+    assert reconcile._write_failures == []
+    assert reconcile._read_failures == []
