@@ -502,8 +502,9 @@ def test_a_refused_compare_raises_out_of_the_overdue_record():
 
 PNG = ("added", "docs/evidence/DRE-8312/initiatives-01-read-card.png")
 NONE_ADDED = (PNG, ("modified", "docs/proofs/initiatives-page-scenarios-2026-12.md"))
-TWO = ("docs/proofs/initiatives-page-scenarios-2026-12.md",
-       "docs/proofs/initiatives-page-scenarios-2026-12-b.md")
+#: In path order, as `BranchRecord.added` holds them: `-b` sorts before `.md`.
+TWO = ("docs/proofs/initiatives-page-scenarios-2026-12-b.md",
+       "docs/proofs/initiatives-page-scenarios-2026-12.md")
 TWO_ADDED = (PNG, ("added", TWO[1]), ("added", TWO[0]))
 NO_SINGLE = {"none": NONE_ADDED, "two": TWO_ADDED}
 LANES = ["Hand-work", "In Review"]
