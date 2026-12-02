@@ -519,6 +519,7 @@ def _sweep_mocks(cards, prs, extra=None):
         "review_dependabot_prs": mock.MagicMock(),
         "card_dependabot_prs": mock.MagicMock(),
         "file_dependabot_takeovers": mock.MagicMock(),
+        "settle_dependabot_takeovers": mock.MagicMock(),
         "recover_crashed_reviews": mock.MagicMock(),
         "check_dependabot_capacity": mock.MagicMock(),
         "close_finished_epics": mock.MagicMock(),

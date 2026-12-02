@@ -81,7 +81,7 @@ STOOD_DOWN = (
     "flag_unowned_prs", "name_unmovable_proof_records", "flag_unlanded_work",
     "flag_stranded_fixes", "fix_approved_but_red", "retry_dead_fix_runs",
     "redispatch_standing_verdicts", "recover_limit_deaths", "rerun_runner_lost_ci",
-    "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "review_dependabot_prs",
+    "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "review_dependabot_prs",
     "recover_crashed_reviews", "report_fleet_reviewer_outage",
     "check_dependabot_capacity", "settle_repair_cards", "report_fix_concurrency",
     "report_evicted_fix_runs", "flag_stranded", "report_intake_depth",

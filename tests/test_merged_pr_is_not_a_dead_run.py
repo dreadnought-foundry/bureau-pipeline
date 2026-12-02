@@ -358,6 +358,7 @@ def test_sweep_never_requeues_a_card_whose_pr_merged(state):
         "review_dependabot_prs": MagicMock(),
         "card_dependabot_prs": MagicMock(),
         "file_dependabot_takeovers": MagicMock(),
+        "settle_dependabot_takeovers": MagicMock(),
         "recover_crashed_reviews": MagicMock(),
         "retry_dead_fix_runs": MagicMock(),
         "close_finished_epics": MagicMock(),
