@@ -41,7 +41,10 @@ A head the cap already re-ran once (DRE-9191) — a canceled job, a summary
 job red only because of one, a Verify run that finished with no verdict — is
 asked about only once those runs finish and a check is still not green; the
 Finding then names each such job (`rerun_jobs`) and says it was re-run once
-at the cap.
+at the cap. One case asks in the same pass (DRE-9529): a Verify run the
+sweep already re-ran once at the head and still with no verdict is not
+re-run again, so the cap re-runs the canceled jobs beside it and asks at
+once, and the Finding names those jobs and the Verify run.
 
 A proof record (`agent/DRE-<n>-proof-record`) is held the same way
 (DRE-6841), and asked through the variant

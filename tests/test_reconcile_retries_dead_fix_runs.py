@@ -92,6 +92,17 @@ class RetryDeadFixRunsTest(unittest.TestCase):
     def test_no_dispatch_without_the_marker(self):
         self.assertEqual(sweep([_pr(comments=[PUSHED])]), [])
 
+    def test_the_verify_rerun_receipt_does_not_hide_the_marker(self):
+        # DRE-9529: the sweep's Verify re-run receipt is a worker-bot comment
+        # but no fix outcome. It lands in the same rate-limited hour that
+        # kills fix runs, so it must not switch this retry off.
+        receipt = ("agent-bureau-bot",
+                   f"🔁 {reconcile.VERIFY_NO_VERDICT_RERUN_KEY} @{'a' * 40}: the "
+                   "Verify run 1 ended at 11:49 PT without posting a verdict")
+        calls = sweep([_pr(comments=[PUSHED, DEATH, receipt])])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("pr_number=7", " ".join(calls[0]))
+
     def test_planted_marker_from_non_worker_author_is_invisible(self):
         # DRE-1995/1998 discipline: anyone can comment on a PR — only the
         # worker bot's own marker may trigger a dispatch.

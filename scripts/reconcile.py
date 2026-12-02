@@ -477,6 +477,30 @@ REVIEW_NUDGE_DRAFT_KEY = "review-nudge-draft"
 REVIEW_NUDGE_CAP_RERUN_KEY = "review-nudge-cap-rerun"
 #: The Verify stub whose runs the cap reads at the head (DRE-9191).
 VERIFY_WORKFLOW = "verify.yml"
+#: A Verify run that ended with no verdict is re-run once per head, long
+#: before the cap, by `rerun_no_verdict_verify` (DRE-9529), and receipted on
+#: the pull request under `verify-no-verdict-rerun @<head>`. The cap reads the
+#: same receipt and does not re-run that run again. Spelled `_KEY`, not
+#: `_TAG`: pipeline_act reads every `*_TAG` literal as a declared act, and
+#: this one ships as an `unconverted` row of config/pipeline-acts.json until
+#: the console gives it a row (docs/pipeline-acts.md, console-first).
+VERIFY_NO_VERDICT_RERUN_KEY = "verify-no-verdict-rerun"
+#: Re-runs per sweep, oldest pull request first (the DRE-2049 pacing,
+#: CRASHED_REVIEW_SWEEP_CAP's number).
+VERIFY_NO_VERDICT_SWEEP_CAP = 3
+#: The medic retries a failed run while `run_attempt <= 2` (medic.yml), within
+#: minutes. The step waits for attempt 3, or this long after the newest
+#: attempt ended, so it never races those retries.
+VERIFY_MEDIC_ATTEMPTS = 3
+VERIFY_MEDIC_MINUTES = 20
+#: An installation's GitHub allowance resets every hour: a run that died on a
+#: rate limit is re-run this long after its newest attempt ended.
+VERIFY_ALLOWANCE_MINUTES = 60
+#: The Verifier's verdicts. Any one bound to the head settles the run.
+_VERIFIER_VERDICTS = ("PASS", "FAIL", "SKIP")
+#: Heads this pass re-ran (DRE-9529), so the cap, later in the same pass,
+#: reads the re-run before the pull request's thread carries its receipt.
+_verify_no_verdict_reran: set[str] = set()
 
 # Per-card isolation for the dependency gate (DRE-2035). One bad "Blocked by:"
 # reference used to kill the WHOLE sweep: card_state() on a nonexistent id made
@@ -6105,8 +6129,10 @@ def hand_review_nudge_to_person(
     and blocker are `review_cap_question`'s proof-record variant.
 
     `rerun_jobs` names the jobs the cap re-ran once on this head and found
-    still not green (`review_cap_rerun`, DRE-9191); the question's Finding
-    says so. Empty, the question is as it was.
+    still not green (`review_cap_rerun`, DRE-9191) — or, beside a Verify run
+    the sweep already re-ran at the head, the jobs re-run this pass and that
+    Verify run (DRE-9529); the question's Finding says so. Empty, the
+    question is as it was.
     """
     if proof_record_owned_by_proof_run(card, pr, tag, critic):
         return
@@ -6229,7 +6255,9 @@ class CapRerun(NamedTuple):
     """`review_cap_rerun`'s answer (DRE-9191). `handled`: the cap re-ran the
     head's runs or waits on them, and this pass writes nothing more on the
     card. Otherwise the question goes, and `rerun_jobs` names each job the
-    cap re-ran once on this head that is still not green, for its Finding."""
+    cap re-ran once on this head that is still not green, for its Finding —
+    and, for a Verify run the sweep already re-ran at the head (DRE-9529),
+    that Verify run beside the jobs the cap re-ran this pass."""
 
     handled: bool
     rerun_jobs: tuple = ()
@@ -6270,19 +6298,20 @@ def _cap_read_run(run_id) -> dict | None:
     return run if isinstance(run, dict) else None
 
 
-def _verify_run_at_head(sha: str) -> dict | None:
+def _verify_run_at_head(sha: str, step: str = REVIEW_NUDGE_CAP_RERUN_KEY) -> dict | None:
     """The newest `verify.yml` run at `sha`, as `gh run list --json` gives it,
     or None when the listing cannot be read or finds no run — read the way
     `_crashed_review_run_at_head` reads the critic's. A repository with no
     Verify stub has no run to find, so a failed read is said and not recorded:
-    no Verify run is re-runnable, and the question goes as before."""
+    no Verify run is re-runnable, and the question goes as before. `step`
+    names the reader in that line."""
     out, detail = _actions_read((
         "run", "list", "--repo", REPO, "--workflow", VERIFY_WORKFLOW,
         "--commit", sha, "--limit", "20",
         "--json", "databaseId,status,conclusion,createdAt,attempt",
     ))
     if detail is not None:
-        print(f"review-nudge-cap-rerun: the {VERIFY_WORKFLOW} runs at "
+        print(f"{step}: the {VERIFY_WORKFLOW} runs at "
               f"{sha[:7]} could not be read ({detail}) — no Verify run is re-run")
     try:
         runs = json.loads(out) if detail is None and out else []
@@ -6373,6 +6402,13 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
     written, while a run or the Verify run is still going, or under a held
     receipt younger than that.
 
+    A Verify run `rerun_no_verdict_verify` already re-ran at the head — its
+    `verify-no-verdict-rerun @<head>` receipt on the pull request — is not
+    re-run again here (DRE-9529). Its checks count as covered, so every
+    other rule above still decides: the re-runnable CI runs beside it are
+    re-run once, with no note, and the question goes in the same pass, its
+    `rerun_jobs` naming each job re-run beside it and the Verify run.
+
     Once per head, on its own count: the note carries
     `review-nudge-cap-rerun @<head>`, read off the card, and neither of
     `canceled_check`'s two receipts is read as that count —
@@ -6450,7 +6486,7 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
                 return ask(f"{name!r} shows a failed test: {', '.join(tests)}")
             jobs.append(name)
         rerun[run_id] = jobs
-    verify_id = going_verify = None
+    verify_id = going_verify = verify_spent = None
     found = _verify_run_at_head(head)
     if found is not None:
         if found.get("status") != "completed":
@@ -6458,14 +6494,19 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
             waits.append(f"Verify run {going_verify} is still "
                          f"{found.get('status') or 'going'}")
         elif (found.get("conclusion") in _REVIEW_CRASH_CONCLUSIONS
-              and verifier not in ("PASS", "FAIL", "SKIP")):
+              and verifier not in _VERIFIER_VERDICTS):
             verify_id = int(found["databaseId"])
             # Its own job may be the canceled one, so `split` named it too:
             # it is re-run once, and noted as the Verify run.
             rerun.pop(verify_id, None)
+            if _verify_no_verdict_rerun_at(pr, head):
+                # DRE-9529: the sweep already re-ran it once at this head and
+                # it is still without a verdict — not re-run again. The CI
+                # runs beside it still are, and then the question goes.
+                verify_spent, verify_id = verify_id, None
     for check in not_green:
         owner = canceled_check.run_of(check)
-        if owner in rerun or (owner is not None and owner == verify_id):
+        if owner in rerun or (owner is not None and owner in (verify_id, verify_spent)):
             continue
         if owner in split.unknown or (owner is not None and owner == going_verify):
             continue  # waited on
@@ -6488,6 +6529,16 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
             went_verify = run_id
         else:
             went_ci[run_id] = rerun[run_id]
+    if verify_spent is not None:
+        # The question goes this pass, so its Finding names what the cap just
+        # re-ran beside the Verify run, and the Verify run itself.
+        beside = (f" — re-ran {', '.join(f'run {i}' for i in went_ci)} beside it"
+                  if went_ci else "")
+        ask(f"the Verify run {verify_spent} was re-run once at this head "
+            f"({VERIFY_NO_VERDICT_RERUN_KEY}) and still has no verdict{beside}")
+        named = [job for jobs in went_ci.values() for job in jobs]
+        named.append(f"the Verify run {verify_spent}")
+        return CapRerun(False, tuple(dict.fromkeys(named)))
     if not went_ci and went_verify is None:
         return ask("no re-run went through")
     ran = [f"{', '.join(f'`{j}`' for j in jobs)} (run {run_id})"
@@ -13018,6 +13069,20 @@ def is_worker_bot_comment(comment: dict) -> bool:
     return login.removesuffix("[bot]") == WORKER_BOT_LOGIN
 
 
+def is_fix_loop_word(comment: dict) -> bool:
+    """A worker-bot comment that speaks for the fix loop: every one except
+    `rerun_no_verdict_verify`'s `verify-no-verdict-rerun @<head>` receipt
+    (DRE-9529), on its first line. That receipt reports a Verify re-run, not
+    a fix outcome, and it lands in the rate-limited hour that kills fix runs
+    and loses fix dispatches — so the three readers of the loop's newest word
+    (`retry_dead_fix_runs`, `redispatch_standing_verdicts`,
+    `redispatch_committed_not_pushed`) read past it."""
+    if not is_worker_bot_comment(comment):
+        return False
+    line = merge_gate.first_line(comment.get("body") or "")
+    return f"{VERIFY_NO_VERDICT_RERUN_KEY} @" not in line
+
+
 #: The fleet's own worker bots: the four slots of the dispatch pool
 #: (`dispatch_pool.py`, DRE-2013). An explicit list, never a pattern: the
 #: GraphQL comment shape carries no `[bot]` suffix, so `agent-bureau-bot-<n>`
@@ -13058,8 +13123,9 @@ def retry_dead_fix_runs() -> None:
 
     Dispatch iff the NEWEST worker-bot comment on the PR carries one of
     fix_dead_run.RETRY_MARKERS: any later fix outcome (pushed / blocked /
-    held) posts a newer worker-bot comment and switches the sweep off. The
-    caps live in agent-fix's Report step — the death after
+    held) posts a newer worker-bot comment and switches the sweep off; the
+    sweep's own Verify re-run receipt is not one (`is_fix_loop_word`,
+    DRE-9529). The caps live in agent-fix's Report step — the death after
     fix_dead_run.RETRY_CAP, and the second turn exhaustion (DRE-2312), each
     post a hold WITHOUT any marker — so the sweep stays dumb. Non-worker authors are invisible —
     a planted marker must not spawn fix runs (DRE-1995/1998 discipline).
@@ -13086,7 +13152,7 @@ def retry_dead_fix_runs() -> None:
     for pr in prs:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
-        worker = [c for c in pr.get("comments", []) if is_worker_bot_comment(c)]
+        worker = [c for c in pr.get("comments", []) if is_fix_loop_word(c)]
         newest = (worker[-1].get("body") or "") if worker else ""
         if not newest or not any(t in newest for t in fix_dead_run.RETRY_MARKERS):
             continue
@@ -13151,7 +13217,9 @@ def redispatch_standing_verdicts() -> None:
         rule below on its own; either one standing is one dispatch;
       * NO worker-bot comment is newer than that verdict. A fix attempt, a
         hold, a retry marker, DRE-2813's no-work notice — every one of them
-        means the loop already moved, and this sweep stays quiet;
+        means the loop already moved, and this sweep stays quiet. The
+        sweep's Verify re-run receipt is not the loop moving
+        (`is_fix_loop_word`, DRE-9529);
       * the verdict is older than 20 minutes. The fix run normally starts
         within seconds of the verdict, so a fresh verdict is not a stalled
         one. A literal, matching fix_approved_but_red — DRE-3129 owns the
@@ -13196,7 +13264,7 @@ def redispatch_standing_verdicts() -> None:
             if merge_gate.verdict_sha(line) != (pr.get("headRefOid") or ""):
                 continue
             at = next((i for i, c in enumerate(comments) if c is newest), -1)
-            if any(is_worker_bot_comment(c) for c in comments[at + 1:]):
+            if any(is_fix_loop_word(c) for c in comments[at + 1:]):
                 continue  # the loop already spoke about this verdict
             when = newest.get("createdAt")
             # 20 minutes, the fix_approved_but_red literal. An unreadable
@@ -13548,7 +13616,9 @@ def redispatch_committed_not_pushed() -> None:
 
       * the newest worker-bot comment carries
         fix_dead_run.COMMITTED_NOT_PUSHED_TAG on its FIRST line — a quoted
-        marker is not one, and only the worker bot's count (DRE-1995);
+        marker is not one, and only the worker bot's count (DRE-1995). The
+        sweep's Verify re-run receipt is read past (`is_fix_loop_word`,
+        DRE-9529);
       * the PR's head still starts with the `head still at <sha8>` that line
         names. A moved head means the delivery landed (or someone pushed),
         and the push-triggered review owns the next word;
@@ -13585,7 +13655,7 @@ def redispatch_committed_not_pushed() -> None:
     for pr in prs or []:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
-        worker = [c for c in pr.get("comments") or [] if is_worker_bot_comment(c)]
+        worker = [c for c in pr.get("comments") or [] if is_fix_loop_word(c)]
         if not worker:
             continue
         newest = worker[-1]
@@ -15571,6 +15641,245 @@ def recover_crashed_reviews() -> None:
     _settle_reviewer_down_alerts(capped, prs, unread, refused)
 
 
+#: Why the Verify run ended with no verdict, in the receipt's words.
+_VERIFY_CAUSE_WORDS = {
+    "rate-limit": "its failed job names a GitHub rate limit, and the "
+                  "installation's hourly allowance has reset since",
+    "unread": "its failed job's annotations could not be read, so the sweep "
+              "waited the hour a rate limit takes to reset",
+    "other": "its failed job names no GitHub rate limit",
+}
+
+
+def _verify_no_verdict_rerun_at(pr: dict, head: str) -> bool:
+    """Has `rerun_no_verdict_verify` re-run the Verify run at `head`
+    (DRE-9529)? Its `verify-no-verdict-rerun @<head>` receipt by the worker
+    bot on the pull request, or a re-run this pass made before the thread
+    read here carries it. Anyone else's copy of the key is invisible (the
+    DRE-1998 rule)."""
+    if head in _verify_no_verdict_reran:
+        return True
+    key = f"{VERIFY_NO_VERDICT_RERUN_KEY} @{head}"
+    return any(is_worker_bot_comment(c) and key in (c.get("body") or "")
+               for c in pr.get("comments") or [])
+
+
+def _verify_last_attempt(run_id: int, attempt: int) -> tuple[datetime, list] | None:
+    """When the run's newest attempt ended — the latest `completed_at` among
+    its jobs — and those jobs, or None when the listing could not be read or
+    carries no `completed_at` (DRE-9529). Read as `_RunnerLostOps.jobs` reads
+    it. Never the run listing's `createdAt`: that is attempt 1's, and after
+    the medic's two retries it is ten minutes or more too early."""
+    what = f"run {run_id}'s attempt {attempt} jobs"
+    out, detail = _actions_read((
+        "api", f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
+    if detail is not None or out is None:
+        _degrade(VERIFY_NO_VERDICT_RERUN_KEY, what,
+                 detail or "the Actions read answered nothing",
+                 then="re-running nothing for it this sweep")
+        return None
+    try:
+        data = json.loads(out) if out else None
+    except ValueError:
+        data = None
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if not isinstance(jobs, list):
+        return None
+    jobs = [j for j in jobs if isinstance(j, dict)]
+    ended = []
+    for job in jobs:
+        try:
+            ended.append(datetime.fromisoformat(
+                str(job.get("completed_at") or "").replace("Z", "+00:00")))
+        except ValueError:
+            continue
+    ended = [e for e in ended if e.tzinfo is not None]
+    return (max(ended), jobs) if ended else None
+
+
+def _verify_failure_cause(jobs: list) -> str:
+    """`rate-limit` when ANY annotation of a job of the attempt that concluded
+    `failure`, `timed_out` or `cancelled` names a GitHub rate limit in its
+    message or title (`gh_read_retry.is_rate_limit_refusal`) — every one is
+    read, not the first, because Verify's scope step writes the rate limit
+    in the first of two and the second names no cause. `unread` when one of
+    those could not be read and none named a rate limit; else `other`."""
+    unread = False
+    for job in jobs:
+        if job.get("conclusion") not in _REVIEW_CRASH_CONCLUSIONS:
+            continue
+        notes = None
+        if job.get("id") is not None:
+            notes = _check_run_annotations(
+                job["id"], step=VERIFY_NO_VERDICT_RERUN_KEY,
+                then="waiting the allowance's hour before re-running its run")
+        if notes is None:
+            unread = True
+            continue
+        for note in notes:
+            if isinstance(note, dict) and any(
+                    gh_read_retry.is_rate_limit_refusal(str(note.get(f) or ""))
+                    for f in ("message", "title")):
+                return "rate-limit"
+    return "unread" if unread else "other"
+
+
+def _verify_no_verdict_candidate(pr: dict, now: datetime):
+    """`(pr, run id, when its newest attempt ended, cause)` when the newest
+    Verify run at this pull request's head is to be re-run on this pass, else
+    None — with one line saying why, for a pull request the step looked at
+    (DRE-9529)."""
+    import proof_record  # noqa: PLC0415 — see proof_record_owned_by_proof_run
+
+    step = VERIFY_NO_VERDICT_RERUN_KEY
+    number, head = pr.get("number"), pr.get("headRefOid") or ""
+    if (not head or not card_branch(pr.get("headRefName")) or pr.get("isDraft")
+            or pr.get("mergeStateStatus") == "DIRTY"
+            or proof_record.proof_record_branch(pr.get("headRefName"))):
+        return None
+
+    def skip(why: str) -> None:
+        print(f"{step}: PR #{number} @{head[:7]} — {why}; nothing re-run")
+
+    if pr.get(THREAD_UNREADABLE):
+        # DRE-7510: this step's receipt may sit past the page we hold.
+        return skip("its full comment thread could not be read")
+    verifier = standing_verdict(verifier_comments(pr), merge_gate.VERIFIER_MARKER, head)
+    if verifier in _VERIFIER_VERDICTS:
+        return None  # a Verifier verdict settles the head
+    if _verify_no_verdict_rerun_at(pr, head):
+        return skip("already re-run at this head")
+    found = _verify_run_at_head(head, step=step)
+    if found is None:
+        return None  # no Verify run at the head
+    run_id = int(found["databaseId"])
+    if found.get("status") != "completed":
+        return skip(f"the Verify run {run_id} is still running")
+    if found.get("conclusion") not in _REVIEW_CRASH_CONCLUSIONS:
+        return None
+    attempt = found.get("attempt")
+    if isinstance(attempt, int) and attempt > VERIFY_MEDIC_ATTEMPTS:
+        # The medic stops at attempt 3, so a run past it was re-run beyond
+        # the medic already — by this step, the cap or a person. The bound
+        # that holds when the receipt did not post.
+        return skip(f"the Verify run {run_id} is at attempt {attempt}, past "
+                    f"the medic's {VERIFY_MEDIC_ATTEMPTS} — it was re-run "
+                    "beyond them already")
+    last = (_verify_last_attempt(run_id, attempt)
+            if isinstance(attempt, int) and attempt >= 1 else None)
+    if last is None:
+        return skip(f"the last attempt could not be read (the Verify run {run_id}, "
+                    f"attempt {attempt})")
+    ended, jobs = last
+    at = dead_run.pacific(ended)
+    if (attempt < VERIFY_MEDIC_ATTEMPTS
+            and now - ended <= timedelta(minutes=VERIFY_MEDIC_MINUTES)):
+        return skip(f"the medic may still retry (the Verify run {run_id}'s "
+                    f"attempt {attempt} ended at {at})")
+    cause = _verify_failure_cause(jobs)
+    if cause != "other":
+        until = ended + timedelta(minutes=VERIFY_ALLOWANCE_MINUTES)
+        if now < until:
+            why = ("it died on a GitHub rate limit" if cause == "rate-limit"
+                   else "its failed job's annotations could not be read")
+            return skip(f"waiting for the allowance to reset until "
+                        f"{dead_run.pacific(until)} (the Verify run {run_id}'s "
+                        f"attempt {attempt} ended at {at}, and {why})")
+    return pr, run_id, ended, cause
+
+
+def rerun_no_verdict_verify(now: datetime | None = None) -> None:
+    """Re-run a Verify run that ended with no verdict, once per head, after
+    the GitHub allowance it died on has reset (DRE-9529).
+
+    2026-12-01: the main bot's hourly allowance was empty, so Verify could
+    not read the changed files of agent-bureau #4784 and #4789, failed and
+    posted no verdict, and the merge gate would not merge either critic-
+    approved pull request. The medic retried each twice within ten minutes,
+    inside the same empty hour, and nothing re-ran them until a person did,
+    about two and a half and three hours later. `review_cap_rerun` re-runs
+    such a run only once the gate's nudge budget is spent, hours later still.
+
+    Which pull requests: open, not draft, on a card branch, not `DIRTY`, not
+    a proof record (those stay the proof run's), and with a thread read
+    whole. No critic verdict is required. Which run: the newest `verify.yml`
+    run at the head (`_verify_run_at_head`), `completed` with a conclusion in
+    `_REVIEW_CRASH_CONCLUSIONS`, and no Verifier verdict bound to the head.
+    One still going, or a newer attempt running, is left alone.
+
+    Every timing counts from when the run's newest attempt ended, read off
+    that attempt's jobs (`_verify_last_attempt`); when they cannot be read,
+    nothing is re-run this pass. Not before the medic is done: attempt 3 or
+    more, or `VERIFY_MEDIC_MINUTES` since. Not before the allowance resets:
+    when any annotation of a failed job names a rate limit, or one could not
+    be read (`_verify_failure_cause`), `VERIFY_ALLOWANCE_MINUTES` since.
+
+    Once per head: `gh run rerun <id> --failed` through `gh_dispatch`, and one
+    worker-bot comment on the pull request under `verify-no-verdict-rerun
+    @<head>`, which the next pass and `review_cap_rerun` both read, and which
+    the fix loop's readers read past (`is_fix_loop_word`). A new commit
+    re-arms it. A receipt GitHub refused is on `_write_failures`, and the
+    run's own attempt number bounds the repeat: a run past attempt
+    `VERIFY_MEDIC_ATTEMPTS` is never re-run here, so a run re-run from that
+    attempt is not re-run again, and one re-run from an earlier attempt is
+    re-run at most until it passes it. A refused re-run goes on
+    `_write_failures`, posts nothing, and is tried again next pass. Paced at
+    `VERIFY_NO_VERDICT_SWEEP_CAP` per sweep, oldest pull request first, the
+    deferred tail — refused re-runs included — logged. `now` is the clock,
+    passed in by the tests."""
+    now = now or datetime.now(UTC)
+    _verify_no_verdict_reran.clear()
+    step = VERIFY_NO_VERDICT_RERUN_KEY
+    prs = _open_pr_listing()
+    if prs is None:
+        return  # unreadable listing — recorded there, never acted on here
+    eligible = []
+    for pr in prs:
+        try:
+            found = _verify_no_verdict_candidate(pr, now)
+        except Exception as e:  # noqa: BLE001 — isolate the one PR, sweep the rest
+            _write_failures.append(f"{step} on PR #{pr.get('number')}: {e}")
+            print(f"ERROR: {step} on PR #{pr.get('number')}: {e}", file=sys.stderr)
+            continue
+        if found is not None:
+            eligible.append(found)
+    eligible.sort(key=lambda found: found[0]["number"])  # oldest first
+    reran = 0
+    for pr, run_id, ended, cause in eligible[:VERIFY_NO_VERDICT_SWEEP_CAP]:
+        number, head = pr["number"], pr["headRefOid"]
+        try:
+            gh_dispatch("run", "rerun", str(run_id), "--failed", "--repo", REPO)
+        except ReconcileWriteError as e:
+            _write_failures.append(
+                f"{step}: re-running the Verify run {run_id} on PR #{number} "
+                f"was refused: {e}")
+            print(f"ERROR: {step}: re-running the Verify run {run_id} on PR "
+                  f"#{number} was refused ({e})", file=sys.stderr)
+            continue
+        reran += 1
+        _verify_no_verdict_reran.add(head)
+        posted = _post_pr_note(number, (
+            f"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} "
+            f"ended at {dead_run.pacific(ended)} without posting a verdict — "
+            f"{_VERIFY_CAUSE_WORDS[cause]}. The reconcile sweep re-ran its failed "
+            "jobs once, so the merge gate can read a Verify result at this "
+            "commit without waiting for a person. Said once per commit "
+            "(DRE-9529)."
+        ))
+        print(f"{step}: PR #{number} @{head[:7]} — re-ran the Verify run {run_id}, "
+              f"which ended at {dead_run.pacific(ended)} with no verdict"
+              + ("" if posted else
+                 " (its receipt did not post — the run's attempt number "
+                 f"bounds the repeat: no run past attempt "
+                 f"{VERIFY_MEDIC_ATTEMPTS} is re-run)"))
+    # A refused re-run spent a slot and re-ran nothing: it waits too.
+    deferred = len(eligible) - reran
+    if deferred > 0:
+        print(f"{step}: {deferred} eligible PR(s) deferred — past the per-sweep "
+              f"re-run cap ({VERIFY_NO_VERDICT_SWEEP_CAP}) or refused — the "
+              "next sweep picks them up oldest-first")
+
+
 # The fleet-outage backstop (DRE-3435, the sweep half of epic DRE-3420).
 # recover_crashed_reviews() above answers "is THIS pull request's review
 # stuck?" and re-dispatches per head. It cannot answer the question the
@@ -16514,7 +16823,9 @@ def wip_base(active: list[dict]) -> list[dict]:
     return [c for c in mine if c["identifier"] not in epics]
 
 
-def _check_run_annotations(job_id) -> list | None:
+def _check_run_annotations(job_id, step: str = "runner-lost",
+                           then: str = "re-running nothing for its run this sweep",
+                           ) -> list | None:
     """One job's annotations (a job's id IS its check run's id), or None when
     they could not be read.
 
@@ -16523,24 +16834,24 @@ def _check_run_annotations(job_id) -> list | None:
     publish_review_check.py). Not GH_DISPATCH_TOKEN: the stub grants the
     workflow's own token `actions` and `contents` and no `checks`. Not
     GH_READ_TOKEN: the pool Apps' checks permission was never verified.
-    Read only for a cancelled default-branch CI run, so it costs nothing on a
-    pass with none.
+    Read only for a cancelled default-branch CI run, or a failed job of a
+    Verify run that ended with no verdict (DRE-9529), so it costs nothing on
+    a pass with neither. `step` and `then` are the reader's words for the
+    `DEGRADED:` line.
     """
     args = ("api", f"repos/{REPO}/check-runs/{job_id}/annotations?per_page=100")
     p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
         ["gh", *args], capture_output=True, text=True, check=False,
     )
     if p.returncode != 0:
-        _degrade("runner-lost", f"job {job_id}'s annotations",
-                 f"rc={p.returncode}: {p.stderr.strip()[:400]}",
-                 then="re-running nothing for its run this sweep")
+        _degrade(step, f"job {job_id}'s annotations",
+                 f"rc={p.returncode}: {p.stderr.strip()[:400]}", then=then)
         return None
     try:
         data = json.loads(p.stdout or "[]")
     except ValueError:
-        _degrade("runner-lost", f"job {job_id}'s annotations",
-                 f"unparseable answer: {p.stdout[:200]!r}",
-                 then="re-running nothing for its run this sweep")
+        _degrade(step, f"job {job_id}'s annotations",
+                 f"unparseable answer: {p.stdout[:200]!r}", then=then)
         return None
     return data if isinstance(data, list) else None
 
@@ -17909,6 +18220,10 @@ def main(
             # one counts could-not-run outcomes across the fleet and files ONE
             # card when the reviewer is down everywhere at once.
             report_fleet_reviewer_outage,
+            # DRE-9529, after them because it reads the same listing and asks
+            # it the Verifier's question: a Verify run that ended with no
+            # verdict is re-run once its allowance has reset, not at the cap.
+            rerun_no_verdict_verify,
             check_dependabot_capacity,
             # DRE-4411, beside the dependabot card seam because they close a
             # card the same way — off what actually happened to the work,

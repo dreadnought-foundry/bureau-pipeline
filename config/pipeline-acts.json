@@ -2169,6 +2169,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "f\"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} \"",
+      "kind": "undeclared-act",
+      "means": "A Verify run that ended with no verdict — failed, timed out or canceled, with no Verifier verdict bound to the head — is re-run once per head with `gh run rerun <id> --failed`, after the medic's two retries and, when it died on a GitHub rate limit, an hour after its newest attempt ended, and the pull request says so under `verify-no-verdict-rerun @<head>`, naming the run, the cause and when the attempt ended, instead of waiting hours for the merge-gate nudge cap or a person (DRE-9529).",
+      "why": "Act-shaped — it reports a recovery — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md): agent-bureau's console/backend/receipts.py `ACTS` first, then a bureau-pipeline card that moves this row into `acts`. Its `verify-no-verdict-rerun @<head>` key is the once-per-head count the next sweep and the merge-gate cap read back before they would re-run that head's Verify run again, so a trailer is a change to that key; the card that declares the act owns both. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "f\"🧹 Reconcile: {STALE_VERDICT_LIFT_KEY} PR #{number} @{sha}: the \"",
       "kind": "undeclared-act",
       "means": "A standing `verdict-left-behind` notice — `stale-verdict-watchdog PR #<n> @<sha>:` — is answered on a later pass, once per notice key under `verdict-caught-up PR #<n> @<sha>:`, when that open pull request's verdict now binds its head (naming the verdict and the commit it was written at) or its head is no longer `<sha>` (naming the new head). It moves no card and changes no label, because the notice set none (DRE-9273).",
