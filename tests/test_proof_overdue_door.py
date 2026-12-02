@@ -294,6 +294,18 @@ def run_sweep(*, gh=None, live=False):
     return status, out.getvalue()
 
 
+#: The console's open alerts, which the sweep reads once a pass to leave at
+#: most one overdue-proof alert open (DRE-9581). They have no Linear copy, so
+#: `bureau_read.open_alerts` asks whatever `BUREAU_READ` says; it is pinned in
+#: tests/test_proof_overdue_sweep.py, and these tests count the card reads.
+ALERTS = bureau_read.PATH_PREFIX + bureau_read.OPEN_ALERTS_PATH
+
+
+def card_requests(door) -> list:
+    """Every door request but the open-alerts read."""
+    return [r for r in door.requests if r["path"] != ALERTS]
+
+
 def door_lines(text: str) -> list:
     return [m.groupdict() for m in map(LINE.match, text.splitlines()) if m]
 
@@ -387,8 +399,8 @@ def test_every_door_request_sends_its_max_age_and_prints_its_line(
     assert {line["decision"] for line in lines} == {
         "proof-overdue-board", "proof-overdue-cards", "proof-overdue-states",
         "proof-overdue-told"}
-    assert len(lines) == len(door.requests)
-    for line, request in zip(lines, door.requests):
+    assert len(lines) == len(card_requests(door))
+    for line, request in zip(lines, card_requests(door)):
         seconds = "60" if line["decision"] == "proof-overdue-told" else "900"
         assert line["max_age"] == seconds, line
         assert request["headers"]["x-bureau-max-age"] == seconds, (line, request)
@@ -643,7 +655,8 @@ def test_off_and_shadow_make_todays_reads_and_ask_the_door_nothing(
         sweep_calls = sorted(set(fallback.calls))
         fallback.calls.clear()
         _, fired, act_out = run_act()
-    assert door.requests == []
+    assert [r["path"] for r in door.requests] == [ALERTS]
+    assert card_requests(door) == []
     assert door_lines(out + act_out) == []
     assert sweep_calls == [("card", "DRE-101"), ("card", "DRE-6008"),
                                         ("thread", "DRE-101"), ("thread", "DRE-6008")]
