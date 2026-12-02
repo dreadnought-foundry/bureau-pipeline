@@ -35,10 +35,11 @@ a read of what never changes.
 
 `scope` on `board`, `search`, `children` and `lane_history` is the door's
 own: `repo` for this repo's cards, `fleet` for the whole team, which the door
-serves to steward repos only. A refused `fleet` read is UNKNOWN for that one read, so it reads the
-copy under its `read-fallback:` line and the door stays in use. The copies
-take no scope: `linear_board` and `linear_search` answer for the whole team,
-and a reader of its own repo's cards filters what they return by its `repo:`
+serves to steward repos only. A refused `fleet` read is UNKNOWN for that
+one read, so it reads the copy under its `read-fallback:` line and the door
+stays in use. The copies take no scope: `linear_board`, `linear_search`,
+`linear_children` and `linear_lane_history` answer for the whole team, and
+a reader of its own repo's cards filters what they return by its `repo:`
 label, as it filters the door's `fleet` answer.
 
 Arguments are checked before anything is asked — a `comments`, `scope` or
@@ -54,16 +55,22 @@ identifier, each a `/cards` node. The door serves every lane its store holds;
 with `include_archived` false a child in `Archived` is left out, as Linear's
 `children { … }` leaves archived issues out. `linear_children` reads the
 card's children to the end and leaves out a child Linear gives `trashed:
-true`. Known difference (DRE-9302): a child Linear archived after it finished
-may be served by the door in the lane the store holds, where the copy without
-`include_archived` leaves it out.
+true`; a card Linear returns no issue for raises `LinearError`, never "no
+children". Two known differences. A child Linear archived after it
+finished may be served by the door in the lane the store holds, where the
+copy without `include_archived` leaves it out (DRE-9302). And with
+`comments=0` a child with a thread is `hasNextPage: true` off both, with the
+door's `endCursor` and with None off the copy, which read the newest comment
+to learn it; a reader that pages a thread asks `cards` for it.
 
 `lane_history` is one node per card asked, in the order asked
 (`bureau_read.LANE_HISTORY_FIELDS`): its newest lane moves, newest first.
-Known difference: the door serves `first` lane moves, and
-`linear_lane_history` reads `first` history entries and keeps the ones that
-move a lane, so it can hold fewer; a reader that needs every move reads
-`hasNextPage` and asks again with a larger `first`.
+`linear_lane_history` asks Linear once per `CARDS_PER_REQUEST` cards, as
+`linear_cards` does, so the door's 50 are one request either way. Known
+difference: the door serves `first` lane moves, and `linear_lane_history`
+reads `first` history entries and keeps the ones that move a lane, so it can
+hold fewer; a reader that needs every move reads `hasNextPage` and asks again
+with a larger `first`.
 
 There is no comment-search read here: no reader in DRE-9299 moves onto it
 (DRE-9551 keeps both comment readers on Linear by name, because the door
@@ -191,13 +198,20 @@ _CHILDREN_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
              trashed
              } } } }""" % PAGE
 
-#: One card's newest `first` history entries, newest first: `%d` is `first`.
-_HISTORY_QUERY = """query($id: String!) { issue(id: $id) {
+#: Up to `CARDS_PER_REQUEST` cards' newest history entries, newest first, in
+#: one request, as `_CARDS_QUERY` reads cards: `%%d` is `first`. Linear's
+#: `issues` leaves an archived card out unless asked, where `issue(id:)` and
+#: the door's `Archived` lane answer one, so it is asked.
+_HISTORY_QUERY = """query($numbers: [Float!]) {
+           issues(first: %d, includeArchived: true, filter: {
+             team: {key: {eq: "%s"}},
+             number: {in: $numbers}
+           }) { nodes {
              identifier
-             history(first: %d) {
+             history(first: %%d) {
                pageInfo { hasNextPage }
                nodes { createdAt fromState { name } toState { name } }
-             } } }"""
+             } } } }""" % (CARDS_PER_REQUEST, TEAM_KEY)
 
 #: The lane the store keeps an archived card in, which `children` leaves out
 #: unless asked, as Linear's `children { … }` leaves archived issues out.
@@ -699,14 +713,21 @@ def linear_children(identifier, *, comments=0, relations=False, include_archived
 
     The card's `children` are read a page of `PAGE` at a time, with
     `includeArchived: true` only when `include_archived`, and a child Linear
-    gives `trashed: true` is left out, whichever. A page Linear claims
-    continues with no cursor to read on by, or with one it has already given,
-    raises `LinearError`: a list it could not finish is never handed back as
-    the whole list.
+    gives `trashed: true` is left out, whichever. Linear takes both on the
+    nested connection: read live on 2026-12-02, DRE-2168's `children` gave 0
+    children plain and its 11 archived ones with `includeArchived: true`,
+    each `trashed: null`. A page Linear claims continues with no cursor to
+    read on by, or with one it has already given, raises `LinearError`: a
+    list it could not finish is never handed back as the whole list. So does
+    a card Linear returns no issue for on the first page — absent, trashed or
+    another tenant's: its children cannot be read, and are never said to be
+    none.
 
     `comments` is the newest that many of each child's thread; `0`, the
     door's default, hands back none, and a child that has any says so in
-    `hasNextPage`, as the door's node does. With `relations`, a child whose
+    `hasNextPage`, as the door's node does, with `endCursor` None: the copy
+    read the newest comment to learn that, so Linear's cursor would page on
+    past it. With `relations`, a child whose
     relation page came back full is read again through `linear_cards`, which
     reads its relations to the end, as `linear_board` does."""
     ident = _child_args(identifier, comments)
@@ -719,7 +740,11 @@ def linear_children(identifier, *, comments=0, relations=False, include_archived
     seen: set[str] = set()
     while True:
         data = lops.gql(query, {"id": ident, "after": after})
-        page = ((data or {}).get("issue") or {}).get("children") or {}
+        issue = (data or {}).get("issue")
+        if after is None and not isinstance(issue, dict):
+            raise linear_ops.LinearError(f"{ident}: Linear returned no card — "
+                                         "its children cannot be read")
+        page = (issue or {}).get("children") or {}
         nodes.extend(n for n in page.get("nodes") or [] if n.get("trashed") is not True)
         info = page.get("pageInfo") or {}
         if not info.get("hasNextPage"):
@@ -759,7 +784,8 @@ def linear_lane_history(ids, *, first=50, lops=None) -> list[dict]:
     `bureau_read.LANE_HISTORY_FIELDS`: the entries of the card's newest
     `first` history entries that carry a `toState`, in Linear's order (newest
     first), and `hasNextPage` Linear's page's, `endCursor` None as the door
-    serves it. One request per card.
+    serves it. One request per `CARDS_PER_REQUEST` cards, as `linear_cards`
+    reads them — the door's whole 50 in one — archived cards included.
 
     The door serves `first` lane MOVES; this reads `first` ENTRIES, of which
     only the lane moves are kept, so it can hold fewer. A reader that needs
@@ -767,13 +793,23 @@ def linear_lane_history(ids, *, first=50, lops=None) -> list[dict]:
     card Linear does not return raises `LinearError`: the answer is one node
     per card asked, never a shorter list."""
     wanted = _history_args(ids, first)
+    numbers: dict[str, int] = {}
+    for ident in wanted:
+        parts = _CARD_ID.fullmatch(ident)
+        if parts and parts.group("team") == TEAM_KEY:
+            numbers[ident] = int(parts.group("number"))
     lops = linear_ops if lops is None else lops
     _name_mode_unset("lane-history")
     query = _HISTORY_QUERY % first
+    asked = list(numbers.values())
+    found: dict[str, dict] = {}
+    for start in range(0, len(asked), CARDS_PER_REQUEST):
+        data = lops.gql(query, {"numbers": asked[start:start + CARDS_PER_REQUEST]})
+        for node in ((data or {}).get("issues") or {}).get("nodes") or []:
+            found[str(node.get("identifier") or "").upper()] = node
     out: list[dict] = []
     for ident in wanted:
-        data = lops.gql(query, {"id": ident})
-        issue = (data or {}).get("issue")
+        issue = found.get(ident)
         if not isinstance(issue, dict):
             raise linear_ops.LinearError(f"{ident}: Linear returned no card — "
                                          "its lane history cannot be read")
