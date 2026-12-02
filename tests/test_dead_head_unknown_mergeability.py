@@ -240,6 +240,22 @@ class BackstopStillWorksTest(unittest.TestCase):
                    check_total="3").run()
         self.assertEqual(s.pushed, [])
 
+    def test_an_unreadable_check_runs_answer_is_not_zero(self):
+        # DRE-9510: the read goes out on a pool token now, and an installation
+        # that refuses `checks` answers empty. Empty is unread, never "this
+        # head has no check runs" (DRE-2034) — no commit, no ref moved, and the
+        # sweep says why it left the PR alone.
+        s = _Sweep([_pr(25, "CLEAN")], merge_ref={25: True},
+                   check_total="").run()
+        self.assertEqual(s.pushed, [], "an empty commit was pushed on an unread check-runs answer")
+        self.assertEqual(s.patched, [])
+        self.assertIn("dead head: PR #25", s.stdout)
+        self.assertIn("unreadable", s.stdout)
+        self.assertFalse(
+            [a for a in s.calls if a[0] == "api" and "/git/commits/" in a[1]],
+            "an unread head paid for the commit read anyway",
+        )
+
     def test_a_fresh_head_is_left_alone(self):
         s = _Sweep([_pr(25, "CLEAN")], commits={HEAD: _commit(age_min=2)},
                    merge_ref={25: True}).run()

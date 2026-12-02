@@ -335,11 +335,13 @@ def _function_source(name: str) -> str:
 
 
 def _gh_calls(source: str) -> list:
-    """Every call in `source` to a `gh*` helper, as its source text."""
+    """Every call in `source` to a `gh*` helper, as its source text —
+    `_gh_as_reader` included, the seam the silent reads go out on since
+    DRE-9510."""
     calls = []
     for node in ast.walk(ast.parse(source)):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id.startswith("gh")):
+                and node.func.id.lstrip("_").startswith("gh")):
             calls.append(ast.get_source_segment(source, node))
     return calls
 
