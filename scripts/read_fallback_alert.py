@@ -21,22 +21,37 @@ two `Proof overdue` fallbacks further down the same log. Now:
   pipeline's own processes writes it.
 * `reconcile.py` makes no notice call for this alert. Where it settled, a
   full pass that reached its end writes `$RUNNER_TEMP/read-fallback-settle.json`
-  (`SETTLE_FILE`, `write_settle`): `{"settle": true}`, or `{"settle": false,
-  "why": "idle (<why>)"}` on an idle pass. A card-scoped, `--promote-only` or
-  `--close-only` pass writes nothing: those make fewer reads than a full pass,
-  so settling there would resolve what the next full pass raises again.
+  (`SETTLE_FILE`, `write_settle`): `{"settle": true}`, or `{"settle": "idle",
+  "why": "idle (<why>)"}` on an idle pass (DRE-9602). A card-scoped,
+  `--promote-only` or `--close-only` pass writes nothing: those make fewer
+  reads than a full pass, so settling there would resolve what the next full
+  pass raises again.
+* An idle pass settles in one direction only (DRE-9602): it may resolve and
+  never raises. It skips the board read, so it makes fewer reads than a busy
+  pass, and a raise there could be one the next busy pass would not make. But
+  a repo with nothing in flow has only idle passes: until DRE-9602 an idle
+  pass settled nothing, so an alert raised there once stayed open for good —
+  `pipeline_notice:read-fallback:atlas` stood open from 2026-11-03.
 * The job's last step, `Settle the read-fallback alert`, runs
   `read_fallback_alert.py settle` (`cmd_settle`). With no settle file, or one
-  that says not to, it prints `not settled this pass — <why>` and makes no
-  notice call — a crashed sweep leaves the alert as the last full pass left
-  it. A lines file it cannot read is `not settled this pass — no lines file`,
-  never a resolve. Otherwise it reads every `read-fallback:` line of the lines
-  file into `(reader, read, reason)` (`read_lines`) and hands them, with
-  `bureau_read.mode()` and the count of processes, to `settle`.
+  that says not to — `{"settle": false, …}`, which is also what an idle pass
+  wrote before DRE-9602 — it prints `not settled this pass — <why>` and makes
+  no notice call: a crashed sweep leaves the alert as the last full pass left
+  it. A lines file it cannot read is `not settled this pass — no lines file`
+  (`— idle (<why>)` on an idle pass), never a resolve. Otherwise it reads
+  every `read-fallback:` line of the lines file into `(reader, read, reason)`
+  (`read_lines`) and hands them, with `bureau_read.mode()` and the count of
+  processes, to `settle` — or, on an idle pass, to `settle_idle`.
 
 `settle(fallbacks, repo_slug, mode, processes)` raises one WARN console alert
 for the repo with one or more fallbacks, naming the readers; with none it
 resolves the repo's alert, so a repo that stops falling back clears.
+
+`settle_idle(fallbacks, repo_slug, mode, processes, why)`, in mode `on`,
+resolves the repo's alert when one or more processes read the door and none
+fell back. With fallbacks it makes no notice call, neither a raise nor a
+resolve; with no process counted nothing read the door, so nothing is known
+and it makes none either. In any other mode it makes none.
 
 ## The alert
 
@@ -53,7 +68,7 @@ would spend the Linear budget the alert is about.
 
 In a mode other than `on` no fallback can be noted (`bureau_read.note_fallback`
 notes none), so there is nothing to read and no notice call is made — neither
-a raise nor a resolve.
+a raise nor a resolve, on an idle pass or a busy one.
 
 ## The line
 
@@ -64,6 +79,16 @@ step's log; `settle` returns it:
     read-fallback-alert: <outcome> repo=<slug> 0 fallback(s) from <p> process(es)
     read-fallback-alert: door <mode> repo=<slug> — no fallback is noted; no notice call
     read-fallback-alert: not settled this pass — <why>
+
+and on an idle pass (DRE-9602), which resolves and never raises:
+
+    read-fallback-alert: <outcome> repo=<slug> 0 fallback(s) from <p> process(es) — idle (<why>)
+    read-fallback-alert: not settled this pass — idle (<why>), <n> fallback(s)
+    read-fallback-alert: not settled this pass — idle (<why>)
+
+The first resolves: `<p>` is 1 or more and no process fell back. The second
+names the fallbacks an idle pass does not raise on. The third is an idle pass
+with zero fallbacks from zero processes, no lines file, or the door not `on`.
 
 `<outcome>` is the client's: `raised`, `repeat`, `escalated` or `lost` for a
 raise, `resolved`, `not-open` or `resolve-refused` for a resolve. The Sweep
@@ -202,34 +227,68 @@ def _print(text: str) -> str:
 # ── the settle file: whether this pass may settle (DRE-9251) ────────────────
 
 
-def write_settle(why: str | None = None) -> None:
+#: The `settle` value of an idle full pass (DRE-9602): it may resolve the
+#: alert and never raise it.
+IDLE = "idle"
+
+
+def write_settle(idle: str | None = None) -> None:
     """Write `$RUNNER_TEMP/<SETTLE_FILE>`: this full pass reached its end and
-    may settle, or — with `why` — why it may not. Without `RUNNER_TEMP` (a
-    pass run by hand) it writes nothing, and the Settle step is not there to
-    read it. A failure to write is the caller's to swallow."""
+    may settle, or — with `idle`, the sweep's idle line — it was idle and may
+    only resolve. Without `RUNNER_TEMP` (a pass run by hand) it writes
+    nothing, and the Settle step is not there to read it. A failure to write
+    is the caller's to swallow."""
     directory = os.environ.get("RUNNER_TEMP")
     if not directory:
         return
-    verdict = {"settle": True} if why is None else {"settle": False, "why": why}
+    verdict = {"settle": True} if idle is None else {"settle": IDLE, "why": f"idle ({idle})"}
     with open(os.path.join(directory, SETTLE_FILE), "w", encoding="utf-8") as f:
         json.dump(verdict, f)
 
 
-def settle_refusal(path: str) -> str | None:
-    """None when the settle file at `path` says this pass may settle, else why
-    not: no file, a file that does not read, or the `why` it carries."""
+def read_settle(path: str) -> tuple[str | None, str | None]:
+    """The settle file at `path` as `(refusal, idle)`. `refusal` is why this
+    pass may not settle at all — no file, a file that does not read, or the
+    `why` of any verdict but these two — else None. `idle` is the `why` of an
+    idle pass, which may resolve and never raise, else None. A file written
+    before DRE-9602, `{"settle": false, "why": "idle (…)"}`, is a refusal."""
     try:
         with open(path, encoding="utf-8") as f:
             verdict = json.load(f)
     except FileNotFoundError:
-        return "no settle file"
+        return "no settle file", None
     except (OSError, ValueError) as e:
-        return f"settle file unreadable ({type(e).__name__}: {e})"
+        return f"settle file unreadable ({type(e).__name__}: {e})", None
     if not isinstance(verdict, dict):
-        return "settle file unreadable (not a JSON object)"
+        return "settle file unreadable (not a JSON object)", None
     if verdict.get("settle") is True:
-        return None
-    return str(verdict.get("why") or "the settle file says not to settle")
+        return None, None
+    if verdict.get("settle") == IDLE:
+        return None, str(verdict.get("why") or IDLE)
+    return str(verdict.get("why") or "the settle file says not to settle"), None
+
+
+def settle_refusal(path: str) -> str | None:
+    """Why the settle file at `path` says this pass may not settle at all,
+    else None (`read_settle`)."""
+    return read_settle(path)[0]
+
+
+def settle_idle(fallbacks, repo_slug: str, mode: str, processes: int, why: str) -> str:
+    """Settle the repo's alert for an idle pass, in one direction only
+    (DRE-9602): resolve when one or more processes read the door and none fell
+    back, and otherwise make no notice call. An idle pass makes fewer reads
+    than a busy one, so its fallbacks never raise. Returns the line."""
+    if mode != "on":
+        return _print(f"not settled this pass — {why}")
+    total = len(fallbacks)
+    if total:
+        return _print(f"not settled this pass — {why}, {total} fallback(s)")
+    if not processes:
+        return _print(f"not settled this pass — {why}")
+    outcome = pipeline_notice.resolve_notice(notice_key(repo_slug))
+    return _print(f"{outcome} repo={repo_slug} 0 fallback(s) from {processes} process(es)"
+                  f" — {why}")
 
 
 # ── the lines file: every door-reading step's read lines (DRE-9251) ─────────
@@ -258,14 +317,17 @@ def cmd_settle(lines_file: str, settle_file: str, repo_slug: str) -> str:
     # Read first, whatever follows: in `shadow` or `on` this process says
     # `read-door: mode …` now and its own `read-door: served` line at exit.
     mode = bureau_read.mode()
-    why = settle_refusal(settle_file)
+    why, idle = read_settle(settle_file)
     if why is not None:
         return _print(f"not settled this pass — {why}")
     try:
         fallbacks, processes = read_lines(lines_file)
     except OSError:
-        return _print("not settled this pass — no lines file")
+        # An idle pass with no lines file says what it said before DRE-9602.
+        return _print(f"not settled this pass — {idle or 'no lines file'}")
     try:
+        if idle is not None:
+            return settle_idle(fallbacks, repo_slug, mode, processes, idle)
         return settle(fallbacks, repo_slug, mode, processes)
     except Exception as e:  # noqa: BLE001 — an alert never decides the exit
         return _print(f"not settled this pass — {type(e).__name__}: {e}")
