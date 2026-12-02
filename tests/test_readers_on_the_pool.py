@@ -44,6 +44,7 @@ no copied fixtures) and must FAIL on the tree before the wiring lands.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -636,6 +637,385 @@ class ReconcileReadTokenTest(unittest.TestCase):
         # steps do not select a slot and must keep passing
         # check_reconcile_env.py. Absent, the sweep reads on GH_TOKEN as today.
         self.assertNotIn("GH_READ_TOKEN", self.reconcile.REQUIRED_ENV)
+
+
+#: The Sweep step's silent reads that moved off the main bot (DRE-9510): each
+#: enclosing function, with how many `_gh_as_reader` reads it makes. Named by
+#: function, never by line — line numbers drift as other cards land.
+MOVED_SILENT_READS = {
+    "live_rail_slugs": 1,
+    "head_content_id_for": 1,
+    "pr_commit_shas_for": 1,
+    "_repush_depth": 1,
+    "retrigger_dead_heads": 3,
+    "_flag_one_silent_pr": 2,
+    "default_branch": 1,
+    "_flag_one_unlanded_branch": 2,
+    "_stranded_on": 1,
+    "_head_check_runs": 1,
+    "_read_job_limit": 1,
+    "_runner_gate": 1,
+    "fix_approved_but_red": 2,
+    "_pr_thread": 1,
+    "unstick_conflicts": 2,
+    "refresh_stale_merge_refs": 1,
+    "_repush_refusal": 1,
+    "resync_desynced_heads": 1,
+    "open_prs": 1,
+    "flag_no_checks_prs": 1,
+    "pr_head_refs": 1,
+    "merged_prs": 1,
+    "retry_dead_fix_runs": 1,
+    "redispatch_standing_verdicts": 1,
+    "restart_answered_blockers": 1,
+    "review_dependabot_prs": 1,
+    "_dependabot_pr_listing": 1,
+    "_open_pr_listing": 1,
+}
+
+#: Reads of `scripts/reconcile.py` that stay on the main bot through `gh()`,
+#: by enclosing function, each with the permission the pool lacks. Empty: the
+#: pool Apps declare every permission these reads need (the DRE-9510 pull
+#: request names what was read and when). An entry is added only with the
+#: permission it is missing, said again in a one-line comment at the call.
+READS_LEFT_ON_THE_MAIN_BOT: dict[str, str] = {}
+
+#: A `gh api` argument that makes the call a write.
+_WRITE_FLAGS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+
+RECONCILE = ROOT / "scripts" / "reconcile.py"
+
+
+def _literal_args(call) -> list:
+    """A call's positional arguments, each its string when it is a literal
+    and None when it is not."""
+    import ast
+    return [a.value if isinstance(a, ast.Constant) and isinstance(a.value, str)
+            else None for a in call.args]
+
+
+def _is_read(args: list) -> bool:
+    if args[:1] == ["api"]:
+        return not _WRITE_FLAGS & {a for a in args if a is not None}
+    return args[:2] in (["pr", "list"], ["pr", "view"])
+
+
+def _calls_by_function(name: str) -> list[tuple[str, int, list]]:
+    """Every call of `name(...)` in reconcile.py, as (innermost enclosing
+    function, line, literal args)."""
+    import ast
+    tree = ast.parse(RECONCILE.read_text(encoding="utf-8"))
+    found = []
+
+    def walk(node, enclosing):
+        for child in ast.iter_child_nodes(node):
+            inner = enclosing
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inner = child.name
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                    and child.func.id == name):
+                found.append((inner, child.lineno, _literal_args(child)))
+            walk(child, inner)
+
+    walk(tree, "<module>")
+    return found
+
+
+class SweepReadsOnThePoolTest(unittest.TestCase):
+    """DRE-9510: the Sweep step's silent reads go out on GH_READ_TOKEN, its
+    writes stay on GH_TOKEN, and with no read token every read is GH_TOKEN's
+    exactly as before."""
+
+    APP, READER = "ghs_main_app", "ghs_pool_reader"
+
+    def setUp(self):
+        os.environ.setdefault("LINEAR_API_KEY", "test-key")
+        os.environ.setdefault("REPO", "test/test")
+        os.environ.setdefault("GH_TOKEN", "test")
+        import reconcile  # noqa: F401  (env above satisfies its import)
+        self.reconcile = reconcile
+        reconcile.reset_sweep_cards()
+        self.addCleanup(reconcile.reset_sweep_cards)
+
+    def _record(self, fn, *, read_token, answer=lambda argv: (0, "", "")):
+        """Run `fn` with GH_TOKEN set to APP and GH_READ_TOKEN to `read_token`
+        (unset when None), and `subprocess.run` recorded: one
+        (argv, the GH_TOKEN the call went out with, kwargs) per call. A call
+        with no `env=` goes out with the ambient GH_TOKEN, read at that
+        moment."""
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            env = kwargs.get("env")
+            token = (env if env is not None else os.environ).get("GH_TOKEN")
+            calls.append((list(argv), token, kwargs))
+            rc, out, err = answer(argv)
+            return mock.Mock(returncode=rc, stdout=out, stderr=err)
+
+        env = {"GH_TOKEN": self.APP}
+        if read_token is not None:
+            env["GH_READ_TOKEN"] = read_token
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(self.reconcile.subprocess, "run", fake_run), \
+                mock.patch.object(self.reconcile, "_default_branch", None), \
+                mock.patch.object(self.reconcile, "_write_failures", []), \
+                mock.patch.object(self.reconcile, "_degraded", []):
+            if read_token is None:
+                os.environ.pop("GH_READ_TOKEN", None)
+            result = fn()
+        return result, calls
+
+    def _drivable_reads(self):
+        """(label, call, the answer gh gives) for every moved read a test can
+        start on its own — the rest are held by the syntax-tree pins below."""
+        r = self.reconcile
+        return [
+            ("_head_check_runs", lambda: r._head_check_runs("abc123"), "[]"),
+            ("_pr_thread", lambda: r._pr_thread(7), "[]"),
+            ("head_content_id_for",
+             lambda: r.head_content_id_for({"baseRefName": "main", "headRefOid": "abc"}),
+             "{}"),
+            ("pr_commit_shas_for", lambda: r.pr_commit_shas_for({"number": 7}), "[]"),
+            ("_repush_depth",
+             lambda: r._repush_depth({"message": r.RETRIGGER_MESSAGE,
+                                      "parents": [{"sha": "p1"}]}), "{}"),
+            ("_stranded_on",
+             lambda: r._stranded_on({"headRefName": "b", "baseRefName": "main"}), "{}"),
+            ("_read_job_limit", lambda: r._read_job_limit({"id": 5}), "[]"),
+            ("default_branch", r.default_branch, "main"),
+            ("live_rail_slugs", r.live_rail_slugs, '{"bureau-pipeline": {}}'),
+            ("open_prs", r.open_prs, "[]"),
+            ("merged_prs", r.merged_prs, "[]"),
+            ("pr_head_refs", r.pr_head_refs, "[]"),
+            ("_open_pr_listing", r._open_pr_listing, "[]"),
+            ("_dependabot_pr_listing", r._dependabot_pr_listing, "[]"),
+            ("_check_run_annotations", lambda: r._check_run_annotations(5), "[]"),
+            ("_reread_default_branch", r._reread_default_branch,
+             'HTTP/2.0 200 OK\r\n\r\n{"default_branch": "main"}'),
+        ]
+
+    # -- the failing test the card opens with ------------------------------- #
+
+    def test_the_three_named_reads_go_out_on_the_read_token(self):
+        r = self.reconcile
+        for label, fn in (
+            ("_head_check_runs", lambda: r._head_check_runs("abc123")),
+            ("_pr_thread", lambda: r._pr_thread(7)),
+            ("head_content_id_for",
+             lambda: r.head_content_id_for({"baseRefName": "main", "headRefOid": "abc"})),
+        ):
+            with self.subTest(read=label):
+                _, calls = self._record(fn, read_token=self.READER,
+                                        answer=lambda argv: (0, "[]", ""))
+                self.assertEqual(len(calls), 1, calls)
+                self.assertEqual(calls[0][0][:2], ["gh", "api"])
+                self.assertEqual(calls[0][1], self.READER,
+                                 f"{label} went out on the main bot's GH_TOKEN")
+
+    # -- every read a test can start ----------------------------------------- #
+
+    def test_every_drivable_moved_read_goes_out_on_the_read_token(self):
+        for label, fn, out in self._drivable_reads():
+            with self.subTest(read=label):
+                _, calls = self._record(fn, read_token=self.READER,
+                                        answer=lambda argv, out=out: (0, out, ""))
+                self.assertTrue(calls, f"{label} started no gh")
+                for argv, token, _ in calls:
+                    self.assertEqual(token, self.READER, f"{label}: {argv}")
+
+    def test_without_a_read_token_every_moved_read_is_the_ambient_gh_token(self):
+        for label, fn, out in self._drivable_reads():
+            with self.subTest(read=label):
+                _, calls = self._record(fn, read_token=None,
+                                        answer=lambda argv, out=out: (0, out, ""))
+                self.assertTrue(calls, f"{label} started no gh")
+                for argv, token, kwargs in calls:
+                    self.assertEqual(token, self.APP, f"{label}: {argv}")
+
+    def test_without_a_read_token_the_seam_is_gh_itself(self):
+        # So every existing test that stubs `reconcile.gh` for these callers
+        # still reaches its stub.
+        with mock.patch.dict(os.environ, {"GH_TOKEN": self.APP}), \
+                mock.patch.object(self.reconcile, "gh", return_value="stubbed") as stub:
+            os.environ.pop("GH_READ_TOKEN", None)
+            self.assertEqual(self.reconcile._gh_as_reader("api", "x"), "stubbed")
+            self.assertEqual(self.reconcile._head_check_runs("abc"), None)
+        self.assertEqual(stub.call_count, 2)
+
+    # -- the two direct subprocess reads ------------------------------------- #
+
+    def test_the_direct_reads_swap_the_token_and_keep_their_own_shape(self):
+        r = self.reconcile
+        answer = 'HTTP/2.0 200 OK\r\n\r\n{"default_branch": "trunk"}'
+        for read_token, expected in ((self.READER, self.READER), (None, self.APP)):
+            with self.subTest(read_token=read_token):
+                notes, calls = self._record(lambda: r._check_run_annotations(5),
+                                            read_token=read_token,
+                                            answer=lambda argv: (0, "[]", ""))
+                self.assertEqual(notes, [])
+                self.assertEqual([c[1] for c in calls], [expected])
+                self.assertIn("check-runs/5/annotations", calls[0][0][2])
+
+                found, calls = self._record(r._reread_default_branch,
+                                            read_token=read_token,
+                                            answer=lambda argv: (0, answer, ""))
+                self.assertEqual(found[0], "trunk")
+                self.assertEqual(len(calls), 1)
+                argv, token, kwargs = calls[0]
+                self.assertEqual(token, expected)
+                self.assertEqual(argv[:3], ["gh", "api", "-i"])
+                self.assertEqual(kwargs.get("timeout"), r.RUNNER_LOST_READ_TIMEOUT)
+
+    def test_reread_and_default_branch_read_on_one_token(self):
+        # `_reread_default_branch` must stay on the token `default_branch()`
+        # reads with: both on the pool with a read token, both on GH_TOKEN
+        # without one.
+        r = self.reconcile
+        for read_token in (self.READER, None):
+            with self.subTest(read_token=read_token):
+                _, calls = self._record(
+                    lambda: (r.default_branch(), r._reread_default_branch()),
+                    read_token=read_token, answer=lambda argv: (0, "main", ""))
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0][1], calls[1][1])
+
+    # -- a refusal keeps its meaning ----------------------------------------- #
+
+    def test_a_refused_read_keeps_the_callers_outcome_and_names_no_main_bot(self):
+        import contextlib
+        import io
+        r = self.reconcile
+        refusal = ("gh: API rate limit exceeded for installation ID 4266600. "
+                   "(HTTP 403)")
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            notes, calls = self._record(lambda: r._check_run_annotations(9),
+                                        read_token=self.READER,
+                                        answer=lambda argv: (1, "", refusal))
+            branch, branch_calls = self._record(r.default_branch,
+                                                read_token=self.READER,
+                                                answer=lambda argv: (1, "", refusal))
+        self.assertIsNone(notes)
+        self.assertEqual(branch, "main")
+        self.assertEqual([c[1] for c in calls + branch_calls], [self.READER] * 2)
+        out = printed.getvalue()
+        self.assertIn("DEGRADED", out.upper())
+        self.assertIn("job 9's annotations", out)
+        self.assertIn("4266600", out, "the refusal names the bot that refused")
+        for main_bot in ("123249480", "main bot", "main App", "on GH_TOKEN"):
+            self.assertNotIn(main_bot, out)
+
+    # -- live_rail_slugs: another repository, public ------------------------- #
+
+    def test_live_rail_slugs_reads_on_the_read_token_and_answers_the_slug_set(self):
+        r = self.reconcile
+        slugs, calls = self._record(
+            r.live_rail_slugs, read_token=self.READER,
+            answer=lambda argv: (0, '{"Portico": {}, "bureau-pipeline": {}}', ""))
+        self.assertEqual(slugs, frozenset({"portico", "bureau-pipeline"}))
+        self.assertEqual([c[1] for c in calls], [self.READER])
+        self.assertIn(r._CANONICAL_SNAPSHOT_ENDPOINT, calls[0][0])
+        empty, calls = self._record(r.live_rail_slugs, read_token=self.READER,
+                                    answer=lambda argv: (1, "", "HTTP 404"))
+        self.assertIsNone(empty)
+        self.assertEqual([c[1] for c in calls], [self.READER])
+
+    # -- the writes stay on the main bot ------------------------------------- #
+
+    def test_the_writes_stay_on_gh_token(self):
+        r = self.reconcile
+        old = "2020-01-01T00:00:00Z"
+
+        def answer(argv):
+            joined = " ".join(argv)
+            if argv[1:3] == ["pr", "list"]:
+                return 0, json.dumps([{
+                    "number": 7, "headRefName": "agent/DRE-1-x",
+                    "mergeStateStatus": "CLEAN", "headRefOid": "deadbeef1234"}]), ""
+            if "check-runs" in joined:
+                return 0, "0", ""
+            if "-X" in argv and "POST" in argv:
+                return 0, "newsha", ""
+            if "git/commits/deadbeef1234" in joined:
+                return 0, json.dumps({"committer": {"date": old},
+                                      "tree": {"sha": "tree1"}}), ""
+            return 0, "", ""
+
+        with mock.patch.object(r, "_repush_refusal", return_value=None):
+            _, calls = self._record(r.retrigger_dead_heads, read_token=self.READER,
+                                    answer=answer)
+        writes = [c for c in calls if "-X" in c[0]]
+        self.assertEqual([w[0][w[0].index("-X") + 1] for w in writes], ["POST", "PATCH"])
+        for argv, token, _ in writes:
+            self.assertEqual(token, self.APP, argv)
+        reads = [c for c in calls if "-X" not in c[0]]
+        self.assertEqual(len(reads), 3)
+        for argv, token, _ in reads:
+            self.assertEqual(token, self.READER, argv)
+
+        _, calls = self._record(lambda: r.comment_on_pr(7, "hello"),
+                                read_token=self.READER)
+        self.assertEqual([(c[0][1:3], c[1]) for c in calls],
+                         [(["pr", "comment"], self.APP)])
+
+        from types import SimpleNamespace
+        decision = SimpleNamespace(reason="behind", main_sha="cafef00d1234")
+        _, calls = self._record(
+            lambda: r._refresh_one_merge_ref({"number": 7, "headRefOid": "deadbeef1234"},
+                                             decision),
+            read_token=self.READER, answer=lambda argv: (1, "", "refused"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("pulls/7/update-branch", " ".join(calls[0][0]))
+        self.assertEqual(calls[0][1], self.APP)
+
+    # -- the syntax-tree pins ------------------------------------------------- #
+
+    def test_no_gh_read_in_reconcile_outside_the_named_list(self):
+        strays = [
+            f"{fn} (line {line}): gh({', '.join(repr(a) for a in args[:3])}, …)"
+            for fn, line, args in _calls_by_function("gh")
+            if _is_read(args) and fn not in READS_LEFT_ON_THE_MAIN_BOT
+        ]
+        self.assertEqual(
+            strays, [],
+            "a silent read in scripts/reconcile.py goes out on the main bot — "
+            "make it through `_gh_as_reader()`, or name it in "
+            "READS_LEFT_ON_THE_MAIN_BOT with the permission the pool lacks")
+
+    def test_the_named_list_is_short_and_every_entry_says_why(self):
+        self.assertLessEqual(len(READS_LEFT_ON_THE_MAIN_BOT), 5)
+        for fn, reason in READS_LEFT_ON_THE_MAIN_BOT.items():
+            with self.subTest(function=fn):
+                self.assertTrue(reason.strip(), f"{fn} is left on the main bot "
+                                "with no permission named")
+
+    def test_the_classifier_tells_reads_from_writes(self):
+        self.assertTrue(_is_read(["api", "repos/x/compare/a...b"]))
+        self.assertTrue(_is_read(["api", "--paginate", None]))
+        self.assertTrue(_is_read(["pr", "list", "--repo", None]))
+        self.assertTrue(_is_read(["pr", "view", None, "--json", "x"]))
+        for flag in sorted(_WRITE_FLAGS):
+            self.assertFalse(_is_read(["api", flag, "x"]), flag)
+        self.assertFalse(_is_read(["pr", "comment", None]))
+        self.assertFalse(_is_read([None]))
+
+    def test_every_named_read_goes_through_the_reader_seam(self):
+        found: dict[str, int] = {}
+        for fn, _, args in _calls_by_function("_gh_as_reader"):
+            if _is_read(args):
+                found[fn] = found.get(fn, 0) + 1
+        for fn, count in MOVED_SILENT_READS.items():
+            with self.subTest(function=fn):
+                self.assertEqual(found.get(fn, 0), count)
+        self.assertEqual(sum(MOVED_SILENT_READS.values()), 34)
+
+    def test_the_writes_named_by_the_card_are_still_gh(self):
+        writes = {fn for fn, _, args in _calls_by_function("gh")
+                  if args[:1] == ["api"] and not _is_read(args)}
+        self.assertIn("retrigger_dead_heads", writes)
+        comments = [fn for fn, _, args in _calls_by_function("gh")
+                    if args[:2] == ["pr", "comment"]]
+        self.assertIn("comment_on_pr", comments)
 
 
 class FixPoolIsUngatedOnPurposeTest(unittest.TestCase):
