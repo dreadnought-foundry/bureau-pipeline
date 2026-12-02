@@ -364,7 +364,7 @@ def test_linear_lane_history_selects_exactly_the_doors_lane_history():
     [sent] = _sent_by(door_reads.linear_lane_history, ["DRE-1"], first=20)
     assert _node_selection(sent) == bureau_read.LANE_HISTORY_FIELDS
     assert "history(first: 20)" in sent
-    assert re.search(r"issues\(first: %d, includeArchived: true," % door_reads.CARDS_PER_REQUEST,
+    assert re.search(r"issues\(first: %d, includeArchived: true," % door_reads._history_batch(20),
                      sent)
     assert re.search(r"number:\s*\{in:\s*\$numbers\}", sent)
 

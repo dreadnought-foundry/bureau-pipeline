@@ -584,6 +584,69 @@ def test_linear_lane_history_reads_fifty_cards_in_one_request(family_linear):
     assert all(len(n["history"]["nodes"]) == 1 for n in got)
 
 
+#: The yardstick `reconcile.EPIC_RECORD_PAGE`'s own comment names:
+#: `backlog_children`, 100 cards × a 50-comment window, live since DRE-2929 —
+#: the one heavy query this repo KNOWS Linear answers.
+KNOWN_ANSWERED_WEIGHT = 100 * 50
+
+
+def _history_weight(query: str) -> int:
+    """The nodes one sent history request could return, off the query's OWN
+    `first:`/`last:` numbers — never restated, so a connection widened later
+    raises it here: the `issues` page times what each card nests under it."""
+    pages = [int(n) for n in re.findall(r"\b(?:first|last):\s*(\d+)", query)]
+    assert len(pages) >= 2, query
+    return pages[0] * sum(pages[1:])
+
+
+@pytest.mark.parametrize("first", [1, 50, bureau_read.LANE_HISTORY_FIRST_MAX])
+def test_a_lane_history_request_weighs_no_more_than_the_query_linear_answers(first,
+                                                                            family_linear):
+    """Linear prices a request on the nodes it could return, so the batch is
+    sized off `first`; the door's whole 50 at the deepest `first` it takes
+    stays inside the weight Linear is known to answer, and every card asked
+    is still answered, in the order asked."""
+    fifty = [f"DRE-{n}" for n in range(149, 99, -1)]
+    for ident in fifty:
+        family_linear.world[ident] = card(ident, "Queued")
+        family_linear.history[ident] = [entry("2026-10-01T00:00:00.000Z", "Queued")]
+    got = door_reads.linear_lane_history(fifty, first=first)
+    reads = family_linear.history_reads()
+    assert reads
+    for query, _variables in reads:
+        assert f"history(first: {first})" in query
+        assert _history_weight(query) <= KNOWN_ANSWERED_WEIGHT, (
+            f"one request could return {_history_weight(query)} nodes, over the "
+            f"{KNOWN_ANSWERED_WEIGHT} backlog_children is known to be answered at")
+    assert sorted(n for _q, v in reads for n in v["numbers"]) == list(range(100, 150))
+    assert [n["identifier"] for n in got] == fifty
+
+
+def test_a_deep_lane_history_of_fifty_cards_is_three_requests(family_linear):
+    """At `first=250` a request carries 20 cards (20 × 250 = 5,000 nodes), so
+    the door's 50 are three requests — never one per card."""
+    fifty = [f"DRE-{n}" for n in range(100, 150)]
+    for ident in fifty:
+        family_linear.world[ident] = card(ident, "Queued")
+    door_reads.linear_lane_history(fifty, first=bureau_read.LANE_HISTORY_FIRST_MAX)
+    reads = family_linear.history_reads()
+    assert [len(v["numbers"]) for _q, v in reads] == [20, 20, 10]
+    assert all(re.search(r"issues\(first: 20,", q) for q, _v in reads)
+
+
+def test_linear_lane_history_of_no_team_card_sends_nothing_and_names_no_read(
+        family_linear, monkeypatch, capsys):
+    """The copy reads `DRE` cards only: another team's identifier is a card
+    it cannot read, so it raises without a request, and no `read-fallback:`
+    line names a Linear read that is never sent."""
+    monkeypatch.setenv("GITHUB_WORKFLOW", "Medic")
+    monkeypatch.setenv("GITHUB_JOB", "classify")
+    with pytest.raises(linear_ops.LinearError, match="OPS-1"):
+        door_reads.linear_lane_history(["OPS-1"])
+    assert family_linear.history_reads() == []
+    assert fallback_lines(capsys.readouterr().err) == []
+
+
 def test_linear_lane_history_reads_an_archived_card(family_linear):
     """`issue(id:)` answers an archived card, and the door holds one in its
     `Archived` lane; Linear's `issues` leaves one out unless asked."""
