@@ -2913,6 +2913,26 @@ HAND_WORK_AGE_CONFIG = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "config", "hand-work-age.json")
 
+#: Where `flag_stranded`'s standing-card line says the list was read.
+_STANDING_SOURCE = "config/hand-work-age.json `standing`"
+
+
+def _standing_cards() -> frozenset[str]:
+    """The declared standing cards, read from `HAND_WORK_AGE_CONFIG` on every
+    call, as `_hand_work_age` reads it (DRE-9600). A list that cannot be read
+    is said once on stderr and skips nothing: the watchdog judges every card
+    as it did before the list existed, and the sweep's failure lists gain
+    nothing from it."""
+    try:
+        with open(HAND_WORK_AGE_CONFIG, encoding="utf-8") as fh:
+            rule = json.load(fh)
+        return frozenset(s["card"] for s in rule["standing"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"watchdog: the standing list ({_STANDING_SOURCE}) could not be read "
+              f"({e!r}) — no card is skipped as standing on this pass",
+              file=sys.stderr)
+        return frozenset()
+
 
 def placed_row(kind: str, group: str, ident: str) -> dict | None:
     """The row of `config/hold-placements.json` that places `group` of `kind`
@@ -3510,6 +3530,16 @@ def flag_stranded() -> set[str]:
     label suppresses this watchdog and nothing else — the PR-level backstops
     further down key on the pull request, not on card labels.
 
+    Nor to a STANDING card (DRE-9600): one named in
+    `config/hand-work-age.json`'s `standing` list only receives posts and is
+    never built, so it is skipped before either class is judged, in every lane
+    this walks — no comment, no label, no stamp, no move to Triage — with one
+    `watchdog:` line saying it is a standing card and no run is expected. The
+    list is read from the file on every pass (`_standing_cards`), never written
+    here; an unreadable list skips nothing and says so on stderr. On
+    2026-12-01 the no-run class held the weekly parts list (DRE-9421) under a
+    stamp that lifts on a run starting, which no run ever would.
+
     A card with ANY receipt started a run once (live or dead) and is never
     flagged by EITHER class: started-then-died is the dead-run requeue's
     case, and a stale-pinned sweep computes routable=False for a repo it
@@ -3558,6 +3588,7 @@ def flag_stranded() -> set[str]:
     live_fetched = False  # one canonical-snapshot read per sweep, and only if needed
     judged: list[tuple[str, str | None, str | None]] = []
     hand_work: dict[str, dict] = {}
+    standing = _standing_cards()
     for card in _watchdog_cards():
         ident, state = card["identifier"], card["state"]["name"]
         if state == "Planning":
@@ -3583,6 +3614,17 @@ def flag_stranded() -> set[str]:
             continue
         if automation_card(card):
             continue  # filed by automation — no run is coming, and it is no person's (DRE-6225)
+        if ident in standing:
+            # DRE-9600: a standing card only receives posts and is never
+            # built, so neither class applies — the hold DRE-9421 was given
+            # lifted on a run starting, and no run may ever start on it.
+            print(
+                f"watchdog: {ident} is a standing card ({_STANDING_SOURCE}) — "
+                "it only receives posts and is never built, so no run is "
+                "expected and neither a missing run receipt nor an off-rail "
+                "repo is a strand here"
+            )
+            continue
         slug = card_repo(card)
         routable = slug is not None and slug in validate_card.VALID_SLUGS
         if routable and slug != REPO_SLUG:
