@@ -113,7 +113,7 @@ class TestTheAnswersByStatus:
         assert "claude-haiku-4-5-20251001" in err[0]
         assert "404" in err[0]
 
-    @pytest.mark.parametrize("status", [302, 418])
+    @pytest.mark.parametrize("status", [302, 402, 418])
     def test_any_other_status_is_unknown(self, status):
         assert _probe(OAUTH_ENV, _Wire(status)) == "unknown"
 
@@ -429,7 +429,7 @@ class TestAPassWithNoBuildNeverProbes:
         probe = _Probe("healthy", 200)
 
         def spy(env):
-            seen.append(env)
+            seen.append(dict(env))  # read while the patched env stands
             return probe(env)
 
         with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}):

@@ -372,6 +372,13 @@ jobs:
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
           BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          # The repo's Claude sign-in, for the promotion pass's probe alone
+          # (DRE-9341): one `max_tokens` 1 call, only when a build is about to
+          # be promoted, and no build is promoted while Anthropic refuses it.
+          # This step only — the same expression the build's agent step and
+          # its guard read, so a repo that builds on the API key hands the
+          # probe an empty token, which holds nothing.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           # Every `read-fallback:` and `read-door:` line this step's process
           # prints is copied here too (DRE-9168), and so is every line of the
           # five phases after it, which set the same path. The job's last step

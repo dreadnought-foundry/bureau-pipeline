@@ -314,6 +314,12 @@
       "when": "every full reconcile pass since DRE-9492, on stdout in the sweep step's log: one line per card in Planning the restart pass leaves alone, naming the card and why (a one-off, another repo's or no repo: label, needs-human or hand-built, routed PARKED, a limit death, with the critics, a thread or plan runs that could not be read, a run still going or finished well, too young, or already restarted once with the backstop that owns it), one line per plan run it restarts (`re-ran its failed jobs once` or `dispatched a fresh plan run once`), refused or failed restarts, and one summary line: `restarted <k> plan run(s)` or `nothing restarted`, with the count of cards in Planning read and how many of them are this repo's. A fault in the pass prints `plan-restart: skipped this pass` on stderr"
     },
     {
+      "tag": "sign-in-hold:",
+      "printed_by": "scripts/sign_in_health.py",
+      "constant": "TAG",
+      "when": "every full reconcile pass since DRE-9341, one line on stdout in the sweep step's log, printed by `reconcile.py`'s promotion pass from `sign_in_health.py`'s builders: `sign-in-hold: <repo-slug> \u2014 Claude sign-in refused (HTTP <status>) \u2014 no build promoted this pass` when the probe was refused and no FLEET card moved; `sign-in-hold: <repo-slug> \u2014 none (<healthy|unknown>)` when it was asked and held nothing; or `sign-in-hold: <repo-slug> \u2014 none (not probed: no build to promote)` on a pass that had no FLEET card to move and so asked nothing. A probe whose model answers 404 also prints one `WARNING: sign-in probe model <model> answered HTTP 404` line on stderr. The `--promote-only` passes (`linear-sync.yml`, `plan.yml`) print it too, and hold no sign-in token, so a FLEET card they move reads `none (unknown)` with no probe sent: the build's own guard (DRE-9415) is what stops that build"
+    },
+    {
       "tag": "read-door:",
       "printed_by": "scripts/bureau_read.py",
       "constant": null,

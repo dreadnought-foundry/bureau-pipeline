@@ -296,6 +296,7 @@ import reviewer_down  # noqa: E402
 # that module's writer. It composes no hold body and spells none of its
 # strings.
 import reviewer_environment  # noqa: E402
+import sign_in_health  # noqa: E402 — DRE-9341: no build promoted into a refused Claude sign-in
 import spoken_thread  # noqa: E402 — DRE-6414: whose voice answered the growth question
 import standing_defect_alert  # noqa: E402 — DRE-8632: a standing card defect is a console alert
 import crashed_review_alert  # noqa: E402 — DRE-8690: a review stuck at its cap is a console alert
@@ -8992,6 +8993,18 @@ def promote_ready(
     and clocks the one whose plan run is dead (`clock_planning_epics`,
     DRE-8815). Never on a `--promote-only` pass, which reads only a merge's
     dependents.
+
+    And a build is never promoted into a Claude sign-in Anthropic refuses
+    (DRE-9341). At the first FLEET card the pass has decided to move — every
+    gate above passed, the WIP cap included — the repo's sign-in is probed
+    ONCE (`sign_in_health`), and the answer stands for every later FLEET card
+    of the pass. On `refused` no FLEET card moves: each stays in Queued,
+    untouched, and the first pass whose probe is not refused promotes it. A
+    WORKBENCH, OPERATOR or `PROOF:` card is carried to Hand-work as ever —
+    nothing is dispatched for it, so nothing signs in. A pass with no FLEET
+    card to move asks no probe at all: every probe is a real call against the
+    serving account's limit, so one is spent only where a build is about to
+    be. Either way the pass says which in one `sign-in-hold:` line.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -9066,6 +9079,10 @@ def promote_ready(
     # And the cap's answer, where this pass asked it (DRE-6618) — once per
     # epic: `start`, `queue`, or None for a hold the pass left standing.
     cap_asked: dict[str, str | None] = {}
+    # The repo's Claude sign-in (DRE-9341): asked at most once per pass, at
+    # the first FLEET card about to move, as `(answer, HTTP status)`. None
+    # means the pass has not asked — and, after the loop, had no build to.
+    sign_in: tuple[str, int | None] | None = None
     # THE ORDER, and the only rule that decides it (DRE-6567): Urgent first,
     # then card number ascending within each. Every gate below decides
     # WHETHER a card goes, never in what order. By number alone, an Urgent
@@ -9670,6 +9687,19 @@ def promote_ready(
             # Left in Backlog wearing the label, like the stand-down above.
             stand(card["identifier"], HOLD_LABEL, hold.STAMP_PREFIX)
             continue
+        # The sign-in hold (DRE-9341), asked LAST and only for a card a build
+        # is dispatched at — `by_hand_note` is None for FLEET alone. Lazily,
+        # because every probe is a real call against the serving account's
+        # limit: a pass that moves no FLEET card spends none. A held card is
+        # left untouched — no comment, no stall record — because the wait
+        # clears by itself on the first pass whose probe is not refused, and
+        # the pass's one `sign-in-hold:` line below says why. `unknown` holds
+        # nothing (the probe fails open).
+        if by_hand_note is None:
+            if sign_in is None:
+                sign_in = sign_in_health.check(os.environ)
+            if sign_in[0] == sign_in_health.REFUSED:
+                continue
         try:
             # MARKS FIRST, then the move (DRE-3385). The nudge loop leaves a
             # hand-built card alone BECAUSE of the label, so a card that lands
@@ -9729,6 +9759,15 @@ def promote_ready(
             spent += 1
         if not parent:
             parentless += 1
+    # The sign-in hold's ONE line per pass (DRE-9341), every pass: held, not
+    # held with the probe's answer, or not probed because nothing would have
+    # been dispatched.
+    if sign_in is None:
+        print(sign_in_health.not_probed_line(REPO_SLUG))
+    elif sign_in[0] == sign_in_health.REFUSED:
+        print(sign_in_health.held_line(REPO_SLUG, sign_in[1]))
+    else:
+        print(sign_in_health.none_line(REPO_SLUG, sign_in[0]))
     # The parentless count is printed on EVERY sweep, zero included: the new
     # path is meant to be visible rather than inferred from a total, and "no
     # line" and "none promoted" must not render the same (DRE-2735). The
