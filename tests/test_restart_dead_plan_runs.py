@@ -67,11 +67,13 @@ def _pin_repo(monkeypatch):
     reconcile._write_failures.clear()
     reconcile._read_failures.clear()
     reconcile._ledger_unread.clear()
+    reconcile._degraded.clear()
     yield
     reconcile.reset_sweep_cards()
     reconcile._write_failures.clear()
     reconcile._read_failures.clear()
     reconcile._ledger_unread.clear()
+    reconcile._degraded.clear()
 
 
 def _iso(when: datetime) -> str:
@@ -108,10 +110,17 @@ def card(ident=EPIC, *comments, title=None, labels=(f"repo:{SLUG}",), children=1
 
 def new_card(ident="DRE-9481", *comments, **kw):
     """The production shape of a new card: no `[EPIC]` title, no children, no
-    planning-shape stamp — epic-ness is not yet known."""
+    planning-shape stamp — epic-ness is not yet known — and no `repo:` label,
+    because assigning one is what Planning does."""
     kw.setdefault("title", f"{ident} bureau-pipeline: a newly filed card")
     kw.setdefault("children", 0)
+    kw.setdefault("labels", ())
     return card(ident, *comments, **kw)
+
+
+def mine(ident, *comments, **kw):
+    """A new card that does carry this repo's label."""
+    return new_card(ident, *comments, labels=(f"repo:{SLUG}",), **kw)
 
 
 def plan(run_id=RUN, status="completed", conclusion="failure", ended=20):
@@ -143,19 +152,21 @@ class Pass:
     raise), when each entered Planning, and the Queued cards. Records every
     rerun, dispatch and comment."""
 
-    def __init__(self, cards, runs=None, entered=None, queued=(), *,
-                 rerun_error=None, fire_result=(True, ""), run_view=None):
+    def __init__(self, cards, runs=None, entered=None, *,
+                 rerun_error=None, fire_result=(True, ""), run_view=None, lanes_now=None):
         self.cards = list(cards)
         self.runs = dict(runs or {})
         self.entered = dict(entered or {})
-        self.queued = list(queued)
         self.rerun_error = rerun_error
         self.fire_result = fire_result
         self.run_view = run_view
+        self.lanes_now = dict(lanes_now or {})
         self.reruns: list[tuple] = []
         self.fired: list[tuple] = []
         self.posted: list[tuple[str, str]] = []
         self.run_reads: list[str] = []
+        self.history_reads: list[str] = []
+        self.queue_reads: list[tuple] = []
 
     # -- stubs ------------------------------------------------------------
     def active_cards(self, states=reconcile.SWEEP_STATES):
@@ -169,6 +180,7 @@ class Pass:
         return found
 
     def lane_history(self, ident, *a, **kw):
+        self.history_reads.append(ident)
         minutes = self.entered.get(ident, 20)
         return [{"createdAt": _iso(_ago(minutes)), "toState": {"name": "Planning"}},
                 {"createdAt": _iso(_ago(minutes + 60)), "toState": {"name": "Intake"}}]
@@ -190,7 +202,13 @@ class Pass:
         return self.fire_result
 
     def linear_cards(self, ids, **kw):
-        return [c for c in self.cards if c["identifier"] in ids]
+        return [{**c, "state": {"name": self.lanes_now[c["identifier"]]}}
+                if c["identifier"] in self.lanes_now else c
+                for c in self.cards if c["identifier"] in ids]
+
+    def backlog_children(self, *a, **kw):
+        self.queue_reads.append((a, kw))
+        return []
 
     def count_comments(self, ident, needle, **kw):
         bodies = [b for i, b in self.posted if i == ident]
@@ -212,7 +230,7 @@ class Pass:
             patch.object(reconcile, "active_cards", side_effect=self.active_cards),
             patch.object(reconcile, "newest_plan_run", side_effect=self.newest_plan_run),
             patch.object(reconcile, "gh_dispatch", side_effect=self.gh_dispatch),
-            patch.object(reconcile, "backlog_children", return_value=self.queued),
+            patch.object(reconcile, "backlog_children", side_effect=self.backlog_children),
             patch.object(reconcile, "_plan_actions_json", side_effect=self.plan_actions_json),
             patch.object(reconcile.plan_run, "fire", side_effect=self.fire),
             patch.object(reconcile.door_reads, "linear_cards", side_effect=self.linear_cards),
@@ -333,14 +351,14 @@ def test_a_receipt_by_either_writer_stands_the_pass_down(capsys, by):
     assert "already restarted once" in _line_for(capsys.readouterr().out, EPIC)
 
 
-def test_the_backstop_named_is_promotion_stalled_for_an_epic_with_children_queued(capsys):
-    kid = {"identifier": "DRE-9341", "state": {"name": "Queued"},
-           "parent": {"identifier": EPIC, "state": {"name": "Planning"}}}
-    p = Pass([card(EPIC, receipt())], runs={EPIC: plan()}, queued=[kid]).run()
+def test_the_backstop_named_for_an_epic_with_children_is_promotion_stalled(capsys):
+    """Named off the children the board read already carries: the Queued lane
+    is never read to word a log line."""
+    p = Pass([card(EPIC, receipt(), children=1)], runs={EPIC: plan()}).run()
     _assert_left_alone(p)
     line = _line_for(capsys.readouterr().out, EPIC)
     assert "promotion-stalled" in line, line
-    assert "Planning stall exit" not in line, line
+    assert p.queue_reads == [], p.queue_reads
 
 
 def test_the_backstop_named_is_the_stall_exit_for_a_childless_card(capsys):
@@ -350,6 +368,15 @@ def test_the_backstop_named_is_the_stall_exit_for_a_childless_card(capsys):
     line = _line_for(capsys.readouterr().out, "DRE-9481")
     assert "Planning stall exit" in line, line
     assert "promotion-stalled" not in line, line
+    assert p.queue_reads == [], p.queue_reads
+
+
+def test_a_receipt_stands_the_pass_down_before_the_lane_history_is_read(capsys):
+    """The receipt is read off the board's own comment window, so a card
+    already restarted once costs no Linear history request."""
+    p = Pass([card(EPIC, receipt())], runs={EPIC: plan()}).run()
+    _assert_left_alone(p)
+    assert p.history_reads == [], p.history_reads
 
 
 # --------------------------------------------------------------------------
@@ -362,7 +389,6 @@ def test_the_backstop_named_is_the_stall_exit_for_a_childless_card(capsys):
     ("needs-human", card(labels=(f"repo:{SLUG}", "needs-human")), plan(), "needs-human"),
     ("hand-built", card(labels=(f"repo:{SLUG}", "hand-built")), plan(), "hand-built"),
     ("another repo", card(labels=("repo:atlas",)), plan(), "atlas"),
-    ("no repo label", card(labels=()), plan(), "no repo: label"),
     ("young run", card(), plan(ended=5), "too young"),
 ])
 def test_each_is_left_alone_with_its_reason(capsys, name, board, run, words):
@@ -455,7 +481,7 @@ def test_one_unreadable_card_does_not_stop_the_others(capsys):
 def test_an_unreadable_listing_dispatches_nothing_fresh(capsys):
     """The real `newest_plan_run` over a listing that failed: every card is
     left alone, none is read as having no plan run."""
-    cards = [new_card("DRE-9611"), new_card("DRE-9612")]
+    cards = [mine("DRE-9611"), mine("DRE-9612")]
     p = Pass(cards, entered={"DRE-9611": 600, "DRE-9612": 600})
     ps = [x for x in p.patches() if getattr(x, "attribute", "") != "newest_plan_run"]
     with patch.object(reconcile, "_actions_read", return_value=(None, "rc=1: boom")):
@@ -477,7 +503,7 @@ def test_an_unreadable_listing_dispatches_nothing_fresh(capsys):
 # no plan run at all: a fresh dispatch, once
 # --------------------------------------------------------------------------
 def test_a_card_with_no_plan_run_is_dispatched_fresh_once(capsys):
-    fresh = new_card("DRE-9620")
+    fresh = mine("DRE-9620")
     p = Pass([fresh], runs={"DRE-9620": None}, entered={"DRE-9620": 30}).run()
     assert p.rerun_calls() == []
     assert len(p.fired) == 1, p.fired
@@ -493,14 +519,14 @@ def test_a_card_with_no_plan_run_is_dispatched_fresh_once(capsys):
     capsys.readouterr()
 
     reconcile.reset_sweep_cards()
-    again = Pass([new_card("DRE-9620", receipts[0])], runs={"DRE-9620": None},
+    again = Pass([mine("DRE-9620", receipts[0])], runs={"DRE-9620": None},
                  entered={"DRE-9620": 45}).run()
     _assert_left_alone(again, "DRE-9620")
     assert "already restarted once" in _line_for(capsys.readouterr().out, "DRE-9620")
 
 
 def test_a_failed_dispatch_posts_nothing_and_is_a_write_failure():
-    p = Pass([new_card("DRE-9621")], runs={"DRE-9621": None}, entered={"DRE-9621": 30},
+    p = Pass([mine("DRE-9621")], runs={"DRE-9621": None}, entered={"DRE-9621": 30},
              fire_result=(False, "dispatch DRE-9621: rc=1 403")).run()
     assert len(p.fired) == 1
     assert p.receipts() == []
@@ -521,14 +547,134 @@ def test_a_refused_rerun_on_a_run_going_again_was_restarted_elsewhere(capsys):
     assert "restarted elsewhere" in _line_for(capsys.readouterr().out, EPIC)
 
 
-def test_any_other_refused_rerun_is_a_write_failure():
-    p = Pass([card()], runs={EPIC: plan()},
-             rerun_error=reconcile.ReconcileWriteError("rc=1: HTTP 403"),
-             run_view={"id": int(RUN), "status": "completed", "conclusion": "failure"}).run()
+REFUSED = reconcile.ReconcileWriteError("rc=1: HTTP 403: this run cannot be retried")
+STILL_DEAD = {"id": int(RUN), "status": "completed", "conclusion": "failure"}
+
+
+def _assert_restarted_fresh_in_place_of(p: Pass, ident: str, run_id: str = RUN):
+    assert len(p.rerun_calls()) == 1, p.reruns
+    assert len(p.fired) == 1, p.fired
+    sent, repo, kw = p.fired[0]
+    assert sent["identifier"] == ident and repo == REPO
+    assert kw["event"] == plan_run.PLAN_EVENT
+    assert kw["trigger_state"] == review_rerun.TRIGGER_STATE_PLANNING
+    receipts = p.receipts(ident)
+    assert len(receipts) == 1, p.posted
+    assert receipts[0].split("\n", 1)[0] == (
+        f"🔁 plan-run-restarted: {ident} [run {run_id}] by=sweep cause=dead-plan-run")
+    assert ident in reconcile._plan_restarted
+    assert reconcile._write_failures == []
+
+
+def test_a_refused_rerun_is_answered_by_one_fresh_dispatch_in_its_place(capsys):
+    """A run GitHub will not re-run is still dead: the plan is started fresh
+    instead, under the receipt for THAT run, so no pass asks GitHub again."""
+    p = Pass([card()], runs={EPIC: plan()}, rerun_error=REFUSED, run_view=STILL_DEAD).run()
+    _assert_restarted_fresh_in_place_of(p, EPIC)
+    line = _line_for(capsys.readouterr().out, EPIC)
+    assert "refused" in line and "fresh plan run" in line, line
+
+
+def test_a_refused_rerun_is_tried_once_and_never_again_on_the_next_pass(capsys):
+    """The bound (DRE-1921: every retry at a vendor boundary is bounded). The
+    second pass over the same board finds the first pass's receipt: no second
+    rerun attempt, no dispatch, no write failure."""
+    first = Pass([card()], runs={EPIC: plan()}, rerun_error=REFUSED,
+                 run_view=STILL_DEAD).run()
+    posted = first.receipts(EPIC)
+    assert len(posted) == 1, first.posted
+    reconcile.reset_sweep_cards()
+    capsys.readouterr()
+    second = Pass([card(EPIC, posted[0])], runs={EPIC: plan()}, rerun_error=REFUSED,
+                  run_view=STILL_DEAD).run()
+    assert second.rerun_calls() == [], second.reruns
+    assert second.fired == [] and second.receipts() == []
+    assert reconcile._write_failures == []
+    assert "already restarted once" in _line_for(capsys.readouterr().out, EPIC)
+
+
+@pytest.mark.parametrize("conclusion", [
+    "startup_failure", "cancelled", "timed_out", "action_required", "stale"])
+def test_every_dead_conclusion_reaches_a_restart(capsys, conclusion):
+    """`promotion_stall.run_dead` admits every conclusion but success, neutral
+    and skipped. Whatever GitHub does with `--failed` on each, the run is
+    re-run when GitHub takes it and started fresh when it refuses."""
+    dead = plan(conclusion=conclusion)
+    assert promotion_stall.run_dead(dead)
+    taken = Pass([card()], runs={EPIC: dead}).run()
+    assert taken.rerun_calls() == [("run", "rerun", RUN, "--failed", "--repo", REPO)]
+    assert taken.fired == [] and len(taken.receipts(EPIC)) == 1
+    reconcile.reset_sweep_cards()
+    refused = Pass([card()], runs={EPIC: dead}, rerun_error=REFUSED,
+                   run_view={"id": int(RUN), "status": "completed",
+                             "conclusion": conclusion}).run()
+    _assert_restarted_fresh_in_place_of(refused, EPIC)
+
+
+def test_a_refused_rerun_on_a_card_the_sweep_already_restarted_is_not_chained(capsys):
+    """A fresh run started in place of a refused one that dies the same way
+    would be refused again; restarting fresh each time would never end, and its
+    receipts would keep the stall clock from ever running. So the fresh start
+    in place of a refused rerun is the sweep's once per card: a later refusal
+    is said, recorded as degraded rather than red, and left to the Planning
+    stall exit, which the pass's own silence lets run."""
+    earlier = receipt(EPIC, "1001")
+    p = Pass([card(EPIC, earlier)], runs={EPIC: plan()}, rerun_error=REFUSED,
+             run_view=STILL_DEAD).run()
     assert len(p.rerun_calls()) == 1
+    assert p.fired == [] and p.receipts() == []
+    assert EPIC not in reconcile._plan_restarted
+    assert reconcile._write_failures == []
+    assert any(EPIC in d for d in reconcile._degraded), reconcile._degraded
+    line = _line_for(capsys.readouterr().out, EPIC)
+    assert "Planning stall exit" in line or "promotion-stalled" in line, line
+
+
+def test_a_failed_dispatch_in_place_of_a_refused_rerun_is_a_write_failure():
+    p = Pass([card()], runs={EPIC: plan()}, rerun_error=REFUSED, run_view=STILL_DEAD,
+             fire_result=(False, f"dispatch {EPIC}: rc=1 403")).run()
+    assert len(p.fired) == 1
     assert p.receipts() == []
     assert EPIC not in reconcile._plan_restarted
-    assert any(RUN in f for f in reconcile._write_failures), reconcile._write_failures
+    assert any(EPIC in f for f in reconcile._write_failures), reconcile._write_failures
+
+
+# --------------------------------------------------------------------------
+# the lane is read again before any write
+# --------------------------------------------------------------------------
+def test_a_card_that_left_planning_since_the_board_read_is_not_rerun(capsys):
+    """The snapshot is older than the write: a card promoted out of Planning
+    earlier in the pass must not have its plan run re-run."""
+    p = Pass([card()], runs={EPIC: plan()}, lanes_now={EPIC: "Green Light"}).run()
+    _assert_left_alone(p)
+    assert "Green Light" in _line_for(capsys.readouterr().out, EPIC)
+
+
+# --------------------------------------------------------------------------
+# no `repo:` label: the whole front path (DRE-2929)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("labels", [(), ("repo:nowhere",)], ids=["unlabelled", "off-rail"])
+def test_a_card_nobody_has_labeled_is_rerun_when_its_run_is_in_this_listing(capsys, labels):
+    """An unlabelled card is everybody's (`_another_repos_card`), and a run in
+    THIS repo's plan listing naming it is evidence its plan is this repo's —
+    so its dead run is re-run here, label or no label. An off-rail slug reads
+    the same."""
+    p = Pass([card(labels=labels)], runs={EPIC: plan()}).run()
+    assert p.rerun_calls() == [("run", "rerun", RUN, "--failed", "--repo", REPO)]
+    assert len(p.receipts(EPIC)) == 1, p.posted
+    assert EPIC in reconcile._plan_restarted
+
+
+@pytest.mark.parametrize("labels", [(), ("repo:nowhere",)], ids=["unlabelled", "off-rail"])
+def test_a_card_nobody_has_labeled_with_no_run_here_is_never_dispatched(capsys, labels):
+    """With no run in this listing there is no evidence which repo plans it,
+    and every repo's sweep reads the same card: a fresh dispatch from each
+    would race. Left alone, with that reason."""
+    p = Pass([new_card("DRE-9640", labels=labels)], runs={"DRE-9640": None},
+             entered={"DRE-9640": 600}).run()
+    _assert_left_alone(p, "DRE-9640")
+    line = _line_for(capsys.readouterr().out, "DRE-9640")
+    assert "no sweep dispatches" in line, line
 
 
 # --------------------------------------------------------------------------
@@ -694,3 +840,14 @@ def test_a_whole_pass_reruns_a_limit_killed_run_exactly_once():
     assert p.rerun_calls() == [("run", "rerun", RUN, "--failed", "--repo", REPO)]
     assert p.receipts() == []
     assert EPIC in reconcile._limit_recovered
+
+
+def test_the_planning_lane_contract_names_the_same_pass_restart_skip():
+    """The stall exit's skip for a card restarted this pass is a clause of
+    Planning's exit, beside the limit recovery's, so the contract the guard,
+    the sweep and the harness read says it too."""
+    doc = json.loads((ROOT / "config" / "lane-contract.json").read_text())
+    planning = next(lane for lane in doc["lanes"] if lane["name"] == "Planning")
+    text = planning["clauses"]["exit"]["text"]
+    assert "DRE-9492" in text, text[-600:]
+    assert "plan-run-restarted" in text, text[-600:]
