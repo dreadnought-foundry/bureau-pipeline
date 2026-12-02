@@ -20,7 +20,11 @@ nothing either decides. These pin `proof_overdue.DoorReads`:
 * every door request sends `X-Bureau-Max-Age: 900` (`60` for the once-a-day
   re-check) and prints its `read-door: read decision=…` line;
 * the once-a-day check reads the thread it already holds first;
-* in modes `off` and `shadow` both scripts make exactly today's reads.
+* in modes `off` and `shadow` both scripts make exactly today's reads, and
+  the door is asked only for the console's open alerts, which have no Linear
+  copy (DRE-9581);
+* the door's `/alerts` answer, through `bureau_read.open_alerts`, is what the
+  sweep resolves the repo's older overdue-proof alerts off (DRE-9581).
 
 Every fallback here stubs the `LinearReads` method fallen back to and asserts
 it was called, never the Linear request it makes (DRE-8898 may put the door
@@ -281,6 +285,9 @@ def writes(monkeypatch):
 def door_at(monkeypatch, *cards, mode="on"):
     world = {c["identifier"]: c for c in cards}
     with FakeIssuer() as issuer, FakeDoor(world, repository=REPOSITORY) as door:
+        # A whole, empty answer: no open alert, and no failed read to turn
+        # the door off for the rest of the process (DRE-9581).
+        door.alerts = []
         for key, value in door_env(door_url=door.url, issuer=issuer, mode=mode,
                                    repository=REPOSITORY).items():
             monkeypatch.setenv(key, value)
@@ -296,8 +303,9 @@ def run_sweep(*, gh=None, live=False):
 
 #: The console's open alerts, which the sweep reads once a pass to leave at
 #: most one overdue-proof alert open (DRE-9581). They have no Linear copy, so
-#: `bureau_read.open_alerts` asks whatever `BUREAU_READ` says; it is pinned in
-#: tests/test_proof_overdue_sweep.py, and these tests count the card reads.
+#: `bureau_read.open_alerts` asks whatever `BUREAU_READ` says. The rule is
+#: pinned in tests/test_proof_overdue_sweep.py and the door's answer below;
+#: the other tests here count the card reads.
 ALERTS = bureau_read.PATH_PREFIX + bureau_read.OPEN_ALERTS_PATH
 
 
@@ -644,7 +652,7 @@ def test_the_action_step_makes_todays_decision_off_the_door(monkeypatch, linear,
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
-def test_off_and_shadow_make_todays_reads_and_ask_the_door_nothing(
+def test_off_and_shadow_make_todays_reads_and_ask_the_door_only_for_the_open_alerts(
         monkeypatch, linear, fallback, writes, mode):
     world = {c["identifier"]: c for c in (ran("DRE-101"), proof("DRE-6008", "Hand-work"))}
     world["DRE-6008"] = _act_card()
@@ -664,3 +672,29 @@ def test_off_and_shadow_make_todays_reads_and_ask_the_door_nothing(
     assert set(linear.kinds()) == {"all-proofs"}, linear.reads
     assert sorted(writes["records"]) == ["DRE-101", "DRE-6008"]
     assert len(fired) == 1
+
+
+# --------------------------------------------------------------------------- #
+# the open alerts, off the door (DRE-9581)                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _alert_row(key: str) -> dict:
+    """One open alert as the door's `/alerts` serves it."""
+    return {"kind": f"pipeline_notice:{key}", "severity": "WARN", "title": key,
+            "raised_at": "2026-11-02T17:00:00Z", "card": None}
+
+
+def test_the_doors_open_alerts_resolve_the_repos_older_keys_and_no_other_repos(
+        monkeypatch, linear, writes):
+    today = sweep_mod.note_key(SLUG, DAY)
+    older = [sweep_mod.note_key(SLUG, "2026-10-30"), sweep_mod.note_key(SLUG, "2026-10-31")]
+    other = sweep_mod.note_key("portico", "2026-10-30")
+    with door_at(monkeypatch, ran("DRE-101")) as door:
+        door.alerts = [_alert_row(k) for k in (older[1], today, other, older[0])]
+        status, out = run_sweep(live=True)
+    assert status == 0, out
+    assert writes["raised"] == [today]
+    assert writes["resolved"] == older
+    assert len(door.asked(bureau_read.OPEN_ALERTS_PATH)) == 1
+    assert "not checked" not in out, out

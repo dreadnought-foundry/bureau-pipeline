@@ -408,6 +408,8 @@ PORTICO_DAYS = ("2026-11-05", "2026-11-08", "2026-11-10", "2026-11-12", "2026-11
                 "2026-11-29", "2026-12-02")
 AGENT_BUREAU_DAYS = ("2026-11-05", "2026-11-12", "2026-11-27", "2026-11-30", "2026-12-01")
 RATE_LIMITED = RuntimeError("gh: API rate limit exceeded for installation ID 1")
+#: A read refused for anything but the rate limit: red, and still not read.
+REFUSED = RuntimeError("HTTP 403: Resource not accessible by integration")
 
 
 def _keys(slug, days):
@@ -479,6 +481,58 @@ class OneOpenAlertTest(unittest.TestCase):
         self.assertEqual(sorted(_keys("agent-bureau", days[:-1])), sorted(world.resolved))
         self.assertEqual({"proof_overdue:agent-bureau:2026-11-30"}, world.open_keys)
         self.assertIn("proof-overdue: proof_overdue:agent-bureau:2026-11-30 left open — "
+                      "1 card(s) not read", _lines(out))
+
+    def test_a_pass_that_could_read_no_card_keeps_todays_alert_and_resolves_the_older(self):
+        # An unread card is not an absent one, whatever refused the read
+        # (standards/console-honesty.md): a 403 on every card leaves the
+        # morning's live alert standing and closes only the older copies.
+        world = World({"DRE-7934": ("In Review", _diag("DRE-7934", age=40.0)),
+                       "DRE-8101": ("In Review", _diag("DRE-8101", age=15.0)),
+                       "DRE-8800": ("In Review", _diag("DRE-8800", age=9.0))},
+                      slug="portico")
+        world.run(DEC_2)
+        self.assertEqual({"proof_overdue:portico:2026-12-02"}, world.open_keys)
+        world.open_keys |= _keys("portico", ("2026-11-28", "2026-11-29"))
+        for card in world.cards:
+            world.cards[card] = ("In Review", REFUSED)
+        world.resolved.clear()
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual(sorted(_keys("portico", ("2026-11-28", "2026-11-29"))),
+                         sorted(world.resolved))
+        self.assertEqual({"proof_overdue:portico:2026-12-02"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:portico:2026-12-02 left open — "
+                      "3 card(s) not read", _lines(out))
+
+    def test_nothing_overdue_and_a_card_refused_keeps_the_newest_and_resolves_the_older(self):
+        days = ("2026-11-05", "2026-11-27", "2026-11-30")
+        world = World({"DRE-6008": ("In Review", None),
+                       "DRE-9000": ("In Review", REFUSED)}, slug="agent-bureau")
+        world.open_keys |= _keys("agent-bureau", days)
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual([], world.raised)
+        self.assertEqual(sorted(_keys("agent-bureau", days[:-1])), sorted(world.resolved))
+        self.assertEqual({"proof_overdue:agent-bureau:2026-11-30"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:agent-bureau:2026-11-30 left open — "
+                      "1 card(s) not read", _lines(out))
+        # The rate-limit wording stays the rate limit's: a refused card is
+        # named on its own line, not in the note's `not read (rate limit)`.
+        note = next(line for line in _lines(out) if line.startswith("proof-overdue: note"))
+        self.assertNotIn("DRE-9000", note)
+
+    def test_unreadable_open_alerts_and_a_card_refused_resolve_nothing(self):
+        world = World({"DRE-7934": ("In Review", None),
+                       "DRE-8101": ("In Review", REFUSED)}, slug="portico",
+                      alerts_error=bureau_read.ReadUnknown(
+                          "unavailable", "the door answered 503", unavailable=True))
+        world.open_keys |= {"proof_overdue:portico:2026-12-01"}
+        status, out = world.run(DEC_2)
+        self.assertEqual(1, status, out)
+        self.assertEqual([], world.resolved)
+        self.assertEqual({"proof_overdue:portico:2026-12-01"}, world.open_keys)
+        self.assertIn("proof-overdue: proof_overdue:portico:2026-12-01 left open — "
                       "1 card(s) not read", _lines(out))
 
     def test_unreadable_open_alerts_resolve_at_most_yesterdays_key(self):
