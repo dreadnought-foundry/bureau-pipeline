@@ -1068,14 +1068,25 @@ class _Routes:
     open pull requests, their files, and the contents API's blob sha."""
 
     def __init__(self, *, head=BEFORE, prs=((4242,)), files=None, blob=BLOB,
-                 fail=()):
+                 fail=(), compared=None):
         self.head, self.prs, self.blob, self.fail = head, prs, blob, set(fail)
         self.files = [added(DOCS_RECORD)] if files is None else files
+        #: The branch's compare over `main` (DRE-9598): `(status, filename)`.
+        self.compared = (("added", DOCS_RECORD),) if compared is None else compared
         self.calls = []
 
     def __call__(self, args):
         self.calls.append(list(args))
         joined = " ".join(args)
+        if list(args) == ["api", f"repos/{REPO}"]:
+            if "repo" in self.fail:
+                raise RuntimeError("HTTP 502")
+            return json.dumps({"full_name": REPO, "default_branch": "main"})
+        if list(args) == ["api", f"repos/{REPO}/compare/main...{BRANCH}"]:
+            if "compare" in self.fail:
+                raise RuntimeError("HTTP 502")
+            return json.dumps({"files": [{"filename": f, "status": s}
+                                         for s, f in self.compared]})
         if f"git/ref/heads/{BRANCH}" in joined:
             if self.head is None or "ref" in self.fail:
                 raise RuntimeError("Not Found (HTTP 404)")
@@ -1112,13 +1123,29 @@ class TestRecordBlob:
         assert before.commit != after.commit
         assert (before.path, before.sha) == (after.path, after.sha)
 
-    def test_with_no_open_pull_request_the_cards_files_line_names_the_record(self):
+    def test_with_no_open_pull_request_the_record_is_what_the_branch_adds(self):
+        """DRE-9598: the card's `**Files:**` line is no longer read — a line
+        naming another file finds the record the branch adds all the same."""
         description = ("Observe the desk reply.\n\n"
-                       f"**Files:** `{DOCS_RECORD}`, `scripts/desk.py`\n\n"
+                       "**Files:** `docs/another.md`, `scripts/desk.py`\n\n"
                        "## Acceptance criteria\n")
-        gh = _Routes(prs=())
+        gh = _Routes(prs=(), compared=(("modified", "docs/README.md"),
+                                       ("added", "docs/evidence/desk.png"),
+                                       ("added", DOCS_RECORD)))
         blob, why = proof_record.record_blob(REPO, CARD, description, gh=gh)
         assert blob == proof_record.Blob(DOCS_RECORD, BLOB, BEFORE), why
+        assert ["api", f"repos/{REPO}/compare/main...{BRANCH}"] in gh.calls
+
+    def test_a_branch_adding_no_single_record_is_no_baseline_and_says_why(self):
+        for compared in ((), (("added", DOCS_RECORD), ("added", "docs/two.md"))):
+            blob, why = proof_record.record_blob(REPO, CARD, gh=_Routes(prs=(),
+                                                                       compared=compared))
+            assert blob is None and why, compared
+
+    def test_a_refused_compare_is_no_baseline(self):
+        for step in ("repo", "compare"):
+            blob, why = proof_record.record_blob(REPO, CARD, gh=_Routes(prs=(), fail={step}))
+            assert blob is None and "502" in why, step
 
     def test_a_first_run_has_no_branch_and_no_baseline(self):
         gh = _Routes(head=None)
@@ -1130,7 +1157,7 @@ class TestRecordBlob:
         assert proof_record.record_blob(REPO, CARD, gh=_Routes(blob=None))[0] is None
         assert proof_record.record_blob(REPO, CARD, gh=_Routes(files=[]))[0] is None
         assert proof_record.record_blob(REPO, CARD, "no files line\n",
-                                        gh=_Routes(prs=()))[0] is None
+                                        gh=_Routes(prs=(), compared=()))[0] is None
 
     def test_a_read_that_fails_is_no_baseline_and_says_why(self):
         for step in ("list", "contents"):
@@ -1145,3 +1172,69 @@ class TestRecordBlob:
         assert proof_record.main(["blob", "--repo", REPO, "--card", CARD]) == 0
         out = capsys.readouterr()
         assert out.out == "" and "no baseline" in out.err
+
+
+# --------------------------------------------------------------------------
+# The record found from what its branch adds (DRE-9598)
+# --------------------------------------------------------------------------
+class TestBranchRecord:
+    """`branch_record` over GitHub's compare: the one `.md` the branch ADDS
+    under `RECORD_DIRS`, by `find_record`'s rule."""
+
+    def test_one_added_record_is_the_path(self):
+        gh = _Routes(prs=(), compared=(("modified", "docs/README.md"), ("added", DOCS_RECORD),
+                                      ("added", "docs/evidence/a.png")))
+        found = proof_record.branch_record(REPO, BRANCH, gh)
+        assert found == proof_record.BranchRecord(DOCS_RECORD, (DOCS_RECORD,), None)
+        assert [c[1] for c in gh.calls] == [f"repos/{REPO}", f"repos/{REPO}/compare/main...{BRANCH}"]
+
+    def test_none_or_two_added_is_no_path_with_every_added_in_path_order(self):
+        none = proof_record.branch_record(REPO, BRANCH, _Routes(compared=(
+            ("modified", DOCS_RECORD), ("added", "scripts/x.md"), ("removed", "docs/old.md"))))
+        assert (none.path, none.added) == (None, ())
+        assert none.why == proof_record.find_record(
+            [{"path": DOCS_RECORD, "changeType": "MODIFIED"},
+             {"path": "scripts/x.md", "changeType": "ADDED"},
+             {"path": "docs/old.md", "changeType": "DELETED"}])[1].replace(
+                 "the pull request", "the branch")
+        two = proof_record.branch_record(REPO, BRANCH, _Routes(compared=(
+            ("added", "docs/z.md"), ("added", "architecture/a.md"))))
+        assert (two.path, two.added) == (None, ("architecture/a.md", "docs/z.md"))
+        assert "2 records" in two.why
+
+    def test_a_refused_read_raises(self):
+        for step in ("repo", "compare"):
+            with pytest.raises(RuntimeError):
+                proof_record.branch_record(REPO, BRANCH, _Routes(fail={step}))
+
+    def test_an_answer_that_is_not_a_compare_raises(self):
+        def gh(args):
+            if args == ["api", f"repos/{REPO}"]:
+                return json.dumps({"default_branch": "main"})
+            return json.dumps({"files": "not a list"})
+        with pytest.raises(RuntimeError):
+            proof_record.branch_record(REPO, BRANCH, gh)
+
+
+class TestDre8312:
+    """DRE-8312's record: no `**Files:**` line, a branch adding one record
+    and its evidence images. `main` printed `proof_record: no baseline`."""
+
+    def _left(self):
+        from test_proof_record_left_on_branch import DRE_8312, BranchGitHub
+        return DRE_8312, BranchGitHub(DRE_8312)
+
+    def test_record_blob_with_no_description_finds_the_record(self):
+        left, gh = self._left()
+        blob, why = proof_record.record_blob(REPO, left.card, gh=gh.cli)
+        assert blob == proof_record.Blob(left.record, f"blob{gh.head[:7]}", gh.head), why
+
+    def test_the_blob_cli_with_no_card_description_prints_path_sha_and_commit(
+            self, monkeypatch, capsys):
+        left, gh = self._left()
+        monkeypatch.delenv("CARD_DESCRIPTION", raising=False)
+        monkeypatch.setattr(proof_record, "_gh", gh.cli)
+        assert proof_record.main(["blob", "--repo", REPO, "--card", left.card]) == 0
+        out = capsys.readouterr()
+        assert out.out == f"{left.record}\tblob{gh.head[:7]}\t{gh.head}\n", out.err
+        assert "no baseline" not in out.err
