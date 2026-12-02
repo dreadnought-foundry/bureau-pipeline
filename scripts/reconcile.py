@@ -9691,14 +9691,20 @@ def promote_ready(
         # is dispatched at — `by_hand_note` is None for FLEET alone. Lazily,
         # because every probe is a real call against the serving account's
         # limit: a pass that moves no FLEET card spends none. A held card is
-        # left untouched — no comment, no stall record — because the wait
-        # clears by itself on the first pass whose probe is not refused, and
-        # the pass's one `sign-in-hold:` line below says why. `unknown` holds
-        # nothing (the probe fails open).
+        # left untouched on the board — no comment, no stall record — because
+        # the wait clears by itself on the first pass whose probe is not
+        # refused; the log names it (DRE-2918), and the pass's one
+        # `sign-in-hold:` line below says why. `unknown` holds nothing (the
+        # probe fails open).
         if by_hand_note is None:
             if sign_in is None:
                 sign_in = sign_in_health.check(os.environ)
             if sign_in[0] == sign_in_health.REFUSED:
+                print(
+                    f"promotion: {card['identifier']} is held — this repo's "
+                    f"Claude sign-in is refused (HTTP {sign_in[1]}), so no build "
+                    "is promoted this pass — skipping"
+                )
                 continue
         try:
             # MARKS FIRST, then the move (DRE-3385). The nudge loop leaves a
