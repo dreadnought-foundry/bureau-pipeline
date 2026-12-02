@@ -60,13 +60,15 @@ repo's alert is never touched. Then:
   what is overdue and names the cards not read;
 * a pass with N at 0 that read every card raises nothing and resolves every
   open one, today's included;
-* a pass with N at 0 that skipped a card — or whose raise of today's alert
-  did not land — leaves the newest open one, printing
+* a pass with N at 0 that did not read every card — one skipped for the
+  rate limit, or one whose read failed for any other reason — or whose raise
+  of today's alert did not land, leaves the newest open one, printing
   `<key> left open — <why>`, and resolves the older ones: the card it was
-  raised for may still be overdue (`standards/console-honesty.md`);
+  raised for may still be overdue, and an unread card is not an absent one
+  (`standards/console-honesty.md`);
 * when the open alerts cannot be read it falls back to the rule before
   DRE-9581: it prints one line saying the older alerts were not checked, and
-  resolves the key of the day before when no card was skipped. An unread
+  resolves the key of the day before when every card was read. An unread
   answer resolves nothing else.
 
 Each resolve goes through `pipeline_notice.resolve_notice` with no recovery
@@ -108,7 +110,8 @@ text — is named as skipped on its own line and read on the next pass, the way
 the main sweep records a throttled read as degraded. No retry: an empty hourly
 bucket does not refill in the minute a retry waits, and the next pass is the
 retry. The note names it as not read, and on a day nothing read is overdue
-the newest open alert stays open.
+the newest open alert stays open — as it does for a card whose read failed
+for any other reason, which is named on its own line and turns the step red.
 
 A repo that is not a key of `config/repo-map.json` is not red either
 (DRE-8709): a new repo runs Reconcile before its routing pull request merges,
@@ -332,7 +335,7 @@ def _tell(d, day: str, live: bool, reads=None) -> str | None:
     return None
 
 
-def open_keys(answer: dict, slug: str) -> list[str]:
+def _open_keys(answer: dict, slug: str) -> list[str]:
     """This repo's open overdue-proof keys in `bureau_read.open_alerts()`'s
     answer, the oldest day first. The whole slug between the two colons must
     match, so `portico` never takes a `portico-sandbox` key."""
@@ -358,9 +361,10 @@ def _resolve(keys, live: bool) -> None:
 
 
 def _alert(slug: str, day: str, note: str, count: int, live: bool,
-           skipped=()) -> str | None:
+           unread=()) -> str | None:
     """Raise the day's alert when anything is overdue, then leave at most
-    one of the repo's overdue-proof alerts open; the failure, or None."""
+    one of the repo's overdue-proof alerts open; the failure, or None.
+    `unread` is every card this pass did not read, whatever refused it."""
     key = note_key(slug, day)
     failure, raised = None, bool(count)
     if count and not live:
@@ -376,24 +380,24 @@ def _alert(slug: str, day: str, note: str, count: int, live: bool,
             failure = f"the alert {key} was not raised"
             raised = False
     try:
-        found = open_keys(bureau_read.open_alerts(), slug)
+        found = _open_keys(bureau_read.open_alerts(), slug)
     except Exception as error:  # noqa: BLE001 — unread resolves nothing but the old rule's
         previous = note_key(slug, previous_day(day))
         print(f"{TAG} the console's open alerts could not be read — {_why(error)} — "
               f"alerts of {slug} older than {previous} not checked")
-        if skipped:
-            print(f"{TAG} {previous} left open — {len(skipped)} card(s) not read")
+        if unread:
+            print(f"{TAG} {previous} left open — {len(unread)} card(s) not read")
         else:
             _resolve([previous], live)
         return failure
     if raised:
         # Today's alert says what is overdue and names any card not read.
         _resolve([k for k in found if k != key], live)
-    elif not skipped and not count:
+    elif not unread and not count:
         _resolve(found, live)
     else:
         # Nothing said today: the newest open one may still be true.
-        why = (f"{len(skipped)} card(s) not read" if not count
+        why = (f"{len(unread)} card(s) not read" if not count
                else "today's alert was not raised")
         if found:
             print(f"{TAG} {found[-1]} left open — {why}")
@@ -418,7 +422,9 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         print(f"{TAG} the open PROOF cards of {slug} could not be read — {_why(error)}")
         print(spent_line(reads.count))
         return 1
-    failures, overdue, skipped = [], [], []
+    # `skipped` is named in the note as the rate limit's; `unread` is every
+    # card not read, for any reason, which the alert rule keys on.
+    failures, overdue, skipped, unread = [], [], [], []
     for card in cards:
         # Named before it is read, so a sweep cut in the middle of this
         # card's read says which card it was (DRE-9470).
@@ -431,9 +437,11 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
                 print(f"{TAG} {card} · skipped — GitHub refused the read for its rate "
                       "limit; it is read on the next pass")
                 skipped.append(card)
+                unread.append(card)
                 continue
             print(f"{TAG} {card} · could not be read — {_why(error)}")
             failures.append(f"{card} could not be read")
+            unread.append(card)
             continue
         if got is not None:
             overdue.append(got)
@@ -449,7 +457,7 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
             failures.append(failure)
     note = note_line(slug, overdue, green, skipped)
     print(note)
-    failure = _alert(slug, day, note, len(overdue), live, skipped)
+    failure = _alert(slug, day, note, len(overdue), live, unread)
     if failure:
         failures.append(failure)
     for failure in failures:
