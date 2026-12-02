@@ -343,8 +343,10 @@ past, and the record sweep closes only (DRE-8452). `_finished_on_branch`
 calls `proof_record_pr.open_left`, `decide`'s opener, and refuses the card
 with `BRANCH_OPENED`, counted held and posting nothing on the card: the pull
 request's `opened` event starts the critic, which moves the card, as for a
-record its run opened. A write GitHub refused is one of the pass's failures,
-and the next pass tries again. The two other paths that reach a branch record
+record its run opened. The pull request opens with the record's body in the
+create itself, so a refusal — GitHub's, or the name guard's roster — opens
+nothing: it is one of the pass's failures, and the next pass, reading the
+record on its branch again, tries again. The two other paths that reach a branch record
 open nothing and refuse it with `BRANCH_NOTHING_HELD`, posting nothing:
 `_dead_on_branch`, whose run died or never started and never reached its own
 open step — a record it pushed may stop part-way through its reading — and
@@ -2282,7 +2284,9 @@ class _Pass:
                  shadow_model="", file_fix=None, gh=None):
         self.repo, self.slug, self.live = repo, slug, live
         #: The `gh` argv seam `proof_record_pr.open_left` writes with
-        #: (DRE-9603): None is `proof_record._gh`, the step's `GH_TOKEN`.
+        #: (DRE-9603): None is `proof_record._gh`, the step's `GH_TOKEN`, and
+        #: its one read then goes out on `GH_READ_TOKEN`; injected, the tests'
+        #: fake makes both.
         self.gh = gh
         #: The fix card's filer (DRE-7953), `proof_gap.file_fix_card` unless
         #: the tests inject one.
@@ -2609,16 +2613,17 @@ class _Pass:
         kept open by `proof_record_pr.open_left` (DRE-9603), live as the pass
         is, and the card refused `BRANCH_OPENED`, counted held. Nothing is
         posted on the card: the pull request's `opened` event starts the
-        critic. A write GitHub refused goes in `tally.failures` and the card
-        is refused, so the next pass tries again. A record that cannot merge
-        returns, for `_held_back` to read."""
+        critic. The record's body goes in with the create, so a refusal opens
+        nothing: it goes in `tally.failures` and the card is refused, and the
+        next pass reads the record on its branch and tries again. A record
+        that cannot merge returns, for `_held_back` to read."""
         if not proof_record_pr.can_merge(source.text).ok:
             return
         ident = card["identifier"]
         try:
             word = proof_record_pr.open_left(
                 self.repo, ident, proof_record_pr.CARD_URL.format(identifier=ident),
-                card.get("title") or ident, live=self.live, gh=self.gh)
+                card.get("title") or ident, source.text, live=self.live, gh=self.gh)
         except Exception as error:  # noqa: BLE001 — one refused write stops no other card
             said = proof_record._one_line(error)
             self.tally.failures.append(f"{ident}: the record pull request on "
