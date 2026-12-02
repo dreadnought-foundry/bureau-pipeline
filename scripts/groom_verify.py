@@ -74,6 +74,8 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
+import door_reads  # noqa: E402 — a replacement's lane, off the door first (DRE-9313)
 import groom_context  # noqa: E402 — the merged-PR reader DRE-4964 built
 import lane_contract  # noqa: E402 — the lanes a replacement may be in
 import planning_escalation  # noqa: E402 — the plain-English write guard
@@ -146,10 +148,6 @@ CARD_QUERY = """query($id: String!, $term: String!) {
   }
   searchIssues(term: $term, first: 25) { nodes {
     identifier title description state { name } } }
-}"""
-
-TARGET_QUERY = """query($id: String!) {
-  issue(id: $id) { identifier state { name } }
 }"""
 
 _CARD = re.compile(r"\bDRE-\d+\b")
@@ -469,13 +467,21 @@ class _Replacements:
         return self.seen[target]
 
     def _card(self, target: str) -> tuple[bool, str]:
+        """The card's lane, off the read door first (DRE-9313) at the board's
+        own bound — no groom step names a card max-age — else
+        `door_reads.linear_cards` over `lops`. A `linear-hold` is unread, as a
+        failed read is, and Linear is not asked."""
         try:
-            issue = (self.lops.gql(TARGET_QUERY, {"id": target}) or {}).get("issue")
+            found = door_reads.cards([target], max_age=bureau_read.BOARD_MAX_AGE,
+                                     comments=1, lops=self.lops)
+        except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+            bureau_read.note_skip(f"the verify leg's read of {target}", held.reason)
+            return False, f"{target} could not be read this run"
         except Exception:  # noqa: BLE001 — unread, and so not a replacement
             return False, f"{target} could not be read this run"
-        if not issue:
+        if not found:
             return False, f"{target} could not be read this run"
-        return lane_says(target, (issue.get("state") or {}).get("name"))
+        return lane_says(target, (found[0].get("state") or {}).get("name"))
 
     def _pr(self, url: str) -> tuple[bool, str]:
         parts = _PR_URL.match(url)

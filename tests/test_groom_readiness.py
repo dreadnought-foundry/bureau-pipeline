@@ -649,10 +649,11 @@ def test_nothing_on_the_line_holds_nothing():
 # the named cards are read in two bounded steps
 # --------------------------------------------------------------------------
 class Reads:
-    """Answers the light read and the epic read off `records`, recording
-    every request. `fail` raises for a light request naming the id; `missing`
-    returns no issue for it; `epic_fail` and `epic_missing` do the same for
-    the epic read."""
+    """Answers the light read — the read door's Linear copy,
+    `door_reads.linear_cards`, since DRE-9313 — and the epic read off
+    `records`, recording every request. `fail` raises for a light request
+    naming the id; `missing` returns no issue for it; `epic_fail` and
+    `epic_missing` do the same for the epic read."""
 
     def __init__(self, records=None, epics=None, *, fail=(), missing=(),
                  epic_fail=(), epic_missing=()):
@@ -673,17 +674,12 @@ class Reads:
                 return {"issue": None}
             return {"issue": self.epics.get(identifier)}
         self.light.append((query, variables))
-        if self.fail & set(variables.values()):
+        asked = [f"DRE-{n}" for n in variables["numbers"]]
+        if self.fail & set(asked):
             raise RuntimeError("linear error: the light read failed")
-        out = {}
-        for variable, identifier in variables.items():
-            # `$iN` is the id of alias `nN`, and Linear answers by alias.
-            alias = re.search(rf"\b(n\d+): issue\(id: \${variable}\)",
-                              query).group(1)
-            out[alias] = (None if identifier in self.missing else
-                          self.records.get(identifier,
-                                           _light(identifier, "Done")))
-        return out
+        return {"issues": {"nodes": [
+            self.records.get(identifier, _light(identifier, "Done"))
+            for identifier in asked if identifier not in self.missing]}}
 
 
 def _named_by(n: int):
@@ -701,18 +697,17 @@ def test_120_named_ids_cost_three_light_requests_and_no_epic_read():
     lops = Reads()
     named = groom_readiness.read_named(lops, ids)
     epics = groom_readiness.read_epics(lops, named)
-    assert [len(v) for _, v in lops.light] == [50, 50, 20]
+    assert [len(v["numbers"]) for _, v in lops.light] == [50, 50, 20]
     assert groom_readiness.NAMED_PAGE == 50
-    node = " ".join(groom_readiness.NAMED_NODE.split())
-    for query, variables in lops.light:
+    for query, _variables in lops.light:
         flat = " ".join(query.split())
         assert " ".join(epic_cap.IN_MOTION_NODE.split()) not in flat
-        assert "labels" not in flat and "history" not in flat
-        aliases = re.findall(r"\bn\d+: issue\(id: \$i\d+\) \{ (.*?) \}(?= n\d+:| \}$)",
-                             flat)
-        assert len(aliases) == len(variables)
-        assert all(selection == node for selection in aliases), aliases[:1]
+        # The read door's Linear copy (DRE-9313): one card request, the
+        # newest comment only.
+        assert "number: {in: $numbers}" in flat and "comments(first: 1)" in flat
+        assert "inverseRelations" not in flat and "history" not in flat
     assert lops.heavy == [] and epics == {}
+    assert set(named["DRE-1001"]) == set(groom_readiness.NAMED_FIELDS)
 
 
 def test_an_in_progress_epic_costs_one_epic_read_however_many_name_it():
@@ -741,18 +736,22 @@ def test_a_named_card_with_no_child_or_not_in_progress_costs_no_second_read():
     assert len(lops.light) == 1 and lops.heavy == []
 
 
-def test_the_light_alias_weighs_little_against_the_yardstick():
-    node = groom_readiness.NAMED_NODE
-    assert " ".join(node.split()) == (
-        "identifier title state { name } children(first: 1) { nodes { id } }")
-    # Recomputed off the selection's own `first:`: the one child probe.
-    assert _node_weight(node) == 1
-    # The issue, its state object, the children connection and the probe.
-    alias = 1 + node.count("{")
-    assert alias <= 4
-    request = groom_readiness.named_query(groom_readiness.NAMED_PAGE)
-    assert _node_weight(request) == groom_readiness.NAMED_PAGE
-    assert groom_readiness.NAMED_PAGE * alias <= KNOWN_ANSWERED_WEIGHT
+def test_the_light_read_is_the_read_doors_copy_one_page_a_request(monkeypatch):
+    """Since DRE-9313 the light read asks the read door first and reads
+    `door_reads.linear_cards` when it cannot answer: `NAMED_PAGE` ids a
+    call, the newest comment only, no relations — and keeps `NAMED_FIELDS`."""
+    calls = []
+
+    def linear_cards(ids, *, comments=50, relations=False, lops=None):
+        calls.append((list(ids), comments, relations))
+        return [{**_light(i, "Done"), "description": "x", "labels": {"nodes": []}}
+                for i in ids]
+    monkeypatch.setattr(groom_readiness.door_reads, "linear_cards", linear_cards)
+    ids = [f"DRE-{i}" for i in range(1, 61)]
+    named = groom_readiness.read_named(Reads(), ids)
+    assert [(len(i), c, r) for i, c, r in calls] == [(50, 1, False), (10, 1, False)]
+    assert groom_readiness.NAMED_FIELDS == ("identifier", "title", "state", "children")
+    assert named["DRE-7"] == _light("DRE-7", "Done")
 
 
 def test_the_epic_read_carries_in_motion_node_as_the_sweep_does():

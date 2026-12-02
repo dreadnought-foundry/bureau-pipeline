@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -163,9 +164,11 @@ def match(ident, *, state="Done", completed="2026-10-07T01:18:52.501Z",
 class FakeLinear:
     """`linear_ops` as `cards` uses it, holding a key. Every `gql` is kept in
     `calls` as `(kind, query, variables)`: `paths` for the existing newer-card
-    request (variables `p<i>`), `search` for the problem search (`t<i>`),
-    `match` for the matched cards' read. `found[term]` answers the search,
-    `issues[ident]` the match, `paths[path]` the path request."""
+    request, `search` for the problem search, whose first term is the card's
+    identifier — both `t<i>`, the read door's Linear copy
+    (`door_reads.linear_search`, DRE-9313) — and `match` for the matched
+    cards' read. `found[term]` answers the search, `issues[ident]` the match,
+    `paths[path]` the path request."""
 
     def __init__(self, found=None, issues=None, *, paths=None, key="lin-key",
                  fail=None):
@@ -185,7 +188,7 @@ class FakeLinear:
         variables = dict(variables or {})
         if "completedAt" in query:
             kind = "match"
-        elif any(k.startswith("t") for k in variables):
+        elif re.fullmatch(r"[A-Z]+-[0-9]+", str(variables.get("t0"))):
             kind = "search"
         else:
             kind = "paths"

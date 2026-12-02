@@ -424,3 +424,42 @@ them: `operator_agent_apply.blockers`, `operator_do.read_card`,
 `operator_agent_apply._linear_card` and `repair_card.repair_cards` are kept,
 and `merge_sweep_gate.decide` waits for the console to serve a card's
 children by identifier. The tests are `tests/test_repair_door_served_reads.py`.
+
+## The morning groom's reads (DRE-9313)
+
+Six more readers send Linear no read of their own; their rows left
+`config/linear-direct-reads.json` with the code. No groom step names a
+`BUREAU_READ_CARD_MAX_AGE`, so each card and board read passes
+`bureau_read.BOARD_MAX_AGE`, and each keeps passing the Linear module it is
+handed (`lops`):
+
+* `groom_context.read_epics` reads the in-flight epic lanes through
+  `door_reads.board(..., scope="fleet")`. The groomer runs only in
+  bureau-pipeline; a `fleet` read the door declines there reads the copy
+  under its `read-fallback:` line;
+* `groom_readiness.read_named`, `groom_verify`'s replacement read
+  (`_Replacements._card`) and `groomer.hold_states` read through
+  `door_reads.cards`, and `read_named` keeps the four fields its light read
+  selected;
+* `groomer._drafts_to_post` reads each Rewrite first card's description
+  through `door_reads.cards`. The drain's own description read,
+  `groomer.accepted_draft`, stays on Linear: it reads the description it
+  then rewrites;
+* `groom_lookups._search` keeps its wait and its one second ask on
+  `LinearSearchTooFast`, and sends its search through
+  `door_reads.linear_search`. Both its callers ask the door first: the
+  problem search as it did, and the newer-cards lookup, which never asked,
+  through the same `_door_search` over its paths.
+
+`read_epics`, `read_named`, the replacement read, `hold_states` and the
+newer-cards lookup skip their phase on a `linear-hold`, exactly as a failed
+Linear read skips it, and ask Linear nothing. `_drafts_to_post` has no phase
+to skip, so it reads the copy, as `card_via_door` does.
+
+groomer.yml hands `groomer.py propose` and `groomer.py post` the door's four
+settings. Until now `propose` got every one but `BUREAU_READ` (DRE-7821). The
+`Post the verified proposal` step's `env:` names them `DOOR_READ`,
+`DOOR_READ_URL`, `DOOR_READ_AUDIENCE` and `DOOR_PIPELINE_REF`, which no script
+reads, and only `post` is prefixed with them, as the `Groom` step hands
+`targets` its own. The tests are `tests/test_groomer_door_served_reads.py`
+and `tests/test_groomer_verify_wiring.py`.

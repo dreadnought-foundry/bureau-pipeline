@@ -892,10 +892,11 @@ def test_cards_makes_one_request_per_file_naming_row_and_none_for_the_rest():
     for (query, variables), want in zip(
             lops.calls, (["scripts/a.py"], ["x.py", "y.py", "z.py"],
                          ["docs/groomer.md"])):
+        # The read door's Linear copy (DRE-9313): one aliased document.
         assert query.count("searchIssues(") == len(want) <= gl.MAX_PATHS
-        assert [variables[f"p{i}"] for i in range(len(want))] == want
+        assert [variables[f"t{i}"] for i in range(len(want))] == want
         for i in range(len(want)):
-            assert f"p{i}: searchIssues(term: $p{i}, first: 25)" in query
+            assert f"t{i}: searchIssues(term: $t{i}, first: 25)" in query
     assert [r["lookups"]["looked_up"] for r in rows] == [
         True, False, True, False, True]
 
@@ -1314,13 +1315,19 @@ class _Answer:
         return False
 
 
+#: The problem search's first term: the card's own identifier.
+_CARD_TERM = re.compile(r"[A-Z]+-[0-9]+")
+
+
 class LinearWire:
     """Linear's endpoint as `linear_ops.gql` reaches it, behind `urlopen`.
 
     `too_fast(kind, variables, n)` says whether the n-th request of that
     `kind` (1-based, per card's first variable) is refused for speed, in the
     wire shape run 39000792176 recorded. `kind` is `search` for the problem
-    search (`t<i>`), `paths` for the newer-cards lookup (`p<i>`), `match`
+    search, whose first term is the card's identifier, `paths` for the
+    newer-cards lookup, whose terms are its paths — both `t<i>`, the read
+    door's Linear copy (`door_reads.linear_search`, DRE-9313) — and `match`
     for the matched cards' read. Every request is kept in `sent`."""
 
     def __init__(self, found=None, issues=None, *, too_fast=None):
@@ -1333,7 +1340,8 @@ class LinearWire:
         payload = json.loads(req.data)
         query, variables = payload["query"], payload["variables"]
         kind = ("match" if "completedAt" in query
-                else "search" if "t0" in variables else "paths")
+                else "search" if _CARD_TERM.fullmatch(str(variables.get("t0")))
+                else "paths")
         self.sent.append((kind, variables))
         first = next(iter(variables.values()), None)
         n = sum(1 for k, v in self.sent

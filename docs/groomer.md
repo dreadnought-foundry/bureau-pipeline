@@ -68,13 +68,17 @@ fast path shipped, which the sweep moves straight to Planning (DRE-4150, point
      `groom_verify_agent.py targets`, which reads each Planning and spare
      card's text — this job holds the Linear key — and writes the matrix.
      `targets` is handed the read door's four settings (DRE-7242), so its
-     problem search asks the door before Linear. `propose` is handed the
-     door's address, audience and ref but never `BUREAU_READ` (DRE-7821):
-     enough to read the console's record of groom decisions
-     (`bureau_read.groom_removals()`, asked whatever the mode says), while
-     every board read it makes still goes to Linear. A stub that grants no
-     `id-token: write` mints no token for the door: the search falls back to
-     Linear, and the groom-decisions read is `ReadUnknown` `no-token`. The step before it runs
+     problem search and its newer-cards lookup ask the door before Linear.
+     `propose` is handed all four too (DRE-9313; until then every one but
+     `BUREAU_READ`, DRE-7821): its in-flight epics, readiness light read,
+     verify target read and hold states ask the door before Linear
+     (`door_reads`), and the console's record of groom decisions
+     (`bureau_read.groom_removals()`) is asked whatever the mode says. No
+     groom step names a `BUREAU_READ_CARD_MAX_AGE`, so `linear_ops`' own
+     card reads stay on Linear. A stub that grants no `id-token: write` mints
+     no token for the door: each door read falls back to Linear under its
+     `read-fallback:` line, and the groom-decisions read is `ReadUnknown`
+     `no-token`. The step before it runs
      the door's identity check (`bureau_read.py check-ref`), as
      `reconcile.yml` does: a `pipeline_ref` other than the ref the stub
      called refuses the run.
@@ -146,6 +150,9 @@ fast path shipped, which the sweep moves straight to Planning (DRE-4150, point
      verify job does not stop the post; its cards are `unverified`, and so
      not in the batch. After the proposal, `post` puts the drafted rewrite
      of each Rewrite first card on that card, once per body (DRE-6666).
+     `post` is handed the read door's four settings, and no other command in
+     its step is (DRE-9313): each Rewrite first card's description is read
+     off the door before Linear.
 
    On a drain only `groom` runs, exactly as before.
 

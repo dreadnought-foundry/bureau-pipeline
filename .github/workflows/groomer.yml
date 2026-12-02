@@ -364,15 +364,17 @@ jobs:
           SANDBOX: ${{ inputs.sandbox }}
           # The read door's settings (DRE-7242), under names no script reads
           # and handed to each command below as the door's own. `targets`
-          # gets all four: its problem search (`groom_lookups.cards`) asks
-          # the door before Linear. `propose` gets every one but the mode
-          # (DRE-7821): the address, audience and ref are what the console's
-          # record of groom decisions is read with, whatever the mode says,
-          # and with no `BUREAU_READ` every board read `propose` makes still
-          # goes to Linear. A stub that grants no `id-token: write` mints no
-          # token, and each read says so; it never fails. `DOOR_PIPELINE_REF`
-          # lets the client refuse a token that names another ref than these
-          # scripts.
+          # gets all four: its problem search and its newer-cards lookup
+          # (`groom_lookups.cards`) ask the door before Linear. `propose` gets
+          # all four too (DRE-9313): its in-flight epics, readiness light
+          # read, verify target read and hold states ask the door before
+          # Linear (`door_reads`), and the console's record of groom
+          # decisions is read whatever the mode says (DRE-7821). No step here
+          # names a `BUREAU_READ_CARD_MAX_AGE`, so `linear_ops`' own card
+          # reads stay on Linear. A stub that grants no `id-token: write`
+          # mints no token, and each read says so; it never fails.
+          # `DOOR_PIPELINE_REF` lets the client refuse a token that names
+          # another ref than these scripts.
           DOOR_READ: ${{ vars.BUREAU_READ || 'off' }}
           DOOR_READ_URL: ${{ vars.BUREAU_READ_URL }}
           DOOR_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
@@ -432,8 +434,8 @@ jobs:
               python3 .bureau-pipeline/scripts/groom_replay.py base \
                 --stored "$REPLAY" --out proposal.json | tee proposal.txt
             else
-              # The address of the door, never its mode (DRE-7821).
-              BUREAU_READ_URL="$DOOR_READ_URL" \
+              # All four of the read door settings (DRE-9313).
+              BUREAU_READ="$DOOR_READ" BUREAU_READ_URL="$DOOR_READ_URL" \
                 BUREAU_READ_AUDIENCE="$DOOR_READ_AUDIENCE" \
                 BUREAU_PIPELINE_REF="$DOOR_PIPELINE_REF" \
                 python3 .bureau-pipeline/scripts/groomer.py propose \
@@ -1145,12 +1147,23 @@ jobs:
           CARD: ${{ inputs.card }}
           DRY_RUN: ${{ inputs.dry_run }}
           REPLAY: ${{ inputs.replay }}
+          # The read door's settings (DRE-9313), under names no script reads
+          # and handed to `post` alone as the door's own, as the Groom step
+          # hands `targets` its own: the Rewrite first rows' descriptions are
+          # read off the door before Linear (`door_reads.cards`).
+          DOOR_READ: ${{ vars.BUREAU_READ || 'off' }}
+          DOOR_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          DOOR_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          DOOR_PIPELINE_REF: ${{ inputs.pipeline_ref }}
         run: |
           set -euo pipefail
           if [ -n "$CARD" ] && [ -z "$REPLAY" ]; then
             DRY=()
             if [ "$DRY_RUN" = "true" ]; then DRY=(--dry-run); fi
-            python3 .bureau-pipeline/scripts/groomer.py post \
+            BUREAU_READ="$DOOR_READ" BUREAU_READ_URL="$DOOR_READ_URL" \
+              BUREAU_READ_AUDIENCE="$DOOR_READ_AUDIENCE" \
+              BUREAU_PIPELINE_REF="$DOOR_PIPELINE_REF" \
+              python3 .bureau-pipeline/scripts/groomer.py post \
               --card "$CARD" --proposal proposal-verified.json "${DRY[@]}" \
               | tee proposal-verified.txt
           else

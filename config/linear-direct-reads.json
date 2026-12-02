@@ -116,12 +116,6 @@
       "card": null
     },
     {
-      "caller": "groom_context.read_epics",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's board read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_context.read_initiatives",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's initiatives are not cards.",
@@ -131,12 +125,6 @@
       "caller": "groom_lookups._matched_work",
       "class": "move",
       "reason": "Waits for the console to serve when a card closed; a card's attachments; the parent of a card's parent.",
-      "card": null
-    },
-    {
-      "caller": "groom_lookups._search",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's search read answers it whole.",
       "card": null
     },
     {
@@ -152,18 +140,6 @@
       "card": null
     },
     {
-      "caller": "groom_readiness.read_named",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "groom_verify._card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_verify.read_card",
       "class": "move",
       "reason": "Waits for the console to serve a card's attachments; a card's forward relations; a card's children by identifier.",
@@ -173,12 +149,6 @@
       "caller": "groom_verify_agent._read_card",
       "class": "move",
       "reason": "Waits for the console to serve a card's children by identifier; a card's lane history; a comment's bot author.",
-      "card": null
-    },
-    {
-      "caller": "groomer._drafts_to_post",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
       "card": null
     },
     {
@@ -192,12 +162,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's cycles are not cards.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "groomer.hold_states",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9313: the door's cards read answers it whole.",
-      "card": null
     },
     {
       "caller": "groomer.read_cycles",

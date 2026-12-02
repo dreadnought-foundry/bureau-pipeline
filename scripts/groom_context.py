@@ -54,6 +54,8 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
+import door_reads  # noqa: E402 — the in-flight epics, off the door first (DRE-9313)
 import linear_ops  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -470,16 +472,6 @@ def _row_line(name: str, row: dict) -> str:
 # inside its own try/except by `read_pack`, so ONE unreachable source degrades
 # to a named gap and never to a groomer that cannot run.
 
-EPICS_QUERY = """query($states: [String!]!, $after: String) {
-  issues(first: 50, after: $after, filter: {
-    team: {key: {eq: "DRE"}}, state: {name: {in: $states}}
-  }) {
-    nodes { identifier title description state { name }
-            children(first: 1) { nodes { id } } }
-    pageInfo { hasNextPage endCursor }
-  }
-}"""
-
 CLOSED_QUERY = """query($since: DateTimeOrDuration!, $after: String) {
   issues(first: 100, after: $after, filter: {
     team: {key: {eq: "DRE"}},
@@ -557,11 +549,22 @@ def read_epics(lops) -> list[dict]:
     An epic is a card WITH CHILDREN — Linear-native parent/child, never a label
     (`standards/card-quality.md`) — so the child count decides it here rather
     than a title convention.
+
+    The lanes are read off the read door first (DRE-9313), the whole team's
+    at `scope=fleet` — the groomer runs only in bureau-pipeline — at the
+    board's own bound, since no groom step names a card max-age; a read the
+    door cannot answer is `door_reads.linear_board` over `lops`, under its
+    `read-fallback:` line. A `linear-hold` skips this source: it is raised to
+    `read_pack`, which names it unread, and Linear is not asked.
     """
     import plan_critic
 
-    nodes = lops.gql_paged(
-        EPICS_QUERY, {"states": list(plan_critic.IN_FLIGHT_EPIC_STATES)})
+    try:
+        nodes = door_reads.board(list(plan_critic.IN_FLIGHT_EPIC_STATES), scope="fleet",
+                                 max_age=bureau_read.BOARD_MAX_AGE, comments=1, lops=lops)
+    except bureau_read.ReadUnknown as held:
+        bureau_read.note_skip("the groom's in-flight epics", held.reason)
+        raise
     out = []
     for node in nodes:
         if not ((node.get("children") or {}).get("nodes")):
