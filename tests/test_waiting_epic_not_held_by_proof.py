@@ -169,6 +169,28 @@ class FakeLinear:
     def gql(self, query, variables=None):
         v = variables or {}
         flat = " ".join(query.split())
+        if "$numbers" in flat and "comments(first: 250)" in flat:
+            # The waiting epic's record: its card, through the read door's
+            # Linear copy off the door (DRE-9554).
+            wanted = {f"DRE-{n}" for n in v["numbers"]}
+            return {"issues": {"nodes": [self.waiting]
+                               if self.waiting["identifier"] in wanted else []}}
+        if "$numbers" in flat and "comments(first: 1)" in flat:
+            # `_blocker_epic`'s read of the blocker's own fields, through the
+            # read door's Linear copy (DRE-9554); its children are read next.
+            ident = f"DRE-{v['numbers'][0]}"
+            self.epic_reads.append(ident)
+            if ident in self.epic_errors:
+                raise self.epic_errors[ident]
+            found = self.epics.get(ident)
+            return {"issues": {"nodes": [found] if found else []}}
+        if "issue(id: $id)" in flat and "trashed" in flat:
+            # The blocker epic's children (`door_reads.linear_children`).
+            found = self.epics.get(v.get("id")) or {}
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(k, trashed=None)
+                          for k in (found.get("children") or {}).get("nodes") or []]}}}
         if "$numbers" in query and "history(" not in query:
             ident = f"DRE-{v['numbers'][0]}"
             if ident == self.waiting["identifier"]:
@@ -673,12 +695,3 @@ def test_the_docs_say_an_epics_proof_blocker_does_not_hold_its_cards(doc):
             "once the proved epic is built; a card that must wait for a proof carries "
             "the relation itself") in text, doc
 
-
-@pytest.fixture(autouse=True)
-def _epic_record_copies(monkeypatch):
-    """Since DRE-9554 the epic record reads an epic's children and lane moves
-    through the read door's own reads; off the door, their Linear copies are
-    answered off the card node this suite's fake serves."""
-    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
-
-    epic_record_fakes.children_and_history_off_the_card(monkeypatch)
