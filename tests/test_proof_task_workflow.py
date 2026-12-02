@@ -61,11 +61,11 @@ RELEASE_TRAIN = WORKFLOWS / "release-train.yml"
 ACTION = "anthropics/claude-code-action"
 APP_TOKEN = "actions/create-github-app-token"
 AWS_CREDS = "aws-actions/configure-aws-credentials"
-#: The pin this repo already carries for the App token mint (v3.3.0).
-APP_TOKEN_PIN = "64ab729a6294000f5aa4a4bc0b73d1f32bc45510"
+#: The pin this repo already carries for the App token mint (v3.4.0).
+APP_TOKEN_PIN = "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
 
 #: The version comment the pin above carries on every mint.
-APP_TOKEN_VERSION = "v3.3.0"
+APP_TOKEN_VERSION = "v3.4.0"
 
 #: agent-task.yml's secrets the proof run does not take (DRE-7513): the plant
 #: probe is a throwaway handed to the BUILD agent alone, so a planted echo
@@ -490,7 +490,7 @@ class CallerAwsIdentityTest(unittest.TestCase):
     def test_the_action_is_at_release_trains_pin(self):
         step = _step(self.ASSUME)
         self.assertEqual(f"{AWS_CREDS}@{self._release_train_pin()}", step["uses"])
-        self.assertEqual("e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+        self.assertEqual("45666896f5d8e0f10ae255413f3a4cdd03bdc8f5",
                          self._release_train_pin())
 
     def test_its_inputs(self):
@@ -507,7 +507,7 @@ class CallerAwsIdentityTest(unittest.TestCase):
         every other field of the step is what it was."""
         step = _step(self.ASSUME)
         self.assertEqual(
-            f"{AWS_CREDS}@e1253824e5c10ff9df46874f81ed3ec929e19cfd", step["uses"])
+            f"{AWS_CREDS}@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5", step["uses"])
         self.assertEqual("steps.proof_role.outputs.provided == 'true'", step["if"])
         self.assertIs(True, step["continue-on-error"])
         self.assertEqual("aws", step["id"])
