@@ -802,6 +802,43 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
+      # THE RUN'S DEATH-CAUSE RECEIPT (DRE-4340, wired here for DRE-9341). The
+      # Sweep step holds `CLAUDE_CODE_OAUTH_TOKEN` for the promotion pass's
+      # sign-in probe — one `max_tokens` 1 call — so this job can spend the
+      # model, and `scripts/check_death_receipts.py` requires the receipt of
+      # every such job. The groomer's shape: no vendor action ran, so there is
+      # no execution record, and `--step-outcome` is the Sweep step's own word.
+      # `always()` + `continue-on-error`: written on every run, and it never
+      # changes the job's conclusion — the idle-board alarm still turns the
+      # job red. Before `Read the switches` and the Settle step, which stay the
+      # job's last two.
+      - name: Keep the run's death-cause receipt
+        id: death
+        if: always()
+        continue-on-error: true
+        env:
+          MODEL_STEP_OUTCOME: ${{ steps.sweep.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+        run: |
+          python3 .bureau-pipeline/scripts/death_receipt.py emit \
+            --execution-file "${RUNNER_TEMP:-/tmp}/claude-execution-output.json" \
+            --out "${RUNNER_TEMP:-/tmp}/death-receipt.json" \
+            --job-status "$JOB_STATUS" \
+            --step-outcome "$MODEL_STEP_OUTCOME" \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the death-cause receipt
+        if: always() && steps.death.outputs.path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: death-receipt-${{ github.job }}-attempt${{ github.run_attempt }}
+          path: ${{ steps.death.outputs.path }}
+          if-no-files-found: warn
+          retention-days: 90
+
       # DRE-6436: every switch in config/switches.json, read on every full
       # pass — on, or off with its reason and each named card's state, or off
       # with no reason given. It prints and reads, and once a switch's
@@ -879,42 +916,6 @@ jobs:
       # the job's OIDC token (the stub grants `id-token: write`). It sets NO
       # `BUREAU_READ_LINES_FILE`: this process reads that file and never adds
       # its own lines to it.
-      # THE RUN'S DEATH-CAUSE RECEIPT (DRE-4340, wired here for DRE-9341). The
-      # Sweep step holds `CLAUDE_CODE_OAUTH_TOKEN` for the promotion pass's
-      # sign-in probe — one `max_tokens` 1 call — so this job can spend the
-      # model, and `scripts/check_death_receipts.py` requires the receipt of
-      # every such job. The groomer's shape: no vendor action ran, so there is
-      # no execution record, and `--step-outcome` is the Sweep step's own word.
-      # `always()` + `continue-on-error`: written on every run, and it never
-      # changes the job's conclusion — the idle-board alarm still turns the
-      # job red. Before the Settle step, which stays the job's last.
-      - name: Keep the run's death-cause receipt
-        id: death
-        if: always()
-        continue-on-error: true
-        env:
-          MODEL_STEP_OUTCOME: ${{ steps.sweep.outcome }}
-          JOB_STATUS: ${{ job.status }}
-          CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
-        run: |
-          python3 .bureau-pipeline/scripts/death_receipt.py emit \
-            --execution-file "${RUNNER_TEMP:-/tmp}/claude-execution-output.json" \
-            --out "${RUNNER_TEMP:-/tmp}/death-receipt.json" \
-            --job-status "$JOB_STATUS" \
-            --step-outcome "$MODEL_STEP_OUTCOME" \
-            --github-output "$GITHUB_OUTPUT" \
-            --step-summary "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the death-cause receipt
-        if: always() && steps.death.outputs.path != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: death-receipt-${{ github.job }}-attempt${{ github.run_attempt }}
-          path: ${{ steps.death.outputs.path }}
-          if-no-files-found: warn
-          retention-days: 90
-
       - name: Settle the read-fallback alert
         if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
         env:
