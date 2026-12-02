@@ -101,7 +101,7 @@
       "tag": "proof-overdue:",
       "printed_by": "scripts/proof_overdue_sweep.py",
       "constant": "TAG",
-      "when": "every full reconcile pass since DRE-8626, in the `Proof overdue` step's log, where the repo carries a proof-run stub: one line per overdue card, then the note line; since DRE-9470 also `<card> · reading` before each card is read, the last of which the step summary of a cut pass lifts"
+      "when": "every full reconcile pass since DRE-8626, in the `Proof overdue` step's log, where the repo carries a proof-run stub: one line per overdue card, then the note line; since DRE-9470 also `<card> · reading` before each card is read, the last of which the step summary of a cut pass lifts; since DRE-9587, after the note, `ended at its time limit · <k> of <n> cards read · <s> s left` when the sweep stopped reading at its own read deadline (`--until` less `RESERVE`), which the step summary lifts beside the note"
     },
     {
       "tag": "proof-step-limit:",
