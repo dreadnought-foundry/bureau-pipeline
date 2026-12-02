@@ -11,12 +11,16 @@ through `door_reads`' copies, named and counted:
   `door_reads.lane_history`;
 * `reconcile._blocker_epic` — a blocker epic and its children
   (`door_reads.cards`, `door_reads.children`);
-* `repo_held_epics._paged` and `reconcile._repo_held_read` — the held-repo
-  pass: its cards through `door_reads.board`, its epics' lane moves through
-  `door_reads.lane_history`.
+* `reconcile._repo_held_read` and the held-repo pass that read through
+  `repo_held_epics._paged` — its cards through `door_reads.board`, its epics'
+  lane moves through `door_reads.lane_history`.
 
-The urgent fast path's receipt search (`reconcile._recent_urgent_moves`) does
-not move: DRE-9551 keeps it on Linear by name.
+`repo_held_epics._paged` itself stays, kept by name on this card: two readers
+outside the held-repo pass page through it a board the console does not
+serve — `reconcile.medic_discharge_cards` the Done cards closed in the last
+day, and `inherited_red_main.held_cards` the held Triage cards. The urgent fast
+path's receipt search (`reconcile._recent_urgent_moves`) does not move:
+DRE-9551 keeps it on Linear by name.
 
 The door and the issuer are `tests/bureau_read_fakes.py`, on 127.0.0.1. The
 copies are recorders answering from the same cards, and Linear's own
@@ -24,6 +28,7 @@ transport fails the test when anything reaches it.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import copy
 import json
@@ -55,11 +60,16 @@ SLUG = "portico"
 MINE = f"repo:{SLUG}"
 THIS_CARD = "DRE-9554"
 
-#: The five rows DRE-9299's first card marked as moving under this card.
+#: Four of the five rows DRE-9299's first card marked as moving under this card.
 MOVED = (
     "reconcile._read_epic_records", "reconcile._read_one_epic_record",
-    "reconcile._blocker_epic", "reconcile._repo_held_read", "repo_held_epics._paged",
+    "reconcile._blocker_epic", "reconcile._repo_held_read",
 )
+#: The fifth, which the held-repo pass no longer reads through and two other
+#: readers still do, for lanes the console does not serve.
+PAGED = "repo_held_epics._paged"
+PAGED_REASON = ("Kept on Linear by name: the console does not serve the closed lanes "
+                "(Done, Canceled) on the board, which DRE-9258 does not add.")
 #: The receipt search, which stays on Linear by name (DRE-9551).
 KEPT = "reconcile._recent_urgent_moves"
 
@@ -353,14 +363,37 @@ def test_none_of_the_five_sends_linear_a_read_and_their_rows_are_gone():
     assert (rows[KEPT]["class"], rows[KEPT]["card"]) == ("kept", "DRE-9551")
 
 
-def test_no_row_names_this_card_any_more():
-    assert not [c for c, row in _rows().items() if THIS_CARD in row["reason"]]
+def test_the_paged_read_is_kept_by_name_on_this_card_and_no_row_moves_under_it():
+    rows = _rows()
+    assert PAGED in clr.scan(ROOT)
+    assert (rows[PAGED]["class"], rows[PAGED]["card"]) == ("kept", THIS_CARD)
+    assert rows[PAGED]["reason"].startswith(PAGED_REASON)
+    assert not [c for c, row in rows.items()
+                if f"Moves onto the read door under {THIS_CARD}" in row["reason"]]
+    # Only the two readers outside the held-repo pass call it.
+    callers = {
+        path.name for path in (ROOT / "scripts").glob("*.py")
+        if "repo_held_epics._paged(" in path.read_text(encoding="utf-8")}
+    assert callers == {"reconcile.py", "inherited_red_main.py"}
 
 
-def test_the_three_linear_queries_are_gone():
+def _names_in(module, *functions) -> set[str]:
+    tree = ast.parse((ROOT / "scripts" / f"{module}.py").read_text(encoding="utf-8"))
+    out: set[str] = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name in functions:
+            out |= {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+            out |= {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+    return out
+
+
+def test_the_held_repo_passes_never_page_linear_and_the_three_queries_are_gone():
+    names = _names_in("repo_held_epics", "hold_pass", "lift_pass", "_board",
+                      "_with_history")
+    assert not names & {"_paged", "gql", "gql_paged", "HELD_QUERY"}
     for name in ("_EPIC_RECORDS_QUERY", "_EPIC_RECORD_QUERY", "_BLOCKER_EPIC_QUERY"):
         assert not hasattr(reconcile, name), name
-    for name in ("EPICS_QUERY", "CHILDREN_QUERY", "HELD_QUERY"):
+    for name in ("EPICS_QUERY", "CHILDREN_QUERY"):
         assert not hasattr(rhe, name), name
 
 

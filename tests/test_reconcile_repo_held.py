@@ -46,6 +46,7 @@ os.environ.setdefault("REPO_SLUG", "agent-bureau-demo")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import hold  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
@@ -67,6 +68,12 @@ USES = "dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml@stab
 APPROVED = "2026-10-19T10:00:00.000Z"
 BEFORE = "2026-10-18T09:00:00.000Z"
 FLEET = routing_verdict.verdict_comment("FLEET", "an ordinary code card")
+#: The passes' reads, as `Board.module_reads` names them (DRE-9554): the held
+#: pass's board of this repo's In Progress and Queued cards, the lift pass's
+#: board of its Queued cards, and the approved epic's lane moves.
+HOLD_BOARD = "board:" + ",".join(rhe._EPIC_LANES + rhe._QUEUE_LANES)
+LIFT_BOARD = "board:" + ",".join(rhe._QUEUE_LANES)
+EPIC_HISTORY = f"lane-history:{EPIC}"
 WIP_CAP_STAMP = hold.stamp_line(rhe.HOLD_REASON, None, rhe.WRITER)
 #: A hold the sweep stands down for that is not the cap's.
 OTHER_REASON, OTHER_WRITER = "dead-run-cap", "scripts/dead_run.py"
@@ -143,6 +150,13 @@ class Board:
         #: The lanes each read asked for, None for a read that names none.
         self.lanes: list[tuple | None] = []
         self.writes: list[tuple] = []
+        #: The Linear reads the two passes sent through their read seam
+        #: (`reconcile._repo_held_read`, DRE-9554), each named by the
+        #: `door_reads` read it fell back from, and where each fell in
+        #: `queries`.
+        self.module: list[str] = []
+        self.module_at: list[int] = []
+        self.asking: str | None = None
         self.fail_reads = False
         self.fail_comments = False
         self._tick = 0
@@ -200,21 +214,21 @@ class Board:
         self.queries.append(query)
         v = variables or {}
         self.lanes.append(tuple(v["states"]) if "states" in v else None)
-        if self.fail_reads and query in (rhe.EPICS_QUERY, rhe.CHILDREN_QUERY, rhe.HELD_QUERY):
-            raise linear_ops.LinearError("linear error from issues: 502")
+        if self.asking is not None:
+            self.module.append(self.asking)
+            self.module_at.append(len(self.queries) - 1)
+            if self.fail_reads:
+                raise linear_ops.LinearError("linear error from issues: 502")
         cards = list(self.cards.values())
-        if query == rhe.EPICS_QUERY:
-            return self._page([c for c in cards if c["lane"] in v["states"]
-                               and self._wears(c, v["needle"])])
-        if query == rhe.CHILDREN_QUERY:
-            ids = set(v["ids"])
-            return self._page([c for c in cards if c["lane"] in v["states"]
-                               and c["parent"] and f"uuid-{c['parent']}" in ids])
-        if query == rhe.HELD_QUERY:
-            return self._page([c for c in cards if c["lane"] in v["states"]
-                               and self._wears(c, v["needle"])
-                               and hold.HOLD_LABEL in c["labels"]])
         q = " ".join(query.split())
+        if "history(first:" in q and "$numbers" in q:
+            # `door_reads.linear_lane_history`: each card's lane moves.
+            wanted = {f"DRE-{n}" for n in v["numbers"]}
+            return {"issues": {"nodes": [
+                {"identifier": c["identifier"],
+                 "history": {"pageInfo": {"hasNextPage": False},
+                             "nodes": [dict(h, fromState=None) for h in c["history"]]}}
+                for c in cards if c["identifier"] in wanted]}}
         if reconcile.QUEUE_STATE_FILTER in q:
             return self._page([c for c in cards if c["lane"] in reconcile.QUEUE_LANES])
         if "state: {name: {in: $states}}" in q:
@@ -246,8 +260,19 @@ class Board:
                 if kind == "comment" and card == identifier and b.startswith(rhe.RECEIPT_PREFIX)]
 
     def module_reads(self):
-        return [q for q in self.queries
-                if q in (rhe.EPICS_QUERY, rhe.CHILDREN_QUERY, rhe.HELD_QUERY)]
+        return list(self.module)
+
+    def seam(self, real):
+        """`reconcile._repo_held_read`, wrapped: every Linear read sent inside
+        it is the passes' own, named by the `door_reads` read it asked."""
+        def read(ask, *args, **kwargs):
+            name = "board" if ask is door_reads.board else "lane-history"
+            self.asking = f"{name}:{','.join(args[0])}"
+            try:
+                return real(ask, *args, **kwargs)
+            finally:
+                self.asking = None
+        return read
 
     def held(self, identifier):
         return reconcile.held(self.node(self.cards[identifier]))
@@ -308,6 +333,8 @@ def _pass(board: Board, *, promote_only=False, promotion=None, spies=()):
                         "_open_pr_listing", "_build_runs_in_flight"):
             stack.enter_context(mock.patch.object(reconcile, listing, return_value=[]))
         stack.enter_context(mock.patch.object(linear_ops, "gql", side_effect=board.gql))
+        stack.enter_context(mock.patch.object(
+            reconcile, "_repo_held_read", board.seam(reconcile._repo_held_read)))
         stack.enter_context(mock.patch.object(linear_ops, "requests_made",
                                               lambda: board.requests))
         stack.enter_context(mock.patch.object(linear_ops, "add_label", board.add_label))
@@ -352,6 +379,8 @@ def test_held_at_zero_as_the_live_sweep_runs_posts_one_notice(monkeypatch, tmp_p
     for kid in KIDS:
         assert board.held(kid)
     assert reconcile._write_failures == []
+    # Two reads, both through the read door's Linear copies in mode `off`.
+    assert board.module_reads() == [HOLD_BOARD, EPIC_HISTORY]
     assert f"sweep-spend: post_repo_held_notice {len(board.module_reads())} request(s)" in out
 
 
@@ -374,7 +403,7 @@ def test_held_with_no_approved_epic_reads_once_and_writes_nothing(monkeypatch, t
     board = Board()
     board.add("DRE-7700", "Queued", labels=[f"repo:{SLUG}"], comments=((FLEET, BEFORE),))
     _pass(board)
-    assert board.module_reads() == [rhe.EPICS_QUERY]
+    assert board.module_reads() == [HOLD_BOARD]
     assert board.writes == []
     out = capsys.readouterr().out
     assert f"{rhe.LOG_PREFIX} no approved epic of {SLUG} is In Progress; nothing written" in out
@@ -431,7 +460,7 @@ def test_unheld_at_eight_writes_nothing_and_promotes_as_before(monkeypatch, tmp_
     assert spied["hold_pass"].call_count == 0
     assert spied["lift_pass"].call_count == 1
     assert board.writes == []
-    assert board.module_reads() == [rhe.HELD_QUERY]
+    assert board.module_reads() == [LIFT_BOARD]
     assert spied["promotion"].calls == 1
     assert spied["promotion"].held_then == {kid: False for kid in KIDS}
     out = capsys.readouterr().out
@@ -448,7 +477,8 @@ def test_restored_with_the_linear_idle_check_lifts_before_promotion(monkeypatch,
     assert not [ln for ln in out if ln.startswith("idle:")]
     # The idle check reads the idle lanes through the read door's copy (DRE-9308).
     assert board.lanes[0] == tuple(reconcile.IDLE_LANES)
-    assert board.queries[1] == rhe.HELD_QUERY  # after the idle check, before the board read
+    # After the idle check, before the board read.
+    assert (board.module, board.module_at) == ([LIFT_BOARD], [1])
     assert spied["lift_pass"].call_args.args == (SLUG, 8)
     assert [ln for ln in out if ln.startswith(rhe.LOG_PREFIX)] == [
         f"{rhe.LOG_PREFIX} lifted {kid} (cap-restored, max_wip 8)" for kid in KIDS]

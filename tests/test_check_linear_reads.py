@@ -315,6 +315,20 @@ DOOR_MOVING = {
     "validate_card.cmd_check_children": (CHILDREN, "DRE-9558"),
 }
 
+#: A moving row its reader card kept by name instead of removing, under the
+#: card's own rule for a read the door cannot answer whole: the card, and the
+#: row's reason. `repo_held_epics._paged` (DRE-9554): the held-repo pass no
+#: longer reads through it, and two readers outside that pass still page a
+#: board the console does not serve through it.
+READER_KEPT = {
+    "repo_held_epics._paged": ("DRE-9554", (
+        "Kept on Linear by name: the console does not serve the closed lanes (Done, "
+        "Canceled) on the board, which DRE-9258 does not add. The held-repo pass no "
+        "longer reads through it (DRE-9554): `reconcile.medic_discharge_cards` pages "
+        "this repo's Queued cards and the Done cards closed in the last day through it, "
+        "and `inherited_red_main.held_cards` this repo's held Triage cards.")),
+}
+
 WHOLE_BOARD = "the whole team's board to every repo, not only to steward repos"
 WHOLE_COMMENTS = (
     "the whole workspace's comment search to every repo, not only to steward repos, nor a "
@@ -523,8 +537,8 @@ def _rows(path: Path = LEDGER) -> dict[str, dict]:
 
 
 #: Every row a build or reader card removes with its read: DRE-9306's 40,
-#: and DRE-9551's 24.
-REMOVED_BY_A_MOVE = frozenset({*MOVING, *DOOR_MOVING})
+#: and DRE-9551's 24 less the ones a reader card kept by name.
+REMOVED_BY_A_MOVE = frozenset({*MOVING, *DOOR_MOVING} - set(READER_KEPT))
 
 
 @pytest.fixture(params=["as it stands", "with every moving row removed"])
@@ -562,7 +576,9 @@ def _sorted_row(caller: str) -> dict:
     """The row DRE-9306's and DRE-9551's tables give `caller`: its class, its
     card, and its reason — the four children rows' docstring reason first, then
     the sort's sentence, then a viewer half, then the new-caller sentence."""
-    if caller in MOVING:
+    if caller in READER_KEPT:
+        klass, (card, sentence) = "kept", READER_KEPT[caller]
+    elif caller in MOVING:
         read, mover = MOVING[caller]
         klass, card, sentence = "move", None, MOVE_SENTENCE.format(card=mover, read=read)
     elif caller in KEPT_BY_NAME or caller in NEW_KEPT:
@@ -684,13 +700,15 @@ def test_the_ledger_holds_114_rows_24_moving_and_90_kept_until_a_reader_removes_
     assert len(set(rows) | set(DOOR_MOVING)) == 114
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
-    assert moving == set(DOOR_MOVING) & set(rows)
+    assert moving == (set(DOOR_MOVING) - set(READER_KEPT)) & set(rows)
     kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
-    assert len(kept) == 90
+    assert len(kept) == 90 + len(READER_KEPT)
     assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
-    # The 54 kept at `76c935e`, which the last sort leaves as they were.
-    assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT}
-    assert len(kept - LAST_SORT_KEPT) == 54
+    # The 54 kept at `76c935e`, which the last sort leaves as they were, and
+    # the moving rows a reader card kept by name.
+    assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
+                                     *READER_KEPT}
+    assert len(kept - LAST_SORT_KEPT) == 54 + len(READER_KEPT)
 
 
 def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):
@@ -708,8 +726,8 @@ def test_no_row_waits_for_the_console_any_more(rows):
 
 def test_every_row_the_door_now_answers_names_its_reader_card_while_it_stands(rows):
     for caller, (reads, mover) in DOOR_MOVING.items():
-        if caller not in rows:
-            continue  # its reader card removed it with its read
+        if caller not in rows or caller in READER_KEPT:
+            continue  # its reader card removed it with its read, or kept it by name
         row = rows[caller]
         assert (row["class"], row["card"]) == ("move", None), caller
         assert row["reason"].startswith(door_move_sentence(reads, mover)), caller
@@ -719,6 +737,14 @@ def test_every_row_the_door_now_answers_names_its_reader_card_while_it_stands(ro
     assert door_move_sentence(BOTH, "DRE-9557") == (
         "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` "
         "reads answer it whole.")
+
+
+def test_a_moving_row_its_reader_card_kept_names_that_card_and_opens_kept_on_linear(rows):
+    for caller, (card, reason) in READER_KEPT.items():
+        assert caller in DOOR_MOVING and DOOR_MOVING[caller][1] == card, caller
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": card,
+                                "reason": reason}, caller
+        assert reason.startswith("Kept on Linear by name: the console does not serve "), caller
 
 
 def test_every_row_the_door_does_not_answer_is_kept_by_name_on_this_card(rows):

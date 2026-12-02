@@ -7,11 +7,13 @@ agent-bureau-demo, its children in Queued looking like cards waiting their
 turn. `scripts/repo_held_epics.py` is the module that ends the silence; a
 sibling card wires it into the sweep.
 
-WHAT IS UNDER TEST, over a fake board that answers the module's reads through
-the `gql` it is handed and records every write — nothing here reaches Linear:
+WHAT IS UNDER TEST, over a fake board that answers the module's reads — the
+read door's `door_reads.board` and `door_reads.lane_history` (DRE-9554) — and
+records every write. Nothing here reaches Linear: its transport fails the test.
 
   * `hold_pass` on a held repo: one read when no epic of the repo is In
-    Progress, two when one is, plus one whole-thread read per partial window.
+    Progress (the board), two when one is (the epics' lane moves), plus one
+    whole-thread read per partial window.
     It holds each Queued child that waits on the cap (`wip-cap-held`), leaves
     a child held for another reason as it is, and posts one `repo-held`
     receipt unless one already stands — newer than the epic's green light and
@@ -45,6 +47,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import door_reads  # noqa: E402
 import hold  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -93,9 +96,21 @@ PARKED = routing_verdict.verdict_comment("PARKED", "deliberately not built yet")
 FLEET = routing_verdict.verdict_comment("FLEET", "an ordinary code card")
 
 
+#: The module's reads, as `Board.reads` records them: the board of this
+#: repo's In Progress and Queued cards, the board of its Queued cards, and
+#: the epics' lane moves.
+EPIC_BOARD = "board:" + ",".join(rhe._EPIC_LANES + rhe._QUEUE_LANES)
+QUEUE_BOARD = "board:" + ",".join(rhe._QUEUE_LANES)
+
+
+def _history_read(*ids):
+    return "lane-history:" + ",".join(ids)
+
+
 class Board:
-    """A fake Linear: the module's three queries through `gql`, the whole-thread
-    read, and the writes `hold.apply`, `hold.lift` and the receipt make."""
+    """A fake read door: the module's two reads (`door_reads.board` and
+    `door_reads.lane_history`), the whole-thread read, and the writes
+    `hold.apply`, `hold.lift` and the receipt make."""
 
     def __init__(self):
         self.cards: dict[str, dict] = {}
@@ -156,33 +171,30 @@ class Board:
             "labels": {"nodes": [{"name": n} for n in card["labels"]]},
             "children": {"nodes": [{"id": "x"}] if card["children"] else []},
             "parent": ({"identifier": card["parent"],
-                        "id": self.cards[card["parent"]]["id"]}
+                        "state": {"name": self.cards[card["parent"]]["lane"]}}
                        if card["parent"] in self.cards else None),
-            "history": {"nodes": card["history"]},
             "comments": self._window(card),
         }
 
-    def gql(self, query, variables=None):
-        variables = variables or {}
-        self.reads.append(query)
-        if query == rhe.EPICS_QUERY:
-            found = [c for c in self.cards.values()
-                     if c["lane"] in variables["states"]
-                     and self._wears(c, variables["needle"])]
-        elif query == rhe.CHILDREN_QUERY:
-            ids = set(variables["ids"])
-            found = [c for c in self.cards.values()
-                     if c["lane"] in variables["states"] and c["parent"]
-                     and self.cards[c["parent"]]["id"] in ids]
-        elif query == rhe.HELD_QUERY:
-            found = [c for c in self.cards.values()
-                     if c["lane"] in variables["states"]
-                     and self._wears(c, variables["needle"])
-                     and any(n.lower() == HOLD_LABEL for n in c["labels"])]
-        else:  # pragma: no cover — a query the module must not send
-            raise AssertionError(f"unexpected query: {query[:80]}")
-        return {"issues": {"nodes": [self._node(c) for c in found],
-                           "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+    def board(self, lanes, *, scope, max_age, comments=50, relations=False, lops=None):
+        """`door_reads.board`: every card in `lanes`, the whole team's, as its
+        Linear copy answers — the module keeps this repo's by its label."""
+        assert scope == "repo" and comments == linear_ops.COMMENT_WINDOW
+        self.reads.append("board:" + ",".join(lanes))
+        return [self._node(c) for c in self.cards.values() if c["lane"] in lanes]
+
+    def lane_history(self, ids, *, max_age=None, first=50, scope="repo", lops=None):
+        """`door_reads.lane_history`: each card's lane moves, newest first."""
+        assert scope == "repo" and first == 50
+        self.reads.append(_history_read(*ids))
+        return [{"identifier": i, "history": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [dict(m, fromState=None) for m in reversed(self.cards[i]["history"])]}}
+            for i in ids]
+
+    @staticmethod
+    def no_linear(query, variables=None, **_kw):
+        raise AssertionError(f"the module sent Linear a read: {query[:80]}")
 
     def timeline(self, identifier, *, whole_thread=False):
         assert whole_thread, "the module reads a thread whole or not at all"
@@ -248,7 +260,10 @@ def board():
             mock.patch.object(linear_ops, "remove_label", b.remove_label), \
             mock.patch.object(linear_ops, "cmd_comment", b.cmd_comment), \
             mock.patch.object(linear_ops, "comment_timeline", b.timeline), \
-            mock.patch.object(linear_ops, "gql", b.gql):
+            mock.patch.object(door_reads, "board", b.board), \
+            mock.patch.object(door_reads, "lane_history", b.lane_history), \
+            mock.patch.object(linear_ops, "gql", b.no_linear), \
+            mock.patch.object(linear_ops, "gql_paged", b.no_linear):
         yield b
 
 
@@ -261,11 +276,11 @@ def _three_children(board):
 
 
 def _hold_pass(board, holds=HELD):
-    return rhe.hold_pass(SLUG, holds, gql=board.gql)
+    return rhe.hold_pass(SLUG, holds)
 
 
 def _lift_pass(board, cap=3):
-    return rhe.lift_pass(SLUG, cap, gql=board.gql)
+    return rhe.lift_pass(SLUG, cap)
 
 
 # --------------------------------------------------------------------------- #
@@ -303,19 +318,19 @@ class TestHeldAndApproved:
     def test_every_read_comes_before_any_write(self, board):
         _three_children(board)
         order = []
-        board_gql = board.gql
         board_comment = board.cmd_comment
 
-        def gql(query, variables=None):
+        def read(ask, *args, **kwargs):
             order.append("read")
-            return board_gql(query, variables)
+            return ask(*args, **kwargs)
 
         def comment(identifier, body, *flags):
             order.append("write")
             return board_comment(identifier, body, *flags)
 
         with mock.patch.object(linear_ops, "cmd_comment", comment):
-            rhe.hold_pass(SLUG, HELD, gql=gql)
+            rhe.hold_pass(SLUG, HELD, read=read)
+        assert order[:2] == ["read", "read"]
         assert "read" not in order[order.index("write"):]
 
     def test_the_receipt_follows_the_holds(self, board):
@@ -596,7 +611,7 @@ class TestScope:
         board.add("DRE-7660", lane="In Progress", labels=[f"repo:{SLUG}"],
                   title="[EPIC] not yet planned")
         lines = _hold_pass(board)
-        assert board.reads == [rhe.EPICS_QUERY]
+        assert board.reads == [EPIC_BOARD]
         assert lines == [f"repo-held: no approved epic of {SLUG} is In Progress; "
                          "nothing written"]
         assert "is_epic" not in (ROOT / WRITER).read_text(encoding="utf-8")
@@ -676,13 +691,13 @@ class TestLift:
         assert board.held("DRE-7801")
 
     def test_a_failed_read_raises_before_any_write(self, board):
-        def broken(query, variables=None):
+        def broken(ask, *args, **kwargs):
             raise linear_ops.LinearError("502 from Linear")
 
         with pytest.raises(linear_ops.LinearError):
-            rhe.lift_pass(SLUG, 2, gql=broken)
+            rhe.lift_pass(SLUG, 2, read=broken)
         with pytest.raises(linear_ops.LinearError):
-            rhe.hold_pass(SLUG, HELD, gql=broken)
+            rhe.hold_pass(SLUG, HELD, read=broken)
         assert board.writes == []
 
 
@@ -711,7 +726,7 @@ class TestRequestCount:
     def test_no_epic_is_one_read_and_no_write(self, board):
         board.child("DRE-7601", epic=None)
         lines = _hold_pass(board)
-        assert board.reads == [rhe.EPICS_QUERY]
+        assert board.reads == [EPIC_BOARD]
         assert board.writes == []
         assert lines == [f"repo-held: no approved epic of {SLUG} is In Progress; "
                          "nothing written"]
@@ -719,7 +734,7 @@ class TestRequestCount:
     def test_an_epic_is_two_reads_with_no_partial_window(self, board):
         _three_children(board)
         _hold_pass(board)
-        assert board.reads == [rhe.EPICS_QUERY, rhe.CHILDREN_QUERY]
+        assert board.reads == [EPIC_BOARD, _history_read(EPIC)]
 
     def test_one_partial_window_is_three(self, board):
         _three_children(board)
@@ -731,23 +746,33 @@ class TestRequestCount:
     def test_lift_pass_is_one_read(self, board):
         _three_children(board)
         _lift_pass(board, cap=2)
-        assert board.reads == [rhe.HELD_QUERY]
+        assert board.reads == [QUEUE_BOARD]
 
-    def test_the_epic_read_asks_for_this_repo_in_progress(self, board):
+    def test_the_reads_ask_the_door_for_this_repo(self, board):
+        _three_children(board)
         seen = []
 
-        def gql(query, variables=None):
-            seen.append(variables)
-            return board.gql(query, variables)
+        def read(ask, *args, **kwargs):
+            seen.append((ask, args, kwargs))
+            return ask(*args, **kwargs)
 
-        rhe.hold_pass(SLUG, HELD, gql=gql)
-        assert seen[0]["needle"] == SLUG and seen[0]["states"] == ["In Progress"]
-        for field in ("history(first: 50)", linear_ops.COMMENT_WINDOW_GQL,
-                      "containsIgnoreCase"):
-            assert field in rhe.EPICS_QUERY
-        assert linear_ops.COMMENT_WINDOW_GQL in rhe.CHILDREN_QUERY
-        assert linear_ops.COMMENT_WINDOW_GQL in rhe.HELD_QUERY
-        assert HOLD_LABEL in rhe.HELD_QUERY
+        rhe.hold_pass(SLUG, HELD, read=read)
+        rhe.lift_pass(SLUG, 2, read=read)
+        assert [(ask, args) for ask, args, _ in seen] == [
+            (door_reads.board, (["In Progress", *rhe._QUEUE_LANES],)),
+            (door_reads.lane_history, ([EPIC],)),
+            (door_reads.board, (list(rhe._QUEUE_LANES),)),
+        ]
+        board_kw, history_kw, lift_kw = (kw for _, _, kw in seen)
+        assert board_kw == lift_kw == {"scope": "repo", "max_age": rhe.MAX_AGE,
+                                       "comments": linear_ops.COMMENT_WINDOW}
+        assert history_kw == {"scope": "repo", "max_age": rhe.MAX_AGE, "first": 50}
+
+    def test_the_module_sends_linear_no_read_of_its_own(self):
+        source = (ROOT / WRITER).read_text(encoding="utf-8")
+        assert "gql" not in source
+        for name in ("_paged", "EPICS_QUERY", "CHILDREN_QUERY", "HELD_QUERY"):
+            assert not hasattr(rhe, name), name
 
 
 # --------------------------------------------------------------------------- #

@@ -359,22 +359,6 @@ class ReplayLinear(FakeLinear):
                         and parent_lane in v.get("epicStates", ())):
                     nodes.append(card)
             return self._page(nodes, v.get("after"))
-        if query == reconcile.repo_held_epics.HELD_QUERY:
-            # The lift pass's read (DRE-7755): this repo's Queued cards that
-            # wear the hold, with the filter Linear applies — the repo label
-            # AND `needs-human` — so the replay pays a whole-thread read only
-            # for a held card whose window is partial, as a live board does.
-            self.queries.append((query, v))
-            needle = (v.get("needle") or "").lower()
-            nodes = []
-            for card in self.cards.values():
-                labels = [l["name"].lower()
-                          for l in (card.get("labels") or {}).get("nodes") or []]
-                if (card["state"]["name"] in v.get("states", ())
-                        and any(needle in name for name in labels)
-                        and reconcile.HOLD_LABEL in labels):
-                    nodes.append(card)
-            return self._page(nodes, v.get("after"))
         if query == reconcile.medic_discharge.CARDS_QUERY % linear_ops.COMMENT_WINDOW_GQL:
             # The medic-stop discharge's one read of its own (DRE-9283): this
             # repo's Queued cards, and its Done cards completed in the last

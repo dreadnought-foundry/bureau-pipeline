@@ -797,23 +797,25 @@ def _drive_repo_held_notice(mp):
     import sweep_holds  # noqa: PLC0415
 
     window = {"pageInfo": {"hasNextPage": False}, "nodes": []}
-    epic = {"id": "uuid-1", "identifier": "DRE-1",
+    epic = {"id": "uuid-1", "identifier": "DRE-1", "state": {"name": "In Progress"},
             "labels": {"nodes": [{"name": "repo:agent-bureau-demo"}]},
             "children": {"nodes": [{"id": "uuid-2"}]},
-            "history": {"nodes": [{"createdAt": "2026-10-19T10:00:00.000Z",
-                                   "toState": {"name": "In Progress"}}]},
             "comments": window}
     stamp = ("🔒 hold: reason=wip-cap-held at=none lifts=cap-restored "
              "by=scripts/repo_held_epics.py")
-    child = {"id": "uuid-2", "identifier": "DRE-2", "parent": {"identifier": "DRE-1"},
+    child = {"id": "uuid-2", "identifier": "DRE-2", "state": {"name": "Queued"},
+             "parent": {"identifier": "DRE-1"},
              "labels": {"nodes": [{"name": "repo:agent-bureau-demo"},
                                   {"name": "needs-human"}]},
              "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [
                  {"body": stamp, "createdAt": "2026-10-19T11:00:00.000Z"}]}}
-
-    def gql(query, _variables=None):
-        nodes = [epic] if query == repo_held_epics.EPICS_QUERY else [child]
-        return {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}
+    # The pass reads through the read door (DRE-9554): the board, then the
+    # epic's lane moves.
+    mp.setattr(repo_held_epics.door_reads, "board", lambda lanes, **_kw: [epic, child])
+    mp.setattr(repo_held_epics.door_reads, "lane_history", lambda ids, **_kw: [
+        {"identifier": "DRE-1", "history": {"pageInfo": {"hasNextPage": False}, "nodes": [
+            {"createdAt": "2026-10-19T10:00:00.000Z", "fromState": None,
+             "toState": {"name": "In Progress"}}]}}])
 
     holds = sweep_holds.SweepHolds(
         cap=0, cap_source="the caller's reconcile stub .github/workflows/reconcile.yml",
@@ -821,7 +823,7 @@ def _drive_repo_held_notice(mp):
         stub_comment="HELD at 0 — this sandbox builds nothing until the CEO lifts it.",
         intake_hold=None, max_wip_held=True, intake_held=False, held=True)
     _card_recorder(mp)
-    repo_held_epics.hold_pass("agent-bureau-demo", holds, gql=gql)
+    repo_held_epics.hold_pass("agent-bureau-demo", holds)
 
 
 @site("proof-gap-filed", "proof-gap-filed")
