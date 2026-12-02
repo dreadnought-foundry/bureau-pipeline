@@ -392,6 +392,21 @@ SIGNATURES = {
     "linear_workflow_states": [("team_id", P.KEYWORD_ONLY, None),
                                ("team_key", P.KEYWORD_ONLY, "DRE"),
                                ("lops", P.KEYWORD_ONLY, None)],
+    "children": [("identifier", P.POSITIONAL_OR_KEYWORD, P.empty),
+                 ("max_age", P.KEYWORD_ONLY, bureau_read.CHILDREN_MAX_AGE),
+                 ("scope", P.KEYWORD_ONLY, "repo"), ("comments", P.KEYWORD_ONLY, 0),
+                 ("relations", P.KEYWORD_ONLY, False),
+                 ("include_archived", P.KEYWORD_ONLY, False), ("lops", P.KEYWORD_ONLY, None)],
+    "lane_history": [("ids", P.POSITIONAL_OR_KEYWORD, P.empty),
+                     ("max_age", P.KEYWORD_ONLY, bureau_read.LANE_HISTORY_MAX_AGE),
+                     ("first", P.KEYWORD_ONLY, 50), ("scope", P.KEYWORD_ONLY, "repo"),
+                     ("lops", P.KEYWORD_ONLY, None)],
+    "linear_children": [("identifier", P.POSITIONAL_OR_KEYWORD, P.empty),
+                        ("comments", P.KEYWORD_ONLY, 0), ("relations", P.KEYWORD_ONLY, False),
+                        ("include_archived", P.KEYWORD_ONLY, False),
+                        ("lops", P.KEYWORD_ONLY, None)],
+    "linear_lane_history": [("ids", P.POSITIONAL_OR_KEYWORD, P.empty),
+                            ("first", P.KEYWORD_ONLY, 50), ("lops", P.KEYWORD_ONLY, None)],
 }
 
 
@@ -401,7 +416,7 @@ def test_the_ten_functions_have_the_contracts_signatures(name):
     assert [(p.name, p.kind, p.default) for p in params] == SIGNATURES[name]
 
 
-def test_the_module_defines_the_ten_and_imports_the_door_and_linear():
+def test_the_module_defines_the_fourteen_and_imports_the_door_and_linear():
     public = {n for n, v in vars(door_reads).items()
               if inspect.isfunction(v) and not n.startswith("_")
               and v.__module__ == "door_reads"}
@@ -410,14 +425,15 @@ def test_the_module_defines_the_ten_and_imports_the_door_and_linear():
     assert door_reads.linear_ops is linear_ops
 
 
-# ── the check names exactly the five copies ─────────────────────────────────
+# ── the check names exactly the seven copies ────────────────────────────────
 
 COPY_SITES = {"door_reads.linear_cards", "door_reads.linear_board",
               "door_reads.linear_dependents", "door_reads.linear_search",
-              "door_reads.linear_workflow_states"}
+              "door_reads.linear_workflow_states", "door_reads.linear_children",
+              "door_reads.linear_lane_history"}
 
 
-def test_the_scan_finds_exactly_the_five_copies_in_the_module():
+def test_the_scan_finds_exactly_the_seven_copies_in_the_module():
     sites = [s for s in check_linear_reads.scan_scripts(ROOT)
              if s.path == "scripts/door_reads.py"]
     assert sorted(s.name for s in sites) == sorted(COPY_SITES)
