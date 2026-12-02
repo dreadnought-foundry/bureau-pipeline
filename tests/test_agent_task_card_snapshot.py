@@ -8,8 +8,9 @@ and the In Progress move (four reads and the write): eleven reads of one card
 inside a minute.
 
 Now ONE snapshot is taken at the top of the job (`agent_task_snapshot.py take`): from
-the read door's `/cards?ids=…&comments=all` when `BUREAU_READ=on`, else ONE
-combined Linear read that also carries the team's workflow states. Every
+the read door's `/cards?ids=…&comments=all` when `BUREAU_READ=on`, else the
+card off the door's Linear copy (`door_reads.linear_cards`, DRE-9311), the
+team's workflow states off the door or their copy, and the viewer. Every
 pre-agent step reads the snapshot through `agent_task_snapshot.load` and falls back
 to its own read when there is none — a door that cannot answer, or a snapshot
 that could not be written, never blocks a dispatch.
@@ -90,8 +91,10 @@ class _Response:
 
 class FakeLinear:
     """The card as it is NOW, answered at the transport. Records each request
-    as a KIND: `snapshot` (the one combined read), `issue`, `card` (the gate's
-    field read), `thread`, `states`, `viewer`, `write`, `comment`, `history`."""
+    as a KIND: `issue`, `thread`, `states`, `viewer`, `write`, `comment`,
+    `history`. Since DRE-9311 the snapshot's card and the gate's field read
+    are the door's Linear copy too: the snapshot's is a `thread` (the comment
+    window), the gate's an `issue` (one comment)."""
 
     def __init__(self, *, lane="Todo", labels=LABELS, comments=(), title="Build it"):
         self.lane = lane
@@ -134,17 +137,14 @@ class FakeLinear:
             return {"issue": {"history": {"nodes": []}}}
         out: dict = {}
         if "number: {in: $numbers}" in q:
-            # The read door's Linear copy (DRE-9310): a thread read, or — at
-            # `comments(first: 1)` — a pre-write's read of the card itself.
+            # The read door's Linear copy (DRE-9310): a thread read or the
+            # snapshot's card, or — at `comments(first: 1)` — a pre-write's
+            # read of the card itself, or the gate's field read (DRE-9311).
             self.kinds.append("issue" if "comments(first: 1)" in q else "thread")
             asked = {f"DRE-{n}" for n in v.get("numbers") or []}
             return {"issues": {"nodes": [self._issue()] if CARD in asked else []}}
         if "issue(id" in q:
-            if "workflowStates" in q:
-                self.kinds.append("snapshot")
-            elif "description" in q:
-                self.kinds.append("card")
-            elif "comments(" in q:
+            if "comments(" in q:
                 self.kinds.append("thread")
             else:
                 self.kinds.append("issue")
@@ -164,6 +164,15 @@ class FakeLinear:
     @property
     def reads(self) -> list[str]:
         return [k for k in self.kinds if k not in ("write", "comment")]
+
+
+#: The snapshot's own Linear reads off the door (DRE-9311): the card off the
+#: door's Linear copy, the team's lanes off theirs, and who the key is, which
+#: stays a Linear read of its own (DRE-9172).
+SNAPSHOT_READS = ["thread", "states", "viewer"]
+#: The same with the door on: it answers the lanes, so only the card and the
+#: viewer reach Linear.
+SNAPSHOT_READS_ON = ["thread", "viewer"]
 
 
 @pytest.fixture(autouse=True)
@@ -225,11 +234,12 @@ def _take(path) -> dict | None:
 # ── taking the snapshot ─────────────────────────────────────────────────────
 
 
-def test_off_the_snapshot_is_one_linear_read(monkeypatch, tmp_path):
+def test_off_the_snapshot_reads_the_cards_copy_its_lanes_and_its_viewer(monkeypatch, tmp_path):
     path = tmp_path / "snap.json"
     with linear(monkeypatch, comments=("hello",)) as lin:
         snap = _take(path)
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS
+    assert snap["issue"]["state"] == dict(BY_NAME["Todo"])
     assert snap["source"] == "linear"
     assert snap["issue"]["identifier"] == CARD
     assert snap["issue"]["description"] == DESCRIPTION
@@ -250,7 +260,7 @@ def test_on_the_snapshot_comes_from_the_door_with_no_linear_read(monkeypatch, tm
 
 
 @pytest.mark.parametrize("reason", ["stale", "reread-pending", "linear-hold"])
-def test_on_a_door_that_cannot_answer_falls_back_to_one_linear_read(
+def test_on_a_door_that_cannot_answer_falls_back_to_linear(
         monkeypatch, tmp_path, reason):
     path = tmp_path / "snap.json"
     with linear(monkeypatch) as lin, door(monkeypatch, _door_card()) as d:
@@ -258,7 +268,7 @@ def test_on_a_door_that_cannot_answer_falls_back_to_one_linear_read(
         snap, out = None, ""
         _, out = _quiet(agent_task_snapshot.main, ["take", CARD, "--out", str(path)])
         snap = json.loads(path.read_text())
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS_ON
     assert snap["source"] == "linear"
     assert reason in out
 
@@ -273,7 +283,7 @@ def test_on_a_door_answer_the_client_chokes_on_falls_back(monkeypatch, tmp_path)
     path = tmp_path / "snap.json"
     with linear(monkeypatch) as lin:
         snap = _take(path)
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS
     assert snap["source"] == "linear"
 
 
@@ -281,7 +291,7 @@ def test_on_a_door_missing_the_card_falls_back(monkeypatch, tmp_path):
     path = tmp_path / "snap.json"
     with linear(monkeypatch) as lin, door(monkeypatch):  # the door holds no card
         snap = _take(path)
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS_ON
     assert snap["source"] == "linear"
 
 
@@ -308,7 +318,7 @@ def test_on_a_long_door_thread_it_cannot_say_is_whole_reads_linear(monkeypatch, 
     with linear(monkeypatch) as lin, door(monkeypatch, node):
         snap, out = None, _quiet(agent_task_snapshot.main, ["take", CARD, "--out", str(path)])[1]
         snap = json.loads(path.read_text())
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS_ON
     assert snap["source"] == "linear"
     assert "thread-incomplete" in out
 
@@ -321,7 +331,7 @@ def test_on_a_door_thread_it_cannot_vouch_for_is_not_used(monkeypatch, tmp_path)
     path = tmp_path / "snap.json"
     with linear(monkeypatch) as lin, door(monkeypatch, node):
         snap = _take(path)
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS_ON
     assert snap["source"] == "linear"
 
 
@@ -332,7 +342,7 @@ def test_shadow_reads_the_door_and_keeps_linears_answer(monkeypatch, tmp_path):
         _, out = _quiet(agent_task_snapshot.main, ["take", CARD, "--out", str(path)])
     snap = json.loads(path.read_text())
     assert len(d.asked("/cards")) == 1
-    assert lin.kinds == ["snapshot"]
+    assert lin.kinds == SNAPSHOT_READS
     assert snap["source"] == "linear"
     assert snap["issue"]["state"]["name"] == "Todo"
     assert "read-door-diff:" in out
@@ -407,7 +417,9 @@ def test_the_gate_decides_a_clean_card_on_the_snapshot(monkeypatch, tmp_path):
 def test_the_gate_without_a_snapshot_reads_as_it_always_did(monkeypatch):
     with linear(monkeypatch, lane="In Progress") as lin:
         _, out = _quiet(validate_card.cmd_gate, CARD)
-    assert lin.kinds == ["issue", "card", "thread"]
+    # The lane, then the fields off the door's Linear copy (DRE-9311), then
+    # the thread.
+    assert lin.kinds == ["issue", "issue", "thread"]
     assert "bounced=false" in out
 
 
@@ -419,9 +431,10 @@ def test_the_gate_on_the_snapshot_still_bounces_a_broken_card(monkeypatch, tmp_p
         _, out = _quiet(validate_card.cmd_gate, CARD)
     assert "bounced=true" in out
     assert lin.writes == ["Planning"]
-    # Decided on the snapshot: the bounce's only reads are its write's own
-    # guard (the move's re-read and read-back, BP-3) and nothing before it.
-    assert "card" not in lin.kinds
+    # Decided on the snapshot: the bounce's only reads are its comment's
+    # target and its write's own guard (the move's re-read and read-back,
+    # BP-3) — the gate read neither the lane nor the fields before it.
+    assert lin.kinds[:lin.kinds.index("comment")] == ["issue"]
 
 
 def test_the_turn_budget_reads_the_labels_off_the_snapshot(monkeypatch, tmp_path):
@@ -514,7 +527,7 @@ def test_before_the_pre_agent_steps_read_the_card_ten_times(monkeypatch):
     card reads come with one viewer read beside them."""
     with linear(monkeypatch, lane="In Progress") as lin:
         _pre_agent(monkeypatch)
-    assert lin.reads == ["issue", "card", "thread",        # the gate
+    assert lin.reads == ["issue", "issue", "thread",       # the gate
                          "thread", "issue",                # the duplicate guard
                          "issue",                          # the turn budget
                          "thread", "viewer",               # the spoken thread
@@ -523,11 +536,12 @@ def test_before_the_pre_agent_steps_read_the_card_ten_times(monkeypatch):
     assert lin.writes == []
 
 
-def test_off_the_pre_agent_steps_read_linear_four_times(monkeypatch, tmp_path):
+def test_off_the_pre_agent_steps_read_linear_six_times(monkeypatch, tmp_path):
     with linear(monkeypatch) as lin:
         _pre_agent(monkeypatch, snapshot_path=tmp_path / "snap.json")
-    # The snapshot, the guard's fresh lane, the move's re-read and read-back.
-    assert lin.reads == ["snapshot", "issue", "issue", "history"]
+    # The snapshot's card, lanes and viewer (DRE-9311), the guard's fresh
+    # lane, the move's re-read and read-back.
+    assert lin.reads == [*SNAPSHOT_READS, "issue", "issue", "history"]
     assert lin.writes == ["In Progress"]
 
 

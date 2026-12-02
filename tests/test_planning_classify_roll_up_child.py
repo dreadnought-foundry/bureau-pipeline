@@ -112,9 +112,12 @@ class _Lops:
         self.labels: list[str] = []
 
     def gql(self, query, variables=None):
-        if "parent" in query:
-            return {"issue": {"parent": (
-                {"identifier": self.parent} if self.parent else None)}}
+        if "numbers" in (variables or {}):
+            # `roll_up_parent`'s read, through the read door's Linear copy
+            # (DRE-9311): the card's node, naming its parent.
+            return {"issues": {"nodes": [{
+                "identifier": f"DRE-{variables['numbers'][0]}",
+                "parent": {"identifier": self.parent} if self.parent else None}]}}
         return {
             "issue": {
                 "identifier": self.card["card"],

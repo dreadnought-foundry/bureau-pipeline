@@ -42,6 +42,7 @@ SCRIPTS = os.path.join(ROOT, "scripts")
 sys.path.insert(0, SCRIPTS)
 
 import agent_task_snapshot  # noqa: E402
+import door_reads  # noqa: E402,F401 — bound to the real linear_ops before a fake stands in (DRE-9311)
 import lane_contract  # noqa: E402
 import planning_shape  # noqa: E402
 
@@ -77,12 +78,18 @@ class FakeLinear:
     def gql(self, query, variables=None):
         if "history" in query:
             return {"issue": {"history": {"nodes": []}}}
-        return {"issue": {
+        card = {
             "title": self._title,
             "description": self._description,
             "labels": {"nodes": [{"name": n} for n in self._labels]},
             "children": {"nodes": [{"id": i} for i in range(self._children)]},
-        }}
+        }
+        if "numbers" in (variables or {}):
+            # The gate's card read is the read door's Linear copy (DRE-9311):
+            # the card's node, carrying its identifier, in `issues.nodes`.
+            return {"issues": {"nodes": [
+                {"identifier": f"DRE-{variables['numbers'][0]}", **card}]}}
+        return {"issue": card}
 
     def comment_bodies(self, identifier, **kw):
         if self._comments is None:

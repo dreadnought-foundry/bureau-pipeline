@@ -490,7 +490,8 @@ class _Card:
 
         def gql(query, variables=None, **kw):
             # The one single-issue read the epic wait makes (DRE-6651): its
-            # formal relations with their states, and whether it has children.
+            # formal relations with their states, and whether it has children,
+            # through the read door's Linear copy with relations (DRE-9311).
             # Anything else is a read nothing here expected — except the
             # sweep's two reads of an open blocker (DRE-7962).
             if "inverseRelations" not in query:
@@ -516,8 +517,8 @@ class _Card:
                 raise AssertionError(f"an unstubbed Linear read: {query[:80]!r}")
             if self.relations_fail:
                 raise linear_ops.LinearError("Linear is down")
-            return {"issue": {
-                "identifier": (variables or {}).get("id"),
+            return {"issues": {"nodes": [{
+                "identifier": f"DRE-{(variables or {})['numbers'][0]}",
                 "children": {"nodes": [{"id": "child"}] if self.has_children else []},
                 "inverseRelations": {
                     "pageInfo": {"hasNextPage": False},
@@ -528,7 +529,7 @@ class _Card:
                         for row in self.blocked_by
                     ],
                 },
-            }}
+            }]}}
 
         def history(identifier, **kw):
             if self.history_fail:
@@ -1410,7 +1411,8 @@ PARENT_NOT_BUILT_OUT = _blocker_epic(
 
 class _StrictBoard:
     """One epic still to be planned, E, answered both ways: the wait's own
-    read (`_WAIT_QUERY`), the sweep's batched epic record (`$numbers`), and the
+    read (the read door's Linear copy with relations, DRE-9311), the sweep's
+    batched epic record (`$numbers` with its history), and the
     sweep's two blocker reads — so `epic_wait` and the sweep's strict gate read
     one board and can be compared."""
 
@@ -1432,6 +1434,11 @@ class _StrictBoard:
 
         flat = " ".join(query.split())
         ident = (variables or {}).get("id")
+        if "$numbers" in query and "history(" not in query and "inverseRelations" in flat:
+            # The epic wait's own read, through the read door's Linear copy
+            # with its relations (DRE-9311).
+            return {"issues": {"nodes": [{"identifier": self.E, "children": {"nodes": []},
+                                          "inverseRelations": self._relations()}]}}
         if "$numbers" in query and "history(" not in query:
             # `_blocker_card`'s read, through the read door's copy of its
             # cards read, by number (DRE-9308).
@@ -1449,9 +1456,6 @@ class _StrictBoard:
                                    "children": {"nodes": []}, "history": {"nodes": []},
                                    "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
                                    "inverseRelations": self._relations()}]}}
-        if "inverseRelations" in flat:
-            return {"issue": {"identifier": self.E, "children": {"nodes": []},
-                              "inverseRelations": self._relations()}}
         for marker, rows, failing in (("labels(first: 10)", self.epics, self.epic_fail),
                                       ("parent {", self.cards, self.card_fail)):
             if marker in flat:

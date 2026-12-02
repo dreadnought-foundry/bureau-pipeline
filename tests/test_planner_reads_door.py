@@ -9,7 +9,8 @@ bucket (DRE-8783). Now:
   in `publish` only the `Plan artifact — announce` step does, because its
   `linear_ops.py comment` pre-read is the one Linear read that job makes;
 * `planning_classify.roll_up_parent` reads the card's parent off
-  `linear_ops.card_via_door` before its `PARENT_QUERY`;
+  `linear_ops.card_via_door` before the door's Linear copy,
+  `door_reads.linear_cards` (DRE-9311);
 * `critic_score.read_card` reads the card off the door when the door's node
   has no children, and Linear otherwise, because the door lists children by
   internal id.
@@ -123,6 +124,12 @@ def test_the_announce_step_posts_through_linear_ops_comment():
 # ── the fakes ───────────────────────────────────────────────────────────────
 
 
+def _parent_read(query: str) -> bool:
+    """`roll_up_parent`'s Linear read (DRE-9311): the door's Linear copy of
+    the card, by number, at the one comment it asks the door for."""
+    return "number: {in: $numbers}" in query and "comments(first: 1)" in query
+
+
 class Linear(LinearStub):
     """`LinearStub`, answering the classifier's and the critic's own queries
     too. `parents` is the parent Linear names for each card."""
@@ -133,9 +140,12 @@ class Linear(LinearStub):
 
     def answer(self, query: str, variables: dict) -> dict:
         ident = variables.get("id")
-        if query == planning_classify.PARENT_QUERY:
-            parent = self.parents.get(ident)
-            return {"data": {"issue": {"parent": {"identifier": parent} if parent else None}}}
+        if _parent_read(query):
+            asked = [f"DRE-{n}" for n in variables["numbers"]]
+            return {"data": {"issues": {"nodes": [
+                {"id": f"uuid-{i}", "identifier": i,
+                 "parent": {"identifier": self.parents[i]} if self.parents.get(i) else None}
+                for i in asked]}}}
         if query == critic_score.CARD_QUERY:
             node = WORLD[ident]
             kids = [{"identifier": f"{ident}-kid"}] if node["children"]["nodes"] else []
@@ -145,6 +155,9 @@ class Linear(LinearStub):
                 "labels": {"nodes": list(node["labels"]["nodes"])},
                 "children": {"nodes": kids}}}}
         return super().answer(query, variables)
+
+    def parent_reads(self) -> list[str]:
+        return [q for q in self.queries() if _parent_read(q)]
 
     def mutations(self) -> list[str]:
         return [linear_ops._mutation_field(q) for q in self.queries()
@@ -225,7 +238,7 @@ def test_the_announce_comment_sends_only_its_comment_create(linear, monkeypatch)
 def test_roll_up_parent_reads_the_parent_off_the_door(linear, monkeypatch):
     with door_up(monkeypatch, _plan_env()) as door:
         assert planning_classify.roll_up_parent(linear_ops, "DRE-8") == PARENT
-    assert planning_classify.PARENT_QUERY not in linear.queries()
+    assert linear.parent_reads() == []
     assert linear.sent == []
     first = door.asked("/cards")[0]
     assert first["query"]["ids"] == "DRE-8"
@@ -242,7 +255,7 @@ def test_roll_up_parent_door_unknown_reads_linear(linear, monkeypatch, capsys):
     with door_up(monkeypatch, _plan_env()) as door:
         door.routes["/cards"] = door.unknown("stale")
         assert planning_classify.roll_up_parent(linear_ops, "DRE-7") is None
-    assert linear.queries() == [planning_classify.PARENT_QUERY]
+    assert linear.queries() == linear.parent_reads() and len(linear.queries()) == 1
     assert len(fallback_lines(capsys.readouterr().err)) == 1
 
 
@@ -250,7 +263,7 @@ def test_roll_up_parent_without_the_door_reads_linear(linear):
     linear.parents["DRE-8"] = PARENT
     linear_ops.reset_pass_cache()
     planning_classify.roll_up_parent(linear_ops, "DRE-8")
-    assert linear.queries()[0] == planning_classify.PARENT_QUERY
+    assert _parent_read(linear.queries()[0])
 
 
 def test_read_card_off_the_door_is_what_linear_returns(linear, monkeypatch):
@@ -290,14 +303,18 @@ def test_a_lops_without_the_door_seam_reads_linear():
 
         def gql(self, query, variables=None):
             self.queries.append(query)
-            return {"issue": {"identifier": "DRE-7", "title": "t", "description": "",
-                              "labels": {"nodes": []}, "children": {"nodes": []},
-                              "parent": None}}
+            node = {"identifier": "DRE-7", "title": "t", "description": "",
+                    "labels": {"nodes": []}, "children": {"nodes": []}, "parent": None}
+            if "numbers" in (variables or {}):  # the door's Linear copy (DRE-9311)
+                return {"issues": {"nodes": [node]}}
+            return {"issue": node}
 
     lops = Lops()
     assert planning_classify.roll_up_parent(lops, "DRE-7") is None
     critic_score.read_card(lops, "DRE-7")
-    assert lops.queries == [planning_classify.PARENT_QUERY, critic_score.CARD_QUERY]
+    assert len(lops.queries) == 2
+    assert _parent_read(lops.queries[0])
+    assert lops.queries[1] == critic_score.CARD_QUERY
 
 
 # ── the classify step, end to end ───────────────────────────────────────────

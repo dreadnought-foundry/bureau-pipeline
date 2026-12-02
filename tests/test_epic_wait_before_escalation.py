@@ -173,8 +173,9 @@ def _visible(relations, at: str) -> list[dict]:
 
 
 def _issue(card: str, relations, children) -> dict:
-    """`_WAIT_QUERY`'s answer for these rows."""
-    return {"issue": {
+    """The epic wait's read for these rows, as the read door's Linear copy
+    answers it (`door_reads.linear_cards` with relations, DRE-9311)."""
+    return {"issues": {"nodes": [{
         "identifier": card,
         "children": {"nodes": [{"id": c} for c in children]},
         "inverseRelations": {
@@ -183,7 +184,7 @@ def _issue(card: str, relations, children) -> dict:
                 "identifier": row["identifier"],
                 "state": {"name": row["state"]}}} for row in relations],
         },
-    }}
+    }]}}
 
 
 def _blocker_card(identifier: str, relations) -> dict:
@@ -270,7 +271,9 @@ def gql(query, variables=None, **kw):
         raise linear_ops.LinearError("Linear is down")
     at = doc["at"]
     rows = [r for r in doc["relations"] if r["created_at"] <= at]
-    return {"issue": {
+    # The epic wait's read, through the read door's Linear copy with its
+    # relations (DRE-9311): the card's node in `issues.nodes`.
+    return {"issues": {"nodes": [{
         "identifier": doc["card"],
         "children": {"nodes": [{"id": c} for c in doc["children"]]},
         "inverseRelations": {
@@ -279,7 +282,7 @@ def gql(query, variables=None, **kw):
                 "identifier": r["identifier"], "state": {"name": r["state"]}}}
                 for r in rows],
         },
-    }}
+    }]}}
 
 
 def lane_history(identifier, first=50):

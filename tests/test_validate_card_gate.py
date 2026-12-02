@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import door_reads  # noqa: E402,F401 — bound to the real linear_ops before a fake stands in (DRE-9311)
 import validate_card  # noqa: E402
 
 
@@ -41,15 +42,19 @@ class FakeLinear:
         return {"id": "x", "identifier": identifier, "state": {"name": self._state}}
 
     def gql(self, query, variables=None):
-        return {
-            "issue": {
-                "title": self._title,
-                "description": self._description,
-                "labels": {"nodes": [{"name": n} for n in self._labels]},
-                "children": {"nodes": [{"id": i} for i in range(self._children)]},
-                "project": ({"name": self._project} if self._project else None),
-            }
+        card = {
+            "title": self._title,
+            "description": self._description,
+            "labels": {"nodes": [{"name": n} for n in self._labels]},
+            "children": {"nodes": [{"id": i} for i in range(self._children)]},
+            "project": ({"name": self._project} if self._project else None),
         }
+        if "numbers" in (variables or {}):
+            # The gate's card read is the read door's Linear copy (DRE-9311):
+            # the card's node, carrying its identifier, in `issues.nodes`.
+            return {"issues": {"nodes": [
+                {"identifier": f"DRE-{variables['numbers'][0]}", **card}]}}
+        return {"issue": card}
 
     def cmd_comment(self, identifier, body):
         self.comments.append((identifier, body))

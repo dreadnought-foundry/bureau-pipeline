@@ -153,7 +153,7 @@ def _dispatch_from_a_run(monkeypatch, run_id):
     else:
         monkeypatch.setenv("GITHUB_RUN_ID", run_id)
     gh = _FiredDispatch()
-    with mock.patch.object(linear_ops, "gql", return_value={"issue": CARD}), \
+    with mock.patch.object(linear_ops, "gql", return_value={"issues": {"nodes": [CARD]}}), \
             mock.patch.object(plan_run.subprocess, "run", gh):
         rc = rr.main(["dispatch", "--epic", "DRE-4467", "--repo", "o/n",
                       "--reason", rr.REASON_RE_REVIEW])
@@ -245,7 +245,7 @@ def test_the_review_ask_is_admitted_end_to_end_through_the_gate(monkeypatch, tmp
     exactly as `plan.yml` hands it over (TRIGGER_STATE, SENT_BY_RUN)."""
     monkeypatch.setenv("GITHUB_RUN_ID", SENDER["id"])
     gh = _FiredDispatch()
-    with mock.patch.object(linear_ops, "gql", return_value={"issue": CARD}), \
+    with mock.patch.object(linear_ops, "gql", return_value={"issues": {"nodes": [CARD]}}), \
             mock.patch.object(plan_run.subprocess, "run", gh):
         rc = rr.main(["dispatch", "--epic", "DRE-4467", "--repo", "o/n",
                       "--reason", rr.REASON_REVIEW,
