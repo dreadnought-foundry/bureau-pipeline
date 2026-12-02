@@ -19777,11 +19777,15 @@ def main(
     # (DRE-9251); this process only says whether this pass may. The full
     # sweep's alone, like the standing-defect alert: the card-scoped,
     # `--promote-only` and `--close-only` passes returned above and write
-    # nothing, and an idle pass skips the board read, so it says `idle` and
-    # would flap the alert otherwise. Nothing here moves the exit below: a
-    # file that is not written leaves the alert as it stands.
+    # nothing. An idle pass says `idle` and why, and settles in one direction
+    # only (DRE-9602): it skips the board read, so it makes fewer reads than
+    # a busy pass and raising there would flap the alert, but a pass whose
+    # processes read the door and fell back on none may resolve it — without
+    # that, a repo with nothing in flow kept its alert open for good. Nothing
+    # here moves the exit below: a file that is not written leaves the alert
+    # as it stands.
     try:
-        read_fallback_alert.write_settle(f"idle ({_idle_pass[0]})" if _idle_pass else None)
+        read_fallback_alert.write_settle(_idle_pass[0] if _idle_pass else None)
     except Exception:  # noqa: BLE001 — the Settle step says `no settle file`
         pass
     if _write_failures or _read_failures or _stale_defects:

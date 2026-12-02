@@ -175,6 +175,17 @@
 #      `select` reads as `spent`, so no command runs twice. A close that may
 #      land later exits 4 and fails its own leg; the receipt stands and the
 #      next pass reads the card as `close-only` and tries again.
+#      A model step that died is still a red run (DRE-9342): its
+#      `continue-on-error` turns the step green, so each job holding one ends
+#      with `Fail the run when a model step died`, which reads that step's
+#      `outcome`, prints `scheduled-model-death: <this file> step <id>
+#      is_error — failing the run` and fails the job, so the run concludes
+#      `failure` and the medic hears it. `apply` and `do` run under
+#      `!cancelled()`, so a `decide` the guard failed still hands on the
+#      cards the model answered and the `apply-only` cards. The
+#      `drill_dead_model` input proves it: a dry run, and a do dry run, whose
+#      `read` step runs whether or not a card was selected and is handed an
+#      invalid credential, so its model call dies and the run ends red.
 name: Operator Agent
 
 on:
@@ -188,6 +199,13 @@ on:
         description: "Do dry run — plan and print each do step, run nothing. Uncheck, with dry_run unchecked, to run do steps live."
         type: boolean
         default: true
+      # The epic's drill (DRE-9342, DRE-9348 part 4): a dry run whose model
+      # step is handed an invalid credential and dies at sign-in, so the run
+      # must conclude `failure` through `Fail the run when a model step died`.
+      drill_dead_model:
+        description: "Drill — a dry run whose model step dies at sign-in on purpose, to prove the run then fails. Leave unchecked."
+        type: boolean
+        default: false
 
 # READ ONLY. Linear is written through scripts/operator_agent_apply.py alone,
 # and through scripts/operator_do.py for a `linear-admin` plan's one write.
@@ -238,6 +256,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
           OPERATOR_AGENT_LIVE: ${{ vars.OPERATOR_AGENT_LIVE }}
+          DRILL_DEAD_MODEL: ${{ inputs.drill_dead_model }}
         run: |
           dry_run=true
           if [ "$EVENT" = "schedule" ]; then
@@ -245,6 +264,8 @@ jobs:
           elif [ "$EVENT" = "workflow_dispatch" ]; then
             if [ "$DISPATCH_DRY_RUN" = "false" ]; then dry_run=false; fi
           fi
+          # A drill (DRE-9342) is a dry run, whatever `dry_run` says.
+          if [ "$DRILL_DEAD_MODEL" = "true" ]; then dry_run=true; fi
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "operator-agent: event=$EVENT dry_run=$dry_run"
 
@@ -261,6 +282,7 @@ jobs:
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
           DISPATCH_DO_DRY_RUN: ${{ inputs.do_dry_run }}
           OPERATOR_AGENT_DO_LIVE: ${{ vars.OPERATOR_AGENT_DO_LIVE }}
+          DRILL_DEAD_MODEL: ${{ inputs.drill_dead_model }}
         run: |
           do_dry_run=true
           if [ "$DRY_RUN" = "false" ]; then
@@ -270,6 +292,8 @@ jobs:
               if [ "$DISPATCH_DO_DRY_RUN" = "false" ]; then do_dry_run=false; fi
             fi
           fi
+          # A drill (DRE-9342) is a do dry run, whatever `do_dry_run` says.
+          if [ "$DRILL_DEAD_MODEL" = "true" ]; then do_dry_run=true; fi
           echo "do_dry_run=$do_dry_run" >> "$GITHUB_OUTPUT"
           echo "operator-agent: do event=$EVENT dry_run=$do_dry_run"
 
@@ -324,7 +348,7 @@ jobs:
       # selector on the defaults in the code, never a failed run.
       - name: Mint the model-home read token
         id: model_home
-        if: steps.select.outputs.count != '0'
+        if: steps.select.outputs.count != '0' || inputs.drill_dead_model == true
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -339,7 +363,7 @@ jobs:
       # repo it runs in.
       - name: Select the model
         id: model
-        if: steps.select.outputs.count != '0'
+        if: steps.select.outputs.count != '0' || inputs.drill_dead_model == true
         env:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
           # The probe authenticates with the same Claude credential the model uses.
@@ -366,7 +390,7 @@ jobs:
       # Claude Code, installed once and proved before the model step (DRE-3414).
       - name: Install Claude Code (asserted)
         id: install_claude
-        if: steps.select.outputs.count != '0'
+        if: steps.select.outputs.count != '0' || inputs.drill_dead_model == true
         uses: ./.bureau-pipeline/.github/actions/install-claude-code
 
       # THE MODEL, through the vendor action (DRE-3074). NO LINEAR KEY: see
@@ -381,7 +405,7 @@ jobs:
       # and every card it did not answer is `unread`.
       - name: Read the cards
         id: read
-        if: steps.select.outputs.count != '0'
+        if: steps.select.outputs.count != '0' || inputs.drill_dead_model == true
         continue-on-error: true
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
@@ -389,8 +413,11 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
           path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
-          anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
-          claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          # A drill (DRE-9342) hands the action a fixed invalid OAuth token and
+          # no API key to fall back to, so its sign-in fails; every other hand
+          # start reads the credential CLAUDE_AUTH_MODE selects, as before.
+          anthropic_api_key: ${{ inputs.drill_dead_model != true && vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ inputs.drill_dead_model == true && 'drill-dead-model-invalid-token' || (vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '') }}
           github_token: ${{ github.token }}
           # groomer.yml's list (DRE-5123), kept as it stood: a run here is
           # started by hand since DRE-9417, by the person who starts it.
@@ -590,12 +617,31 @@ jobs:
             rm -rf "$dir"
           done
 
+      # LAST, whatever happened (DRE-9342). `continue-on-error` turns a model
+      # step that died green, so the run read `success` while every card
+      # printed `unread`; this step reads the model step's `outcome`, which
+      # stays `failure`, and fails the job, so the run concludes `failure` and
+      # self-medic.yml hears it. It reads the `read` step alone — never
+      # `model_home`. The path is this file's, written as a literal.
+      - name: Fail the run when a model step died
+        id: model_death_guard
+        if: ${{ always() }}
+        env:
+          READ_OUTCOME: ${{ steps.read.outcome }}
+        run: |
+          dead=0
+          if [ "$READ_OUTCOME" = "failure" ]; then
+            echo "scheduled-model-death: .github/workflows/operator-agent.yml step read is_error — failing the run"
+            dead=1
+          fi
+          exit "$dead"
+
   # One leg per card handed on, one at a time, from a fresh checkout. A write
   # Linear refused fails its own leg (exit 4) and no other.
   apply:
     name: Apply ${{ matrix.card }}
     needs: decide
-    if: needs.decide.outputs.dry_run == 'false' && needs.decide.outputs.cards != '' && needs.decide.outputs.cards != '[]'
+    if: ${{ !cancelled() && needs.decide.outputs.dry_run == 'false' && needs.decide.outputs.cards != '' && needs.decide.outputs.cards != '[]' }}
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     # The decide job's Linear bucket, for the same cards.
@@ -669,7 +715,7 @@ jobs:
   do:
     name: Do ${{ matrix.card }}
     needs: decide
-    if: needs.decide.outputs.do_cards != '' && needs.decide.outputs.do_cards != '[]'
+    if: ${{ !cancelled() && needs.decide.outputs.do_cards != '' && needs.decide.outputs.do_cards != '[]' }}
     # The agent lane: a model run per card.
     runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 60
@@ -1024,6 +1070,22 @@ jobs:
             if [ -e "$dir" ]; then chmod -R u+w "$dir"; fi
             rm -rf "$dir"
           done
+
+      # LAST, whatever happened (DRE-9342), as the decide job's own: the
+      # `plan` step's `outcome`, and never this job's `read` step (the card
+      # read, not a model) or `model_home`.
+      - name: Fail the run when a model step died
+        id: model_death_guard
+        if: ${{ always() }}
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+        run: |
+          dead=0
+          if [ "$PLAN_OUTCOME" = "failure" ]; then
+            echo "scheduled-model-death: .github/workflows/operator-agent.yml step plan is_error — failing the run"
+            dead=1
+          fi
+          exit "$dead"
 
   # One leg per card whose receipt may owe a close (DRE-8928), one at a time,
   # on a do live pass — and when the `do` job was skipped, because only
