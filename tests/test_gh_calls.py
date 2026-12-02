@@ -374,7 +374,9 @@ def test_the_steps_table_is_the_contract():
 # --------------------------------------------------------------------------- #
 
 
-def test_importing_reconcile_under_pytest_installs_nothing(capsys):
+def test_importing_reconcile_under_pytest_installs_nothing(capsys, monkeypatch):
+    monkeypatch.setenv("REPO", os.environ.get("REPO") or "dreadnought-foundry/bureau-pipeline")
+    monkeypatch.setenv("REPO_SLUG", os.environ.get("REPO_SLUG") or "bureau-pipeline")
     import gh_calls
     import gh_read_retry
 

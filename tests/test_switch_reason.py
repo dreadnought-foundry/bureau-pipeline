@@ -544,9 +544,11 @@ class TestMain:
             [sys.executable, str(ROOT / "scripts" / "switch_reason.py")],
             capture_output=True, text=True, cwd=ROOT, env=env)
         assert done.returncode == 0, done.stdout + done.stderr
-        lines = done.stdout.splitlines()
+        *lines, calls = done.stdout.splitlines()
         assert len(_switch_lines(lines)) == len(ON_MAIN)
         assert lines[-1].startswith("linear-budget:")
+        # The step's GitHub-call count closes stdout at exit (DRE-9509).
+        assert calls.startswith("github-calls-per-token: step=switches main=")
 
 
 # --------------------------------------------------------------------------- #
