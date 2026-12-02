@@ -533,7 +533,7 @@ class TheRerunReason(unittest.TestCase):
                 "description": "the card as it stands",
                 "labels": {"nodes": [{"name": "repo:portico"}]},
                 "children": {"nodes": []}}
-        with mock.patch.object(linear_ops, "gql", return_value={"issue": card}), \
+        with mock.patch.object(linear_ops, "gql", return_value={"issues": {"nodes": [card]}}), \
                 mock.patch.object(plan_run.subprocess, "run", gh), \
                 mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
             rc = rr.main(["dispatch", "--epic", DRE_2498, "--repo", "o/n",
