@@ -276,6 +276,21 @@ def test_comment_search_with_no_match_is_an_empty_whole_answer(monkeypatch):
     assert read.raw["unproved"] == 0
 
 
+@pytest.mark.parametrize("unproved", [None, "3", True, -1, "missing"])
+def test_comment_search_without_the_doors_unproved_integer_is_malformed(monkeypatch,
+                                                                        unproved):
+    with FakeIssuer() as issuer, _door() as door:
+        env = door.comment_search_envelope(HITS)
+        if unproved == "missing":
+            del env["unproved"]
+        else:
+            env["unproved"] = unproved
+        door.routes["/comment-search"] = (200, env)
+        _point(monkeypatch, door, issuer)
+        caught = _unknown(_comment_search)
+    assert caught.reason == "malformed"
+
+
 def test_comment_search_without_comments_is_malformed(monkeypatch):
     """An envelope that carries `issues` and no `comments` is not this route's."""
     with FakeIssuer() as issuer, _door() as door:
