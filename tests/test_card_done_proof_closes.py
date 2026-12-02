@@ -527,6 +527,7 @@ def _run_merged_sweep(card, pr, marker_already_posted=False, **reads):
         "review_dependabot_prs": MagicMock(),
         "card_dependabot_prs": MagicMock(),
         "file_dependabot_takeovers": MagicMock(),
+        "settle_dependabot_takeovers": MagicMock(),
         "close_finished_epics": MagicMock(),
         "flag_stranded": MagicMock(return_value=set()),
         "promote_ready": MagicMock(return_value=0),

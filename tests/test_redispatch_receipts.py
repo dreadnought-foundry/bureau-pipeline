@@ -169,6 +169,7 @@ def _sweep_mocks(extra=None):
         "review_dependabot_prs": MagicMock(),
         "card_dependabot_prs": MagicMock(),
         "file_dependabot_takeovers": MagicMock(),
+        "settle_dependabot_takeovers": MagicMock(),
         "close_finished_epics": MagicMock(),
         "promote_ready": MagicMock(return_value=0),
         "age_minutes": MagicMock(return_value=999),  # always stale

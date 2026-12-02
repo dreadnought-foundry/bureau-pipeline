@@ -616,6 +616,7 @@ def _run_sweep_over_epic(comment_total: int) -> str:
         "restart_answered_blockers": MagicMock(),
         "card_dependabot_prs": MagicMock(),
         "file_dependabot_takeovers": MagicMock(),
+        "settle_dependabot_takeovers": MagicMock(),
         "review_dependabot_prs": MagicMock(),
         "recover_crashed_reviews": MagicMock(),
         "report_fleet_reviewer_outage": MagicMock(),
