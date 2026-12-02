@@ -321,10 +321,13 @@ otherwise the record branch at its head (`BRANCH_SOURCE`) — a record pull
 request closed, or none. A merged one is never read on its branch. The
 branch is read with `proof_record.record_blob` and `proof_record.record_text`
 over the pass's GitHub read seam (`_BranchReads`, `reconcile.gh_read` in
-production), each path once, and the record is found through the card's
-`**Files:**` line, which the lane read carries. The source is dated by the
-card's newest `🔬 proof-run` receipt, the run that left the record, and a
-card with no timed receipt is refused.
+production), each path once, and the record is the one `.md` file the branch
+ADDS over the default branch under `docs/` or `architecture/`
+(`proof_record.branch_record`, DRE-9598): GitHub's compare, judged by the
+rule `find_record` applies to a pull request's files. The card's `**Files:**`
+line is not read. The source is dated by the card's newest `🔬 proof-run`
+receipt, the run that left the record, and a card with no timed receipt is
+refused.
 
 A card enters it from `In Review`, where its record pull request was closed,
 or from `Hand-work`, where its first run finished and left a record with no
@@ -400,10 +403,24 @@ and an `In Review` card is told once: one plain comment whose first line is
 `linear_ops.cmd_comment` only when no comment on the thread has that exact
 first line (`_tell_once`). So the card gets one comment per state, and a
 branch that returns and is lost again at a new head gets one more. Not live,
-`would: comment`. A card whose `**Files:**` line names no one record has
-nothing GitHub could answer for, so it is unread the same way and told
-nothing; the line says why. A Hand-work card with no record branch is
-refused at condition 5 as before, and told nothing.
+`would: comment`. A Hand-work card with no record branch is refused at
+condition 5 as before, and told nothing.
+
+**A branch that adds no single record is told once per head (DRE-9598).**
+Before it, a card whose `**Files:**` line named no one record had nothing
+GitHub could answer for, so it was unread and told nothing (DRE-8451,
+DRE-8441's waiting records): on 2026-12-02 four agent-bureau proofs whose
+branches each add one record sat unread from 2026-12-01. The record is now
+found from what the branch adds, and a branch that adds none, or two or
+more, is GitHub's answer: `_branch_source` reads `branch_record` again over
+the same `_BranchReads`, which reads nothing twice — a compare refused
+raises again and is unread as before, posting nothing. Otherwise it is
+`_BranchUnread` with `added`, and the card — an `In Review` re-run candidate
+or a Hand-work card whose run reads `finished` — gets one plain comment
+opening `BRANCH_NO_RECORD_COMMENT`'s first line, which carries the head's
+short sha: once per head, through `_tell_once`. Its refusal stands and
+nothing is dispatched; the pass's closing line counts and names it,
+`no record <k> (DRE-<n>, …)`.
 
 The DRE-7787 shortcut compares a spent record with no pull request open at
 its branch's head (`branch_head`): one read of its ref per pass, through the
@@ -1059,6 +1076,18 @@ BRANCH_GONE_REST = ("The card's 🔬 proof-waiting hold still says what the proo
                     "waited on. Nothing re-runs it until the branch carries its "
                     "record again; the sweep's held-proof alarm reports the hold "
                     "to the operator once it has stood past its due time.")
+#: The one comment a card is told when its record branch adds no record, or
+#: two or more, over the default branch (DRE-9598): GitHub answered, so it is
+#: told once per first line, and the first line carries the head — a new head
+#: is told again. `{count}` and `{named}` are built from `_BranchUnread.added`
+#: (`_no_record_first`), never read out of a reason.
+BRANCH_NO_RECORD_COMMENT = (
+    "Proof record not found — {branch} at {sha7} adds {count} records under "
+    "docs/ or architecture/{named}.\n\n"
+    "A proof record is exactly one new `.md` file under `docs/` or "
+    "`architecture/` on the record branch. Nothing re-runs the proof or opens "
+    "its pull request until the branch adds exactly one; the next head that "
+    "does is read on the next pass.")
 #: A re-run of a branch record — one whose rows plainly fail (DRE-8451), or
 #: one the operator's `🔬 proof-observed` discharged before its time — with
 #: no verdict and no note to answer, so it names the branch. Counted
@@ -1474,17 +1503,21 @@ def open_record_heads(repo: str) -> dict:
 
 
 class _BranchReads:
-    """`gh` for `proof_record.record_blob` and `record_text` (DRE-8440), over
-    the pass's GitHub read seam — `github_read`, so `reconcile.gh_read`, in
-    production. Each `gh api` path is read once, so the record file is read
-    once for its blob and its text. The branch's open pull requests are
-    answered by the read that found none open (`record_pr`), so `record_blob`
-    finds the record through the card's `**Files:**` line. The first read
-    GitHub refused is kept, with its error: a 404 is GitHub's answer, any
-    other error a read that raised."""
+    """`gh` for `proof_record.record_blob`, `record_text` and
+    `branch_record` (DRE-8440, DRE-9598), over the pass's GitHub read seam —
+    `github_read`, so `reconcile.gh_read`, in production. Each `gh api` path
+    is read once, so the record file is read once for its blob and its text,
+    and the repository and the compare once for `record_blob` and again for
+    `_branch_source`. The branch's open pull requests are answered by the read
+    that found none open (`record_pr`), so `record_blob` finds the record from
+    what the branch adds over the default branch (`branch_record`). Each read
+    GitHub refused is kept with its error and raised again for the same path,
+    never read a second time; the first is `refused`: a 404 is GitHub's
+    answer, any other error a read that raised."""
 
     def __init__(self, read: Callable):
         self.read, self.got, self.refused = read, {}, None
+        self.failed: dict = {}
 
     def __call__(self, args) -> str:
         args = list(args)
@@ -1495,11 +1528,14 @@ class _BranchReads:
         if len(args) != 2 or args[0] != "api":
             raise RuntimeError(f"gh {' '.join(args)} is not read here")
         path = args[1]
+        if path in self.failed:
+            raise RuntimeError(str(self.failed[path]))
         if path not in self.got:
             try:
                 self.got[path] = json.dumps(self.read(path))
             except Exception as error:  # noqa: BLE001 — kept, then raised to the reader
                 self.refused = self.refused or (path, error)
+                self.failed[path] = error
                 raise RuntimeError(str(error)) from error
         return self.got[path]
 
@@ -1547,13 +1583,18 @@ class Tally:
     deferred: int = 0
     refused: int = 0
     failures: list = field(default_factory=list)
+    #: The cards whose record branch adds no record, or two or more
+    #: (DRE-9598): each is refused in its own bucket too, and named here.
+    no_record: list = field(default_factory=list)
 
     def line(self, live: bool) -> str:
+        named = f" ({', '.join(self.no_record)})" if self.no_record else ""
         return (f"{PREFIX} eligible {self.eligible}, dispatched "
                 f"{self.dispatched}, waiting on release {self.waiting}, held "
                 f"{self.held}, someone else's {self.someone_else}, running "
                 f"{self.running}, deferred {self.deferred}, refused "
-                f"{self.refused} ({'live' if live else 'dry run'})")
+                f"{self.refused}, no record {len(self.no_record)}{named} "
+                f"({'live' if live else 'dry run'})")
 
 
 class _Refused(Exception):
@@ -1567,11 +1608,23 @@ class _Refused(Exception):
 class _BranchUnread(_Refused):
     """The record branch gave no record (DRE-8440). `what` is GitHub's answer
     — `BRANCH_GONE` or `BRANCH_EMPTY`, told on the card once — or None for a
-    read that raised, which posts nothing."""
+    read that raised, which posts nothing. `added` (DRE-9598) is
+    `proof_record.BranchRecord.added` for a branch that adds no record, or
+    two or more — `what` is then `BRANCH_NO_RECORD_COMMENT`'s first line —
+    and None otherwise."""
 
-    def __init__(self, line: str, branch: str, what: str | None = None):
+    def __init__(self, line: str, branch: str, what: str | None = None,
+                 added: tuple | None = None):
         super().__init__(line)
-        self.branch, self.what = branch, what
+        self.branch, self.what, self.added = branch, what, added
+
+
+def _no_record_first(branch: str, head: str, added: tuple) -> str:
+    """`BRANCH_NO_RECORD_COMMENT`'s first line for a branch at `head` that
+    adds `added` (DRE-9598): the count and the paths are `added`'s."""
+    named = f": {', '.join(added)}" if len(added) > 1 else ""
+    return BRANCH_NO_RECORD_COMMENT.format(
+        branch=branch, sha7=head[:7], count=len(added), named=named).split("\n", 1)[0]
 
 
 def _said(refusal: _Refused) -> str:
@@ -2515,11 +2568,25 @@ class _Pass:
         try:
             source, _ = self._source(card)
         except _Refused as refusal:
+            if isinstance(refusal, _BranchUnread) and refusal.added is not None:
+                self._no_record(card, refusal)
             raise _condition(5, "run", f"{why}; {_said(refusal)}", "running")
         if source.kind != BRANCH_SOURCE:
             raise _condition(5, "run", why, "running")
         self._held_back(source)
         return source
+
+    def _no_record(self, card: dict, unread: _BranchUnread) -> None:
+        """A record branch that adds no record, or two or more (DRE-9598):
+        one plain comment opening `BRANCH_NO_RECORD_COMMENT`'s first line,
+        told once per head (`_tell_once`), and the card named on the pass's
+        closing line. Its refusal stands: nothing is dispatched for it."""
+        ident = card["identifier"]
+        _, _, voices = self._thread(card)
+        rest = BRANCH_NO_RECORD_COMMENT.split("\n\n", 1)[1]
+        self._tell_once(ident, voices, unread.what, rest)
+        if ident not in self.tally.no_record:
+            self.tally.no_record.append(ident)
 
     def _dead_on_branch(self, card: dict) -> RecordSource | None:
         """The branch source of a card carrying the record's hold whose run
@@ -2960,10 +3027,16 @@ class _Pass:
 
     def _branch_source(self, card: dict, closed) -> RecordSource:
         """The record on `agent/<card>-proof-record` at its head (DRE-8440),
-        dated by the card's newest `🔬 proof-run` receipt. A read that raised
-        — or a `**Files:**` line naming no one record — is `_BranchUnread`
-        with no `what`; a branch GitHub says is gone, or a head with no
-        record file, is one with GitHub's answer."""
+        dated by the card's newest `🔬 proof-run` receipt. The record is the
+        one `.md` the branch adds over the default branch under
+        `proof_record.RECORD_DIRS` (`proof_record.branch_record`, DRE-9598),
+        never the card's `**Files:**` line. A read that raised is
+        `_BranchUnread` with no `what`; a branch GitHub says is gone, or a
+        head with no record file, is one with GitHub's answer. A branch that
+        adds no record, or two or more, is GitHub's answer too: `what` is
+        `BRANCH_NO_RECORD_COMMENT`'s first line and `added` the records it
+        adds — told apart from a refused compare by `branch_record` over the
+        same reads, which raises the refusal again and reads nothing twice."""
         ident = card["identifier"]
         branch = f"agent/{ident}-proof-record"
         none_open = ("no open record pull request"
@@ -2983,6 +3056,17 @@ class _Pass:
                 why = f"{blob.path} could not be read at {head[:7]}: {error}"
         if text is None:
             what = seen.answered(head)
+            if what is None and blob is None and head:
+                try:
+                    found = proof_record.branch_record(self.repo, branch, seen)
+                except RuntimeError:
+                    found = None  # the repository read or the compare was refused
+                if found is not None and found.path is None:
+                    first = _no_record_first(branch, head, found.added)
+                    raise _BranchUnread(f"re-run: {none_open}, and {branch} at {head[:7]} "
+                                        f"adds {len(found.added)} records under "
+                                        f"{' or '.join(proof_record.RECORD_DIRS)}; "
+                                        "nothing dispatched", branch, first, found.added)
             if what is None:
                 raise _BranchUnread(f"re-run: {none_open}, and the record on {branch} "
                                     f"could not be read — {proof_record._one_line(why)}; "
@@ -3029,7 +3113,9 @@ class _Pass:
         try:
             source, pr = self._source(card)
         except _BranchUnread as unread:
-            if unread.what is not None:
+            if unread.added is not None:
+                self._no_record(card, unread)
+            elif unread.what is not None:
                 _, _, voices = self._thread(card)
                 self._tell_once(ident, voices, BRANCH_GONE_COMMENT.format(
                     branch=unread.branch, what=unread.what), BRANCH_GONE_REST)

@@ -132,7 +132,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bureau_read  # noqa: E402 — the read door (DRE-8909)
 import card_pr  # noqa: E402 — the record pull request, found as the dispatcher finds it
 import linear_ops  # noqa: E402
-import plan_footprint  # noqa: E402 — a branch record named on the card's **Files:** line
 import plan_proof_reach  # noqa: E402 — the sandbox presses, the one copy of the list
 import proof_and_demo  # noqa: E402 — what a PROOF title is
 import proof_record  # noqa: E402 — the holds and the record's rows, read as the gate reads them
@@ -810,22 +809,16 @@ def _kept(pr: dict | None) -> dict | None:
     return {key: pr.get(key) for key in PR_KEPT}
 
 
-def _files_line(description: str) -> str | None:
-    """The one record the card's `**Files:**` line names, or None."""
-    try:
-        named = plan_footprint.declared_files(description or "")
-    except plan_footprint.FootprintMissing:
-        return None
-    records = sorted(p for p in named if p.startswith(proof_record.RECORD_DIRS)
-                     and p.endswith(".md"))
-    return records[0] if len(records) == 1 else None
-
-
 def _record(identifier: str, full: str, description: str, gh) -> dict:
     """The record, read on its open pull request at the head — as
     `proof_dispatch.record_pr` and `record_at` read it — or on its branch at
-    its head. A branch GitHub says is gone is no record; any other failed read
-    raises, and the card is named as not read."""
+    its head: the record the branch's newest pull request carries
+    (`record_path`), else the one `.md` the branch adds over the default
+    branch (`proof_record.branch_record`, DRE-9598) — the record the
+    dispatcher reads, never the card's `**Files:**` line, so `description`
+    is no longer read. The compare goes through `gh`, one more counted read.
+    A branch GitHub says is gone is no record; any other failed read raises,
+    and the card is named as not read."""
     dispatch = _dispatch()
     branch = f"agent/{identifier}-proof-record"
     pr = card_pr.find(identifier, branch=branch, repo=full, fields=RECORD_PR_FIELDS, run=gh)
@@ -844,7 +837,9 @@ def _record(identifier: str, full: str, description: str, gh) -> dict:
                                 "--json", BRANCH_PR_FIELDS]) or "[]")
         newest = card_pr.newest([p for p in listed if isinstance(p, dict)])
         pr = pr or newest
-        path = record_path((newest or {}).get("files")) or _files_line(description)
+        path = record_path((newest or {}).get("files"))
+        if path is None and head:
+            path = proof_record.branch_record(full, branch, gh).path
     text = proof_record.record_text(full, path, head, gh) if path and head else None
     return {"pr": _kept(pr), "branch": branch, "head": head, "path": path, "text": text}
 

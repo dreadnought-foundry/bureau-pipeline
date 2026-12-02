@@ -40,9 +40,11 @@ and prints one line, `proof-record-pr: <word> <card> — <why>`:
   * `no-record` — no branch, or no record that can be read or judged. Nothing
     is written.
 
-With no open pull request `record_blob` finds the record through the card's
-`**Files:**` line, so the CLI reads the description from `CARD_DESCRIPTION`
-as `proof_record.py blob` does.
+With no open pull request `record_blob` finds the record from what the branch
+adds over the default branch — the one `.md` under `docs/` or `architecture/`
+(`proof_record.branch_record`, DRE-9598), never the card's `**Files:**` line,
+which DRE-8451 and DRE-8441 read. The CLI still passes `CARD_DESCRIPTION`
+through, and nothing reads it to find the record.
 
 ## The hold
 
