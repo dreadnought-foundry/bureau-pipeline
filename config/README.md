@@ -503,8 +503,9 @@ fails a reading step without the token and a script that reaches the home
 without the declaration.
 
 **Why the mint asks for no permission subset (DRE-7230).** The pinned
-`actions/create-github-app-token` (v3.2.0, and v3.3.0 after it) declares no
-input for repository variables. Handed the undeclared `permission-variables`,
+`actions/create-github-app-token` (v3.2.0, and v3.3.0 and v3.4.0 after it,
+whose `action.yml` is byte-identical to v3.3.0's) declares no input for
+repository variables. Handed the undeclared `permission-variables`,
 it warned, forwarded it anyway, and GitHub refused every mint, so every run
 read the home as unreadable. Each model-home mint — the reads, their
 re-mints, and the two write mints (`model_home_write`, in Model Home Carry
