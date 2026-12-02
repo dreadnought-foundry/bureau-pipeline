@@ -234,7 +234,7 @@ def _sweep_mocks(extra=()):
         "redispatch_standing_verdicts", "recover_limit_deaths",
         "restart_dead_plan_runs",
         "rerun_runner_lost_ci", "resync_desynced_heads", "restart_answered_blockers", "review_dependabot_prs",
-        "card_dependabot_prs", "recover_crashed_reviews",
+        "card_dependabot_prs", "file_dependabot_takeovers", "recover_crashed_reviews",
         "report_fleet_reviewer_outage", "check_dependabot_capacity",
         "settle_repair_cards",
         "report_break_glass", "report_fix_concurrency",
