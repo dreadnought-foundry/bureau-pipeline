@@ -33,7 +33,8 @@ an empty In Progress lane promote twelve cards at once, Stage 2 review H2).
   first one did.
 
   The one exception is a `scope=fleet` board or search read answered 401,
-  403 or 404 (DRE-5848, DRE-7236). The door serves the fleet to steward
+  403 or 404 (DRE-5848, DRE-7236) — and since DRE-9552 a `scope=fleet`
+  children, lane-history or comment-search read the same way. The door serves the fleet to steward
   repos only, and only once the console's `PIPELINE_READ_UNROUTED` is open,
   so a refusal there is the door declining that SCOPE to this repo, not the
   door failing: that one read is UNKNOWN (`refused` or `not-found`) and the
@@ -94,7 +95,10 @@ reason the door stopped (DRE-8796) — the same line, once per read.
 `<workflow>` is `GITHUB_WORKFLOW` (`local` when unset), `<job>` is
 `GITHUB_JOB` (`-` when unset) and `<script>` is the basename of `sys.argv[0]`.
 `<read>` is `board`, `cards`, `dependents`, `workflow-states` or `search` — the
-five reads with a Linear copy behind them — and `<reason>` is the
+five reads with a Linear copy behind them — or `children`, `lane-history` or
+`comment-search`, the three DRE-9552 taught the client before any reader
+moved onto them (asked in mode `on` only; `shadow` sends them nothing, as
+`off` does) — and `<reason>` is the
 `ReadUnknown.reason`, except that a `pull_request` run's refusal reads
 `pull-request`. `fallbacks()` keeps the same `(reader, read, reason)` in order
 for the sweep's alert. Mode `off` never asks the door and mode `shadow` reads
@@ -155,6 +159,18 @@ because the door serves relations when it is left out):
         node exactly `{identifier, title, createdAt, state: {name}}`; a
         `scope=fleet` refusal is UNKNOWN for that one read, as on /board
         (`search()` says why)
+  GET /cards/<id>/children?scope=repo|fleet&comments=<0-50>&relations=0|1
+      — every child of <id>, in every lane held, `Archived` included, as
+        `/cards` nodes, oldest first (DRE-9302; `children()` says why)
+  GET /lane-history?ids=<DRE-1,…, 1-50>&first=<1-250>&scope=repo|fleet
+      — one node per id asked, in order: its newest lane moves (DRE-9304;
+        `lane_history()` says why)
+  GET /comment-search?contains=<text>&since=<ISO-8601>[&until=…]
+      [&starts_with=…][&label=…]&scope=repo|fleet
+      — the matching comments, under `comments` with the door's `unproved`
+        count and no `issues` (DRE-9301; `comment_search()` says why).
+        A 404 on a `scope=repo` /children or /lane-history read is UNKNOWN
+        `not-found` for that one read, and the door stays in use.
   GET /planning-order
       — the planner line's order (DRE-5807), outside the envelope below:
         `{"order": ["DRE-…", …], "set_at", "set_by", "read_at"}`. Read
@@ -190,13 +206,16 @@ to the lanes asked for: a door that does not hold a lane says so (UNKNOWN
 `lane-not-held`) rather than answering with an empty one. A FRESH /cards must
 carry every id asked for, and no other. `UNKNOWN` carries `issues: null` and a
 machine reason in `freshness.reason` (`stale`, `relations-stale`,
-`reread-pending`, `linear-hold`, `missing-field`, `lane-not-held`).
+`reread-pending`, `linear-hold`, `missing-field`, `lane-not-held`, and on the
+three DRE-9552 reads `children-unproved`, `history-unproved`,
+`thread-unproved` and `too-many-matches`).
 
 Statuses: 200; 401/403 (refused — the client stops using the door this run,
-except on a `scope=fleet` /board or /search read, where it is UNKNOWN for that
-one read); 404 on /cards or /dependents (a card outside the tenant — UNKNOWN
-for that one read, the door stays in use), and on a `scope=fleet` /board or
-/search read (the same); 429 (throttled — stops this run, on purpose: a
+except on a `scope=fleet` /board, /search, /children, /lane-history or
+/comment-search read, where it is UNKNOWN for that one read); 404 on /cards,
+/dependents, /children or /lane-history (a card outside the tenant — UNKNOWN
+for that one read, the door stays in use), and on a `scope=fleet` read of the
+same five (the same); 429 (throttled — stops this run, on purpose: a
 sweep that waits out `Retry-After` holds its runner, and its reads fall back to
 Linear); 503 (closed or the database is down — stops this run). Any other
 status stops this run too.
@@ -960,7 +979,7 @@ def _ask_refused_again(read: str, body: bytes, exchange) -> tuple[int, bytes]:
 
 def _get(endpoint: str, query: dict, *, max_age: int,
          relations_max_age: int | None = None, not_found_ok: bool = False,
-         refusal_ok: bool = False, any_mode: bool = False,
+         refusal_ok: bool = False, any_mode: bool = False, on_only: bool = False,
          read: str | None = None) -> dict:
     """The envelope for one read, or ReadUnknown. Counts and times everything.
 
@@ -968,7 +987,9 @@ def _get(endpoint: str, query: dict, *, max_age: int,
     leaves the door in use: a scope the door does not serve this caller
     (DRE-5848), never the door failing. `any_mode` asks whatever `BUREAU_READ`
     says: a read with no Linear copy behind it has nothing to roll out
-    against (`split_history`). `read` names one of the `ASK_AGAIN_READS`: a
+    against (`split_history`). `on_only` asks in mode `on` alone: a read no
+    reader shadows yet sends nothing in `shadow` either (DRE-9552). `read`
+    names one of the `ASK_AGAIN_READS`: a
     401 there that `refusal_ok` does not cover is asked once more, at once,
     before it stops the door (`_ask_refused_again`)."""
     _require_max_age("max_age", max_age)
@@ -976,6 +997,9 @@ def _get(endpoint: str, query: dict, *, max_age: int,
         _require_max_age("relations_max_age", relations_max_age)
     if not any_mode and mode() == "off":
         raise ReadUnknown("off", f"{MODE_ENV} is off", unavailable=True)
+    if on_only and mode() == "shadow":
+        raise ReadUnknown("shadow", f"{MODE_ENV} is shadow, and nothing shadows this "
+                          "read yet", unavailable=True)
     if _state["disabled"] is not None:
         raise ReadUnknown("unavailable", f"the door stopped answering earlier this "
                           f"run ({_state['disabled']})", unavailable=True)
@@ -1054,8 +1078,10 @@ def _malformed(detail: str) -> ReadUnknown:
     return ReadUnknown("malformed", detail, unavailable=True)
 
 
-def _missing_paths(value, shape, path: str = "") -> list[str]:
-    """Every field path `shape` names that `value` does not carry."""
+def _missing_paths(value, shape, path: str = "",
+                   nullable: frozenset = _NULLABLE) -> list[str]:
+    """Every field path `shape` names that `value` does not carry. A key in
+    `nullable` may be null; every other leaf must be present and non-null."""
     if shape is None:
         return []
     if not isinstance(value, dict):
@@ -1068,7 +1094,7 @@ def _missing_paths(value, shape, path: str = "") -> list[str]:
             continue
         child = value[key]
         if child is None:
-            if key not in _NULLABLE:
+            if key not in nullable:
                 out.append(f"{here} (null)")
             continue
         if key == "nodes" and isinstance(sub, dict):
@@ -1076,15 +1102,18 @@ def _missing_paths(value, shape, path: str = "") -> list[str]:
                 out.append(f"{here} (not a list)")
                 continue
             for i, item in enumerate(child):
-                out.extend(_missing_paths(item, sub, f"{here}[{i}]"))
+                out.extend(_missing_paths(item, sub, f"{here}[{i}]", nullable))
         elif isinstance(sub, dict):
-            out.extend(_missing_paths(child, sub, here))
+            out.extend(_missing_paths(child, sub, here, nullable))
     return out
 
 
 def _accept(envelope: dict, *, max_age: int, shape: dict,
-            relations: bool, nodes_key: str = "issues") -> DoorRead:
-    """Validate a 200 envelope whole, or raise. Never returns part of one."""
+            relations: bool, nodes_key: str = "issues",
+            nullable: frozenset = _NULLABLE) -> DoorRead:
+    """Validate a 200 envelope whole, or raise. Never returns part of one.
+    `nullable` is the leaves `shape` allows to be null (`_NULLABLE` unless a
+    shape adds its own, as `lane_history` does)."""
     if not isinstance(envelope, dict) or envelope.get("schema") != SCHEMA:
         raise _malformed(f"schema is not {SCHEMA!r}")
     verdict = envelope.get("verdict")
@@ -1117,7 +1146,7 @@ def _accept(envelope: dict, *, max_age: int, shape: dict,
         raise _malformed(f"FRESH without {nodes_key}.nodes")
     nodes = container["nodes"]
     for node in nodes:
-        missing = _missing_paths(node, shape)
+        missing = _missing_paths(node, shape, nullable=nullable)
         if missing:
             ident = node.get("identifier") if isinstance(node, dict) else None
             raise _malformed(f"{ident or 'a node'} lacks {', '.join(missing[:5])}")
@@ -1322,6 +1351,152 @@ def search(term: str, *, first: int = SEARCH_FIRST, scope: str = "fleet") -> Doo
         if extra:
             raise _malformed(f"/search: {node.get('identifier') or 'a node'} carries "
                              f"{', '.join(extra[:5])}, not one of the four fields")
+    _state["served"] += 1
+    return read
+
+
+# ── Children, lane history and comment search (DRE-9298's routes, DRE-9552) ──
+# The three reads the console's door added for DRE-9299's readers: a card's
+# children (DRE-9302), a card's lane history (DRE-9304) and comment search
+# (DRE-9301). Each follows the board reads' token, throttle, refusal and
+# `read-fallback:` rules, and is asked in mode `on` only: no reader shadows
+# them, so `shadow` sends nothing, as `off` does. None is in `ASK_AGAIN_READS`:
+# their unknowns wait on a console proof, not on a sync's trailing seconds.
+#: `GET /cards/<identifier>/children?scope=…&comments=…&relations=0|1`.
+CHILDREN_PATH = "/cards/{identifier}/children"
+#: `GET /lane-history?ids=…&first=…&scope=…`.
+LANE_HISTORY_PATH = "/lane-history"
+#: `GET /comment-search?contains=…&since=…[&until=…][&starts_with=…][&label=…]&scope=…`.
+COMMENT_SEARCH_PATH = "/comment-search"
+#: Two minutes each, the board's bound.
+CHILDREN_MAX_AGE = 120
+LANE_HISTORY_MAX_AGE = 120
+COMMENT_SEARCH_MAX_AGE = 120
+#: One `/lane-history` node: the card's newest `first` lane moves, newest
+#: first, the creation row never among them. `pageInfo.endCursor` is served
+#: null and not required.
+LANE_HISTORY_FIELDS = {"identifier": None,
+                       "history": {"pageInfo": {"hasNextPage": None},
+                                   "nodes": {"createdAt": None, "fromState": {"name": None},
+                                             "toState": {"name": None}}}}
+#: The one nullable leaf the lane-history shape adds, and only there: a move
+#: whose lane of origin the store does not know.
+_LANE_HISTORY_NULLABLE = _NULLABLE | {"fromState"}
+#: One `/comment-search` node: a matching comment and the card it is on.
+COMMENT_SEARCH_FIELDS = {"id": None, "createdAt": None, "body": None,
+                         "issue": {"identifier": None, "labels": {"nodes": {"name": None}}}}
+CHILDREN_COMMENTS_MAX = 50
+LANE_HISTORY_IDS_MAX = 50
+LANE_HISTORY_FIRST_MAX = 250
+
+
+def _count(name: str, value, low: int, high: int, where: str) -> int:
+    if (not isinstance(value, int) or isinstance(value, bool)
+            or not low <= value <= high):
+        raise ValueError(f"bureau_read.{where}: {name} must be {low} to {high}, "
+                         f"got {value!r}")
+    return value
+
+
+def _scope(value, where: str) -> str:
+    if value not in ("repo", "fleet"):
+        raise ValueError(f"bureau_read.{where}: scope {value!r}")
+    return value
+
+
+@_falls_back("children")
+def children(identifier, *, max_age: int, scope: str = "repo", comments: int = 0,
+             relations: bool = False) -> DoorRead:
+    """Every child of `identifier`, in every lane the store holds (`Archived`
+    included), oldest `createdAt` first, then identifier — each exactly the
+    node `/cards` serves (`CARD_FIELDS`, plus `RELATION_FIELDS` when
+    `relations`). Whole, or ReadUnknown.
+
+    A 404 — the card is absent or another tenant's — is UNKNOWN `not-found`
+    for this read, and a `scope=fleet` 401, 403 or 404 is UNKNOWN `refused`
+    or `not-found`; in both the door stays in use. The door's own UNKNOWN
+    (`children-unproved`, …) is raised with its reason."""
+    ident = str(identifier).strip().upper()
+    if not ident:
+        raise ValueError(f"bureau_read.children: no identifier, got {identifier!r}")
+    _scope(scope, "children")
+    _count("comments", comments, 0, CHILDREN_COMMENTS_MAX, "children")
+    query = {"scope": scope, "comments": str(comments),
+             "relations": "1" if relations else "0"}
+    envelope = _get(CHILDREN_PATH.format(identifier=urllib.parse.quote(ident, safe="")),
+                    query, max_age=max_age,
+                    relations_max_age=RELATIONS_MAX_AGE if relations else None,
+                    not_found_ok=True, refusal_ok=scope == "fleet", on_only=True)
+    read = _accept(envelope, max_age=max_age, shape=_card_shape(relations),
+                   relations=relations)
+    _state["served"] += 1
+    return read
+
+
+@_falls_back("lane-history")
+def lane_history(ids, *, max_age: int, first: int = 50, scope: str = "repo") -> DoorRead:
+    """One node per card in `ids` (1 to 50), in the order asked, each
+    `LANE_HISTORY_FIELDS`: the card's newest `first` (1 to 250) lane moves,
+    newest first. `fromState` may be null, and nothing else new may. Whole,
+    or ReadUnknown — a 404 and a `scope=fleet` refusal as `children` reads
+    them, the door's own UNKNOWN (`history-unproved`, …) with its reason."""
+    if isinstance(ids, str):
+        raise ValueError(f"bureau_read.lane_history: ids must be a list, got {ids!r}")
+    wanted = list(dict.fromkeys(str(i).strip().upper() for i in ids if str(i).strip()))
+    if not 1 <= len(wanted) <= LANE_HISTORY_IDS_MAX:
+        raise ValueError(f"bureau_read.lane_history: ids must be 1 to "
+                         f"{LANE_HISTORY_IDS_MAX} identifiers, got {len(wanted)}")
+    _count("first", first, 1, LANE_HISTORY_FIRST_MAX, "lane_history")
+    _scope(scope, "lane_history")
+    envelope = _get(LANE_HISTORY_PATH,
+                    {"ids": ",".join(wanted), "first": str(first), "scope": scope},
+                    max_age=max_age, not_found_ok=True, refusal_ok=scope == "fleet",
+                    on_only=True)
+    read = _accept(envelope, max_age=max_age, shape=LANE_HISTORY_FIELDS,
+                   relations=False, nullable=_LANE_HISTORY_NULLABLE)
+    got = [str(n.get("identifier") or "").upper() for n in read.nodes]
+    if got != wanted:
+        raise _malformed(f"/lane-history answered {got} for {wanted}, in that order")
+    _state["served"] += 1
+    return read
+
+
+@_falls_back("comment-search")
+def comment_search(contains: str, *, since: str, max_age: int, until: str | None = None,
+                   starts_with: str | None = None, label: str | None = None,
+                   scope: str = "repo") -> DoorRead:
+    """Every comment whose body holds `contains`, made at `since` or later
+    (and before `until` when given), newest `createdAt` first, then `id` —
+    each `COMMENT_SEARCH_FIELDS`. `since` and `until` are ISO-8601 instants
+    with an offset or `Z`. Whole, or ReadUnknown.
+
+    The envelope carries `comments` and `unproved`, and no `issues`.
+    `DoorRead.raw["unproved"]` is the door's integer; a FRESH answer without
+    one is malformed. The door's own UNKNOWN (`thread-unproved`,
+    `too-many-matches`, …) is raised with its reason, and a `scope=fleet`
+    refusal is UNKNOWN for this read only."""
+    if not isinstance(contains, str) or not contains.strip():
+        raise ValueError(f"bureau_read.comment_search: no text to find, got {contains!r}")
+    if not _instant(since):
+        raise ValueError(f"bureau_read.comment_search: since must be an ISO-8601 "
+                         f"instant with an offset or Z, got {since!r}")
+    if until is not None and not _instant(until):
+        raise ValueError(f"bureau_read.comment_search: until must be an ISO-8601 "
+                         f"instant with an offset or Z, got {until!r}")
+    _scope(scope, "comment_search")
+    query = {"contains": contains, "since": since}
+    for key, value in (("until", until), ("starts_with", starts_with), ("label", label)):
+        if value is not None:
+            query[key] = value
+    query["scope"] = scope
+    envelope = _get(COMMENT_SEARCH_PATH, query, max_age=max_age,
+                    refusal_ok=scope == "fleet", on_only=True)
+    read = _accept(envelope, max_age=max_age, shape=COMMENT_SEARCH_FIELDS,
+                   relations=False, nodes_key="comments")
+    unproved = envelope.get("unproved")
+    if not isinstance(unproved, int) or isinstance(unproved, bool) or unproved < 0:
+        raise _malformed(f"FRESH /comment-search with unproved {unproved!r}, "
+                         "not a count")
     _state["served"] += 1
     return read
 
