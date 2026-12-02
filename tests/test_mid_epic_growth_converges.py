@@ -399,7 +399,10 @@ class TestTheSweepPath:
     def test_report_epic_growth_spends_only_its_reads_on_a_steady_epic(self):
         """Through the real `linear_ops` module, every request counted: the
         epic's read and its one comment page — no `get_issue`, no
-        `issueUpdate`. Before this it was four requests an epic, every pass."""
+        `issueUpdate`. Before this it was four requests an epic, every pass.
+        Since DRE-9554 the epic's read is the record's three door reads, here
+        off the door through their Linear copies: its card, its lane moves and
+        its children — three requests where the batched record was one."""
         epic = _Epic(steady_description(), seven_then_two(), uuid="uuid-3164")
         sent: list[str] = []
 
@@ -412,11 +415,18 @@ class TestTheSweepPath:
                                      "pageInfo": {"hasNextPage": False,
                                                   "endCursor": "c1"}}}
             if "$numbers" in query:
-                # The pass's batched epic record, which the report reads the
-                # epic off since DRE-3644 — the epic's one read.
+                # The pass's epic record, which the report reads the epic off
+                # since DRE-3644: its card, and its lane moves (DRE-9554).
                 return {"issues": {"nodes": [epic.record()],
                                    "pageInfo": {"hasNextPage": False,
                                                 "endCursor": None}}}
+            if "trashed" in query:
+                # And its children (`door_reads.linear_children`, DRE-9554).
+                record = epic.record()
+                return {"issue": {"children": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [dict(c, trashed=None)
+                              for c in record["children"]["nodes"]]}}}
             return {"issue": epic.record()}
 
         with patch.object(linear_ops, "gql", gql), \
@@ -425,14 +435,5 @@ class TestTheSweepPath:
             reconcile.report_epic_growth({EPIC})
 
         assert not [q for q in sent if "issueUpdate" in q], "no description write"
-        assert len(sent) == 2, sent
+        assert len(sent) == 4, sent
 
-
-@pytest.fixture(autouse=True)
-def _epic_record_copies(monkeypatch):
-    """Since DRE-9554 the epic record reads an epic's children and lane moves
-    through the read door's own reads; off the door, their Linear copies are
-    answered off the card node this suite's fake serves."""
-    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
-
-    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

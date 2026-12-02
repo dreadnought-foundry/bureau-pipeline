@@ -168,9 +168,6 @@ class ReplayBoard(AlarmRepairBoard):
         def wanted(card) -> bool:
             return numbers is None or int(card.identifier.split("-")[1]) in numbers
 
-        if query == reconcile._EPIC_RECORDS_QUERY:
-            self.reads.append(("epic_records", ",".join(map(str, numbers or []))))
-            return [self._epic_node(c) for c in self.cards.values() if wanted(c)]
         if reconcile.QUEUE_STATE_FILTER in query and "parent { identifier state" in query:
             self.reads.append(("backlog_children", ""))
             return [self._queued_node(c) for c in self.cards.values()
@@ -183,6 +180,22 @@ class ReplayBoard(AlarmRepairBoard):
         raise linear_ops.LinearError("offline in this replay: a read the board does not serve")
 
     def gql(self, query, variables=None, **kw):
+        flat = " ".join(query.split())
+        numbers = (variables or {}).get("numbers")
+        if numbers is not None and ("comments(first: 250)" in flat or "history(" in flat):
+            # The pass's epic record, through the read door's Linear copies
+            # off the door (DRE-9554): the epics' cards, and their lane moves.
+            if "history(" not in flat:
+                self.reads.append(("epic_records", ",".join(map(str, numbers))))
+            return {"issues": {"nodes": [
+                self._epic_node(c) for c in self.cards.values()
+                if int(c.identifier.split("-")[1]) in numbers]}}
+        if "trashed" in flat and (variables or {}).get("id") in self.cards:
+            # An epic's children (`door_reads.linear_children`, DRE-9554).
+            node = self._epic_node(self.cards[variables["id"]])
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(c, trashed=None) for c in node["children"]["nodes"]]}}}
         if (not query.lstrip().startswith("mutation") and not (variables or {}).get("id")
                 and "numbers" not in (variables or {})):
             raise linear_ops.LinearError("offline in this replay: a read the board does not serve")
@@ -391,12 +404,3 @@ def test_the_10_30_failure_goes_red_is_repaired_and_goes_green_with_no_person(
     assert (("relation", EPIC, BLOCKER), "alarm_repair") in writes, writes
     assert all(c.user == FLEET_USER for card in board.cards.values() for c in card.comments)
 
-
-@pytest.fixture(autouse=True)
-def _epic_record_copies(monkeypatch):
-    """Since DRE-9554 the epic record reads an epic's children and lane moves
-    through the read door's own reads; off the door, their Linear copies are
-    answered off the card node this suite's fake serves."""
-    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
-
-    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

@@ -151,9 +151,16 @@ class FakeLinear:
                         "identifier": f"DRE-{5000 + n}", "state": {"name": "Todo"}}}],
                     "pageInfo": {"hasNextPage": True, "endCursor": f"cursor-{n + 1}"}}}}
             return {"issue": {"inverseRelations": _page(self.relations, first, v.get("after"))}}
-        if "issues(" in q and "$numbers" in q and "history(first: 50)" in q:
-            return {"issues": {"nodes": self.epics,
+        if "issues(" in q and "$numbers" in q and (
+                "history(first: 50)" in q or "comments(first: 250)" in q):
+            # The epic record's cards and their lane moves, through the read
+            # door's Linear copies off the door (DRE-9554).
+            return {"issues": {"nodes": copy.deepcopy(self.epics),
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "issue(id: $id)" in q and "trashed" in q:
+            # An epic record's children (`door_reads.linear_children`).
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
         if "issues(" in q and reconcile.QUEUE_STATE_FILTER in q:
             return {"issues": {"nodes": self.cards,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
@@ -403,12 +410,3 @@ def test_the_snapshot_keeps_whether_the_relation_page_filled():
     assert scrubbed["inverseRelations"]["pageInfo"] == {"hasNextPage": True}
     assert prose_blockers.relations_unknown(scrubbed)
 
-
-@pytest.fixture(autouse=True)
-def _epic_record_copies(monkeypatch):
-    """Since DRE-9554 the epic record reads an epic's children and lane moves
-    through the read door's own reads; off the door, their Linear copies are
-    answered off the card node this suite's fake serves."""
-    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
-
-    epic_record_fakes.children_and_history_off_the_card(monkeypatch)
