@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import inspect
 import json
 import subprocess
 import sys
@@ -352,7 +353,9 @@ def test_the_moved_readers_own_linear_queries_are_gone():
     assert not hasattr(groom_context, "EPICS_QUERY")
     assert not hasattr(groom_readiness, "named_query")
     assert not hasattr(groom_verify, "TARGET_QUERY")
-    assert not hasattr(groomer, "DESCRIPTION_QUERY")
+    # The drain's own description read (`accepted_draft`) stays on Linear.
+    assert "DESCRIPTION_QUERY" not in inspect.getsource(groomer._drafts_to_post)
+    assert "gql" not in inspect.getsource(groomer._drafts_to_post)
     assert not hasattr(groomer, "hold_states_query")
     assert not hasattr(groom_lookups, "_search_query")
 

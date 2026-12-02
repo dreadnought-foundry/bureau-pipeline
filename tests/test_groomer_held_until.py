@@ -59,9 +59,10 @@ DRAIN_CARD = "DRE-2683"
 # fixtures
 # --------------------------------------------------------------------------
 class States:
-    """`linear_ops.gql` as the state read sees it: one aliased request, each
-    alias one card's `state { name }`. A card missing from `states` comes back
-    as no issue; `fail` makes the whole request raise."""
+    """`linear_ops.gql` as the state read sees it: one request of the read
+    door's Linear copy (`door_reads.linear_cards`, DRE-9313), each card its
+    node with its `state { name }`. A card missing from `states` is absent
+    from the answer; `fail` makes the whole request raise."""
 
     def __init__(self, states=None, *, fail=False):
         self.states = dict(states or {})
@@ -69,17 +70,13 @@ class States:
         self.asked: list[list[str]] = []
 
     def gql(self, query, variables=None):
-        ids = [v for _, v in sorted((variables or {}).items())]
+        ids = [f"DRE-{n}" for n in (variables or {})["numbers"]]
         self.asked.append(ids)
         if self.fail:
             raise RuntimeError("linear answered 503")
-        out = {}
-        for name, identifier in (variables or {}).items():
-            alias = "n" + name[1:]
-            state = self.states.get(identifier)
-            out[alias] = ({"identifier": identifier, "state": {"name": state}}
-                          if state else None)
-        return out
+        return {"issues": {"nodes": [
+            {"identifier": identifier, "state": {"name": self.states[identifier]}}
+            for identifier in ids if self.states.get(identifier)]}}
 
 
 def build(monkeypatch, cards=LANE, *, rows=(), threads=None, states=None,
