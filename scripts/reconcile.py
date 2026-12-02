@@ -14597,6 +14597,12 @@ def file_dependabot_takeovers() -> None:
         receipt is posted. Paced by DEPENDABOT_TAKEOVER_CAP; a re-post takes
         no slot.
 
+    The Linear lookup runs before the cap, so it is bounded by the
+    candidates, not by the cap — accepted on purpose: a re-post needs the
+    lookup to know it is one, and a candidate is a rejected dependabot pull
+    request with no receipt, which the receipt then settles for every later
+    sweep, so the lookup is paid about once per pull request.
+
     Fleet repos only, as `card_dependabot_prs`: the harness sandbox runs this
     sweep and is not on the repo map. The card's repo is REPO_SLUG, the repo
     this sweep runs in, never read off the pull request. A Linear refusal or a
