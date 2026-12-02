@@ -26,18 +26,23 @@ or later_". So `NODE24_FLOOR` is v6.0.0 and the tree carried v6.2.4.
 Re-read on 2026-09-19 for DRE-4336, which moved the pin by hand after the
 Dependabot PR carrying it (#452) was refused for its OTHER half:
 
-    v6.3.0  runs.using: node24   <- the newest release (published 2026-09-15)
+    v6.3.0  runs.using: node24   <- the newest release then (published 2026-09-15)
 
 v6.3.0's release notes carry one entry, `add translate-env-variables option
 (#1961)` — additive, and the release train passes none of it.
 
 Re-read on 2026-12-02 for DRE-9561, which takes over Dependabot PR #1551:
 
-    v6.3.1  runs.using: node24   <- the newest release
+    v6.3.1  runs.using: node24   <- the pin this card takes (published 2026-11-25)
+    v6.3.2  runs.using: node24   <- the newest release (published 2026-11-30)
 
 v6.3.1 is a patch with one release note, "abort proxied requests when CONNECT
 does not return HTTP 200"; its `action.yml` is byte-identical to v6.3.0's, so
-`runs.using: node24` and every input are unchanged. The tree carries v6.3.1.
+`runs.using: node24` and every input are unchanged. v6.3.2's `action.yml` is
+the same blob again. The tree carries v6.3.1, not the newest release, because
+a takeover card sets exactly the version the Dependabot PR it takes over
+proposes, and #1551 proposed v6.3.1; v6.3.2 is a separate bump Dependabot
+re-files.
 
 The floor is asserted as well as the exact pin on purpose: a later Dependabot
 patch inside v6 is a bump these tests should welcome, while a revert to any
@@ -66,7 +71,8 @@ ACTION = "aws-actions/configure-aws-credentials"
 # The first release whose manifest declares node24 (see the module docstring).
 NODE24_FLOOR = (6, 0, 0)
 
-# What the tree carries today: the newest release, resolved with
+# What the tree carries today: v6.3.1, the version #1551 proposed (v6.3.2 is
+# newer; see the module docstring), resolved with
 # `gh api repos/aws-actions/configure-aws-credentials/git/ref/tags/v6.3.1`
 # (a lightweight tag — the ref's object IS the commit). A snapshot by design:
 # a Dependabot bump of this action moves these two lines in the same PR.
