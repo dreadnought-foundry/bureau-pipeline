@@ -5098,9 +5098,18 @@ def repo_cards_by_title_prefix(prefix: str, *, repo_slug: str,
     ]
 
 
-def find_by_pr_url(pr_url: str) -> str | None:
-    """The OLDEST DRE card whose description carries `pr_url`, in ANY state, or
-    None — the idempotency key of the dependabot filer (DRE-3665).
+def _opens_with_pr_url(description: str, prefix: str, pr_url: str) -> bool:
+    """A line of `description` opens `<prefix><<pr_url>>` — or Linear's stored
+    shape of it, `<prefix>[<pr_url>](<<pr_url>>)`: Linear keeps a `<url>`
+    autolink as a markdown link (DRE-9522's description, read 2026-12-02)."""
+    written = (f"{prefix}<{pr_url}>", f"{prefix}[{pr_url}](<{pr_url}>)", f"{prefix}[{pr_url}]({pr_url})")
+    return any(line.strip().startswith(written) for line in description.splitlines())
+
+
+def find_by_pr_url(pr_url: str, *, prefix: str = "**Pull request:** ") -> str | None:
+    """The OLDEST DRE card with a description line that opens
+    `<prefix><<pr_url>>`, in ANY state, or None — the idempotency key of the
+    dependabot filer (DRE-3665) and of the takeover filer (DRE-9540).
 
     Every state on purpose, unlike `find_open`: the question is "was a card
     ever filed for this pull request", and a Canceled card whose pull request
@@ -5109,9 +5118,12 @@ def find_by_pr_url(pr_url: str) -> str | None:
     `contains` is a substring test, so `.../pull/12` is inside `.../pull/123`;
     the card body writes the URL delimited (`<url>`, see
     `dependabot_card.card_body`) and the match is confirmed here on the
-    delimited form. Oldest first, sorted here for the same reason
-    `find_open_prefix` sorts: the order that matters is applied where it can
-    be read.
+    delimited form, on the line that names it. The default prefix is the line
+    `dependabot_card.card_body` writes; a takeover card writes
+    `dependabot_takeover.TAKES_OVER_PREFIX` instead, so each lookup finds its
+    own card and never the other's, and a URL quoted in prose is neither's.
+    Oldest first, sorted here for the same reason `find_open_prefix` sorts:
+    the order that matters is applied where it can be read.
     """
     data = gql(
         """query($u: String!) {
@@ -5123,7 +5135,7 @@ def find_by_pr_url(pr_url: str) -> str | None:
     )
     exact = [
         n for n in (data.get("issues") or {}).get("nodes") or []
-        if f"<{pr_url}>" in (n.get("description") or "")
+        if _opens_with_pr_url(n.get("description") or "", prefix, pr_url)
     ]
     exact.sort(key=lambda n: n.get("createdAt") or "")
     return exact[0]["identifier"] if exact else None
