@@ -11,8 +11,9 @@ bureau-pipeline, foundry and portico.
 The answer is an ordinary fleet card that makes the same update on its own
 `agent/DRE-<n>-…` branch, together with whatever the findings ask for. This
 module says what that card is — its title, labels and body — which Dependabot
-pull request earns one, the receipt the pull request is told, and how each is
-read back. It reads nothing from GitHub or Linear: the reconcile sweep that
+pull request earns one, the receipt the pull request is told, how each is
+read back, and the notes the two endings write (DRE-9542, below
+`receipt_card`). It reads nothing from GitHub or Linear: the reconcile sweep that
 files the cards (DRE-9541) hands it the pull request it already holds, and finds
 a filed card again through `linear_ops.find_by_pr_url(url,
 prefix=TAKES_OVER_PREFIX)`.
@@ -37,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import dependabot_card  # noqa: E402
 import merge_gate  # noqa: E402
+from lane_contract import QUEUE_LANES  # noqa: E402 — the queue, under either name (DRE-6747)
 import verdict_cause  # noqa: E402
 import verdict_evidence  # noqa: E402
 
@@ -273,3 +275,79 @@ def receipt_card(comments, is_worker_bot_comment) -> str | None:
         if m:
             card = m.group(1).upper()
     return card
+
+
+# ── The two endings (DRE-9542) ───────────────────────────────────────────────
+# `reconcile.settle_dependabot_takeovers` settles the pair the receipt joins.
+# When the takeover's pull request merges, the Dependabot pull request is told
+# so and closed. When the Dependabot pull request closes or merges first, a
+# takeover card nobody started is canceled, and one already under way is told.
+#
+# Each note opens with a marker of its own, read back so a second pass writes
+# nothing: the superseded marker off the pull request's comments, the
+# overtaken marker off the card's. They are `*_MARKER`, never `*_TAG`, because
+# `pipeline_act` reads every `*_TAG` constant here as a declared act. No marker
+# holds another, so a substring count of one never counts the other.
+
+#: Opens the note on a Dependabot pull request whose takeover merged.
+SUPERSEDED_MARKER = "🔀 takeover-merged:"
+#: Opens the note on a takeover card canceled because its Dependabot pull
+#: request went first.
+CANCELED_MARKER = "🔀 takeover-not-needed:"
+#: Opens the note on a takeover card already under way when its Dependabot
+#: pull request went first.
+OVERTAKEN_MARKER = "🔀 takeover-overtaken:"
+
+#: The lanes a takeover card waits in before any agent starts it: filed into
+#: Planning, waiting in Green Light on a question, or queued behind the
+#: sweep's promotion. A card read in one of them, with no open pull request,
+#: is canceled when its Dependabot pull request goes first.
+TAKEOVER_CANCEL_LANES = ("Intake", "Planning", "Green Light", "Triage") + QUEUE_LANES
+
+
+def _went(pr_state: str | None) -> str:
+    """How the Dependabot pull request went, in words."""
+    return "merged" if (pr_state or "").upper() == "MERGED" else "closed without merging"
+
+
+def superseded_note(merged_pr_url: str) -> str:
+    """The worker bot's comment on a Dependabot pull request whose takeover
+    merged, posted before the close. It names the merged pull request."""
+    return (
+        f"{SUPERSEDED_MARKER} the takeover pull request {merged_pr_url} merged, so the "
+        "default branch carries this update. Closing this one as superseded."
+    )
+
+
+def carries_superseded_note(comments, is_worker_bot_comment) -> bool:
+    """True when a comment `is_worker_bot_comment` accepts opens with the
+    superseded marker. The same text from any other author is not the note."""
+    return any(
+        is_worker_bot_comment(c)
+        and merge_gate.first_line(c.get("body") or "").lstrip().startswith(SUPERSEDED_MARKER)
+        for c in comments or []
+    )
+
+
+def cancel_note(dependabot_pr_url: str, pr_state: str | None) -> str:
+    """The comment on a takeover card canceled before any agent started it."""
+    return (
+        f"{CANCELED_MARKER} Dependabot's pull request {dependabot_pr_url} was "
+        f"{_went(pr_state)} before an agent started this card, so the takeover is "
+        "not needed. Canceled."
+    )
+
+
+def overtaken_note(dependabot_pr_url: str, pr_state: str | None) -> str:
+    """The comment on a takeover card already under way, or with a pull
+    request open, when its Dependabot pull request went first. The card is not
+    canceled — that would race a running build — so the agent is told what to
+    do instead, in the words the card's own body uses."""
+    return (
+        f"{OVERTAKEN_MARKER} Dependabot's pull request {dependabot_pr_url} was "
+        f"{_went(pr_state)} while this card was under way, so it was not canceled. "
+        "If the default branch already carries every version the update proposes, "
+        "open no pull request and write a `nothing-to-change` blocker that attests "
+        "each acceptance criterion against the default branch; that blocker cancels "
+        "the card. Otherwise, finish the work as the card says."
+    )
