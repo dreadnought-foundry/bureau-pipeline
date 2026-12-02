@@ -519,7 +519,7 @@ class WorkflowWiring(unittest.TestCase):
         pins = {_step(i)["uses"] for i in ATTEMPT_IDS}
         self.assertEqual(len(pins), 1, f"the attempts pin different commits: {pins}")
         pin = pins.pop()
-        self.assertIn("@9eb012b6d0900c2b9eede65ee1758cec4d2973e9", pin)  # v1.0.270 (DRE-5116)
+        self.assertIn("@9eb012b6d0900c2b9eede65ee1758cec4d2973e9", pin)  # v1.0.270 (DRE-5121)
 
     def test_the_attempts_run_the_same_agent(self):
         """GitHub Actions has no YAML anchors, so the retry `with:` blocks are

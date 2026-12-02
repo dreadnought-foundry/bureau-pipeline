@@ -582,14 +582,15 @@ class LiveTreeTest(unittest.TestCase):
         self.assertGreater(pinned, 100, "the live scan went vacuous")
         self.assertEqual(missing, [], f"pins with no version comment: {missing}")
 
-    def test_the_claude_code_action_pin_is_the_dre_5116_release(self):
+    def test_the_claude_code_action_pin_is_one_sha_across_the_tree(self):
         """DRE-3416 held the vendor at v1.0.217 (Claude Code 2.1.263); DRE-3417
         moved it to v1.0.234 (Claude Code 2.1.282) on 2026-09-25, because the
         API refuses Claude Opus 5.5 from anything older than 2.1.280 (DRE-4852).
         DRE-5116 moved it to v1.0.236 (Claude Code 2.1.284) on 2026-09-28: the
         first Claude Code whose model registry knows `claude-sonnet-5-5`, which
         2.1.282 ran with its unknown-model defaults (a 200K context window and a
-        32K output ceiling, against the model's 1M and 128K).
+        32K output ceiling, against the model's 1M and 128K). Since then
+        `claude_code_pin.py apply` raises it (DRE-5121).
         One sha, everywhere: a workflow left on the old one would run a vendor
         action built for a different Claude Code than the one installed."""
         found = set()

@@ -906,6 +906,49 @@ def test_apply_wraps_the_installers_history_line_like_its_neighbors(tmp_path):
     assert model in " ".join(line[len("    # "):] for line in entry)
 
 
+def test_apply_leaves_a_recorded_release_at_the_live_sha_alone(tmp_path):
+    # A test line that records a release — a fixture, a constant for a past
+    # raise — names its sha without asserting the tree pins it. The 2.1.321
+    # raise rewrote two such lines to the new sha (`NEW_SHA` beside a tag
+    # object it no longer matched, and `V236`), and every suite stayed green.
+    repo = _copy_repo(tmp_path)
+    live = _live_pin()
+    pins_test = repo / "tests" / "test_check_action_pins.py"
+    constant = f'RECORDED_SHA = "{live["sha"]}"   # {live["action"]}\n'
+    pins_test.write_text(pins_test.read_text() + "\n" + constant)
+    fixture = repo / "tests" / "test_a_recorded_release.py"
+    recorded = (
+        f'RECORDED = ("{live["action"]}", "{live["claude_code"]}", "{live["sha"]}")\n'
+        f'PIN = {{"from": {{"claude_code": "{live["claude_code"]}",\n'
+        f'                 "sha": "{live["sha"]}"}}}}\n')
+    fixture.write_text(recorded)
+
+    ccp.apply(dict(FOUND, **{"from": live, "to": NEW}), root=repo, today="2026-10-01")
+
+    assert constant in pins_test.read_text()
+    assert fixture.read_text() == recorded
+    # The lines that assert what the tree pins still move with it.
+    assert f'self.assertEqual(found, {{"{NEW["sha"]}"}})' in pins_test.read_text()
+    trial = (repo / "tests" / "test_model_trial_workflow.py").read_text()
+    assert f'VENDOR_PIN = "{NEW["sha"]}"' in trial
+    retry = (repo / "tests" / "test_agent_task_rate_limit_retry.py").read_text()
+    assert f'self.assertIn("@{NEW["sha"]}", pin)' in retry
+
+
+def test_a_moved_pin_line_does_not_carry_the_last_raises_card():
+    # `# v1.0.270 (DRE-5116)`: the version moved and the card id stayed, so
+    # the comment credited the new release to the old raise's card.
+    old, new = "a" * 40, "b" * 40
+    pin = {"from": {"sha": old, "action": "v1.0.270"},
+           "to": {"sha": new, "action": "v1.0.279"}}
+    line = f'        self.assertIn("@{old}", pin)  # v1.0.270 (DRE-5116)\n'
+    assert ccp._vendor_line(line, pin) == (
+        f'        self.assertIn("@{new}", pin)  # v1.0.279 (DRE-5121)\n')
+    uses = f"        uses: anthropics/claude-code-action@{old} # v1.0.270\n"
+    assert ccp._vendor_line(uses, pin) == (
+        f"        uses: anthropics/claude-code-action@{new} # v1.0.279\n")
+
+
 def test_apply_refuses_a_record_the_tree_has_moved_past(tmp_path):
     repo = _copy_repo(tmp_path)
     stale = dict(FOUND, **{"from": {"claude_code": "2.1.263", "action": "v1.0.217",

@@ -57,9 +57,10 @@ BRIEF = ROOT / "briefs" / "engineer.md"
 MODEL_STEP = "Fix"
 
 # The setting and the source it was checked against. The name is the one the
-# vendor documents; it was also read out of the Claude Code 2.1.284 binary the
-# install step pins, where the Bash tool computes `canAutoBackground` as false
-# whenever it is set.
+# vendor documents; it was also read out of the Claude Code binary the install
+# step pins, where the Bash tool computes `canAutoBackground` as false whenever
+# it is set — at 2.1.284 for DRE-5271, and again at 2.1.321 on 2026-12-02 when
+# DRE-5121 raised the pin to it.
 DISABLE_BACKGROUND = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 DOCS_SOURCE = "code.claude.com/docs/en/env-vars"
 
