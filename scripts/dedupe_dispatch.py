@@ -286,7 +286,7 @@ def decide(
             True,
             f"{identifier} is held (reason={hold.reason_of(labels, hold_bodies or [])}) "
             "— it wears needs-human, and a build run does not move a card held "
-            "for a person; it builds again once the hold is lifted",
+            "for a person — it builds again once the hold is lifted",
         )
     lane = shipped_lane(card_lane)
     if lane:
@@ -812,9 +812,14 @@ def _now() -> datetime:
 
 
 def _hold_facts(identifier: str, since: datetime) -> tuple:
-    """`(labels, comment_bodies)` — the card's label names and its newest
-    comment window, oldest→newest — as the card stood at or after `since`,
-    the instant the build gate began (DRE-9340).
+    """`(labels, comment_bodies, lane)` — the card's label names and its
+    newest comment window, oldest→newest — as the card stood at or after
+    `since`, the instant the build gate began (DRE-9340).
+
+    `lane` is the card's lane off the live read, None when the door answered.
+    The live read is `get_issue(fresh=True)` made after the gate began, a
+    later floor than `_live_card`'s, so `cmd_gate` takes the lane and the
+    thread off it rather than asking Linear the same two questions again.
 
     Never the snapshot and never `_live_card`: both may be a copy from before
     the park this read exists to see, because a twin dispatch is created
@@ -822,7 +827,12 @@ def _hold_facts(identifier: str, since: datetime) -> tuple:
     seen `since` (`card_via_door`'s floor, replacing the job-start floor) when
     this step opts in to it; an older `as_of`, no answer, or the door off
     reads Linear live — `get_issue(fresh=True)` for the labels and
-    `comment_bodies` for the thread. Raises when Linear cannot be read."""
+    `comment_bodies` for the thread. Raises when Linear cannot be read.
+
+    Both paths read a fifty-comment window, so on a busy card the hold's
+    stamp can fall out of it. That fails closed: with `needs-human` on and no
+    stamp in view, `hold.reason_of` answers `manual`, `hold.respects` holds
+    it, and the gate skips — a buried stamp never builds a held card."""
     if _door_opted_in():
         served = linear_ops.card_via_door(identifier, seen_after=since)
         if served is not None:
@@ -830,10 +840,12 @@ def _hold_facts(identifier: str, since: datetime) -> tuple:
             return (
                 [n.get("name") or "" for n in ((node.get("labels") or {}).get("nodes") or [])],
                 [c.get("body") or "" for c in linear_ops.window_nodes(node.get("comments"))],
+                None,
             )
     issue = linear_ops.get_issue(identifier, fresh=True)
     labels = [n.get("name") or "" for n in ((issue.get("labels") or {}).get("nodes") or [])]
-    return labels, linear_ops.comment_bodies(identifier)
+    lane = (issue.get("state") or {}).get("name") or ""
+    return labels, linear_ops.comment_bodies(identifier), lane
 
 
 def _newest_comment(identifier: str) -> str:
@@ -1027,30 +1039,38 @@ def cmd_gate(identifier: str) -> None:
     The HOLD is read as of the instant this step began (`_hold_facts`, DRE-9340),
     which is read off the runner's clock before anything else: the run ahead of
     a twin parks the card before it ends, and the twin's snapshot can predate
-    that park."""
+    that park. When that read went to Linear live it is also the lane and,
+    with no snapshot, the comments: the same two reads, made later."""
     import agent_task_snapshot
 
     since = _now()
     try:
-        labels, hold_bodies = _hold_facts(identifier, since)
+        labels, hold_bodies, live_lane = _hold_facts(identifier, since)
     except Exception as e:  # noqa: BLE001 — an unreadable hold proceeds
         print(f"hold read failed ({e}) — proceeding on fail-open",
               file=sys.stderr)
-        labels, hold_bodies = None, None
+        labels, hold_bodies, live_lane = None, None, None
     snap = agent_task_snapshot.load(identifier)
     try:
-        bodies = (agent_task_snapshot.comment_bodies(snap) if snap
-                  else linear_ops.comment_bodies(identifier))
+        if snap:
+            bodies = agent_task_snapshot.comment_bodies(snap)
+        elif live_lane is not None:
+            bodies = list(hold_bodies or [])
+        else:
+            bodies = linear_ops.comment_bodies(identifier)
     except Exception as e:  # noqa: BLE001 — an unreadable card proceeds
         print(f"comment read failed ({e}) — proceeding on fail-open",
               file=sys.stderr)
         bodies = []
-    try:
-        lane = _current_lane(identifier)
-    except Exception as e:  # noqa: BLE001 — an unreadable lane proceeds
-        print(f"lane read failed ({e}) — proceeding on fail-open",
-              file=sys.stderr)
-        lane = ""
+    if live_lane is not None:
+        lane = live_lane
+    else:
+        try:
+            lane = _current_lane(identifier)
+        except Exception as e:  # noqa: BLE001 — an unreadable lane proceeds
+            print(f"lane read failed ({e}) — proceeding on fail-open",
+                  file=sys.stderr)
+            lane = ""
     decision = decide(
         identifier,
         os.environ.get("GITHUB_RUN_ID", ""),
