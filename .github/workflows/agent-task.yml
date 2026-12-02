@@ -434,9 +434,12 @@ jobs:
       # ran twenty minutes after its own PR #700 merged and rebuilt the card
       # onto the merged branch). Fail-open: unreadable answers proceed.
       # EVERY step below honors the skip — the Report step especially, or a
-      # skipped dup would read as a dead run and requeue. The one exception
-      # is the design answer's hand-back right after it, which runs only on
-      # the open-PR skip (DRE-8720).
+      # skipped dup would read as a dead run and requeue. The two exceptions
+      # are the steps right after it: the design answer's hand-back, which
+      # runs only on the open-PR skip (DRE-8720), and the return to the queue
+      # lane, which runs only on the refused sign-in skip (DRE-9415). The
+      # guard also asks, last and only for a run nothing else refused, whether
+      # the repo's Claude sign-in is refused (one probe per build started).
       - name: Duplicate-dispatch guard
         id: dedupe
         if: steps.gate.outputs.bounced != 'true'
@@ -447,6 +450,10 @@ jobs:
           BUREAU_CARD_SNAPSHOT: ${{ runner.temp }}/card-snapshot.json
           GH_TOKEN: ${{ steps.worker.outputs.token }}
           REPO: ${{ github.repository }}
+          # DRE-9415: the token the build would sign in with, the agent step's
+          # own expression, so the guard's sign-in probe asks about THAT
+          # sign-in. Empty (a repo on an API key) reads `unknown` and proceeds.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           python3 .bureau-pipeline/scripts/dedupe_dispatch.py gate \
             "${{ github.event.client_payload.identifier }}"
@@ -478,6 +485,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 .bureau-pipeline/scripts/design_answer.py handback "$CARD" --repo "$REPO"
+
+      # The other step that runs BECAUSE the guard skipped (DRE-9415). When the
+      # repo's Claude sign-in is refused, the guard skips every build run that
+      # reaches it — a twin behind the sweep's promotion, limit recovery's
+      # re-entry, the not-started re-dispatch — and none of those runs moves the
+      # card or spends a strike. A card the sweep or limit recovery had already
+      # put in In Progress would then sit there for the stranded watchdog to
+      # hold for a person, so this step writes it back to the queue lane, where
+      # the sweep's sign-in hold (DRE-9341) keeps it until the sign-in works and
+      # then promotes it as normal. `--park` makes it a deliberate park rather
+      # than a building card's reroute; a card already in the queue lane is
+      # written to the lane it is in, which fires no webhook. Only the
+      # `sign-in refused` skip runs it, and a failure here never fails the job.
+      - name: Return a card whose sign-in is refused to Queued
+        id: signin_park
+        if: "steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip == 'true' && startsWith(steps.dedupe.outputs.reason, 'sign-in refused')"
+        continue-on-error: true
+        env:
+          CARD: ${{ github.event.client_payload.identifier }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+        run: |
+          QUEUE_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.QUEUE_LANE)')
+          python3 .bureau-pipeline/scripts/linear_ops.py state "$CARD" "$QUEUE_LANE" --park
 
       # Model selection: the shared WORKHORSE ladder with runtime availability
       # detection (DRE-1490). Build roles are classified `workhorse` in
