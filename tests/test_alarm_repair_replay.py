@@ -390,3 +390,13 @@ def test_the_10_30_failure_goes_red_is_repaired_and_goes_green_with_no_person(
     assert {writer for _, writer in writes} <= {"sweep", "alarm_repair", "hold"}, writes
     assert (("relation", EPIC, BLOCKER), "alarm_repair") in writes, writes
     assert all(c.user == FLEET_USER for card in board.cards.values() for c in card.comments)
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

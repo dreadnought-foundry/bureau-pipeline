@@ -576,3 +576,13 @@ def test_the_full_sweep_asks_and_the_promote_only_pass_does_not():
     call = source[full:source.index(")", source.index("resolve_blockers=True", full)) + 1]
     assert "ask_cap=True" in call, call
     assert source.count("ask_cap=True") == 1
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

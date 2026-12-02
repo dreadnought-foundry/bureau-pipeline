@@ -678,3 +678,13 @@ def test_the_standard_says_a_card_blocked_by_an_epic_is_released_at_build_done()
     paragraph = " ".join(text[start:text.index("\n\n", start)].split())
     assert "A card blocked by an approved epic" in paragraph, paragraph
     assert "DRE-7774" in paragraph
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

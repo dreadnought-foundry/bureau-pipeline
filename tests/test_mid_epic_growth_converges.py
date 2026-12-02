@@ -426,3 +426,13 @@ class TestTheSweepPath:
 
         assert not [q for q in sent if "issueUpdate" in q], "no description write"
         assert len(sent) == 2, sent
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

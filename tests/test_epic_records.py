@@ -10,9 +10,12 @@ epic; what it does not carry is the epic's children states, its relations and
 its history, so each consumer bought its own read per epic.
 
 WHAT IS UNDER TEST — `reconcile.epic_records(identifiers)`:
-  * ONE paged read of the named epics, whatever the count, selecting the union
-    of what every per-epic reader needs; cached for the pass and dropped by
-    `reset_sweep_cards()`.
+  * ONE batched read of the named epics' own fields, whatever the count, and
+    one of their lane moves, carrying the union of what every per-epic reader
+    needs; cached for the pass and dropped by `reset_sweep_cards()`. Since
+    DRE-9554 these are the read door's `cards` and `lane_history` reads, and
+    each epic's children are the door's `children` read, one per epic: this
+    suite runs off the door, so each is its Linear copy, faked below.
   * `_close_epic_if_finished` reads its children states off the record, and
     `_fetch_epic_relations` reads `identifier`, `description` and
     `inverseRelations` off it — so the close and the gate together cost ONE
@@ -43,6 +46,9 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import contextlib  # noqa: E402
+
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
 
@@ -80,50 +86,97 @@ def _record(
 
 
 class FakeLinear:
-    """The two query shapes `epic_records` makes, and nothing else.
+    """The read door's three Linear copies the epic record reads off the door
+    (DRE-9554), answered from `records`, and nothing else: Linear's own
+    transport fails the test.
 
-    `batch_error` fails the paged read the way Linear hiccupping does;
-    `per_epic_error` maps an identifier to the error its single-issue read
-    raises, the way DRE-3148's timeout did.
+    `batch_error` fails the batched cards read the way Linear hiccupping
+    does; `per_epic_error` maps an identifier to the error its read ALONE
+    raises — `_read_one_epic_record`'s, or the blocker epic's — the way
+    DRE-3148's timeout did.
     """
 
     def __init__(self, records, *, batch_error=None, per_epic_error=None):
         self.records = {r["identifier"]: r for r in records}
         self.batch_error = batch_error
         self.per_epic_error = dict(per_epic_error or {})
-        self.queries: list[tuple[str, dict]] = []
+        #: Every copy read, `(kind, ids)`: `batch` and `alone` are cards
+        #: reads, `history` the lane moves, `children` one epic's children.
+        self.queries: list[tuple[str, tuple]] = []
+        self._alone = False
 
     @property
     def requests(self) -> int:
         return len(self.queries)
 
+    def _count(self, kind) -> int:
+        return sum(1 for k, _ in self.queries if k == kind)
+
     @property
     def batched(self) -> int:
-        return sum(1 for q, _ in self.queries if "$numbers" in q)
+        return self._count("batch")
 
     @property
     def per_epic(self) -> int:
-        return sum(1 for q, _ in self.queries if "issue(id: $id)" in q)
+        return self._count("alone")
 
-    def gql(self, query, variables=None):
-        v = variables or {}
-        self.queries.append((query, v))
-        if "$numbers" in query:
-            if self.batch_error is not None:
-                raise self.batch_error
-            wanted = {int(n) for n in v.get("numbers") or ()}
-            nodes = [
-                r for ident, r in self.records.items()
-                if int(ident.split("-")[1]) in wanted
-            ]
-            return {"issues": {
-                "nodes": nodes,
-                "pageInfo": {"hasNextPage": False, "endCursor": None},
-            }}
-        ident = v.get("id")
-        if ident in self.per_epic_error:
-            raise self.per_epic_error[ident]
-        return {"issue": self.records.get(ident)}
+    @property
+    def histories(self) -> int:
+        return self._count("history")
+
+    @property
+    def children(self) -> int:
+        return self._count("children")
+
+    def linear_cards(self, ids, *, comments=50, relations=False, lops=None):
+        kind = "alone" if self._alone else "batch"
+        self.queries.append((kind, tuple(ids)))
+        if kind == "batch" and self.batch_error is not None:
+            raise self.batch_error
+        for ident in ids:
+            if kind == "alone" and ident in self.per_epic_error:
+                raise self.per_epic_error[ident]
+        return [{k: v for k, v in self.records[i].items() if k not in ("children", "history")}
+                for i in ids if i in self.records]
+
+    def linear_lane_history(self, ids, *, first=50, lops=None):
+        self.queries.append(("history", tuple(ids)))
+        return [{"identifier": i, "history": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [dict(m, fromState=None) for m in self.records[i]["history"]["nodes"]]}}
+            for i in ids]
+
+    def linear_children(self, identifier, *, comments=0, relations=False,
+                        include_archived=False, lops=None):
+        self.queries.append(("children", (identifier,)))
+        return [dict(c, title=c["identifier"], labels={"nodes": []},
+                     children={"nodes": []})
+                for c in self.records[identifier]["children"]["nodes"]]
+
+    def _alone_in(self, read):
+        def wrapped(*args, **kwargs):
+            self._alone = True
+            try:
+                return read(*args, **kwargs)
+            finally:
+                self._alone = False
+        return wrapped
+
+    @contextlib.contextmanager
+    def patched(self):
+        """The three copies, and the two readers that read an epic alone."""
+        def no_linear(query, variables=None, **_kw):
+            raise AssertionError(f"Linear was asked directly: {query[:80]}")
+
+        with patch.object(door_reads, "linear_cards", self.linear_cards), \
+                patch.object(door_reads, "linear_lane_history", self.linear_lane_history), \
+                patch.object(door_reads, "linear_children", self.linear_children), \
+                patch.object(reconcile, "_read_one_epic_record",
+                             self._alone_in(reconcile._read_one_epic_record)), \
+                patch.object(reconcile, "_blocker_epic",
+                             self._alone_in(reconcile._blocker_epic)), \
+                patch.object(linear_ops, "gql", side_effect=no_linear):
+            yield self
 
 
 @pytest.fixture(autouse=True)
@@ -140,25 +193,35 @@ def _fresh_pass():
 # 1: one read, for every epic the pass asks about
 # --------------------------------------------------------------------------
 def test_nine_epics_cost_one_paged_read():
-    """The whole point: the count of reads does not follow the count of epics."""
+    """The whole point: the count of batched reads does not follow the count
+    of epics. Nine epics are two cards pages at `EPIC_RECORD_PAGE` and one
+    lane-history read; only the children are one read per epic, the door's
+    own (DRE-9554)."""
     fake = FakeLinear([_record(i) for i in NINE])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         records = reconcile.epic_records(NINE)
     assert sorted(records) == sorted(NINE)
-    assert fake.batched == 1, [q for q, _ in fake.queries]
-    assert fake.requests == 1
+    assert fake.batched == 2, fake.queries
+    assert [len(ids) for kind, ids in fake.queries if kind == "batch"] == [
+        reconcile.EPIC_RECORD_PAGE, len(NINE) - reconcile.EPIC_RECORD_PAGE]
+    assert fake.histories == 1 and fake.children == len(NINE)
+    assert fake.per_epic == 0
 
 
 def test_the_record_carries_exactly_the_contracted_fields():
     """The contract the growth sibling reads. Exactly these keys — a reader
     that needs a field nobody selected reads `None` and decides on it."""
     fake = FakeLinear([_record("DRE-700", children=("Done",))])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         record = reconcile.epic_records(["DRE-700"])["DRE-700"]
     assert set(record) == {
-        "identifier", "description", "state", "children", "history",
-        "inverseRelations",
+        "id", "identifier", "description", "state", "children", "history",
+        "inverseRelations", "comments",
     }
+    assert record["children"] == {"nodes": [
+        {"identifier": "DRE-700-kid-0", "createdAt": AT, "state": {"name": "Done"}}]}
+    assert record["history"] == {"nodes": [
+        {"createdAt": AT, "toState": {"name": "In Progress"}}]}
     selection = " ".join(reconcile.EPIC_RECORD_GQL.split())
     for field in (
         "identifier", "description", "state { name }",
@@ -178,38 +241,40 @@ def test_the_page_is_small_enough_for_a_selection_this_heavy():
     heavy query this repo knows Linear answers and the number is asserted where
     a future edit will see why."""
     assert reconcile.EPIC_RECORD_PAGE <= 25
-    assert f"issues(first: {reconcile.EPIC_RECORD_PAGE}," in " ".join(
-        reconcile._EPIC_RECORDS_QUERY.split()
-    )
-    assert "$after" in reconcile._EPIC_RECORDS_QUERY, (
-        "a board with more active epics than one page must PAGE, not truncate"
-    )
+    # A board with more active epics than one page must PAGE, not truncate.
+    many = [f"DRE-{800 + n}" for n in range(3 * reconcile.EPIC_RECORD_PAGE + 1)]
+    fake = FakeLinear([_record(i) for i in many])
+    with fake.patched():
+        assert sorted(reconcile.epic_records(many)) == sorted(many)
+    sizes = [len(ids) for kind, ids in fake.queries if kind == "batch"]
+    assert sizes == [reconcile.EPIC_RECORD_PAGE] * 3 + [1]
 
 
 def test_the_second_ask_is_served_from_the_pass_and_the_reset_drops_it():
     """Cached for the pass — and only for the pass: a sweep that inherited the
     last one's epics would close an epic off a board an hour old."""
     fake = FakeLinear([_record(i) for i in NINE])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         reconcile.epic_records(NINE)
         reconcile.epic_records(NINE)
         reconcile.epic_records(NINE[:3])
-        assert fake.batched == 1
+        assert fake.batched == 2  # nine epics are two pages, read once
+        before = fake.requests
         reconcile.reset_sweep_cards()
         reconcile.epic_records(NINE)
-    assert fake.batched == 2
+    assert fake.batched == 4
+    assert fake.requests == 2 * before
 
 
 def test_only_the_epics_not_already_cached_are_read():
     """A second ask that names new epics reads the NEW ones, not the board."""
     fake = FakeLinear([_record(i) for i in NINE])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         reconcile.epic_records(NINE[:4])
         reconcile.epic_records(NINE)
     assert fake.batched == 2
-    assert sorted(fake.queries[-1][1]["numbers"]) == [
-        int(i.split("-")[1]) for i in NINE[4:]
-    ]
+    batches = [ids for kind, ids in fake.queries if kind == "batch"]
+    assert sorted(batches[-1]) == sorted(NINE[4:])
 
 
 def test_an_identifier_linear_did_not_answer_is_absent_never_empty():
@@ -217,7 +282,7 @@ def test_an_identifier_linear_did_not_answer_is_absent_never_empty():
     reads as a childless epic, and a childless epic is a different fact from
     an epic Linear did not answer for."""
     fake = FakeLinear([_record("DRE-700")])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         records = reconcile.epic_records(["DRE-700", "DRE-701"])
     assert "DRE-701" not in records
     assert list(records) == ["DRE-700"]
@@ -232,12 +297,14 @@ def test_the_close_reads_children_states_off_the_record():
     fake = FakeLinear([
         _record(i, children=("Done", "In Progress")) for i in NINE[1:]
     ] + [_record(NINE[0], children=("Done", "Done"))])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql), \
+    with fake.patched(), \
             patch.object(linear_ops, "cmd_state") as state, \
             patch.object(linear_ops, "cmd_comment"), \
             patch.object(reconcile, "advance_unblocked_epics"):
         reconcile.close_finished_epics(set(NINE))
-    assert fake.requests == 1, [q for q, _ in fake.queries]
+    # The record's own reads, and nothing per epic but its children.
+    assert (fake.batched, fake.histories, fake.children, fake.per_epic) == (
+        2, 1, len(NINE), 0), fake.queries
     state.assert_called_once_with(NINE[0], "Done")
 
 
@@ -245,7 +312,7 @@ def test_the_close_skips_an_epic_absent_from_the_record_out_loud(capsys):
     """DRE-3148's isolation, unchanged: the epic Linear did not answer for is
     named in the log and skipped this sweep; every other epic is closed."""
     fake = FakeLinear([_record("DRE-701", children=("Done", "Done"))])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql), \
+    with fake.patched(), \
             patch.object(linear_ops, "cmd_state") as state, \
             patch.object(linear_ops, "cmd_comment"), \
             patch.object(reconcile, "advance_unblocked_epics"):
@@ -270,7 +337,7 @@ def test_the_gate_reads_relations_off_the_record():
         _record("DRE-700", children=("Backlog",)),
         _record("DRE-701", blocked_by=(("DRE-700", "In Progress"),)),
     ])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         reconcile.epic_records(["DRE-700", "DRE-701"])
         assert reconcile.epic_blockers_unmet("DRE-701") is True
         assert reconcile.epic_blockers_unmet("DRE-700") is False
@@ -282,20 +349,23 @@ def test_the_close_and_the_gate_share_one_read():
     """The card's arithmetic: two consumers, nine epics, one request between
     them — where the pass used to pay eighteen."""
     fake = FakeLinear([_record(i, children=("In Progress",)) for i in NINE])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql), \
+    with fake.patched(), \
             patch.object(linear_ops, "cmd_state"), \
             patch.object(linear_ops, "cmd_comment"):
         reconcile.close_finished_epics(set(NINE))
+        closed = fake.requests
         for epic in NINE:
             assert reconcile.epic_blockers_unmet(epic) is False
-    assert fake.requests == 1, [q for q, _ in fake.queries]
+    # The gate reads nothing the close's record did not already hold.
+    assert fake.requests == closed, fake.queries
+    assert (fake.batched, fake.histories, fake.children) == (2, 1, len(NINE))
 
 
 def test_the_gate_blocks_an_epic_absent_from_the_record_out_loud(capsys):
     """DRE-1772's fail-safe, unchanged: an epic whose relations cannot be read
     holds its children, and says which epic and why."""
     fake = FakeLinear([_record("DRE-701")])
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         assert reconcile.epic_blockers_unmet("DRE-700") is True
     assert "epic-gate: could not read relations for DRE-700" in capsys.readouterr().out
 
@@ -311,7 +381,7 @@ def test_a_batched_read_that_raises_falls_back_to_the_per_epic_reads(capsys):
         [_record(i, children=("Done", "Done")) for i in NINE],
         batch_error=TimeoutError("The read operation timed out"),
     )
-    with patch.object(linear_ops, "gql", side_effect=fake.gql), \
+    with fake.patched(), \
             patch.object(linear_ops, "cmd_state") as state, \
             patch.object(linear_ops, "cmd_comment"), \
             patch.object(reconcile, "advance_unblocked_epics"):
@@ -344,7 +414,7 @@ def test_the_sweep_completes_over_a_batch_that_raises():
             "children": {"nodes": [{"id": "kid-1"}]},
             "labels": {"nodes": [{"name": "agent:planner"}]},
         }],
-    ), patch.object(linear_ops, "gql", side_effect=fake.gql), \
+    ), fake.patched(), \
             patch.object(linear_ops, "cmd_state") as state, \
             patch.object(linear_ops, "cmd_comment"), \
             patch.object(reconcile, "advance_unblocked_epics"):
@@ -363,7 +433,7 @@ def test_the_fallback_is_paid_once_per_pass():
         [_record(i) for i in NINE[1:]],
         batch_error=ValueError("Linear said something unparseable"),
     )
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         reconcile.epic_records(NINE)
         before = fake.requests
         reconcile.epic_records(NINE)
@@ -379,7 +449,7 @@ def test_one_epic_failing_its_fallback_read_does_not_cost_the_others():
         batch_error=TimeoutError("the batch timed out"),
         per_epic_error={NINE[0]: TimeoutError("The read operation timed out")},
     )
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         records = reconcile.epic_records(NINE)
     assert NINE[0] not in records
     assert sorted(records) == sorted(NINE[1:])
@@ -394,8 +464,9 @@ def test_a_rate_limited_batch_is_not_retried_at_all():
         [_record(i) for i in NINE],
         batch_error=linear_ops.LinearRateLimited("rate limited: 2500 requests/hour"),
     )
-    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+    with fake.patched():
         records = reconcile.epic_records(NINE)
     assert records == {}
     assert fake.per_epic == 0
     assert "rate limited" in reconcile.epic_record_gap(NINE[0])
+

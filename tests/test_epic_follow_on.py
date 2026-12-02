@@ -244,3 +244,13 @@ def test_condition_3_still_holds_a_done_epics_proof_on_an_open_blocker(monkeypat
     lines = pd._about(pd._lines(capsys), "DRE-5930")
     assert h.fired == []
     assert any("condition 3" in line for line in lines), lines
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)

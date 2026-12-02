@@ -402,3 +402,13 @@ def test_the_snapshot_keeps_whether_the_relation_page_filled():
     scrubbed = board_snapshot.scrub_card(raw)
     assert scrubbed["inverseRelations"]["pageInfo"] == {"hasNextPage": True}
     assert prose_blockers.relations_unknown(scrubbed)
+
+
+@pytest.fixture(autouse=True)
+def _epic_record_copies(monkeypatch):
+    """Since DRE-9554 the epic record reads an epic's children and lane moves
+    through the read door's own reads; off the door, their Linear copies are
+    answered off the card node this suite's fake serves."""
+    import epic_record_fakes  # noqa: PLC0415 — tests/, beside this file
+
+    epic_record_fakes.children_and_history_off_the_card(monkeypatch)
