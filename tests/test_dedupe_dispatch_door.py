@@ -236,11 +236,14 @@ def test_the_build_gate_on_a_rerun_reads_the_lane_live(linear, meta, monkeypatch
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     seen: dict = {}
 
-    def decide(identifier, run_id, bodies, status, prs, *, card_lane):
+    def decide(identifier, run_id, bodies, status, prs, *, card_lane, **_hold):
         seen["lane"] = card_lane
         return dedupe_dispatch.Decision(skip=False, reason="proceed")
 
     monkeypatch.setattr(dedupe_dispatch, "decide", decide)
+    # The hold read keeps a floor of its own, the gate's start (DRE-9340,
+    # tests/test_build_gate_honors_hold.py); this test is about the lane.
+    monkeypatch.setattr(dedupe_dispatch, "_hold_facts", lambda _i, _since: ([], []))
     monkeypatch.setattr(dedupe_dispatch, "_card_prs", lambda _i: [])
     monkeypatch.setattr(dedupe_dispatch.linear_ops, "comment_bodies", lambda *_a, **_k: [])
     with door_up(monkeypatch) as door:

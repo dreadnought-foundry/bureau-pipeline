@@ -469,13 +469,15 @@ def test_the_spoken_thread_reads_linear_when_the_snapshot_names_no_viewer(
     assert lin.kinds == ["thread", "viewer"]
 
 
-def test_the_duplicate_guard_keeps_its_one_fresh_read(monkeypatch, tmp_path):
+def test_the_duplicate_guard_keeps_its_fresh_reads(monkeypatch, tmp_path):
     _snapshot(monkeypatch, tmp_path)
     _new_process()
     monkeypatch.setattr(dedupe_dispatch, "_card_prs", lambda ident: [])
     with linear(monkeypatch) as lin:
         _, out = _quiet(dedupe_dispatch.cmd_gate, CARD)
-    assert lin.kinds == ["issue"]  # the live lane — and nothing else
+    # The hold as of the gate's start — the card and its thread (DRE-9340) —
+    # then the live lane, and nothing else.
+    assert lin.kinds == ["issue", "thread", "issue"]
     assert "skip=false" in out
 
 
@@ -517,41 +519,46 @@ def _pre_agent(monkeypatch, *, snapshot_path=None) -> list[int]:
     return counts
 
 
-def test_before_the_pre_agent_steps_read_the_card_ten_times(monkeypatch):
+def test_before_the_pre_agent_steps_read_the_card_twelve_times(monkeypatch):
     """Eleven when the card arrived in Todo; since DRE-7660 it arrives in In
     Progress, the only start lane, so the move is a same-lane no-op: it keeps
     its reads (the card, the states, the re-read) and writes nothing.
 
     Since DRE-9310 the thread read no longer carries `viewer { id }`: the
-    spoken thread asks for the viewer in a request of its own, so the ten
-    card reads come with one viewer read beside them."""
+    spoken thread asks for the viewer in a request of its own, so the card
+    reads come with one viewer read beside them.
+
+    Since DRE-9340 the duplicate guard reads the hold as of its own start,
+    the card and its thread, before the rest: twelve card reads."""
     with linear(monkeypatch, lane="In Progress") as lin:
         _pre_agent(monkeypatch)
     assert lin.reads == ["issue", "issue", "thread",       # the gate
+                         "issue", "thread",                # the guard's hold
                          "thread", "issue",                # the duplicate guard
                          "issue",                          # the turn budget
                          "thread", "viewer",               # the spoken thread
                          "issue", "states", "issue"]       # the move
-    assert len([k for k in lin.reads if k != "viewer"]) == 10
+    assert len([k for k in lin.reads if k != "viewer"]) == 12
     assert lin.writes == []
 
 
-def test_off_the_pre_agent_steps_read_linear_six_times(monkeypatch, tmp_path):
+def test_off_the_pre_agent_steps_read_linear_eight_times(monkeypatch, tmp_path):
     with linear(monkeypatch) as lin:
         _pre_agent(monkeypatch, snapshot_path=tmp_path / "snap.json")
-    # The snapshot's card, lanes and viewer (DRE-9311), the guard's fresh
-    # lane, the move's re-read and read-back.
-    assert lin.reads == [*SNAPSHOT_READS, "issue", "issue", "history"]
+    # The snapshot's card, lanes and viewer (DRE-9311), the guard's hold as of
+    # its start (DRE-9340) and its fresh lane, the move's re-read and read-back.
+    assert lin.reads == [*SNAPSHOT_READS, "issue", "thread", "issue", "issue", "history"]
     assert lin.writes == ["In Progress"]
 
 
-def test_on_the_pre_agent_steps_read_linear_four_times(monkeypatch, tmp_path):
+def test_on_the_pre_agent_steps_read_linear_six_times(monkeypatch, tmp_path):
     with linear(monkeypatch) as lin, door(monkeypatch, _door_card()):
         _pre_agent(monkeypatch, snapshot_path=tmp_path / "snap.json")
-    # The guard's fresh lane, the spoken thread's viewer — a door snapshot
-    # names the console's key, never ours (DRE-8900) — and the move's
-    # re-read and read-back.
-    assert lin.reads == ["issue", "viewer", "issue", "history"]
+    # The guard's hold as of its start (DRE-9340) — off Linear here, since
+    # these steps name no BUREAU_READ_CARD_MAX_AGE — and its fresh lane, the
+    # spoken thread's viewer — a door snapshot names the console's key, never
+    # ours (DRE-8900) — and the move's re-read and read-back.
+    assert lin.reads == ["issue", "thread", "issue", "viewer", "issue", "history"]
     assert lin.writes == ["In Progress"]
 
 
