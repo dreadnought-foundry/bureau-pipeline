@@ -1435,9 +1435,11 @@ def children(identifier, *, max_age: int, scope: str = "repo", comments: int = 0
 
 @_falls_back("lane-history")
 def lane_history(ids, *, max_age: int, first: int = 50, scope: str = "repo") -> DoorRead:
-    """One node per card in `ids` (1 to 50), in the order asked, each
-    `LANE_HISTORY_FIELDS`: the card's newest `first` (1 to 250) lane moves,
-    newest first. `fromState` may be null, and nothing else new may. Whole,
+    """One node per DISTINCT card in `ids` (1 to 50 of them), in the order
+    each was first named, each `LANE_HISTORY_FIELDS`: the card's newest
+    `first` (1 to 250) lane moves, newest first. Duplicates (case-insensitive)
+    are asked once, so the answer may be shorter than `ids` — never zip the
+    two by index. `fromState` may be null, and nothing else new may. Whole,
     or ReadUnknown — a 404 and a `scope=fleet` refusal as `children` reads
     them, the door's own UNKNOWN (`history-unproved`, …) with its reason."""
     if isinstance(ids, str):
