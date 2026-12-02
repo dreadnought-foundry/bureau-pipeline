@@ -41,7 +41,9 @@ on it.
 
 or `· oldest none` when N is 0, then ` · in Green Light: <DRE-n>, …` when an
 overdue card is there, then ` · not read (rate limit): <DRE-n>, …` when a
-card's read was skipped (below) — N counts only the cards read. The oldest
+card's read was skipped (below), then ` · not read (out of time): <DRE-n>, …`
+for the cards a pass with a deadline did not reach (below) — N counts only
+the cards read. The oldest
 is the card with the largest `age_days`, a tie going to the lower card number. The note is printed on every pass, live
 or dry. When N is more than 0 a live pass raises it as one WARN console alert
 keyed `proof_overdue:<slug>:<YYYY-MM-DD>` — the day is in the key, the console
@@ -77,6 +79,66 @@ the door's `not-open`. A dry pass reads the open alerts too, prints one
 `would: resolve <key>` line per alert it would close and sends nothing. A
 pass cut at its time limit before the note reaches neither the raise nor a
 resolve.
+
+## A pass inside its time (DRE-9587)
+
+The step hands the sweep its own deadline, the `UNTIL` it gives
+`proof_step_limit.py`, as `--until <epoch seconds>`. In agent-bureau the
+pass read the cards in the board's order, the step's 120 s limit killed it
+on the same card on 12 of 12 full passes, and a killed pass wrote nothing:
+no comment past that card, no note, no alert. Everything here holds only
+with `--until`.
+
+* The read deadline is `until − RESERVE` (`RESERVE`, 45 s; its comment says
+  what it covers). No read is started at or after it, and a read still
+  running at it is stopped there by a timer in this process
+  (`signal.setitimer`, whose handler raises `OutOfTime`; `subprocess.run`
+  kills its `gh` child as the exception passes). Every read is read-only,
+  so a stopped one leaves nothing half-written, and the card it was on
+  counts as not reached. So the writes always start with at least `RESERVE`
+  left, however slow one card is.
+* Before it reads any card, the pass reads each card's thread once, under
+  the same read deadline, and `_Lanes` holds it and serves it to the card's
+  own read (`gather` reads `linear.thread`), so it costs no second read: in
+  `BUREAU_READ=on` it is the one `proof-overdue-cards` door read, now made
+  at the start, and a card in `proof_overdue.PROOF_LINEAR_LANES` one Linear
+  read; with the door off, the Linear read `gather` makes, made earlier.
+  `told_today` over it says whether the card was told today. `_tell` still
+  reads the thread again before it posts. A thread read stopped at the read
+  deadline ends the reading: no card is read and every card is named.
+* The order: the cards in card-number order, positions `0 … n−1`. The
+  pass's slot is the `ROTATION_MINUTES` (15, Reconcile's cadence) slot of
+  the Pacific day its `now` falls in, `0 … 95`. It reads the cards not told
+  today first, then the cards told today, each group starting at position
+  `slot mod n` and going round. A card not told today is the very first
+  card read by any pass whose slot is congruent to its position modulo n,
+  so the cards a pass reads but never tells — not yet overdue, or in
+  `Green Light` — no longer hold the first places on every pass; with a pass
+  in each of n consecutive slots, every overdue card not in `Green Light` is
+  told that day, once, on the unchanged once-a-day key.
+* A card not reached is named in the note under `not read (out of time)`
+  and counts for the alert as a rate-limit skip does: N covers only the
+  cards read, and a pass that read nothing overdue resolves nothing on the
+  unread cards' account. After the note, a pass that stopped reading for
+  time prints
+
+      proof-overdue: ended at its time limit · <k> of <n> cards read · <s> s left
+
+  `<k>` the cards read, `<s>` the whole seconds left once its writes were
+  done — the number to size `RESERVE` from.
+
+With no `--until` the sweep reads in the board's order, starts no timer and
+reads no thread ahead, as before.
+
+`proof_step_limit.py` still cuts a sweep that overruns. A sweep that ended
+by itself is not a cut: it leaves no `proof-step-limit: cut` line, and the
+`Proof overdue alarm` step reads such a pass as ended by itself. As for
+what still counts as cut: the act runs in what the sweep left and has no
+deadline of its own, so a pass whose act is cut at the step's limit is a
+cut pass — in its own log (the act's cut line) and in the look-back (its
+step ran the whole 120 s). The `proof-overdue-cut:<slug>` alert resolves
+after three passes in a row in which the sweep and the act both end by
+themselves.
 
 ## The reads, and the closing line (DRE-9506)
 
@@ -120,7 +182,7 @@ nothing, as the main sweep's off-rail phases do (DRE-3632).
 
 CLI (the step's own call; reads `REPO` and `PROOF_DISPATCH_LIVE`):
 
-    python3 scripts/proof_overdue_sweep.py --repo <slug>
+    python3 scripts/proof_overdue_sweep.py --repo <slug> [--until <epoch seconds>]
 """
 
 from __future__ import annotations
@@ -128,7 +190,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import sys
+import threading
+import time
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -156,6 +222,18 @@ PT = ZoneInfo("America/Los_Angeles")
 #: files a key `k` as the kind `pipeline_notice:k`.
 KIND_PREFIX = "pipeline_notice:proof_overdue:"
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+#: The seconds of the step's deadline (`--until`) the reading never spends
+#: (DRE-9587): the read deadline is `until - RESERVE`. They cover the
+#: comments and their once-a-day re-reads, the note, and the alert's raise
+#: and resolve (about 20 s); a share for the action step, which runs in what
+#: the sweep leaves (about 20 s); and about 5 s so that a pass whose sweep
+#: and act both end by themselves ends the step before its 120 s budget,
+#: which the `Proof overdue alarm` look-back reads as cut. The
+#: `ended at its time limit` line's `<s> s left` is what to size it from.
+RESERVE = 45
+#: Reconcile's cadence, and so the width of the slot that turns the order the
+#: cards are read in (DRE-9587): a Pacific day holds 96 of them.
+ROTATION_MINUTES = 15
 
 #: What each class waits on, and what the pipeline does next, in plain words.
 WAITS = {
@@ -171,6 +249,41 @@ WAITS = {
                      "Next, the pipeline splits that check out of the proof, so the rest "
                      "of it can finish."),
 }
+
+
+class OutOfTime(BaseException):
+    """The read deadline fell (DRE-9587). Raised by the sweep's own timer in
+    the middle of a read, so it is a `BaseException`: no reader's broad
+    `except Exception` takes it for a failed read, and `subprocess.run` kills
+    its `gh` child as it passes through. Every read is read-only, so a read
+    stopped by it leaves nothing half-written."""
+
+
+class _ReadTimer:
+    """Raises `OutOfTime` in this process when `seconds` have passed, until
+    the block is left. Armed only where a timer can be: a positive `seconds`,
+    `signal.setitimer`, and the main thread, where Python runs handlers."""
+
+    def __init__(self, seconds: float):
+        self.seconds, self.armed, self.previous = seconds, False, None
+
+    @staticmethod
+    def _stop(signum, frame):
+        raise OutOfTime()
+
+    def __enter__(self):
+        self.armed = (self.seconds > 0 and hasattr(signal, "setitimer")
+                      and threading.current_thread() is threading.main_thread())
+        if self.armed:
+            self.previous = signal.signal(signal.SIGALRM, self._stop)
+            signal.setitimer(signal.ITIMER_REAL, self.seconds)
+        return self
+
+    def __exit__(self, *exc):
+        if self.armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, self.previous)
+        return False
 
 
 def is_live(env=None) -> bool:
@@ -231,12 +344,32 @@ def _number(card: str) -> int:
         return sys.maxsize
 
 
+def slot(now: datetime) -> int:
+    """The `ROTATION_MINUTES` slot of the Pacific day `now` falls in, by the
+    wall clock: 0 to 95."""
+    local = now.astimezone(PT)
+    return (local.hour * 60 + local.minute) // ROTATION_MINUTES
+
+
+def read_order(cards, told, turn: int) -> list:
+    """The cards in the order a pass with a deadline reads them (DRE-9587):
+    in card-number order, positions 0 to n-1, turned to start at position
+    `turn mod n` and going round; the cards not in `told` first, then those
+    in it, each group in that turned order."""
+    ordered = sorted(dict.fromkeys(cards), key=lambda c: (_number(c), c))
+    if not ordered:
+        return []
+    start = turn % len(ordered)
+    turned = ordered[start:] + ordered[:start]
+    return [c for c in turned if c not in told] + [c for c in turned if c in told]
+
+
 def oldest(diagnoses):
     """The card with the largest `age_days`, a tie going to the lower number."""
     return max(diagnoses, key=lambda d: (d.age_days, -_number(d.card)), default=None)
 
 
-def note_line(slug: str, overdue: list, green: list, skipped=()) -> str:
+def note_line(slug: str, overdue: list, green: list, skipped=(), out_of_time=()) -> str:
     head = (f"{TAG} note · {slug} · {len(overdue)} proof record(s) older than "
             f"{proof_overdue.AGE_DAYS} days · ")
     top = oldest(overdue)
@@ -246,6 +379,8 @@ def note_line(slug: str, overdue: list, green: list, skipped=()) -> str:
         head += f" · in {GREEN_LIGHT}: {', '.join(green)}"
     if skipped:
         head += f" · not read (rate limit): {', '.join(skipped)}"
+    if out_of_time:
+        head += f" · not read (out of time): {', '.join(out_of_time)}"
     return head
 
 
@@ -261,10 +396,14 @@ def spent_line(count: int, env=None) -> str:
 class _Lanes:
     """`proof_overdue.DoorReads`, keeping the lane of each card off the one
     card read `reading` makes, so the lane costs no read of its own. Any
-    other read the reader offers (`_lane_entry`, `held`, …) is its own."""
+    other read the reader offers (`_lane_entry`, `held`, …) is its own.
+
+    A thread read ahead of the cards (`read_thread`, DRE-9587) is held for
+    the pass and served to the card's own read, so it costs no second read;
+    a read that failed is held as its error and raised there again."""
 
     def __init__(self, inner):
-        self.inner, self.lanes = inner, {}
+        self.inner, self.lanes, self.threads = inner, {}, {}
 
     def __getattr__(self, name):
         if name == "inner":
@@ -279,8 +418,23 @@ class _Lanes:
         self.lanes[identifier] = ((issue or {}).get("state") or {}).get("name")
         return issue
 
+    def read_thread(self, identifier):
+        """Read the card's thread once, ahead of its card read, and hold it."""
+        try:
+            got = self.inner.thread(identifier)
+        except Exception as error:  # noqa: BLE001 — held, and raised at the card's read
+            self.threads[identifier] = error
+            raise
+        self.threads[identifier] = got
+        return got
+
     def thread(self, identifier):
-        return self.inner.thread(identifier)
+        if identifier not in self.threads:
+            return self.inner.thread(identifier)
+        held = self.threads[identifier]
+        if isinstance(held, Exception):
+            raise held
+        return held
 
     def states(self, identifiers):
         return self.inner.states(identifiers)
@@ -405,12 +559,55 @@ def _alert(slug: str, day: str, note: str, count: int, live: bool,
     return failure
 
 
+def _told(lanes: _Lanes, cards, day: str, clock, deadline: float) -> set:
+    """Read each card's thread once, before any card is read, and hold it in
+    `lanes`; the cards whose held thread carries today's mark. No read is
+    started at the read deadline: the rest are not read at all, and a read
+    the timer stops raises `OutOfTime` (DRE-9587). A thread that cannot be
+    read counts as not told; its card's read meets the same error."""
+    told = set()
+    for card in sorted(dict.fromkeys(cards), key=lambda c: (_number(c), c)):
+        if clock() >= deadline:
+            raise OutOfTime()
+        try:
+            held = lanes.read_thread(card)
+        except Exception:  # noqa: BLE001 — the card's own read names it
+            continue
+        if told_today(records(*held), day):
+            told.add(card)
+    return told
+
+
+def _read(card: str, now: datetime, reads, lanes: _Lanes):
+    """One card's read as `(outcome, value)`: `("read", diagnosis or None)`,
+    `("skipped", None)` for the rate limit, or `("failed", why)`."""
+    # Named before it is read, so a sweep cut in the middle of this
+    # card's read says which card it was (DRE-9470).
+    print(f"{TAG} {card} · reading", flush=True)
+    try:
+        return "read", proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
+    except Exception as error:  # noqa: BLE001 — named on its own line
+        # The whole text, not `_why`'s first 300 characters (DRE-8696).
+        if gh_read_retry.is_rate_limit_refusal(str(error)):
+            print(f"{TAG} {card} · skipped — GitHub refused the read for its rate "
+                  "limit; it is read on the next pass")
+            return "skipped", None
+        print(f"{TAG} {card} · could not be read — {_why(error)}")
+        return "failed", f"{card} could not be read"
+
+
 def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
-          linear=None, gh=None) -> int:
+          linear=None, gh=None, until: float | None = None, clock=None) -> int:
     """One pass over the repo's open PROOF cards. 0, or 1 when anything
-    could not be read or did not land."""
+    could not be read or did not land.
+
+    `until` is the step's deadline in epoch seconds, `clock` the time in the
+    same (`time.time`). With it the pass stops reading at `until - RESERVE`
+    and reads the cards not told today first (DRE-9587); with no `until` it
+    reads in the board's order with no timer, exactly as before."""
     now = now or datetime.now(timezone.utc)
     live = is_live() if live is None else live
+    clock = clock or time.time
     day = pt_day(now)
     print(f"{TAG} {LIVE_VARIABLE} is {'true — live' if live else 'not true — dry run'}; "
           f"PT day {day}")
@@ -422,29 +619,40 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         print(f"{TAG} the open PROOF cards of {slug} could not be read — {_why(error)}")
         print(spent_line(reads.count))
         return 1
-    # `skipped` is named in the note as the rate limit's; `unread` is every
-    # card not read, for any reason, which the alert rule keys on.
+    deadline = None if until is None else until - RESERVE
+    order, results = list(cards), {}
+    try:
+        with (nullcontext() if deadline is None else _ReadTimer(deadline - clock())):
+            if deadline is not None:
+                order = read_order(cards, _told(lanes, cards, day, clock, deadline), slot(now))
+            for card in order:
+                if deadline is not None and clock() >= deadline:
+                    break
+                # One store, so a card stopped by the timer is either read
+                # or not reached, never half of each.
+                results[card] = _read(card, now, reads, lanes)
+    except OutOfTime:
+        pass
+    # `skipped` is named in the note as the rate limit's; `out_of_time` as
+    # the cards the read deadline left unread; `unread` is every card not
+    # read, for any reason, which the alert rule keys on.
     failures, overdue, skipped, unread = [], [], [], []
-    for card in cards:
-        # Named before it is read, so a sweep cut in the middle of this
-        # card's read says which card it was (DRE-9470).
-        print(f"{TAG} {card} · reading", flush=True)
-        try:
-            got = proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
-        except Exception as error:  # noqa: BLE001 — named on its own line
-            # The whole text, not `_why`'s first 300 characters (DRE-8696).
-            if gh_read_retry.is_rate_limit_refusal(str(error)):
-                print(f"{TAG} {card} · skipped — GitHub refused the read for its rate "
-                      "limit; it is read on the next pass")
-                skipped.append(card)
-                unread.append(card)
-                continue
-            print(f"{TAG} {card} · could not be read — {_why(error)}")
-            failures.append(f"{card} could not be read")
-            unread.append(card)
+    for card in order:
+        if card not in results:
             continue
-        if got is not None:
-            overdue.append(got)
+        outcome, value = results[card]
+        if outcome == "read":
+            if value is not None:
+                overdue.append(value)
+            continue
+        unread.append(card)
+        if outcome == "skipped":
+            skipped.append(card)
+        else:
+            failures.append(value)
+    out_of_time = sorted((c for c in dict.fromkeys(cards) if c not in results),
+                         key=lambda c: (_number(c), c))
+    unread += out_of_time
     overdue.sort(key=lambda d: _number(d.card))
     green = []
     for d in overdue:
@@ -455,11 +663,15 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         failure = _tell(d, day, live, lanes)
         if failure:
             failures.append(failure)
-    note = note_line(slug, overdue, green, skipped)
+    note = note_line(slug, overdue, green, skipped, out_of_time)
     print(note)
     failure = _alert(slug, day, note, len(overdue), live, unread)
     if failure:
         failures.append(failure)
+    if out_of_time:
+        read = sum(1 for outcome, _ in results.values() if outcome == "read")
+        print(f"{TAG} ended at its time limit · {read} of {len(dict.fromkeys(cards))} cards "
+              f"read · {max(0, int(until - clock()))} s left")
     for failure in failures:
         print(f"ERROR: {TAG} {failure}", file=sys.stderr)
     print(spent_line(reads.count))
@@ -469,6 +681,9 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True, help="a slug of config/repo-map.json")
+    parser.add_argument("--until", type=int, default=None,
+                        help="the step's deadline, epoch seconds: reading stops RESERVE "
+                             "seconds before it (DRE-9587)")
     args = parser.parse_args(argv)
     # A new repo runs Reconcile before its routing pull request merges, the
     # main sweep's off-rail case (DRE-3632): skip it, never red (DRE-8709).
@@ -482,7 +697,7 @@ def main(argv=None) -> int:
     except LookupError as error:
         print(f"{TAG} {error}")
         return 1
-    return sweep(args.repo)
+    return sweep(args.repo, until=args.until)
 
 
 if __name__ == "__main__":

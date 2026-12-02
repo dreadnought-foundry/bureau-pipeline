@@ -657,6 +657,20 @@ jobs:
       # below. The sweep prints `proof-overdue: DRE-<n> · reading` before it
       # reads a card, and the summary of a cut pass lifts the last such line
       # (DRE-9470).
+      #
+      # THE SWEEP ENDS BY ITSELF INSIDE ITS TIME (DRE-9587). The sweep gets
+      # the same deadline as `--until "$UNTIL"`, stops reading `RESERVE`
+      # seconds before it (a read running then is stopped by its own timer),
+      # writes its comments, note and alert, names the cards it did not reach
+      # in the note, and prints `proof-overdue: ended at its time limit · <k>
+      # of <n> cards read · <s> s left`, which the summary lifts beside the
+      # note. It reads the cards not told today first, turned by the pass's
+      # 15-minute slot, so the next pass starts with the ones it left. Such a
+      # sweep leaves no cut line, and `Proof overdue alarm` reads it as ended
+      # by itself. What still counts as cut: a sweep that overruns anyway,
+      # and an act cut at the step's limit — the act has no deadline of its
+      # own, so that pass's log carries the act's cut line and its step ran
+      # the whole 120 s.
       - name: Proof overdue
         if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
         env:
@@ -686,14 +700,14 @@ jobs:
           set -o pipefail
           UNTIL=$(( $(date +%s) + 120 ))
           STATUS=0
-          python3 .bureau-pipeline/scripts/proof_step_limit.py run --step "Proof overdue / sweep" --until "$UNTIL" -- python3 .bureau-pipeline/scripts/proof_overdue_sweep.py --repo "$REPO_SLUG" 2>&1 | tee proof-overdue.log || STATUS=$?
+          python3 .bureau-pipeline/scripts/proof_step_limit.py run --step "Proof overdue / sweep" --until "$UNTIL" -- python3 .bureau-pipeline/scripts/proof_overdue_sweep.py --repo "$REPO_SLUG" --until "$UNTIL" 2>&1 | tee proof-overdue.log || STATUS=$?
           ACT_STATUS=0
           if [ -f .bureau-pipeline/scripts/proof_overdue_act.py ]; then
             python3 .bureau-pipeline/scripts/proof_step_limit.py run --step "Proof overdue / act" --until "$UNTIL" -- python3 .bureau-pipeline/scripts/proof_overdue_act.py 2>&1 | tee -a proof-overdue.log || ACT_STATUS=$?
           else
             echo "proof-overdue: action step not shipped yet" | tee -a proof-overdue.log
           fi
-          SUMMARY=$(grep -E '^(proof-overdue: (note|action step)|would:|proof-step-limit:)' proof-overdue.log || true)
+          SUMMARY=$(grep -E '^(proof-overdue: (note|action step|ended at its time limit)|would:|proof-step-limit:)' proof-overdue.log || true)
           # DRE-9470: a cut pass names the card the sweep was reading.
           READING=""
           if grep -q '^proof-step-limit: cut' proof-overdue.log; then
