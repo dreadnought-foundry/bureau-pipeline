@@ -167,6 +167,7 @@ import critic_score  # noqa: E402
 import dead_run  # noqa: E402 — ONE source for the dead-run tags and cap
 import dedupe_dispatch  # noqa: E402 — ONE parse of the `bureau-card:` job name (DRE-4830)
 import dependabot_card  # noqa: E402 — ONE join between a dependabot PR and its card (DRE-3665)
+import dependabot_takeover  # noqa: E402 — the takeover card for a rejected dependabot PR (DRE-9540)
 import dependency_cycle  # noqa: E402 — DRE-3539: the loop across the epic and card gates
 import door_reads  # noqa: E402 — DRE-9308: the read door's Linear copies, the sweep's fallback
 # DRE-3262: ONE grammar for "the rescue could not push and the work is in an
@@ -14513,6 +14514,148 @@ def card_dependabot_prs() -> None:
         )
 
 
+# A dependabot pull request the critic rejected gets a takeover card (DRE-9541).
+# The fix loop works only `agent/*` and `repair/*` branches, because dependabot
+# rewrites its own, and the automation card above is bookkeeping nothing
+# dispatches — so on 2026-12-01 eight rejected bumps sat open with nobody on
+# them (agent-bureau #4772, #4773, #4778; bureau-pipeline #1551; foundry #201,
+# #205, #207; portico #1114). The card makes the same update on an agent branch
+# of its own; `dependabot_takeover` says what it is and which pull request
+# earns one, and this sweep files it and tells the pull request.
+#
+# The pace is DEPENDABOT_CARD_CAP's lesson again: each card dispatches a build
+# once Planning classifies it, so at most this many are filed per sweep, oldest
+# first, and the tail is reported. The listing's limit is the page `gh` is
+# asked for; the author filter keeps every other pull request off it, so a
+# busy repo cannot push a dependabot one past the end.
+DEPENDABOT_TAKEOVER_CAP = 3
+DEPENDABOT_TAKEOVER_LIST_LIMIT = 100
+
+
+def _dependabot_takeover_listing() -> list[dict]:
+    """This repo's open dependabot pull requests, with their threads — the
+    verdict that makes one a candidate and the receipt that settles it are
+    both comments. Read as the READ token (`_gh_as_reader`), silent like the
+    other dependabot listings: an empty or unparseable answer files nothing
+    this pass and the next sweep asks again."""
+    out = _gh_as_reader(
+        "pr", "list", "--repo", REPO, "--state", "open",
+        "--limit", str(DEPENDABOT_TAKEOVER_LIST_LIMIT),
+        "--search", "author:app/dependabot",
+        "--json", "number,url,title,body,headRefName,headRefOid,author,comments",
+    )
+    try:
+        prs = json.loads(out or "[]")
+    except (TypeError, ValueError):
+        prs = None
+    if not isinstance(prs, list):
+        print("dependabot takeovers: listing unreadable — nothing filed this sweep",
+              file=sys.stderr)
+        return []
+    if len(prs) >= DEPENDABOT_TAKEOVER_LIST_LIMIT:
+        print(f"dependabot takeovers: the listing returned {len(prs)} pull requests, "
+              f"its limit ({DEPENDABOT_TAKEOVER_LIST_LIMIT}) — it may be cut short, "
+              "and a pull request past the end waits for a sweep that reaches it")
+    return prs
+
+
+def _post_takeover_receipt(pr: dict, card: str) -> None:
+    """Tell the pull request its card, bound to its current head, through
+    `_post_pr_note` — the worker bot, and a failed post recorded with the pull
+    request's number rather than raised: the card exists, and the next sweep
+    finds it in Linear by its join line and posts again.
+
+    `--body`, not `--body-file`: the receipt is one fixed-size line plus the
+    trailer, and `check_act_receipts` can prove a Python poster's body is
+    composed only when it can read it off the call."""
+    receipt = pipeline_act.receipt(
+        "dependabot-taken-over",
+        dependabot_takeover.receipt_detail(card, pr.get("headRefOid") or ""),
+    )
+    if _post_pr_note(pr["number"], receipt):
+        print(f"dependabot takeover: PR #{pr['number']} now names {card}")
+
+
+def file_dependabot_takeovers() -> None:
+    """DRE-9541: one takeover card per dependabot pull request the critic
+    rejected, linked on the pull request, never filed twice.
+
+    A candidate is whatever `dependabot_takeover.is_takeover_candidate` says —
+    a dependabot-authored `dependabot/*` head whose newest QA-bot verdict is
+    REQUEST_CHANGES bound to that head. Only the review starts this; a red
+    check or a missing verdict files nothing. Per candidate, oldest first:
+
+      * a worker-bot receipt on the thread names a card → nothing, whatever
+        head it was bound to. A new head rejected again is the same work, and
+        the card already exists.
+      * no receipt → the card is looked up in Linear by its join line
+        (`find_by_pr_url(url, prefix=TAKES_OVER_PREFIX)`); found, the receipt
+        is posted again and nothing is filed. A deleted comment is not a
+        missing card.
+      * neither → the card is filed into the create lane, where Planning
+        classifies it like any other card (no move in the same pass), and the
+        receipt is posted. Paced by DEPENDABOT_TAKEOVER_CAP; a re-post takes
+        no slot.
+
+    Fleet repos only, as `card_dependabot_prs`: the harness sandbox runs this
+    sweep and is not on the repo map. The card's repo is REPO_SLUG, the repo
+    this sweep runs in, never read off the pull request. A Linear refusal or a
+    refused comment is recorded with the pull request's number and the next
+    pull request is still handled; a rate limit is the run's own exit code.
+    """
+    if REPO_SLUG not in validate_card.VALID_SLUGS:
+        print(
+            f"dependabot takeovers: {REPO_SLUG!r} is not a repo on the repo map — "
+            "no card is filed here (the harness sandbox runs this sweep too)"
+        )
+        return
+    candidates = sorted(
+        (p for p in _dependabot_takeover_listing()
+         if isinstance(p, dict) and dependabot_takeover.is_takeover_candidate(p)),
+        key=lambda p: p.get("number") or 0,
+    )
+    filed = 0
+    deferred = 0
+    for pr in candidates:
+        number, url = pr.get("number"), pr.get("url") or ""
+        if dependabot_takeover.receipt_card(pr.get("comments"), is_worker_bot_comment):
+            continue
+        try:
+            card = linear_ops.find_by_pr_url(url, prefix=dependabot_takeover.TAKES_OVER_PREFIX)
+            if card:
+                print(f"dependabot takeover: PR #{number} already has {card} in Linear "
+                      "and its receipt is gone — posting it again, not re-filing")
+            else:
+                if filed >= DEPENDABOT_TAKEOVER_CAP:
+                    deferred += 1
+                    continue
+                verdict = dependabot_takeover.newest_critic_verdict(pr)
+                issue = linear_ops.create_card(
+                    dependabot_takeover.takeover_title(REPO_SLUG, number, pr.get("title")),
+                    dependabot_takeover.takeover_body(pr, REPO_SLUG, verdict[0] if verdict else None),
+                    repo_slug=REPO_SLUG,
+                    labels=dependabot_takeover.takeover_labels(REPO_SLUG),
+                )
+                card = issue["identifier"]
+                filed += 1
+                print(f"dependabot takeover: PR #{number} was rejected by the critic — "
+                      f"filed {card} to make the update on an agent branch")
+        except linear_ops.LinearRateLimited:
+            raise  # the run's own exit code (DRE-2923), never swallowed here
+        except linear_ops.LinearError as e:
+            err = f"dependabot takeover: PR #{number} — Linear refused: {e}"
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
+            continue
+        _post_takeover_receipt(pr, card)
+    if deferred:
+        print(
+            f"dependabot takeovers: {deferred} pull request(s) deferred past the "
+            f"per-sweep filing cap ({DEPENDABOT_TAKEOVER_CAP}) — the next sweep files "
+            "them oldest-first"
+        )
+
+
 # Crashed-review recovery for agent PRs (DRE-2282). A PR whose critic
 # CRASHED — as opposed to returning a verdict — has green CI, a FAILURE
 # review check, and no verdict: nothing anywhere goes red for a human, and
@@ -18619,6 +18762,11 @@ def main(
             # would otherwise flag the stamp as an edit after the read).
             card_dependabot_prs,
             review_dependabot_prs,
+            # DRE-9541, right after the review dispatch because it acts on
+            # what that review said: a dependabot pull request the critic
+            # rejected gets a takeover card an agent builds, since the fix
+            # loop never works dependabot's own branch.
+            file_dependabot_takeovers,
             recover_crashed_reviews,
             # DRE-3435, immediately after it because the two read the SAME
             # open-pull-request listing: that one re-dispatches per head, this
