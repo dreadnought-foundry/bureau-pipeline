@@ -16,8 +16,18 @@ the sandbox groom card.
     run filed among them, and never the sandbox groom card itself.
     `scope()` cuts the lane down to them.
 
-Nothing here reads Linear or a clock. `groomer.py` imports it for the scope
-and for the drain's refusal; the gate job runs `card` for the morning:
+  * **The real proposal leaves them where they are** (DRE-9563). A card
+    with the label is the sandbox proposal's to groom, so the real one never
+    offers it: `SANDBOX_CARD_REASON` is the one reason it is given, wherever
+    the real proposal meets it — the verify exclusion on the Planning list
+    and its spares (`groom_verify_agent.exclusion`), the Cancel refusal in
+    `groomer.propose`, and the drain's held-back row. `labeled()` is the one
+    reading of the label.
+
+Nothing here reads Linear or a clock. `groomer.py` imports it for the scope,
+the Cancel refusal and the drain's refusal and hold, and
+`groom_verify_agent.py` for the exclusion; the gate job runs `card` for the
+morning:
 
     python3 .bureau-pipeline/scripts/groom_sandbox.py card
 
@@ -48,6 +58,11 @@ CONFIG = ROOT / "config" / "groom-sandbox.json"
 #: tests/test_groom_sandbox.py.
 REPO_LABEL = "repo:agent-bureau-demo"
 
+#: Why the real proposal leaves a card labeled `REPO_LABEL` where it is
+#: (DRE-9563): the verify exclusion's reason, the Cancel refusal's and the
+#: drain's held-back Why, word for word. Defined here once.
+SANDBOX_CARD_REASON = "sandbox card, groomed by the sandbox groom proposal"
+
 _CARD = re.compile(r"^[A-Z]+-\d+$")
 
 
@@ -70,12 +85,18 @@ def _labels(issue: dict) -> set[str]:
             for node in ((issue.get("labels") or {}).get("nodes") or [])}
 
 
+def labeled(issue: dict) -> bool:
+    """Does `issue` carry `REPO_LABEL` — whichever of its labels it is,
+    compared lowercased? Linear's shape, `labels { nodes { name } }`."""
+    return REPO_LABEL in _labels(issue or {})
+
+
 def scope(cards: list[dict], *, card: str) -> list[dict]:
     """The lane cut down to the sandbox's cards: every card labeled
     `REPO_LABEL` — whichever of its labels it is — but the sandbox groom card
     `card`. The order is the lane's."""
     return [c for c in cards
-            if REPO_LABEL in _labels(c) and c.get("identifier") != card]
+            if labeled(c) and c.get("identifier") != card]
 
 
 def main(argv=None) -> int:
