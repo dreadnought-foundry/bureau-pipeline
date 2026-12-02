@@ -12,10 +12,11 @@ Two halves, because either alone passes while the other drifts:
    serve would read `None` and decide on it: the `children(first: 1)` "no
    children" class of bug (DRE-3044), arriving through the door.
 
-2. THE COPIES (DRE-9307). `door_reads`' five Linear copies are the read a
-   moved reader takes when the door cannot answer, so each must select EXACTLY
-   the door's shape — `CARD_FIELDS` (and `RELATION_FIELDS`), `SEARCH_FIELDS`
-   and `WORKFLOW_STATE_FIELDS` — derived here from the text each one sends.
+2. THE COPIES (DRE-9307, DRE-9553). `door_reads`' seven Linear copies are the
+   read a moved reader takes when the door cannot answer, so each must select
+   EXACTLY the door's shape — `CARD_FIELDS` (and `RELATION_FIELDS`),
+   `SEARCH_FIELDS`, `WORKFLOW_STATE_FIELDS` and `LANE_HISTORY_FIELDS` —
+   derived here from the text each one sends.
 
 3. THE VALUES. One board rendered twice (`fixtures/read_door/parity_world.json`):
    as Linear's GraphQL answers it to those two reads, and as the door's
@@ -338,6 +339,34 @@ def test_linear_search_selects_exactly_the_doors_search_node():
 def test_linear_workflow_states_selects_exactly_the_doors_state(kw):
     [sent] = _sent_by(door_reads.linear_workflow_states, **kw)
     assert _node_selection(sent, "workflowStates") == bureau_read.WORKFLOW_STATE_FIELDS
+
+
+@pytest.mark.parametrize("comments", [0, 5, 50])
+@pytest.mark.parametrize("include_archived", [False, True])
+def test_linear_children_selects_exactly_the_doors_card(comments, include_archived):
+    """Each child is `/cards`' node (DRE-9553). `trashed` is selected only so
+    the copy can leave a trashed child out, and is never handed back."""
+    for relations, door in ((False, bureau_read.CARD_FIELDS), (True, CARD_AND_RELATIONS)):
+        [sent] = _sent_by(door_reads.linear_children, "DRE-1", comments=comments,
+                          relations=relations, include_archived=include_archived)
+        tree = selection_tree(sent[sent.index("{") + 1:])
+        children = tree["issue"]["children"]
+        assert set(children) == {"pageInfo", "nodes"}
+        nodes = dict(children["nodes"])
+        assert nodes.pop("trashed", "absent") is None
+        assert nodes == door
+
+
+def test_linear_lane_history_selects_exactly_the_doors_lane_history():
+    """Each card's `history` is read as `/lane-history` serves it (DRE-9553),
+    in one batch of `issues` that names archived cards too, as `issue(id:)`
+    and the door's `Archived` lane do."""
+    [sent] = _sent_by(door_reads.linear_lane_history, ["DRE-1"], first=20)
+    assert _node_selection(sent) == bureau_read.LANE_HISTORY_FIELDS
+    assert "history(first: 20)" in sent
+    assert re.search(r"issues\(first: %d, includeArchived: true," % door_reads._history_batch(20),
+                     sent)
+    assert re.search(r"number:\s*\{in:\s*\$numbers\}", sent)
 
 
 # ── the values ──────────────────────────────────────────────────────────────

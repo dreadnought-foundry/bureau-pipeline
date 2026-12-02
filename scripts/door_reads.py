@@ -3,14 +3,14 @@
 
 The six reader cards after this one (DRE-9308 to DRE-9313) move readers off
 their own Linear queries and onto these functions. Moving a reader is then a
-swap of its query for one call, and the switch-off (DRE-9179) has five
+swap of its query for one call, and the switch-off (DRE-9179) has seven
 functions to remove instead of a fallback branch in every reader it moved.
 
 ## The door-first reads
 
-`cards`, `board`, `dependents`, `search` and `workflow_states` each ask the
-door first and fall back to their Linear copy. Each returns the nodes, never a
-`bureau_read.DoorRead`.
+`cards`, `board`, `dependents`, `search`, `workflow_states`, `children` and
+`lane_history` each ask the door first and fall back to their Linear copy.
+Each returns the nodes, never a `bureau_read.DoorRead`.
 
 * Mode `on` with the door in use: the door answers. A `ReadUnknown` whose
   `skip` is true is raised to the caller, which skips its phase as it does
@@ -33,30 +33,66 @@ of the ids asked is asked once more (DRE-9250), and one still older is named
 `reason=older-than-needed` and the copy is read. `floor=False` skips that, for
 a read of what never changes.
 
-`scope` on `board` and `search` is the door's own: `repo` for this repo's
-cards, `fleet` for the whole team, which the door serves to steward repos
-only. A refused `fleet` read is UNKNOWN for that one read, so it reads the
-copy under its `read-fallback:` line and the door stays in use. The copies
-take no scope: `linear_board` and `linear_search` answer for the whole team,
-and a reader of its own repo's cards filters what they return by its `repo:`
+`scope` on `board`, `search`, `children` and `lane_history` is the door's
+own: `repo` for this repo's cards, `fleet` for the whole team, which the door
+serves to steward repos only. A refused `fleet` read is UNKNOWN for that
+one read, so it reads the copy under its `read-fallback:` line and the door
+stays in use. The copies take no scope: `linear_board`, `linear_search`,
+`linear_children` and `linear_lane_history` answer for the whole team, and
+a reader of its own repo's cards filters what they return by its `repo:`
 label, as it filters the door's `fleet` answer.
 
 Arguments are checked before anything is asked — a `comments`, `scope` or
 `first` outside what the read takes raises `ValueError` in every mode, never a
 door error read as `unavailable` and then raised from inside the copy.
+`children` and `lane_history` check theirs exactly as `bureau_read`'s
+`children` and `lane_history` do.
+
+## Children and lane history (DRE-9553)
+
+`children` is every child of a card, oldest `createdAt` first, then
+identifier, each a `/cards` node. The door serves every lane its store holds;
+with `include_archived` false a child in `Archived` is left out, as Linear's
+`children { … }` leaves archived issues out. `linear_children` reads the
+card's children to the end and leaves out a child Linear gives `trashed:
+true`; a card Linear returns no issue for raises `LinearError`, never "no
+children". Two known differences. A child Linear archived after it
+finished may be served by the door in the lane the store holds, where the
+copy without `include_archived` leaves it out (DRE-9302). And with
+`comments=0` a child with a thread is `hasNextPage: true` off both, with the
+door's `endCursor` and with None off the copy, which read the newest comment
+to learn it; a reader that pages a thread asks `cards` for it.
+
+`lane_history` is one node per card asked, in the order asked
+(`bureau_read.LANE_HISTORY_FIELDS`): its newest lane moves, newest first.
+`linear_lane_history` asks Linear for its cards in batches, as `linear_cards`
+does, each sized off `first` so one request weighs no more than
+`KNOWN_ANSWERED_WEIGHT` nodes (the `backlog_children` yardstick
+`reconcile.EPIC_RECORD_PAGE` names): the door's 50 are one request at the
+default `first`, three at the deepest. It reads `DRE` cards only. Known
+difference: the door serves `first` lane moves, and `linear_lane_history`
+reads `first` history entries and keeps the ones that move a lane, so it can
+hold fewer; a reader that needs every move reads `hasNextPage` and asks again
+with a larger `first`.
+
+There is no comment-search read here: no reader in DRE-9299 moves onto it
+(DRE-9551 keeps both comment readers on Linear by name, because the door
+refuses this repo the whole fleet's comments), so its copy would be a Linear
+read with no caller.
 
 `lops` is a Linear module (`gql`, `gql_paged`), `linear_ops` when None, so a
 reader that is handed one keeps passing it.
 
 ## The Linear copies
 
-`linear_cards`, `linear_board`, `linear_dependents`, `linear_search` and
-`linear_workflow_states` are the ONLY functions here whose own code sends
-Linear a read, so `scripts/check_linear_reads.py` names exactly these five
-sites, each on `config/linear-direct-reads.json`. Each returns nodes in exactly
-the door's shape — `bureau_read.CARD_FIELDS` (and `RELATION_FIELDS`),
-`SEARCH_FIELDS`, `WORKFLOW_STATE_FIELDS` — so a reader takes a copy's node as
-it takes the door's; `tests/test_read_door_shape_parity.py` derives each
+`linear_cards`, `linear_board`, `linear_dependents`, `linear_search`,
+`linear_workflow_states`, `linear_children` and `linear_lane_history` are the
+ONLY functions here whose own code sends Linear a read, so
+`scripts/check_linear_reads.py` names exactly these seven sites, each on
+`config/linear-direct-reads.json`. Each returns nodes in exactly the door's
+shape — `bureau_read.CARD_FIELDS` (and `RELATION_FIELDS`), `SEARCH_FIELDS`,
+`WORKFLOW_STATE_FIELDS`, `LANE_HISTORY_FIELDS` — so a reader takes a copy's
+node as it takes the door's; `tests/test_read_door_shape_parity.py` derives each
 selection from the text the copy sends and holds it to those trees.
 
 A copy run in a process whose environment carries no `BUREAU_READ` prints one
@@ -90,6 +126,15 @@ TEAM_KEY = "DRE"
 _CARD_ID = re.compile(r"(?P<team>[A-Z]+)-(?P<number>[0-9]+)")
 #: How many cards one `linear_cards` request asks Linear for.
 CARDS_PER_REQUEST = 50
+#: The most nodes one batched history request may ask for. Linear prices a
+#: request on the nodes it could return, so an oversized page is a query it
+#: can refuse outright — and the copy is read when the door is already
+#: degraded. The yardstick is the one heavy query this repo KNOWS Linear
+#: answers, as `reconcile.EPIC_RECORD_PAGE` names it: `backlog_children`, at
+#: 100 cards × a 50-comment window = 5,000 nodes, live since DRE-2929.
+#: `tests/test_door_reads_new_reads.py` recomputes each sent request's weight
+#: off its own `first:` numbers, so a connection widened later fails there.
+KNOWN_ANSWERED_WEIGHT = 100 * 50
 #: How deep one page of a whole thread, or of a card's own relations, is read.
 PAGE = 100
 #: How many relations a card node carries inline, and how a FULL page is read
@@ -153,6 +198,37 @@ _RELATIONS_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
 _OLDER_COMMENTS_QUERY = linear_ops._OLDER_PAGE_QUERY
 
 _SEARCH_NODE_GQL = "{ nodes { identifier title createdAt state { name } } }"
+
+#: A card's children, a page of `PAGE` at a time. `%%s` is
+#: `, includeArchived: true` when archived children are asked for, and the
+#: node selection; `trashed` is selected only to leave a trashed child out.
+_CHILDREN_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
+             children(first: %d, after: $after%%s) {
+               pageInfo { hasNextPage endCursor }
+               nodes {
+             %%s
+             trashed
+             } } } }""" % PAGE
+
+#: Up to `_history_batch(first)` cards' newest history entries, newest
+#: first, in one request, as `_CARDS_QUERY` reads cards: the first `%%d` is
+#: that batch, the second `first`. Linear's `issues` leaves an archived card
+#: out unless asked, where `issue(id:)` and the door's `Archived` lane answer
+#: one, so it is asked.
+_HISTORY_QUERY = """query($numbers: [Float!]) {
+           issues(first: %%d, includeArchived: true, filter: {
+             team: {key: {eq: "%s"}},
+             number: {in: $numbers}
+           }) { nodes {
+             identifier
+             history(first: %%d) {
+               pageInfo { hasNextPage }
+               nodes { createdAt fromState { name } toState { name } }
+             } } } }""" % TEAM_KEY
+
+#: The lane the store keeps an archived card in, which `children` leaves out
+#: unless asked, as Linear's `children { … }` leaves archived issues out.
+ARCHIVED = "Archived"
 
 _STATES_BY_ID = """query($teamId: ID) { workflowStates(filter: {team: {id: {eq: $teamId}}}) {
                      nodes { id name type } } }"""
@@ -291,6 +367,39 @@ def workflow_states(*, max_age=bureau_read.WORKFLOW_STATES_MAX_AGE, lops=None) -
     return linear_workflow_states(lops=lops)
 
 
+def children(identifier, *, max_age=bureau_read.CHILDREN_MAX_AGE, scope="repo",
+             comments=0, relations=False, include_archived=False, lops=None) -> list[dict]:
+    """Every child of `identifier`, oldest `createdAt` first, then
+    identifier, each a `/cards` node, off the door, else `linear_children`.
+    The door serves every lane it holds; with `include_archived` false a
+    child in `Archived` is left out, as Linear's `children { … }` leaves it."""
+    ident = _child_args(identifier, comments)
+    _scope(scope)
+    if _door_on() and not _stopped("children"):
+        read = _ask("children", lambda: bureau_read.children(
+            ident, max_age=max_age, scope=scope, comments=comments, relations=relations))
+        if read is not None:
+            return [n for n in read.nodes if include_archived
+                    or ((n.get("state") or {}).get("name")) != ARCHIVED]
+    return linear_children(ident, comments=comments, relations=relations,
+                           include_archived=include_archived, lops=lops)
+
+
+def lane_history(ids, *, max_age=bureau_read.LANE_HISTORY_MAX_AGE, first=50, scope="repo",
+                 lops=None) -> list[dict]:
+    """One node per card in `ids`, each once, in the order asked: its newest
+    `first` lane moves, newest first (`bureau_read.LANE_HISTORY_FIELDS`), off
+    the door, else `linear_lane_history`."""
+    wanted = _history_args(ids, first)
+    _scope(scope)
+    if _door_on() and not _stopped("lane-history"):
+        read = _ask("lane-history", lambda: bureau_read.lane_history(
+            wanted, max_age=max_age, first=first, scope=scope))
+        if read is not None:
+            return read.nodes
+    return linear_lane_history(wanted, first=first, lops=lops)
+
+
 # ── the Linear copies ───────────────────────────────────────────────────────
 
 
@@ -311,6 +420,24 @@ def _identifiers(ids) -> list[str]:
         if text and text not in out:
             out.append(text)
     return out
+
+
+def _numbers(idents) -> dict[str, int]:
+    """Each of `idents` that is a `TEAM_KEY` card, to its card number, in the
+    order asked: the cards a batched `issues` read can ask Linear for."""
+    numbers: dict[str, int] = {}
+    for ident in idents:
+        parts = _CARD_ID.fullmatch(ident)
+        if parts and parts.group("team") == TEAM_KEY:
+            numbers[ident] = int(parts.group("number"))
+    return numbers
+
+
+def _history_batch(first: int) -> int:
+    """How many cards one history request asks for at `first` entries each:
+    `CARDS_PER_REQUEST`, or fewer when that many would weigh over
+    `KNOWN_ANSWERED_WEIGHT` — 50 at the default `first=50`, 20 at 250."""
+    return max(1, min(CARDS_PER_REQUEST, KNOWN_ANSWERED_WEIGHT // first))
 
 
 def _terms(terms) -> list[str]:
@@ -355,6 +482,35 @@ def _count(comments, *, whole: bool) -> int:
     return comments
 
 
+def _bounded(name: str, value, low: int, high: int) -> int:
+    if (not isinstance(value, int) or isinstance(value, bool)
+            or not low <= value <= high):
+        raise ValueError(f"door_reads: {name} must be {low} to {high}, got {value!r}")
+    return value
+
+
+def _child_args(identifier, comments) -> str:
+    """`identifier` upper-cased, after `bureau_read.children`'s own checks."""
+    ident = str(identifier).strip().upper()
+    if not ident:
+        raise ValueError(f"door_reads: no identifier, got {identifier!r}")
+    _bounded("comments", comments, 0, bureau_read.CHILDREN_COMMENTS_MAX)
+    return ident
+
+
+def _history_args(ids, first) -> list[str]:
+    """`ids` upper-cased, each once, in the order asked, after
+    `bureau_read.lane_history`'s own checks."""
+    if isinstance(ids, str):
+        raise ValueError(f"door_reads: ids must be a list, got {ids!r}")
+    wanted = _identifiers(ids)
+    if not 1 <= len(wanted) <= bureau_read.LANE_HISTORY_IDS_MAX:
+        raise ValueError(f"door_reads: ids must be 1 to {bureau_read.LANE_HISTORY_IDS_MAX} "
+                         f"identifiers, got {len(wanted)}")
+    _bounded("first", first, 1, bureau_read.LANE_HISTORY_FIRST_MAX)
+    return wanted
+
+
 def _card_selection(comments: int, relations: bool) -> str:
     parts = [_CARD_GQL, _comments_gql(comments)]
     if relations:
@@ -379,11 +535,7 @@ def linear_cards(ids, *, comments=50, relations=False, lops=None) -> list[dict]:
     on stderr; a refusal by the quota stops the top-up of every card after
     it."""
     first = _count(comments, whole=True)
-    numbers: dict[str, int] = {}
-    for ident in _identifiers(ids):
-        parts = _CARD_ID.fullmatch(ident)
-        if parts and parts.group("team") == TEAM_KEY:
-            numbers[ident] = int(parts.group("number"))
+    numbers = _numbers(_identifiers(ids))
     if not numbers:
         return []
     lops = linear_ops if lops is None else lops
@@ -578,3 +730,125 @@ def linear_workflow_states(*, team_id=None, team_key=TEAM_KEY, lops=None) -> lis
     else:
         data = lops.gql(_STATES_BY_KEY, {"teamKey": team_key})
     return list((((data or {}).get("workflowStates") or {}).get("nodes")) or [])
+
+
+def linear_children(identifier, *, comments=0, relations=False, include_archived=False,
+                    lops=None) -> list[dict]:
+    """Every child of `identifier`, read from Linear to the end in the door's
+    shape — each `linear_cards`' node — oldest `createdAt` first, then
+    identifier, as the door orders them.
+
+    The card's `children` are read a page of `PAGE` at a time, with
+    `includeArchived: true` only when `include_archived`, and a child Linear
+    gives `trashed: true` is left out, whichever. Linear takes both on the
+    nested connection: read live on 2026-12-02, DRE-2168's `children` gave 0
+    children plain and its 11 archived ones with `includeArchived: true`,
+    each `trashed: null`. A page Linear claims continues with no cursor to
+    read on by, or with one it has already given, raises `LinearError`: a
+    list it could not finish is never handed back as the whole list. So does
+    a card Linear returns no issue for on the first page — absent, trashed or
+    another tenant's: its children cannot be read, and are never said to be
+    none.
+
+    `comments` is the newest that many of each child's thread; `0`, the
+    door's default, hands back none, and a child that has any says so in
+    `hasNextPage`, as the door's node does, with `endCursor` None: the copy
+    read the newest comment to learn that, so Linear's cursor would page on
+    past it. With `relations`, a child whose
+    relation page came back full is read again through `linear_cards`, which
+    reads its relations to the end, as `linear_board` does."""
+    ident = _child_args(identifier, comments)
+    lops = linear_ops if lops is None else lops
+    _name_mode_unset("children")
+    query = _CHILDREN_QUERY % (", includeArchived: true" if include_archived else "",
+                               _card_selection(max(comments, 1), relations))
+    nodes: list[dict] = []
+    after: str | None = None
+    seen: set[str] = set()
+    while True:
+        data = lops.gql(query, {"id": ident, "after": after})
+        issue = (data or {}).get("issue")
+        if after is None and not isinstance(issue, dict):
+            raise linear_ops.LinearError(f"{ident}: Linear returned no card — "
+                                         "its children cannot be read")
+        page = (issue or {}).get("children") or {}
+        nodes.extend(n for n in page.get("nodes") or [] if n.get("trashed") is not True)
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            break
+        after = info.get("endCursor")
+        if not after or after in seen:
+            raise linear_ops.LinearError(
+                f"{ident}'s children claim another page with cursor {after!r} — "
+                f"its children past {len(nodes)} cannot be read")
+        seen.add(after)
+    for node in nodes:
+        node.pop("trashed", None)
+        if comments == 0:
+            thread = node.get("comments") or {}
+            held = bool(thread.get("nodes")) or bool(
+                (thread.get("pageInfo") or {}).get("hasNextPage"))
+            node["comments"] = {"pageInfo": {"hasNextPage": held, "endCursor": None},
+                                "nodes": []}
+    full = [n for n in nodes if relations and prose_blockers.relations_unknown(n)]
+    if full:
+        _within.append("children")
+        try:
+            whole = {str(n.get("identifier") or "").upper(): n for n in linear_cards(
+                [n.get("identifier") for n in full], comments=1, relations=True, lops=lops)}
+        finally:
+            _within.pop()
+        for node in full:
+            again = whole.get(str(node.get("identifier") or "").upper())
+            if again is not None:
+                node["inverseRelations"] = again["inverseRelations"]
+    return sorted(nodes, key=lambda n: (str(n.get("createdAt") or ""),
+                                        str(n.get("identifier") or "")))
+
+
+def linear_lane_history(ids, *, first=50, lops=None) -> list[dict]:
+    """One node per card in `ids`, each once, in the order asked, each
+    `bureau_read.LANE_HISTORY_FIELDS`: the entries of the card's newest
+    `first` history entries that carry a `toState`, in Linear's order (newest
+    first), and `hasNextPage` Linear's page's, `endCursor` None as the door
+    serves it, archived cards included. Cards are asked in batches sized
+    off `first` so one request never weighs more than
+    `KNOWN_ANSWERED_WEIGHT` nodes, the `backlog_children` yardstick
+    `reconcile.EPIC_RECORD_PAGE` names: the door's whole 50 in one request
+    at the default `first=50`, and three of 20, 20 and 10 at `first=250`.
+
+    The door serves `first` lane MOVES; this reads `first` ENTRIES, of which
+    only the lane moves are kept, so it can hold fewer. A reader that needs
+    every move reads `hasNextPage` and asks again with a larger `first`. A
+    card Linear does not return raises `LinearError`: the answer is one node
+    per card asked, never a shorter list. The copy reads `TEAM_KEY` cards
+    only, as `linear_cards` does: another team's identifier is a card it
+    cannot read, and raises so, with nothing sent and no read named."""
+    wanted = _history_args(ids, first)
+    numbers = _numbers(wanted)
+    lops = linear_ops if lops is None else lops
+    batch = _history_batch(first)
+    query = _HISTORY_QUERY % (batch, first)
+    asked = list(numbers.values())
+    if asked:
+        _name_mode_unset("lane-history")
+    found: dict[str, dict] = {}
+    for start in range(0, len(asked), batch):
+        data = lops.gql(query, {"numbers": asked[start:start + batch]})
+        for node in ((data or {}).get("issues") or {}).get("nodes") or []:
+            found[str(node.get("identifier") or "").upper()] = node
+    out: list[dict] = []
+    for ident in wanted:
+        issue = found.get(ident)
+        if not isinstance(issue, dict):
+            raise linear_ops.LinearError(f"{ident}: Linear returned no card — "
+                                         "its lane history cannot be read")
+        history = issue.get("history") or {}
+        moves = [{"createdAt": e.get("createdAt"), "fromState": e.get("fromState"),
+                  "toState": e.get("toState")}
+                 for e in history.get("nodes") or [] if e.get("toState")]
+        more = bool((history.get("pageInfo") or {}).get("hasNextPage"))
+        out.append({"identifier": ident,
+                    "history": {"pageInfo": {"hasNextPage": more, "endCursor": None},
+                                "nodes": moves}})
+    return out
