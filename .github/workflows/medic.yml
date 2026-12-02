@@ -1327,7 +1327,7 @@ jobs:
       # used to hold the fleet's Linear key and find its card itself — "search
       # Linear (GraphQL via curl …)" — an open-ended reader on the hour that
       # ran out on 2026-10-02, with nothing counting what it spent. What it
-      # needs is knowable before it starts: the head branch's card, or the
+      # needs is knowable before it starts: the run's card, or the
       # red-main repair card, or no card. This step resolves that and leaves
       # the card's facts and newest comments in a snapshot the agent reads.
       #
