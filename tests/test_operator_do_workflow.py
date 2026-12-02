@@ -78,6 +78,8 @@ DO_STEPS = (
     RUN_STEP,
     POST_STEP,
     "Remove the trusted copy and the sealed files",
+    # DRE-9342: last, whatever happened (tests/test_scheduled_model_death_fails.py).
+    "Fail the run when a model step died",
 )
 CLOSE_STEPS = (ENV_STEP, "Check out bureau-pipeline", PR_MINT_STEP, CLOSE_STEP)
 CREDENTIAL_STEPS = ("Check out bureau-pipeline", PROBE_STEP)
@@ -267,6 +269,9 @@ class TestDecideDoDryRun:
             "DRY_RUN": "${{ steps.mode.outputs.dry_run }}",
             "DISPATCH_DO_DRY_RUN": "${{ inputs.do_dry_run }}",
             SWITCH: "${{ vars.OPERATOR_AGENT_DO_LIVE }}",
+            # DRE-9342's drill forces a do dry run
+            # (tests/test_scheduled_model_death_fails.py).
+            "DRILL_DEAD_MODEL": "${{ inputs.drill_dead_model }}",
         }
         assert _job("decide")["outputs"]["do_dry_run"] == "${{ steps.do_mode.outputs.do_dry_run }}"
 
