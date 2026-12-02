@@ -86,6 +86,9 @@ def test_a_card_held_for_the_dead_run_cap_is_refused():
     d = _decide(["needs-human"], ["older talk", PARK_RECEIPT, DEAD_STAMP])
     assert d.skip is True
     assert "held (reason=dead-run-cap)" in d.reason
+    # Posted verbatim to the card's thread: em-dashes, never semicolons
+    # (standards/comms.md).
+    assert ";" not in d.reason
 
 
 def test_a_card_held_for_the_turn_cap_is_refused():
@@ -95,8 +98,10 @@ def test_a_card_held_for_the_turn_cap_is_refused():
 
 
 def test_the_hold_is_decided_before_every_other_condition():
-    """`before any other read`: a held card is refused as held even with an
-    open PR the PR half would have named, and GitHub is never asked."""
+    """`before any other condition`: a held card is refused as held even
+    with an open PR the PR half would have named, and the run status is never
+    asked. The PR list is still fetched — `cmd_gate` hands it to `decide` as
+    an argument — so the hold spares GitHub the run-status read alone."""
     d = _decide(["needs-human"], [DEAD_STAMP],
                 prs=[{"number": 7, "headRefName": f"agent/{CARD}-x", "state": "OPEN"}])
     assert d.skip is True
@@ -217,38 +222,43 @@ class _Linear:
 def test_the_door_is_asked_as_of_the_gate_and_answers(monkeypatch):
     """A door that has seen the gate's start has seen the park."""
     lin = _Linear(monkeypatch, door_as_of=GATE + timedelta(seconds=1))
-    labels, bodies = dedupe_dispatch._hold_facts(CARD, GATE)
+    labels, bodies, lane = dedupe_dispatch._hold_facts(CARD, GATE)
     assert lin.door_calls == [{"identifier": CARD, "comments": 50, "seen_after": GATE}]
     assert lin.issue_calls == [] and lin.body_calls == []
     assert "needs-human" in labels
     assert bodies[-1] == DEAD_STAMP
+    # The door path hands back no lane: the gate reads its own (`_live_card`).
+    assert lane is None
 
 
 def test_a_door_older_than_the_gate_falls_back_to_the_live_reads(monkeypatch):
     lin = _Linear(monkeypatch, door_as_of=CREATED + timedelta(seconds=5))
-    labels, bodies = dedupe_dispatch._hold_facts(CARD, GATE)
+    labels, bodies, lane = dedupe_dispatch._hold_facts(CARD, GATE)
     assert [c["seen_after"] for c in lin.door_calls] == [GATE]
     assert lin.issue_calls == [{"identifier": CARD, "fresh": True}]
     assert lin.body_calls == [CARD]
     assert "needs-human" in labels and bodies[-1] == DEAD_STAMP
+    assert lane == "Queued"
 
 
 def test_no_door_answer_falls_back_to_the_live_reads(monkeypatch):
     lin = _Linear(monkeypatch, door_as_of=None)
-    labels, _ = dedupe_dispatch._hold_facts(CARD, GATE)
+    labels, _, lane = dedupe_dispatch._hold_facts(CARD, GATE)
     assert len(lin.door_calls) == 1
     assert lin.issue_calls == [{"identifier": CARD, "fresh": True}]
     assert lin.body_calls == [CARD]
     assert "needs-human" in labels
+    assert lane == "Queued"
 
 
 def test_the_door_off_is_never_asked(monkeypatch):
     lin = _Linear(monkeypatch, door_on=False)
-    labels, bodies = dedupe_dispatch._hold_facts(CARD, GATE)
+    labels, bodies, lane = dedupe_dispatch._hold_facts(CARD, GATE)
     assert lin.door_calls == []
     assert lin.issue_calls == [{"identifier": CARD, "fresh": True}]
     assert lin.body_calls == [CARD]
     assert "needs-human" in labels and bodies[-1] == DEAD_STAMP
+    assert lane == "Queued"
 
 
 # --------------------------------------------------------------------------- #
@@ -346,7 +356,7 @@ def test_the_gate_takes_its_clock_first(gate_env, monkeypatch):
 
     def facts(identifier, since):
         order.append(("hold", since))
-        return [], []
+        return [], [], None
 
     monkeypatch.setattr(dedupe_dispatch, "_hold_facts", facts)
     monkeypatch.setattr(linear_ops, "comment_bodies",
@@ -357,6 +367,68 @@ def test_the_gate_takes_its_clock_first(gate_env, monkeypatch):
     dedupe_dispatch.cmd_gate(CARD)
     assert order[0] == "clock"
     assert ("hold", GATE) in order
+
+
+def test_the_live_hold_read_is_the_gates_only_card_read(gate_env, monkeypatch):
+    """No snapshot and the door off: the hold read's card and thread are the
+    guard's lane and comments too — one card read and one thread read, never
+    the same pair asked again a few lines later."""
+    out, _ = gate_env
+    lin = _Linear(monkeypatch, door_on=False)
+    lin.after = (["agent:engineer"], ["🧠 model-attempt: run 1"])
+    monkeypatch.delenv(agent_task_snapshot.ENV, raising=False)
+    dedupe_dispatch.cmd_gate(CARD)
+    assert "skip=false" in out.read_text()
+    assert lin.issue_calls == [{"identifier": CARD, "fresh": True}]
+    assert lin.body_calls == [CARD]
+
+
+def test_the_hold_reads_lane_decides_a_shipped_card(gate_env, monkeypatch):
+    """The lane taken off the hold read is the one `decide` judges."""
+    out, posted = gate_env
+    lin = _Linear(monkeypatch, door_on=False)
+    lin.after = (["agent:engineer"], ["🧠 model-attempt: run 1"])
+    monkeypatch.setattr(linear_ops, "get_issue",
+                        lambda _i, *, fresh=False: _node(*lin.after, lane="Done"))
+    monkeypatch.delenv(agent_task_snapshot.ENV, raising=False)
+    dedupe_dispatch.cmd_gate(CARD)
+    text = out.read_text()
+    assert "skip=true" in text and "is in Done" in text
+
+
+def test_a_door_answered_hold_still_reads_the_gates_own_lane(gate_env, monkeypatch):
+    """The door path hands back no lane, so the lane is `_live_card`'s, as
+    before DRE-9340."""
+    out, _ = gate_env
+    lin = _Linear(monkeypatch, door_as_of=GATE + timedelta(seconds=1))
+    lin.after = (["agent:engineer"], ["🧠 model-attempt: run 1"])
+    lanes = []
+    monkeypatch.setattr(dedupe_dispatch, "_current_lane",
+                        lambda _i: lanes.append(_i) or "Queued")
+    monkeypatch.delenv(agent_task_snapshot.ENV, raising=False)
+    dedupe_dispatch.cmd_gate(CARD)
+    assert "skip=false" in out.read_text()
+    assert lanes == [CARD]
+    assert lin.body_calls == [CARD]
+
+
+def test_an_unreadable_hold_reads_the_lane_and_thread_itself(gate_env, monkeypatch):
+    out, _ = gate_env
+    _Linear(monkeypatch, door_on=False)
+    asked = []
+
+    def boom(_identifier, _since):
+        raise RuntimeError("linear 500")
+
+    monkeypatch.setattr(dedupe_dispatch, "_hold_facts", boom)
+    monkeypatch.setattr(dedupe_dispatch, "_current_lane",
+                        lambda _i: asked.append("lane") or "Queued")
+    monkeypatch.setattr(linear_ops, "comment_bodies",
+                        lambda *_a, **_k: asked.append("thread") or [])
+    monkeypatch.delenv(agent_task_snapshot.ENV, raising=False)
+    dedupe_dispatch.cmd_gate(CARD)
+    assert "skip=false" in out.read_text()
+    assert asked == ["thread", "lane"]
 
 
 # --------------------------------------------------------------------------- #
