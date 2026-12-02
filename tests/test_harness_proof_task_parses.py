@@ -106,9 +106,12 @@ class FakeSandbox:
     record of WHICH workflow file each listing asked for."""
 
     def __init__(self, runs_before=(), appears=None, records=(), job_counts=(),
-                 timing=None, dispatch_error=None, runs_error=None):
+                 timing=None, dispatch_error=None, runs_error=None,
+                 event_index_lags=False):
         self.runs_before = list(runs_before)
         self.appears = appears
+        # GitHub's `event=` index trailing its own run list (DRE-9566).
+        self.event_index_lags = event_index_lags
         self.records = list(records)
         self.job_counts = list(job_counts)
         self.timing = timing if timing is not None else {"billable": {}}
@@ -135,6 +138,8 @@ class FakeSandbox:
         else:
             runs = [self.appears] + list(self.runs_before)
         if event is not None:
+            if self.event_index_lags:
+                runs = [run for run in runs if run is not self.appears]
             runs = [run for run in runs if run.get("event") == event]
         return runs
 
@@ -195,9 +200,10 @@ def _ctx(gh, **kw):
     return ctx
 
 
-def _fired(test, record=None, job_counts=(1,), **kw):
+def _fired(test, record=None, job_counts=(1,), event_index_lags=False, **kw):
     record = record or _run_record()
-    gh = FakeSandbox(appears=record, records=[record], job_counts=list(job_counts))
+    gh = FakeSandbox(appears=record, records=[record], job_counts=list(job_counts),
+                     event_index_lags=event_index_lags)
     ctx = _ctx(gh, **kw)
     scenario = _scenario(test)
     scenario.setup(ctx)
@@ -281,11 +287,29 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("\n", reason)
         self.assertIn("harness", reason)
 
-    def test_it_lists_its_own_workflow_by_the_trigger_event(self):
+    def test_it_lists_its_own_workflow_never_by_the_dispatch_type(self):
         scenario, ctx, gh = _fired(self)
         scenario.verify(ctx)
-        self.assertEqual(set(gh.listed_events), {"repository_dispatch"})
+        self.assertNotIn(ptp.DISPATCH_EVENT, gh.listed_events)
         self.assertEqual(set(gh.listed_files), {"proof-task.yml"})
+
+    def test_it_finds_its_run_while_github_s_event_filter_lags(self):
+        """DRE-9566 (2026-12-02): sandbox run 46946977564 was created seconds
+        after the dispatch and stayed off the `?event=repository_dispatch`
+        page for the whole ten-minute wait, while the workflow's unfiltered
+        list carried it. The trigger event is checked on the record."""
+        record = _run_record()
+        scenario, ctx, _gh = _fired(self, record=record, event_index_lags=True)
+        scenario.verify(ctx)
+        self.assertEqual(ctx.state["run_id"], record["id"])
+
+    def test_a_run_of_another_trigger_is_not_mistaken_for_ours(self):
+        manual = _run_record(run_id=883)
+        manual["event"] = "workflow_dispatch"
+        scenario, ctx, _gh = _fired(self, record=manual)
+        with self.assertRaises(framework.HarnessTimeout):
+            scenario.verify(ctx)
+        self.assertNotIn("run_id", ctx.state)
 
     def test_a_dispatch_of_another_type_is_not_mistaken_for_ours(self):
         other = _run_record(run_id=882, display_title="agent-execute")

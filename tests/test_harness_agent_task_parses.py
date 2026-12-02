@@ -106,9 +106,13 @@ class FakeSandbox:
     """
 
     def __init__(self, runs_before=(), appears=None, records=(), job_counts=(),
-                 timing=None, dispatch_error=None, runs_error=None):
+                 timing=None, dispatch_error=None, runs_error=None,
+                 event_index_lags=False):
         self.runs_before = list(runs_before)
         self.appears = appears  # the run record the dispatch produces
+        # GitHub's `event=` index trailing its own run list: the new run is
+        # listed unfiltered but missing from every `event=` page (DRE-9566).
+        self.event_index_lags = event_index_lags
         self.records = list(records)  # successive get_workflow_run answers
         self.job_counts = list(job_counts)
         self.timing = timing if timing is not None else {"billable": {}}
@@ -139,6 +143,8 @@ class FakeSandbox:
         # is `repository_dispatch`, which is how attempt 3 on PR #332 timed
         # out with its own run in plain sight (2026-09-09 15:20 PT).
         if event is not None:
+            if self.event_index_lags:
+                runs = [run for run in runs if run is not self.appears]
             runs = [run for run in runs if run.get("event") == event]
         return runs
 
@@ -210,7 +216,7 @@ class FindingTheRunTest(unittest.TestCase):
     `repository_dispatch` with the type only in its title. Ten minutes of
     empty pages, then a timeout, with the run in plain sight."""
 
-    def test_it_lists_runs_by_the_trigger_event_github_records(self):
+    def test_it_never_lists_runs_by_the_dispatch_type(self):
         started = _run_record()
         gh = FakeSandbox(appears=started, records=[started], job_counts=[1])
         ctx = _ctx(gh)
@@ -220,11 +226,43 @@ class FindingTheRunTest(unittest.TestCase):
         scenario.verify(ctx)
         self.assertEqual(ctx.state["run_id"], started["id"])
         self.assertTrue(gh.listed_events, "the rehearsal never listed runs")
-        self.assertEqual(
-            set(gh.listed_events), {"repository_dispatch"},
-            f"the listing must ask for the trigger event GitHub records, "
-            f"never the dispatch type; asked for {sorted(map(str, gh.listed_events))}",
+        self.assertNotIn(
+            atp.DISPATCH_EVENT, gh.listed_events,
+            "the dispatch type is never a run's event — GitHub keeps it only "
+            "as the title",
         )
+
+    def test_it_finds_its_run_while_github_s_event_filter_lags(self):
+        """DRE-9566 (2026-12-02). Sandbox run 46941453177 was created 12
+        seconds after the dispatch, yet `?event=repository_dispatch` left it
+        off the page for the whole ten-minute wait while the same workflow's
+        unfiltered list carried it — and run 46949466367 was still missing
+        from the filtered page minutes later. Two harness attempts on
+        01322ed1 and the next main commit timed out with their run in plain
+        sight. The trigger event is checked on the record, not by GitHub."""
+        started = _run_record()
+        gh = FakeSandbox(appears=started, records=[started], job_counts=[1],
+                         event_index_lags=True)
+        ctx = _ctx(gh)
+        scenario = atp.SCENARIO
+        scenario.setup(ctx)
+        scenario.exercise(ctx)
+        scenario.verify(ctx)
+        self.assertEqual(ctx.state["run_id"], started["id"])
+
+    def test_a_run_of_another_trigger_is_not_mistaken_for_ours(self):
+        """Read unfiltered, the workflow's list can carry a run some other
+        trigger started; a matching title does not make it our dispatch."""
+        manual = _run_record(run_id=773)
+        manual["event"] = "workflow_dispatch"
+        gh = FakeSandbox(appears=manual, records=[manual], job_counts=[1])
+        ctx = _ctx(gh)
+        scenario = atp.SCENARIO
+        scenario.setup(ctx)
+        scenario.exercise(ctx)
+        with self.assertRaises(framework.HarnessTimeout):
+            scenario.verify(ctx)
+        self.assertNotIn("run_id", ctx.state)
 
     def test_a_dispatch_of_another_type_is_not_mistaken_for_ours(self):
         """A run of the same workflow that a different dispatch type produced
@@ -241,9 +279,10 @@ class FindingTheRunTest(unittest.TestCase):
         self.assertNotIn("run_id", ctx.state)
 
     def test_a_record_without_a_title_is_still_ours(self):
-        """The listing is already scoped to the trigger event; a missing
-        field is not evidence of another type."""
+        """A missing field is not evidence of another type — but a record
+        that names another trigger event is not ours (DRE-9566)."""
         self.assertTrue(atp.is_our_dispatch({"id": 1, "event": "repository_dispatch"}))
+        self.assertFalse(atp.is_our_dispatch({"id": 1, "event": "push"}))
         self.assertTrue(atp.is_our_dispatch(_run_record()))
         self.assertFalse(atp.is_our_dispatch(_run_record(display_title="agent-plan")))
         self.assertFalse(atp.is_our_dispatch(None))
