@@ -10,7 +10,8 @@ record's residue. Held here:
   * a card with BOTH the title opener and the label is excluded without
     judgement as `sandbox fixture filed by a proof run`, through `targets`,
     `verdict` and `apply`, so it leaves the batch and stays on the board;
-  * a card with only one of the two is judged as it was;
+  * a card with the title opener alone is judged as it was, and one with
+    the label alone is left out as a sandbox card (DRE-9563);
   * the open-children reason still wins over it, and it wins over the hand
     marks;
   * `exclusion --card <ID>` prints the one line the PROOF quotes, and writes
@@ -41,6 +42,8 @@ from test_groom_verify_agent import (  # noqa: E402
     read, run_apply, run_verdict)
 
 REASON = "sandbox fixture filed by a proof run"
+#: DRE-9563: the label alone leaves a card out of the real proposal.
+SANDBOX_CARD = "sandbox card, groomed by the sandbox groom proposal"
 FIXTURE_TITLE = "SANDBOX FIXTURE (proof DRE-9001): filed by the run"
 DEMO = "repo:agent-bureau-demo"
 
@@ -84,16 +87,19 @@ def test_the_label_is_compared_lowercased_as_the_hand_marks_are():
     assert excluded(fixture_card(labels=("Repo:Agent-Bureau-Demo",))) == REASON
 
 
-@pytest.mark.parametrize("fields", [
+@pytest.mark.parametrize("fields, reason", [
     # The title alone: a fixture opener on another repo's card.
-    dict(title=FIXTURE_TITLE, labels=("repo:agent-bureau", "agent:engineer")),
-    # The label alone: a real card for the sandbox project.
-    dict(title="Make the demo page faster", labels=(DEMO, "agent:engineer")),
+    (dict(title=FIXTURE_TITLE, labels=("repo:agent-bureau", "agent:engineer")),
+     None),
+    # The label alone: a real card for the sandbox project — left out of the
+    # real proposal as a sandbox card since DRE-9563.
+    (dict(title="Make the demo page faster", labels=(DEMO, "agent:engineer")),
+     SANDBOX_CARD),
     # The opener somewhere other than the start of the title.
-    dict(title=f"Re: {FIXTURE_TITLE}", labels=(DEMO,)),
+    (dict(title=f"Re: {FIXTURE_TITLE}", labels=("repo:agent-bureau",)), None),
 ])
-def test_a_card_with_only_one_of_the_two_marks_is_not_excluded(fields):
-    assert excluded(fixture_card(**fields)) is None
+def test_a_card_with_only_one_of_the_two_marks_is_not_excluded(fields, reason):
+    assert excluded(fixture_card(**fields)) == reason
 
 
 def test_a_fixture_that_is_an_epic_with_an_open_child_keeps_that_reason():
@@ -176,7 +182,7 @@ class NoWrites:
 @pytest.mark.parametrize("issue, line", [
     (fixture_card("DRE-9001"), f"exclusion: DRE-9001 {REASON}"),
     (fixture_card("DRE-9001", title="Make the demo page faster"),
-     "exclusion: DRE-9001 none"),
+     f"exclusion: DRE-9001 {SANDBOX_CARD}"),
 ])
 def test_the_subcommand_prints_one_line_and_writes_nothing(
         monkeypatch, capsys, issue, line):
@@ -235,5 +241,6 @@ def test_the_doc_names_the_reason_word_for_word():
     start = text.index("**What verify excludes without judging (DRE-5306).**")
     para = " ".join(text[start:text.index("\n\n", start)].split())
     assert f"`{REASON}`" in para
+    assert f"`{SANDBOX_CARD}`" in para
     assert "`SANDBOX FIXTURE (proof DRE-`" in para
     assert "`repo:agent-bureau-demo`" in para

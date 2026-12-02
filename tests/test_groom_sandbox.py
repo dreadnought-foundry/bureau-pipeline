@@ -11,7 +11,7 @@ sandbox alone. `propose --sandbox` is that proposal:
   * the proposal says it is the sandbox's, and `targets` then judges a
     sandbox fixture instead of excluding it (DRE-7783 is the real
     proposal's rule, and those fixtures are exactly what this one grooms);
-  * with `--sandbox` off nothing changes: the real proposal still reads the
+  * with `--sandbox` off the real proposal still reads the
     whole lane and still leaves a sandbox fixture where it is;
   * nobody drains a sandbox proposal: `drain` on the sandbox groom card
     refuses before it reads or writes anything, and says why.
@@ -161,7 +161,12 @@ def test_without_sandbox_the_lists_are_the_whole_lane_as_today(monkeypatch):
     assert "sandbox" not in proposal
     listed = set(planning(proposal)) | {r["identifier"] for r in cancel(proposal)}
     assert {"DRE-201", "DRE-202", "DRE-301", "DRE-302"} <= set(planning(proposal))
-    assert {r["identifier"] for r in cancel(proposal)} == {"DRE-203", "DRE-303"}
+    assert {r["identifier"] for r in cancel(proposal)} == {"DRE-203"}
+    # DRE-9563: the superseded demo card is refused its Cancel on the real
+    # proposal, and keeps the place the order gave it.
+    assert [(r["identifier"], r["refusal"])
+            for r in proposal["cancels_refused"]] == [
+        ("DRE-303", groom_sandbox.SANDBOX_CARD_REASON)]
     assert SANDBOX_CARD in listed
 
 
