@@ -382,17 +382,22 @@ def test_a_receipt_stands_the_pass_down_before_the_lane_history_is_read(capsys):
 # --------------------------------------------------------------------------
 # left alone, each with its reason
 # --------------------------------------------------------------------------
+# Built when the case runs, never at collection: a run that "ended 5 minutes
+# ago" when the file was collected is old by the time a long CI shard reaches
+# it, and the young-run case then reads a run old enough to restart.
 @pytest.mark.parametrize("name,board,run,words", [
-    ("in flight", card(), plan(status="in_progress", conclusion="", ended=1),
+    ("in flight", card, lambda: plan(status="in_progress", conclusion="", ended=1),
      "Planning is working"),
-    ("succeeded", card(), plan(conclusion="success"), "Planning is working"),
-    ("needs-human", card(labels=(f"repo:{SLUG}", "needs-human")), plan(), "needs-human"),
-    ("hand-built", card(labels=(f"repo:{SLUG}", "hand-built")), plan(), "hand-built"),
-    ("another repo", card(labels=("repo:atlas",)), plan(), "atlas"),
-    ("young run", card(), plan(ended=5), "too young"),
+    ("succeeded", card, lambda: plan(conclusion="success"), "Planning is working"),
+    ("needs-human", lambda: card(labels=(f"repo:{SLUG}", "needs-human")), plan,
+     "needs-human"),
+    ("hand-built", lambda: card(labels=(f"repo:{SLUG}", "hand-built")), plan,
+     "hand-built"),
+    ("another repo", lambda: card(labels=("repo:atlas",)), plan, "atlas"),
+    ("young run", card, lambda: plan(ended=5), "too young"),
 ])
 def test_each_is_left_alone_with_its_reason(capsys, name, board, run, words):
-    p = Pass([board], runs={EPIC: run}).run()
+    p = Pass([board()], runs={EPIC: run()}).run()
     _assert_left_alone(p)
     line = _line_for(capsys.readouterr().out, EPIC)
     assert words in line, (name, line)
