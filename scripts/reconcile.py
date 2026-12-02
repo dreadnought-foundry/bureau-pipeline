@@ -17290,7 +17290,9 @@ def _rerun_dead_plan_run(card: dict, run, bodies: list[str]) -> bool:
     then post the receipt. True only when a restart went through.
 
     A refusal is classified before anything is retried (DRE-1921). A run
-    going again was restarted elsewhere. A run still dead is one GitHub will
+    whose status could not be read is left to the next pass, degraded, since
+    unknown is never still dead. A run going again was restarted elsewhere.
+    A run still dead is one GitHub will
     not re-run — no failed jobs to re-run, or past its re-run window — and
     asking again next pass would get the same answer, so the plan is started
     fresh in its place, once, under that run's receipt. A card the sweep has
@@ -17302,7 +17304,20 @@ def _rerun_dead_plan_run(card: dict, run, bodies: list[str]) -> bool:
         gh_dispatch("run", "rerun", run.id, "--failed", "--repo", REPO)
     except ReconcileWriteError as e:
         status = _plan_run_status(run.id)
-        if status and status != "completed":
+        # None (the read failed) and "" (no status in the answer) are UNREAD,
+        # never still dead: the refusal and this read cross one boundary, so
+        # the blip that refused the rerun can fail the read of a run that is
+        # going again, and a fresh dispatch or receipt here would write on a
+        # guess.
+        if not status:
+            _degrade("restart_dead_plan_runs", f"{ident}'s plan run {run.id} status", e,
+                     then="leaving the card to the next pass")
+            _plan_restart_say(f"{ident}'s plan run {run.id} rerun was refused ({e}) and "
+                              "its status could not be read — left alone this pass; "
+                              "an unread status is never read as still dead, and the "
+                              "next pass asks again")
+            return False
+        if status != "completed":
             _plan_restart_say(f"{ident}'s plan run {run.id} is {status} again — "
                               "restarted elsewhere; GitHub refused this pass's "
                               "rerun, and nothing is posted")
