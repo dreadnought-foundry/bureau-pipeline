@@ -347,7 +347,7 @@ def test_latest_supporting_finds_2_1_284_and_v1_0_236(tmp_path, capsys):
     assert pin["answer"] == "found"
     assert pin["model"] == SONNET_55
     assert pin["to"] == {"claude_code": "2.1.284", "action": "v1.0.236",
-                         "sha": "8ce9314fa9a404564fa7e954cd84f25bcba2b829"}
+                         "sha": V236[2]}
     assert pin["from"] == {"claude_code": "2.1.282", "action": "v1.0.234",
                            "sha": "9171db3e57d6a3140a37ddc2ba92788584e0ead6"}
     assert pin["limits"] == FULL
@@ -570,12 +570,23 @@ def test_render_refuses_a_record_that_found_nothing(tmp_path, capsys, answer):
 # 6. apply — every place DRE-3417's #511 raise touched, on a copy of the repo  #
 # --------------------------------------------------------------------------- #
 
-NEW = {"claude_code": "2.1.290", "action": "v1.0.240",
-       "sha": "0123456789abcdef0123456789abcdef01234567"}
-
-
 def _live_pin() -> dict:
     return ccp.pinned(ROOT)
+
+
+def _above(pin: dict) -> dict:
+    """A stand-in target nine patch releases past `pin` on both halves. Read
+    off the live tree, so it stays a raise however far the real pin moves —
+    a hand-written target went stale on the first real raise past it."""
+    def bump(version: str) -> str:
+        head, _, patch = version.rpartition(".")
+        return f"{head}.{int(patch) + 9}"
+
+    return {"claude_code": bump(pin["claude_code"]), "action": bump(pin["action"]),
+            "sha": "0123456789abcdef0123456789abcdef01234567"}
+
+
+NEW = _above(_live_pin())
 
 
 def _copy_repo(tmp_path: Path) -> Path:
@@ -867,6 +878,66 @@ def test_apply_records_the_raise_in_the_installers_history(tmp_path):
     assert "DRE-5121" in text
     # The earlier history is untouched.
     assert "Then 2.1.284 / v1.0.236 on 2026-09-28 (DRE-5116)" in text
+
+
+def test_apply_wraps_the_installers_history_line_like_its_neighbors(tmp_path):
+    # A long model id once ran the middle line to ~95 columns where the rest
+    # of the block wraps at 79, and the id must not split at its hyphens.
+    repo = _copy_repo(tmp_path)
+    model = "claude-fable-5-2-with-a-long-preview-suffix"
+    pin = dict(FOUND, **{"model": model, "from": _live_pin(), "to": NEW})
+    ccp.apply(pin, root=repo, today="2026-10-01")
+    lines = (repo / ".github/actions/install-claude-code/action.yml").read_text().splitlines()
+    first = next(i for i, line in enumerate(lines)
+                 if f"Then {NEW['claude_code']} / {NEW['action']}" in line)
+    entry = lines[first:lines.index("    #", first)]
+    assert len(entry) >= 2
+    assert all(len(line) <= 79 for line in entry), entry
+    assert all(line.startswith("    # ") for line in entry), entry
+    assert model in " ".join(line[len("    # "):] for line in entry)
+
+
+def test_apply_leaves_a_recorded_release_at_the_live_sha_alone(tmp_path):
+    # A test line that records a release — a fixture, a constant for a past
+    # raise — names its sha without asserting the tree pins it. The 2.1.321
+    # raise rewrote two such lines to the new sha (`NEW_SHA` beside a tag
+    # object it no longer matched, and `V236`), and every suite stayed green.
+    repo = _copy_repo(tmp_path)
+    live = _live_pin()
+    pins_test = repo / "tests" / "test_check_action_pins.py"
+    constant = f'RECORDED_SHA = "{live["sha"]}"   # {live["action"]}\n'
+    pins_test.write_text(pins_test.read_text() + "\n" + constant)
+    fixture = repo / "tests" / "test_a_recorded_release.py"
+    recorded = (
+        f'RECORDED = ("{live["action"]}", "{live["claude_code"]}", "{live["sha"]}")\n'
+        f'PIN = {{"from": {{"claude_code": "{live["claude_code"]}",\n'
+        f'                 "sha": "{live["sha"]}"}}}}\n')
+    fixture.write_text(recorded)
+
+    ccp.apply(dict(FOUND, **{"from": live, "to": NEW}), root=repo, today="2026-10-01")
+
+    assert constant in pins_test.read_text()
+    assert fixture.read_text() == recorded
+    # The lines that assert what the tree pins still move with it.
+    assert f'self.assertEqual(found, {{"{NEW["sha"]}"}})' in pins_test.read_text()
+    trial = (repo / "tests" / "test_model_trial_workflow.py").read_text()
+    assert f'VENDOR_PIN = "{NEW["sha"]}"' in trial
+    retry = (repo / "tests" / "test_agent_task_rate_limit_retry.py").read_text()
+    assert f'self.assertIn("@{NEW["sha"]}", pin)' in retry
+
+
+def test_a_moved_pin_line_does_not_carry_the_last_raises_card():
+    # `# v1.0.270 (DRE-5116)`: the version moved and the card id stayed, so
+    # the comment credited the new release to the old raise's card.
+    old, new = "a" * 40, "b" * 40
+    pin = {"from": {"sha": old, "action": "v1.0.270"},
+           "to": {"sha": new, "action": "v1.0.279"}}
+    line = f'        self.assertIn("@{old}", pin)  # v1.0.270 (DRE-5116)\n'
+    assert ccp._vendor_line(line, pin) == (
+        f'        self.assertIn("@{new}", pin)  # v1.0.279 (DRE-5121)\n')
+    uses = f"        uses: anthropics/claude-code-action@{old} # v1.0.270\n"
+    assert ccp._vendor_line(uses, pin) == (
+        f"        uses: anthropics/claude-code-action@{new} # v1.0.279\n")
 
 
 def test_apply_refuses_a_record_the_tree_has_moved_past(tmp_path):

@@ -642,7 +642,7 @@ jobs:
         # own outcome for the step, are what the receipt reads.
         id: claude
         if: steps.decide.outputs.go == 'true'
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           # DRE-2696. Same gap as agent-fix.yml's "Fix" step: the prompt
           # below sends this agent to briefs/engineer.md, which states

@@ -199,7 +199,7 @@ jobs:
       - name: Trial the candidate model
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         with:
           # The launcher the step above PROVED runs — without it the vendor
           # action installs a second copy nobody asserted.

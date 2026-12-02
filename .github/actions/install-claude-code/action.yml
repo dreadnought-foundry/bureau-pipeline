@@ -53,9 +53,9 @@ inputs:
       Version argument handed to the native installer (an exact version,
       "stable", or "latest").
     required: false
-    # 2.1.284 — EXACTLY what the vendor action installs at the sha every
-    # workflow here pins (`anthropics/claude-code-action@8ce9314…`, v1.0.236:
-    # `base-action/action.yml` sets `CLAUDE_CODE_VERSION="2.1.284"` and pipes
+    # 2.1.321 — EXACTLY what the vendor action installs at the sha every
+    # workflow here pins (`anthropics/claude-code-action@9eb012b…`, v1.0.270:
+    # `base-action/action.yml` sets `CLAUDE_CODE_VERSION="2.1.321"` and pipes
     # it into https://claude.ai/install.sh). Passing the proved path to that
     # action makes it skip its own install, so this line — not the vendor's —
     # now decides which Claude Code the fleet runs. Taking the install over
@@ -83,6 +83,10 @@ inputs:
     # first release that knows it (1M native, 128K output). Proved on a live
     # Sonnet 5.5 trial from the PR's own branch before it merged.
     #
+    # Then 2.1.321 / v1.0.270 on 2026-12-01 (DRE-5121), raised by
+    # `claude_code_pin.py apply` for claude-fable-5-2: Claude Code 2.1.284 does
+    # not run it at full strength, and 2.1.321 is the oldest release that does.
+    #
     # MOVE THIS WITH THE VENDOR PIN. The version the pinned release installs
     # is the version this line takes; `tests/test_check_action_pins.py` holds
     # the other half of the pair, and `tests/test_model_cli_support.py` fails
@@ -90,7 +94,7 @@ inputs:
     # `scripts/claude_code_pin.py apply` (DRE-5121) moves both halves in one
     # trial-gated PR. The model adoption workflow (`model-adoption.yml`,
     # DRE-3898) calls it when a model needs it.
-    default: "2.1.284"
+    default: "2.1.321"
   installer-url:
     description: >-
       Where the native installer is fetched from. A seam for tests, which
