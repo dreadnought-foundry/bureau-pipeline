@@ -21,7 +21,13 @@ import linear_ops  # noqa: E402
 
 
 def _comments_payload(bodies):
-    return {"issue": {"comments": {"nodes": [{"body": b} for b in bodies]}}}
+    """DRE-1's thread as the read door's Linear copy answers it (DRE-9310):
+    `issues(filter: {number: {in: $numbers}})`, the node carrying its
+    identifier, its comments newest first."""
+    return {"issues": {"nodes": [{
+        "identifier": "DRE-1",
+        "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                     "nodes": [{"body": b} for b in reversed(bodies)]}}]}}
 
 
 class CountCommentsTest(unittest.TestCase):

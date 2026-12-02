@@ -361,14 +361,26 @@ def test_the_ceos_own_marker_is_accepted_while_the_console_is_down(monkeypatch):
 # --------------------------------------------------------------------------
 # the thread read carries the time the receipt is held against
 # --------------------------------------------------------------------------
-def test_comment_records_carries_each_comments_own_linear_time():
-    thread = {"viewer": {"id": "me"}, "issue": {"comments": {"nodes": [
-        {"body": "newer", "createdAt": "2026-09-13T15:16:00.000Z",
-         "user": {"id": "me"}},
-        {"body": "older", "createdAt": "2026-09-13T15:15:03.412Z",
-         "user": {"id": "ceo"}},
-    ]}}}
-    with patch.object(linear_ops, "gql", return_value=thread):
+def test_comment_records_carries_each_comments_own_linear_time(monkeypatch):
+    # The thread is read through the read door's Linear copy and the viewer
+    # on its own (DRE-9310); a viewer cached by an earlier test is not this one's.
+    monkeypatch.setitem(linear_ops._budget, "viewers", {})
+    thread = {"issues": {"nodes": [{"identifier": "DRE-1", "comments": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
+            {"body": "newer", "createdAt": "2026-09-13T15:16:00.000Z",
+             "user": {"id": "me"}},
+            {"body": "older", "createdAt": "2026-09-13T15:15:03.412Z",
+             "user": {"id": "ceo"}},
+        ]}}]}}
+
+    def answer(query, variables=None, **_kw):
+        if "number: {in: $numbers}" in query:
+            assert variables == {"numbers": [1]}
+            return thread
+        assert query.strip() == "query { viewer { id } }", query
+        return {"viewer": {"id": "me"}}
+
+    with patch.object(linear_ops, "gql", side_effect=answer):
         rows = linear_ops.comment_records("DRE-1")
     assert [r["created_at"] for r in rows] == [
         "2026-09-13T15:15:03.412Z", "2026-09-13T15:16:00.000Z"]

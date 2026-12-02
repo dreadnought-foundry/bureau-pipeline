@@ -388,7 +388,10 @@ def _backlog_epic(identifier, *blocked_by, state=reconcile.QUEUE_LANE, more=Fals
 
 class _EpicRecords:
     """Linear as the pass reads it: the batched epic record and nothing else.
-    An epic not handed in is one Linear did not answer for — an unreadable read."""
+    An epic not handed in is one Linear did not answer for — an unreadable read.
+    The read door's Linear copy of a card (`door_reads.linear_cards`, DRE-9310)
+    also asks by `$numbers`; it is not the epic record and is refused like any
+    other read, as the comment-thread read it replaced was."""
 
     def __init__(self, *records):
         self.records = {r["identifier"]: r for r in records}
@@ -396,7 +399,7 @@ class _EpicRecords:
 
     def gql(self, query, variables=None):
         v = variables or {}
-        if "$numbers" not in query:
+        if query != reconcile._EPIC_RECORDS_QUERY:
             raise reconcile.linear_ops.LinearError(
                 f"unexpected query {' '.join(query.split())[:80]}")
         self.reads += 1

@@ -60,11 +60,26 @@ import build_started  # noqa: E402 — a card whose build started (DRE-7108)
 import step_shell  # noqa: E402
 
 
-def _comments_payload(bodies):
+def _comments_payload(bodies, numbers=()):
     """A comment window as Linear answers one: NEWEST FIRST (DRE-3250).
-    `bodies` is written oldest→newest, the order the card reads in."""
-    return {"issue": {"comments": {
-        "nodes": [{"body": b} for b in reversed(list(bodies))]}}}
+    `bodies` is written oldest→newest, the order the card reads in.
+
+    In the shape of the read door's Linear copy (DRE-9310): one node per card
+    number asked, each carrying its identifier (a node for a card not asked
+    for is dropped by the reader)."""
+    return {"issues": {"nodes": [{
+        "identifier": f"DRE-{n}",
+        "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                     "nodes": [{"body": b} for b in reversed(list(bodies))]},
+    } for n in numbers]}}
+
+
+def _thread(bodies):
+    """A `gql` stand-in answering the asked card's thread with `bodies`."""
+    def answer(query, variables=None):
+        assert "number: {in: $numbers}" in query, query
+        return _comments_payload(bodies, (variables or {}).get("numbers") or ())
+    return answer
 
 
 def _death(n: int = 1) -> str:
@@ -141,7 +156,7 @@ def test_hold_comment_still_carries_the_death_tag():
 # --------------------------------------------------------------------------
 def test_deaths_before_a_reset_are_ignored():
     bodies = [_death(1), _death(2), _hold(), dead_run.reset_comment()]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         n = linear_ops.count_comments(
             "DRE-2308", dead_run.DEAD_TAG, since=dead_run.RESET_TAG
         )
@@ -150,7 +165,7 @@ def test_deaths_before_a_reset_are_ignored():
 
 def test_deaths_after_a_reset_are_counted():
     bodies = [_death(1), _hold(), dead_run.reset_comment(), _death(1), _death(2)]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         n = linear_ops.count_comments(
             "DRE-2308", dead_run.DEAD_TAG, since=dead_run.RESET_TAG
         )
@@ -166,7 +181,7 @@ def test_only_the_most_recent_reset_counts():
         dead_run.reset_comment("second un-park"),
         _death(1),
     ]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         n = linear_ops.count_comments(
             "DRE-2308", dead_run.DEAD_TAG, since=dead_run.RESET_TAG
         )
@@ -177,7 +192,7 @@ def test_a_card_with_no_reset_behaves_exactly_as_today():
     """NO REGRESSION: without a reset marker the answer is the plain count —
     identical with and without the `since` argument."""
     bodies = [_death(1), "🤖 PR opened", _death(2), _hold()]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         plain = linear_ops.count_comments("DRE-2308", dead_run.DEAD_TAG)
         with_since = linear_ops.count_comments(
             "DRE-2308", dead_run.DEAD_TAG, since=dead_run.RESET_TAG
@@ -190,7 +205,7 @@ def test_reset_marker_is_never_itself_counted_as_a_death():
     """Even asking for the plain (since-less) death count, a card whose only
     comment is a reset marker has died zero times."""
     bodies = [dead_run.reset_comment(), dead_run.reset_comment("again")]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         assert linear_ops.count_comments("DRE-2308", dead_run.DEAD_TAG) == 0
         assert (
             linear_ops.count_comments(
@@ -204,7 +219,7 @@ def test_generic_counting_is_untouched_by_the_since_argument():
     """count_comments stays the generic helper (MERGED_NOT_CLOSED_MARKER,
     BAD_REF_TAG, …): with no `since` it is a plain substring count."""
     with patch.object(
-        linear_ops, "gql", return_value=_comments_payload(["a x a", None, "x"])
+        linear_ops, "gql", side_effect=_thread(["a x a", None, "x"])
     ):
         assert linear_ops.count_comments("DRE-1", "x") == 2
 
@@ -230,7 +245,7 @@ def test_full_recovery_restores_the_whole_budget():
     """END TO END, the DRE-2308 shape: a card carrying a full exhausted history
     plus a reset gets all three attempts back."""
     history = [_death(1), _death(2), _hold(), dead_run.reset_comment()]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(history)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(history)):
         prior = linear_ops.count_comments(
             "DRE-2308", dead_run.DEAD_TAG, since=dead_run.RESET_TAG
         )
@@ -244,7 +259,7 @@ def test_full_recovery_restores_the_whole_budget():
 # --------------------------------------------------------------------------
 def test_cli_count_comments_accepts_since_flag():
     bodies = [_death(1), _hold(), dead_run.reset_comment(), _death(1)]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         buf = io.StringIO()
         with redirect_stdout(buf):
             linear_ops.cmd_count_comments(
@@ -255,7 +270,7 @@ def test_cli_count_comments_accepts_since_flag():
 
 def test_cli_count_comments_without_since_is_unchanged():
     bodies = [_death(1), _hold(), dead_run.reset_comment(), _death(1)]
-    with patch.object(linear_ops, "gql", return_value=_comments_payload(bodies)):
+    with patch.object(linear_ops, "gql", side_effect=_thread(bodies)):
         buf = io.StringIO()
         with redirect_stdout(buf):
             linear_ops.cmd_count_comments("DRE-2308", dead_run.DEAD_TAG)

@@ -80,8 +80,8 @@ class _Response:
 
 class FakeLinear:
     """Linear as it is NOW, at the transport. Records each request's KIND:
-    `issue`, `states` (by team id), `states:key` (by team key), `comments`,
-    `write`, `history`."""
+    `issue`, `states` (by team id), `states:key` (by team key), `cards` (the
+    read door's Linear copy, DRE-9310), `comments`, `write`, `history`."""
 
     def __init__(self, **cards):
         # ident -> {"lane": name, "labels": [...], "title": str, "children": bool}
@@ -122,6 +122,13 @@ class FakeLinear:
                 self.kinds.append("states")
                 assert v.get("teamId") == TEAM
             return {"workflowStates": {"nodes": [dict(s) for s in STATES]}}
+        if "number: {in: $numbers}" in q:
+            # The read door's Linear copy (DRE-9310): a thread read, and a
+            # restart's in-place re-dispatch reading the card it fires for.
+            self.kinds.append("cards")
+            return {"issues": {"nodes": [
+                self._node(ident) for ident in (f"DRE-{n}" for n in v["numbers"])
+                if ident in self.cards]}}
         if "comments(" in q:
             self.kinds.append("comments")
             return {"viewer": {"id": "me"},
@@ -142,6 +149,18 @@ class FakeLinear:
                 "children": {"nodes": [{"id": "kid"}] if c.get("children") else []},
             }}
         raise AssertionError(f"unexpected Linear query: {q[:160]}")
+
+    def _node(self, ident: str) -> dict:
+        c = self.cards[ident]
+        return {
+            "id": f"uuid-{ident}", "identifier": ident,
+            "title": c.get("title") or f"Card {ident}", "description": "",
+            "state": {"name": c["lane"]},
+            "labels": {"nodes": [{"name": n} for n in c.get("labels", ())]},
+            "children": {"nodes": [{"id": "kid"}] if c.get("children") else []},
+            "comments": {"nodes": [],
+                         "pageInfo": {"hasNextPage": False, "endCursor": None}},
+        }
 
     def _ident(self, issue_id: str) -> str:
         return issue_id[len("uuid-"):] if issue_id.startswith("uuid-") else issue_id
@@ -226,7 +245,9 @@ def test_off_the_building_card_reroute_looks_the_states_up_once(monkeypatch):
     assert lin.writes == []
     assert fired == ["DRE-1"]
     assert "re-dispatched in place" in out
-    assert lin.kinds == ["issue", "states", "comments", "issue", "issue"]
+    # The thread read and the re-dispatch's card read are the read door's
+    # Linear copy since DRE-9310 (`cards`); still one request each.
+    assert lin.kinds == ["issue", "states", "cards", "issue", "cards"]
 
 
 def _fire(monkeypatch):
@@ -347,7 +368,7 @@ def test_a_held_building_card_is_rerouted_to_the_start_lane_on_the_live_read(mon
     assert lin.writes == []
     assert fired == ["DRE-1"]
     assert "re-dispatched in place" in out
-    assert lin.kinds == ["states:key", "issue", "comments", "issue"]
+    assert lin.kinds == ["states:key", "issue", "cards", "cards"]
 
 
 @pytest.mark.parametrize("lane,labels,flags", [

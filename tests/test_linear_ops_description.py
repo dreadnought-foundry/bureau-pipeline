@@ -26,20 +26,27 @@ def _description(payload):
     return buf.getvalue()
 
 
+def _card(description):
+    """The read door's Linear copy answering for DRE-1481 (DRE-9310)."""
+    return {"issues": {"nodes": [{"id": "uuid-1481", "identifier": "DRE-1481",
+                                  "description": description}]}}
+
+
 def test_prints_raw_description():
     body = "**Repo:** agent-bureau\n\n**Design:** console/design/images/screens/desktop/board.png"
-    out = _description({"issue": {"description": body}})
+    out = _description(_card(body))
     assert out == body
     assert "**Design:**" in out
 
 
 def test_empty_description_prints_nothing():
-    assert _description({"issue": {"description": None}}) == ""
-    assert _description({"issue": {"description": ""}}) == ""
+    assert _description(_card(None)) == ""
+    assert _description(_card("")) == ""
 
 
 def test_missing_issue_prints_nothing_no_crash():
-    assert _description({"issue": None}) == ""
+    assert _description({"issues": {"nodes": []}}) == ""
+    assert _description({"issues": None}) == ""
     assert _description({}) == ""
 
 

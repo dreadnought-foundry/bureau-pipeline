@@ -82,7 +82,12 @@ _ARGS = re.compile(r"comments\(([^)]*)\)")
 
 class FakeLinear:
     """One card's thread, ordered the way Linear orders it: NEWEST FIRST.
-    `first: n` is the n newest; `after:` pages on toward the older."""
+    `first: n` is the n newest; `after:` pages on toward the older.
+
+    The first page is read through the read door's Linear copy (DRE-9310):
+    `issues(filter: {number: {in: $numbers}})`, the card's node carrying its
+    identifier and its first comment page. The older pages are
+    `issue(id:) { comments(after:) }`, as before."""
 
     def __init__(self, thread: list[dict]):
         self.newest_first = list(reversed(thread))
@@ -104,11 +109,18 @@ class FakeLinear:
         size = int(args["first"])
         nodes = self.newest_first[start:start + size]
         self.pages += 1
-        return {"viewer": {"id": FLEET}, "issue": {"comments": {
+        page = {
             "pageInfo": {"hasNextPage": start + size < len(self.newest_first),
                          "endCursor": str(start + len(nodes) - 1)},
             "nodes": nodes,
-        }}}
+        }
+        if "number: {in: $numbers}" in flat:  # the read door's Linear copy
+            (number,) = v["numbers"]
+            return {"issues": {"nodes": [
+                {"id": f"uuid-{number}", "identifier": f"DRE-{number}",
+                 "comments": page}]}}
+        assert "$after" in flat, f"unexpected Linear query: {query}"
+        return {"issue": {"comments": page}}
 
 
 def dump_with_authors(epic: str) -> list[dict]:
