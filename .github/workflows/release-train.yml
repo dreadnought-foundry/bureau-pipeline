@@ -439,7 +439,7 @@ jobs:
         id: app
         if: env.BUREAU_APP_ID != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.BUREAU_APP_ID }}
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
@@ -549,16 +549,19 @@ jobs:
       # annotated EVERY release-train run with the Node 20 deprecation notice.
       # v6.0.0 is the first release whose manifest declares node24 (its release
       # notes call the runtime its breaking change, and it needs runner
-      # v2.327.1+, which the hosted runners are long past); v6.3.0 is the
-      # newest (DRE-4336, moved by hand from v6.2.4 after Dependabot's grouped
-      # PR #452 was refused for its other half). The two majors crossed change
-      # nothing we pass — v5.0.0's break was invalid BOOLEAN input handling and
-      # this step passes none, and v6's was the runtime itself. v6.3.0 adds one
+      # v2.327.1+, which the hosted runners are long past); v6.3.1 is the
+      # newest (DRE-9561, taking over Dependabot's PR #1551; v6.3.0 before it
+      # came by hand from v6.2.4 in DRE-4336 after Dependabot's grouped PR #452
+      # was refused for its other half). The two majors crossed change nothing
+      # we pass — v5.0.0's break was invalid BOOLEAN input handling and this
+      # step passes none, and v6's was the runtime itself. v6.3.0 added one
       # optional input, `translate-env-variables`, which this step does not
-      # pass. `role-to-assume`, `role-session-name` and `aws-region` are
-      # unchanged inputs at v6.3.0.
+      # pass. v6.3.1 is a patch whose one fix aborts proxied requests when
+      # CONNECT does not return HTTP 200; its `action.yml` is byte-identical
+      # to v6.3.0's. `role-to-assume`, `role-session-name` and `aws-region`
+      # are unchanged inputs at v6.3.1.
       - name: Assume the caller's release identity
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.RELEASE_ROLE_ARN }}
           role-session-name: release-train-${{ matrix.surface }}

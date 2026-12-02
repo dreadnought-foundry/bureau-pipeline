@@ -46,7 +46,8 @@ or `model_home_write`, whether a reading step names it or not — FAILS when
 it is not `actions/create-github-app-token`, does not ask for owner
 `dreadnought-foundry` and repository `bureau-pipeline`, or asks for a
 `permission-*` subset without variables (DRE-7230). The pinned action
-(v3.2.0, and v3.3.0 after it) declares no input for repository variables:
+(v3.2.0, and v3.3.0 and v3.4.0 after it — v3.4.0's `action.yml` is
+byte-identical to v3.3.0's) declares no input for repository variables:
 handed the undeclared `permission-variables`, it warned, forwarded it anyway,
 and GitHub refused every mint, so every run read the home as unreadable. A
 mint therefore asks for no subset, and its token carries the installation's
@@ -112,7 +113,8 @@ MINT_WITH = {
     "repositories": "bureau-pipeline",
 }
 # The pinned action's declared inputs that ask for repository variables: none
-# in v3.2.0 or v3.3.0 (DRE-7230). A model-home mint asks for no `permission-*`
+# in v3.2.0, v3.3.0 or v3.4.0 (DRE-7230; v3.4.0's `action.yml` is
+# byte-identical to v3.3.0's, DRE-9561). A model-home mint asks for no `permission-*`
 # subset unless it is one of these.
 VARIABLES_INPUTS: tuple[str, ...] = ()
 PERMISSION_PREFIX = "permission-"
