@@ -513,6 +513,71 @@ def test_a_record_that_cannot_be_read_is_no_record():
 
 
 # --------------------------------------------------------------------------- #
+# open_left — the reconcile pass opens a finished run's record (DRE-9603)      #
+# --------------------------------------------------------------------------- #
+
+def open_left(gh: FakeGH, *, live: bool = True) -> str:
+    return prp.open_left(REPO, CARD, CARD_URL, TITLE, live=live, gh=gh)
+
+
+@pytest.mark.parametrize("pulls,word,writes", [
+    ([], "opened", ["create"]),
+    ([pull(41, "MERGED", merged=True)], "opened", ["create"]),
+    ([pull(41, "CLOSED")], "reopened", ["reopen"]),
+    ([pull(41, "OPEN")], "kept-open", []),
+], ids=["none", "merged", "closed", "open"])
+def test_open_left_opens_reopens_or_keeps_as_decide_does(pulls, word, writes, capsys):
+    gh = FakeGH({HEAD: MET}, pulls)
+    assert open_left(gh) == word
+    assert [c[1] for c in gh.writes()] == writes
+    out = capsys.readouterr().out
+    assert f"{prp.TAG} {word} {CARD} — " in out, out
+    # decide says the same word over the same branch.
+    again = FakeGH({HEAD: MET}, pulls)
+    assert decide(again, Thread()) == word
+    assert [c[1] for c in again.writes()] == writes
+
+
+def test_open_left_titles_and_bodies_the_pull_request_as_decide_does():
+    gh = FakeGH({HEAD: MET})
+    open_left(gh)
+    (create,) = gh.writes()
+    assert create[create.index("--title") + 1] == f"PROOF record: {TITLE}"
+    assert create[create.index("--body") + 1] == prp._body(CARD, CARD_URL)
+    assert create[create.index("--head") + 1] == BRANCH
+
+
+def test_a_refused_reopen_in_open_left_opens_a_new_one():
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")], reopen_fails=True)
+    assert open_left(gh) == "opened"
+    assert [c[1] for c in gh.writes()] == ["reopen", "create"]
+
+
+def test_a_refused_create_in_open_left_raises():
+    gh = FakeGH({HEAD: MET})
+
+    def refusing(args):
+        if args[:2] == ["pr", "create"]:
+            raise RuntimeError("HTTP 502: Bad Gateway")
+        return gh(args)
+    with pytest.raises(RuntimeError, match="502"):
+        prp.open_left(REPO, CARD, CARD_URL, TITLE, live=True, gh=refusing)
+
+
+def test_open_left_not_live_reads_and_writes_nothing(capsys):
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")])
+    assert open_left(gh, live=False) == "opened"
+    assert gh.calls == []
+    out = capsys.readouterr().out
+    assert out.startswith(f"would: open {CARD} — "), out
+
+
+def test_decide_and_open_left_share_one_opener():
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert source.count('"pr", "reopen"') == 1 and source.count('"pr", "create"') == 1
+
+
+# --------------------------------------------------------------------------- #
 # can_merge                                                                    #
 # --------------------------------------------------------------------------- #
 
@@ -719,6 +784,14 @@ def test_both_tags_are_declared_log_lines():
         assert getattr(prp, constant) == tag
         assert lines[tag]["printed_by"] == "scripts/proof_record_pr.py"
         assert lines[tag]["constant"] == constant
+
+
+def test_the_tags_when_names_open_left_and_the_dispatch_pass():
+    """DRE-9603: the reconcile pass's `open_left` prints the same line."""
+    lines = {e["tag"]: e for e in proof_reach.load()["log_lines"]}
+    when = lines["proof-record-pr:"]["when"]
+    assert "`decide`" in when and "DRE-8437" in when
+    assert "`open_left`" in when and "Dispatch proof runs" in when and "DRE-9603" in when
 
 
 def test_the_module_is_a_leaf():

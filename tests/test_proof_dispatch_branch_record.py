@@ -26,6 +26,9 @@ card across passes whose thread grows with every write. Its hold is the one
   * a run that died, or never started, after an earlier run left the
     record: read past the record's hold to the re-run's rules, its run read
     by the real `proof_run_state.reading` (DRE-9466);
+  * a record that can merge reached through a dead or never-started run, or
+    through `rerunning`, opened by nobody: `BRANCH_NOTHING_HELD`, as before
+    DRE-9603 — only `_finished_on_branch` opens one;
   * the contract's names.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_dispatch_branch_record.py -v
@@ -119,6 +122,9 @@ class GitHub:
         self.pulls = [dict(p) for p in pulls]
         self.fail: Exception | None = None
         self.reads: list = []
+        #: Every `gh pr create`, `reopen` or `edit` asked for (DRE-9603):
+        #: none of this file's records is opened by the dispatcher.
+        self.writes: list = []
 
     def api(self, path: str):
         self.reads.append(path)
@@ -158,6 +164,9 @@ class GitHub:
                                if wanted == "all" or p["state"] == "OPEN"])
         if args[:2] == ["pr", "view"]:
             return json.dumps({"files": [{"path": RECORD, "changeType": "ADDED"}]})
+        if args[:2] in (["pr", "create"], ["pr", "reopen"], ["pr", "edit"]):
+            self.writes.append(args)
+            raise AssertionError(f"unexpected write {args}")
         if args[:2] == ["pr", "close"]:
             for p in self.pulls:
                 if str(p["number"]) == args[2]:
@@ -262,7 +271,7 @@ class Card:
             fire=self.fire, voices=fake_voices, now=when,
             find_record=self.find_record,
             read_record=lambda pr, head: proof_record.Record(RECORD, None, "no pull request"),
-            open_heads=lambda: dict(heads or {}), file_fix=None)
+            open_heads=lambda: dict(heads or {}), file_fix=None, gh=self.github.cli)
 
     # -- what the thread says -------------------------------------------------- #
 
@@ -928,3 +937,61 @@ def test_a_dead_run_with_no_record_on_its_branch_is_held_on_the_records_hold_as_
     assert card.read_as[-1] == "dead"
     assert any(f"condition 4 (hold): held by {card.holds()[-1]}" in line
                for line in lines), lines
+
+
+# --------------------------------------------------------------------------- #
+# a record that can merge, reached by a path that does not open (DRE-9603)    #
+# --------------------------------------------------------------------------- #
+
+#: A record every row of which can merge: what a run may push part-way
+#: through its reading, before it reaches its own open step.
+CAN_MERGE = record_md()
+
+
+def _nothing_held(card: Card, head: str = NEW_HEAD) -> str:
+    return proof_dispatch.BRANCH_NOTHING_HELD.format(
+        branch=BRANCH, sha7=head[:7], why=proof_record_pr.can_merge(CAN_MERGE).why)
+
+
+def _pushed_part_way(card: Card) -> None:
+    """The newest run pushed a record that can merge, and ended."""
+    card.github.head = NEW_HEAD
+    card.github.heads[NEW_HEAD] = CAN_MERGE
+
+
+@pytest.mark.parametrize("ended", ["dead", "never-started"])
+def test_a_record_that_can_merge_behind_a_dead_or_never_started_run_is_not_opened(
+        monkeypatch, capsys, ended):
+    assert proof_record_pr.can_merge(CAN_MERGE).ok
+    card = ReadCard(monkeypatch, record_md(PLAIN))
+    card.sweep(AFTER)
+    assert card.receipts()[-1].count == "re-run 1 of 2", card.bodies()
+    if ended == "dead":
+        card.dies(AFTER)
+        when = card.died + timedelta(hours=1)
+    else:
+        when = AFTER + timedelta(minutes=45)
+    _pushed_part_way(card)
+    capsys.readouterr()
+    fired, count = list(card.fired), len(card.thread)
+    tally = card.sweep(when)
+    lines = _lines(capsys)
+    assert card.read_as[-1] == ended
+    assert card.github.writes == [], card.github.writes
+    assert card.fired == fired and len(card.thread) == count, card.bodies()[count:]
+    assert any(_nothing_held(card) in line for line in lines), lines
+    assert tally.failures == []
+
+
+def test_a_record_that_can_merge_reached_by_rerunning_is_not_opened(monkeypatch, capsys):
+    card = _card(monkeypatch, "In Review", record_md(STAMPED))
+    assert card.github.pulls[0]["state"] == "CLOSED"
+    _pushed_part_way(card)
+    capsys.readouterr()
+    count = len(card.thread)
+    tally = card.sweep(AFTER)
+    lines = _lines(capsys)
+    assert card.github.writes == [], card.github.writes
+    assert card.fired == [] and len(card.thread) == count, card.bodies()[count:]
+    assert any(_nothing_held(card) in line for line in lines), lines
+    assert tally.failures == []
