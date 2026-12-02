@@ -13,7 +13,8 @@ workflow's token mint should use for the current run.
 Who consults it
 ---------------
   * ``agent-task.yml`` — the engineer's worker token (DRE-2013, the first).
-  * ``verify.yml`` — the verifier's token (DRE-2429).
+  * ``verify.yml`` — the verifier's token (DRE-2429), and since DRE-9545 a
+    second, read-only pick for the scope step's changed-files read.
   * ``red-main-repair.yml`` — the repair worker, keyed ``repair:<sha>``.
   * ``agent-fix.yml`` — the fixing agent's own token (DRE-4412), minted from
     the same selection as its reader below. DRE-4282 moved that workflow's
@@ -168,16 +169,19 @@ unreadable still gets slot 1, and still gets a token. And holding slot 1 back
 never collapses the pool into ``single-app`` — that reason means "no pool at
 all", and a pool of two minus slot 1 is ``only-readable``.
 
-The flag is set only on the ``Select dispatch-pool app`` steps whose token is
-used for READS ALONE — ``harness.yml``, ``qa-review.yml`` and
-``reconcile.yml``. ``verify.yml`` and ``red-main-repair.yml`` have no separate
-reading step (the pick IS the worker token); ``agent-fix.yml`` and
+The flag is set only on the picks whose token is used for READS ALONE — the
+``Select dispatch-pool app`` steps of ``harness.yml``, ``qa-review.yml`` and
+``reconcile.yml``, and ``verify.yml``'s ``Select read-pool app (changed-files
+read)``, which feeds only the ``reader`` token the scope step reads the pull
+request's changed files with (DRE-9545). ``verify.yml``'s worker pick is not
+flagged: it IS the verifier's worker token. ``red-main-repair.yml`` has no
+separate reading step (the pick IS the worker token); ``agent-fix.yml`` and
 ``plan.yml`` re-use the reading pick for a write (DRE-4412's model step,
-DRE-3940's re-mints). Those four keep today's behaviour, and
-``tests/test_dispatch_pool_read_pool.py`` discovers which is which off the
-workflows rather than remembering it. (In ``qa-review.yml`` slot 1 is the
-qa-bot App, not the main one — same rule, same reason: that App's hour is
-what merge-gate's writes spend.)
+DRE-3940's re-mints). Those picks keep today's behaviour, and
+``tests/test_dispatch_pool_read_pool.py`` discovers which is which off every
+pick in the workflows rather than remembering it. (In ``qa-review.yml`` slot
+1 is the qa-bot App, not the main one — same rule, same reason: that App's
+hour is what merge-gate's writes spend.)
 
 Output contract
 ---------------
