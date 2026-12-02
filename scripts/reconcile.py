@@ -17258,7 +17258,10 @@ def _dispatch_fresh_plan_run(card: dict, page: int) -> bool:
 
     The card is read fresh for the payload the way `_redispatch_epic_start`
     reads its epic, through the read door's Linear copy
-    (`door_reads.linear_cards`), so no new direct Linear read is added."""
+    (`door_reads.linear_cards`), which selects every field `plan_run.payload`
+    sends. A `plan_run.CARD_QUERY` read here would be a new direct Linear read
+    site, which `check_linear_reads.py` refuses until its ledger row has merged
+    on its own (DRE-9164) — so the card is read through a listed one."""
     ident = card["identifier"]
     try:
         found = door_reads.linear_cards([ident], lops=linear_ops)
