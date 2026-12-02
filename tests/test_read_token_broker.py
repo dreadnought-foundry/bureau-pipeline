@@ -400,6 +400,10 @@ def urlopen(req, *a, **k):
     query = json.loads(req.data)["query"]
     if "commentCreate" in query:
         return R({"data": {"commentCreate": {"success": True}}})
+    if "number: {in: $numbers}" in query:
+        # The comment's pre-read, through the read door's Linear copy (DRE-9310).
+        return R({"data": {"issues": {"nodes": [dict(ISSUE, comments={
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []})]}}})
     return R({"data": {"issue": ISSUE}})
 
 urllib.request.urlopen = urlopen

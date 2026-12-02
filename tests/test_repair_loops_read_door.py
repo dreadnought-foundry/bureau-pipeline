@@ -278,8 +278,10 @@ class LinearBoard:
         return [q for q in self.sent() if "commentCreate(" in q]
 
     def thread_reads(self) -> list[str]:
-        """One card's comment reads; the lane read's window is not one."""
-        return [q for q in self.sent() if "comments(" in q and "issues(" not in q]
+        """One card's comment reads — the read door's Linear copy of named
+        cards (DRE-9310) and an older page; the lane read's window is not one."""
+        return [q for q in self.sent() if "comments(" in q
+                and ("issues(" not in q or "number: {in: $numbers}" in q)]
 
     # --- the node shapes --------------------------------------------------
 
@@ -357,6 +359,12 @@ class LinearBoard:
             return {"data": {field: {"success": True}}}
         if query.strip() == "query { viewer { id } }":
             return {"data": {"viewer": {"id": state["viewer"]}}}
+        if "number: {in: $numbers}" in query:
+            # The read door's Linear copy of the cards named, by number
+            # (`door_reads.linear_cards`, DRE-9310).
+            asked = {f"DRE-{n}" for n in variables.get("numbers") or ()}
+            return {"data": {"issues": {"nodes": [self.linear_node(state, i)
+                                                  for i in state["cards"] if i in asked]}}}
         if "issues(" in query:
             lanes = set(variables.get("states") or ())
             return {"data": {"issues": {
@@ -511,7 +519,7 @@ def test_triage_apply_reads_linear_when_the_door_is_older_than_the_claim(
     assert [triage_repair.outcome_of(r) for r in receipts] == [
         triage_repair.STARTED, triage_repair.UNREPAIRABLE]
     assert len(board.thread_reads()) >= 1
-    assert callers(proc.stderr).get("linear_ops._fetch_thread") == 1
+    assert callers(proc.stderr).get("door_reads.linear_cards") == 1
     (line,) = fallback_lines(proc.stderr)
     assert "read=cards reason=older-than-needed" in line
 
@@ -530,7 +538,7 @@ def test_triage_apply_reads_the_door_when_its_record_holds_the_claim(board, runn
     assert proc.returncode == triage_repair.EXIT_OK, proc.stderr
     assert f"→ {triage_repair.UNREPAIRABLE}" in proc.stdout
     assert board.thread_reads() == []
-    assert "linear_ops._fetch_thread" not in callers(proc.stderr)
+    assert "door_reads.linear_cards" not in callers(proc.stderr)
     assert fallback_lines(proc.stderr) == []
     assert {"ids": "DRE-7", "comments": "all", "relations": "0"} in asked
 
@@ -554,7 +562,7 @@ def test_a_rerun_finds_the_earlier_attempts_claim(board, runner_temp):
     assert proc.returncode == triage_repair.EXIT_SPENT, proc.stderr
     assert board.comments_posted() == []
     assert len(_claim_receipt_of(board.bodies("DRE-7"))) == 1
-    assert callers(proc.stderr).get("linear_ops._fetch_thread") == 1
+    assert callers(proc.stderr).get("door_reads.linear_cards") == 1
     (line,) = fallback_lines(proc.stderr)
     assert "read=cards reason=older-than-needed" in line
 
@@ -580,7 +588,7 @@ def test_select_reads_each_thread_off_the_door_and_the_lane_off_linear(board, tm
     assert asked == ["DRE-7", "DRE-8"]
     assert board.thread_reads() == []
     by_caller = callers(proc.stderr)
-    assert "linear_ops._fetch_thread" not in by_caller, by_caller
+    assert "door_reads.linear_cards" not in by_caller, by_caller
     assert by_caller.get("board_snapshot.read_board") == 1, by_caller
     assert fallback_lines(proc.stderr) == []
 
@@ -631,7 +639,7 @@ def test_alarm_apply_reads_linear_when_the_door_is_older_than_the_claim(
     assert [o["outcome"] for o in outcomes if o] == [alarm_repair.STARTED,
                                                      alarm_repair.DIAGNOSED]
     by_caller = callers(proc.stderr)
-    assert by_caller.get("linear_ops._fetch_thread") == 1, by_caller
+    assert by_caller.get("door_reads.linear_cards") == 1, by_caller
     lines = fallback_lines(proc.stderr)
     assert lines and all("read=cards reason=older-than-needed" in ln for ln in lines), lines
 
@@ -742,7 +750,7 @@ def test_hygiene_keep_finds_the_prior_pass_receipt_the_door_has_not_caught(
     assert board.comments_posted() == []
     assert [a["outcome"] for a in ledger["actions"]] == ["suppressed"]
     assert asked == ["DRE-7", "DRE-7"]  # asked once more past the floor (DRE-9250)
-    assert callers(proc.stderr).get("linear_ops._fetch_thread") == 1
+    assert callers(proc.stderr).get("door_reads.linear_cards") == 1
     (line,) = fallback_lines(proc.stderr)
     assert "read=cards reason=older-than-needed" in line
 
@@ -761,7 +769,7 @@ def test_hygiene_keep_reads_the_thread_off_the_door_when_it_holds_the_receipt(
     assert [a["outcome"] for a in ledger["actions"]] == ["suppressed"]
     assert [q["comments"] for q in asked] == ["all"]
     assert board.thread_reads() == []
-    assert "linear_ops._fetch_thread" not in callers(proc.stderr)
+    assert "door_reads.linear_cards" not in callers(proc.stderr)
     assert fallback_lines(proc.stderr) == []
 
 

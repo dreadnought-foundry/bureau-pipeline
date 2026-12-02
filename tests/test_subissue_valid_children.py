@@ -161,6 +161,12 @@ class TestParseFlags:
 # --- create path: a fake gql captures every call ----------------------------
 
 
+#: The parent epic every child here is filed under. A number, because the
+#: create seam reads the parent's planning-shape stamp through the read door's
+#: Linear copy (DRE-9310), which reads only a `DRE-<digits>` card.
+EPIC = "DRE-4100"
+
+
 class FakeLinear:
     """A scriptable stand-in for the Linear GraphQL endpoint. Records the
     create input and any relation creates so tests can assert on labels +
@@ -169,7 +175,7 @@ class FakeLinear:
     def __init__(self, parent_labels=("repo:atlas", "initiative:bureau", "agent:planner"),
                  parent_comments=None):
         self.parent_labels = list(parent_labels)
-        # What makes DRE-EPIC an epic: its planning shape stamp (DRE-2843).
+        # What makes EPIC an epic: its planning shape stamp (DRE-2843).
         # Not `agent:planner` — that says who owns the card (DRE-3038) — and
         # not its title, which names no convention, so the create seam reads
         # the stamp exactly as `plan.yml` leaves it.
@@ -181,7 +187,7 @@ class FakeLinear:
         self.relations = []          # (blocker_id, child_id) blocks-relations
         self.label_create_names = []  # team labels we had to create
         self._issues = {
-            "DRE-EPIC": {"id": "epic-uuid", "team": {"id": "team-1"}, "state": {"name": "Planning"}},
+            EPIC: {"id": "epic-uuid", "team": {"id": "team-1"}, "state": {"name": "Planning"}},
             "DRE-100": {"id": "blk-100", "team": {"id": "team-1"}, "state": {"name": "Backlog"}},
         }
 
@@ -194,13 +200,21 @@ class FakeLinear:
         # _issue_label_names (parent labels)
         if "issue(id: $id) { labels { nodes { name } } }" in q:
             return {"issue": {"labels": {"nodes": [{"name": n} for n in self.parent_labels]}}}
-        # comment_bodies — the parent's planning shape stamp (DRE-3038).
-        # Served NEWEST FIRST, the way Linear orders a card's comments
-        # (DRE-3250): `parent_comments` reads oldest→newest, as a person reads
-        # the card, and the reader reverses the window once.
-        if "comments(first:" in q:
-            return {"issue": {"comments": {
-                "nodes": [{"body": b} for b in reversed(self.parent_comments)]}}}
+        # comment_bodies — the parent's planning shape stamp (DRE-3038), read
+        # through the read door's Linear copy (DRE-9310): one `issues` read by
+        # card number. Served NEWEST FIRST, the way Linear orders a card's
+        # comments (DRE-3250): `parent_comments` reads oldest→newest, as a
+        # person reads the card, and the reader reverses the window once.
+        if "number: {in: $numbers}" in q:
+            assert v["numbers"] == [int(EPIC.split("-")[1])], v
+            return {"issues": {"nodes": [{
+                "id": "epic-uuid", "identifier": EPIC,
+                "comments": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [{"body": b, "createdAt": "2026-09-01T00:00:00.000Z",
+                               "user": None}
+                              for b in reversed(self.parent_comments)]},
+            }]}}
         # _issue_has_children — the fallback when nothing has stamped a shape
         if "children { nodes { id } }" in q:
             return {"issue": {"children": {"nodes": []}}}
@@ -236,7 +250,7 @@ def _run_subissue(fake, tmp_path, body, *flags):
     buf = io.StringIO()
     with patch.object(linear_ops, "gql", side_effect=fake.gql):
         with redirect_stdout(buf):
-            linear_ops.cmd_subissue("DRE-EPIC", "Build a widget", str(f), *flags)
+            linear_ops.cmd_subissue(EPIC, "Build a widget", str(f), *flags)
     return buf.getvalue()
 
 
@@ -285,7 +299,7 @@ def test_blocked_by_flag_also_works(tmp_path):
 
 def test_never_blocks_on_parent_epic(tmp_path):
     fake = FakeLinear()
-    body = "**Repo:** atlas\n\n# Card\nBuild it.\n\n**Blocked by:** DRE-EPIC"
+    body = f"**Repo:** atlas\n\n# Card\nBuild it.\n\n**Blocked by:** {EPIC}"
     _run_subissue(fake, tmp_path, body)
     # The parent epic id is stripped — epics deadlock the dependency gate.
     assert fake.relations == []
@@ -302,7 +316,7 @@ def test_pathlike_body_passed_as_arg_is_rejected(tmp_path):
             # LinearError, not SystemExit — a rejection must stay catchable by
             # library callers (DRE-2035); the CLI converts it at top level.
             with pytest.raises(linear_ops.LinearError) as exc:
-                linear_ops.cmd_subissue("DRE-EPIC", "Bad card", "/tmp/card2.md")
+                linear_ops.cmd_subissue(EPIC, "Bad card", "/tmp/card2.md")
     assert "PATH" in str(exc.value)
     assert fake.created is None  # nothing was created
 
@@ -462,7 +476,7 @@ def test_child_uses_existing_validate_card_gate(tmp_path):
     with patch.object(linear_ops, "gql", side_effect=fake.gql):
         with patch.object(validate_card, "missing", wraps=validate_card.missing) as spy:
             with redirect_stdout(io.StringIO()):
-                linear_ops.cmd_subissue("DRE-EPIC", "Card", str(f))
+                linear_ops.cmd_subissue(EPIC, "Card", str(f))
     assert spy.called
     # Called with the child's full resolved label set (inherited repo + role).
     _, called_labels = spy.call_args[0]
