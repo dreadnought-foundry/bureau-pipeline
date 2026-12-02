@@ -560,6 +560,11 @@ jobs:
           # The read-pool token (DRE-9545); the boot token when its mint
           # failed, and in a shadow replay, whose branch below calls no gh.
           GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
+          # Last resort when the read-pool slot is refused: slot 1 is held
+          # back from the read pick by BUREAU_POOL_READ_ONLY, so it is the one
+          # bucket the three tries above never touched (DRE-4575's rule,
+          # applied to a read that cannot move).
+          BOOT_TOKEN: ${{ steps.app.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
           CARD: ${{ steps.pr.outputs.card }}
           SHADOW: ${{ inputs.shadow }}
@@ -574,9 +579,10 @@ jobs:
           else
             # A failed read is not an empty diff (DRE-9190): agent-bureau
             # #4676 changed 16 files, read as none, and no verdict came for
-            # the merge gate to read. Ask up to 3 times; only a read that
-            # exits 0 becomes the list. Three failures write read_failed and
-            # no in_scope, and the next step turns the run red.
+            # the merge gate to read. Ask up to 3 times, then once on the boot
+            # token; only a read that exits 0 becomes the list. When every try
+            # fails the step writes read_failed and no in_scope, and the next
+            # step turns the run red.
             read_ok=false
             for try in 1 2 3; do
               if gh pr diff "$PR" --name-only > /tmp/verify/changed.try 2> /tmp/verify/changed.err; then
@@ -586,6 +592,15 @@ jobs:
               fi
               [ "$try" -lt 3 ] && sleep "${VERIFY_DIFF_READ_WAIT:-5}"
             done
+            # A probe reading is one call on one counter, so a slot read as
+            # healthy can refuse every call after it. One more try on the boot
+            # token, unless the three were already on it (the read mint failed).
+            if [ "$read_ok" != "true" ] && [ -n "$BOOT_TOKEN" ] && [ "$BOOT_TOKEN" != "$GH_TOKEN" ]; then
+              if GH_TOKEN="$BOOT_TOKEN" gh pr diff "$PR" --name-only > /tmp/verify/changed.try 2>> /tmp/verify/changed.err; then
+                mv /tmp/verify/changed.try /tmp/verify/changed.txt
+                read_ok=true
+              fi
+            fi
             if [ "$read_ok" != "true" ]; then
               echo "::error::could not read PR #$PR's changed files after 3 tries: $(tr '\n' ' ' < /tmp/verify/changed.err)"
               echo "read_failed=true" >> "$GITHUB_OUTPUT"
