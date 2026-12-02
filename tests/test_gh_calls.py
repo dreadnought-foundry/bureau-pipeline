@@ -19,6 +19,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_gh_calls.py -v
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import secrets
@@ -537,15 +538,14 @@ def test_importing_reconcile_under_pytest_installs_nothing(capsys, monkeypatch):
     monkeypatch.setenv("REPO", os.environ.get("REPO") or "dreadnought-foundry/bureau-pipeline")
     monkeypatch.setenv("REPO_SLUG", os.environ.get("REPO_SLUG") or "bureau-pipeline")
     import gh_calls
-    import gh_read_retry
 
     before = subprocess.run
     import reconcile  # noqa: F401 — the import is the act under test
-    # Runs the import-time install again, in a copy: reloading the module
-    # itself would leave `reconcile` holding the old functions, which
-    # `test_gh_read_retry.py` asserts are the very same objects.
+    # An earlier test may have imported the seam already; run its import-time
+    # install again under a name of its own, never replacing the module other
+    # tests hold (a reload would hand them new function objects).
     spec = importlib.util.spec_from_file_location(
-        "gh_read_retry_again", gh_read_retry.__file__)
+        "_gh_read_retry_fresh", SCRIPTS / "gh_read_retry.py")
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
     gh_calls.install_for_main()
     assert subprocess.run is before
