@@ -23,6 +23,8 @@ it exists to stop:
 * the full sweep makes no notice call for this alert and prints no line: it
   writes the settle file at its end, `idle (<why>)` on an idle pass, and the
   `--promote-only` gate and a card-scoped pass write none;
+* an idle pass resolves the alert when its processes fell back on nothing,
+  and never raises it (DRE-9602) — so a repo with nothing in flow clears;
 * `read_fallback_alert.py settle` raises on another step's fallbacks, never
   resolves on a missing lines file, settles nothing without a settle file that
   says it may, and — as its own process — prints its line before its own
@@ -370,10 +372,12 @@ def test_a_card_scoped_pass_makes_no_notice_call(board, notice_door, settle_file
 IDLE_WHY = "no card of this repo is in motion or waiting to be promoted"
 
 
-def test_an_idle_pass_writes_why_it_may_not_settle(board, notice_door, settle_file,
-                                                   monkeypatch, capsys):
-    """An idle pass skips the board read, so its reads are not a full pass's:
-    settling there would resolve what the next full pass raises."""
+def test_an_idle_pass_writes_that_it_was_idle_and_why(board, notice_door, settle_file,
+                                                      monkeypatch, capsys):
+    """An idle pass skips the board read, so it makes fewer reads than a busy
+    one: it may resolve the alert but never raise it (DRE-9602). Its settle
+    file says so in a form the Settle step tells apart from a pass that may
+    not settle at all."""
     monkeypatch.setattr(reconcile, "sweep_idle", mock.MagicMock(return_value=IDLE_WHY))
     settle = mock.MagicMock()
     monkeypatch.setattr(read_fallback_alert, "settle", settle)
@@ -381,9 +385,9 @@ def test_an_idle_pass_writes_why_it_may_not_settle(board, notice_door, settle_fi
     assert _fallback_sends(notice_door) == []
     settle.assert_not_called()
     assert _said(capsys) == []
-    assert json.loads(settle_file.read_text()) == {"settle": False,
+    assert json.loads(settle_file.read_text()) == {"settle": "idle",
                                                    "why": f"idle ({IDLE_WHY})"}
-    assert read_fallback_alert.settle_refusal(str(settle_file)) == f"idle ({IDLE_WHY})"
+    assert read_fallback_alert.read_settle(str(settle_file)) == (None, f"idle ({IDLE_WHY})")
 
 
 def test_a_settle_file_that_cannot_be_written_changes_no_exit(board, notice_door,
@@ -426,9 +430,9 @@ def job(monkeypatch, tmp_path):
         def may_settle(self):
             self.settle.write_text(json.dumps({"settle": True}))
 
-        def argv(self):
+        def argv(self, repo=REPO):
             return ["settle", "--lines-file", str(self.lines),
-                    "--settle-file", str(self.settle), "--repo", REPO]
+                    "--settle-file", str(self.settle), "--repo", repo]
 
     yield Job()
     bureau_read.reset_for_tests()
@@ -471,6 +475,137 @@ def test_no_fallback_in_three_processes_resolves(door, job, capsys):
     assert door.raised == [] and door.resolved == [KEY]
     assert _said(capsys) == [
         f"read-fallback-alert: resolved repo={REPO} 0 fallback(s) from 3 process(es)"]
+
+
+# ── an idle pass resolves and never raises (DRE-9602) ───────────────────────
+#
+# `pipeline_notice:read-fallback:atlas` stood open from 2026-11-03: atlas has
+# no card in flow, so every pass of its sweep is idle, and until DRE-9602 an
+# idle pass settled nothing — the alert could never resolve there. These
+# replay that repo's idle pass: the settle file is the one reconcile's idle
+# pass writes, with the `why` its Settle step printed on 2026-11-30.
+
+ATLAS = "atlas"
+ATLAS_WHY = ("no card of repo:atlas (any spelling routing accepts) is in In Progress, "
+             "In Review, Hand-work, Queued, Backlog")
+ATLAS_IDLE = f"idle ({ATLAS_WHY})"
+#: Three door-reading processes of an idle pass that fell back on nothing.
+IDLE_CLEAN_RUN = (
+    "read-door: mode on (BUREAU_READ=on, read once for this run)",
+    SERVED_ON.format(n=4),
+    "read-door: mode on (BUREAU_READ=on, read once for this run)",
+    SERVED_ON.format(n=0),
+    "read-door: mode on (BUREAU_READ=on, read once for this run)",
+    SERVED_ON.format(n=1),
+)
+#: The 2026-11-30 run's shape: the board read fell back three times when the
+#: runner's OIDC endpoint answered 503.
+IDLE_FELL_BACK_RUN = (
+    "read-door: mode on (BUREAU_READ=on, read once for this run)",
+    _fallback_line(SWEEP, "board", "unavailable"),
+    _fallback_line(SWEEP, "board", "unavailable"),
+    _fallback_line(SWEEP, "board", "unavailable"),
+    SERVED_ON.format(n=2),
+)
+
+
+@pytest.fixture
+def atlas_idle(board, settle_file, job, monkeypatch):
+    """The settle file atlas's idle pass writes, written by reconcile's own
+    idle pass, and a fresh process for the Settle step that reads it."""
+    monkeypatch.setattr(reconcile, "sweep_idle", mock.MagicMock(return_value=ATLAS_WHY))
+    monkeypatch.setattr(standing_defect_alert, "settle", mock.MagicMock(return_value=[]))
+    _exit_of()
+    assert settle_file == job.settle and settle_file.exists()
+    bureau_read.reset_for_tests()  # the Settle step is a process of its own
+    return job
+
+
+def test_an_idle_pass_that_fell_back_on_nothing_resolves(atlas_idle, door, capsys):
+    capsys.readouterr()
+    atlas_idle.write_lines(*IDLE_CLEAN_RUN)
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert door.raised == []
+    assert door.resolved == ["read-fallback:atlas"]
+    assert _said(capsys) == [
+        f"read-fallback-alert: resolved repo={ATLAS} 0 fallback(s) from 3 process(es) — "
+        f"{ATLAS_IDLE}"]
+
+
+@pytest.mark.parametrize("outcome", ["not-open", "resolve-refused"])
+def test_an_idle_resolve_names_the_doors_outcome(atlas_idle, door, capsys, outcome):
+    door.resolve_outcome = outcome
+    capsys.readouterr()
+    atlas_idle.write_lines(*IDLE_CLEAN_RUN)
+    read_fallback_alert.main(atlas_idle.argv(ATLAS))
+    (line,) = _said(capsys)
+    assert line.startswith(f"read-fallback-alert: {outcome} repo={ATLAS} 0 fallback(s) ")
+
+
+@pytest.mark.parametrize("lines", [
+    (),
+    ("read-door: mode on (BUREAU_READ=on, read once for this run)",
+     "linear-budget: 3 request(s)"),
+], ids=["empty", "no-served-line"])
+def test_an_idle_pass_no_process_read_settles_nothing(atlas_idle, door, capsys, lines):
+    """Zero fallbacks from zero processes: nothing read the door, so nothing
+    is known."""
+    capsys.readouterr()
+    atlas_idle.write_lines(*lines)
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert door.raised == [] and door.resolved == []
+    assert _said(capsys) == [f"read-fallback-alert: not settled this pass — {ATLAS_IDLE}"]
+
+
+def test_an_idle_pass_that_fell_back_never_raises_or_resolves(atlas_idle, door, capsys):
+    """An idle pass makes fewer reads than a busy one, so its fallbacks do not
+    raise — and a pass that fell back must not resolve."""
+    capsys.readouterr()
+    atlas_idle.write_lines(*IDLE_FELL_BACK_RUN)
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert door.raised == [] and door.resolved == []
+    assert _said(capsys) == [
+        f"read-fallback-alert: not settled this pass — {ATLAS_IDLE}, 3 fallback(s)"]
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_an_idle_pass_with_the_door_not_on_makes_no_notice_call(atlas_idle, door, capsys,
+                                                                monkeypatch, mode):
+    capsys.readouterr()
+    monkeypatch.setenv("BUREAU_READ", mode)
+    bureau_read.reset_for_tests()
+    atlas_idle.write_lines(*IDLE_CLEAN_RUN)
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert door.raised == [] and door.resolved == []
+    assert _said(capsys) == [f"read-fallback-alert: not settled this pass — {ATLAS_IDLE}"]
+
+
+def test_an_idle_pass_with_no_lines_file_settles_nothing(atlas_idle, door, capsys):
+    capsys.readouterr()
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert door.raised == [] and door.resolved == []
+    assert _said(capsys) == [f"read-fallback-alert: not settled this pass — {ATLAS_IDLE}"]
+
+
+def test_an_idle_resolve_that_raises_says_so_and_exits_zero(atlas_idle, capsys,
+                                                            monkeypatch):
+    monkeypatch.setattr(pipeline_notice, "resolve_notice",
+                        mock.MagicMock(side_effect=RuntimeError("the door exploded")))
+    capsys.readouterr()
+    atlas_idle.write_lines(*IDLE_CLEAN_RUN)
+    assert read_fallback_alert.main(atlas_idle.argv(ATLAS)) == 0
+    assert _said(capsys) == ["read-fallback-alert: not settled this pass — "
+                             "RuntimeError: the door exploded"]
+
+
+def test_a_settle_file_from_before_the_idle_form_still_settles_nothing(door, job, capsys):
+    """`{"settle": false, "why": "idle (…)"}`, as written before DRE-9602,
+    reads without error and keeps its old meaning: not settled."""
+    job.write_lines(*IDLE_CLEAN_RUN)
+    job.settle.write_text(json.dumps({"settle": False, "why": ATLAS_IDLE}))
+    assert read_fallback_alert.main(job.argv(ATLAS)) == 0
+    assert door.raised == [] and door.resolved == []
+    assert _said(capsys) == [f"read-fallback-alert: not settled this pass — {ATLAS_IDLE}"]
 
 
 @pytest.mark.parametrize("settle_text,why", [
