@@ -339,9 +339,14 @@ class TestARefusedPassHoldsEveryBuild:
         assert board.promote(probe) == 0
         assert board.moves == []
         assert probe.calls == 1
-        assert _sign_in_lines(capsys.readouterr().out) == [
+        out = capsys.readouterr().out
+        assert _sign_in_lines(out) == [
             "sign-in-hold: bureau-pipeline — Claude sign-in refused (HTTP 401) "
             "— no build promoted this pass"]
+        # And each held card is named in the log, as every exit is (DRE-2918).
+        for ident in ("DRE-9341", "DRE-9342"):
+            assert any(line.startswith(f"promotion: {ident} is held")
+                       and "sign-in is refused" in line for line in out.splitlines())
 
     def test_a_held_fleet_card_is_left_untouched(self):
         board = _Board(_fleet("DRE-9341"))
