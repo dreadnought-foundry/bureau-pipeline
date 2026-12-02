@@ -43,6 +43,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 
 import model_fallback  # noqa: E402
+import promotion_stall  # noqa: E402
 import reconcile  # noqa: E402
 import routing_verdict  # noqa: E402
 import sign_in_health  # noqa: E402
@@ -70,29 +71,48 @@ class _Response:
         return b"{}"
 
 
+def _error_body(message: str) -> bytes:
+    """Anthropic's error envelope, as the Messages API sends it."""
+    return json.dumps({"type": "error", "error": {
+        "type": "authentication_error", "message": message}}).encode()
+
+
+REVOKED = _error_body("OAuth access token has been revoked")
+EXPIRED = _error_body("OAuth token has expired")
+INVALID = _error_body("Invalid bearer token")
+
+
 class _Wire:
     """`urllib.request.urlopen` stood in for: it records every request it is
-    handed and answers with `status` — a 2xx as a response, anything else as
-    the `HTTPError` urllib raises — or raises `exc`."""
+    handed and answers each with the next of `statuses` (the last one repeats)
+    — a 2xx as a response, anything else as the `HTTPError` urllib raises,
+    carrying `body` — or raises an exception given in place of a status."""
 
-    def __init__(self, status: int | None = None, exc: BaseException | None = None):
-        self.status = status
-        self.exc = exc
+    def __init__(self, *statuses, exc: BaseException | None = None,
+                 body: bytes = b"{}"):
+        self.statuses = list(statuses) if exc is None else [exc]
+        self.body = body
         self.requests: list = []
 
     def __call__(self, req, timeout=None):
         self.requests.append((req, timeout))
-        if self.exc is not None:
-            raise self.exc
-        if 200 <= self.status < 300:
-            return _Response(self.status)
+        answer = self.statuses[min(len(self.requests), len(self.statuses)) - 1]
+        if isinstance(answer, BaseException):
+            raise answer
+        if 200 <= answer < 300:
+            return _Response(answer)
         raise urllib.error.HTTPError(
-            req.full_url, self.status, "stubbed", {}, io.BytesIO(b"{}"))
+            req.full_url, answer, "stubbed", {}, io.BytesIO(self.body))
 
 
 def _probe(env, wire: _Wire) -> str:
     with patch.object(sign_in_health.urllib.request, "urlopen", wire):
         return sign_in_health.probe(env)
+
+
+def _check(env, wire: _Wire):
+    with patch.object(sign_in_health.urllib.request, "urlopen", wire):
+        return sign_in_health.check(env)
 
 
 class TestTheAnswersByStatus:
@@ -104,7 +124,9 @@ class TestTheAnswersByStatus:
     def test_a_rate_limit_a_success_a_bad_request_and_an_overload_are_healthy(self, status):
         """429 is what a subscription OAuth token answers on the raw Messages
         API at any load (DRE-3074) — it signed in, so it is healthy."""
-        assert _probe(OAUTH_ENV, _Wire(status)) == "healthy"
+        wire = _Wire(status)
+        assert _probe(OAUTH_ENV, wire) == "healthy"
+        assert len(wire.requests) == 1  # one ask, never a second
 
     def test_a_404_is_unknown_and_names_the_probe_model_on_stderr(self, capsys):
         assert _probe(OAUTH_ENV, _Wire(404)) == "unknown"
@@ -135,13 +157,102 @@ class TestTheAnswersByStatus:
         assert wire.requests == []
 
     def test_check_carries_the_status_the_answer_was_read_from(self):
-        with patch.object(sign_in_health.urllib.request, "urlopen", _Wire(403)):
-            assert sign_in_health.check(OAUTH_ENV) == ("refused", 403)
-        with patch.object(sign_in_health.urllib.request, "urlopen", _Wire(429)):
-            assert sign_in_health.check(OAUTH_ENV) == ("healthy", 429)
-        with patch.object(sign_in_health.urllib.request, "urlopen",
-                          _Wire(exc=TimeoutError())):
-            assert sign_in_health.check(OAUTH_ENV) == ("unknown", None)
+        assert _check(OAUTH_ENV, _Wire(403))[:2] == ("refused", 403)
+        assert _check(OAUTH_ENV, _Wire(429))[:2] == ("healthy", 429)
+        assert _check(OAUTH_ENV, _Wire(exc=TimeoutError()))[:2] == ("unknown", None)
+
+
+class TestOneRefusalIsAskedAgain:
+    """The console renews the Claude token chain about every eight hours and
+    revokes the previous access token as it does (DRE-5856), so one 401 can
+    be a renewal in flight. The house answer (`bureau_read`, DRE-9250): ask
+    once more, at once — only a second refusal is a refusal."""
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_two_refusals_are_refused_after_exactly_two_asks(self, status):
+        wire = _Wire(status, status)
+        assert _probe(OAUTH_ENV, wire) == "refused"
+        assert len(wire.requests) == 2
+
+    @pytest.mark.parametrize("second,answer", [(200, "healthy"), (429, "healthy"),
+                                               (302, "unknown")])
+    def test_a_refusal_then_another_answer_is_that_answer(self, second, answer):
+        wire = _Wire(401, second)
+        assert _check(OAUTH_ENV, wire)[:2] == (answer, second)
+        assert len(wire.requests) == 2
+
+    def test_a_refusal_then_a_network_error_is_unknown_and_holds_nothing(self):
+        wire = _Wire(401, urllib.error.URLError("reset"))
+        answer = _check(OAUTH_ENV, wire)
+        assert answer.answer == "unknown"
+        assert "network error" in answer.reason
+        assert len(wire.requests) == 2
+
+    def test_the_second_answer_says_the_first_was_refused(self):
+        reason = _check(OAUTH_ENV, _Wire(401, 302)).reason
+        assert "HTTP 401" in reason and "HTTP 302" in reason
+
+
+class TestTheVendorsReasonIsKept:
+    """Capture the error body, not the status: the operator reading a hold
+    learns what Anthropic said, never just `(HTTP 401)`."""
+
+    @pytest.mark.parametrize("body,kind,words", [
+        (REVOKED, "revoked", "OAuth access token has been revoked"),
+        (EXPIRED, "expired", "OAuth token has expired"),
+        (INVALID, "invalid", "Invalid bearer token"),
+        (b"<html>gateway said no</html>", "unrecognized", "<html>gateway said no</html>"),
+    ])
+    def test_a_refusal_names_its_kind_and_anthropics_words(self, body, kind, words):
+        answer = _check(OAUTH_ENV, _Wire(401, body=body))
+        assert answer.answer == "refused"
+        assert answer.reason == f'{kind}: Anthropic said "{words}"'
+
+    def test_an_empty_body_still_names_a_kind(self):
+        answer = _check(OAUTH_ENV, _Wire(401, body=b""))
+        assert answer.reason == "unrecognized: Anthropic said nothing"
+
+    def test_the_words_are_one_short_line(self):
+        long = _error_body("revoked\n" + "x" * 500)
+        reason = _check(OAUTH_ENV, _Wire(401, body=long)).reason
+        assert "\n" not in reason
+        assert len(reason) <= len('revoked: Anthropic said ""') + sign_in_health.FIRST_WORDS
+
+    def test_the_token_is_never_repeated(self):
+        body = _error_body(f"token {TOKEN} has been revoked")
+        reason = _check(OAUTH_ENV, _Wire(401, body=body)).reason
+        assert TOKEN not in reason
+        assert "revoked" in reason
+
+
+class TestUnknownSaysWhy:
+    """`unknown` renders no token, a timeout, a 302 and a 404 differently
+    (standards/console-honesty.md rule 2): nothing sent is not an answer."""
+
+    def test_no_token(self):
+        assert _check({}, _Wire(200)).reason == "no sign-in token to probe"
+
+    @pytest.mark.parametrize("exc", [urllib.error.URLError("reset"),
+                                     TimeoutError("timed out"), OSError("unreachable")])
+    def test_a_network_error(self, exc):
+        assert _check(OAUTH_ENV, _Wire(exc=exc)).reason.startswith("network error")
+
+    def test_another_status(self):
+        assert _check(OAUTH_ENV, _Wire(302)).reason == "HTTP 302"
+
+    def test_a_gone_model(self):
+        reason = _check(OAUTH_ENV, _Wire(404)).reason
+        assert reason.startswith("HTTP 404") and sign_in_health.PROBE_MODEL in reason
+
+    def test_a_broken_probe_is_not_a_timeout(self):
+        """A bug in the probe is not a network fault and must not read as one
+        forever: the exception's type is named."""
+        reason = _check(OAUTH_ENV, _Wire(exc=ValueError("bad"))).reason
+        assert reason.startswith("probe error: ValueError")
+        assert not reason.startswith("network error")
+
+    def test_healthy_carries_no_reason(self):
+        assert _check(OAUTH_ENV, _Wire(429)).reason == ""
 
 
 class TestTheRequest:
@@ -189,15 +300,23 @@ class TestTheProbeModel:
 
 
 class TestTheLines:
-    def test_the_held_line(self):
-        assert sign_in_health.held_line(SLUG, 401) == (
-            "sign-in-hold: bureau-pipeline — Claude sign-in refused (HTTP 401) "
+    def test_the_held_line_names_anthropics_reason(self):
+        assert sign_in_health.held_line(
+            SLUG, 401, 'revoked: Anthropic said "OAuth access token has been revoked"'
+        ) == (
+            "sign-in-hold: bureau-pipeline — Claude sign-in refused (HTTP 401, "
+            'revoked: Anthropic said "OAuth access token has been revoked") '
             "— no build promoted this pass")
 
-    @pytest.mark.parametrize("answer", ["healthy", "unknown"])
-    def test_the_none_line(self, answer):
-        assert sign_in_health.none_line(SLUG, answer) == (
-            f"sign-in-hold: bureau-pipeline — none ({answer})")
+    def test_the_none_line_when_healthy(self):
+        assert sign_in_health.none_line(SLUG, "healthy", "") == (
+            "sign-in-hold: bureau-pipeline — none (healthy)")
+
+    @pytest.mark.parametrize("why", ["no sign-in token to probe", "network error: URLError",
+                                     "HTTP 302"])
+    def test_the_none_line_says_why_it_is_unknown(self, why):
+        assert sign_in_health.none_line(SLUG, "unknown", why) == (
+            f"sign-in-hold: bureau-pipeline — none (unknown: {why})")
 
     def test_the_not_probed_line(self):
         assert sign_in_health.not_probed_line(SLUG) == (
@@ -205,6 +324,13 @@ class TestTheLines:
 
     def test_the_tag(self):
         assert sign_in_health.TAG == "sign-in-hold:"
+
+    def test_the_hold_is_a_held_tag_of_the_stall_clock(self):
+        """Declared where the clock's tags live: counted for the idle-board
+        alarm, never clocked per card."""
+        assert sign_in_health.HOLD_TAG == "sign-in-refused"
+        assert sign_in_health.HOLD_TAG in promotion_stall.HELD_TAGS
+        assert not promotion_stall.clocked(sign_in_health.HOLD_TAG)
 
 
 # --------------------------------------------------------------------------
@@ -220,7 +346,10 @@ OPERATOR = routing_verdict.verdict_comment("OPERATOR", "it is a deploy, not a di
 
 
 def _card(identifier, verdict, *, title="Build the thing",
-          labels=("repo:bureau-pipeline", "agent:engineer")):
+          labels=("repo:bureau-pipeline", "agent:engineer"), verdict_at=None):
+    comment = {"body": verdict}
+    if verdict_at is not None:
+        comment["createdAt"] = verdict_at
     return {
         "id": f"uuid-{identifier}",
         "identifier": identifier,
@@ -229,7 +358,7 @@ def _card(identifier, verdict, *, title="Build the thing",
         "createdAt": CREATED,
         "parent": {"identifier": EPIC, "state": {"name": "In Progress"}},
         "labels": {"nodes": [{"name": n} for n in labels]},
-        "comments": {"nodes": [{"body": verdict}]},
+        "comments": {"nodes": [comment]},
         "inverseRelations": {"nodes": []},
     }
 
@@ -252,20 +381,26 @@ def _proof():
                  labels=("repo:bureau-pipeline", "agent:ops"))
 
 
+REVOKED_WHY = 'revoked: Anthropic said "OAuth access token has been revoked"'
+
+
 class _Probe:
     """`sign_in_health.check` stood in for, counting its calls. `answer` None
     means a probe that must never be asked: calling it fails the test."""
 
-    def __init__(self, answer: str | None, status: int | None = None):
+    def __init__(self, answer: str | None, status: int | None = None,
+                 reason: str | None = None):
         self.answer = answer
         self.status = status
+        self.reason = (reason if reason is not None
+                       else REVOKED_WHY if answer == "refused" else "")
         self.calls = 0
 
     def __call__(self, env):
         self.calls += 1
         if self.answer is None:
             raise AssertionError("the sign-in probe was called on a pass with no build")
-        return self.answer, self.status
+        return sign_in_health.Answer(self.answer, self.status, self.reason)
 
 
 class _Board:
@@ -328,8 +463,15 @@ def _sign_in_lines(out: str) -> list[str]:
 @pytest.fixture(autouse=True)
 def _clear_write_failures():
     reconcile._write_failures.clear()
+    reconcile._stale_defects.clear()
     yield
     reconcile._write_failures.clear()
+    reconcile._stale_defects.clear()
+
+
+def _held_summaries(out: str) -> list[str]:
+    return [line for line in out.splitlines()
+            if line.startswith("promotion:") and "sign-in is refused" in line]
 
 
 class TestARefusedPassHoldsEveryBuild:
@@ -341,12 +483,44 @@ class TestARefusedPassHoldsEveryBuild:
         assert probe.calls == 1
         out = capsys.readouterr().out
         assert _sign_in_lines(out) == [
-            "sign-in-hold: bureau-pipeline — Claude sign-in refused (HTTP 401) "
-            "— no build promoted this pass"]
-        # And each held card is named in the log, as every exit is (DRE-2918).
-        for ident in ("DRE-9341", "DRE-9342"):
-            assert any(line.startswith(f"promotion: {ident} is held")
-                       and "sign-in is refused" in line for line in out.splitlines())
+            "sign-in-hold: bureau-pipeline — Claude sign-in refused (HTTP 401, "
+            f"{REVOKED_WHY}) — no build promoted this pass"]
+
+    def test_the_held_cards_are_said_in_one_line_not_one_per_card(self, capsys):
+        """An exit that holds every remaining card speaks ONCE (DRE-2918, as
+        the WIP budget's does): the count and the lowest-numbered card."""
+        board = _Board(_fleet("DRE-9343"), _fleet("DRE-9341"), _fleet("DRE-9342"))
+        board.promote(_Probe("refused", 401))
+        out = capsys.readouterr().out
+        summaries = _held_summaries(out)
+        assert len(summaries) == 1, summaries
+        assert "3 build(s) held" in summaries[0]
+        assert "lowest-numbered DRE-9341" in summaries[0]
+        for ident in ("DRE-9341", "DRE-9342", "DRE-9343"):
+            assert not any(line.startswith(f"promotion: {ident} ")
+                           for line in out.splitlines()), ident
+
+    def test_a_refused_pass_on_an_idle_board_raises_the_idle_board_alarm(self, capsys):
+        """A refused sign-in does not come back by itself — a person has to
+        reconnect it — so the hold is counted where "nothing is moving and a
+        person must act" is said, and is never clocked per card."""
+        board = _Board(_fleet("DRE-9341"), _fleet("DRE-9342"))
+        board.promote(_Probe("refused", 401), active_count=0)
+        idle = [line for line in capsys.readouterr().out.splitlines()
+                if line.startswith(promotion_stall.IDLE_LINE_OPENER)]
+        assert len(idle) == 1, idle
+        assert "2 cards" in idle[0] and "lowest DRE-9341" in idle[0]
+        # Untouched on the board: no stall receipt, and no red entry for an
+        # undated hold.
+        assert [b for _, b in board.posted if promotion_stall.STALL_MARK in b] == []
+        assert board.posted == []
+        assert reconcile._stale_defects == []
+
+    def test_a_healthy_pass_raises_no_alarm(self, capsys):
+        board = _Board(_fleet("DRE-9341"))
+        board.promote(_Probe("healthy", 429), active_count=0)
+        assert not any(line.startswith(promotion_stall.IDLE_LINE_OPENER)
+                       for line in capsys.readouterr().out.splitlines())
 
     def test_a_held_fleet_card_is_left_untouched(self):
         board = _Board(_fleet("DRE-9341"))
@@ -384,12 +558,15 @@ class TestARefusedPassHoldsEveryBuild:
 
 
 class TestAWorkingOrUnknownSignInHoldsNothing:
-    @pytest.mark.parametrize("answer,status", [("healthy", 429), ("unknown", None),
-                                               ("unknown", 404)])
-    def test_every_card_promotes_as_today(self, answer, status, capsys):
+    @pytest.mark.parametrize("answer,status,why,said", [
+        ("healthy", 429, "", "healthy"),
+        ("unknown", None, "network error: URLError", "unknown: network error: URLError"),
+        ("unknown", 404, "HTTP 404", "unknown: HTTP 404"),
+    ])
+    def test_every_card_promotes_as_today(self, answer, status, why, said, capsys):
         board = _Board(_fleet("DRE-9341"), _operator(), _workbench(), _proof(),
                        _fleet("DRE-9342"))
-        probe = _Probe(answer, status)
+        probe = _Probe(answer, status, why)
         assert board.promote(probe) == 5
         assert board.moved("DRE-9341") == board.moved("DRE-9342") == ["In Progress"]
         hand_work = routing_verdict.destination("OPERATOR")
@@ -397,7 +574,45 @@ class TestAWorkingOrUnknownSignInHoldsNothing:
             assert board.moved(ident) == [hand_work]
         assert probe.calls == 1
         assert _sign_in_lines(capsys.readouterr().out) == [
-            f"sign-in-hold: bureau-pipeline — none ({answer})"]
+            f"sign-in-hold: bureau-pipeline — none ({said})"]
+
+
+class TestAHeldCardBuysNoLinearRead:
+    """The stale-verdict gate is the one gate that buys a read per card — the
+    lane history, on the quota every sweep shares. Once the sign-in is known
+    refused, every later FLEET card is held BEFORE it, so a refused pass pays
+    that read once, for the card the probe was asked at."""
+
+    VERDICT_AT = "2026-07-15T00:00:00.000Z"
+
+    def _board(self):
+        return _Board(*(_card(i, FLEET, verdict_at=self.VERDICT_AT)
+                        for i in ("DRE-9341", "DRE-9342", "DRE-9343")))
+
+    def _promote(self, board, probe):
+        calls = []
+
+        def lane_moves(identifier, **kw):
+            calls.append(identifier)
+            return []
+
+        with patch.object(reconcile.routing_verdict, "lane_moves", side_effect=lane_moves):
+            promoted = board.promote(probe)
+        return promoted, calls
+
+    def test_a_healthy_pass_reads_every_cards_history(self):
+        """The fixture reaches the gate: without a hold, each card pays."""
+        promoted, calls = self._promote(self._board(), _Probe("healthy", 200))
+        assert promoted == 3
+        assert calls == ["DRE-9341", "DRE-9342", "DRE-9343"]
+
+    def test_a_refused_pass_reads_only_the_first(self):
+        board = self._board()
+        probe = _Probe("refused", 401)
+        promoted, calls = self._promote(board, probe)
+        assert promoted == 0 and board.moves == []
+        assert calls == ["DRE-9341"]
+        assert probe.calls == 1
 
 
 class TestAPassWithNoBuildNeverProbes:
@@ -488,3 +703,19 @@ class TestTheProofReachRow:
         assert row["printed_by"] == "scripts/sign_in_health.py"
         assert row["constant"] == "TAG"
         assert "every full reconcile pass" in row["when"]
+
+    def test_the_row_says_an_idle_pass_prints_none_of_it(self):
+        """`sweep_idle()` skips promotion before `promote_ready` runs, so an
+        idle pass prints only its `idle:` line — a proof run must not hunt
+        for a line that was never printed."""
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
+        row = next(e for e in doc["log_lines"] if e["tag"] == "sign-in-hold:")
+        assert "reaches the promotion phase" in row["when"]
+        assert "idle pass" in row["when"]
+
+    def test_the_row_spells_the_lines_as_printed(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
+        row = next(e for e in doc["log_lines"] if e["tag"] == "sign-in-hold:")
+        assert "none (unknown: no sign-in token to probe)" in row["when"]
+        assert "none (unknown)" not in row["when"]
+        assert "promotion: idle board" in row["when"]
