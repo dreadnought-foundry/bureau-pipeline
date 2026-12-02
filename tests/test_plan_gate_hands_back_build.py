@@ -122,7 +122,8 @@ class _Response:
 
 class FakeLinear:
     """The card as it is now. `fail` names the reads that error: `card` (the
-    guard's hand-back read of the card), `thread` (the comment thread),
+    guard's hand-back read of the card and its whole thread, one read of the
+    door's Linear copy since DRE-9311), `thread` (every comment-thread read),
     `history` (the lane history)."""
 
     def __init__(self, *, lane="In Progress", children=0, comments=(),
@@ -172,9 +173,12 @@ class FakeLinear:
                 {"createdAt": "2026-10-18T16:30:00.000Z", "toState": {"name": "Queued"}},
             ]}}}}
         if "number: {in: $numbers}" in q:
-            # The comment thread, through the read door's Linear copy (DRE-9310).
+            # The comment thread, through the read door's Linear copy (DRE-9310),
+            # and the hand-back's card with every comment (DRE-9311).
             if "thread" in self.fail:
                 return {"errors": [{"message": "thread unreadable"}]}
+            if "card" in self.fail and "comments(first: 100)" in q:
+                return {"errors": [{"message": "card unreadable"}]}
             return {"data": {"issues": {"nodes": [self._issue()]}}}
         if "comments(" in q and "description" not in q:
             if "thread" in self.fail:

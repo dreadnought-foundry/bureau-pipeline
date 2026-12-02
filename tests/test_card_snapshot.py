@@ -74,18 +74,20 @@ def _point(monkeypatch, door, issuer, **kw):
 
 def _linear_issue(ident="DRE-7", *, description=DESIGN, labels=("ux",), bodies=THREAD,
                   updated="2026-10-02T19:00:00.000Z", has_next=False):
-    """Linear's answer to the one union read: comments NEWEST first, as the
-    `first:` window arrives (linear_ops' DRE-3250 note)."""
+    """Linear's answer to the one union read — the read door's Linear copy,
+    `door_reads.linear_cards` (DRE-9311), so the card's node in
+    `issues.nodes`: comments NEWEST first, as the `first:` window arrives
+    (linear_ops' DRE-3250 note)."""
     # The same stamps `bureau_read_fakes.card` gives the door's copy, so an
     # unchanged thread compares equal in the shadow tests.
     nodes = [{"body": b, "createdAt": f"2026-09-0{1 + i % 9}T00:00:{i % 60:02d}.000Z",
               "user": {"id": "fleet-user"}} for i, b in enumerate(bodies)]
-    return {"issue": {
+    return {"issues": {"nodes": [{
         "identifier": ident, "updatedAt": updated, "description": description,
         "labels": {"nodes": [{"name": n} for n in labels]},
         "comments": {"pageInfo": {"hasNextPage": has_next, "endCursor": None},
                      "nodes": list(reversed(nodes))},
-    }}
+    }]}}
 
 
 class FakeLinear:
@@ -122,10 +124,12 @@ def test_off_reads_linear_once_and_never_the_door(monkeypatch):
         assert door.requests == [] and issuer.requests == []
     assert len(linear.calls) == 1
     query, variables = linear.calls[0]
-    assert variables == {"id": "DRE-7"}
-    # The union: what `linear_ops.py description` asked, what verify_scope
-    # asked, and the SAME comment window `dump-comments` asked (one literal).
-    for field in ("description", "labels { nodes { name } }", linear_ops.COMMENT_WINDOW_GQL):
+    assert variables == {"numbers": [7]}
+    # The union, through the read door's Linear copy (DRE-9311): what
+    # `linear_ops.py description` asked, what verify_scope asked, and the SAME
+    # comment window `dump-comments` asked (one literal).
+    for field in ("number: {in: $numbers}", "description", "labels { nodes { name } }",
+                  linear_ops.COMMENT_WINDOW_GQL):
         assert field in query
     assert snap["source"] == "linear"
     assert snap["description"] == DESIGN
@@ -177,7 +181,7 @@ def test_a_linear_failure_writes_no_snapshot_and_removes_a_stale_one(tmp_path, c
 
 def test_a_card_linear_does_not_hold_writes_no_snapshot(tmp_path):
     path = tmp_path / "card.json"
-    linear = FakeLinear({"issue": None})
+    linear = FakeLinear({"issues": {"nodes": []}})
     with mock.patch.object(linear_ops, "gql", side_effect=linear.gql):
         assert card_snapshot.main(["take", "DRE-7", str(path)]) == 1
     assert not path.exists()

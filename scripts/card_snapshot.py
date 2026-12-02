@@ -16,10 +16,10 @@ step reads that file.
   missing the heartbeat fails the model separation closed where Linear would
   have found it.
 * Anything else — `off` (the default), a door that cannot give the whole
-  answer, a closed door, any error — ONE Linear read: the description, the
-  labels and the same fifty-newest comment window `dump-comments` read
-  (`linear_ops.COMMENT_WINDOW_GQL`, the one literal). That is the two reads
-  this replaces, in one request.
+  answer, a closed door, any error — ONE Linear read, through the door's
+  Linear copy (`door_reads.linear_cards`, DRE-9311): the description, the
+  labels and the same fifty-newest comment window `dump-comments` read. That
+  is the two reads this replaces, in one request.
 * A `pull_request` run asks the door for its own card — the one its head
   branch names, a read the door serves such a run (agent-bureau
   DRE-8807, `bureau_read.own_card`, DRE-8812). Nearly every review and verify
@@ -70,14 +70,6 @@ import bureau_read  # noqa: E402
 COMMENT_WINDOW = 50  # linear_ops.COMMENT_WINDOW — the shadow compares like with like
 
 
-def _linear_query() -> str:
-    import linear_ops
-
-    return ("query($id: String!) { issue(id: $id) {"
-            " identifier updatedAt description labels { nodes { name } }"
-            f" {linear_ops.COMMENT_WINDOW_GQL} }} }}")
-
-
 def _snapshot(node: dict, source: str) -> dict:
     """The facts the readers use, out of a Linear-shaped node. Comments arrive
     NEWEST first from both Linear and the door; reversed ONCE, here."""
@@ -93,11 +85,14 @@ def _snapshot(node: dict, source: str) -> dict:
 
 
 def _from_linear(identifier: str) -> dict | None:
-    """The one Linear read: the node, or None when Linear holds no such card.
-    Raises whatever `linear_ops.gql` raises."""
-    import linear_ops
+    """The one Linear read, through the door's Linear copy,
+    `door_reads.linear_cards` (DRE-9311), with the fifty-newest window: the
+    node, or None when Linear holds no such card. Raises whatever
+    `linear_ops.gql` raises."""
+    import door_reads
 
-    return (linear_ops.gql(_linear_query(), {"id": identifier}) or {}).get("issue")
+    found = door_reads.linear_cards([identifier], comments=COMMENT_WINDOW)
+    return found[0] if found else None
 
 
 def _door(identifier: str) -> bureau_read.DoorRead:

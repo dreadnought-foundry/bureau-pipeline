@@ -106,9 +106,11 @@ EPICS_IN_FLIGHT = [
 # records depending on the flag, exactly like the real client.
 #
 # It is also IMPORTED, not only executed: `review_rerun.py dispatch` reads the
-# epic through `linear_ops.gql` before it asks for the run (DRE-3289), so the
-# stub has to survive `import linear_ops` — which means the command switch sits
-# behind `__main__` and `gql` answers `plan_run.CARD_QUERY` the way Linear does.
+# epic before it asks for the run (DRE-3289), through the read door's Linear
+# copy since DRE-9311 (`DOOR_READS_STUB`, which reads through `linear_ops.gql`),
+# so the stub has to survive `import linear_ops` — which means the command
+# switch sits behind `__main__` and `gql` answers the copy's read by number the
+# way Linear does.
 LINEAR_STUB = '''#!/usr/bin/env python3
 import json, os, sys
 
@@ -133,17 +135,17 @@ def log(line):
 
 
 def gql(query, variables=None):
-    """The one read `plan_run.CARD_QUERY` makes — an epic, with the planner
-    label that decides the dispatch event."""
+    """The one read the dispatch makes, by number (`door_reads.linear_cards`)
+    — an epic, with the planner label that decides the dispatch event."""
     log("gql " + json.dumps(variables or {}, sort_keys=True))
-    return {"issue": {
+    return {"issues": {"nodes": [{
         "id": "uuid-" + EPIC,
         "identifier": EPIC,
         "title": "Two critics",
         "description": "the approved plan",
         "labels": {"nodes": [{"name": "agent:planner"}, {"name": "repo:bureau-pipeline"}]},
         "children": {"nodes": [{"identifier": "DRE-9001"}]},
-    }}
+    }]}}
 
 
 # The proof check stamps the proof card through `routing_verdict.stamp_card`
@@ -234,6 +236,25 @@ def main():
 
 if __name__ == "__main__":
     main()
+'''
+
+# The read door's reads, as `review_rerun.py dispatch` makes them (DRE-9311).
+# The real module reads `linear_ops`' own constants at import, which the stub
+# above does not carry; the door is off in these walks (`BUREAU_READ` unset),
+# so the door-first read is its Linear copy, and the copy is the stub's `gql`,
+# asked by number as `door_reads.linear_cards` asks Linear.
+DOOR_READS_STUB = '''#!/usr/bin/env python3
+import linear_ops
+
+
+def linear_cards(ids, **_kw):
+    numbers = [int(str(i).split("-")[1]) for i in ids]
+    data = linear_ops.gql("query($numbers: [Float!]) { issues }", {"numbers": numbers})
+    return list(((data or {}).get("issues") or {}).get("nodes") or [])
+
+
+def cards(ids, **_kw):
+    return linear_cards(ids)
 '''
 
 # The epic cap (DRE-5136): the route step asks `epic_cap.py decide` where it
@@ -397,6 +418,7 @@ class CriticWalk(unittest.TestCase):
         for name in ("plan_critic.py", "design_parity.py", "plan_footprint.py",
                      "checkbox_marks.py", "execution_result.py",
                      "review_rerun.py", "plan_run.py", "sanitize_untrusted.py",
+                     "bureau_read.py",
                      "plan_seam_gate.py", "console_escalation.py",
                      "send_back_class.py", "lane_contract.py"):
             shutil.copy(os.path.join(SCRIPTS, name),
@@ -405,6 +427,7 @@ class CriticWalk(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, "config", "lane-contract.json"),
                     os.path.join(self.pipeline, "config", "lane-contract.json"))
         self._stub("linear_ops.py", LINEAR_STUB)
+        self._stub("door_reads.py", DOOR_READS_STUB)
         self._stub("hold.py", HOLD_STUB)
         self._stub("reconcile.py", RECONCILE_STUB)
         self._stub("epic_cap.py", EPIC_CAP_STUB)
@@ -2302,6 +2325,7 @@ class ReviewReplanArtifactWalk(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, "agents.yaml"),
                     os.path.join(self.pipeline, "agents.yaml"))
         self._stub("linear_ops.py", LINEAR_STUB)
+        self._stub("door_reads.py", DOOR_READS_STUB)
         self._stub("hold.py", HOLD_STUB)
         self._stub("reconcile.py", RECONCILE_STUB)
         self._stub("epic_cap.py", EPIC_CAP_STUB)

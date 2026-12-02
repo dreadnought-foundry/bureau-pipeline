@@ -508,7 +508,7 @@ class TheReReadIsAPlanningDispatch(unittest.TestCase):
     def _dispatch(self, returncode=0):
         gh = _Gh(returncode)
         with mock.patch.object(linear_ops, "gql",
-                               return_value={"issue": ONE_OFF_CARD}), \
+                               return_value={"issues": {"nodes": [ONE_OFF_CARD]}}), \
                 mock.patch.object(plan_run.subprocess, "run", gh), \
                 mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}):
             rc = rr.main(["dispatch", "--epic", CARD, "--repo", "o/n",
@@ -539,7 +539,7 @@ class TheReReadIsAPlanningDispatch(unittest.TestCase):
     def test_the_activate_default_is_unchanged(self):
         gh = _Gh()
         with mock.patch.object(linear_ops, "gql",
-                               return_value={"issue": ONE_OFF_CARD}), \
+                               return_value={"issues": {"nodes": [ONE_OFF_CARD]}}), \
                 mock.patch.object(plan_run.subprocess, "run", gh):
             rr.main(["dispatch", "--epic", CARD, "--repo", "o/n",
                      "--reason", rr.REASON_RE_REVIEW])

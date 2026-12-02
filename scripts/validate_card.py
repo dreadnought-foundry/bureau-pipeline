@@ -817,15 +817,26 @@ def _fetch_card(linear_ops, identifier: str) -> dict:
     and whether it has children.
 
     The card's Linear project is no longer read (DRE-2874): it was fetched for
-    the project-name-prefix fallback and nothing else."""
-    data = linear_ops.gql(
-        """query($id: String!) { issue(id: $id) {
-             title description
-             labels { nodes { name } }
-             children { nodes { id } } } }""",
-        {"id": identifier},
-    )
-    return _card_from(data["issue"])
+    the project-name-prefix fallback and nothing else.
+
+    Off the read door first (DRE-9311), at the step's own
+    `BUREAU_READ_CARD_MAX_AGE` and held to the card's floor, so the planner's
+    own writes are never read stale; else the door's Linear copy,
+    `door_reads.linear_cards`. A `linear-hold` reads the copy too, as
+    `card_via_door` does: the gate has no phase to skip. A card neither
+    returns raises, as Linear's own read did."""
+    import bureau_read
+    import door_reads
+
+    try:
+        found = door_reads.cards([identifier], max_age=None, comments=1, lops=linear_ops)
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
+              "the gate has no phase to skip", file=sys.stderr)
+        found = door_reads.linear_cards([identifier], comments=1, lops=linear_ops)
+    if not found:
+        raise LookupError(f"{identifier}: Linear returned no such card")
+    return _card_from(found[0])
 
 
 def _card_from(issue: dict) -> dict:

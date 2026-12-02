@@ -57,7 +57,7 @@ EPIC_LABELS = [{"name": "agent:planner"}, {"name": "repo:agent-bureau"}]
 
 
 def _record(ident: str, labels: list) -> dict:
-    """A card as `plan_run.CARD_QUERY` returns it."""
+    """A card as the dispatch reads it (`door_reads.linear_cards`, DRE-9311)."""
     return {
         "id": f"uuid-{ident}",
         "identifier": ident,
@@ -118,7 +118,8 @@ def test_reconcile_redispatch_of_a_planner_labelled_card_fires_a_build(monkeypat
 
 def _review_rerun(record: dict) -> FakeDispatch:
     with _fake_dispatch() as fake, \
-            mock.patch.object(linear_ops, "gql", return_value={"issue": record}), \
+            mock.patch.object(linear_ops, "gql",
+                              return_value={"issues": {"nodes": [record]}}), \
             mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "777"}), \
             contextlib.redirect_stdout(io.StringIO()):
         rc = review_rerun.main(["dispatch", "--epic", record["identifier"],

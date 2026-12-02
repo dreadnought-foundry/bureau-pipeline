@@ -592,17 +592,20 @@ class TheDispatchSubcommand(unittest.TestCase):
     def _dispatch(self, returncode=0, stderr=""):
         gh = _FiredDispatch(returncode, stderr)
         with mock.patch.object(linear_ops, "gql",
-                               return_value={"issue": CARD}) as gql, \
+                               return_value={"issues": {"nodes": [CARD]}}) as gql, \
                 mock.patch.object(plan_run.subprocess, "run", gh):
             rc = rr.main(["dispatch", "--epic", EPIC, "--repo", "o/n",
                           "--reason", rr.REASON_RE_REVIEW])
         return rc, gh, gql
 
-    def test_it_reads_the_card_with_plan_runs_own_query(self):
+    def test_it_reads_the_card_through_the_read_doors_linear_copy(self):
+        """DRE-9311: with the door off, the card is `door_reads.linear_cards`'
+        one read, by the card's number."""
         rc, gh, gql = self._dispatch()
         self.assertEqual(rc, 0)
-        self.assertEqual(gql.call_args[0][0], plan_run.CARD_QUERY)
-        self.assertEqual(gql.call_args[0][1], {"id": EPIC})
+        [call] = gql.call_args_list
+        self.assertIn("number: {in: $numbers}", " ".join(call[0][0].split()))
+        self.assertEqual(call[0][1], {"numbers": [3164]})
 
     def test_it_asks_for_the_activate_route_with_the_reason(self):
         _rc, gh, _gql = self._dispatch()
@@ -615,7 +618,7 @@ class TheDispatchSubcommand(unittest.TestCase):
 
     def _dispatch_with(self, *extra, returncode=0, stderr=""):
         gh = _FiredDispatch(returncode, stderr)
-        with mock.patch.object(linear_ops, "gql", return_value={"issue": CARD}), \
+        with mock.patch.object(linear_ops, "gql", return_value={"issues": {"nodes": [CARD]}}), \
                 mock.patch.object(plan_run.subprocess, "run", gh):
             rc = rr.main(["dispatch", "--epic", EPIC, "--repo", "o/n", *extra])
         return rc, gh

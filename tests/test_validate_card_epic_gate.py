@@ -26,6 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import door_reads  # noqa: E402,F401 — bound to the real linear_ops before a fake stands in (DRE-9311)
 import epic_todo_gate  # noqa: E402
 import planning_shape  # noqa: E402
 import validate_card  # noqa: E402
@@ -92,12 +93,18 @@ class FakeLinear:
                 {"fromState": {"name": frm}, "toState": {"name": to}}
                 for frm, to in self._history
             ]}}}
-        return {"issue": {
+        card = {
             "title": self._title,
             "description": self._description,
             "labels": {"nodes": [{"name": n} for n in self._labels]},
             "children": {"nodes": [{"id": i} for i in range(self._children)]},
-        }}
+        }
+        if "numbers" in (variables or {}):
+            # The gate's card read is the read door's Linear copy (DRE-9311):
+            # the card's node, carrying its identifier, in `issues.nodes`.
+            return {"issues": {"nodes": [
+                {"identifier": f"DRE-{variables['numbers'][0]}", **card}]}}
+        return {"issue": card}
 
     def comment_bodies(self, identifier):
         return list(self._comments) + [body for _, body in self.comments]

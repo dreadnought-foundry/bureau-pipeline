@@ -3,9 +3,10 @@
 `planning_route._read_returned_child` and `_read_epic_wait` are single-card
 reads the door's `/cards` answers. With the door on and FRESH they ask it
 first — the card, and its parent when it has one; the epic with its relations
-— and answer exactly what today's `_FAMILY_QUERY` and `_WAIT_QUERY` answer
-over the same board. Any `None` from the door, and a relations page the door
-says it did not serve whole, reads Linear as today.
+— and answer exactly what their Linear reads answer over the same board. Any
+`None` from the door, and a relations page the door says it did not serve
+whole, reads Linear through the door's Linear copy, `door_reads.linear_cards`
+(DRE-9311): the card and then its parent, and the epic with its relations.
 
 No test reaches Linear or the console: Linear is `LinearStub`, a urlopen
 stand-in answering api.linear.app from the same `WORLD` the fake door
@@ -87,10 +88,6 @@ class _Resp:
         return False
 
 
-def _children(node: dict) -> dict:
-    return {"nodes": [{"id": k["id"]} for k in (node["children"]["nodes"])[:1]]}
-
-
 class LinearStub:
     """api.linear.app, answered from WORLD by what each request asks. Every
     other URL — the runner's OIDC endpoint — goes to the real urlopen."""
@@ -116,16 +113,6 @@ class LinearStub:
 
     def answer(self, query: str, ident: str) -> dict:
         node = WORLD[ident]
-        if query == planning_route._FAMILY_QUERY:
-            parent = None
-            if node["parent"]:
-                up = WORLD[node["parent"]["identifier"]]
-                parent = {"identifier": up["identifier"], "title": up["title"],
-                          "children": _children(up)}
-            return {"issue": {"children": _children(node), "parent": parent}}
-        if query == planning_route._WAIT_QUERY:
-            return {"issue": {"identifier": ident, "children": _children(node),
-                              "inverseRelations": node["inverseRelations"]}}
         if "history(" in query:
             return {"issue": {"history": {"nodes": []}}}
         if "comments(" in query:
@@ -135,10 +122,14 @@ class LinearStub:
                                                          "parent")}}
         raise AssertionError(f"an unstubbed Linear read: {' '.join(query.split())[:80]!r}")
 
-    def card_reads(self) -> list[str]:
-        """The two reads this card moves to the door."""
+    def copy_reads(self, *, relations: bool = False) -> list[str]:
+        """The reads this card moved onto the door's Linear copy (DRE-9311):
+        its cards read by number at one comment — the family's, or with
+        relations the epic's wait's. A thread read (`comment_bodies`) is the
+        copy at the comment window, and is not one of them."""
         return [q for q in self.sent
-                if q in (planning_route._FAMILY_QUERY, planning_route._WAIT_QUERY)]
+                if "number: {in: $numbers}" in q and "comments(first: 1)" in q
+                and ("inverseRelations" in q) is relations]
 
 
 DOOR_ENVS = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE", "BUREAU_PIPELINE_REF",
@@ -203,7 +194,7 @@ def fallback_lines(err: str) -> list[str]:
 
 def test_returned_child_off_the_door_answers_what_linear_answers(linear, monkeypatch):
     baseline = planning_route._read_returned_child(linear_ops, CHILD, RETURNED)
-    assert planning_route._FAMILY_QUERY in linear.sent, "the baseline is today's read"
+    assert len(linear.copy_reads()) == 2, "the baseline is the card and its parent off Linear"
     assert baseline.returned is True and baseline.parent == PARENT
     _fresh_pass()
     with door_up(monkeypatch) as door:
@@ -224,20 +215,20 @@ def test_a_card_with_no_parent_asks_the_door_once(door, linear):
     assert linear.sent == []
 
 
-def test_a_parent_the_door_cannot_answer_reads_the_family_query(door, linear):
+def test_a_parent_the_door_cannot_answer_reads_the_family_off_the_copy(door, linear):
     door.routes["/cards"] = lambda endpoint, query, _h: (
         door.unknown("stale") if query["ids"] == PARENT
         else (200, door.envelope([door._shaped(WORLD[query["ids"]], query)])))
     got = planning_route._read_returned_child(linear_ops, CHILD, RETURNED)
     assert got.returned is True and got.parent == PARENT
-    assert linear.card_reads() == [planning_route._FAMILY_QUERY]
+    assert len(linear.copy_reads()) == 2  # the card, and then its parent
 
 
-def test_a_card_the_door_cannot_answer_reads_the_family_query(door, linear):
+def test_a_card_the_door_cannot_answer_reads_the_family_off_the_copy(door, linear):
     door.routes["/cards"] = door.unknown("stale")
     got = planning_route._read_returned_child(linear_ops, CHILD, RETURNED)
     assert got.returned is True
-    assert linear.card_reads() == [planning_route._FAMILY_QUERY]
+    assert len(linear.copy_reads()) == 2  # the card, and then its parent
 
 
 # ── 2. the epic's wait ──────────────────────────────────────────────────────
@@ -248,7 +239,7 @@ def test_epic_wait_off_the_door_answers_what_linear_answers(linear, monkeypatch)
     Green Light one holds. The epic's own read goes to the door; what still
     reaches Linear is its lane history, which the door does not carry."""
     baseline = planning_route._read_epic_wait(linear_ops, EPIC)
-    assert planning_route._WAIT_QUERY in linear.sent, "the baseline is today's read"
+    assert len(linear.copy_reads(relations=True)) == 1, "the baseline is the copy's read"
     assert baseline.wait is True
     assert baseline.waits_on == f"{OPEN_BLOCKER} (Green Light)"
     _fresh_pass()
@@ -256,21 +247,21 @@ def test_epic_wait_off_the_door_answers_what_linear_answers(linear, monkeypatch)
         linear.sent.clear()
         served = planning_route._read_epic_wait(linear_ops, EPIC)
     assert served == baseline
-    assert linear.card_reads() == []
+    assert linear.copy_reads(relations=True) == []
     assert [q for q in linear.sent if "history(" not in q] == []
     assert {"ids": EPIC, "comments": "1", "relations": "1"} in _asked_cards(door)
 
 
-def test_a_relations_page_the_door_did_not_serve_whole_reads_the_wait_query(door, linear):
+def test_a_relations_page_the_door_did_not_serve_whole_reads_the_copy(door, linear):
     got = planning_route._read_epic_wait(linear_ops, PAGED_EPIC)
-    assert linear.card_reads() == [planning_route._WAIT_QUERY]
+    assert len(linear.copy_reads(relations=True)) == 1
     assert got.wait is False and "not read to the end" in got.reason
 
 
-def test_an_epic_the_door_cannot_answer_reads_the_wait_query(door, linear):
+def test_an_epic_the_door_cannot_answer_reads_the_copy(door, linear):
     door.routes["/cards"] = door.unknown("relations-stale")
     got = planning_route._read_epic_wait(linear_ops, EPIC)
-    assert linear.card_reads() == [planning_route._WAIT_QUERY]
+    assert len(linear.copy_reads(relations=True)) == 1
     assert got.wait is True
 
 
@@ -301,4 +292,5 @@ def test_with_the_door_off_nothing_is_asked_of_it(linear, monkeypatch):
         planning_route._read_epic_wait(linear_ops, EPIC)
         planning_route._read_returned_child(linear_ops, CHILD, RETURNED)
     assert not [q for q in _asked_cards(door) if q["ids"] in (EPIC, CHILD, PARENT)]
-    assert linear.card_reads() == [planning_route._WAIT_QUERY, planning_route._FAMILY_QUERY]
+    assert len(linear.copy_reads(relations=True)) == 1  # the epic's wait
+    assert len(linear.copy_reads()) == 2  # the child's family

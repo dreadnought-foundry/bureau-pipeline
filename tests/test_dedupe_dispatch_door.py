@@ -38,6 +38,7 @@ sys.path.insert(0, str(TESTS))
 
 import bureau_read  # noqa: E402
 import dedupe_dispatch  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import planning_shape  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
@@ -82,8 +83,9 @@ class _Resp:
 
 class LinearStub:
     """api.linear.app: `get_issue`'s read answers LINEAR_LANE and
-    LINEAR_LABELS; the hand-back's card read and the thread read answer
-    WORLD's card as Linear selects it."""
+    LINEAR_LABELS; the read door's Linear copy — the hand-back's card and its
+    whole thread, and the thread read — answers WORLD's card as Linear
+    selects it."""
 
     def __init__(self):
         self.sent: list[str] = []
@@ -113,11 +115,6 @@ class LinearStub:
                 "state": {"id": "s", "name": LINEAR_LANE, "type": "started"},
                 "labels": {"nodes": [{"name": n} for n in LINEAR_LABELS]},
                 "children": {"nodes": []}, "project": None}}
-        if query == dedupe_dispatch._HAND_BACK_QUERY:
-            return {"issue": {
-                **{key: node[key] for key in ("id", "identifier", "title", "description",
-                                              "createdAt", "state", "labels", "comments")},
-                "children": {"nodes": []}}}
         if "comments(" in query:
             return {"viewer": {"id": "linear-viewer"}, "issue": {"comments": node["comments"]}}
         raise AssertionError(f"an unstubbed Linear read: {' '.join(query.split())[:80]!r}")
@@ -283,7 +280,7 @@ def _same_card(card: dict) -> dict:
 
 def test_the_one_off_card_off_the_door_is_the_card_linear_gives(linear, meta, monkeypatch):
     baseline = dedupe_dispatch._one_off_card(CARD)
-    assert dedupe_dispatch._HAND_BACK_QUERY in linear.sent, "the baseline is today's read"
+    assert _read_off_linear(linear), "the baseline is the door's Linear copy"
     assert baseline is not None
     linear_ops.reset_pass_cache()
     linear.sent.clear()
@@ -298,14 +295,13 @@ def test_the_one_off_card_off_the_door_is_the_card_linear_gives(linear, meta, mo
     assert meta.asked == ["4242"]
 
 
-def test_a_thread_the_door_cannot_vouch_for_makes_todays_reads(linear, meta, monkeypatch, capsys):
+def test_a_thread_the_door_cannot_vouch_for_reads_the_copy(linear, meta, monkeypatch, capsys):
     with door_up(monkeypatch) as door:
         door.incomplete_threads.add(CARD)
         got = dedupe_dispatch._one_off_card(CARD)
     assert got is not None and got["identifier"] == CARD
-    assert dedupe_dispatch._HAND_BACK_QUERY in linear.sent
-    assert [q for q in linear.sent if q != dedupe_dispatch._HAND_BACK_QUERY
-            and "comments(" in q], "the whole thread is read off Linear"
+    assert _read_off_linear(linear), "the card and its whole thread are read off Linear"
+    assert _same_card(got)["thread"] == THREAD
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards" in line and "reason=thread-incomplete" in line
     assert len(door.asked("/cards")) == 1
@@ -321,10 +317,11 @@ def test_a_door_card_with_a_child_is_not_a_one_off(linear, meta, monkeypatch):
 
 
 def _read_off_linear(linear: LinearStub) -> bool:
-    """Today's two hand-back reads: the card, and its whole thread."""
-    return (dedupe_dispatch._HAND_BACK_QUERY in linear.sent
-            and any(q != dedupe_dispatch._HAND_BACK_QUERY and "comments(" in q
-                    for q in linear.sent))
+    """The hand-back's one Linear read (DRE-9311): the door's Linear copy,
+    `door_reads.linear_cards`, the card and its whole thread in one request,
+    and nothing else."""
+    return (len(linear.sent) == 1 and "number: {in: $numbers}" in linear.sent[0]
+            and f"comments(first: {door_reads.PAGE})" in linear.sent[0])
 
 
 def test_a_door_older_than_the_dispatch_makes_the_hand_back_read_linear(

@@ -14,10 +14,11 @@ it (`load`):
     Linear request at all. Door first, with the same fallback rules as every
     other reader: an UNKNOWN, a closed or failing door, a card the door does
     not hold, or a comment thread the door cannot vouch for falls back to the
-    one Linear read below. Never half an answer.
-  * otherwise: ONE combined Linear read — the card, its newest comment window
-    (`linear_ops.COMMENT_WINDOW_GQL`, the window every one of those readers
-    took), who the key is, and the team's workflow states (so the In Progress
+    Linear read below. Never half an answer.
+  * otherwise: the card and its newest comment window off the door's Linear
+    copy (`door_reads.linear_cards`, the window every one of those readers
+    took; DRE-9311), who the key is (`linear_ops.viewer_id`, DRE-9172), and the
+    team's workflow states off the door, else their copy (so the In Progress
     move, a held card since BP-3, looks no lane up).
   * `shadow`: the door is read first, compared (`read-door-diff:`), and Linear's
     answer is the snapshot.
@@ -48,7 +49,7 @@ handed; keeping the two apart keeps each one's contract to its own readers.
 They share the door's rules and the one comment window.
 
 ONE DELIBERATE DIFFERENCE: on `linear-hold` BP-8 takes no snapshot (its steps
-degrade as on an unreadable card); this one makes its one Linear read. Here no
+degrade as on an unreadable card); this one reads the card from Linear. Here no
 snapshot would not spare the held bucket — every step would then read the card
 itself, eleven requests instead of one.
 """
@@ -72,18 +73,6 @@ import bureau_read  # noqa: E402
 ENV = "BUREAU_CARD_SNAPSHOT"
 SCHEMA = "agent-task-snapshot/1"
 
-#: The one combined Linear read. The comment window is THE window
-#: (`COMMENT_WINDOW_GQL`), so a step reading the snapshot sees exactly the
-#: fifty newest comments its own read would have.
-QUERY = """query($id: String!, $teamKey: String) { viewer { id }
-  issue(id: $id) {
-    id identifier title description updatedAt
-    team { id key } state { id name type }
-    labels { nodes { name } } children(first: 1) { nodes { id } }
-    %s }
-  workflowStates(filter: {team: {key: {eq: $teamKey}}}) { nodes { id name type } } }"""
-
-
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -94,23 +83,50 @@ def _door_mode() -> str:
     return bureau_read.mode()
 
 
+def _workflow_states() -> list[dict]:
+    """The team's lanes (`id name type`), off the door first, else its Linear
+    copy. `linear-hold` reads the copy too: here a skip spares the held
+    bucket nothing (the module's note)."""
+    import door_reads
+
+    try:
+        return door_reads.workflow_states()
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: workflow states unknown ({held.reason}) — read from Linear",
+              file=sys.stderr)
+        return door_reads.linear_workflow_states()
+
+
 def _from_linear(identifier: str) -> dict:
+    """The snapshot read from Linear, when the door gave none (DRE-9311): the
+    card and its newest comment window from the door's Linear copy,
+    `door_reads.linear_cards` — THE window, so a step reading the snapshot
+    sees exactly the fifty newest comments its own read would have. Who the
+    key is stays a Linear read of its own (`linear_ops.viewer_id`, DRE-9172):
+    authorship is judged against this process's key. The lane's id and type,
+    and the team's lanes a held card's move looks up, are the team's workflow
+    states (`door_reads.workflow_states`)."""
+    import door_reads
     import linear_ops
 
-    data = linear_ops.gql(QUERY % linear_ops.COMMENT_WINDOW_GQL,
-                          {"id": identifier, "teamKey": linear_ops._team_key(identifier)})
-    issue = data.get("issue")
+    found = door_reads.linear_cards([identifier], comments=linear_ops.COMMENT_WINDOW)
+    issue = found[0] if found else None
     if not isinstance(issue, dict) or not issue.get("identifier"):
         raise linear_ops.LinearError(f"{identifier}: no such card")
     comments = issue.pop("comments", None)
+    states = _workflow_states()
+    lane = str((issue.get("state") or {}).get("name") or "")
+    match = [s for s in states if str(s.get("name") or "").lower() == lane.lower()]
+    if len(match) == 1:
+        issue["state"] = {"id": match[0].get("id"), "name": lane, "type": match[0].get("type")}
     return {
         "schema": SCHEMA, "source": "linear", "taken_at": _now(),
         "identifier": str(issue["identifier"]).upper(),
         "issue": issue,
         "comments": linear_ops.window_nodes(comments),
         "comments_partial": linear_ops.window_is_partial(comments),
-        "viewer": ((data.get("viewer") or {}).get("id")),
-        "workflowStates": ((data.get("workflowStates") or {}).get("nodes")),
+        "viewer": linear_ops.viewer_id(),
+        "workflowStates": states,
     }
 
 
@@ -154,7 +170,7 @@ def take(identifier: str, out: str) -> dict | None:
     if mode in ("on", "shadow") and bureau_read.enabled():
         door, why = _from_door(identifier)
         if door is None:
-            print(f"read-door: {identifier} snapshot unknown ({why}) — one Linear read instead")
+            print(f"read-door: {identifier} snapshot unknown ({why}) — read from Linear instead")
     elif mode != "off":
         # A stopped door is never asked, so the client cannot name this
         # Linear read: it is named here (DRE-8796).

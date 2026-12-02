@@ -200,12 +200,15 @@ class TestEveryOtherCaseIsNot:
 # ===========================================================================
 def _family(parent_identifier=PARENT, *, title="[EPIC] bureau-pipeline: the work",
             own_children=False) -> dict:
-    parent = None
+    """The card and its parent, by identifier, as the read door's Linear copy
+    answers each (`door_reads.linear_cards`, DRE-9311)."""
+    nodes = {CARD: {"identifier": CARD,
+                    "children": {"nodes": [{"id": "k"}] if own_children else []},
+                    "parent": {"identifier": parent_identifier} if parent_identifier else None}}
     if parent_identifier:
-        parent = {"identifier": parent_identifier, "title": title,
-                  "children": {"nodes": [{"id": "c"}]}}
-    return {"issue": {"children": {"nodes": [{"id": "k"}] if own_children else []},
-                      "parent": parent}}
+        nodes[parent_identifier] = {"identifier": parent_identifier, "title": title,
+                                    "children": {"nodes": [{"id": "c"}]}}
+    return nodes
 
 
 def _decide(tmp_path, threads: dict, family: dict):
@@ -218,7 +221,8 @@ def _decide(tmp_path, threads: dict, family: dict):
 
     def gql(query, variables=None):
         calls.append(query)
-        return family
+        asked = [f"DRE-{n}" for n in (variables or {}).get("numbers") or []]
+        return {"issues": {"nodes": [family[i] for i in asked if i in family]}}
 
     with patch.object(linear_ops, "comment_bodies",
                       side_effect=lambda i, **_kw: list(threads.get(i, []))), \
@@ -253,10 +257,14 @@ class TestDecideWritesTheStepOutputs:
     def test_an_unreturned_epic_is_false_and_costs_no_family_read(self, tmp_path):
         """Every epic passes through `decide`; only a returned one pays for the
         parent read. Every epic does pay for its blockers read (DRE-6651), so
-        the family query is the one this counts."""
+        the family's reads — the door's Linear copy with no relations — are the
+        ones this counts."""
         outputs, calls = _decide(tmp_path, {CARD: [_planner_stamp("epic")]}, _family())
         assert outputs["returned_child"] == "false"
-        assert planning_route._FAMILY_QUERY not in calls
+        family = [q for q in calls if "number: {in: $numbers}" in " ".join(q.split())
+                  and "inverseRelations" not in q]
+        assert family == []
+        assert [q for q in calls if "inverseRelations" in q], "the blockers read is still made"
 
     def test_a_refused_card_is_false(self, tmp_path):
         outputs, _ = _decide(tmp_path, {CARD: []}, _family())

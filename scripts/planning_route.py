@@ -486,16 +486,20 @@ def returned_child(comment_bodies, parent: dict | None, *,
     )
 
 
-#: The card's own children and its parent, in one read. `children(first: 1)`
-#: answers "has any" — the count is not needed.
-_FAMILY_QUERY = """query($id: String!) { issue(id: $id) {
-  children(first: 1) { nodes { id } }
-  parent { identifier title children(first: 1) { nodes { id } } }
-} }"""
+def _family(node: dict, up: dict | None, parent_id: str | None) -> dict:
+    """The card's own children and its parent's identifier, title and
+    children, out of the card's node and its parent's. `children(first: 1)`
+    answers "has any" — the count is not needed."""
+    issue = {"children": node.get("children"), "parent": None}
+    if parent_id:
+        issue["parent"] = {"identifier": (up or {}).get("identifier") or parent_id,
+                           "title": (up or {}).get("title"),
+                           "children": (up or {}).get("children")}
+    return issue
 
 
 def _door_family(lops, identifier: str) -> dict | None:
-    """`_FAMILY_QUERY`'s answer off the read door (DRE-8904), or None and the
+    """The card's family off the read door (DRE-8904), or None and the
     caller reads Linear. The card's node names its parent's identifier only,
     so the parent's title and children are a second door read; either read
     the door cannot answer is None for both."""
@@ -503,16 +507,33 @@ def _door_family(lops, identifier: str) -> dict | None:
     if served is None:
         return None
     node, _read = served
-    issue = {"children": node.get("children"), "parent": None}
     parent_id = (node.get("parent") or {}).get("identifier")
+    up = None
     if parent_id:
         served = lops.card_via_door(parent_id, comments=1)
         if served is None:
             return None
         up, _read = served
-        issue["parent"] = {"identifier": up.get("identifier") or parent_id,
-                           "title": up.get("title"), "children": up.get("children")}
-    return issue
+    return _family(node, up, parent_id)
+
+
+def _linear_family(lops, identifier: str) -> dict:
+    """The card's family off the door's Linear copy, `door_reads.linear_cards`
+    (DRE-9311): the card, and then its parent, as `_door_family` reads them.
+    A card Linear does not return has no family; a parent it does not return
+    is named by its identifier alone."""
+    import door_reads
+
+    found = door_reads.linear_cards([identifier], comments=1, lops=lops)
+    if not found:
+        return {}
+    node = found[0]
+    parent_id = (node.get("parent") or {}).get("identifier")
+    up = None
+    if parent_id:
+        found = door_reads.linear_cards([parent_id], comments=1, lops=lops)
+        up = found[0] if found else None
+    return _family(node, up, parent_id)
 
 
 def _read_returned_child(lops, identifier: str, comment_bodies,
@@ -520,7 +541,7 @@ def _read_returned_child(lops, identifier: str, comment_bodies,
     """`returned_child` for a live card. The family is read only for a card
     that could be one — shaped epic, carrying a receipt — so the epic route
     pays nothing new for a card that never came back. Off the read door
-    first (`_door_family`), else `_FAMILY_QUERY`."""
+    first (`_door_family`), else the door's Linear copy (`_linear_family`)."""
     import routing_verdict
 
     try:
@@ -531,7 +552,7 @@ def _read_returned_child(lops, identifier: str, comment_bodies,
         return returned_child(comment_bodies, None, doc=doc)
     issue = _door_family(lops, identifier)
     if issue is None:
-        issue = (lops.gql(_FAMILY_QUERY, {"id": identifier}) or {}).get("issue") or {}
+        issue = _linear_family(lops, identifier)
     has_children = bool((issue.get("children") or {}).get("nodes"))
     node = issue.get("parent")
     parent = None
@@ -671,21 +692,11 @@ def epic_wait(card: dict, history) -> EpicWait:
     )
 
 
-#: The epic wait's one single-issue read: its formal relations with their
-#: states, and whether it has children (`critic_score.read_card`'s reading).
-_WAIT_QUERY = """query($id: String!) { issue(id: $id) {
-  identifier
-  children(first: 1) { nodes { id } }
-  inverseRelations(first: 50) {
-    pageInfo { hasNextPage }
-    nodes { type issue { identifier state { name } } }
-  }
-} }"""
-
-
 def _door_wait(lops, identifier: str) -> dict | None:
-    """`_WAIT_QUERY`'s answer off the read door (DRE-8904), or None and the
-    caller reads Linear. The relations' bound is `card_via_door`'s,
+    """The epic wait's one single-issue read off the read door (DRE-8904):
+    its formal relations with their states, and whether it has children
+    (`critic_score.read_card`'s reading) — or None and the caller reads
+    Linear. The relations' bound is `card_via_door`'s,
     `bureau_read.RELATIONS_MAX_AGE`: they come from the console's 15-minute
     poll, so a tighter one would rarely be answered. A blocker lane up to
     twenty minutes old only decides whether the epic is planned now or waits
@@ -710,12 +721,17 @@ def _read_epic_wait(lops, identifier: str) -> EpicWait:
     unreadable board never parks an epic the planner could plan. A blocker's
     reads are the sweep's (`strict_blockers`, through `linear_ops`), and those
     fail closed for that one blocker, as the sweep's do (DRE-7962). The
-    epic's own read is off the read door first (`_door_wait`), else
-    `_WAIT_QUERY`."""
+    epic's own read is off the read door first (`_door_wait`), else the
+    door's Linear copy, `door_reads.linear_cards` with its relations
+    (DRE-9311), which reads a full relation page to the end."""
+    import door_reads
+
     try:
         issue = _door_wait(lops, identifier)
         if issue is None:
-            issue = (lops.gql(_WAIT_QUERY, {"id": identifier}) or {}).get("issue") or {}
+            found = door_reads.linear_cards([identifier], comments=1, relations=True,
+                                            lops=lops)
+            issue = found[0] if found else {}
     except Exception as exc:  # noqa: BLE001 — an unread board holds nothing
         return _no_wait(f"its relations and children could not be read ({exc})")
     card = {
