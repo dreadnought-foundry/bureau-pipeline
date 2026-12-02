@@ -28,9 +28,11 @@ the snapshot does not spare the held bucket anything — every step would then
 make its own reads, eleven instead of one.
 
 WHAT STAYS LIVE: the duplicate-dispatch guard's read of the card's lane (the
-whole question there is whether it moved while the dispatch sat queued), and
-the In Progress move's DRE-2316 pre-write re-read and DRE-1877 read-back. The
-snapshot decides nothing that is written without one of those.
+whole question there is whether it moved while the dispatch sat queued), its
+read of the hold as of its own start (DRE-9340: a twin's snapshot can predate
+the park the run ahead of it wrote), and the In Progress move's DRE-2316
+pre-write re-read and DRE-1877 read-back. The snapshot decides nothing that is
+written without one of those.
 
 A snapshot that could not be taken writes no file and exits 0: every step then
 reads Linear exactly as it did before this module existed. A dispatch is never

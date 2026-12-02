@@ -410,6 +410,13 @@ IMPORTS_HOLD_FOR_ITS_OWN_LANE = {"scripts/hygiene_triage.py", "scripts/proof_dis
 #: still reads no stamp anywhere; the tests below hold it to both.
 IMPORTS_HOLD_TO_WRITE = {"scripts/linear_ops.py"}
 
+#: `dedupe_dispatch` imports `hold` for its BUILD gate (DRE-9340): the fifth
+#: reader, `build`, asked by `decide` before a build run moves its own card.
+#: The planner gate's `parked_for_a_person` still reads the label alone, and
+#: the test above holds that function to it; the file as a whole now reads a
+#: stamp, through `hold.respects`.
+IMPORTS_HOLD_AS_THE_BUILD_READER = {"scripts/dedupe_dispatch.py"}
+
 
 def _tree(rel):
     return ast.parse((ROOT / rel).read_text(encoding="utf-8"))
@@ -436,6 +443,8 @@ class TestTheLabelAloneReadsStay:
             pytest.skip("imports hold for its own lane's reading (DRE-6190, DRE-6406)")
         if rel in IMPORTS_HOLD_TO_WRITE:
             pytest.skip("imports hold to write one, never to read one (DRE-6428)")
+        if rel in IMPORTS_HOLD_AS_THE_BUILD_READER:
+            pytest.skip("imports hold as the build reader (DRE-9340)")
         assert not _imports_hold(_tree(rel)), f"{rel} imports hold"
 
     @pytest.mark.parametrize("rel,name", [(rel, name) for rel, names in
@@ -453,7 +462,8 @@ class TestTheLabelAloneReadsStay:
             assert "STAMP_PREFIX" not in text and "read_stamp" not in text, (
                 f"{rel}:{name} reads a stamp")
 
-    @pytest.mark.parametrize("rel", sorted(set(LABEL_ALONE) - IMPORTS_HOLD_FOR_ITS_OWN_LANE))
+    @pytest.mark.parametrize("rel", sorted(set(LABEL_ALONE) - IMPORTS_HOLD_FOR_ITS_OWN_LANE
+                                           - IMPORTS_HOLD_AS_THE_BUILD_READER))
     def test_no_stamp_is_read_anywhere_in_the_file(self, rel):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert hold.STAMP_PREFIX not in text, f"{rel} spells the stamp prefix"

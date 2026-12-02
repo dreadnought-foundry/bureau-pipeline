@@ -89,7 +89,8 @@
     "sweep": "reconcile.held(): the sweep skips a held card entirely — no requeue, no nudge, no dispatch. The one exception is operator-step: the sweep lifts it rather than standing down for it, its promotion gate reading the card's blockers (DRE-6427), so no row carrying operator-step may name the sweep.",
     "fix-dispatch": "reconcile.fix_dispatch_blocked(): the fix agent is kept off the held card's pull request.",
     "medic": "medic_retry: the medic refuses its one automatic retry of a held card's build, fix, plan or review run.",
-    "limit-recovery": "limit_recovery: a held card's stages are not re-entered, save its sync bookkeeping."
+    "limit-recovery": "limit_recovery: a held card's stages are not re-entered, save its sync bookkeeping.",
+    "build": "dedupe_dispatch.decide(), asked by dedupe_dispatch.cmd_gate before a build run moves its own card: the build run is skipped and the card stays where it is (DRE-9340)."
   },
   "stamp": "🔒 hold: reason=<code> at=<qualifier or none> lifts=<lift-kind> by=<writer-file>",
   "lift_line": "🔓 hold lifted: reason=<code> because=<lift-kind or card-closed or operator or triage-repair> by=<writer-file>",
@@ -184,7 +185,8 @@
         "sweep",
         "fix-dispatch",
         "medic",
-        "limit-recovery"
+        "limit-recovery",
+        "build"
       ]
     },
     {
@@ -214,7 +216,8 @@
         "sweep",
         "fix-dispatch",
         "medic",
-        "limit-recovery"
+        "limit-recovery",
+        "build"
       ]
     },
     {

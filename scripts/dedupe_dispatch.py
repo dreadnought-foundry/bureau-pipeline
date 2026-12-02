@@ -33,6 +33,29 @@ The decision (any condition skips; all unreadable → proceed):
     Done. The lanes are sliced from the flow at the review lane rather than
     listed, so a board rename is a change to the contract file and not to
     this guard (DRE-2726).
+(g) THE CARD IS HELD FOR A PERSON (DRE-9340) — asked first, before every
+    other condition: `hold.respects(labels, bodies, "build")`. The reader
+    `build` is named on exactly the registry rows carrying `dead-run-cap` or
+    `turn-cap-park`, and `respects` fails closed, so a `needs-human` with no
+    live stamp (a person's own hold) and a stamp no row registers are refused
+    too. Every other registered hold builds as before.
+
+## WHY (g): THE DRE-9331 LOOP (2026-11-30)
+
+DRE-9331 was built 110 times in two hours while it wore `needs-human` and a
+`🔒 hold: reason=dead-run-cap` stamp. Each build run moved its own card —
+agent-task.yml's `Card → In Progress` step runs unless this guard skips — and
+the move fired the relay's build trigger again (`lane_guard.DISPATCH_FROM`
+includes `Queued`). The next dispatch waited in the per-card concurrency group
+until the run ahead of it died and parked the card, then started and moved it
+again, 25–30 seconds after every park.
+
+The hold is read as the card stood after this gate began (`_hold_facts`),
+never from the snapshot or `_live_card`: a twin dispatch is CREATED before
+the park it waits behind, and both of those can be a copy from before it.
+Once the gate has begun, the run ahead is over (the concurrency group), and
+that run parked the card before it ended. An unreadable hold proceeds, as
+every other half of this guard does. A skipped held card stays where it is.
 
 ## WHY (b) GREW A SECOND HALF (DRE-4830, portico, 2026-09-24)
 
@@ -137,7 +160,7 @@ convention):
   gate <DRE-N>        exit 0 always; prints `skip=true|false` and
                       `reason=...` to $GITHUB_OUTPUT (and stdout) so every
                       downstream step can skip a duplicate. On skip, posts a
-                      🤖 receipt comment to the card (machine-marker prefix —
+                      `🤖 Dispatch skipped:` receipt to the card (machine-marker prefix —
                       reconcile's blocker gate reads any non-machine comment
                       as a human reply); reporting failures never flip the
                       decision.
@@ -157,12 +180,13 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 import card_pr  # ONE line between "abandoned" and "shipped" (DRE-2316)
 import dead_run
 import door_reads  # the read door's Linear copy, for the hand-back (DRE-9311)
+import hold  # the hold registry's one answer to "may a build run go" (DRE-9340)
 import lane_contract
 import lane_scope
 import linear_ops
@@ -240,6 +264,8 @@ def decide(
     run_status: Callable[[str], str],
     prs: list,
     card_lane: str = "",
+    labels: Optional[list] = None,
+    hold_bodies: Optional[list] = None,
 ) -> Decision:
     """The skip decision. `run_status` answers a run id with GitHub's
     .status ('' when unreadable — proceeds, fail-open); it is consulted only
@@ -249,7 +275,19 @@ def decide(
     `card_lane` the card's lane as it is now ('' when unreadable). Both of the
     cheap, already-read conditions run before the API status: a card whose work
     has shipped needs no run status to be refused.
+
+    `labels` and `hold_bodies` are the card as `_hold_facts` read it, for the
+    hold rule (g) alone, which is decided before everything else; None when
+    that read failed, and then the rule is not applied (fail-open). The other
+    conditions keep `comment_bodies` and `card_lane`.
     """
+    if labels is not None and hold.respects(labels, hold_bodies or [], "build"):
+        return Decision(
+            True,
+            f"{identifier} is held (reason={hold.reason_of(labels, hold_bodies or [])}) "
+            "— it wears needs-human, and a build run does not move a card held "
+            "for a person — it builds again once the hold is lifted",
+        )
     lane = shipped_lane(card_lane)
     if lane:
         return Decision(
@@ -768,6 +806,48 @@ def _card_labels(identifier: str) -> list:
             ((issue.get("labels") or {}).get("nodes") or [])]
 
 
+def _now() -> datetime:
+    """The runner's clock, in UTC."""
+    return datetime.now(timezone.utc)
+
+
+def _hold_facts(identifier: str, since: datetime) -> tuple:
+    """`(labels, comment_bodies, lane)` — the card's label names and its
+    newest comment window, oldest→newest — as the card stood at or after
+    `since`, the instant the build gate began (DRE-9340).
+
+    `lane` is the card's lane off the live read, None when the door answered.
+    The live read is `get_issue(fresh=True)` made after the gate began, a
+    later floor than `_live_card`'s, so `cmd_gate` takes the lane and the
+    thread off it rather than asking Linear the same two questions again.
+
+    Never the snapshot and never `_live_card`: both may be a copy from before
+    the park this read exists to see, because a twin dispatch is created
+    before the run ahead of it dies. The door is asked for an answer that has
+    seen `since` (`card_via_door`'s floor, replacing the job-start floor) when
+    this step opts in to it; an older `as_of`, no answer, or the door off
+    reads Linear live — `get_issue(fresh=True)` for the labels and
+    `comment_bodies` for the thread. Raises when Linear cannot be read.
+
+    Both paths read a fifty-comment window, so on a busy card the hold's
+    stamp can fall out of it. That fails closed: with `needs-human` on and no
+    stamp in view, `hold.reason_of` answers `manual`, `hold.respects` holds
+    it, and the gate skips — a buried stamp never builds a held card."""
+    if _door_opted_in():
+        served = linear_ops.card_via_door(identifier, seen_after=since)
+        if served is not None:
+            node = served[0]
+            return (
+                [n.get("name") or "" for n in ((node.get("labels") or {}).get("nodes") or [])],
+                [c.get("body") or "" for c in linear_ops.window_nodes(node.get("comments"))],
+                None,
+            )
+    issue = linear_ops.get_issue(identifier, fresh=True)
+    labels = [n.get("name") or "" for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    lane = (issue.get("state") or {}).get("name") or ""
+    return labels, linear_ops.comment_bodies(identifier), lane
+
+
 def _newest_comment(identifier: str) -> str:
     """The card's newest comment body, or '' when it has none."""
     bodies = linear_ops.comment_bodies(identifier)
@@ -924,9 +1004,11 @@ def _emit(skip: bool, reason: str) -> None:
 
 def _receipt(identifier: str, decision: Decision, did_nothing: str) -> None:
     """The ONE skip receipt both gates post — one call site, so the act
-    registry's single `🤖 Duplicate dispatch skipped` declaration keeps
-    matching exactly one site (check_act_receipts.py refuses a declaration
-    that matches two). `did_nothing` is what this rail did not do."""
+    registry's single `🤖 Dispatch skipped` declaration keeps matching
+    exactly one site (check_act_receipts.py refuses a declaration that
+    matches two). It opens the same way for every reason: a real duplicate
+    says so in its reason, and a held card (DRE-9340) is not one.
+    `did_nothing` is what this rail did not do."""
     run_url = (
         f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}"
         f"/{_repo()}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
@@ -934,7 +1016,7 @@ def _receipt(identifier: str, decision: Decision, did_nothing: str) -> None:
     try:
         linear_ops.cmd_comment(
             identifier,
-            f"🤖 Duplicate dispatch skipped: {decision.reason}. {did_nothing} "
+            f"🤖 Dispatch skipped: {decision.reason}. {did_nothing} "
             f"Run: {run_url}",
         )
     except Exception as e:  # noqa: BLE001 — reporting never blocks the skip
@@ -952,23 +1034,43 @@ def cmd_gate(identifier: str) -> None:
     run is over, so the first run's heartbeat is on the card before the twin's
     snapshot is taken. The LANE is always this step's own fresh
     read — whether the card moved while the dispatch sat queued is the
-    question."""
+    question.
+
+    The HOLD is read as of the instant this step began (`_hold_facts`, DRE-9340),
+    which is read off the runner's clock before anything else: the run ahead of
+    a twin parks the card before it ends, and the twin's snapshot can predate
+    that park. When that read went to Linear live it is also the lane and,
+    with no snapshot, the comments: the same two reads, made later."""
     import agent_task_snapshot
 
+    since = _now()
+    try:
+        labels, hold_bodies, live_lane = _hold_facts(identifier, since)
+    except Exception as e:  # noqa: BLE001 — an unreadable hold proceeds
+        print(f"hold read failed ({e}) — proceeding on fail-open",
+              file=sys.stderr)
+        labels, hold_bodies, live_lane = None, None, None
     snap = agent_task_snapshot.load(identifier)
     try:
-        bodies = (agent_task_snapshot.comment_bodies(snap) if snap
-                  else linear_ops.comment_bodies(identifier))
+        if snap:
+            bodies = agent_task_snapshot.comment_bodies(snap)
+        elif live_lane is not None:
+            bodies = list(hold_bodies or [])
+        else:
+            bodies = linear_ops.comment_bodies(identifier)
     except Exception as e:  # noqa: BLE001 — an unreadable card proceeds
         print(f"comment read failed ({e}) — proceeding on fail-open",
               file=sys.stderr)
         bodies = []
-    try:
-        lane = _current_lane(identifier)
-    except Exception as e:  # noqa: BLE001 — an unreadable lane proceeds
-        print(f"lane read failed ({e}) — proceeding on fail-open",
-              file=sys.stderr)
-        lane = ""
+    if live_lane is not None:
+        lane = live_lane
+    else:
+        try:
+            lane = _current_lane(identifier)
+        except Exception as e:  # noqa: BLE001 — an unreadable lane proceeds
+            print(f"lane read failed ({e}) — proceeding on fail-open",
+                  file=sys.stderr)
+            lane = ""
     decision = decide(
         identifier,
         os.environ.get("GITHUB_RUN_ID", ""),
@@ -976,6 +1078,8 @@ def cmd_gate(identifier: str) -> None:
         _run_status,
         _card_prs(identifier),
         card_lane=lane,
+        labels=labels,
+        hold_bodies=hold_bodies,
     )
     if decision.skip:
         _receipt(identifier, decision, "This run created no branch or PR.")
