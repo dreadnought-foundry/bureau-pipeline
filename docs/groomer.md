@@ -178,7 +178,13 @@ fast path shipped, which the sweep moves straight to Planning (DRE-4150, point
    case. The verify leg makes its workspace root a git repository before the
    agent step, because on a pull request the agent action's startup reads
    git there and died without one (gate run 41370789518). Every
-   other pull request gets a green `reach` and two skipped jobs. The read door
+   other pull request gets a green `reach` and two skipped jobs, and so does a
+   Dependabot-triggered run, whatever it touches (DRE-9533): it gets GitHub's
+   empty Dependabot secrets store, so the replay cannot get the Linear key
+   `groomer.yml` requires. That skip is for the missing credentials, not for
+   a missing risk. The store is keyed to the triggering actor, so another
+   actor's push to a `dependabot/` head holds the secrets and is replayed as
+   usual. The read door
    refuses a pull request's token, so the gate's problem search is Linear's,
    and each `judge` line says `search=linear`.
 
