@@ -148,9 +148,11 @@ class TestEveryActDeclaresItsCadence:
         when it returns a card the medic held on an inherited red main; and
         sixty-eight since DRE-9283 added the receipt that closes a medic stop
         the card has already moved on from; sixty-nine since DRE-9294
-        added the receipt that ends a hold whose wait is over; and seventy
-        since DRE-9486 added the receipt of a restarted plan run."""
-        assert len(pipeline_act.acts()) == 70
+        added the receipt that ends a hold whose wait is over; seventy
+        since DRE-9486 added the receipt of a restarted plan run; and
+        seventy-one since DRE-9541 added the receipt of a takeover card filed
+        for a rejected Dependabot pull request."""
+        assert len(pipeline_act.acts()) == 71
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
