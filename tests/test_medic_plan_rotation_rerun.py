@@ -126,11 +126,23 @@ def _receipt(cause: str, run_id: str = RUN_ID, epic: str = EPIC) -> str:
 
 def decide(log_text: str, *, attempt: str = "2", workflow: str = "Agent Plan",
            branch: str = "main", facts: dict | None = None,
-           unread: bool = False, event: str = "repository_dispatch") -> tuple:
+           unread: bool = False, event: str = "repository_dispatch",
+           whole=None, whole_reads: list | None = None) -> tuple:
     """`medic_retry.py decide` as medic.yml's gate step calls it, the card read
-    faked: `facts`, or a read that raises when `unread`. The four printed keys
-    and what was said on stderr."""
+    faked: `facts`, or a read that raises when `unread`. The whole-thread read
+    answers `whole` — a list of bodies, or an exception it raises — and by
+    default the window's own bodies; each call is appended to `whole_reads`.
+    The four printed keys and what was said on stderr."""
     facts = _facts() if facts is None else facts
+    if whole is None:
+        whole = [c["body"] for c in facts.get("comments") or ()]
+
+    def whole_thread(identifier, *, whole_thread=False):
+        if whole_reads is not None:
+            whole_reads.append((identifier, whole_thread))
+        if isinstance(whole, BaseException):
+            raise whole
+        return list(whole)
     with tempfile.TemporaryDirectory() as raw:
         path = Path(raw) / "medic-log.txt"
         path.write_text(log_text, encoding="utf-8")
@@ -144,7 +156,8 @@ def decide(log_text: str, *, attempt: str = "2", workflow: str = "Agent Plan",
                 if unread else
                 mock.patch.object(medic_retry, "card_facts", return_value=facts))
         buf, err = io.StringIO(), io.StringIO()
-        with read, contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+        with read, mock.patch.object(linear_ops, "comment_bodies", side_effect=whole_thread), \
+                contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
             rc = medic_retry.main(argv)
     assert rc == 0, rc
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
@@ -225,6 +238,42 @@ class OnceTest(unittest.TestCase):
         quoted = "A person writes:\n" + _receipt(plan_restart.CAUSE_ROTATION)
         out, _ = decide(ROTATION_LOG, facts=_facts(bodies=[quoted]))
         self.assertEqual(RULE, out["rule"])
+
+
+class TheReceiptIsReadOverTheWholeThreadTest(unittest.TestCase):
+    """`rotation_spent` is an idempotency read: on a busy epic the receipt can
+    sit outside the fifty newest comments, so it reads the whole thread, the
+    way `restart-receipt` does before it posts."""
+
+    def test_a_receipt_older_than_the_window_still_spends_it(self):
+        reads = []
+        window = _facts(bodies=[f"comment {n}" for n in range(50)])
+        out, _ = decide(ROTATION_LOG, facts=window, whole_reads=reads,
+                        whole=[_receipt(plan_restart.CAUSE_ROTATION)]
+                        + [f"comment {n}" for n in range(50)])
+        self.assertEqual(("true", "none", EPIC, ""), _answer(out))
+        self.assertEqual([(EPIC, True)], reads)
+
+    def test_a_whole_thread_that_cannot_be_read_falls_back_to_the_window_and_says_so(self):
+        out, err = decide(ROTATION_LOG, whole=RuntimeError("Linear answered 503"))
+        self.assertEqual(RULE, out["rule"])
+        self.assertIn("::warning", err)
+        self.assertIn("fifty newest", err)
+
+    def test_the_window_still_counts_when_the_whole_read_fails(self):
+        out, _ = decide(ROTATION_LOG, facts=_facts(bodies=[_receipt(plan_restart.CAUSE_ROTATION)]),
+                        whole=RuntimeError("Linear answered 503"))
+        self.assertEqual(("true", "none", EPIC, ""), _answer(out))
+
+    def test_no_whole_thread_read_without_the_rotation_line(self):
+        reads = []
+        decide(MINT_LOG, whole_reads=reads)
+        self.assertEqual([], reads)
+
+    def test_no_whole_thread_read_for_another_workflow(self):
+        reads = []
+        decide(ROTATION_LOG, workflow="Agent Task", whole_reads=reads)
+        self.assertEqual([], reads)
 
 
 class RefusalsOutrankItTest(unittest.TestCase):
@@ -435,7 +484,16 @@ class TheRetryJobsStepsTest(unittest.TestCase):
         self.assertTrue(_runs(cond, {**plan, "steps.current.outputs.current": "true"}))
         for current in ("false", "", None):
             with self.subTest(current=current):
-                self.assertFalse(_runs(cond, {**plan, "steps.current.outputs.current": current}))
+                self.assertFalse(_runs(cond, {**plan, "steps.current.outputs.current": current,
+                                              "steps.current.outputs.latest": "3"}))
+
+    def test_an_unread_attempt_is_re_run_anyway(self):
+        # Fail open: nothing restarts a plan run nobody restarted, so an
+        # unread attempt is re-run rather than left dead with nobody told.
+        cond = _retry_step("rerun")["if"]
+        self.assertTrue(_runs(cond, {"github.event.workflow_run.name": "Agent Plan",
+                                     "steps.current.outputs.current": "false",
+                                     "steps.current.outputs.latest": "unread"}))
 
     def test_every_other_workflows_rerun_is_unconditional_as_before(self):
         cond = _retry_step("rerun")["if"]
@@ -581,12 +639,21 @@ class TheRetryJobRunTest(unittest.TestCase):
         self.assertFalse(job["ran"]["restart_receipt"])
         self.assertEqual(1, len(job["calls"]))
 
-    def test_an_unread_attempt_reruns_nothing(self):
+    def test_an_unread_attempt_is_re_run_anyway_and_says_so(self):
         job = run_retry_job(view_rc=1)
         self.assertEqual("false", job["ctx"]["steps.current.outputs.current"])
         self.assertEqual("unread", job["ctx"]["steps.current.outputs.latest"])
-        self.assertFalse(job["ran"]["rerun"])
+        self.assertTrue(job["ran"]["rerun"])
+        self.assertIn(f"gh run rerun {RUN_ID} --failed --repo dreadnought-foundry/agent-bureau",
+                      job["calls"])
         self.assertIn("::warning", job["log"])
+        self.assertIn("re-run anyway", job["log"])
+        self.assertTrue(job["ran"]["restart_receipt"])
+
+    def test_an_unanswerable_attempt_on_attempt_1_is_re_run_too(self):
+        job = run_retry_job(attempt="1", rule="none", view="not json")
+        self.assertEqual("unread", job["ctx"]["steps.current.outputs.latest"])
+        self.assertTrue(job["ran"]["rerun"])
 
     def test_a_rerun_that_failed_posts_no_receipt(self):
         job = run_retry_job(rerun_rc=1)
@@ -761,6 +828,20 @@ class RestartReceiptTest(unittest.TestCase):
         rc, _, _, said = restart_receipt(post_return=linear_ops.COMMENT_CAP_CONDITION)
         self.assertNotEqual(0, rc)
         self.assertIn("::warning", said)
+
+    def test_a_card_the_key_cannot_name_is_a_warning_never_a_traceback(self):
+        buf, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(linear_ops, "comment_bodies") as read, \
+                mock.patch.object(linear_ops, "cmd_comment") as post, \
+                contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            rc = medic_retry.main(["restart-receipt", "--card", "not-a-card", "--run-id", RUN_ID,
+                                   "--attempt", "2", "--cause", plan_restart.CAUSE_ROTATION])
+        self.assertNotEqual(0, rc)
+        said = buf.getvalue() + err.getvalue()
+        self.assertIn("::warning", said)
+        self.assertIn("not-a-card", said)
+        read.assert_not_called()
+        post.assert_not_called()
 
     def test_an_unknown_cause_is_refused(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
