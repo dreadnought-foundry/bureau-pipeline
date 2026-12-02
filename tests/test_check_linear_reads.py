@@ -48,6 +48,7 @@ PROOF_REACH = ROOT / "config" / "proof-reach.json"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_linear_reads as clr  # noqa: E402
+import linear_ops  # noqa: E402
 
 THIS_CARD = "DRE-9164"
 SUMMARY = re.compile(
@@ -83,13 +84,18 @@ KEPT_OPENING = "Kept on Linear by name: only Linear can say"
 SORT_CARD = "DRE-9306"
 MOVE_SENTENCE = "Moves onto the read door under {card}: the door's {read} read answers it whole."
 KEPT_SENTENCE = "Kept on Linear by name: {reason}."
-#: What the four children rows say before their sentence: their docstring's
-#: reason and the sentence after it (DRE-8898).
+#: What the four children rows say after their sentence: why DRE-8898 kept
+#: them on Linear, in the past, so the sentence before it is the live verdict.
 CHILDREN_REASON = (
-    "It stays on Linear (DRE-8898): the door's node lists a card's children by internal "
-    "id, not identifier. The store holds a card's children, and the door names them by "
-    "internal id rather than identifier: that is the door's shape, not something the "
-    "store lacks.")
+    "It stayed on Linear under DRE-8898, because the door's node lists a card's children "
+    "by internal id, not identifier. The store holds a card's children, and the door's "
+    "`children` read serves each one whole, identifier included.")
+#: What the four children functions' docstrings say in place of their old
+#: `It stays on Linear (DRE-8898)` reason, which no longer holds (DRE-9551).
+CHILDREN_DOC = (
+    "It reads Linear until DRE-9555 moves it onto the door's `children` read, which "
+    "serves each child whole, identifier included (DRE-9551). It stayed on Linear under "
+    "DRE-8898 because the door's node lists a card's children by internal id.")
 
 #: The 40 rows the door already answers whole: the door read that answers
 #: each, and the build card that moves it. That card removes the row.
@@ -573,8 +579,9 @@ def _sorted_row(caller: str) -> dict:
     else:
         klass, card = "kept", LAST_SORT_CARD
         sentence = COPY_SENTENCE.format(read=COPY_ROWS[caller])
-    parts = [CHILDREN_REASON] if caller in CHILDREN_ROWS else []
-    parts.append(sentence)
+    parts = [sentence]
+    if caller in CHILDREN_ROWS:
+        parts.append(CHILDREN_REASON)
     if caller in VIEWER_HALVES:
         parts.append(VIEWER_HALVES[caller])
     if clr.calls_into(caller):
@@ -705,11 +712,8 @@ def test_every_row_the_door_now_answers_names_its_reader_card_while_it_stands(ro
             continue  # its reader card removed it with its read
         row = rows[caller]
         assert (row["class"], row["card"]) == ("move", None), caller
-        sentence = door_move_sentence(reads, mover)
-        if row["reason"].startswith(clr.STAYS_MARK):
-            assert row["reason"].startswith(f"{CHILDREN_REASON} {sentence}"), caller
-        else:
-            assert row["reason"].startswith(sentence), caller
+        assert row["reason"].startswith(door_move_sentence(reads, mover)), caller
+        assert clr.STAYS_MARK not in row["reason"], caller
     assert door_move_sentence(CHILDREN, "DRE-9558") == (
         "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.")
     assert door_move_sentence(BOTH, "DRE-9557") == (
@@ -887,10 +891,10 @@ def test_every_reason_opens_with_its_docstring_reason_or_one_of_the_sorts(rows):
         else:
             assert row["reason"].startswith(SORT_OPENINGS), caller
     # get_issue, _clobbered_terminal_state, find_open, find_open_prefix,
-    # viewer_id, the four children reads while they stand (DRE-9555 moves
-    # them), `landed` (the look `_card_look` returns) and the pending
-    # `_comment_look` carry the mark.
-    assert stays == 11 - sum(1 for caller in CHILDREN_ROWS if caller not in rows)
+    # viewer_id, `landed` (the look `_card_look` returns) and the pending
+    # `_comment_look` carry the mark. The four children reads no longer do:
+    # DRE-9551 moves them, so their rows open with the moving sentence.
+    assert stays == 7
     assert clr.DEFAULT_REASON == "Not yet moved to the door; part two of the switch-off decides."
 
 
@@ -924,14 +928,21 @@ def test_the_ledger_names_the_shapes_the_card_names(rows):
         assert caller in rows, caller
 
 
-def test_the_children_rows_say_the_store_holds_them_and_the_door_names_them_by_internal_id(rows):
+def test_the_children_rows_move_and_say_dre_8898_kept_them_in_the_past(rows):
+    sites = clr.scan(ROOT)
     for caller in CHILDREN_ROWS:
         if caller not in rows:
             continue  # DRE-9555 removed it with its read
         reason = rows[caller]["reason"]
-        assert reason.startswith(CHILDREN_REASON), caller
+        sentence = door_move_sentence(CHILDREN, "DRE-9555")
+        assert reason == f"{sentence} {CHILDREN_REASON} {clr.NEW_CALLER_SENTENCE}", caller
+        assert "It stays on Linear" not in reason, caller
         assert "store holds a card's children" in reason, caller
-        assert "the door names them by internal id" in reason, caller
+        # The function's own docstring says the same, so the ledger and the
+        # code tell one story: no `It stays on Linear (DRE-8898)` reason.
+        assert clr.stays_reason(ROOT, sites[caller]) is None, caller
+        doc = getattr(linear_ops, caller.split(".")[-1]).__doc__ or ""
+        assert CHILDREN_DOC in " ".join(doc.split()), caller
 
 
 def test_the_ledgers_only_workflow_row_is_the_alarms_while_it_stands(rows):
