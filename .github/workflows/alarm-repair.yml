@@ -261,8 +261,8 @@ jobs:
       # title, kind and age go to the prompt as one sanitized line each. Raw
       # values travel through env, never the shell line or argv. The
       # description is read off the read door at the job's max-age, else
-      # from its Linear copy (`door_reads`, DRE-9312); the thread read is
-      # `linear_ops.comment_records`'.
+      # from its Linear copy (`door_reads`, DRE-9312); the thread is read
+      # by `linear_ops.comment_records`, as before.
       - name: Assemble the alarm's context
         id: context
         if: steps.claim.outputs.claimed == 'true'
