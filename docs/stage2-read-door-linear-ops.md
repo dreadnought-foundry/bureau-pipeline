@@ -303,11 +303,30 @@ one Linear request, the viewer query.
 | `get_issue(fresh=True)` | It is the DRE-2316 pre-write re-read, which must be live. |
 | `_clobbered_terminal_state` | It is the DRE-1877 history read-back of a write made seconds ago, and the door serves no history. |
 | `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. Since DRE-9310 `_comment_look` reads the thread and the viewer in its own body, never through `_fetch_thread` or the door's copy. |
-| `children`, `children-json`, `children-detail`, `child-descriptions` | Until DRE-9555 moves them onto the door's `children` read, which serves each child whole, identifier included (DRE-9551). DRE-8898 kept them here because the door's node lists a card's children by internal id. |
 | `find_open`, `find_open_prefix` | The door serves its fleet-wide search to the sweeps alone. |
 | `viewer_id` | Authorship is judged against this process's own key, and the door's viewer is the console's. |
 
 Each one's docstring says the same in one sentence.
+
+## The children commands and the lane history (DRE-9555)
+
+`children`, `child-descriptions`, `children-json` and `children-detail` read
+an epic's children through `children_of`: the door's `children` read at repo
+scope, archived children left out, else its Linear copy,
+`door_reads.linear_children`. Only `children-detail` asks for the children's
+relations, because it is the one that prints a blocker. The children come
+oldest `createdAt` first, then identifier, off the door and off the copy
+alike, so both print the same bytes for the same children. None of the four
+has a phase to skip, so a `linear-hold` reads the copy under one `read-door:`
+line, as `card_via_door` does. DRE-8898 kept them on Linear because the
+door's node listed a card's children by internal id; DRE-9302 serves them
+by identifier.
+
+`lane_history` reads the door's `lane-history` read at repo scope, else
+`door_reads.linear_lane_history`, and hands its callers the same
+`{"createdAt", "toState"}` moves, newest first. A `linear-hold` is raised to
+the caller with Linear not asked; each caller already reads a history it
+could not read as unread, and decides nothing from it this pass.
 
 ## Readers outside `linear_ops` (DRE-8904)
 
