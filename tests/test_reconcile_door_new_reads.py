@@ -68,8 +68,10 @@ MOVED = (
 #: The fifth, which the held-repo pass no longer reads through and two other
 #: readers still do, for lanes the console does not serve.
 PAGED = "repo_held_epics._paged"
-PAGED_REASON = ("Kept on Linear by name: the console does not serve the closed lanes "
-                "(Done, Canceled) on the board, which DRE-9258 does not add.")
+#: What its reason must say, and no more: the ledger's prose lives once, in
+#: `tests/test_check_linear_reads.py`'s `READER_KEPT`, and a verbatim copy here
+#: would break on the next rewording.
+PAGED_REASON_SAYS = ("Kept on Linear by name", "Done, Canceled", "Triage")
 #: The receipt search, which stays on Linear by name (DRE-9551).
 KEPT = "reconcile._recent_urgent_moves"
 
@@ -367,7 +369,9 @@ def test_the_paged_read_is_kept_by_name_on_this_card_and_no_row_moves_under_it()
     rows = _rows()
     assert PAGED in clr.scan(ROOT)
     assert (rows[PAGED]["class"], rows[PAGED]["card"]) == ("kept", THIS_CARD)
-    assert rows[PAGED]["reason"].startswith(PAGED_REASON)
+    assert rows[PAGED]["reason"].startswith(PAGED_REASON_SAYS[0])
+    for words in PAGED_REASON_SAYS:
+        assert words in rows[PAGED]["reason"], words
     assert not [c for c, row in rows.items()
                 if f"Moves onto the read door under {THIS_CARD}" in row["reason"]]
     # Only the two readers outside the held-repo pass call it.
@@ -633,6 +637,31 @@ def test_a_held_growth_report_is_skipped_and_never_reads_each_epic_alone(
     assert "read alone" not in out and "Linear did not answer" not in out
     (skip,) = [ln for ln in err.splitlines() if ln.startswith("read-door: skipped")]
     assert "report_epic_growth" in skip and bureau_read.LINEAR_HOLD in skip
+
+
+def test_a_full_sweep_whose_epic_record_is_held_completes(monkeypatch, capsys):
+    """Through `reconcile.main()`, one epic on the board: the pass's epic
+    record answers the way `_epic_record_read` does once the door has said
+    `linear-hold` (a board the door served, a cards read it held). The growth
+    phase is skipped in one line, and the pass still reaches its end — never a
+    crash over the comment-cap summary that phase did not get to compute."""
+    import test_epic_comment_cap as cap
+
+    asked: list[set] = []
+
+    def held(epics):
+        asked.append(set(epics))
+        raise reconcile.BoardHeld(bureau_read.LINEAR_HOLD)
+
+    monkeypatch.setattr(reconcile, "epic_records", held)
+    out = cap._run_sweep_over_epic(comment_total=2_000)
+    assert asked == [{cap.EPIC}]
+    assert "sweep complete" in out, out
+    assert "epic-comment-cap" not in out
+    err = capsys.readouterr().err
+    (skip,) = [ln for ln in err.splitlines()
+               if ln.startswith("read-door: skipped report_epic_growth")]
+    assert bureau_read.LINEAR_HOLD in skip
 
 
 def test_a_held_epic_close_is_one_skip_never_a_could_not_close_per_epic(
