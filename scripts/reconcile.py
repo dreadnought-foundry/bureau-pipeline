@@ -19861,6 +19861,9 @@ def main(
             print(f"ERROR: report_rereview_missing: {e}", file=sys.stderr)
     # The epic-growth KPI (DRE-2739), beside the sweep's own numbers: green-lit
     # at N, running M, and any card that joined without the plan moving with it.
+    # Bound before the phase: a held pass skips it (DRE-9554), and the
+    # comment-cap summary below then has nothing to say rather than crashing.
+    near_cap: list[tuple[str, int]] = []
     with _phase("report_epic_growth"):
         near_cap = report_epic_growth(epics)
     # The fix loop's own grouping (DRE-2810), audited where the stub lives —

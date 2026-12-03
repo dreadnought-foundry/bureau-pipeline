@@ -493,7 +493,8 @@ rows left `config/linear-direct-reads.json` with the code, and
   `reconcile.medic_discharge_cards` and `inherited_red_main.held_cards`, which
   page lanes the console does not serve (Done, Canceled and Triage).
 
-Every one reads `scope="repo"`, and the children read passes
+The board, children and lane-history reads ask with `scope="repo"` (the
+cards read takes no scope; it names its cards), and the children read passes
 `include_archived=False`, the set the Linear reads had. A door `UNKNOWN`
 reads the Linear copy (`door_reads.linear_cards`, `linear_children`,
 `linear_lane_history`, `linear_board`) under one `read-fallback:` line naming
