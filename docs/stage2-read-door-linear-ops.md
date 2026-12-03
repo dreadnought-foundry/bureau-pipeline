@@ -335,17 +335,30 @@ them. Each command takes `--fresh`, before or after the card, which reads
 before anything is read. In `plan.yml`'s `plan` job every step that reads the
 children after the planner wrote them passes it: the planner's own reads
 before it creates and its self-checks, `Validate created children`, the proof
-card, UI epic, re-check and routing-verdict gates, the Green Light hand-off,
-the activation and the roll-up route's split check. Those reads cost Linear
-what they cost before this card. The critics' reads, the turn ceilings, the
+card, UI epic, re-check and routing-verdict gates, the three mechanical
+findings steps, the Green Light hand-off, the activation and the roll-up
+route's split check. The mechanical findings read fresh because their
+structural lines are not advice: `plan_seam_gate.py gate` turns them into a
+send-back whatever the critic wrote, so a child the copy lacked would bounce a
+sound plan, and two such rounds park the epic. The roll-up route's activation
+reads the children from Python, not from a step's text:
+`epic_split.read_children` calls `cmd_children_detail("--fresh", parent)`, the
+same read the split check before it takes, so a child the copy lacked is still
+named in the receipt and sent to be planned. Those reads cost Linear what they
+cost before this card. The critics' prompt reads, the turn ceilings, the
 route's opening count and the sweeps' reads stay on the door, where the saving
-is; a critic reading a list a minute behind costs a finding at worst, never a
-park or a second copy of a card.
+is. A critic's prompt read is the model's input, not a gate: a list a minute
+behind can cost the critic's opinion of a card it did not see, and the
+critic's verdict is still the critic's. The ceilings and the opening count
+already read an unreadable count as unknown. The reads that stay on the door
+take `children_of`'s own `CHILDREN_MAX_AGE` (120 seconds), not the plan job's
+`BUREAU_READ_CARD_MAX_AGE` (60): none of them checks a write this job made.
 
 On the Linear copy `children` costs more than the one-field count it used to
 send: `linear_children` reads each child's whole node and its newest comment.
 It is still one request under 100 children, and it is the fallback, or a
-`--fresh` read.
+`--fresh` read — and with the plan job's post-create reads on `--fresh`, that
+is paid on every plan run, not only on a fallback.
 
 `child-descriptions` no longer prints nothing for an epic Linear returns no
 card for: the copy raises `LinearError` there, so the step fails rather than

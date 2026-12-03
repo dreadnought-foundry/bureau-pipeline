@@ -3168,8 +3168,8 @@ jobs:
           # `blocks` relations only `children-detail` carries.
           CHILDREN="${{ runner.temp }}/plan-children.json"
           DETAIL="${{ runner.temp }}/plan-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
@@ -3716,8 +3716,8 @@ jobs:
           NOTE="${{ runner.temp }}/plan-mechanical.md"
           CHILDREN="${{ runner.temp }}/plan-children.json"
           DETAIL="${{ runner.temp }}/plan-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
@@ -5509,13 +5509,13 @@ jobs:
           NOTE="${{ runner.temp }}/plan-mechanical.md"
           CHILDREN="${{ runner.temp }}/plan-review-children.json"
           DETAIL="${{ runner.temp }}/plan-review-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
           # The proof-reach check (DRE-6606), on the note only: this route
           # writes no structural file, so its findings are the critic's input.
-          if python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"; then
+          if python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"; then
             python3 .bureau-pipeline/scripts/plan_proof_reach.py operator-cards \
                 --out "${{ runner.temp }}/plan-operator-cards.json"
             python3 .bureau-pipeline/scripts/plan_proof_reach.py findings \
