@@ -52,6 +52,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -257,11 +258,13 @@ def test_the_record_selects_the_uuid_and_the_first_comment_page():
 # 2: a page stays inside the weight Linear is known to answer
 # --------------------------------------------------------------------------
 def _record_weight() -> int:
-    """One record's node weight, off the query's OWN `first:`/`last:` numbers —
-    never restated, so a connection widened later raises it here."""
-    return sum(
-        int(n) for n in re.findall(r"\b(?:first|last):\s*(\d+)", reconcile.EPIC_RECORD_GQL)
-    )
+    """One record's node weight, off the OWN `first:`/`last:` numbers of the
+    selection the batched read sends Linear — never restated, so a connection
+    widened later raises it here. Since DRE-9554 that is the door's cards
+    selection (`door_reads.linear_cards`), not `EPIC_RECORD_GQL`, which is the
+    record's shape and is sent by nothing."""
+    selection = door_reads._card_selection(reconcile.EPIC_RECORD_COMMENTS, relations=True)
+    return sum(int(n) for n in re.findall(r"\b(?:first|last):\s*(\d+)", selection))
 
 
 def test_a_page_of_records_weighs_no_more_than_the_query_linear_answers():
@@ -397,4 +400,3 @@ def test_the_gates_green_light_reads_the_record():
     _promote(fake, [child], spy)
     assert ("DRE-940", fake.records["DRE-940"]) in spy.calls, spy.calls
     assert fake.single_epic_reads == []
-

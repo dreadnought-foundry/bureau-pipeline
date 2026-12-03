@@ -587,4 +587,3 @@ def test_the_full_sweep_asks_and_the_promote_only_pass_does_not():
     call = source[full:source.index(")", source.index("resolve_blockers=True", full)) + 1]
     assert "ask_cap=True" in call, call
     assert source.count("ask_cap=True") == 1
-

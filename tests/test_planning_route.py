@@ -2146,4 +2146,3 @@ class TestTheRepoIsReadThroughValidateCard:
         for second_reading in ('startswith("repo:', "startswith('repo:",
                                "repo-map.json\")", "_REPO_RE", "rsplit(\"/\""):
             assert second_reading not in source, second_reading
-

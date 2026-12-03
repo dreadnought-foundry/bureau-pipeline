@@ -233,8 +233,10 @@ def test_the_record_carries_exactly_the_contracted_fields():
 
 
 def test_the_page_is_small_enough_for_a_selection_this_heavy():
-    """A page of this record is 250 children + 50 history entries + 20
-    relations PER EPIC, and Linear prices a request on what it could return. A
+    """A page of this record's cards read is 1 child + 250 comments + 20
+    relations PER EPIC (`door_reads._card_selection`, DRE-9554 — the children
+    and the lane moves are reads of their own), and Linear prices a request on
+    what it could return. A
     page of 100 is a request it can refuse outright — and a refused batch falls
     back to the per-epic reads this cut removes, quietly and for good. Nothing
     here can measure a live complexity limit, so the page is set below the one
@@ -469,4 +471,3 @@ def test_a_rate_limited_batch_is_not_retried_at_all():
     assert records == {}
     assert fake.per_epic == 0
     assert "rate limited" in reconcile.epic_record_gap(NINE[0])
-

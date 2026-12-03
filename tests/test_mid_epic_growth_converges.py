@@ -436,4 +436,3 @@ class TestTheSweepPath:
 
         assert not [q for q in sent if "issueUpdate" in q], "no description write"
         assert len(sent) == 4, sent
-

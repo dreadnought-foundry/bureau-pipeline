@@ -772,4 +772,3 @@ def test_every_other_suite_reads_an_empty_queue_for_free():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
-

@@ -859,4 +859,3 @@ def test_the_lane_contract_states_the_build_done_close():
     assert "DRE-7948" in exit_text
     queued = lanes["Queued"]["clauses"]["exit"]["text"]
     assert "follow-on" in queued and "DRE-7948" in queued
-

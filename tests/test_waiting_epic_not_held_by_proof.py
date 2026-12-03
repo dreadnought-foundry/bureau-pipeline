@@ -694,4 +694,3 @@ def test_the_docs_say_an_epics_proof_blocker_does_not_hold_its_cards(doc):
     assert ("A relation from an EPIC to a PROOF card does not hold the epic's cards "
             "once the proved epic is built; a card that must wait for a proof carries "
             "the relation itself") in text, doc
-

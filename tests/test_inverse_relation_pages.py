@@ -49,6 +49,7 @@ os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import board_snapshot  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import prose_blockers  # noqa: E402
 import reconcile  # noqa: E402
@@ -214,7 +215,10 @@ def _inverse_selection(query: str) -> str:
 
 @pytest.mark.parametrize("name, query", [
     ("backlog_children", None),
-    ("EPIC_RECORD_GQL", reconcile.EPIC_RECORD_GQL),
+    # The selection the epic record's batched read sends (DRE-9554), not
+    # `EPIC_RECORD_GQL`, which is the record's shape and is sent by nothing.
+    ("door_reads epic record", door_reads._card_selection(
+        reconcile.EPIC_RECORD_COMMENTS, relations=True)),
     ("board_snapshot.CARD_QUERY", board_snapshot.CARD_QUERY),
 ])
 def test_every_inverse_read_asks_whether_its_page_is_full(name, query):
@@ -409,4 +413,3 @@ def test_the_snapshot_keeps_whether_the_relation_page_filled():
     scrubbed = board_snapshot.scrub_card(raw)
     assert scrubbed["inverseRelations"]["pageInfo"] == {"hasNextPage": True}
     assert prose_blockers.relations_unknown(scrubbed)
-

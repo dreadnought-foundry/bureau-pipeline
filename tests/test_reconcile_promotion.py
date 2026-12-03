@@ -1307,4 +1307,3 @@ class TestNoRelationIsTouched:
         # The relations the board started with are the ones it ends with.
         assert board.cards == _the_night(crossing=crossing)[0]
         assert board.epics == _the_night(crossing=crossing)[1]
-

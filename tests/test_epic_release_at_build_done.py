@@ -706,4 +706,3 @@ def test_the_standard_says_a_card_blocked_by_an_epic_is_released_at_build_done()
     paragraph = " ".join(text[start:text.index("\n\n", start)].split())
     assert "A card blocked by an approved epic" in paragraph, paragraph
     assert "DRE-7774" in paragraph
-

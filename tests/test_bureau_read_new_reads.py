@@ -15,7 +15,10 @@ real HTTP on 127.0.0.1:
 * a `scope=fleet` refusal, and a `scope=repo` 404 on the two card reads, is
   UNKNOWN for that one read and the door stays in use;
 * out-of-range arguments are `ValueError` before any request, in every mode;
-* no reader calls the three yet.
+* only the readers DRE-9554 moved call them: `reconcile.py` and
+  `repo_held_epics.py` reach `children` / `lane_history` through the
+  door-first wrapper, nothing calls `bureau_read` for the three directly, and
+  nothing calls `comment_search` yet.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_bureau_read_new_reads.py -v
 """
@@ -629,27 +632,51 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
     assert len(door.requests) == 4
 
 
-# ── no reader calls them yet ────────────────────────────────────────────────
+# ── only the moved readers call them ────────────────────────────────────────
+
+#: The readers DRE-9554 moved onto the door's children and lane-history reads,
+#: through the door-first wrapper. A new reader is a card of its own, and it
+#: names itself here — the guard below fails on any file not listed.
+WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py"}
 
 
-def test_no_reader_calls_the_three_reads_yet():
-    """DRE-9299's cards move the readers; this card moves none.
-
-    `door_reads.py` is not a reader: it is the door-first wrapper (DRE-9553)
-    the readers will call, so it is skipped — and a reader calling the wrapper's
-    `children` / `lane_history` is caught here the same as one calling
-    `bureau_read` directly."""
-    call = re.compile(r"\b(?:bureau_read|_br|br)\.(children|lane_history|comment_search)\b"
-                      r"|from bureau_read import [^\n]*\b(children|lane_history|comment_search)\b"
-                      r"|\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
-                      r"|from door_reads import [^\n]*\b(children|lane_history)\b")
+def _callers(call: re.Pattern) -> list[str]:
     callers = []
     for path in sorted((ROOT / "scripts").rglob("*.py")):
         if path.name in ("bureau_read.py", "door_reads.py"):
             continue
         if call.search(path.read_text(encoding="utf-8", errors="replace")):
             callers.append(str(path.relative_to(ROOT)))
-    assert callers == []
+    return callers
+
+
+def test_no_reader_calls_the_three_reads_on_bureau_read_directly():
+    """A reader reaches the three through `door_reads` (DRE-9553), never
+    `bureau_read` itself: the wrapper is what falls back to Linear on UNKNOWN."""
+    call = re.compile(r"\b(?:bureau_read|_br|br)\.(children|lane_history|comment_search)\b"
+                      r"|from bureau_read import [^\n]*\b(children|lane_history|comment_search)\b")
+    assert _callers(call) == []
+
+
+def test_no_reader_calls_comment_search_yet():
+    """DRE-9554 moved no comment-search reader; the next card that does names
+    itself by changing this test."""
+    call = re.compile(r"\b(?:door_reads|_dr|dr)\.comment_search\b"
+                      r"|from door_reads import [^\n]*\bcomment_search\b")
+    assert _callers(call) == []
+
+
+def test_only_the_moved_readers_call_children_and_lane_history():
+    """DRE-9554 moved `reconcile.py` and `repo_held_epics.py` onto the wrapper's
+    `children` / `lane_history`; any other reader is a new move and must be
+    declared in `WRAPPER_CALLERS` by the card that makes it."""
+    call = re.compile(r"\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
+                      r"|from door_reads import [^\n]*\b(children|lane_history)\b")
+    callers = _callers(call)
+    assert set(callers) <= WRAPPER_CALLERS, sorted(set(callers) - WRAPPER_CALLERS)
+    # The allowlist is not a wish: each listed file really is a caller, so a
+    # reader that moves back off the door shrinks the list with it.
+    assert set(callers) == WRAPPER_CALLERS
 
 
 # ── the proof's log line names the three ────────────────────────────────────

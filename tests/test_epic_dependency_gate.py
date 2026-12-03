@@ -804,4 +804,3 @@ def test_close_finished_epics_closes_from_either_queue_name(lane):
     epic = {**_child(identifier="DRE-800", parent=None), "parent": None,
             "children": {"nodes": [{"id": "kid"}]}}
     assert reconcile.closable_epics([epic], lane) == {"DRE-800"}
-

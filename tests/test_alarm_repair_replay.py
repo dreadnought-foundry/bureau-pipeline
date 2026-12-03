@@ -403,4 +403,3 @@ def test_the_10_30_failure_goes_red_is_repaired_and_goes_green_with_no_person(
     assert {writer for _, writer in writes} <= {"sweep", "alarm_repair", "hold"}, writes
     assert (("relation", EPIC, BLOCKER), "alarm_repair") in writes, writes
     assert all(c.user == FLEET_USER for card in board.cards.values() for c in card.comments)
-

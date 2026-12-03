@@ -618,6 +618,42 @@ def test_a_held_repo_pass_is_skipped_by_its_phase(monkeypatch, linear, copies, w
     assert "the board could not be read" not in capsys.readouterr().out
 
 
+def test_a_held_growth_report_is_skipped_and_never_reads_each_epic_alone(
+        monkeypatch, linear, copies, capsys):
+    """The growth KPI swallows every read failure — but not a hold. Read alone,
+    each epic would ask Linear once, into the bucket the door just said is
+    held (DRE-1921's shape)."""
+    spend = reconcile.SweepSpend()
+    with door_at(monkeypatch) as door:
+        _unknown(door, "cards", bureau_read.LINEAR_HOLD)
+        with spend.phase("report_epic_growth"):
+            reconcile.report_epic_growth({"DRE-100", "DRE-200"})
+    assert linear.reads == [] and copies.calls == []
+    out, err = capsys.readouterr()
+    assert "read alone" not in out and "Linear did not answer" not in out
+    (skip,) = [ln for ln in err.splitlines() if ln.startswith("read-door: skipped")]
+    assert "report_epic_growth" in skip and bureau_read.LINEAR_HOLD in skip
+
+
+def test_a_held_epic_close_is_one_skip_never_a_could_not_close_per_epic(
+        monkeypatch, linear, copies, capsys):
+    """An epic close that reaches the door on a held pass (its blocker-epic read,
+    `_blocker_epic`) skips the phase in one line, never N per-epic failures."""
+    monkeypatch.setattr(reconcile, "epic_records", lambda epics: {})
+
+    def held(epic):
+        raise reconcile.BoardHeld(bureau_read.LINEAR_HOLD)
+
+    monkeypatch.setattr(reconcile, "_close_epic_if_finished", held)
+    spend = reconcile.SweepSpend()
+    with spend.phase("close_finished_epics"):
+        reconcile.close_finished_epics({"DRE-100", "DRE-200"})
+    err = capsys.readouterr().err
+    assert "could not close" not in err
+    (skip,) = [ln for ln in err.splitlines() if ln.startswith("read-door: skipped")]
+    assert "close_finished_epics" in skip
+
+
 # ── 5. mode off: the copies, and no line ───────────────────────────────────
 
 
