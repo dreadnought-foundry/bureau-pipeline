@@ -363,8 +363,11 @@ def test_an_archived_child_is_printed_by_none_of_the_commands(
 # The door's `children` read takes an age bound and no floor, and its `as_of`
 # trails real time: a FRESH answer can predate a create sent seconds before
 # it. The plan job's gates read the children the planner just created, so they
-# pass `--fresh` and read Linear; the critics, the turn ceilings and the
-# sweeps stay on the door (DRE-9555's review, finding 1).
+# pass `--fresh` and read Linear — the mechanical findings among them, because
+# their structural lines force a send-back — and so does `epic_split.activate`,
+# which reads them from Python rather than from a step's text. The critics'
+# prompts, the turn ceilings and the sweeps stay on the door (DRE-9555's
+# review, round 1 finding 1 and round 2 findings 1 and 2).
 
 
 def _before_the_creates() -> dict:
@@ -434,6 +437,9 @@ AFTER_THE_CREATES = frozenset({
     "Roll-up route — split into child epics",
     "Roll-up route — split into child epics — on the next rung",
     "Roll-up route — check the split",
+    "Mechanical findings — posted before the critic reads them",
+    "Mechanical findings — the revised plan",
+    "Mechanical findings — the revised plan (review)",
 })
 
 
@@ -462,7 +468,22 @@ def test_the_critics_ceilings_and_route_stay_on_the_door():
     assert fresh == AFTER_THE_CREATES
     on_door = {name for name, calls in _plan_steps() if calls and not any(f for _c, f in calls)}
     assert {"Route — plan or activate", "Turn ceiling — first critic's re-plan",
-            "Mechanical findings — posted before the critic reads them"} <= on_door
+            "First critic — round 1 (before the CEO reads it)"} <= on_door
+
+
+def test_the_split_activation_reads_linear_past_a_door_answer_from_before_the_creates(
+        monkeypatch, linear):
+    """`epic_split.activate` reads the children it sends to be planned through
+    `epic_split.read_children` — a Python call no `plan.yml` step text shows.
+    It reads Linear, so a child the door's copy has not caught up with is still
+    among them, and it reads what the `--fresh` split check before it read."""
+    import epic_split
+
+    with door_at(monkeypatch, world=_before_the_creates()) as door:
+        records = epic_split.read_children(linear_ops, PARENT)
+        assert door.asked("/children") == []
+    assert json.dumps(records) + "\n" == WANT_DETAIL
+    assert len(linear.children_reads()) == 1
 
 
 def test_the_doc_no_longer_keeps_the_children_and_history_on_linear():
@@ -472,3 +493,16 @@ def test_the_doc_no_longer_keeps_the_children_and_history_on_linear():
     assert not stale, "the doc still says the children and the history stay on Linear"
     named = "--fresh" in doc
     assert named, "the doc does not name --fresh"
+
+
+def test_the_doc_names_the_mechanical_findings_and_the_activation_as_fresh():
+    """The doc's `--fresh` paragraph names every post-create reader that reads
+    Linear — the mechanical findings and `epic_split.activate` included — and
+    no longer says a minute-behind list costs a finding at worst: a structural
+    line from the mechanical findings is a send-back (DRE-9555's review, round
+    2, finding 2)."""
+    doc = " ".join((ROOT / "docs" / "stage2-read-door-linear-ops.md")
+                   .read_text(encoding="utf-8").split())
+    assert "mechanical findings" in doc
+    assert "epic_split.read_children" in doc
+    assert "costs a finding at worst, never a park" not in doc

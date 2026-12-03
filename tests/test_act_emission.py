@@ -499,7 +499,7 @@ def _drive_roll_up_split(mp):
     epic_split.activate(SimpleNamespace(
         get_issue=lambda i, **_k: {
             "state": {"name": "Planning" if i == "DRE-1" else lane_contract.QUEUE_LANE}},
-        cmd_children_detail=lambda _i: print(json.dumps(children)),
+        cmd_children_detail=lambda *_a: print(json.dumps(children)),
         count_comments=lambda *_a, **_k: 0,
         cmd_comment=posted,
         cmd_advance=lambda *_a, **_k: None,
