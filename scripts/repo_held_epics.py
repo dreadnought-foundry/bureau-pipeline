@@ -8,7 +8,8 @@ turn, with no notice to anyone (epic DRE-7671). This module ends the silence
 in two passes; the reconcile wiring card (DRE-7755) calls them.
 
 `hold_pass` runs on a repo held at max_wip 0. It reads this repo's In Progress
-epics, then their Queued children, and every read comes before any write. Each
+epics and Queued cards, then the epics' lane moves, and every read comes
+before any write. Each
 Queued child that waits on the cap is held `wip-cap-held` through `hold.apply`,
 and the epic gets one `repo-held` receipt, unless one already stands: a
 receipt created after the epic's newest green light and after the newest
@@ -34,6 +35,15 @@ pass says why in one line. A child wearing the label with no live stamp reads
 `manual`, the shape of a person's hold, so it is never re-stamped: the receipt
 lists it as a person's and the pass names it.
 
+Every read goes through the read door (DRE-9554): the cards through
+`door_reads.board` and the epics' lane moves through `door_reads.lane_history`,
+at this repo's scope, each falling back to Linear only through its
+`door_reads.linear_*` copy, which names the read. Neither pass sends Linear a
+read of its own; `_paged` stays only for the two readers outside this module
+that page a board the console does not serve. A caller hands each pass a `read` seam, called with the
+`door_reads` read and its arguments, so it can tell a failed read from a
+failed write by the seam it failed in.
+
 Import-safe: no I/O at import, and no REPO or LINEAR_API_KEY read.
 """
 
@@ -46,6 +56,8 @@ import sys
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bureau_read  # noqa: E402 — the door's lane-history bound
+import door_reads  # noqa: E402 — the read door, and its Linear copies
 import hold  # noqa: E402 — the one writer of the hold
 import lane_contract  # noqa: E402 — the Queued lane and its alias
 import linear_ops  # noqa: E402 — import-safe: no key read at import
@@ -74,33 +86,14 @@ UNSTAMPED = "manual — needs-human with no hold stamp; a person lifts it"
 _EPIC_LANES = list(mid_epic.EPIC_ACTIVE_LANES)
 _QUEUE_LANES = list(lane_contract.QUEUE_LANES)
 
-#: This repo's approved epics. The label is matched the way routing matches
-#: it: any label CONTAINING the slug, case-blind, and `_repo_of` keeps the
-#: cards whose slug is exactly this repo.
-EPICS_QUERY = """query($needle: String!, $states: [String!]!, $after: String) {
-  issues(first: 25, after: $after, filter: {
-    team: {key: {eq: "DRE"}},
-    labels: {name: {containsIgnoreCase: $needle}},
-    state: {name: {in: $states}}
-  }) { nodes {
-    id identifier state { name } labels { nodes { name } }
-    children(first: 1) { nodes { id } }
-    history(first: 50) { nodes { createdAt toState { name } } }
-    %s
-  } pageInfo { hasNextPage endCursor } } }""" % linear_ops.COMMENT_WINDOW_GQL
+#: How fresh the door's answers must be: the board's own bound.
+MAX_AGE = bureau_read.BOARD_MAX_AGE
+#: The epic's newest lane moves, its green light's (DRE-5034).
+HISTORY_FIRST = 50
 
-#: Their Queued children, every epic in one read.
-CHILDREN_QUERY = """query($ids: [ID!], $states: [String!]!, $after: String) {
-  issues(first: 50, after: $after, filter: {
-    parent: {id: {in: $ids}},
-    state: {name: {in: $states}}
-  }) { nodes {
-    id identifier state { name } labels { nodes { name } }
-    parent { id identifier }
-    %s
-  } pageInfo { hasNextPage endCursor } } }""" % linear_ops.COMMENT_WINDOW_GQL
-
-#: This repo's Queued cards wearing the hold.
+#: A repo's cards in `$states` wearing the hold. Since DRE-9554 the two passes
+#: here read through the read door and send it nowhere: it is the read
+#: `inherited_red_main.held_cards` sends through `_paged`, for its Triage cards.
 HELD_QUERY = """query($needle: String!, $states: [String!]!, $after: String) {
   issues(first: 50, after: $after, filter: {
     team: {key: {eq: "DRE"}},
@@ -132,8 +125,15 @@ class _Unreadable(Exception):
 
 
 def _paged(gql, query: str, variables: dict) -> list:
-    """Every node of one read. One request unless Linear says more lie past
-    the page, which no held repo's board comes near."""
+    """Every node of one Linear read, through the `gql` handed in. One request
+    unless Linear says more lie past the page.
+
+    Neither pass here calls it since DRE-9554: they read through the read
+    door. It stays for the two readers that page a board the console does
+    not serve through it — `inherited_red_main.held_cards`, this repo's held
+    Triage cards, and `reconcile.medic_discharge_cards`, its Queued cards and
+    the Done cards closed in the last day — so its row in
+    `config/linear-direct-reads.json` is kept by name."""
     nodes: list = []
     after = None
     seen: set = set()
@@ -145,6 +145,37 @@ def _paged(gql, query: str, variables: dict) -> list:
         if not info.get("hasNextPage") or not after or after in seen:
             return nodes
         seen.add(after)
+
+
+def _direct(read, *args, **kwargs):
+    """The read seam a caller hands in when it hands none: the read itself."""
+    return read(*args, **kwargs)
+
+
+def _board(read, lanes) -> list:
+    """This repo's cards in `lanes`, through the door (`door_reads.board`,
+    DRE-9554), else its Linear copy, which reads the whole team's: every
+    caller keeps only the cards `_repo_of` names this repo's."""
+    return read(door_reads.board, list(lanes), scope="repo", max_age=MAX_AGE,
+                comments=linear_ops.COMMENT_WINDOW)
+
+
+def _with_history(read, epics: list) -> None:
+    """Each epic's newest lane moves onto it as `history`, through the door
+    (`door_reads.lane_history`), else its Linear copy: one read for up to
+    fifty epics, and the green light needs the newest move, never every one."""
+    ids = [e["identifier"] for e in epics]
+    moves: dict = {}
+    for start in range(0, len(ids), bureau_read.LANE_HISTORY_IDS_MAX):
+        for node in read(door_reads.lane_history,
+                         ids[start:start + bureau_read.LANE_HISTORY_IDS_MAX],
+                         max_age=MAX_AGE, first=HISTORY_FIRST, scope="repo"):
+            moves[str(node.get("identifier") or "").upper()] = node
+    for epic in epics:
+        node = moves.get(epic["identifier"].upper()) or {}
+        epic["history"] = {"nodes": [
+            {"createdAt": m.get("createdAt"), "toState": m.get("toState")}
+            for m in (node.get("history") or {}).get("nodes") or []]}
 
 
 def _repo_of(card: dict) -> str | None:
@@ -279,26 +310,30 @@ def _plan_epic(epic: dict, children: list) -> dict:
     return {"waiting": waiting, "stands": stands}
 
 
-def hold_pass(slug: str, holds, *, gql=linear_ops.gql) -> list[str]:
+def hold_pass(slug: str, holds, *, read=_direct) -> list[str]:
     """Hold the waiting children of this repo's approved epics, and tell each
     epic once. `holds` is `sweep_holds.read`'s record; a repo it does not hold
     at max_wip 0 is not this pass's, and nothing is read.
 
-    One read when no epic of this repo is In Progress, two when one is, and
-    one whole-thread read per partial window. A failed read raises
-    `linear_ops.LinearError` before anything is written; a failed write
-    raises out of the pass too, so the pass that half-wrote a hold goes red."""
+    Every read goes through `read`, called with the `door_reads` read and its
+    arguments (DRE-9554): the board of this repo's In Progress and Queued
+    cards, then the approved epics' lane moves. One read when no epic of this
+    repo is In Progress, two when one is, and one whole-thread read per
+    partial window. A failed read raises `linear_ops.LinearError` before
+    anything is written; a failed write raises out of the pass too, so the
+    pass that half-wrote a hold goes red."""
     if not holds.max_wip_held:
         return []
-    found = _paged(gql, EPICS_QUERY, {"needle": slug, "states": _EPIC_LANES})
+    found = [c for c in _board(read, _EPIC_LANES + _QUEUE_LANES) if _repo_of(c) == slug]
     # An epic is a card with children here, never its title: an approved
     # epic with no child has nothing waiting on the cap, and an In Progress
     # one-off is a build, not an approval.
-    epics = [e for e in found
-             if _repo_of(e) == slug and (e.get("children") or {}).get("nodes")]
+    epics = [e for e in found if ((e.get("state") or {}).get("name")) in _EPIC_LANES
+             and (e.get("children") or {}).get("nodes")]
     if not epics:
         return [f"{LOG_PREFIX} no approved epic of {slug} is In Progress; nothing written"]
     epics.sort(key=lambda e: _number(e.get("identifier")))
+    _with_history(read, epics)
 
     lines: list[str] = []
     known = []
@@ -311,12 +346,11 @@ def hold_pass(slug: str, holds, *, gql=linear_ops.gql) -> list[str]:
     if not known:
         return lines
 
-    found = _paged(gql, CHILDREN_QUERY, {"ids": [e["id"] for e in known],
-                                         "states": _QUEUE_LANES})
+    approved = {e["identifier"] for e in known}
     by_epic: dict = {}
     for child in found:
         parent = (child.get("parent") or {}).get("identifier")
-        if _repo_of(child) == slug and parent:
+        if parent in approved and ((child.get("state") or {}).get("name")) in _QUEUE_LANES:
             by_epic.setdefault(parent, []).append(child)
 
     plans = []
@@ -360,14 +394,16 @@ def hold_pass(slug: str, holds, *, gql=linear_ops.gql) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
-def lift_pass(slug: str, cap: int, *, gql=linear_ops.gql) -> list[str]:
+def lift_pass(slug: str, cap: int, *, read=_direct) -> list[str]:
     """Lift every `wip-cap-held` hold on this repo's Queued cards, now that
     the cap is above 0. Every other hold, and a label with no live stamp, is
-    left alone. One read, plus one whole-thread read per partial window."""
+    left alone. One read through `read` — the board of this repo's Queued
+    cards (DRE-9554) — plus one whole-thread read per partial window."""
     if cap <= 0:
         return []
-    found = _paged(gql, HELD_QUERY, {"needle": slug, "states": _QUEUE_LANES})
-    cards = sorted((c for c in found if _repo_of(c) == slug),
+    cards = sorted((c for c in _board(read, _QUEUE_LANES) if _repo_of(c) == slug
+                    and any(name.lower() == hold.HOLD_LABEL.lower()
+                            for name in linear_ops._label_names(c))),
                    key=lambda c: _number(c.get("identifier")))
     lines: list[str] = []
     due = []

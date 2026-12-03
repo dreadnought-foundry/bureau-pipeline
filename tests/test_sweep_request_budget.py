@@ -137,8 +137,11 @@ _BACKLOG_READ = reconcile.QUEUE_STATE_FILTER
 
 def _BACKLOG_COPY_READ(query, variables) -> bool:  # noqa: N802 — reads as the constants above
     """Is this `backlog_children`'s read — the read door's board copy
-    (`door_reads.linear_board`) of exactly the queue's lanes (DRE-9308)?"""
+    (`door_reads.linear_board`) of exactly the queue's lanes, with their
+    relations (DRE-9308)? The lift pass reads the same lanes through the same
+    copy with no relations (DRE-9554), and is a lane read of its own."""
     return (query.startswith(door_reads._BOARD_QUERY.split("%s")[0])
+            and "inverseRelations" in query
             and set((variables or {}).get("states") or ()) == set(reconcile.QUEUE_LANES))
 
 
@@ -192,6 +195,15 @@ class FakeLinear:
                     "pageInfo": {"hasNextPage": False},
                 }
             }
+        if "history(first:" in query and "$numbers" in query:
+            # The read door's lane-history copy (DRE-9554): each card's moves.
+            wanted = {int(n) for n in (variables or {}).get("numbers") or ()}
+            return {"issues": {"nodes": [
+                {"identifier": c["identifier"],
+                 "history": {"pageInfo": {"hasNextPage": False},
+                             "nodes": (c.get("history") or {}).get("nodes") or []}}
+                for c in self.active + self.backlog
+                if int(c["identifier"].split("-")[1]) in wanted]}}
         if query.lstrip().startswith(_PER_CARD_COMMENTS):
             ident = (variables or {}).get("id")
             for card in self.active + self.backlog:
@@ -581,11 +593,15 @@ def test_the_budget_does_not_move_when_the_board_triples():
 #    makes (DRE-6410)
 # --------------------------------------------------------------------------
 # The close reads its epics' children off the pass's epic record
-# (`reconcile.epic_records`), one paged request for up to EPIC_RECORD_PAGE
-# epics. The Backlog itself is read once, by the promotion phase, and the
-# Backlog epics are closed off that same list — so a board with Backlog epics of
-# this repo costs the record page for them and nothing else.
-_EPIC_RECORD_READ = "history(first: 50)"
+# (`reconcile.epic_records`). Off the door — this suite's mode — the record is
+# the read door's three copies since DRE-9554: one cards request for up to
+# EPIC_RECORD_PAGE epics, one lane-history request for them, and one children
+# request per epic. The Backlog itself is read once, by the promotion phase,
+# and the Backlog epics are closed off that same list — so a board with
+# Backlog epics of this repo costs their record and nothing else.
+_EPIC_RECORD_READ = "comments(first: 250)"
+_EPIC_HISTORY_READ = "history(first: 50)"
+_EPIC_CHILDREN_READ = "trashed"
 
 
 def _epic(identifier, state="Backlog", labels=("repo:agent-bureau",)):
@@ -609,7 +625,16 @@ class EpicBoard(FakeLinear):
 
     @property
     def epic_record_reads(self) -> int:
+        """The record's cards requests, `EPIC_RECORD_PAGE` epics each."""
         return sum(1 for q in self.queries if _EPIC_RECORD_READ in q)
+
+    @property
+    def epic_history_reads(self) -> int:
+        return sum(1 for q in self.queries if _EPIC_HISTORY_READ in q)
+
+    @property
+    def epic_children_reads(self) -> int:
+        return sum(1 for q in self.queries if _EPIC_CHILDREN_READ in q)
 
     @property
     def backlog_reads(self) -> int:
@@ -619,10 +644,20 @@ class EpicBoard(FakeLinear):
         return self.backlog_copy_reads
 
     def gql(self, query, variables=None):
-        if _EPIC_RECORD_READ not in query:
+        reads = (_EPIC_RECORD_READ, _EPIC_HISTORY_READ, _EPIC_CHILDREN_READ)
+        if not any(read in query for read in reads):
             return super().gql(query, variables)
         self.queries.append(query)
-        numbers = {int(n) for n in (variables or {}).get("numbers") or ()}
+        v = variables or {}
+        if _EPIC_CHILDREN_READ in query:
+            # `door_reads.linear_children`: one epic's children, one page.
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [
+                    {"identifier": f"{v['id']}-kid-{n}", "createdAt": _iso(600.0),
+                     "state": {"name": s}, "trashed": None}
+                    for n, s in enumerate(self.kids.get(v["id"], ()))]}}}
+        numbers = {int(n) for n in v.get("numbers") or ()}
         lanes = {c["identifier"]: c["state"]["name"] for c in self.active + self.backlog}
         nodes = [
             {
@@ -630,16 +665,11 @@ class EpicBoard(FakeLinear):
                 "identifier": ident,
                 "description": "epic",
                 "state": {"name": lanes.get(ident, "Backlog")},
-                "children": {"nodes": [
-                    {"identifier": f"{ident}-kid-{n}", "createdAt": _iso(600.0),
-                     "state": {"name": s}}
-                    for n, s in enumerate(states)
-                ]},
-                "history": {"nodes": []},
+                "history": {"pageInfo": {"hasNextPage": False}, "nodes": []},
                 "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": False}},
                 "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
             }
-            for ident, states in self.kids.items()
+            for ident in self.kids
             if int(ident.split("-")[1]) in numbers
         ]
         return {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}
@@ -681,14 +711,18 @@ def test_the_board_with_no_backlog_epic_stays_at_the_budget():
 
 
 def test_backlog_epics_cost_one_record_page_and_the_same_page_for_eight():
-    """Two Backlog epics of this repo: exactly one request more than the same
-    board with none — the epic-record page — and eight cost the same one."""
+    """Two Backlog epics of this repo: one cards page and one lane-history
+    request for both, and one children request each, more than the same board
+    with none — and eight cost the same one page and one history request,
+    and their eight children reads (DRE-9554)."""
     none = _run_closing_sweep(_board_with_backlog_epics(0)).requests
     two = _run_closing_sweep(_board_with_backlog_epics(2))
     eight = _run_closing_sweep(_board_with_backlog_epics(reconcile.EPIC_RECORD_PAGE))
-    assert two.epic_record_reads == 1, two.queries
-    assert two.requests == none + 1, (none, two.requests)
-    assert eight.requests == two.requests, (two.requests, eight.requests)
+    for fake, count in ((two, 2), (eight, reconcile.EPIC_RECORD_PAGE)):
+        assert fake.epic_record_reads == 1, fake.queries
+        assert fake.epic_history_reads == 1, fake.queries
+        assert fake.epic_children_reads == count, fake.queries
+        assert fake.requests == none + 2 + count, (none, count, fake.requests)
 
 
 def test_a_full_sweep_reads_backlog_exactly_once_with_backlog_epics():
@@ -713,8 +747,9 @@ def test_another_repos_backlog_epic_costs_nothing():
 # --------------------------------------------------------------------------
 # A repo held at max_wip 0 is idle, so the board read and promotion are
 # skipped, and the held repo's pass runs after the idle check: ONE read when no
-# epic of this repo is In Progress, TWO when one is (its Queued children), each
-# plus a whole-thread read per partial window. The cost is stated and accepted
+# epic of this repo is In Progress (the board of its In Progress and Queued
+# cards), TWO when one is (the epic's lane moves, DRE-9554), each plus a
+# whole-thread read per partial window. The cost is stated and accepted
 # on DRE-7754. A cap above 0 that is idle pays nothing for either pass.
 def _run_held_sweep(fake, monkeypatch, *, hold_pass=None) -> FakeLinear:
     """A full pass as the live sweep runs it at a cap of 0: the stub's "0"
@@ -752,8 +787,11 @@ def test_a_held_pass_gains_one_read_or_two(monkeypatch, with_epic, gained):
     before = _run_held_sweep(_held_epic_board(with_epic), monkeypatch,
                              hold_pass=lambda *a, **k: []).requests
     held = _run_held_sweep(_held_epic_board(with_epic), monkeypatch)
-    module = [q for q in held.queries
-              if q in (reconcile.repo_held_epics.EPICS_QUERY,
-                       reconcile.repo_held_epics.CHILDREN_QUERY)]
-    assert len(module) == gained, held.queries
+    # Through the read door's copies off the door (DRE-9554): the board of
+    # this repo's In Progress and Queued cards, then the epic's lane moves.
+    hold_lanes = tuple(reconcile.repo_held_epics._EPIC_LANES
+                       + reconcile.repo_held_epics._QUEUE_LANES)
+    boards = [v for v in held.board_variables if tuple(v["states"]) == hold_lanes]
+    histories = [q for q in held.queries if "history(first:" in q and "$numbers" in q]
+    assert len(boards) + len(histories) == gained, held.queries
     assert held.requests == before + gained, (before, held.requests)

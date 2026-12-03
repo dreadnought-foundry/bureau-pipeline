@@ -176,12 +176,23 @@ class Board:
     def gql(self, query, variables=None):
         v = variables or {}
         flat = " ".join(query.split())
+        if "$numbers" in flat and "comments(first: 1)" in flat:
+            # The gate's read of the blocker epic's own fields, through the
+            # read door's Linear copy off the door (DRE-9554).
+            assert v["numbers"] == [int(BLOCKER.split("-")[1])], v
+            return {"issues": {"nodes": [BLOCKER_RECORD]}}
         if "$numbers" in query:
+            # The epic record: its card, and its lane moves (DRE-9554).
             return {"issues": {"nodes": [self.record()],
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "issue(id: $id)" in flat and "labels(first: 10)" in flat:
-            assert v.get("id") == BLOCKER, v
-            return {"issue": BLOCKER_RECORD}
+        if "issue(id: $id)" in flat and "trashed" in flat:
+            # One epic's children (`door_reads.linear_children`): the blocker
+            # epic's, or this epic's own for its record.
+            found = BLOCKER_RECORD if v.get("id") == BLOCKER else self.record()
+            assert v.get("id") in (BLOCKER, EPIC), v
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(k, trashed=None) for k in found["children"]["nodes"]]}}}
         raise linear_ops.LinearError(f"Board: unexpected query {flat[:90]}")
 
     def fleet_state(self) -> dict:

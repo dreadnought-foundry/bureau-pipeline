@@ -502,6 +502,22 @@ class _Card:
                 numbers = (variables or {}).get("numbers")
                 if numbers:
                     ident = f"DRE-{numbers[0]}"
+                if "trashed" in flat:
+                    # The blocker epic's children, through the read door's
+                    # Linear copy (DRE-9554): the second half of its read.
+                    row = self.blocker_epics.get(ident) or {}
+                    return {"issue": {"children": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [dict(k, trashed=None)
+                                  for k in (row.get("children") or {}).get("nodes") or []]}}}
+                if numbers and "comments(first: 1)" in flat:
+                    # `_blocker_epic`'s read of the blocker epic's own fields,
+                    # through the read door's copy by number (DRE-9554).
+                    self.blocker_reads.append(("epic", ident))
+                    if ident in self.epic_read_fail:
+                        raise linear_ops.LinearError("Linear is down")
+                    row = self.blocker_epics.get(ident)
+                    return {"issues": {"nodes": [row] if row else []}}
                 for kind, marker, rows, failing in (
                         ("epic", "labels(first: 10)", self.blocker_epics, self.epic_read_fail),
                         ("card", "parent {", self.blocker_cards, self.card_read_fail)):
@@ -1429,11 +1445,44 @@ class _StrictBoard:
             {"type": "blocks", "issue": {"identifier": i, "state": {"name": s}}}
             for i, s in self.blocked_by]}
 
+    def _record(self) -> dict:
+        """E's epic record: its card, or its lane moves."""
+        return {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                           "nodes": [{
+                               "id": "uuid", "identifier": self.E,
+                               "description": "an epic still to be planned",
+                               "state": {"name": "Queued"},
+                               "children": {"nodes": []}, "history": {"nodes": []},
+                               "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                               "inverseRelations": self._relations()}]}}
+
     def gql(self, query, variables=None, **_kw):
         import linear_ops
 
         flat = " ".join(query.split())
         ident = (variables or {}).get("id")
+        numbers = (variables or {}).get("numbers") or ()
+        if "trashed" in flat:
+            # A card's children through the read door's Linear copy
+            # (DRE-9554): E's, for its record, or a blocker epic's.
+            if ident in self.epic_fail:
+                raise linear_ops.LinearError("Linear is down")
+            row = self.epics.get(ident) or {}
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(k, trashed=None)
+                          for k in (row.get("children") or {}).get("nodes") or []]}}}
+        if numbers and "comments(first: 1)" in flat and "inverseRelations" not in flat:
+            # `_blocker_epic`'s read of a blocker epic's own fields (DRE-9554),
+            # told from the wait's own read by the relations only that asks.
+            ident = f"DRE-{numbers[0]}"
+            if ident in self.epic_fail:
+                raise linear_ops.LinearError("Linear is down")
+            found = self.epics.get(ident)
+            return {"issues": {"nodes": [found] if found else []}}
+        if numbers and "comments(first: 250)" in flat:
+            # E's record: its card, through the read door's copy (DRE-9554).
+            return self._record()
         if "$numbers" in query and "history(" not in query and "inverseRelations" in flat:
             # The epic wait's own read, through the read door's Linear copy
             # with its relations (DRE-9311).
@@ -1448,14 +1497,7 @@ class _StrictBoard:
             found = self.cards.get(ident)
             return {"issues": {"nodes": [found] if found else []}}
         if "$numbers" in query:
-            return {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
-                               "nodes": [{
-                                   "id": "uuid", "identifier": self.E,
-                                   "description": "an epic still to be planned",
-                                   "state": {"name": "Queued"},
-                                   "children": {"nodes": []}, "history": {"nodes": []},
-                                   "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-                                   "inverseRelations": self._relations()}]}}
+            return self._record()
         for marker, rows, failing in (("labels(first: 10)", self.epics, self.epic_fail),
                                       ("parent {", self.cards, self.card_fail)):
             if marker in flat:

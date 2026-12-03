@@ -49,6 +49,7 @@ os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import board_snapshot  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import prose_blockers  # noqa: E402
 import reconcile  # noqa: E402
@@ -151,9 +152,16 @@ class FakeLinear:
                         "identifier": f"DRE-{5000 + n}", "state": {"name": "Todo"}}}],
                     "pageInfo": {"hasNextPage": True, "endCursor": f"cursor-{n + 1}"}}}}
             return {"issue": {"inverseRelations": _page(self.relations, first, v.get("after"))}}
-        if "issues(" in q and "$numbers" in q and "history(first: 50)" in q:
-            return {"issues": {"nodes": self.epics,
+        if "issues(" in q and "$numbers" in q and (
+                "history(first: 50)" in q or "comments(first: 250)" in q):
+            # The epic record's cards and their lane moves, through the read
+            # door's Linear copies off the door (DRE-9554).
+            return {"issues": {"nodes": copy.deepcopy(self.epics),
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "issue(id: $id)" in q and "trashed" in q:
+            # An epic record's children (`door_reads.linear_children`).
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
         if "issues(" in q and reconcile.QUEUE_STATE_FILTER in q:
             return {"issues": {"nodes": self.cards,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
@@ -207,7 +215,10 @@ def _inverse_selection(query: str) -> str:
 
 @pytest.mark.parametrize("name, query", [
     ("backlog_children", None),
-    ("EPIC_RECORD_GQL", reconcile.EPIC_RECORD_GQL),
+    # The selection the epic record's batched read sends (DRE-9554), not
+    # `EPIC_RECORD_GQL`, which is the record's shape and is sent by nothing.
+    ("door_reads epic record", door_reads._card_selection(
+        reconcile.EPIC_RECORD_COMMENTS, relations=True)),
     ("board_snapshot.CARD_QUERY", board_snapshot.CARD_QUERY),
 ])
 def test_every_inverse_read_asks_whether_its_page_is_full(name, query):

@@ -560,12 +560,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "reconcile._blocker_epic",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9554: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "reconcile._fetch_active_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the Green Light and Triage lanes, the whole team's, to every repo, which DRE-9258 does not add.",
@@ -578,28 +572,10 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "reconcile._read_epic_records",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9554: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
-      "caller": "reconcile._read_one_epic_record",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9554: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
       "caller": "reconcile._recent_urgent_moves",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the whole workspace's comment search to every repo, not only to steward repos, nor a repo-scope comment search it has proved whole (this repo's answers `thread-unproved`), which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "reconcile._repo_held_read",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9554: the door's `lane-history` read answers it whole.",
-      "card": null
     },
     {
       "caller": "reconcile._unrouted_watchdog_cards",
@@ -639,9 +615,9 @@
     },
     {
       "caller": "repo_held_epics._paged",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9554: the door's `lane-history` read answers it whole.",
-      "card": null
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, nor the Triage lane (as `reconcile._fetch_active_cards` says), which DRE-9258 does not add. The held-repo pass no longer reads through it (DRE-9554): `reconcile.medic_discharge_cards` pages this repo's Queued cards and the Done cards closed in the last day through it, and `inherited_red_main.held_cards` this repo's held Triage cards.",
+      "card": "DRE-9554"
     },
     {
       "caller": "rereview_watch._lane",

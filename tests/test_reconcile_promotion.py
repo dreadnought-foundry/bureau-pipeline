@@ -1038,21 +1038,6 @@ def _epic_record(identifier: str, children: list[str], *blockers) -> dict:
     }
 
 
-def _blocker_epic_record(identifier: str, children: list[str]) -> dict:
-    """The blocker epic as the gate's own read (`epic_cap.IN_MOTION_NODE`)."""
-    return {
-        "identifier": identifier,
-        "title": f"[EPIC] {identifier}",
-        "state": {"name": "In Progress"},
-        "children": {"nodes": [
-            {"identifier": c, "title": f"build piece {c}",
-             "state": {"name": "Queued"},
-             "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-             "children": {"nodes": []}}
-            for c in children], "pageInfo": {"hasNextPage": False}},
-    }
-
-
 def _the_night(*, crossing: bool = True) -> tuple[list, dict]:
     """The board that night — `crossing=False` is the same two epics in an
     ordinary serial dependency, with no card edge back."""
@@ -1085,18 +1070,29 @@ class _NightBoard:
         self.posted: list[tuple[str, str]] = []
         self.advanced: list[tuple[str, str]] = []
 
-    def _gql_paged(self, query, variables=None, **kw):
-        self.calls.append(("gql_paged", tuple(variables.get("numbers") or ())))
-        wanted = {f"DRE-{int(n)}" for n in variables.get("numbers") or ()}
-        return [record for ident, record in self.epics.items() if ident in wanted]
+    # The epic record and the blocker epic, off the door through the read
+    # door's Linear copies (DRE-9554): the epics' cards, their lane moves and
+    # each one's children.
+    def _cards(self, ids, **kw):
+        self.calls.append(("cards", tuple(ids)))
+        return [{**self.epics[i], "title": f"[EPIC] {i}"} for i in ids if i in self.epics]
+
+    def _lane_history(self, ids, **kw):
+        self.calls.append(("lane-history", tuple(ids)))
+        return [{"identifier": i, "history": {"pageInfo": {"hasNextPage": False},
+                                              "nodes": []}} for i in ids]
+
+    def _children(self, ident, **kw):
+        self.calls.append(("children", ident))
+        if ident not in self.epics:
+            raise reconcile.linear_ops.LinearError(f"no fixture answers this read of {ident}")
+        return [{**c, "title": f"build piece {c['identifier']}",
+                 "labels": {"nodes": []}, "children": {"nodes": []}}
+                for c in self.epics[ident]["children"]["nodes"]]
 
     def _gql(self, query, variables=None, **kw):
         ident = (variables or {}).get("id")
         self.calls.append(("gql", ident))
-        if query == reconcile._BLOCKER_EPIC_QUERY and ident in self.epics:
-            children = [c["identifier"] for c in self.cards
-                        if c["parent"]["identifier"] == ident]
-            return {"issue": _blocker_epic_record(ident, children)}
         raise reconcile.linear_ops.LinearError(f"no fixture answers this read of {ident}")
 
     def _count(self, ident, needle, **kw):
@@ -1135,8 +1131,12 @@ class _NightBoard:
                              return_value=[dict(c) for c in self.cards]), \
                 patch.object(reconcile.mid_epic, "last_green_light",
                              return_value=GREEN_LIGHT), \
-                patch.object(ops, "gql_paged", side_effect=self._gql_paged), \
+                patch.object(ops, "gql_paged", side_effect=self._gql), \
                 patch.object(ops, "gql", side_effect=self._gql), \
+                patch.object(reconcile.door_reads, "linear_cards", self._cards), \
+                patch.object(reconcile.door_reads, "linear_lane_history",
+                             self._lane_history), \
+                patch.object(reconcile.door_reads, "linear_children", self._children), \
                 patch.object(ops, "comment_records",
                              side_effect=self._record("comment_records", [])), \
                 patch.object(ops, "first_comment_at",

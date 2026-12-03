@@ -233,9 +233,21 @@ REAL_WAITING_LINE = epic_cap.waiting_line
 #: `report_intake_blockers`. With the door on, as the fleet runs, each of
 #: those is a door read and no Linear request: 60 + 2 + 1 = 63.
 #:
+#: It is 77 since DRE-9554 (measured 2026-12-02: 63 before, 77 after) moved
+#: the epic record onto the read door: the epics' own fields through
+#: `door_reads.cards`, their lane moves through `door_reads.lane_history`, and
+#: each epic's children through `door_reads.children`. Off the door — this
+#: replay's mode — each is its Linear copy. The cards and the lane moves are
+#: one request a page each, where one paged read carried both, and the
+#: children are one request per epic, `door_reads.linear_children`: the gate's
+#: two epics cost 1 + 1 + 2 where they cost 1, charged to `promote_ready`
+#: (+3), and the close's active and Queued epics cost 12 where they cost 1,
+#: charged to `close_finished_epics` (+11). With the door on, as the fleet
+#: runs, all three are door reads and no Linear request: 63 + 3 + 11 = 77.
+#:
 #: It is the ONLY place the real-board ceiling lives. Each cut sibling lowers
 #: it to what IT measures, ending at 30.
-REAL_BOARD_SWEEP_BUDGET = 63
+REAL_BOARD_SWEEP_BUDGET = 77
 
 #: The replay is a CI test, not a benchmark: the card's 30 seconds, asserted so
 #: a sweep that starts walking the board per card fails here rather than slowing
@@ -316,7 +328,7 @@ class ReplayLinear(FakeLinear):
             # the break-glass count: issues filtered by label, not by lane
             self.queries.append((query, v))
             return {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
-        if "history(first: " in q and "fromState" in q:
+        if "history(first: " in q and "fromState" in q and "$numbers" not in q:
             # The carry's read of the lane an epic was in before Todo
             # (DRE-5347), off the card's recorded history, newest first. The
             # snapshot records `toState` alone, so no lane before it is known —
@@ -357,22 +369,6 @@ class ReplayLinear(FakeLinear):
                 if lane in v.get("states", ()) or (
                         lane in reconcile.QUEUE_LANES
                         and parent_lane in v.get("epicStates", ())):
-                    nodes.append(card)
-            return self._page(nodes, v.get("after"))
-        if query == reconcile.repo_held_epics.HELD_QUERY:
-            # The lift pass's read (DRE-7755): this repo's Queued cards that
-            # wear the hold, with the filter Linear applies — the repo label
-            # AND `needs-human` — so the replay pays a whole-thread read only
-            # for a held card whose window is partial, as a live board does.
-            self.queries.append((query, v))
-            needle = (v.get("needle") or "").lower()
-            nodes = []
-            for card in self.cards.values():
-                labels = [l["name"].lower()
-                          for l in (card.get("labels") or {}).get("nodes") or []]
-                if (card["state"]["name"] in v.get("states", ())
-                        and any(needle in name for name in labels)
-                        and reconcile.HOLD_LABEL in labels):
                     nodes.append(card)
             return self._page(nodes, v.get("after"))
         if query == reconcile.medic_discharge.CARDS_QUERY % linear_ops.COMMENT_WINDOW_GQL:
@@ -762,8 +758,15 @@ def test_the_full_sweep_counts_its_dependency_cycles(replay):
 
 def test_the_epic_reads_do_not_follow_the_number_of_epics(replay):
     """DRE-3642's cut, measured where the ceiling is: however many epics are
-    active, the epic close and the epic gate's relations are ONE read between
-    them — the batched record — and not one per epic each.
+    active, the epic close and the epic gate's relations ride ONE batched
+    record between them, and not one relations read per epic each.
+
+    Since DRE-9554 the record is three door reads, and off the door — this
+    replay's mode — three Linear copies: the epics' cards and their lane
+    moves are read in batches, `EPIC_RECORD_PAGE` epics to a cards request,
+    and each epic's children are one request of their own
+    (`door_reads.linear_children`). With the door on, as the fleet runs,
+    none of the three is a Linear request.
 
     The guard on the guard is the identifier count: a pass that batched one
     epic would satisfy "one read" and prove nothing, so the read has to be
@@ -773,23 +776,32 @@ def test_the_epic_reads_do_not_follow_the_number_of_epics(replay):
         v for q, v in replay.fake.queries
         if "$numbers" in q and "inverseRelations" in q
     ]
-    # Two since DRE-6410, and never more: the active epics' page, and the
-    # page for this repo's Backlog epics, which are known only once promotion
-    # reads Backlog after the carry. Each is ONE read for all its epics.
+    # The active epics' pages, and the page for this repo's Backlog epics,
+    # which are known only once promotion reads Backlog after the carry.
     backlog_epics = {
         int(c["identifier"].split("-")[1]) for c in replay.fake.cards.values()
         if (c.get("state") or {}).get("name") in reconcile.QUEUE_LANES
         and reconcile.card_repo(c) == SLUG and reconcile.card_is_epic(c)
     }
     assert backlog_epics, "the board holds no Backlog epic — the second page proves nothing"
-    assert len(batched) == 2, f"{len(batched)} batched epic read(s) in one pass"
-    assert {int(n) for n in batched[1]["numbers"]} <= backlog_epics, (
-        "the second batched read is the Backlog epics' page and nothing else")
-    assert len(batched[0]["numbers"]) >= 9, (
-        f"the record was read for {len(batched[0]['numbers'])} epic(s) — the "
-        "2026-09-12 board had nine active, and a one-epic batch proves nothing"
-    )
-    assert replay.phases.get("close_finished_epics", 0) <= 1, replay.table()
+    assert batched and all(len(v["numbers"]) <= reconcile.EPIC_RECORD_PAGE for v in batched)
+    assert {int(n) for n in batched[-1]["numbers"]} <= backlog_epics, (
+        "the last batched read is the Backlog epics' page and nothing else")
+    active = [n for v in batched[:-1] for n in v["numbers"]]
+    assert len(active) >= 9, (
+        f"the record was read for {len(active)} epic(s) — the 2026-09-12 board "
+        "had nine active, and a one-epic batch proves nothing")
+    pages = -(-len(active) // reconcile.EPIC_RECORD_PAGE) + 1
+    assert len(batched) == pages, f"{len(batched)} batched epic read(s) in one pass"
+    # The lane moves: one request for every epic a batch asked for.
+    histories = [v for q, v in replay.fake.queries if "$numbers" in q and "history(" in q]
+    assert sorted(n for v in histories for n in v["numbers"]) == sorted(
+        n for v in batched for n in v["numbers"])
+    assert len(histories) <= len(batched)
+    # The children: one request per epic, each asked once a pass.
+    children = [v["id"] for q, v in replay.fake.queries
+                if "issue(id: $id)" in q and "trashed" in q]
+    assert sorted(children) == sorted(f"DRE-{n}" for v in batched for n in v["numbers"])
     per_epic = [
         q for q, _ in replay.fake.queries
         if "issue(id: $id)" in q and "inverseRelations" in q

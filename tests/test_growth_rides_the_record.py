@@ -9,6 +9,12 @@ seam in `mid_epic` (PR #414) so a caller holding the epic's record reads it for
 free; DRE-3642's `epic_records()` already reads every one of those epics in ONE
 paged request per pass. Nothing in `reconcile.py` passed the one to the other.
 
+Since DRE-9554 the record is the read door's `cards`, `lane_history` and
+`children` reads; this suite runs off the door, so each is its Linear copy:
+the epics' cards a page of `EPIC_RECORD_PAGE` at a time (their first 250
+comments with them), their lane moves in one request, and each epic's
+children in a request of its own.
+
 WHAT IS UNDER TEST:
   * `EPIC_RECORD_GQL` carries the epic's UUID and its first comment page, so
     the growth record and the comment count read off it.
@@ -46,6 +52,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -158,31 +165,55 @@ class FakeLinear:
         v = variables or {}
         self.queries.append((query, v))
         q = _norm(query)
+        wanted = {int(n) for n in v.get("numbers") or ()}
         if _is_thread_copy(q):
-            wanted = {int(n) for n in v.get("numbers") or ()}
             return {"issues": {"nodes": [
                 {"identifier": ident, "comments": self._thread(r, None)}
                 for ident, r in self.records.items() if int(ident.split("-")[1]) in wanted]}}
         if _is_older_page(q):
             return {"issue": {"comments": self._thread(self.records[v["id"]], v["after"])}}
-        if "$numbers" in q:
-            wanted = {int(n) for n in v.get("numbers") or ()}
+        if _is_record_cards(q) or _is_record_history(q):
+            # The record's cards, or their lane moves (DRE-9554): each the
+            # epic's own node, which carries both.
             nodes = [
                 r for ident, r in self.records.items()
                 if int(ident.split("-")[1]) in wanted and ident not in self.unanswered
             ]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if _is_record_children(q):
+            record = self.records[v["id"]]
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(c, trashed=None) for c in record["children"]["nodes"]]}}}
         if "issue(id: $id)" in q:
             return {"issue": self.records.get(v.get("id"))}
         raise AssertionError(f"unexpected Linear query: {q[:120]}")
 
 
 def _is_thread_copy(q: str) -> bool:
-    """The read door's Linear copy of a card (`door_reads.linear_cards`), told
-    apart from the batched epic record by the history only the record selects."""
+    """The read door's Linear copy of a card (`door_reads.linear_cards`) —
+    the count's whole thread among them — told apart from the epic record's
+    cards by the record's 250-comment page, and from its lane moves by the
+    history only those select."""
     q = _norm(q)
-    return "$numbers" in q and "history(" not in q
+    return "$numbers" in q and "history(" not in q and "comments(first: 250)" not in q
+
+
+def _is_record_cards(q: str) -> bool:
+    """The epic record's cards read through the copy (DRE-9554): the epics'
+    own fields and their first comment page, 250 wide."""
+    return "$numbers" in q and "history(" not in q and "comments(first: 250)" in q
+
+
+def _is_record_history(q: str) -> bool:
+    """The epic record's lane moves through the copy (DRE-9554)."""
+    return "$numbers" in q and "history(" in q
+
+
+def _is_record_children(q: str) -> bool:
+    """One epic's children through the copy (DRE-9554)."""
+    return "issue(id: $id)" in q and "trashed" in q
 
 
 def _is_older_page(q: str) -> bool:
@@ -227,11 +258,13 @@ def test_the_record_selects_the_uuid_and_the_first_comment_page():
 # 2: a page stays inside the weight Linear is known to answer
 # --------------------------------------------------------------------------
 def _record_weight() -> int:
-    """One record's node weight, off the query's OWN `first:`/`last:` numbers —
-    never restated, so a connection widened later raises it here."""
-    return sum(
-        int(n) for n in re.findall(r"\b(?:first|last):\s*(\d+)", reconcile.EPIC_RECORD_GQL)
-    )
+    """One record's node weight, off the OWN `first:`/`last:` numbers of the
+    selection the batched read sends Linear — never restated, so a connection
+    widened later raises it here. Since DRE-9554 that is the door's cards
+    selection (`door_reads.linear_cards`), not `EPIC_RECORD_GQL`, which is the
+    record's shape and is sent by nothing."""
+    selection = door_reads._card_selection(reconcile.EPIC_RECORD_COMMENTS, relations=True)
+    return sum(int(n) for n in re.findall(r"\b(?:first|last):\s*(\d+)", selection))
 
 
 def test_a_page_of_records_weighs_no_more_than_the_query_linear_answers():
@@ -246,10 +279,16 @@ def test_a_page_of_records_weighs_no_more_than_the_query_linear_answers():
 
 
 def test_the_batched_read_asks_for_that_page_size():
-    """The constant is what the query asks for, not a number beside it."""
-    assert f"issues(first: {reconcile.EPIC_RECORD_PAGE}," in _norm(
-        reconcile._EPIC_RECORDS_QUERY
-    )
+    """The constant is what the read asks for, not a number beside it: no
+    cards request of the record names more than `EPIC_RECORD_PAGE` epics,
+    and each asks for the record's 250-comment first page."""
+    epics = [f"DRE-{950 + n}" for n in range(2 * reconcile.EPIC_RECORD_PAGE + 1)]
+    fake = FakeLinear([_epic_with_total(e, 12) for e in epics])
+    with patch.object(linear_ops, "gql", side_effect=fake.gql):
+        assert sorted(reconcile.epic_records(epics)) == sorted(epics)
+    pages = fake.of(_is_record_cards)
+    assert [len(v["numbers"]) for _, v in pages] == [
+        reconcile.EPIC_RECORD_PAGE, reconcile.EPIC_RECORD_PAGE, 1]
 
 
 # --------------------------------------------------------------------------
@@ -261,7 +300,10 @@ def test_the_growth_report_reads_no_epic_alone_when_the_batch_answers():
     assert _growth(fake, epics) == []
     assert fake.single_epic_reads == [], "an epic was read alone for its growth"
     assert fake.count_pages == 0, "a count the first page already answered was re-read"
-    assert len(fake.queries) == 1, [(_norm(q)[:80]) for q, _ in fake.queries]
+    # The record's own reads: one cards page, one lane-history read, and one
+    # children read per epic (DRE-9554) — nothing for the growth itself.
+    assert len(fake.of(_is_record_cards)) == 1 and len(fake.of(_is_record_history)) == 1
+    assert len(fake.queries) == 2 + len(epics), [(_norm(q)[:80]) for q, _ in fake.queries]
 
 
 def test_the_growth_report_reads_nothing_for_epics_already_in_the_pass_record():
@@ -284,8 +326,8 @@ def test_an_epic_past_its_first_comment_page_costs_only_its_count_pages():
     assert near == [("DRE-910", 1_850)]
     assert fake.single_epic_reads == []
     assert fake.count_pages == math.ceil(1_850 / THREAD_PAGE)
-    assert len(fake.queries) == 1 + fake.count_pages, (
-        "the batch and the count's own pages, nothing else"
+    assert len(fake.queries) == 2 + 2 + fake.count_pages, (
+        "the record's reads and the count's own pages, nothing else"
     )
 
 

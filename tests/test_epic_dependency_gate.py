@@ -35,6 +35,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/ -v
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -331,11 +332,30 @@ def test_advance_fails_safe_when_relations_unreadable():
 # Behavior 2 wiring: close_finished_epics auto-advances the chain on merge,
 # and the full sweep is the backstop.
 # ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def _epic_with_children(epic, *states):
+    """The pass's epic record of `epic` with children in `states`, read off
+    the door through the read door's three Linear copies (DRE-9554)."""
+    node = {"id": f"uuid-{epic}", "identifier": epic, "description": "",
+            "state": {"name": "In Progress"},
+            "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+            "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+    kids = [{"identifier": f"{epic}-kid-{n}", "createdAt": "2026-09-01T00:00:00.000Z",
+             "state": {"name": s}} for n, s in enumerate(states)]
+    with patch.object(reconcile.door_reads, "linear_cards",
+                      lambda ids, **_kw: [node] if epic in ids else []), \
+            patch.object(reconcile.door_reads, "linear_children",
+                         lambda ident, **_kw: kids if ident == epic else []), \
+            patch.object(reconcile.door_reads, "linear_lane_history", lambda ids, **_kw: [
+                {"identifier": i, "history": {"pageInfo": {"hasNextPage": False},
+                                              "nodes": []}} for i in ids]):
+        yield
+
+
 def test_close_finished_epics_advances_chain_when_an_epic_closes():
     """When close_finished_epics closes an epic, it advances the epics that
     epic was blocking (merge-time hook)."""
-    kids = {"issue": {"children": {"nodes": [{"state": {"name": "Done"}}, {"state": {"name": "Done"}}]}}}
-    with patch.object(reconcile.linear_ops, "gql", return_value=kids), \
+    with _epic_with_children("DRE-700", "Done", "Done"), \
         patch.object(reconcile.linear_ops, "cmd_state"), \
         patch.object(reconcile.linear_ops, "cmd_comment"), \
         patch.object(reconcile, "advance_unblocked_epics") as advance_chain:
@@ -345,8 +365,7 @@ def test_close_finished_epics_advances_chain_when_an_epic_closes():
 
 def test_close_finished_epics_no_advance_when_epic_stays_open():
     """No close → no chain advance."""
-    kids = {"issue": {"children": {"nodes": [{"state": {"name": "Done"}}, {"state": {"name": "In Progress"}}]}}}
-    with patch.object(reconcile.linear_ops, "gql", return_value=kids), \
+    with _epic_with_children("DRE-700", "Done", "In Progress"), \
         patch.object(reconcile.linear_ops, "cmd_state"), \
         patch.object(reconcile.linear_ops, "cmd_comment"), \
         patch.object(reconcile, "advance_unblocked_epics") as advance_chain:
@@ -399,9 +418,17 @@ class _EpicRecords:
 
     def gql(self, query, variables=None):
         v = variables or {}
-        if query != reconcile._EPIC_RECORDS_QUERY:
-            raise reconcile.linear_ops.LinearError(
-                f"unexpected query {' '.join(query.split())[:80]}")
+        q = " ".join(query.split())
+        if "issue(id: $id)" in q and "trashed" in q and v.get("id") in self.records:
+            # One epic's children, the record's third read (DRE-9554).
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": self.records[v["id"]]["children"]["nodes"]}}}
+        # The record's cards (their 250-comment first page) and their lane
+        # moves, through the read door's copies off the door (DRE-9554).
+        record = "$numbers" in q and ("comments(first: 250)" in q or "history(" in q)
+        if not record:
+            raise reconcile.linear_ops.LinearError(f"unexpected query {q[:80]}")
         self.reads += 1
         wanted = {int(n) for n in v.get("numbers") or ()}
         return {"issues": {
@@ -440,7 +467,9 @@ def test_dre_6585_replay_a_hand_closed_sibling_returns_the_waiter_to_planning():
     assert ROLLUP_BLOCKER in first_line
     assert "dispatches the planner" in receipt
     assert "Triage" not in receipt
-    assert linear.reads == 1  # one relation read for the pass, not one per epic
+    # One relation read for the pass, not one per epic: the record's cards
+    # page and its lane-history read, each once for every epic (DRE-9554).
+    assert linear.reads == 2
 
 
 def test_the_pass_releases_on_an_ordinary_card_blocker_done():

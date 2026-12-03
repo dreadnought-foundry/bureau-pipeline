@@ -164,6 +164,29 @@ class FakeLinear:
         v = variables or {}
         self.queries.append(query)
         flat = " ".join(query.split())
+        wanted = {int(n) for n in v.get("numbers") or ()}
+        if "$numbers" in flat and "comments(first: 250)" in flat:
+            # The epic record's cards, through the read door's Linear copy
+            # off the door (DRE-9554); their lane moves are the branch below.
+            return {"issues": {"nodes": [r for i, r in self.epics.items()
+                                         if int(i.split("-")[1]) in wanted]}}
+        if "$numbers" in flat and "comments(first: 1)" in flat:
+            # The gate's read of a blocker epic's own fields (DRE-9554), then
+            # its children below: one blocker read.
+            ident = f"DRE-{min(wanted)}"
+            self.blocker_reads.append(ident)
+            if self.blocker_error is not None:
+                raise self.blocker_error
+            found = self.blockers.get(ident)
+            return {"issues": {"nodes": [found] if found else []}}
+        if "issue(id: $id)" in flat and "trashed" in flat:
+            # A blocker epic's children, or an epic record's (DRE-9554).
+            found = self.blockers.get(v.get("id")) or self.epics.get(v.get("id")) or {}
+            more = bool(((found.get("children") or {}).get("pageInfo") or {}).get("hasNextPage"))
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": more, "endCursor": None},
+                "nodes": [dict(k, trashed=None)
+                          for k in (found.get("children") or {}).get("nodes") or []]}}}
         if "$numbers" in query and "history(" not in query:
             # The read door's Linear copy of its cards read (DRE-9308):
             # `_blocker_card`'s read of a blocker not In Progress (DRE-9284),
@@ -329,11 +352,16 @@ def test_a_blocker_with_no_children_holds(capsys):
 
 
 def test_a_children_page_not_read_to_the_end_holds(capsys):
+    """Since DRE-9554 the blocker's children are read to the end — the
+    door's whole answer, or its Linear copy paging on — so a page that says
+    there is more and gives no cursor to read it by is a read that could not
+    be finished: the blocker's children are unread, and it holds."""
     fake = FakeLinear(
         [_w_record((B, "In Progress"))],
         [_blocker(B, [_kid("DRE-701", "Done"), _proof()], more=True)],
     )
-    _assert_held(capsys, fake, "its children page was not read to the end")
+    _assert_held(capsys, fake, "its children could not be read",
+                 "claim another page")
 
 
 @pytest.mark.parametrize("lane", ["Backlog", "Planning", "Green Light"])

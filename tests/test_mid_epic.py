@@ -544,7 +544,14 @@ class TestEveryCallerIsWalked:
         }]}}
         reconcile.reset_sweep_cards()
         try:
-            with patch.object(linear_ops, "gql", return_value={"issue": blocker}):
+            # The blocker epic's read, off the door through the read door's
+            # Linear copies (DRE-9554): its own fields, then its children.
+            with patch.object(reconcile.door_reads, "linear_cards",
+                              lambda ids, **_kw: [blocker]), \
+                    patch.object(reconcile.door_reads, "linear_children",
+                                 lambda ident, **_kw: blocker["children"]["nodes"]), \
+                    patch.object(linear_ops, "gql", side_effect=AssertionError(
+                        "the gate's read of a blocker sends Linear no read of its own")):
                 return reconcile.card_relation_blockers(card)
         finally:
             reconcile.reset_sweep_cards()

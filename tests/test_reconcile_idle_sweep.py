@@ -45,6 +45,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau-demo")
 os.environ.setdefault("REPO_SLUG", "agent-bureau-demo")
 
 import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
 import validate_card  # noqa: E402
@@ -289,8 +290,12 @@ def test_a_busy_pass_at_a_cap_above_zero_asks_the_lift_once(capsys):
                            return_value=(set(), lambda e: None)):
         _pass(board, stub=stubs)
     assert board.lanes[0] == IDLE
-    assert board.queries[1] == reconcile.repo_held_epics.HELD_QUERY
-    assert board.queries.count(reconcile.repo_held_epics.HELD_QUERY) == 1
+    # The lift's one read (DRE-9554): this repo's Queued cards through the
+    # read door's board copy in mode `off`, at the comment window and with no
+    # relations — the backlog read of the same lanes asks for relations.
+    lift = door_reads._BOARD_QUERY % door_reads._card_selection(
+        linear_ops.COMMENT_WINDOW, False)
+    assert board.queries[1] == lift and board.lanes[1] == tuple(reconcile.QUEUE_LANES)
     assert "sweep-spend: lift_wip_cap_holds 1 request(s)" in capsys.readouterr().out
 
 

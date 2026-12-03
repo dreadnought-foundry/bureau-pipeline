@@ -185,6 +185,11 @@ class Board:
             return {"issues": {"nodes": nodes}}
         ident = (variables or {}).get("id")
         self._read("gql", ident)
+        if "states" in (variables or {}):
+            # A lane read — the lift pass's Queued cards, through the read
+            # door's board copy since DRE-9554: none here wears the hold.
+            return {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False,
+                                                         "endCursor": None}}}
         epic = self.epics.get(ident)
         if epic is None:
             return {"issue": None}
