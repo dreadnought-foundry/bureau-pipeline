@@ -768,10 +768,21 @@ class TestRequestCount:
                                        "comments": linear_ops.COMMENT_WINDOW}
         assert history_kw == {"scope": "repo", "max_age": rhe.MAX_AGE, "first": 50}
 
-    def test_the_module_sends_linear_no_read_of_its_own(self):
-        source = (ROOT / WRITER).read_text(encoding="utf-8")
-        assert "gql" not in source
-        for name in ("_paged", "EPICS_QUERY", "CHILDREN_QUERY", "HELD_QUERY"):
+    def test_the_passes_send_linear_no_read_of_their_own(self):
+        """Neither pass, nor the two reads they share, names a Linear
+        transport or `_paged` — which stays for two readers outside this
+        module (DRE-9554)."""
+        import ast  # noqa: PLC0415
+
+        tree = ast.parse((ROOT / WRITER).read_text(encoding="utf-8"))
+        names: set = set()
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and fn.name in (
+                    "hold_pass", "lift_pass", "_board", "_with_history"):
+                names |= {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+                names |= {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+        assert not names & {"gql", "gql_paged", "_paged", "HELD_QUERY"}, names
+        for name in ("EPICS_QUERY", "CHILDREN_QUERY"):
             assert not hasattr(rhe, name), name
 
 

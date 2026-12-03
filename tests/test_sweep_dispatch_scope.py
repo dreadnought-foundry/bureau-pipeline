@@ -80,8 +80,12 @@ DEPENDENT = "DRE-1000"
 EPIC = "DRE-100"
 
 #: The card's contract (DRE-3645), the ceiling it names: the same number the
-#: merge path is held to, which ALSO pays for card-done's own read.
-CARD_DONE_BUDGET = 15
+#: merge path is held to, which ALSO pays for card-done's own read. Since
+#: DRE-9554 the scoped passes' epic record is the read door's three copies off
+#: the door — the epics' cards, their lane moves, and one children read per
+#: epic — where one paged read carried all three (measured 2026-12-03: 15
+#: before, 19 after). With the door on, none of the three is a Linear request.
+CARD_DONE_BUDGET = 19
 assert CARD_DONE_BUDGET <= MERGE_SYNC_BUDGET
 
 #: The full pass's work that a card-done pass must never do. The backstops are

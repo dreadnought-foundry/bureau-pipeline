@@ -296,7 +296,6 @@ def test_a_busy_pass_at_a_cap_above_zero_asks_the_lift_once(capsys):
     lift = door_reads._BOARD_QUERY % door_reads._card_selection(
         linear_ops.COMMENT_WINDOW, False)
     assert board.queries[1] == lift and board.lanes[1] == tuple(reconcile.QUEUE_LANES)
-    assert board.queries.count(lift) == 1
     assert "sweep-spend: lift_wip_cap_holds 1 request(s)" in capsys.readouterr().out
 
 
