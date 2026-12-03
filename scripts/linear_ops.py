@@ -127,7 +127,10 @@ Subcommands:
                                        STARTS WITH this prefix — the sweep
                                        finding its own fleet-outage card, whose
                                        title carries counts that change
-  children <DRE-N>                     print the number of child issues
+  children [--fresh] <DRE-N>           print the number of child issues; the
+                                       four children commands take --fresh to
+                                       read Linear, not the door, when they
+                                       check children this job just created
   count-comments <DRE-N> <needle> [--since <marker>]
                                        print how many comments contain <needle>.
                                        With --since, only those AFTER the most
@@ -5158,12 +5161,18 @@ def cmd_state_of(identifier: str) -> None:
     print((get_issue(identifier, fresh=True).get("state") or {}).get("name") or "")
 
 
-def children_of(identifier: str, *, relations: bool = False) -> list[dict]:
+def children_of(identifier: str, *, relations: bool = False,
+                fresh: bool = False) -> list[dict]:
     """Every child of `identifier`, archived ones left out, oldest `createdAt`
     first, then identifier — each a `/cards` node: off the door's `children`
     read at repo scope (DRE-9555), else its Linear copy,
     `door_reads.linear_children`, which puts its answer in the same order.
     `relations` only for a reader that prints a blocker.
+
+    `fresh` reads the copy and never the door. The door's `children` read
+    takes an age bound and no floor, and its `as_of` trails real time, so a
+    FRESH answer can predate a child created seconds before it: a reader
+    checking the children this job just created passes it (`--fresh`).
 
     The four children commands read through here. None of them has a phase
     to skip — each answers a workflow step — so a `linear-hold` reads the
@@ -5171,6 +5180,8 @@ def children_of(identifier: str, *, relations: bool = False) -> list[dict]:
     import door_reads
 
     lops = sys.modules[__name__]
+    if fresh:
+        return door_reads.linear_children(identifier, relations=relations, lops=lops)
     try:
         return door_reads.children(identifier, relations=relations, lops=lops)
     except bureau_read.ReadUnknown as held:
@@ -5179,9 +5190,30 @@ def children_of(identifier: str, *, relations: bool = False) -> list[dict]:
         return door_reads.linear_children(identifier, relations=relations, lops=lops)
 
 
-def cmd_children(identifier: str) -> None:
-    """Print how many children the card has (`children_of`)."""
-    print(len(children_of(identifier)))
+#: The one flag the four children commands take: read Linear, not the door.
+CHILDREN_FRESH_FLAG = "--fresh"
+
+
+def _children_args(command: str, args: tuple) -> tuple[str, bool]:
+    """`(identifier, fresh)` off a children command's arguments: one card,
+    and `--fresh` before or after it. Anything else raises `LinearError`
+    before anything is read."""
+    flags = [a for a in args if str(a).startswith("--")]
+    unknown = [f for f in flags if f != CHILDREN_FRESH_FLAG]
+    if unknown:
+        raise LinearError(f"{command}: unknown flag(s) {unknown}")
+    cards = [a for a in args if not str(a).startswith("--")]
+    if len(cards) != 1:
+        raise LinearError(f"{command}: name one card, then {CHILDREN_FRESH_FLAG} "
+                          f"if the read checks this job's own creates (got {list(args)})")
+    return cards[0], CHILDREN_FRESH_FLAG in flags
+
+
+def cmd_children(*args: str) -> None:
+    """Print how many children the card has (`children_of`; `--fresh` reads
+    Linear)."""
+    identifier, fresh = _children_args("children", args)
+    print(len(children_of(identifier, fresh=fresh)))
 
 
 # ── The pass's read cache (DRE-3236, absorbing DRE-3175) ─────────────────────
@@ -5901,18 +5933,21 @@ def cmd_description(identifier: str) -> None:
     sys.stdout.write((found[0] if found else {}).get("description") or "")
 
 
-def cmd_child_descriptions(identifier: str) -> None:
+def cmd_child_descriptions(*args: str) -> None:
     """Print every child card's description, one after another.
 
     The plan run reads these to decide whether an epic is UI work (DRE-2720):
     a child carrying a `**Design:**` ref is EVIDENCE the epic builds screens,
-    where the plan's own prose is only a claim. Same degrade-quietly contract
-    as `description` — a childless epic or a body-less child prints nothing,
-    so the caller reads "no design refs" rather than the step erroring out.
+    where the plan's own prose is only a claim. A childless epic or a
+    body-less child prints nothing, so the caller reads "no design refs".
 
-    The children are `children_of`'s, oldest first (DRE-9555).
+    The children are `children_of`'s, oldest first (DRE-9555), and `--fresh`
+    reads Linear. An epic Linear returns no card for is not childless: the
+    copy raises `LinearError` for it, so the step fails rather than read "no
+    design refs" off a card it could not read.
     """
-    for node in children_of(identifier):
+    identifier, fresh = _children_args("child-descriptions", args)
+    for node in children_of(identifier, fresh=fresh):
         body = (node or {}).get("description") or ""
         if body:
             sys.stdout.write(body.rstrip("\n") + "\n")
@@ -5942,7 +5977,7 @@ def child_json_records(nodes: list) -> list:
     return out
 
 
-def cmd_children_json(identifier: str) -> None:
+def cmd_children_json(*args: str) -> None:
     """Every child card as `{"identifier", "body", "labels", "parent", "state"}`
     records, as a JSON array.
 
@@ -5972,9 +6007,10 @@ def cmd_children_json(identifier: str) -> None:
     epic hit the bound and parked on a finding that was not a gap.
 
     The children are `children_of`'s, oldest first, read without their
-    relations: this prints no blocker (DRE-9555).
+    relations: this prints no blocker (DRE-9555). `--fresh` reads Linear.
     """
-    print(json.dumps(child_json_records(children_of(identifier))))
+    identifier, fresh = _children_args("children-json", args)
+    print(json.dumps(child_json_records(children_of(identifier, fresh=fresh))))
 
 
 def child_detail_records(nodes: list) -> list:
@@ -6017,7 +6053,7 @@ def child_detail_records(nodes: list) -> list:
     return sorted(out, key=lambda r: (r["created_at"], r["identifier"] or ""))
 
 
-def cmd_children_detail(identifier: str) -> None:
+def cmd_children_detail(*args: str) -> None:
     """Every child card as a full record, as a JSON array in creation order.
 
     `children-json` answers "which card is wrong" for the plan critics and
@@ -6027,9 +6063,11 @@ def cmd_children_detail(identifier: str) -> None:
     than widening the critics' one with fields they never look at.
 
     The children are `children_of`'s with their relations — the one children
-    command that prints a blocker (DRE-9555).
+    command that prints a blocker (DRE-9555). `--fresh` reads Linear.
     """
-    print(json.dumps(child_detail_records(children_of(identifier, relations=True))))
+    identifier, fresh = _children_args("children-detail", args)
+    print(json.dumps(child_detail_records(
+        children_of(identifier, relations=True, fresh=fresh))))
 
 
 def cmd_epics_in_flight(*flags: str, states=None) -> None:

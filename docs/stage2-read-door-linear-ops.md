@@ -137,10 +137,12 @@ children (one with children still reads Linear, because the door lists them by
 internal id). In the `publish` job only the `Plan artifact — announce` step
 sets the five, for its `linear_ops.py comment` pre-read. Sixty seconds, because
 the planner needs its card as it is now. The planner's reads that stay on
-Linear — an epic's children, issue history, the card-validation gate's read,
-the review re-dispatch's read, the fleet-wide reads, the initiative context,
-the allowance's rate-limit probe and the write path's reads — are listed on
-DRE-8903, each by its `linear-read:` caller.
+Linear — the card-validation gate's read, the review re-dispatch's read, the
+fleet-wide reads, the initiative context, the allowance's rate-limit probe and
+the write path's reads — are listed on DRE-8903, each by its `linear-read:`
+caller. An epic's children and its lane history moved onto the door under
+DRE-9555 (below), except where a step checks the children this job created:
+those reads pass `--fresh` and read Linear.
 
 ## The floor: a read sees every write it must see
 
@@ -321,6 +323,34 @@ has a phase to skip, so a `linear-hold` reads the copy under one `read-door:`
 line, as `card_via_door` does. DRE-8898 kept them on Linear because the
 door's node listed a card's children by internal id; DRE-9302 serves them
 by identifier.
+
+**`--fresh`: a read that checks this job's own creates.** The door's
+`children` read takes an age bound (`CHILDREN_MAX_AGE`, 120 seconds) and no
+floor: `bureau_read.children` takes no `seen_after`, and the job's own-write
+record notes no create, so nothing it holds covers a new child.
+Its `as_of` trails real time, so a FRESH answer can predate a child created
+seconds earlier, and a gate reading it would see no children, or not all of
+them. Each command takes `--fresh`, before or after the card, which reads
+`door_reads.linear_children` and never the door; any other flag is refused
+before anything is read. In `plan.yml`'s `plan` job every step that reads the
+children after the planner wrote them passes it: the planner's own reads
+before it creates and its self-checks, `Validate created children`, the proof
+card, UI epic, re-check and routing-verdict gates, the Green Light hand-off,
+the activation and the roll-up route's split check. Those reads cost Linear
+what they cost before this card. The critics' reads, the turn ceilings, the
+route's opening count and the sweeps' reads stay on the door, where the saving
+is; a critic reading a list a minute behind costs a finding at worst, never a
+park or a second copy of a card.
+
+On the Linear copy `children` costs more than the one-field count it used to
+send: `linear_children` reads each child's whole node and its newest comment.
+It is still one request under 100 children, and it is the fallback, or a
+`--fresh` read.
+
+`child-descriptions` no longer prints nothing for an epic Linear returns no
+card for: the copy raises `LinearError` there, so the step fails rather than
+read "no design refs" off a card it could not read. A childless epic and a
+body-less child still print nothing.
 
 `lane_history` reads the door's `lane-history` read at repo scope, else
 `door_reads.linear_lane_history`, and hands its callers the same
