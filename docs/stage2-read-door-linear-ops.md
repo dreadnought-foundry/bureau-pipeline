@@ -95,8 +95,11 @@ the door only for the card's `id`, which never changes. `alarm_repair.read_card`
 relations=True)` first, and on `None` reads `door_reads.linear_cards` (DRE-9312). Those runs read cards of every repo; a card the door
 does not serve them reads Linear after one `read=cards reason=not-found` line.
 
-**Inside the Reconcile sweep nothing changes.** `reconcile.yml` sets no
+**Inside the Reconcile sweep, `card_via_door` is never asked.** `reconcile.yml` sets no
 `BUREAU_READ_CARD_MAX_AGE`, so `card_via_door` is never asked in its steps.
+The sweep's epic records, blocker epic and held-repo passes do ask the door,
+through `door_reads` and not through `card_via_door` — see "The sweep's epic,
+lane and held-repo reads (DRE-9554)" below.
 The pass cache answers first, as before, and a cache miss reaches
 `_fetch_thread`, which reads Linear through the read door's copy
 (`caller=door_reads.linear_cards`, DRE-9310). Linear
@@ -465,3 +468,45 @@ settings. Until now `propose` got every one but `BUREAU_READ` (DRE-7821). The
 reads, and only `post` is prefixed with them, as the `Groom` step hands
 `targets` its own. The tests are `tests/test_groomer_door_served_reads.py`
 and `tests/test_groomer_verify_wiring.py`.
+
+## The sweep's epic, lane and held-repo reads (DRE-9554)
+
+Five readers in the Reconcile sweep send Linear no read of their own; their
+rows left `config/linear-direct-reads.json` with the code, and
+`repo_held_epics._paged` stays as a `kept` row:
+
+* `reconcile._read_epic_records`, the pass's batched epic record, reads each
+  epic's own fields through `door_reads.cards` (`EPIC_RECORD_PAGE` epics a
+  read, with the first 250 comments and the first relation page), their lane
+  moves through `door_reads.lane_history` (up to fifty a read) and each epic's
+  children through `door_reads.children`. `_epic_record` puts the three
+  together in `EPIC_RECORD_GQL`'s shape — the record's contract, which no
+  request sends any more;
+* `reconcile._read_one_epic_record`, the batch's one-at-a-time retry, reads
+  the same three for one epic;
+* `reconcile._blocker_epic` reads the blocker epic through `door_reads.cards`
+  and its children through `door_reads.children`;
+* `repo_held_epics`' held and lift passes read this repo's cards through
+  `door_reads.board` and the epics' lane moves through
+  `door_reads.lane_history`, so `reconcile._repo_held_read` hands them a seam
+  that sends Linear nothing. `_paged` stays for
+  `reconcile.medic_discharge_cards` and `inherited_red_main.held_cards`, which
+  page lanes the console does not serve (Done, Canceled and Triage).
+
+Every one reads `scope="repo"`, and the children read passes
+`include_archived=False`, the set the Linear reads had. A door `UNKNOWN`
+reads the Linear copy (`door_reads.linear_cards`, `linear_children`,
+`linear_lane_history`, `linear_board`) under one `read-fallback:` line naming
+the read. That fallback costs more requests than the one query it replaces —
+one per epic's children — and only when the door cannot answer.
+
+A `linear-hold` answer skips the phase and asks Linear nothing. The read
+raises `BoardHeld`, the pass remembers the hold so every later read in it
+asks nothing either, and `SweepSpend.phase` prints the one `read-door:
+skipped` line. The two phases that swallow every other failure —
+`report_epic_growth`, which would otherwise read each epic alone, and
+`close_finished_epics`' per-epic guard — let the hold through. The urgent
+fast path's receipt search, `reconcile._recent_urgent_moves`, does not move:
+it searches the whole workspace's comments, which the door refuses this
+repo, and DRE-9551 keeps it on Linear by name. No reader calls the door's
+comment search yet. The tests are `tests/test_reconcile_door_new_reads.py`.
