@@ -323,7 +323,8 @@ DOOR_MOVING = {
 READER_KEPT = {
     "repo_held_epics._paged": ("DRE-9554", (
         "Kept on Linear by name: the console does not serve the closed lanes (Done, "
-        "Canceled) on the board, which DRE-9258 does not add. The held-repo pass no "
+        "Canceled) on the board, nor the Triage lane (as `reconcile._fetch_active_cards` "
+        "says), which DRE-9258 does not add. The held-repo pass no "
         "longer reads through it (DRE-9554): `reconcile.medic_discharge_cards` pages "
         "this repo's Queued cards and the Done cards closed in the last day through it, "
         "and `inherited_red_main.held_cards` this repo's held Triage cards.")),
