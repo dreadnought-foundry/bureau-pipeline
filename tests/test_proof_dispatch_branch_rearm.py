@@ -313,8 +313,9 @@ def test_plain_rows_on_the_branch_are_re_run_twice_then_one_fix_card_is_filed(
     assert (proof, slug, kind) == (CARD, SLUG, "defect")
     assert rows == [("The receipt is posted once", "defect")]
     assert BRANCH in url
+    # In the branch's own wording, never the gate's (DRE-9606).
     assert card.holds()[-1] == linear_ops.proof_waiting_line(
-        proof_dispatch.GATE_EXHAUSTED_OBSERVED, f"{FILED} shipped")
+        proof_dispatch.BRANCH_EXHAUSTED_OBSERVED, f"{FILED} shipped")
     assert card.holds()[-1].endswith(f"— needs {FILED} shipped")
     assert tally.held == 1
     assert any(f"filed {FILED}" in line for line in lines), lines

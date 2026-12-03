@@ -7,7 +7,8 @@ decline it neither holds the card nor asks a question, refuses the re-run that
 would read the same thing, and leaves the record to the gate.
 
 And a record whose two re-runs are spent on rows the build really fails —
-every unmet row a plain `Not met.` naming no fix — files one fix card through
+a plain `Not met.` naming no fix, every other unmet row a gap or a
+wording-only row (DRE-9606) — files one fix card for the plain rows through
 `proof_gap.file_fix_card(kind="defect")` and waits for it to ship. Its hold
 reads `— needs <DRE-n> shipped`, an event wait the sweep never alarms; once
 the card is Done, merged and live, DRE-7740's re-arm gives one more run.
@@ -266,15 +267,26 @@ def test_defect_the_dry_run_files_nothing_and_writes_nothing(monkeypatch, capsys
     assert any(line.startswith(f"would: file a fix card for {IDENT}") for line in lines), lines
 
 
-@pytest.mark.parametrize("beside", [tpd.FIX_ROW, tpd.CAUSE_ROW, tpd.HISTORY_ROW],
-                         ids=["names-a-fix", "cause", "history"])
-def test_defect_a_row_that_is_not_plain_files_nothing(monkeypatch, capsys, beside):
+def test_defect_a_row_naming_a_fix_beside_a_plain_one_files_nothing(monkeypatch, capsys):
     h, _, _ = _pass(monkeypatch, thread=tpd._sent_back(*tpd.SPENT),
-                    text=tpd.record_md(tpd.MET_ROW, tpd.NOT_MET_ROW, beside),
+                    text=tpd.record_md(tpd.MET_ROW, tpd.NOT_MET_ROW, tpd.FIX_ROW),
                     fixes={tpd.FIX: tpd.fix_card(state_name="In Progress")})
     assert h.filings == []
     [(_, observed, needs)] = h.holds
     assert observed == tpd.GATE_HELD[0] and needs.startswith(tpd.GATE_HELD[1])
+
+
+@pytest.mark.parametrize("beside", [tpd.CAUSE_ROW, tpd.HISTORY_ROW], ids=["cause", "history"])
+def test_defect_a_gap_row_beside_a_plain_one_files_the_plain_row_alone(
+        monkeypatch, capsys, beside):
+    """A gap row is one the gate closes with (DRE-7952), so it no longer
+    stops the plain row's fix card (DRE-9606) — and is not on it."""
+    h, _, _ = _pass(monkeypatch, thread=tpd._sent_back(*tpd.SPENT),
+                    text=tpd.record_md(tpd.MET_ROW, tpd.NOT_MET_ROW, beside))
+    assert h.filings == [(IDENT, tpd.EPIC, f"https://github.com/{tpd.REPO}/pull/900",
+                          [(tpd.NOT_MET_ROW[0], proof_gap.DEFECT)],
+                          tpd.SLUG, proof_gap.DEFECT)]
+    assert h.holds == [(IDENT, *SHIPPED)]
 
 
 def test_defect_the_critics_spent_trigger_is_unchanged_and_alarms(monkeypatch, capsys):

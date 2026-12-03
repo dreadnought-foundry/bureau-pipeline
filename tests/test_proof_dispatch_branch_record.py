@@ -656,9 +656,11 @@ def test_record_source_raises_unread_when_the_branch_read_raised(monkeypatch):
 
 
 def _spent(card: Card, at: datetime) -> str:
+    """The branch's spent hold, in its own wording (DRE-9606): a gate-worded
+    one on a branch with no pull request open is read once more instead."""
     line = linear_ops.proof_waiting_line(
-        proof_dispatch.GATE_EXHAUSTED_OBSERVED,
-        proof_dispatch.GATE_EXHAUSTED_NEEDS
+        proof_dispatch.BRANCH_EXHAUSTED_OBSERVED,
+        proof_dispatch.BRANCH_EXHAUSTED_NEEDS
         + proof_dispatch.SPENT_AT.format(sha7=HEAD[:7]))
     card.now = at
     card._post(CARD, line)
