@@ -116,6 +116,11 @@ def transport(monkeypatch):
     return _install
 
 
+#: The sample read below is `_clobbered_terminal_state`, the write's history
+#: read-back, which stays on Linear (DRE-8898): `lane_history` reads the door's
+#: lane-history read since DRE-9555, through `door_reads`' copy.
+
+
 def _module(tmp_path, filename: str, source: str):
     """A caller in a real file named `filename`, so its frames carry the name
     the site is read from. Loaded under a name of its own, so no real module
@@ -162,21 +167,21 @@ def test_the_tags_are_the_contracts():
 # ── the read line ───────────────────────────────────────────────────────────
 
 
-def test_two_reads_through_lane_history_and_one_mutation(transport, tmp_path, capsys):
+def test_two_reads_through_the_history_read_back_and_one_mutation(transport, tmp_path, capsys):
     transport()
     reconcile = _module(tmp_path, "reconcile.py", """
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
-            linear_ops.lane_history("DRE-2")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
+            linear_ops._clobbered_terminal_state("DRE-2", "s1", linear_ops.datetime.now(linear_ops.UTC))
             linear_ops.gql("mutation { commentCreate(input: {}) { success } }")
     """)
     reconcile.build_started()
     lines = _exit_lines(capsys)
     (read,) = _reads(lines)
     assert read["site"] == "reconcile.build_started"
-    assert read["caller"] == "linear_ops.lane_history"
+    assert read["caller"] == "linear_ops._clobbered_terminal_state"
     assert read["count"] == "2"
     assert read["budget"] == "fleet"
     assert read["process"] == linear_ops.process_token()
@@ -190,7 +195,7 @@ def test_the_read_lines_follow_the_calls_lines(transport, tmp_path, capsys):
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     lines = _exit_lines(capsys)
@@ -220,7 +225,7 @@ def test_one_site_through_two_functions_prints_two_lines(transport, tmp_path, ca
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
             linear_ops.get_issue("DRE-1")
             linear_ops.get_issue("DRE-2")
     """)
@@ -228,7 +233,7 @@ def test_one_site_through_two_functions_prints_two_lines(transport, tmp_path, ca
     reads = _reads(_exit_lines(capsys))
     assert [(r["site"], r["caller"], r["count"]) for r in reads] == [
         ("reconcile.build_started", "linear_ops.get_issue", "2"),
-        ("reconcile.build_started", "linear_ops.lane_history", "1"),
+        ("reconcile.build_started", "linear_ops._clobbered_terminal_state", "1"),
     ], "one line per caller, largest count first"
 
 
@@ -279,7 +284,7 @@ def test_a_retry_of_the_same_read_counts_again(transport, tmp_path, capsys):
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     lines = _exit_lines(capsys)
@@ -304,9 +309,9 @@ def test_reads_on_two_buckets_after_a_fallback_print_one_line_per_bucket(
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
-            linear_ops.lane_history("DRE-2")
-            linear_ops.lane_history("DRE-3")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
+            linear_ops._clobbered_terminal_state("DRE-2", "s1", linear_ops.datetime.now(linear_ops.UTC))
+            linear_ops._clobbered_terminal_state("DRE-3", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     lines = _exit_lines(capsys)
@@ -329,7 +334,7 @@ def test_the_reader_names_workflow_job_and_script(transport, tmp_path, capsys,
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     (read,) = _reads(_exit_lines(capsys))
@@ -342,7 +347,7 @@ def test_the_reader_off_a_runner(transport, tmp_path, capsys):
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     (read,) = _reads(_exit_lines(capsys))
@@ -496,7 +501,7 @@ def test_the_door_line_follows_the_read_lines(door_client, monkeypatch, capsys,
         import linear_ops
 
         def build_started():
-            linear_ops.lane_history("DRE-1")
+            linear_ops._clobbered_terminal_state("DRE-1", "s1", linear_ops.datetime.now(linear_ops.UTC))
     """)
     reconcile.build_started()
     lines = _exit_lines(capsys)
