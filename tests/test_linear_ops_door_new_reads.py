@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -355,3 +356,119 @@ def test_an_archived_child_is_printed_by_none_of_the_commands(
     assert ARCHIVED_CHILD["identifier"] in served  # the door holds it
     assert got == want
     assert "DRE-24" not in got and "Archived body" not in got
+
+
+# ── 7. --fresh: a read that checks this job's own creates reads Linear ─────
+#
+# The door's `children` read takes an age bound and no floor, and its `as_of`
+# trails real time: a FRESH answer can predate a create sent seconds before
+# it. The plan job's gates read the children the planner just created, so they
+# pass `--fresh` and read Linear; the critics, the turn ceilings and the
+# sweeps stay on the door (DRE-9555's review, finding 1).
+
+
+def _before_the_creates() -> dict:
+    """The door's copy as it stood before the planner created DRE-21."""
+    world = family()
+    del world["DRE-21"]
+    return world
+
+
+@pytest.mark.parametrize("name", sorted(COMMANDS))
+def test_fresh_reads_linear_past_a_door_answer_from_before_the_creates(
+        name, monkeypatch, linear, capsys):
+    command, want, _relations = COMMANDS[name]
+    with door_at(monkeypatch, world=_before_the_creates()) as door:
+        behind = _printed(capsys, command)
+        capsys.readouterr()
+        command("--fresh", PARENT)
+        out, err = capsys.readouterr()
+        asked = door.asked("/children")
+    assert behind != want, "the door's answer predates the create"
+    assert out == want
+    assert len(asked) == 1, "only the plain read asked the door"
+    assert len(linear.children_reads()) == 1
+    assert fallback_lines(err) == []
+
+
+@pytest.mark.parametrize("name", sorted(COMMANDS))
+def test_fresh_after_the_identifier_reads_linear_too(name, monkeypatch, linear, capsys):
+    command, want, _relations = COMMANDS[name]
+    with door_at(monkeypatch, world=_before_the_creates()) as door:
+        capsys.readouterr()
+        command(PARENT, "--fresh")
+        out = capsys.readouterr().out
+        assert door.asked("/children") == []
+    assert out == want
+
+
+@pytest.mark.parametrize("name", sorted(COMMANDS))
+def test_an_unknown_flag_is_refused_before_anything_is_read(name, monkeypatch, no_linear):
+    command, _want, _relations = COMMANDS[name]
+    with door_at(monkeypatch) as door:
+        with pytest.raises(linear_ops.LinearError, match="--stale"):
+            command("--stale", PARENT)
+        with pytest.raises(linear_ops.LinearError, match="one card"):
+            command("--fresh")
+        assert door.asked("/children") == []
+    assert no_linear.sent == []
+
+
+PLAN = ROOT / ".github" / "workflows" / "plan.yml"
+CHILDREN_CALL = re.compile(
+    r"linear_ops\.py\s+(child-descriptions|children-json|children-detail|children)"
+    r"(\s+--fresh)?(?=[\s\"'\\)])")
+
+#: The plan job's steps that read an epic's children after the planner wrote
+#: them in this job — its gates, its activation, and the planner's own reads
+#: before it creates (vendor-boundaries Q5: nothing is created twice).
+AFTER_THE_CREATES = frozenset({
+    "Plan epic", "Plan epic — on the next rung",
+    "Validate created children", "Proof card — the epic's last child",
+    "Plan artifact — UI epic?",
+    "Re-check the revised plan", "Routing verdicts — the epic's children",
+    "Epic → Green Light — both critics passed",
+    "Re-plan after the second critic sent it back",
+    "Re-plan after the second critic sent it back — on the next rung",
+    "Re-check the revised plan — review mode", "Activate the approved epic",
+    "Roll-up route — split into child epics",
+    "Roll-up route — split into child epics — on the next rung",
+    "Roll-up route — check the split",
+})
+
+
+def _plan_steps() -> list[tuple[str, list[tuple[str, str]]]]:
+    import yaml
+
+    doc = yaml.safe_load(PLAN.read_text(encoding="utf-8"))
+    steps = []
+    for step in doc["jobs"]["plan"]["steps"]:
+        text = "\n".join([step.get("run") or "",
+                          *(str(v) for v in (step.get("with") or {}).values())])
+        steps.append((step.get("name") or "", CHILDREN_CALL.findall(text)))
+    return steps
+
+
+def test_every_children_read_after_the_creates_is_fresh():
+    steps = _plan_steps()
+    for name in AFTER_THE_CREATES:
+        calls = [call for step, found in steps if step == name for call in found]
+        assert calls, f"{name!r} reads no children"
+        assert all(fresh for _cmd, fresh in calls), (name, calls)
+
+
+def test_the_critics_ceilings_and_route_stay_on_the_door():
+    fresh = {name for name, calls in _plan_steps() if any(f for _c, f in calls)}
+    assert fresh == AFTER_THE_CREATES
+    on_door = {name for name, calls in _plan_steps() if calls and not any(f for _c, f in calls)}
+    assert {"Route — plan or activate", "Turn ceiling — first critic's re-plan",
+            "Mechanical findings — posted before the critic reads them"} <= on_door
+
+
+def test_the_doc_no_longer_keeps_the_children_and_history_on_linear():
+    doc = " ".join((ROOT / "docs" / "stage2-read-door-linear-ops.md")
+                   .read_text(encoding="utf-8").split())
+    stale = "an epic's children, issue history" in doc
+    assert not stale, "the doc still says the children and the history stay on Linear"
+    named = "--fresh" in doc
+    assert named, "the doc does not name --fresh"

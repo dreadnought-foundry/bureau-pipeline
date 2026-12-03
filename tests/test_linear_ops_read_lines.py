@@ -116,11 +116,6 @@ def transport(monkeypatch):
     return _install
 
 
-#: The sample read below is `_clobbered_terminal_state`, the write's history
-#: read-back, which stays on Linear (DRE-8898): `lane_history` reads the door's
-#: lane-history read since DRE-9555, through `door_reads`' copy.
-
-
 def _module(tmp_path, filename: str, source: str):
     """A caller in a real file named `filename`, so its frames carry the name
     the site is read from. Loaded under a name of its own, so no real module
@@ -165,6 +160,10 @@ def test_the_tags_are_the_contracts():
 
 
 # ── the read line ───────────────────────────────────────────────────────────
+#
+# The sample read in these tests is `_clobbered_terminal_state`, the write's
+# history read-back, which stays on Linear (DRE-8898): `lane_history` reads the
+# door's lane-history read since DRE-9555, through `door_reads`' copy.
 
 
 def test_two_reads_through_the_history_read_back_and_one_mutation(transport, tmp_path, capsys):

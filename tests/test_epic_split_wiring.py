@@ -169,7 +169,7 @@ class TestThePrompt:
     def test_it_checks_its_own_work_with_the_split_check(self, step_id):
         prompt = _joined(_by_id(step_id)["with"]["prompt"])
         assert (
-            f'python3 .bureau-pipeline/scripts/linear_ops.py children-detail "{CARD_ID}" '
+            f'python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "{CARD_ID}" '
             f'| python3 .bureau-pipeline/scripts/epic_split.py check --epic "{CARD_ID}"'
         ) in prompt
 

@@ -54,7 +54,10 @@ def test_missing_issue_prints_nothing_no_crash():
 #
 # The plan run needs the epic's children's bodies to decide whether the epic
 # is UI work — a card carrying a **Design:** ref is evidence, the planner's
-# own say-so is not. Same degrade-quietly contract as `description`.
+# own say-so is not. A childless epic or a body-less child prints nothing, as
+# `description` degrades. An epic Linear returns no card for is not childless:
+# since DRE-9555 the children are `door_reads`' and its copy raises
+# `LinearError` for it, so the step fails rather than read "no design refs".
 
 
 def _children(nodes):
@@ -99,3 +102,23 @@ def test_child_descriptions_survives_a_body_less_child():
 
 def test_child_descriptions_on_a_childless_epic_prints_nothing():
     assert _children([]) == ""
+
+
+def test_child_descriptions_raises_for_an_epic_linear_returns_no_card_for(monkeypatch):
+    """The copy's answer for a card Linear returns no issue for (DRE-9555):
+    its children cannot be read, and are never said to be none."""
+    import pytest
+
+    monkeypatch.setenv("BUREAU_READ", "off")
+    buf = io.StringIO()
+    with patch.object(linear_ops, "gql", return_value={"issue": None}):
+        with redirect_stdout(buf), pytest.raises(linear_ops.LinearError,
+                                                 match="no card"):
+            linear_ops.cmd_child_descriptions("DRE-404")
+    assert buf.getvalue() == ""
+
+
+def test_child_descriptions_docstring_names_the_raise():
+    doc = " ".join((linear_ops.cmd_child_descriptions.__doc__ or "").split())
+    assert "rather than the step erroring out" not in doc
+    assert "LinearError" in doc
