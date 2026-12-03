@@ -397,16 +397,23 @@ Then the record decides:
     `🔬 proof-observed` after the card's newest `🔬 proof-run` receipt.
   * Rows a re-run may answer — a plain `Not met.` among them — are re-run
     `re-run of the record on its branch at <sha7>` (`BRANCH_RERUN_REASON`),
-    counted `re-run <n> of 2` against `RERUN_BUDGET`. With both spent and
-    every unmet row a plain `Not met.`, one fix card is filed through
-    `proof_gap.file_fix_card(..., kind="defect")`, its record the branch,
-    and the card held on `— needs <DRE-n> shipped`, as DRE-7953 does for a
-    pull request.
+    counted `re-run <n> of 2` against `RERUN_BUDGET`. With both spent, a
+    plain `Not met.` among the unmet rows and every other a gap or
+    wording-only row (DRE-9606), one fix card is filed through
+    `proof_gap.file_fix_card(..., kind="defect")`, its record the branch
+    and its rows the plain ones, and the card held on `— needs <DRE-n>
+    shipped`, as DRE-7953 does for a pull request.
   * A waiting row beside either is decided as the pull-request path decides
     the same mix: held on the waiting row's time, then one timed re-run.
 
-The spent budget's holds are the gate's, worded as the gate's: `BUDGET_HOLDS`,
-`_FIX_SHIPPED` and the sweep's `OPERATOR_NEEDS` read that one wording.
+The spent budget's holds are decided by the gate's rules, and worded for the
+record on its branch (DRE-9606): no gate read it, so they never cite a gate
+note. `BRANCH_EXHAUSTED_*` and `BRANCH_UNANSWERED_*` name the record on its
+branch, and `BUDGET_HOLDS`, `_FIX_SHIPPED`, the sweep's `OPERATOR_NEEDS` and
+the lane skip read them as the same hold as the gate's. Before it the branch
+reused the gate's wording (DRE-8451), so DRE-8432 and DRE-8556 were held
+`needs an operator reading the gate's declined note` for a note never
+written. A record read through an open pull request keeps the gate's.
 
 **A branch that is gone, or a head with no record, is told once.** A read
 that raised — GitHub answering with an error other than not-found — is
@@ -444,15 +451,25 @@ read does not list. Unread, and the card is a candidate.
 
 ## A spent budget on a build that fails its rows (DRE-7953)
 
-When the gate's decline stands at the head, both re-runs are spent, no
-re-arm event came and no re-armed run has been spent on this pull request,
-and every unmet row at the head is a plain `Not met.` — not waiting, not a
-gap, naming no `fix:` (`_plain_not_met`) — the build does not do what the
-rows say, and another reading cannot change that. So the dispatcher files ONE
-fix card through `proof_gap.file_fix_card(..., kind="defect")`, its rows the
-unmet criteria as `(criterion, "defect")`, the epic read off the card once,
-and holds on it: `🔬 proof-waiting: <GATE_EXHAUSTED_OBSERVED> — needs <DRE-n>
-shipped` (`FIX_SHIPPED_NEEDS`). That wording is an event's (`EVENT_NEEDS`),
+When the gate's decline stands at the head (or the record waits on its
+branch, DRE-8451), both re-runs are spent, no re-arm event came and no
+re-armed run has been spent on this pull request, and at least one unmet row
+at the head is a plain `Not met.` — not waiting, not a gap, not wording-only,
+naming no `fix:` (`_plain_not_met`) — the build does not do what that row
+says, and another reading cannot change that. Every other unmet row must be
+one the gate closes with or the critic may accept (`_beside_plain`, DRE-9606):
+a gap row (`proof_record.gap_rows` — a cause row or a history row) or a
+wording-only row (`proof_record.row_wording`). Before DRE-9606 every unmet row
+had to be plain, so one gap row beside a failing one filed nothing and held
+the card for an operator's reading of rows the gate would close with anyway
+(DRE-8432, DRE-8556). A waiting row, or a row none of those readers
+recognizes, beside a plain one still files nothing, and the spent hold
+stands. So the dispatcher files ONE fix card through
+`proof_gap.file_fix_card(..., kind="defect")`, its rows the plain `Not met.`
+criteria alone as `(criterion, "defect")` (`_defects`), the epic read off the
+card once, and holds on it: `🔬 proof-waiting: <GATE_EXHAUSTED_OBSERVED> —
+needs <DRE-n> shipped` (`FIX_SHIPPED_NEEDS`) — on the branch
+`<BRANCH_EXHAUSTED_OBSERVED>` (DRE-9606). That wording is an event's (`EVENT_NEEDS`),
 not in `OPERATOR_NEEDS`, so `reconcile._held_for_operator` reads it as an
 event wait and never alarms it — before this the record was held "for an
 operator reading" and alarmed after 24 hours (DRE-7739). A card already named
@@ -585,7 +602,8 @@ There are two events, and only these two:
      itself posts no note, so no run re-arms the next.
 
 The budget's own hold — the one whose observed half is
-`RERUN_EXHAUSTED_OBSERVED` or `GATE_EXHAUSTED_OBSERVED` — no longer holds the
+`RERUN_EXHAUSTED_OBSERVED`, `GATE_EXHAUSTED_OBSERVED` or, on the branch,
+`BRANCH_EXHAUSTED_OBSERVED` (DRE-9606) — no longer holds the
 card off a re-arm: once the record at the head is read it is dropped from the
 holds read beside the cause holds (`_past_budget_hold`), and the budget check
 decides. With no event it is posted again whenever no open copy of it stands
@@ -627,6 +645,19 @@ card is named on its line every pass, `re-run: budget spent and nothing new
 (DRE-6464). A note, a receipt, a relation made after the hold, a new head, a
 record no longer open, or heads or relations that could not be read, and it
 is a candidate again on the next pass.
+
+One marked hold is read once more (DRE-9606): the newest hold in the gate's
+wording on a record whose branch has no pull request open — a hold the branch
+posted before it had its own wording, under the old rule for a fix card
+(DRE-7953). DRE-8432's is marked at `7e06a0d`, so the skip would otherwise
+never let the new rule read it. That card is a candidate, its branch's head
+unread; its read posts the branch-worded hold after the old one, which stays
+as the record of the earlier reading — never lifted by a `🔬 proof-observed`,
+which would re-arm the spent budget (DRE-7740) and dispatch a run. Only the
+NEWEST hold decides, as before: once the branch-worded marked hold is newest,
+the card is spared though the old one still sits in its window. A gate-worded
+hold whose branch the heads read lists — its pull request open — is the
+gate's own, and spared as before.
 
 The sweep's board read carries no relations, so the lane read adds them
 (DRE-8156): `LinearReads.lane` reads the relations, with their times, of
@@ -1026,13 +1057,29 @@ GATE_UNANSWERED_OBSERVED = ("the re-run finished and the gate's decline still "
                             "stands at the record's head")
 GATE_UNANSWERED_NEEDS = ("an operator reading the gate's declined note and the "
                          "re-run's thread")
-#: How the re-run budget's hold opens, under either trigger (DRE-7740).
+#: The same two holds for a record read off its branch (DRE-9606): no gate
+#: has read it, so they name the record on its branch and never the gate.
+BRANCH_EXHAUSTED_OBSERVED = "the record on its branch still holds back after two re-runs"
+BRANCH_EXHAUSTED_NEEDS = ("an operator reading the record on its branch and the two "
+                          "re-run receipts")
+BRANCH_UNANSWERED_OBSERVED = ("the re-run finished and the record on its branch still "
+                              "holds back at its head")
+BRANCH_UNANSWERED_NEEDS = ("an operator reading the record on its branch and the "
+                           "re-run's thread")
+#: How the re-run budget's hold opens, under each trigger (DRE-7740): the
+#: critic's, the gate's, and the record on its branch's (DRE-9606).
 BUDGET_HOLDS = tuple(f"{HOLD_MARK} {observed} — needs "
-                     for observed in (RERUN_EXHAUSTED_OBSERVED, GATE_EXHAUSTED_OBSERVED))
-#: The gate's spent budget on a build that fails its rows waits for the fix
-#: card it filed to ship (DRE-7953) — an event, never an operator's reading.
+                     for observed in (RERUN_EXHAUSTED_OBSERVED, GATE_EXHAUSTED_OBSERVED,
+                                      BRANCH_EXHAUSTED_OBSERVED))
+#: The gate's opening alone: a marked hold so worded on a record with no
+#: pull request open is read once more by the lane skip (DRE-9606).
+GATE_BUDGET_HOLD = BUDGET_HOLDS[1]
+#: A spent budget on a build that fails its rows waits for the fix card it
+#: filed to ship (DRE-7953) — an event, never an operator's reading — under
+#: the gate's wording or the branch's (DRE-9606).
 FIX_SHIPPED_NEEDS = "{card} shipped"
-_FIX_SHIPPED = re.compile(rf"^{re.escape(BUDGET_HOLDS[1])}(DRE-\d+) shipped$")
+_FIX_SHIPPED = re.compile(rf"^(?:{re.escape(BUDGET_HOLDS[1])}|{re.escape(BUDGET_HOLDS[2])})"
+                          r"(DRE-\d+) shipped$")
 #: A plain `Not met.` row opens so (DRE-7953).
 _NOT_MET = re.compile(r"not met\.", re.IGNORECASE)
 #: What the budget's hold adds to its needs half when the record read at the
@@ -2029,8 +2076,9 @@ def _past_cause_hold(holds: list) -> list:
 
 def _past_budget_hold(holds: list) -> list:
     """`holds` without the re-run budget's own hold — the `🔬 proof-waiting`
-    whose observed half is `RERUN_EXHAUSTED_OBSERVED` or
-    `GATE_EXHAUSTED_OBSERVED` (DRE-7740). Read beside `_past_cause_hold`,
+    whose observed half is `RERUN_EXHAUSTED_OBSERVED`,
+    `GATE_EXHAUSTED_OBSERVED` or `BRANCH_EXHAUSTED_OBSERVED` (DRE-7740,
+    DRE-9606). Read beside `_past_cause_hold`,
     once the record at the head is read: the budget check decides instead,
     and a re-arm event lets it run once more."""
     return [h for h in holds if not h.startswith(BUDGET_HOLDS)]
@@ -2120,17 +2168,41 @@ def _filed_for_record(relations: list, receipts: list) -> list:
 def _plain_not_met(result: str) -> bool:
     """Is this unmet row a plain `Not met.` (DRE-7953)? It opens `Not met.`
     (markup and backticks stripped, as the record's readers strip them), is
-    no history row and names no `fix:` — a `Not observed.` row, waiting or
-    caused, opens otherwise. The build fails it, and no reading changes that."""
+    no history row, no wording-only row (`proof_record.row_wording`, which
+    the critic may accept — DRE-9606) and names no `fix:` — a `Not observed.`
+    row, waiting or caused, opens otherwise. The build fails it, and no
+    reading changes that."""
     return (_NOT_MET.match(proof_record._plain(result).replace("`", "")) is not None
             and proof_record.row_history(result) is None
+            and not proof_record.row_wording(result)
             and not proof_record.row_fixes(result))
+
+
+def _beside_plain(read) -> bool:
+    """Is every unmet row that is not a plain `Not met.` (`_plain_not_met`)
+    one the gate closes with or the critic may accept (DRE-9606) — a gap row
+    (`proof_record.gap_rows`: a cause row or a history row) or a wording-only
+    row (`proof_record.row_wording`)? A waiting row, or one none of those
+    readers recognizes, is not: such a record files no fix card."""
+    return all(_plain_not_met(result) or proof_record.row_wording(result)
+               or proof_record.gap_rows(read._replace(unmet=[(criterion, result)]))
+               for criterion, result in read.unmet)
+
+
+def _defects(read) -> list:
+    """The criteria of the record's plain `Not met.` rows — the rows a spent
+    budget's fix card carries (DRE-7953), and only those (DRE-9606): a gap
+    row beside them is the gate's to close with, and a wording-only row the
+    critic's to accept."""
+    return [criterion for criterion, result in read.unmet if _plain_not_met(result)]
 
 
 def _marked(card: dict) -> bool:
     """Does the card's lane window show the budget's hold marked with the head
-    its record was read at (`SPENT_AT`, DRE-7787) — the hold the lane skip
-    reads, and so the cards `LinearReads.lane` reads relation times for?"""
+    its record was read at (`SPENT_AT`, DRE-7787) — the cards
+    `LinearReads.lane` reads relation times for? Any marked hold in the window
+    says yes, in any wording (DRE-9606): which hold the lane skip reads is
+    `spent_on_the_lane`'s, off the newest hold alone."""
     for comment in linear_ops.window_nodes(card.get("comments")):
         line = _first_line(comment.get("body"))
         if line.startswith(BUDGET_HOLDS) and _SPENT_AT.search(line):
@@ -2180,9 +2252,10 @@ def _pipeline_note(body: str) -> bool:
 #: (DRE-6837), is `proof_record_pr`'s, imported above (DRE-8440).
 
 #: Every `needs` wording this dispatcher defines for a hold, by who it waits
-#: on (DRE-7739). The operator's: the seven holds that stop a proof for an
+#: on (DRE-7739). The operator's: the nine holds that stop a proof for an
 #: operator's reading — the first run's two
-#: dispatches spent, under either trigger the two re-runs spent or a re-run
+#: dispatches spent, under each trigger — the critic's, the gate's, and the
+#: record on its branch's (DRE-9606) — the two re-runs spent or a re-run
 #: that finished and answered nothing, the two timed re-runs spent
 #: (DRE-7316), and the three re-checks spent (DRE-7951). A record's gap rows
 #: wait on nobody since DRE-7953 — the gate merges the record — so the
@@ -2199,6 +2272,7 @@ def _pipeline_note(body: str) -> bool:
 OPERATOR_NEEDS = (EXHAUSTED_NEEDS,
                   RERUN_EXHAUSTED_NEEDS, RERUN_UNANSWERED_NEEDS,
                   GATE_EXHAUSTED_NEEDS, GATE_UNANSWERED_NEEDS,
+                  BRANCH_EXHAUSTED_NEEDS, BRANCH_UNANSWERED_NEEDS,
                   TIMED_EXHAUSTED_NEEDS, RECHECK_EXHAUSTED_NEEDS)
 EVENT_NEEDS = (linear_ops.NOT_BEFORE, FIX_SHIPPED_NEEDS)
 
@@ -2984,7 +3058,10 @@ class _Pass:
 
         The newest `🔬 proof-waiting` the window shows is the budget's own
         hold, marked with the head its record was read at and naming no fix
-        (`SPENT_AT`), and nothing after it could change the refusal: no
+        (`SPENT_AT`), in any of its wordings — the newest alone, never any
+        marked hold in the window; the sweep reads a gate-worded one on a
+        branch with no pull request open once more (DRE-9606) — and
+        nothing after it could change the refusal: no
         `🔬 proof-observed` (a re-arm event, or a lift), no `🔬 proof-run`
         receipt (a run since, which may have amended the record), and no
         console answer. With no fix named, no fix can ship for it; the head
@@ -3159,15 +3236,19 @@ class _Pass:
 
     def _branch_trigger(self, source: RecordSource) -> _Trigger:
         """A branch record's trigger (DRE-8440): no critic verdict and no gate
-        note, so it is read as the gate's, at the run that left the record.
-        Its spent holds are the gate's, worded as the gate's (DRE-8451): the
-        readers of those holds — `BUDGET_HOLDS`, `_FIX_SHIPPED` and the
-        sweep's `OPERATOR_NEEDS` — read that one wording."""
+        note, so it is decided by the gate's rules (`gate=True`, DRE-8451),
+        at the run that left the record. Its spent holds are its own, worded
+        for the record on its branch and never the gate, which never read it
+        (DRE-9606): `BRANCH_EXHAUSTED_*` and `BRANCH_UNANSWERED_*`. The
+        readers of the spent hold read them as the gate's: `BUDGET_HOLDS`,
+        `_FIX_SHIPPED`, the sweep's `OPERATOR_NEEDS` and the lane skip
+        (`_SPENT_AT`). A record read through an open pull request keeps the
+        gate's wording (`_declined`)."""
         return _Trigger(source.at, BRANCH_RERUN_REASON, "the record's waiting rows",
                         ("the record", "the newest proof-run receipt"),
                         "the record still waits on its branch",
-                        (GATE_EXHAUSTED_OBSERVED, GATE_EXHAUSTED_NEEDS),
-                        (GATE_UNANSWERED_OBSERVED, GATE_UNANSWERED_NEEDS), gate=True)
+                        (BRANCH_EXHAUSTED_OBSERVED, BRANCH_EXHAUSTED_NEEDS),
+                        (BRANCH_UNANSWERED_OBSERVED, BRANCH_UNANSWERED_NEEDS), gate=True)
 
     def rerunning(self, card: dict) -> tuple:
         """`(reason, count)` for a record the critic sent back, the gate
@@ -3347,12 +3428,17 @@ class _Pass:
             if rearmed:
                 needs = (f"{needs} — the re-armed run of {rearmed[-1].at} was "
                          "its event's one run")
-            elif (trigger.gate and read is not None and read.unmet
+            elif (trigger.gate and read is not None and _defects(read)
                   and (not unread or isinstance(self.relations.get(ident), Exception))
                   and set(named) <= set(_filed_fixes(voices))
-                  and all(_plain_not_met(result) for _, result in read.unmet)):
+                  and _beside_plain(read)):
                 # The build fails its rows (DRE-7953): a fix card, and a hold
                 # that waits for it to ship, never for an operator's reading.
+                # At least one row is a plain `Not met.` and every other is a
+                # gap row the gate closes with or a wording-only row the
+                # critic may accept (DRE-9606): the card carries the plain
+                # rows alone. A waiting row, or one no reader recognizes,
+                # beside them files nothing, and the spent hold below stands.
                 # Relations not read file nothing and hold nothing (DRE-8251).
                 # On the branch (DRE-8451) the fix card's record is the branch.
                 where = pr or {"url": f"https://github.com/{self.repo}/tree/{source.branch}"}
@@ -3787,8 +3873,9 @@ class _Pass:
     def _defect_held(self, ident: str, pr: dict, read, voices: list, receipts: list,
                      observed: str, head: str, said: str, unarmed: str) -> None:
         """A spent budget on a build that fails its rows (DRE-7953): one fix
-        card, `kind="defect"`, its rows the unmet criteria, and the hold that
-        waits for it to ship. A card already named on such a hold, or on the
+        card, `kind="defect"`, its rows the plain `Not met.` criteria and no
+        gap or wording-only row beside them (`_defects`, DRE-9606), and the
+        hold that waits for it to ship. A card already named on such a hold, or on the
         PROOF card's `🩹 proof-gap-card:` receipt, is held on and never filed
         again — and so is a fix already filed against the proof, read off its
         `blocks` relations (`_filed_for_record`, DRE-8251): the newest is held
@@ -3796,9 +3883,12 @@ class _Pass:
         nothing and hold nothing. Always raises `_Refused`; a filing that
         failed is a failure of the pass and posts no hold. Not live, `would:`
         and nothing written."""
-        rows = [(criterion, proof_gap.DEFECT) for criterion, _ in read.unmet]
-        said = (f"{said}; every unmet row of the record at {head[:7]} is a plain "
-                "Not met. naming no fix — ")
+        rows = [(criterion, proof_gap.DEFECT) for criterion in _defects(read)]
+        rest = len(read.unmet) - len(rows)
+        said = (f"{said}; {len(rows)} unmet row(s) of the record at {head[:7]} "
+                "are a plain Not met. naming no fix"
+                + (f", and the {rest} beside them gap or wording-only rows" if rest else "")
+                + " — ")
         filed = _filed_fixes(voices)
         receipted = proof_gap.filed(
             [{"body": v.body, "authored_by_pipeline": v.kind == spoken_thread.PIPELINE}
@@ -4033,6 +4123,13 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
         ident = card["identifier"]
         sha7, line = shown.get(ident) or ("", "")
         branch = f"agent/{ident}-proof-record"
+        if sha7 and heads is not None and branch not in heads and line.startswith(
+                GATE_BUDGET_HOLD):
+            # Its newest hold is the gate's wording on a record with no pull
+            # request open — posted before the branch had its own (DRE-9606),
+            # under the old rule for a fix card. It is read once, under the
+            # new rules; the branch-worded hold that read posts is spared.
+            sha7 = ""
         head = "" if not sha7 or heads is None else (
             heads[branch] if branch in heads else one.branch_head(branch))
         if sha7 and (head or "").startswith(sha7):

@@ -1130,12 +1130,15 @@ def test_the_config_readme_names_the_in_review_kind():
 # (an operator reading the critic's findings…)`.
 
 #: Every hold the dispatcher writes when a budget is spent: the first run's
-#: two dispatches, each trigger's two re-runs, the two timed re-runs
+#: two dispatches, each trigger's two re-runs (the record on its branch's
+#: since DRE-9606), the two timed re-runs
 #: (DRE-7316), and the re-checks (DRE-7951).
 BUDGET_SPENT = [
     (proof_dispatch.EXHAUSTED_OBSERVED, proof_dispatch.EXHAUSTED_NEEDS),
     (proof_dispatch.RERUN_EXHAUSTED_OBSERVED, proof_dispatch.RERUN_EXHAUSTED_NEEDS),
     (proof_dispatch.GATE_EXHAUSTED_OBSERVED, proof_dispatch.GATE_EXHAUSTED_NEEDS),
+    # The record on its branch's own wording (DRE-9606).
+    (proof_dispatch.BRANCH_EXHAUSTED_OBSERVED, proof_dispatch.BRANCH_EXHAUSTED_NEEDS),
     (proof_dispatch.TIMED_EXHAUSTED_OBSERVED, proof_dispatch.TIMED_EXHAUSTED_NEEDS),
     (proof_dispatch.RECHECK_EXHAUSTED_OBSERVED, proof_dispatch.RECHECK_EXHAUSTED_NEEDS),
 ]
@@ -1143,6 +1146,7 @@ BUDGET_SPENT = [
 UNANSWERED = [
     (proof_dispatch.RERUN_UNANSWERED_OBSERVED, proof_dispatch.RERUN_UNANSWERED_NEEDS),
     (proof_dispatch.GATE_UNANSWERED_OBSERVED, proof_dispatch.GATE_UNANSWERED_NEEDS),
+    (proof_dispatch.BRANCH_UNANSWERED_OBSERVED, proof_dispatch.BRANCH_UNANSWERED_NEEDS),
 ]
 RERUN_2 = ("🔬 proof-run: dispatched a proof run at 10:00 PT — re-run after the "
            "critic's findings at abcdef0 (re-run 2 of 2)")
