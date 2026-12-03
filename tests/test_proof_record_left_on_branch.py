@@ -23,7 +23,20 @@ pass's closing line.
 
 The four cases are named fixtures (`DRE_9117`, `DRE_8310`, `DRE_8312`,
 `DRE_8313`, all in `LEFT`) with their GitHub (`BranchGitHub`) and their card
-across passes (`LeftCard`), so DRE-9603 can extend this file.
+across passes (`LeftCard`).
+
+DRE-9603 extends it. Found, DRE-9117 (five rows, `Met.` apiece) and DRE-8310
+(one `Met.`, four gap rows) can merge, and their runs had ended: nothing
+opened their pull requests, because only the run's own `decide` did. The
+dispatcher now opens each (`proof_record_pr.open_left`) from
+`_finished_on_branch` and refuses the card `BRANCH_OPENED`, posting nothing
+on it — the pull request's `opened` event starts the critic. A second pass
+reads `kept-open`; a closed unmerged pull request is reopened; the body is
+the record's, through `proof_pr_body.guarded` and the name guard, and goes in
+with the create (or onto a closed pull request before it is reopened), so no
+pull request is ever left open with a placeholder body; not live it is
+`would: open`; a refused write is the pass's failure, opens nothing, and is
+tried again.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_record_left_on_branch.py -v
 """
@@ -95,6 +108,12 @@ def waiting(what: str, stamp: str) -> str:
             f"[not-before={stamp}]: the row it records |")
 
 
+def gap(what: str, word: str, saw: str) -> str:
+    """A gap row (DRE-7952): `Not observed.` with one of the four cause
+    words. It never holds a record back."""
+    return f"| {what} | Not observed. cause: {word} — {saw} |"
+
+
 def record_md(card: str, *rows: str) -> str:
     return "\n".join([f"# PROOF record — {card}", "", "**Status: proving**", "",
                       "| Criterion | Result |", "| -- | -- |", *rows, CLOSING, ""])
@@ -114,7 +133,9 @@ DRE_9117 = Left(
     record_md("DRE-9117",
               "| routingPolicy answers groupError null | Met. Read at 18:35 PT |",
               "| consoleActs holds the two acts | Met. Read at 18:36 PT |",
-              "| The repo's run lands on the group | Met. Run read at 18:40 PT |"),
+              "| The repo's run lands on the group | Met. Run read at 18:40 PT |",
+              "| The group's page names the run | Met. Page read at 18:42 PT |",
+              "| The forensics index links the record | Met. Index read at 18:44 PT |"),
 )
 DRE_8310 = Left(
     "DRE-8310",
@@ -123,8 +144,14 @@ DRE_8310 = Left(
      ("added", "docs/proofs/desk-reply-scenarios-2026-12.md")),
     "docs/proofs/desk-reply-scenarios-2026-12.md",
     record_md("DRE-8310", MET,
-              waiting("The reply lands on the card", "2026-12-01T17:30-08:00"),
-              "| The receipt is posted once | Not met. two receipts were posted |"),
+              gap("The reply lands on the card", "out-of-reach",
+                  "the proof identity cannot read the desk's inbox"),
+              gap("The desk's reply names the card", "state-gone",
+                  "the conversation was archived before the run"),
+              gap("The reply quotes the thread", "misdescribed",
+                  "the desk sends a link, never a quote"),
+              gap("The desk's switch reads on", "operator-step-unblocked",
+                  "the switch is the operator's and was never pressed")),
 )
 DRE_8312 = Left(
     "DRE-8312",
@@ -198,6 +225,9 @@ class BranchGitHub:
         self.reads: list = []
         self.pulls: list = []
         self.calls = 0
+        self.writes: list = []
+        self.bodies: list = []
+        self.refuse: dict = {}
 
     def at(self, head: str, listing=None, files=None) -> None:
         """The branch moves to `head`."""
@@ -243,13 +273,56 @@ class BranchGitHub:
             except reconcile.ReconcileReadError as error:
                 raise RuntimeError(str(error)) from error
         if args[:2] == ["pr", "list"]:
+            if "--head" in args:
+                assert args[args.index("--head") + 1] == self.branch, args
             wanted = args[args.index("--state") + 1] if "--state" in args else "open"
-            return json.dumps([p for p in self.pulls
+            return json.dumps([{"number": p["number"], "state": p["state"],
+                                "mergedAt": p.get("mergedAt"), "headRefOid": self.head}
+                               for p in self.pulls
                                if wanted == "all" or p["state"] == "OPEN"])
-        if args[:2] == ["pr", "create"]:
-            self.pulls.append({"number": 99, "state": "OPEN"})
-            return f"https://github.com/{REPO}/pull/99\n"
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"files": [{"path": self.left.record, "changeType": "ADDED"}]})
+        if args[:2] in (["pr", "create"], ["pr", "reopen"], ["pr", "edit"]):
+            return self._write(args)
         raise AssertionError(f"unexpected gh {args}")
+
+    def _write(self, args: list) -> str:
+        """The three writes the opener makes, each recorded; `refuse` names
+        the ones GitHub refuses. A body GitHub accepted is kept in `bodies`,
+        and the body of each open pull request in `open_bodies()`."""
+        verb = args[1]
+        self.writes.append(args)
+        if verb in self.refuse:
+            raise RuntimeError(f"gh pr {verb} failed rc=1: {self.refuse[verb]}")
+        body = args[args.index("--body") + 1] if "--body" in args else None
+        if body is not None:
+            self.bodies.append(body)
+        if verb == "edit":
+            for p in self.pulls:
+                if str(p["number"]) == args[2]:
+                    p["body"] = body
+        if verb == "create":
+            assert args[args.index("--head") + 1] == self.branch, args
+            number = 99 + len(self.pulls)
+            self.pulls.append({"number": number, "state": "OPEN", "mergedAt": None,
+                               "body": body})
+            return f"https://github.com/{REPO}/pull/{number}\n"
+        if verb == "reopen":
+            for p in self.pulls:
+                if str(p["number"]) == args[2]:
+                    p["state"] = "OPEN"
+        return ""
+
+    def open_bodies(self) -> list:
+        """The body of every open pull request on the branch."""
+        return [p.get("body") for p in self.pulls if p["state"] == "OPEN"]
+
+    def created(self) -> list:
+        return [w for w in self.writes if w[1] == "create"]
+
+    def pr_writes(self) -> list:
+        """Every `gh pr create`, `reopen` and `edit` asked for, refused or not."""
+        return [w[1] for w in self.writes]
 
     def compared(self) -> list:
         return [p for p in self.reads if "/compare/" in p]
@@ -328,7 +401,7 @@ class LeftCard:
             fire=self.fire, voices=fake_voices, now=when,
             find_record=lambda ident: None,
             read_record=lambda pr, head: proof_record.Record(None, None, "no pull request"),
-            open_heads=lambda: {}, file_fix=None)
+            open_heads=lambda: {}, file_fix=None, gh=self.github.cli)
 
     # -- what the thread says -------------------------------------------------- #
 
@@ -441,9 +514,11 @@ def test_dre_9117s_record_is_read_on_its_branch_and_nothing_is_posted(monkeypatc
     card.sweep(READ_AT)
     lines = _lines(capsys, "DRE-9117")
     assert card.fired == [] and len(card.thread) == count, card.bodies()[count:]
-    # Every row met: the record is the proof run's to open, read and refused.
+    # Every row met: its run has ended, so the pass opens its pull request
+    # and posts nothing on the card (DRE-9603).
     assert any(f"at {card.github.head[:7]}" in line and "could not be read" not in line
                for line in lines), lines
+    assert len(card.github.created()) == 1
 
 
 def _hold_of(monkeypatch, capsys, left: Left, files) -> list:
@@ -639,3 +714,294 @@ def test_a_card_decide_reads_from_its_branch_is_held_not_no_record():
         gh=gh.cli, comment=lambda ident, o, n: holds.append((o, n)), now=FINISHED,
         voices=lambda ident: [], description=description(DRE_8312))
     assert word == proof_record_pr.HELD and holds
+
+
+# --------------------------------------------------------------------------- #
+# a record that can merge, left by a finished run: opened (DRE-9603)          #
+# --------------------------------------------------------------------------- #
+
+OPENS = ["DRE-9117", "DRE-8310"]
+
+
+def opened_line(card: LeftCard, word: str) -> str:
+    return proof_dispatch.BRANCH_OPENED.format(
+        branch=branch_of(card.card), sha7=card.github.head[:7], word=word)
+
+
+def record_body(which: str) -> str:
+    """The body the record renders to, the name guard unset."""
+    import proof_pr_body
+    return proof_pr_body.render(which, proof_record_pr.CARD_URL.format(identifier=which),
+                                LEFT[which].text)
+
+
+def _title(card: LeftCard) -> str:
+    return card.lane_read(card.lane)[0]["title"]
+
+
+def test_the_two_records_can_merge_as_the_cards_have_them():
+    nine = proof_record.reading(DRE_9117.text)
+    assert len(nine.met) == 5 and not nine.unmet
+    eight = proof_record.reading(DRE_8310.text)
+    assert len(eight.met) == 1 and len(eight.unmet) == 4
+    assert len(proof_record.gap_rows(eight)) == 4
+    for left in (DRE_9117, DRE_8310):
+        assert proof_record_pr.can_merge(left.text).ok, left.card
+
+
+@pytest.mark.parametrize("which", OPENS)
+def test_a_finished_runs_record_that_can_merge_is_opened_once_and_nothing_is_posted(
+        monkeypatch, capsys, which):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    card = LeftCard(monkeypatch, LEFT[which])
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    out = capsys.readouterr().out
+    (create,) = card.github.created()
+    assert create[create.index("--head") + 1] == branch_of(which)
+    assert create[create.index("--title") + 1] == f"PROOF record: {_title(card)}"
+    # The record's body goes in with the create: never the placeholder.
+    assert create[create.index("--body") + 1] == record_body(which)
+    assert card.github.open_bodies() == [record_body(which)]
+    # Nothing on the card: no comment, no hold, no note, no dispatch.
+    assert card.fired == [] and len(card.thread) == count, card.bodies()[count:]
+    assert card.comments == []
+    assert f"{proof_record_pr.TAG} opened {which} — " in out, out
+    assert opened_line(card, "opened") in out, out
+    assert tally.held == 1 and tally.failures == [] and tally.dispatched == 0
+
+    # The next pass over the same state, the pull request now listed open:
+    # nothing more is opened, and the word is `kept-open`.
+    tally = card.sweep(READ_AT + timedelta(minutes=15))
+    out = capsys.readouterr().out
+    assert len(card.github.created()) == 1
+    assert "reopen" not in card.github.pr_writes()
+    assert f"{proof_record_pr.TAG} kept-open {which} — " in out, out
+    assert opened_line(card, "kept-open") in out, out
+    assert len(card.thread) == count and tally.failures == []
+
+
+def test_a_closed_unmerged_pull_request_is_reopened(monkeypatch, capsys):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    card = LeftCard(monkeypatch, DRE_9117)
+    card.github.pulls = [{"number": 41, "state": "CLOSED", "mergedAt": None}]
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    out = capsys.readouterr().out
+    # Its body is the record's before it is reopened.
+    assert [w[:3] for w in card.github.writes] == [["pr", "edit", "41"], ["pr", "reopen", "41"]]
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
+    assert card.github.created() == []
+    assert f"{proof_record_pr.TAG} reopened DRE-9117 — " in out, out
+    assert opened_line(card, "reopened") in out
+    assert len(card.thread) == count and tally.failures == []
+
+
+def test_a_refused_reopen_opens_one_new_pull_request(monkeypatch, capsys):
+    card = LeftCard(monkeypatch, DRE_8310)
+    card.github.pulls = [{"number": 41, "state": "CLOSED", "mergedAt": None}]
+    card.github.refuse = {"reopen": "GraphQL: Could not open the pull request"}
+    tally = card.sweep(READ_AT)
+    out = capsys.readouterr().out
+    assert card.github.pr_writes() == ["edit", "reopen", "create"]
+    assert len(card.github.created()) == 1
+    assert f"{proof_record_pr.TAG} opened DRE-8310 — " in out, out
+    assert opened_line(card, "opened") in out
+    assert tally.failures == []
+
+
+def test_a_merged_pull_request_is_never_reopened(monkeypatch, capsys):
+    card = LeftCard(monkeypatch, DRE_9117)
+    card.github.pulls = [{"number": 41, "state": "MERGED", "mergedAt": "2026-11-30T10:00:00Z"}]
+    card.sweep(READ_AT)
+    assert card.github.pr_writes() == ["create"]
+
+
+def _roster_read(monkeypatch) -> list:
+    import name_redact
+    import name_roster
+    seen: list = []
+    monkeypatch.setattr(name_roster, "read", lambda **kw: seen.append(kw) or "a roster")
+
+    def redact(text, roster):
+        seen.append(roster)
+        return text + "\n<!-- through the seam -->\n"
+    monkeypatch.setattr(name_redact, "redact", redact)
+    return seen
+
+
+@pytest.mark.parametrize("word", ["opened", "reopened"])
+def test_the_body_is_rebuilt_from_the_record_through_the_name_guard(
+        monkeypatch, capsys, word):
+    monkeypatch.setenv("NAME_GUARD_LIVE", "true")
+    seen = _roster_read(monkeypatch)
+    card = LeftCard(monkeypatch, DRE_9117)
+    if word == "reopened":
+        card.github.pulls = [{"number": 41, "state": "CLOSED", "mergedAt": None}]
+    card.sweep(READ_AT)
+    out = capsys.readouterr().out
+    assert card.github.pr_writes() == (["create"] if word == "opened" else ["edit", "reopen"])
+    (body,) = card.github.bodies
+    assert card.github.open_bodies() == [body]
+    assert "**Status: proving**" in body and "| routingPolicy answers groupError null |" in body
+    assert body.endswith("<!-- through the seam -->\n")
+    assert "a roster" in seen
+    assert "name-guard: dry" not in out and "name-guard: ok" in out, out
+
+
+def test_with_the_guard_unset_the_body_is_written_dry(monkeypatch, capsys):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    seen = _roster_read(monkeypatch)
+    card = LeftCard(monkeypatch, DRE_8310)
+    card.sweep(READ_AT)
+    out = capsys.readouterr().out
+    (body,) = card.github.bodies
+    assert body.startswith("Proof record for DRE-8310\n") and "cause: out-of-reach" in body
+    assert seen == []
+    assert "name-guard: dry" in out, out
+
+
+@pytest.mark.parametrize("which", OPENS)
+def test_not_live_it_would_open_and_writes_nothing(monkeypatch, capsys, which):
+    card = LeftCard(monkeypatch, LEFT[which])
+    count = len(card.thread)
+    tally = card.sweep(READ_AT, live=False)
+    out = capsys.readouterr().out
+    assert card.github.writes == [] and card.github.bodies == []
+    assert f"would: open {which} — " in out, out
+    assert opened_line(card, "would open") in out, out
+    assert len(card.thread) == count and tally.failures == []
+
+
+def test_a_refused_create_is_the_passes_failure_and_is_tried_again(monkeypatch, capsys):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    card = LeftCard(monkeypatch, DRE_9117)
+    card.github.refuse = {"create": "HTTP 502: Bad Gateway"}
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    capsys.readouterr()
+    assert card.github.pr_writes() == ["create"] and card.github.pulls == []
+    (failure,) = tally.failures
+    assert "DRE-9117" in failure and "502" in failure
+    assert len(card.thread) == count
+
+    card.github.refuse = {}
+    tally = card.sweep(READ_AT + timedelta(minutes=15))
+    out = capsys.readouterr().out
+    assert len(card.github.pulls) == 1 and tally.failures == []
+    assert opened_line(card, "opened") in out
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
+
+
+def _roster_unreadable(monkeypatch) -> None:
+    import name_roster
+    monkeypatch.setenv("NAME_GUARD_LIVE", "true")
+
+    def unreadable(**kw):
+        raise name_roster.RosterUnreadable("HTTP 403: Resource not accessible")
+    monkeypatch.setattr(name_roster, "read", unreadable)
+
+
+#: Every way the record's body may fail to land (DRE-9603, the critic's
+#: finding on #1593): GitHub refuses the create, or the body write before a
+#: reopen, or the name guard cannot read its roster. Each opens nothing, so
+#: no pull request is ever open with the placeholder `_body`, and the next
+#: pass, GitHub healthy, opens it with the record's body.
+REFUSED = {
+    "create": ([], {"create": "HTTP 502: Bad Gateway"}, "502"),
+    "edit": ([{"number": 41, "state": "CLOSED", "mergedAt": None}],
+             {"edit": "HTTP 502: Bad Gateway"}, "502"),
+    "roster": ([], {}, "roster unreadable"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_a_body_that_does_not_land_leaves_nothing_open_and_the_next_pass_lands_it(
+        monkeypatch, capsys, case):
+    pulls, refuse, said = REFUSED[case]
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    if case == "roster":
+        _roster_unreadable(monkeypatch)
+    card = LeftCard(monkeypatch, DRE_9117)
+    card.github.pulls = [dict(p) for p in pulls]
+    card.github.refuse = dict(refuse)
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    capsys.readouterr()
+    assert card.github.open_bodies() == []
+    assert "reopen" not in card.github.pr_writes()
+    (failure,) = tally.failures
+    assert "DRE-9117" in failure and said in failure, failure
+    assert len(card.thread) == count
+
+    # The next pass, GitHub and the roster healthy: the pull request opens
+    # with the record's body, and the alarm is clear because the work is.
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+    card.github.refuse = {}
+    tally = card.sweep(READ_AT + timedelta(minutes=15))
+    out = capsys.readouterr().out
+    assert tally.failures == []
+    assert card.github.open_bodies() == [record_body("DRE-9117")]
+    assert f"{proof_record_pr.TAG} " in out
+    placeholder = proof_record_pr._body("DRE-9117", proof_record_pr.CARD_URL.format(
+        identifier="DRE-9117"))
+    assert placeholder not in card.github.bodies
+
+
+BLOCKING = {
+    "waiting": DRE_8312,
+    "not-met": DRE_9117._replace(text=record_md(
+        "DRE-9117", MET, "| The receipt is posted once | Not met. two receipts were posted |")),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BLOCKING))
+def test_a_record_with_a_blocking_row_is_not_opened(monkeypatch, capsys, case):
+    left = BLOCKING[case]
+    card = LeftCard(monkeypatch, left)
+    count = len(card.thread)
+    card.sweep(READ_AT)
+    lines = _lines(capsys, left.card)
+    assert card.github.writes == [], card.github.writes
+    assert not any("can merge" in line for line in lines), lines
+    if case == "waiting":
+        # Held on its waiting rows, as on main.
+        (hold,) = card.bodies()[count:]
+        assert proof_record.time_only(hold) == datetime.fromisoformat(LATEST_STAMP["DRE-8312"])
+    else:
+        # A row a re-run may answer: re-run on its branch, as on main.
+        assert card.fired == [("DRE-9117", proof_dispatch.BRANCH_RERUN_REASON.format(
+            sha7=card.github.head[:7]))]
+
+
+def test_a_record_with_no_criterion_table_is_not_opened(monkeypatch, capsys):
+    left = DRE_9117._replace(text="# PROOF record — DRE-9117\n\n**Status: proving**\n\n"
+                                  "The run stopped before its table.\n")
+    card = LeftCard(monkeypatch, left)
+    count = len(card.thread)
+    tally = card.sweep(READ_AT)
+    lines = _lines(capsys, "DRE-9117")
+    assert card.github.writes == [] and len(card.thread) == count
+    nothing = proof_dispatch.BRANCH_NOTHING_HELD.format(
+        branch=branch_of("DRE-9117"), sha7=card.github.head[:7],
+        why="the record has no criterion table")
+    assert any(nothing in line for line in lines), lines
+    assert tally.failures == []
+
+
+def test_open_left_names_the_contract(capsys):
+    assert proof_dispatch.BRANCH_OPENED == (
+        "re-run: the record on {branch} at {sha7} can merge — {word} its pull request; "
+        "the critic reads it next")
+    assert (proof_record_pr.OPENED, proof_record_pr.REOPENED, proof_record_pr.KEPT_OPEN) == (
+        "opened", "reopened", "kept-open")
+    gh = BranchGitHub(DRE_9117)
+    url = proof_record_pr.CARD_URL.format(identifier="DRE-9117")
+    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group", DRE_9117.text,
+                                     live=True, gh=gh.cli) == "opened"
+    assert proof_record_pr.open_left(REPO, "DRE-9117", url, "PROOF: the group", DRE_9117.text,
+                                     live=True, gh=gh.cli) == "kept-open"
+    assert len(gh.created()) == 1
+    out = capsys.readouterr().out
+    assert f"{proof_record_pr.TAG} opened DRE-9117 — " in out
+    assert f"{proof_record_pr.TAG} kept-open DRE-9117 — " in out

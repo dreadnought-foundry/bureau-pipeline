@@ -23,6 +23,9 @@ actors as extra logins) and every form in the body becomes its role; a roster
 that cannot be read fails the step like an unreadable record, with no body
 written. Not live, `render`'s output is written as it is and one
 `name-guard: dry — …` line says so. No line printed here carries a name.
+`guarded` is that render-and-redact, and `proof_record_pr.open_left` opens a
+finished run's record pull request with it (DRE-9603), so that body goes in
+with the create instead of in a second write.
 
 Exit 0 when the body was written or no record pull request is open — a run
 that opened none has no body to keep. Exit 1 on anything else: a lookup GitHub
@@ -77,6 +80,29 @@ def render(card: str, card_url: str, record: str) -> str:
                       "", status, "", *table]) + "\n"
 
 
+def guarded(repo: str, card: str, card_url: str, record: str, what: str, *, roster=None,
+            reader=None, env=None) -> str:
+    """`render`'s body, through the redaction seam when the name guard is
+    live — the body `refresh` writes, and the one `proof_record_pr.open_left`
+    opens a pull request with (DRE-9603). `what` names the body in the one
+    `name-guard:` line printed. ValueError for a record `render` refuses, and
+    `name_roster.RosterUnreadable` for a roster that cannot be read, live:
+    the caller writes nothing on either."""
+    body = render(card, card_url, record)
+    env = os.environ if env is None else env
+    tag = name_redact.TAG
+    if not name_redact.live(env):
+        print(f"{tag} dry — not live, {what} is written as rendered")
+        return body
+    if roster is None:
+        actors = (env.get("GITHUB_ACTOR", ""), env.get("GITHUB_TRIGGERING_ACTOR", ""))
+        roster = (reader or name_roster.read)(owner=repo.split("/", 1)[0],
+                                              extra_logins=actors)
+    body = name_redact.redact(body, roster)
+    print(f"{tag} ok — {what} went through the redaction seam")
+    return body
+
+
 def _fail(why: str) -> int:
     print(f"::error::proof_pr_body: {proof_record._one_line(why)}", file=sys.stderr)
     return 1
@@ -107,22 +133,12 @@ def refresh(repo: str, card: str, card_url: str, gh=None, *, roster=None, reader
     if record.text is None:
         return _fail(f"#{number}: {record.detail}")
     try:
-        body = render(card, card_url, record.text)
+        body = guarded(repo, card, card_url, record.text, f"#{number}'s body",
+                       roster=roster, reader=reader, env=env)
+    except name_roster.RosterUnreadable as exc:
+        return _fail(f"#{number}: {name_redact.TAG} refused — roster unreadable: {exc}")
     except ValueError as exc:
         return _fail(f"#{number}: {record.path} at {head}: {exc}")
-    tag = name_redact.TAG
-    if not name_redact.live(env):
-        print(f"{tag} dry — not live, #{number}'s body is written as rendered")
-    else:
-        if roster is None:
-            actors = (env.get("GITHUB_ACTOR", ""), env.get("GITHUB_TRIGGERING_ACTOR", ""))
-            try:
-                roster = (reader or name_roster.read)(owner=repo.split("/", 1)[0],
-                                                      extra_logins=actors)
-            except name_roster.RosterUnreadable as exc:
-                return _fail(f"#{number}: {tag} refused — roster unreadable: {exc}")
-        body = name_redact.redact(body, roster)
-        print(f"{tag} ok — #{number}'s body went through the redaction seam")
     with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as fh:
         fh.write(body)
         fh.flush()

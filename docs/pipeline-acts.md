@@ -548,7 +548,15 @@ since the card's first receipt. A branch GitHub says
 is gone, or a head with no record file, is told once on the card in a plain
 comment (`Proof not re-run — no record can be read on <branch>: …`), and a read
 that failed posts nothing. A run in flight still holds either card, and
-nothing moves a lane.
+nothing moves a lane. One exception (DRE-9603): a record that can merge,
+reached through `_finished_on_branch` — its run has ended, so nothing else
+would open it — has its pull request opened, with the record's body in the
+create itself, and the card is refused `BRANCH_OPENED`, posting nothing on
+it. That pull request's `opened` event starts `qa-review.yml`, whose
+`Card → In Review (a pull request opened outside the dispatch)` step moves
+the card out of `Hand-work`. A refused open opens nothing and the next pass
+tries again. `_dead_on_branch` and `rerunning` still open nothing: neither
+knows the record is whole, so they refuse it `BRANCH_NOTHING_HELD`.
 
 **…and re-armed there** (DRE-8451). A branch record whose rows do not all
 wait carries its own hold, the one the run's `decide` posts (`not ready to

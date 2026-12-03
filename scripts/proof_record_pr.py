@@ -40,11 +40,38 @@ and prints one line, `proof-record-pr: <word> <card> — <why>`:
   * `no-record` — no branch, or no record that can be read or judged. Nothing
     is written.
 
+The open, the reopen and the keep are one helper, `_opener`, which
+`open_left` calls too (DRE-9603), so the record pull request has one opener.
+
 With no open pull request `record_blob` finds the record from what the branch
 adds over the default branch — the one `.md` under `docs/` or `architecture/`
 (`proof_record.branch_record`, DRE-9598), never the card's `**Files:**` line,
 which DRE-8451 and DRE-8441 read. The CLI still passes `CARD_DESCRIPTION`
 through, and nothing reads it to find the record.
+
+## `open_left`
+
+A record that can merge, left on its branch by a run that has ended, had no
+opener: `decide` is the run's last step, and `sweep` closes only. The proof
+dispatcher reads exactly that card — a `Hand-work` PROOF card whose run reads
+`finished`, its record on the branch and no pull request open — and its
+`_finished_on_branch`, having judged the record with `can_merge`, calls
+`open_left(repo, card, card_url, title, live=…)` (DRE-9603). It opens, reopens
+or keeps the pull request through `decide`'s `_opener`, with `decide`'s title
+and body, and prints `decide`'s line: `opened`, `reopened` or `kept-open`.
+Its body is the record's, rendered as the proof run's `Refresh the record pull
+request's body` step renders it (`proof_pr_body.guarded`, through the name
+guard when `NAME_GUARD_LIVE` is `true` in the environment), and it goes in
+with the create, or onto a closed pull request before the reopen — never in a
+later write, because no run is left to make one, and a pull request open on a
+placeholder body would never be rebuilt. Every refusal raises RuntimeError
+with nothing opened, so the next pass tries again. Its one read, the branch's
+pull requests, goes out on the read token as `sweep`'s do (DRE-9511). Not
+live it reads and writes nothing and prints `would: open <card> — <why>`. It
+posts nothing on the card: the pull request's `opened` event starts the
+critic.
+The dispatcher's two other branch-record paths — a run that died or never
+started, and a re-run candidate — never call it.
 
 ## The hold
 
@@ -85,7 +112,8 @@ posts the card's one hold.
 
 ## `sweep`
 
-Lists the repository's open pull requests on record branches
+It closes and never opens: a record that can merge, left with no pull request,
+is `open_left`'s. Lists the repository's open pull requests on record branches
 (`proof_record.proof_record_branch`), reads each record at its head with
 `proof_record.fetch`, and closes each that `can_merge` refuses, with
 `CLOSE_COMMENT` and the hold on its card, keeping the branch — the hold first,
@@ -110,7 +138,10 @@ A LEAF, like `proof_record`: nothing here imports `proof_dispatch` or
 `reconcile`, which reads `os.environ["REPO"]` when it is imported. The proof
 run's `Open the record pull request only when it can merge` step calls
 `decide` (DRE-8441); the reconcile workflow's `Close proof records that cannot
-merge` step calls `sweep` on every full pass (DRE-8452).
+merge` step calls `sweep` on every full pass (DRE-8452); and its `Dispatch
+proof runs` step's `proof_dispatch._finished_on_branch` calls `open_left`
+(DRE-9603) for a finished run's record that can merge, which DRE-8451 left to
+the run that had already ended.
 
 CLI:
 
@@ -139,6 +170,7 @@ gh_calls.install_for_main()
 
 import linear_ops  # noqa: E402 — the hold line, its writer and the thread read
 import proof_cause_park  # noqa: E402 — how a press-named criterion is reworded
+import proof_pr_body  # noqa: E402 — the record's body `open_left` opens with, the body step's
 import proof_record  # noqa: E402 — the record at the head, read as the gate reads it
 import spoken_thread  # noqa: E402 — the Pacific time a hold names
 
@@ -369,10 +401,40 @@ def _body(card: str, card_url: str) -> str:
 
 
 def _open(repo: str, card: str, card_url: str, title: str, branch: str,
-          gh: Callable) -> str:
+          gh: Callable, body: str | None = None) -> str:
     gh(["pr", "create", "--repo", repo, "--head", branch, "--title",
-        f"PROOF record: {title}", "--body", _body(card, card_url)])
+        f"PROOF record: {title}", "--body", body or _body(card, card_url)])
     return OPENED
+
+
+def _opener(repo: str, card: str, card_url: str, title: str, branch: str, pulls: list,
+            gh: Callable, body: str | None = None) -> tuple:
+    """The one opener `decide` and `open_left` share (DRE-9603), for a record
+    that can merge: `(word, why)`. `pulls` are the branch's pull requests,
+    newest first, read before any write. `why` is None for a plain open,
+    which the caller words. A merged pull request is never reopened; a
+    refused reopen opens a new one. A refused create raises RuntimeError.
+
+    `body`, `open_left`'s, is the record's: the create carries it, and a
+    closed pull request is given it before it is reopened — a refused edit
+    raises with nothing reopened — so no pull request this opens is left
+    open with `_body`'s placeholder waiting on a later write. None is
+    `decide`'s: the placeholder, which the proof run's next step rebuilds."""
+    opened = next((p for p in pulls if p.get("state") == "OPEN"), None)
+    if opened is not None:
+        return KEPT_OPEN, f"#{opened['number']} stays open"
+    newest = pulls[0] if pulls else None
+    if newest is not None and newest.get("state") == "CLOSED" and not newest.get("mergedAt"):
+        if body is not None:
+            gh(["pr", "edit", str(newest["number"]), "--repo", repo, "--body", body])
+        try:
+            gh(["pr", "reopen", str(newest["number"]), "--repo", repo])
+            return REOPENED, f"#{newest['number']} reopened"
+        except RuntimeError as exc:
+            return (_open(repo, card, card_url, title, branch, gh, body),
+                    f"#{newest['number']} could not be reopened ({exc}), so a new one "
+                    "was opened")
+    return _open(repo, card, card_url, title, branch, gh, body), None
 
 
 def _close(repo: str, number, branch: str, n: int, card_url: str, gh: Callable) -> None:
@@ -412,19 +474,8 @@ def decide(repo: str, card: str, card_url: str, title: str, *, gh: Callable | No
     pulls = _pulls(repo, branch, gh)
     opened = next((p for p in pulls if p.get("state") == "OPEN"), None)
     if verdict.ok:
-        if opened is not None:
-            return _say(KEPT_OPEN, card, f"{at} can merge — #{opened['number']} stays open")
-        newest = pulls[0] if pulls else None
-        if newest is not None and newest.get("state") == "CLOSED" and not newest.get("mergedAt"):
-            try:
-                gh(["pr", "reopen", str(newest["number"]), "--repo", repo])
-                return _say(REOPENED, card, f"{at} can merge — #{newest['number']} reopened")
-            except RuntimeError as exc:
-                word = _open(repo, card, card_url, title, branch, gh)
-                return _say(word, card, f"{at} can merge — #{newest['number']} could not be "
-                                        f"reopened ({exc}), so a new one was opened")
-        word = _open(repo, card, card_url, title, branch, gh)
-        return _say(word, card, f"{at} can merge — {verdict.why}")
+        word, why = _opener(repo, card, card_url, title, branch, pulls, gh)
+        return _say(word, card, f"{at} can merge — {why or verdict.why}")
     n = len(verdict.blocking)
     said = (_post_hold(card, verdict.blocking, now, blob.commit, comment, observe, voices)
             if hold else "no hold posted")
@@ -434,6 +485,56 @@ def decide(repo: str, card: str, card_url: str, title: str, *, gh: Callable | No
         return _say(CLOSED_AND_HELD, card, f"{at}: {n} row(s) wait — "
                                            f"#{opened['number']} closed, {said}")
     return _say(HELD, card, f"{at}: {n} row(s) wait — no pull request open, {said}")
+
+
+def open_left(repo: str, card: str, card_url: str, title: str, record: str, *, live: bool,
+              gh: Callable | None = None, read: Callable | None = None) -> str:
+    """Open, reopen or keep the pull request of a record that can merge and
+    was left on its branch after its run ended (DRE-9603) — the proof
+    dispatcher's `_finished_on_branch` has read the record, `record`, and
+    judged it with `can_merge`; this reads no record. Returns `OPENED`,
+    `REOPENED` or `KEPT_OPEN` through `decide`'s own opener (`_opener`), and
+    prints the line `decide` prints.
+
+    The body is the record's (`proof_pr_body.guarded`, through the name
+    guard when `NAME_GUARD_LIVE` is `true` in the environment), composed
+    before anything is written and carried by the create — or written onto
+    a closed pull request before it is reopened. So every refusal — the
+    record's body that will not render, the roster unreadable, the create or
+    the edit refused — raises RuntimeError with nothing opened, and the next
+    pass, which reads the record on its branch again, tries again: no pull
+    request is left open with a placeholder body nothing would rebuild.
+
+    `read` makes the one read, the branch's pull requests, and `gh` the
+    writes, as `sweep`'s seams do: with neither, the read goes out on the
+    read token (`proof_overdue.read_gh`, DRE-9511) and the writes on
+    `GH_TOKEN`. Not live, nothing is read or written:
+    `would: open <card> — <why>`, and `OPENED`."""
+    branch = f"agent/{card}-proof-record"
+    left = f"the record left on {branch} can merge"
+    if not live:
+        print(f"would: open {card} — {left}; its run has ended, so the pass opens its "
+              "pull request")
+        return OPENED
+    if read is None:
+        if gh is None:
+            import proof_overdue  # noqa: PLC0415 — its reader, `proof_overdue.read_gh`
+            read = proof_overdue.read_gh
+        else:
+            read = gh
+    gh = gh or proof_record._gh
+    try:
+        body = proof_pr_body.guarded(repo, card, card_url, record,
+                                     f"the body of {branch}'s pull request")
+    except proof_pr_body.name_roster.RosterUnreadable as exc:
+        raise RuntimeError(f"nothing was opened — the name guard's roster unreadable: "
+                           f"{proof_record._one_line(exc)}") from exc
+    except ValueError as exc:
+        raise RuntimeError(f"nothing was opened — the record's body could not be "
+                           f"rendered: {exc}") from exc
+    pulls = _pulls(repo, branch, read)
+    word, why = _opener(repo, card, card_url, title, branch, pulls, gh, body)
+    return _say(word, card, f"{left} — {why or 'no pull request was open'}")
 
 
 # --------------------------------------------------------------------------- #

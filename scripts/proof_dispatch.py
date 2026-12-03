@@ -336,9 +336,24 @@ time lift of condition 4 is the lift the re-run reads. A run in flight still
 holds either one, and nothing here moves a lane.
 
 A record whose criterion table holds no row back (`proof_record_pr.can_merge`
-names no blocking row) is refused with `BRANCH_NOTHING_HELD`, posting
-nothing: one that can merge is the proof run's to open, and one with no
-judged row is unread. Every other record is read on. It has no critic
+names no blocking row) is never re-run. One that can merge, on a `Hand-work`
+card whose run reads `finished`, is opened here (DRE-9603): that run has
+ended, so nothing else would open it — the run's own `decide` (DRE-8441) is
+past, and the record sweep closes only (DRE-8452). `_finished_on_branch`
+calls `proof_record_pr.open_left`, `decide`'s opener, and refuses the card
+with `BRANCH_OPENED`, counted held and posting nothing on the card: the pull
+request's `opened` event starts the critic, which moves the card, as for a
+record its run opened. The pull request opens with the record's body in the
+create itself, so a refusal — GitHub's, or the name guard's roster — opens
+nothing: it is one of the pass's failures, and the next pass, reading the
+record on its branch again, tries again. The two other paths that reach a branch record
+open nothing and refuse it with `BRANCH_NOTHING_HELD`, posting nothing:
+`_dead_on_branch`, whose run died or never started and never reached its own
+open step — a record it pushed may stop part-way through its reading — and
+`rerunning`, which reads the record before the run's state, so cannot tell a
+finished run from one still pushing. One with no judged row is unread there
+too. Every other record is read on, against the blocking rows DRE-8451
+names. It has no critic
 verdict and no gate note, so its trigger is read as the gate's
 (`trigger.gate`) at the receipt's time, and the same rules hold and lift it:
 the waiting rows' own hold — the one `proof_record_pr.hold_line` composes
@@ -1098,10 +1113,18 @@ BRANCH_RERUN_REASON = "re-run of the record on its branch at {sha7}"
 BRANCH_FIX_HELD = ("re-run: the record on {branch} at {sha7} names {cards} as its "
                    "fix — not dispatched until it ships")
 #: The refusal of a branch record with no row that holds it back (DRE-8451):
-#: one that can merge is the proof run's to open, and one with no judged row
-#: is unread.
+#: one with no judged row is unread, and one that can merge is opened only by
+#: `_finished_on_branch` (`BRANCH_OPENED`, DRE-9603) — through `_dead_on_branch`
+#: or `rerunning` it is refused here and nothing opens it, because neither
+#: knows the run that pushed it has ended with its reading whole.
 BRANCH_NOTHING_HELD = ("re-run: the record on {branch} at {sha7} has no row that "
                        "holds it back — {why}; nothing to re-run")
+#: The refusal of a finished run's branch record that can merge, once its
+#: pull request is opened, reopened or kept open (DRE-9603), posting nothing
+#: on the card: `{word}` is `proof_record_pr.open_left`'s, or `would open`
+#: when the pass is not live. Counted held.
+BRANCH_OPENED = ("re-run: the record on {branch} at {sha7} can merge — {word} its pull "
+                 "request; the critic reads it next")
 #: How the gh CLI reports GitHub's not-found: `gh: Not Found (HTTP 404)`.
 _NOT_FOUND = re.compile(r"\(HTTP 404\)")
 
@@ -2258,8 +2281,13 @@ def _where(source: RecordSource) -> str:
 class _Pass:
     def __init__(self, repo, slug, *, live, linear, read, find_pr, run_state,
                  release, fire, voices, now, find_record, read_record,
-                 shadow_model="", file_fix=None):
+                 shadow_model="", file_fix=None, gh=None):
         self.repo, self.slug, self.live = repo, slug, live
+        #: The `gh` argv seam `proof_record_pr.open_left` writes with
+        #: (DRE-9603): None is `proof_record._gh`, the step's `GH_TOKEN`, and
+        #: its one read then goes out on `GH_READ_TOKEN`; injected, the tests'
+        #: fake makes both.
+        self.gh = gh
         #: The fix card's filer (DRE-7953), `proof_gap.file_fix_card` unless
         #: the tests inject one.
         self.file_fix = file_fix or proof_gap.file_fix_card
@@ -2563,8 +2591,10 @@ class _Pass:
         """The branch source of a Hand-work card whose run reads `finished`
         (DRE-8440), or condition 5's refusal as before when there is none to
         read: no record branch, no record on it, or a record pull request
-        open. A record with no row that holds it back is
-        `BRANCH_NOTHING_HELD`'s."""
+        open. A record that can merge is opened (`_open_left`, DRE-9603):
+        this is the one caller of `_held_back` that knows the run has ended,
+        and so the one that opens. A record with no judged row is
+        `BRANCH_NOTHING_HELD`'s; one with a blocking row is read on."""
         try:
             source, _ = self._source(card)
         except _Refused as refusal:
@@ -2573,8 +2603,37 @@ class _Pass:
             raise _condition(5, "run", f"{why}; {_said(refusal)}", "running")
         if source.kind != BRANCH_SOURCE:
             raise _condition(5, "run", why, "running")
+        self._open_left(card, source)
         self._held_back(source)
         return source
+
+    def _open_left(self, card: dict, source: RecordSource) -> None:
+        """A finished run's branch record that can merge
+        (`proof_record_pr.can_merge`): its pull request opened, reopened or
+        kept open by `proof_record_pr.open_left` (DRE-9603), live as the pass
+        is, and the card refused `BRANCH_OPENED`, counted held. Nothing is
+        posted on the card: the pull request's `opened` event starts the
+        critic. The record's body goes in with the create, so a refusal opens
+        nothing: it goes in `tally.failures` and the card is refused, and the
+        next pass reads the record on its branch and tries again. A record
+        that cannot merge returns, for `_held_back` to read."""
+        if not proof_record_pr.can_merge(source.text).ok:
+            return
+        ident = card["identifier"]
+        try:
+            word = proof_record_pr.open_left(
+                self.repo, ident, proof_record_pr.CARD_URL.format(identifier=ident),
+                card.get("title") or ident, source.text, live=self.live, gh=self.gh)
+        except Exception as error:  # noqa: BLE001 — one refused write stops no other card
+            said = proof_record._one_line(error)
+            self.tally.failures.append(f"{ident}: the record pull request on "
+                                       f"{source.branch} could not be opened: {said}")
+            raise _Refused(f"re-run: the record on {source.branch} at {source.head[:7]} can "
+                           f"merge — its pull request could not be opened: {said}; the "
+                           "next pass tries again")
+        raise _Refused(BRANCH_OPENED.format(branch=source.branch, sha7=source.head[:7],
+                                            word=word if self.live else "would open"),
+                       "held")
 
     def _no_record(self, card: dict, unread: _BranchUnread) -> None:
         """A record branch that adds no record, or two or more (DRE-9598):
@@ -3087,7 +3146,12 @@ class _Pass:
         """`BRANCH_NOTHING_HELD` for a branch record with no blocking row
         (`proof_record_pr.can_merge`): one that can merge, or one with no
         judged row. Any blocking row is read on (DRE-8451) — a waiting row,
-        a fix, or a row a re-run may answer — by the rules `_rerun` holds."""
+        a fix, or a row a re-run may answer — by the rules `_rerun` holds.
+        It opens nothing (DRE-9603): of its three callers only
+        `_finished_on_branch` knows the run has ended, and it opens a record
+        that can merge (`_open_left`) before it gets here. `_dead_on_branch`
+        and `rerunning` reach it with such a record and it is refused, its
+        hold holding."""
         verdict = proof_record_pr.can_merge(source.text)
         if not verdict.blocking:
             raise _Refused(BRANCH_NOTHING_HELD.format(
@@ -3888,15 +3952,17 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
           read_record: Callable | None = None,
           shadow_model: str | None = None,
           open_heads: Callable | None = None,
-          file_fix: Callable | None = None) -> Tally:
+          file_fix: Callable | None = None,
+          gh: Callable | None = None) -> Tally:
     """One pass: the return first, then first runs oldest first and re-runs,
     begun at this pass's turn; at most `PROOF_CANDIDATES_PER_PASS` candidates
     read and one dispatch. A first run held on the lane read, and a re-run
     whose budget is spent with nothing new, is named every pass and read by
     none. `shadow_model` is the proof shadow's model, read from
     `PROOF_SHADOW_MODEL` when not given; empty is no shadow. `open_heads` is
-    the one heads read (`open_record_heads`), and `file_fix` the fix card's
-    filer (`proof_gap.file_fix_card`, DRE-7953), injected in the tests."""
+    the one heads read (`open_record_heads`), `file_fix` the fix card's
+    filer (`proof_gap.file_fix_card`, DRE-7953), and `gh` the argv seam a
+    finished run's record is opened with (DRE-9603), injected in the tests."""
     one = _Pass(repo, slug, live=live, linear=linear or DoorReads(),
                 read=read or github_read,
                 find_pr=find_pr or (lambda ident, repo=repo: merged_pr(ident, repo)),
@@ -3909,7 +3975,7 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
                 read_record=read_record or (lambda pr, head: record_at(repo, pr, head)),
                 shadow_model=(shadow_model_set() if shadow_model is None
                               else shadow_model.strip()),
-                file_fix=file_fix)
+                file_fix=file_fix, gh=gh)
     tally = one.tally
 
     # One Green Light read serves both branches; a card the return takes is

@@ -50,7 +50,7 @@
       "name": "NAME_GUARD_LIVE",
       "reader": ".github/workflows/proof-task.yml",
       "step": "Install the name guard",
-      "means": "Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster, instead of printing what they would refuse."
+      "means": "Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster, instead of printing what they would refuse. reconcile.yml's Dispatch proof runs step reads it too (DRE-9603): the body of a finished run's record pull request it opens goes through the name redaction seam."
     }
   ]
 }

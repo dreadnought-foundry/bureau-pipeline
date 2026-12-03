@@ -94,11 +94,13 @@ class FakeGH:
     `{number, state, mergedAt, headRefName, headRefOid}`; `records` maps a
     head sha to the record's text there (None: the read fails)."""
 
-    def __init__(self, records: dict, pulls=(), *, branches=(BRANCH,), reopen_fails=False):
+    def __init__(self, records: dict, pulls=(), *, branches=(BRANCH,), reopen_fails=False,
+                 edit_fails=False):
         self.records = records
         self.pulls = [dict(p) for p in pulls]
         self.branches = set(branches)
         self.reopen_fails = reopen_fails
+        self.edit_fails = edit_fails
         self.calls: list = []
 
     def writes(self) -> list:
@@ -144,6 +146,10 @@ class FakeGH:
         if args[:2] == ["pr", "reopen"]:
             if self.reopen_fails:
                 raise RuntimeError("GraphQL: Could not reopen the pull request")
+            return ""
+        if args[:2] == ["pr", "edit"]:
+            if self.edit_fails:
+                raise RuntimeError("HTTP 502: Bad Gateway")
             return ""
         if args[:2] == ["pr", "close"]:
             return ""
@@ -513,6 +519,148 @@ def test_a_record_that_cannot_be_read_is_no_record():
 
 
 # --------------------------------------------------------------------------- #
+# open_left — the reconcile pass opens a finished run's record (DRE-9603)      #
+# --------------------------------------------------------------------------- #
+
+def open_left(gh: FakeGH, *, live: bool = True, record: str = MET, **kw) -> str:
+    return prp.open_left(REPO, CARD, CARD_URL, TITLE, record, live=live, gh=gh, **kw)
+
+
+def rendered(record: str = MET) -> str:
+    """The body `open_left` writes with the name guard unset: the record's."""
+    import proof_pr_body
+    return proof_pr_body.render(CARD, CARD_URL, record)
+
+
+@pytest.fixture
+def guard_off(monkeypatch):
+    monkeypatch.delenv("NAME_GUARD_LIVE", raising=False)
+
+
+#: `open_left`'s writes per case, and `decide`'s over the same pulls: a
+#: closed pull request's body is written before it is reopened (DRE-9603).
+@pytest.mark.parametrize("pulls,word,writes,decided", [
+    ([], "opened", ["create"], ["create"]),
+    ([pull(41, "MERGED", merged=True)], "opened", ["create"], ["create"]),
+    ([pull(41, "CLOSED")], "reopened", ["edit", "reopen"], ["reopen"]),
+    ([pull(41, "OPEN")], "kept-open", [], []),
+], ids=["none", "merged", "closed", "open"])
+def test_open_left_opens_reopens_or_keeps_as_decide_does(pulls, word, writes, decided, capsys,
+                                                          guard_off):
+    gh = FakeGH({HEAD: MET}, pulls)
+    assert open_left(gh) == word
+    assert [c[1] for c in gh.writes()] == writes
+    out = capsys.readouterr().out
+    assert f"{prp.TAG} {word} {CARD} — " in out, out
+    # decide says the same word over the same branch.
+    again = FakeGH({HEAD: MET}, pulls)
+    assert decide(again, Thread()) == word
+    assert [c[1] for c in again.writes()] == decided
+
+
+def test_open_left_opens_with_the_records_body_never_the_placeholder(guard_off):
+    """The create carries the body (DRE-9603): no pull request is ever open
+    with `_body`'s placeholder waiting on a second write."""
+    gh = FakeGH({HEAD: MET})
+    open_left(gh)
+    (create,) = gh.writes()
+    assert create[create.index("--title") + 1] == f"PROOF record: {TITLE}"
+    assert create[create.index("--body") + 1] == rendered()
+    assert create[create.index("--body") + 1] != prp._body(CARD, CARD_URL)
+    assert create[create.index("--head") + 1] == BRANCH
+
+
+def test_a_closed_pull_requests_body_is_written_before_it_is_reopened(guard_off):
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")])
+    assert open_left(gh) == "reopened"
+    edit, reopen = gh.writes()
+    assert edit[:3] == ["pr", "edit", "41"] and edit[edit.index("--body") + 1] == rendered()
+    assert reopen[:3] == ["pr", "reopen", "41"]
+
+
+def test_a_refused_body_write_reopens_nothing_and_raises(guard_off):
+    """The edit before a reopen refused: the pull request stays closed, so
+    the next pass reads it on the branch again and tries again."""
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")], edit_fails=True)
+    with pytest.raises(RuntimeError, match="502"):
+        open_left(gh)
+    assert [c[1] for c in gh.writes()] == ["edit"]
+
+
+def test_a_refused_reopen_in_open_left_opens_a_new_one(guard_off):
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")], reopen_fails=True)
+    assert open_left(gh) == "opened"
+    assert [c[1] for c in gh.writes()] == ["edit", "reopen", "create"]
+    create = gh.writes()[-1]
+    assert create[create.index("--body") + 1] == rendered()
+
+
+def test_a_refused_create_in_open_left_raises(guard_off):
+    gh = FakeGH({HEAD: MET})
+
+    def refusing(args):
+        if args[:2] == ["pr", "create"]:
+            raise RuntimeError("HTTP 502: Bad Gateway")
+        return gh(args)
+    with pytest.raises(RuntimeError, match="502"):
+        prp.open_left(REPO, CARD, CARD_URL, TITLE, MET, live=True, gh=refusing)
+
+
+def test_a_record_with_no_body_to_render_opens_nothing(guard_off):
+    gh = FakeGH({HEAD: MET})
+    with pytest.raises(RuntimeError, match="criterion table"):
+        open_left(gh, record="# PROOF record\n\n**Status: proving**\n")
+    assert gh.calls == []
+
+
+def test_an_unreadable_roster_opens_nothing(monkeypatch):
+    import name_roster
+    monkeypatch.setenv("NAME_GUARD_LIVE", "true")
+
+    def unreadable(**kw):
+        raise name_roster.RosterUnreadable("HTTP 403")
+    monkeypatch.setattr(name_roster, "read", unreadable)
+    gh = FakeGH({HEAD: MET})
+    with pytest.raises(RuntimeError, match="roster unreadable"):
+        open_left(gh)
+    assert gh.calls == []
+
+
+def test_open_left_reads_on_its_read_seam_and_writes_on_gh(guard_off):
+    """The list is a read (DRE-9603, as `sweep`'s are, DRE-9511): it goes out
+    on `read`, and only the create on `gh`, the bot's token."""
+    reads = FakeGH({HEAD: MET})
+    writes = FakeGH({HEAD: MET})
+    assert open_left(writes, read=reads) == "opened"
+    assert [c[:2] for c in reads.calls] == [["pr", "list"]]
+    assert [c[:2] for c in writes.calls] == [["pr", "create"]]
+
+
+def test_with_no_seam_open_left_reads_on_the_read_token(monkeypatch, guard_off):
+    import proof_overdue
+    reads = FakeGH({HEAD: MET})
+    writes = FakeGH({HEAD: MET})
+    monkeypatch.setattr(proof_overdue, "read_gh", reads)
+    monkeypatch.setattr(proof_record, "_gh", writes)
+    assert prp.open_left(REPO, CARD, CARD_URL, TITLE, MET, live=True) == "opened"
+    assert [c[:2] for c in reads.calls] == [["pr", "list"]]
+    assert [c[:2] for c in writes.calls] == [["pr", "create"]]
+
+
+def test_open_left_not_live_reads_and_writes_nothing(capsys):
+    gh = FakeGH({HEAD: MET}, [pull(41, "CLOSED")])
+    assert open_left(gh, live=False) == "opened"
+    assert gh.calls == []
+    out = capsys.readouterr().out
+    assert out.startswith(f"would: open {CARD} — "), out
+
+
+def test_decide_and_open_left_share_one_opener():
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert source.count('"pr", "reopen"') == 1 and source.count('"pr", "create"') == 1
+
+
+# --------------------------------------------------------------------------- #
 # can_merge                                                                    #
 # --------------------------------------------------------------------------- #
 
@@ -719,6 +867,14 @@ def test_both_tags_are_declared_log_lines():
         assert getattr(prp, constant) == tag
         assert lines[tag]["printed_by"] == "scripts/proof_record_pr.py"
         assert lines[tag]["constant"] == constant
+
+
+def test_the_tags_when_names_open_left_and_the_dispatch_pass():
+    """DRE-9603: the reconcile pass's `open_left` prints the same line."""
+    lines = {e["tag"]: e for e in proof_reach.load()["log_lines"]}
+    when = lines["proof-record-pr:"]["when"]
+    assert "`decide`" in when and "DRE-8437" in when
+    assert "`open_left`" in when and "Dispatch proof runs" in when and "DRE-9603" in when
 
 
 def test_the_module_is_a_leaf():

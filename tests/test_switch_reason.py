@@ -92,7 +92,10 @@ ALSO_READ = {
     ("PROOF_DISPATCH_LIVE", ".github/workflows/reconcile.yml",
      "Close proof records that cannot merge"),
     # DRE-8626: the daily proof-overdue pass runs under the same switch.
-    ("PROOF_DISPATCH_LIVE", ".github/workflows/reconcile.yml", "Proof overdue")}
+    ("PROOF_DISPATCH_LIVE", ".github/workflows/reconcile.yml", "Proof overdue"),
+    # DRE-9603: the proof dispatch rebuilds the body of a record it opens
+    # through the name guard, as the proof run's body refresh does.
+    ("NAME_GUARD_LIVE", ".github/workflows/reconcile.yml", "Dispatch proof runs")}
 
 
 def _copy_tree(tmp_path: Path) -> Path:
@@ -136,7 +139,7 @@ class TestCatalog:
             [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check"],
             capture_output=True, text=True, cwd=ROOT)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "22 switch read(s), 8 row(s), 0 problem(s)" in done.stdout
+        assert "23 switch read(s), 8 row(s), 0 problem(s)" in done.stdout
 
     def test_reads_are_discovered_from_the_workflows(self):
         # Each switch is read where it acts, and once more by the sweep's
