@@ -60,8 +60,20 @@ python3 scripts/early_stop_census.py count --logs ./agent-logs --gh /path/to/gh
 The first line is the summary, with its fields in this order:
 
 ```
-early-stop-census: window <first date>..<last date> · logs read <n> · Opus 5.5 build runs <n> · unresolved <n> · ended with no exit <n> · announce a next step without taking it <n> · model tokens spent by the census 0
+early-stop-census: window <first date>..<last date> · logs read <n> · Opus 5.5 build runs <n> · unresolved <n> · died before an exit <n> · ended with no exit <n> · announce a next step without taking it <n> · model tokens spent by the census 0
 ```
+
+The census counts runs, not logs. A re-run keeps its run id and stores a new log for each
+attempt, so the census reads only the latest attempt of each run, which is the one that decided
+how the run ended. The earlier attempts count in `logs read` and nowhere else. That is why
+`logs read` can be larger than the build runs plus the exclusions.
+
+Every Opus 5.5 build run is exactly one of three things. It took an exit, it died before an exit,
+or it ended with no exit. A run **died** when it was cut off from outside: a usage limit (429),
+the turn cap, a timeout or a lost runner. The census reads that from the run's final result
+record, and a transcript with no result record at all counts as died too. A died run did not
+choose to stop, so it is kept out of `ended with no exit` and out of the next-step count, and it
+gets no `early-stop-run:` line. Only `ended with no exit` speaks to how the agents are prompted.
 
 An `unresolved` run is an Opus 5.5 `execute` run that the census could not place. Either its slug
 is not in `config/repo-map.json`, so `gh` was never asked, or GitHub could not name its workflow.
@@ -71,8 +83,8 @@ After the summary comes one `early-stop-run: <slug> | <run-id> | announces-next-
 <last 200 characters>` line for each build run that stopped with no exit. Those lines let a person
 check the rule against the actual text.
 
-The script exits 2 and prints no summary when `--logs` is not a directory, or when `gh` cannot be
-run at all.
+The script exits 2 and prints no summary when `--logs` is not a directory, when
+`config/repo-map.json` cannot be read or is not a JSON object, or when `gh` cannot be run at all.
 
 ## 4. Post the result
 

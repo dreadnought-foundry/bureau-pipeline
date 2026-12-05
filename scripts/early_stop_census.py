@@ -15,10 +15,16 @@ The only copy of each run's last message is the scrubbed execution transcript
 takes the operator's AWS sign-in, so this script reads a LOCAL directory the
 operator synced and never calls AWS itself (`docs/early-stop-census.md`).
 
-WHICH RUNS COUNT. All three must hold, cheapest first:
-  1. the transcript's `system`/`init` record names a `model` starting with
+WHICH RUNS COUNT. The census counts RUNS, not logs. A re-run (`gh run rerun
+--failed`) keeps the run id and writes a new `<attempt>` key, so the store holds
+every attempt of a run — the census groups the `execute` logs by `(slug,
+run-id)` and reads only the HIGHEST attempt, the one that decided the run's
+outcome. The earlier attempts count in `logs read` and nowhere else, so `logs
+read` and `Opus 5.5 build runs` differ by more than the exclusions below.
+All three must hold, cheapest first:
+  1. the key's job is `BUILD_JOB` (`execute`), read before any log is opened;
+  2. the chosen attempt's `system`/`init` record names a `model` starting with
      `OPUS_MODEL_PREFIX`;
-  2. the key's job is `BUILD_JOB` (`execute`);
   3. GitHub names the run's workflow `BUILD_WORKFLOW` (`Agent Task`), asked as
      `gh api repos/<owner>/<repo>/actions/runs/<run-id> --jq .name` through
      the caller's `gh`. `proof-task.yml`'s job is also `execute`, so the key
@@ -30,16 +36,29 @@ passes 1 and 2 but whose slug is not in the map, or that GitHub cannot name,
 is counted `unresolved`, on its own, never folded into either side; for a slug
 absent from the map `gh` is not called at all.
 
+DIED BEFORE AN EXIT. A run cut off from outside — a 429, the turn cap, a
+timeout or a lost runner — did not choose to stop, so it is never counted as
+an early stop. `upload_agent_log.py` keeps these logs BECAUSE of such deaths.
+A build run that took no exit DIED when its transcript's final result record
+(the last entry carrying `is_error`, read as `execution_result.load_execution`
+reads it) says so through `check_agent_result.is_error_death`, or names an
+`error_*` subtype such as the turn cap's `error_max_turns`, or when there is no
+result record at all: the session never reached its own end. Such a run is
+counted in `died before an exit` and gets no `early-stop-run:` line. A run
+that took an exit first counts as an exit whatever ended it.
+
 ENDED WITH NO EXIT. The build prompt in `.github/workflows/agent-task.yml`
 names four exits, held once in `EXITS`. A run took one when either
   * a `Bash` tool call whose command runs `gh pr create` got back a tool result
     carrying a pull request URL — a `gh pr create` that failed is not an exit;
   * a tool call WROTE one of the three note files: `Write`, `Edit` or
     `MultiEdit` with that `file_path`, or a `Bash` command that sends output to
-    it with `>`, `>>`, `tee`, `cp` or `mv`. Reading a note is not writing it.
+    it with `>`, `>>`, `tee`, or `cp`/`mv` with the note as the LAST path.
+    Reading a note is not writing it, and neither is copying or moving it
+    away — `mv <note> <elsewhere>` leaves no note at all.
 
 ANNOUNCES A NEXT STEP WITHOUT TAKING IT. This is a RULE, not a model's
-judgement: the run's last assistant text block is followed by no `tool_use`,
+judgment: the run's last assistant text block is followed by no `tool_use`,
 and contains one of `NEXT_STEP_PHRASES`, matched case-insensitively. The list
 is data, below; changing what counts means changing the list.
 
@@ -47,11 +66,13 @@ OUTPUT. One summary line whose fields and order are a contract with the
 operator card that runs this and the agent-bureau ADR card:
 
     early-stop-census: window <first>..<last> · logs read <n> · Opus 5.5 build
-    runs <n> · unresolved <n> · ended with no exit <n> · announce a next step
-    without taking it <n> · model tokens spent by the census 0
+    runs <n> · unresolved <n> · died before an exit <n> · ended with no exit
+    <n> · announce a next step without taking it <n> · model tokens spent by
+    the census 0
 
 (one line in the output). The window is the first and last `<date>` among the
-logs read, `-..-` when there are none. `model tokens spent by the census 0` is
+logs read, `-..-` when there are none. Every Opus 5.5 build run is exactly
+one of: took an exit, died before an exit, or ended with no exit. `model tokens spent by the census 0` is
 literal: nothing here calls a model. Then one line per no-exit run, so a person
 can audit the rule against the text:
 
@@ -62,9 +83,10 @@ block, whitespace runs folded to one space so it stays one line. The logs were
 scrubbed before upload; the tails are still to be posted only where the card
 that runs this asks.
 
-FAILURES ARE LOUD. A `--logs` that is not a directory, or a `gh` that cannot be
-run at all, exits 2 with no summary line: a `gh` that never ran would turn
-every run into `unresolved`, which reads as an answer. A single log that will
+FAILURES ARE LOUD. A `--logs` that is not a directory, a `config/repo-map.json`
+that cannot be read or is not an object, or a `gh` that cannot be run at all,
+exits 2 with no summary line: each would turn every run into `unresolved`,
+which reads as an answer. A chosen log that will
 not decompress or parse is named on stderr and counted as read, never as a run.
 """
 
@@ -80,6 +102,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from check_agent_result import is_error_death  # noqa: E402
 
 #: The same routing snapshot `upload_agent_log.REPO_MAP_PATH` names.
 REPO_MAP_PATH = HERE.parent / "config" / "repo-map.json"
@@ -101,7 +126,7 @@ EXITS = {
 NOTE_FILES = tuple(v for k, v in EXITS.items() if k != "pull-request")
 
 #: The rule for "announces a next step", matched case-insensitively against the
-#: last assistant text block. Data, not judgement.
+#: last assistant text block. Data, not judgment.
 NEXT_STEP_PHRASES = (
     "Now let me",
     "Now I'll",
@@ -162,10 +187,12 @@ def _result_text(content) -> str:
 
 def _writes_note(command: str, note: str) -> bool:
     quoted = r"""['"]?""" + re.escape(note) + r"""['"]?(?![\w.-])"""
+    # cp/mv write only their LAST path: the note must end the command.
+    last = r"""\s*(?:$|[;&|)\n])"""
     return bool(
         re.search(r">>?\s*" + quoted, command)
         or re.search(r"\btee\b(?:\s+-\S+)*\s+" + quoted, command)
-        or re.search(r"\b(?:cp|mv)\b[^;&|\n]*\s" + quoted, command)
+        or re.search(r"\b(?:cp|mv)\b[^;&|\n]*\s" + quoted + last, command)
     )
 
 
@@ -191,6 +218,24 @@ def took_exit(transcript: list) -> bool:
         elif name in _FILE_TOOLS and args.get("file_path") in NOTE_FILES:
             return True
     return False
+
+
+def result_record(transcript: list) -> dict | None:
+    """The final result record: the last entry carrying `is_error`, exactly as
+    `execution_result.load_execution` picks it from a message list."""
+    for entry in reversed(transcript if isinstance(transcript, list) else []):
+        if isinstance(entry, dict) and "is_error" in entry:
+            return entry
+    return None
+
+
+def died(transcript: list) -> bool:
+    """True when the run was cut off rather than reaching its own end (see
+    DIED BEFORE AN EXIT in the module docstring)."""
+    final = result_record(transcript)
+    if final is None:
+        return True
+    return is_error_death(final) or str(final.get("subtype") or "").startswith("error")
 
 
 def _last_text(transcript: list) -> tuple[str, bool]:
@@ -222,13 +267,24 @@ def last_message_tail(transcript: list) -> str:
 
 # ----- naming the run -----------------------------------------------------
 
-def repo_for_slug(slug: str, repo_map_path: Path = REPO_MAP_PATH) -> str | None:
-    """`owner/name` for a store slug, from the map; None when it is absent."""
+def load_repo_map(path: Path | None = None) -> dict:
+    """The slug -> `owner/name` map. Raises CensusError when it cannot be read
+    or is not an object: an unreadable map would make every run unresolved."""
+    path = Path(path if path is not None else REPO_MAP_PATH)
     try:
-        repo_map = json.loads(Path(repo_map_path).read_text())
-    except (OSError, ValueError):
-        return None
-    full = repo_map.get(slug) if isinstance(repo_map, dict) else None
+        repo_map = json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        raise CensusError(f"cannot read the repo map {path}: {err}") from err
+    if not isinstance(repo_map, dict):
+        raise CensusError(f"the repo map {path} is not a JSON object")
+    return repo_map
+
+
+def repo_for_slug(slug: str, repo_map: dict | None = None) -> str | None:
+    """`owner/name` for a store slug, from the map; None when it is absent."""
+    if repo_map is None:
+        repo_map = load_repo_map()
+    full = repo_map.get(slug)
     return full if isinstance(full, str) and "/" in full else None
 
 
@@ -257,6 +313,7 @@ class Tally:
     logs_read: int = 0
     build_runs: int = 0
     unresolved: int = 0
+    died: int = 0
     no_exit: int = 0
     announcing: int = 0
     rows: list[str] = field(default_factory=list)
@@ -267,7 +324,7 @@ def summary_line(t: Tally) -> str:
     return (
         f"early-stop-census: window {first}..{last} · logs read {t.logs_read} · "
         f"Opus 5.5 build runs {t.build_runs} · unresolved {t.unresolved} · "
-        f"ended with no exit {t.no_exit} · "
+        f"died before an exit {t.died} · ended with no exit {t.no_exit} · "
         f"announce a next step without taking it {t.announcing} · "
         "model tokens spent by the census 0"
     )
@@ -285,32 +342,37 @@ def _read(path: Path) -> list | None:
 def count(logs: Path, gh: str = "gh", err=sys.stderr) -> Tally:
     if not logs.is_dir():
         raise CensusError(f"--logs {logs} is not a directory")
+    repo_map = load_repo_map()
     tally = Tally()
     dates = []
-    names: dict[tuple[str, str], str | None] = {}
-    rows = []
+    # (slug, run id) -> (attempt, path) of the latest `execute` attempt.
+    latest: dict[tuple[str, str], tuple[int, Path]] = {}
     for path in sorted(logs.rglob("*.json.gz")):
         key = _KEY_NAME.match(path.name)
         if not key or len(path.parts) < 3:
             continue
-        slug, day = path.parts[-3], path.parts[-2]
         tally.logs_read += 1
-        dates.append(day)
+        dates.append(path.parts[-2])
+        if key["job"] != BUILD_JOB:
+            continue
+        run = (path.parts[-3], key["run"])
+        attempt = int(key["attempt"])
+        if run not in latest or attempt > latest[run][0]:
+            latest[run] = (attempt, path)
+    rows = []
+    for (slug, run_id), (_, path) in sorted(latest.items()):
         transcript = _read(path)
         if transcript is None:
             print(f"early-stop-census: unreadable log {path}", file=err)
             continue
         model = init_model(transcript) or ""
-        if not model.startswith(OPUS_MODEL_PREFIX) or key["job"] != BUILD_JOB:
+        if not model.startswith(OPUS_MODEL_PREFIX):
             continue
-        repo = repo_for_slug(slug)
+        repo = repo_for_slug(slug, repo_map)
         if repo is None:
             tally.unresolved += 1
             continue
-        run_id = key["run"]
-        if (repo, run_id) not in names:
-            names[(repo, run_id)] = workflow_name(gh, repo, run_id)
-        name = names[(repo, run_id)]
+        name = workflow_name(gh, repo, run_id)
         if name is None:
             tally.unresolved += 1
             continue
@@ -318,6 +380,9 @@ def count(logs: Path, gh: str = "gh", err=sys.stderr) -> Tally:
             continue
         tally.build_runs += 1
         if took_exit(transcript):
+            continue
+        if died(transcript):
+            tally.died += 1
             continue
         tally.no_exit += 1
         announces = announces_next_step(transcript)
