@@ -552,3 +552,21 @@ def test_a_named_queue_read_the_relation_top_up_sends_twice_is_one_line(
     assert len(marked.reads) == 2
     assert marked.asked("DRE-40") == 2
     _named_once_before_the_copy(capsys.readouterr().err, "reread-pending")
+
+
+def test_a_closed_epics_dependents_skip_is_named_before_the_copy(monkeypatch, marked,
+                                                                returned, capsys):
+    """`advance_unblocked_epics` swallowed a `linear-hold` and read
+    `door_reads.linear_dependents`, whose dependents are read through
+    `door_reads.linear_cards`: a silent copy read. It is a `dependents` read,
+    and is named as one, once, before the copy's first request."""
+    with door_at(monkeypatch, *WORLD) as door:
+        door.routes["dependents"] = door.unknown(bureau_read.LINEAR_HOLD)
+        reconcile.advance_unblocked_epics("DRE-10")
+    assert returned == ["DRE-11", "DRE-12"]
+    assert len(marked.reads) == 2  # the epic's relations, then its dependents
+    err = capsys.readouterr().err
+    lines = _fallbacks(err)
+    assert len(lines) == 1, lines
+    assert lines[0].endswith(" read=dependents reason=linear-hold"), lines[0]
+    assert err.index(lines[0]) < err.index(REQUEST)
