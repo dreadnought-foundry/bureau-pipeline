@@ -8233,13 +8233,18 @@ def advance_unblocked_epics(done_epic: str) -> None:
     `issue` off the epic's forward relations — the epic itself, which Linear
     puts there (`merge_sweep_gate.dependents`) — so this hook advanced nothing
     off the door, and `return_waiting_epics` did it a pass later.
+
+    A `linear-hold` reads the copy too, and the door's client names no skip,
+    so that read is named here, `read=dependents`, before the copy's first
+    request (DRE-9565: until then it was silent).
     """
     dependents = None
     if bureau_read.mode() == "on":
         try:
             read = _door_asked("epic-dependents", bureau_read.dependents, done_epic)
-        except bureau_read.ReadUnknown:
-            pass
+        except bureau_read.ReadUnknown as e:
+            if e.skip:
+                bureau_read.note_fallback("dependents", e.reason)
         else:
             dependents = {node["identifier"] for node in read.nodes}
     if dependents is None:
