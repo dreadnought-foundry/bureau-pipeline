@@ -4,12 +4,22 @@
 Before DRE-7802 `report_agent_result.sh` sent every `api_death`
 (`check_agent_result.classify_death`) to `dead_run.py decide --is-error`: one
 of the card's three strikes spent and a `model-error:` marker switching the
-model. Two of those deaths are nobody's fault and a fresh run is the remedy:
+model. Three of those deaths are nobody's fault and a fresh run is the remedy:
 
   * `rotation` — our own renewal revoked the run's Claude token under it
     (DRE-5856), and a fresh job is handed the renewed one;
   * `vendor-transient` — the vendor answered a momentary 529 `overloaded_error`
-    or a 500/502/503/504, which clears by itself.
+    or a 500/502/503/504, which clears by itself;
+  * `sign-in` — the fleet's Claude sign-in expired or was refused (DRE-9347):
+    a 401 or 403 saying `OAuth access token has expired`, `Failed to
+    authenticate`, `invalid_grant` or `authentication_error` that `rotation`
+    did not claim. The card did nothing wrong; the sign-in did. DRE-9331's
+    first three builds died on one on 2026-11-30 and the third parked it. Only
+    a build's death reaches this reader — `report_agent_result.sh` alone asks
+    it — so a fix, review, plan, medic or proof run's sign-in death keeps its
+    own handling. The build guard's sign-in refusal (DRE-9415) and the sweep's
+    sign-in hold (DRE-9341) keep a waited card from being built again into
+    the same refused sign-in.
 
 This module is the one reader that names them, and nothing else. It answers
 POSITIVELY or not at all, the `death_cause.py` discipline: a kind is returned
@@ -34,8 +44,9 @@ renewal window stays on the DRE-5856 path; this reader instead reads the
 renewal 401 by why the token died, not by the clock — `in_execution` keys on
 the 401's wording (`revoked`, or the CLI retrying a 401 and then dying on one
 that does not say `expired`), so a 401 inside a renewal window that carries
-neither shape reads None and stays a strike, and a `revoked` 401 outside one
-reads `rotation` — and it makes that 401 a wait rather than today's strike and
+neither shape is no rotation (an `expired` or `authentication_error` one is a
+`sign-in` since DRE-9347, any other reads None and stays a strike), and a
+`revoked` 401 outside one reads `rotation` — and it makes that 401 a wait rather than today's strike and
 model switch, because the wait's re-entry on the sweep's next pass gives the
 card the same fresh run on the renewed token that DRE-5856's re-run does,
 without spending a strike (DRE-7805 makes the medic read the marker as a wait,
@@ -43,23 +54,25 @@ so the card is brought back once, not twice).
 
 CLI:
     python3 vendor_wait.py kind <execution-file>
-prints `rotation`, `vendor-transient` or `none`, and exits 0 either way — an
-unreadable file prints `none`.
+prints `rotation`, `vendor-transient`, `sign-in` or `none`, and exits 0
+either way — an unreadable file prints `none`.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROTATION = "rotation"
 VENDOR_TRANSIENT = "vendor-transient"
+SIGN_IN = "sign-in"
 # The contract: DRE-7800 writes these as the marker's `kind=`, DRE-7801 counts
 # them and agent-bureau's DRE-7796 reads them off the marker.
-KINDS = (ROTATION, VENDOR_TRANSIENT)
+KINDS = (ROTATION, VENDOR_TRANSIENT, SIGN_IN)
 NONE = "none"
 
 # The vendor's momentary answers. A status is a code, read by name off the
@@ -67,6 +80,17 @@ NONE = "none"
 _STATUS_FIELD = "api_error_status"
 _TRANSIENT_STATUSES = ("529", "500", "502", "503", "504")
 _OVERLOADED = "overloaded_error"
+
+# The sign-in's refusal (DRE-9347): a 401 or 403, by the status field or the
+# CLI's own `API Error: <status>` wording, that says one of these.
+_SIGN_IN_STATUSES = ("401", "403")
+_SIGN_IN_API_ERROR = re.compile(r"API Error:\s*40[13]\b", re.I)
+_SIGN_IN_SIGNATURES = (
+    "oauth access token has expired",
+    "failed to authenticate",
+    "invalid_grant",
+    "authentication_error",
+)
 
 
 def _result_record(execution) -> dict | None:
@@ -134,8 +158,20 @@ def _vendor_transient(record: dict) -> bool:
     return wall is None or wall == _OVERLOADED
 
 
+def _sign_in(record: dict) -> bool:
+    """A 401 or 403 that says the sign-in expired or was refused."""
+    fields = _whitelisted(record)
+    text = _text(fields)
+    status = str(fields.get(_STATUS_FIELD) or "").strip()
+    if status not in _SIGN_IN_STATUSES and not _SIGN_IN_API_ERROR.search(text):
+        return False
+    lowered = text.lower()
+    return any(sig in lowered for sig in _SIGN_IN_SIGNATURES)
+
+
 def kind(execution) -> str | None:
-    """`rotation`, `vendor-transient` — or None, which is every other death.
+    """`rotation`, `vendor-transient`, `sign-in` — or None, which is every
+    other death.
 
     `execution` is the execution output as the action writes it: the message
     list, or the result record alone. Only a run that died (`is_error: true`)
@@ -148,6 +184,9 @@ def kind(execution) -> str | None:
         return ROTATION
     if _vendor_transient(record):
         return VENDOR_TRANSIENT
+    # After `rotation`, which claims its own 401s first.
+    if _sign_in(record):
+        return SIGN_IN
     return None
 
 
