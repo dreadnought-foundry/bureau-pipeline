@@ -486,11 +486,29 @@ def _named_once_before_the_copy(err: str, reason: str) -> None:
     assert err.index(lines[0]) < err.index(REQUEST)
 
 
-@pytest.mark.parametrize("read, ident", [
+@pytest.fixture
+def fired(monkeypatch):
+    """`plan_run.fire`, recorded and never sent."""
+    sent: list[str] = []
+    monkeypatch.setattr(reconcile.plan_run, "fire",
+                        lambda card, *a, **k: (sent.append(card["identifier"]), (True, None))[1])
+    return sent
+
+
+#: `_door_card`'s four callers, each driven to the copy.
+DOOR_CARD_CALLERS = [
     (lambda: reconcile.card_parked_for_human("DRE-7"), "DRE-7"),
     (lambda: reconcile._blocker_card("DRE-8"), "DRE-8"),
-], ids=["card_parked_for_human", "_blocker_card"])
-def test_a_door_card_skip_is_named_before_the_copy(monkeypatch, marked, capsys, read, ident):
+    (lambda: reconcile._release_card(PR, "released"), "DRE-17"),
+    (lambda: reconcile._redispatch_epic_start("DRE-10", 3600.0), "DRE-10"),
+]
+
+
+@pytest.mark.parametrize("read, ident", DOOR_CARD_CALLERS,
+                         ids=["card_parked_for_human", "_blocker_card", "_release_card",
+                              "_redispatch_epic_start"])
+def test_a_door_card_skip_is_named_before_the_copy(monkeypatch, marked, writes, fired, capsys,
+                                                   read, ident):
     with door_at(monkeypatch, *WORLD) as door:
         door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
         read()
