@@ -155,12 +155,20 @@ or after the card's floor. The floor is the latest of three instants:
 3. the newest write this job made to that card through `linear_ops`, from the
    job's own-write record (below).
 
-An `as_of` before the floor is asked once more before the fallback (the
-second ask, below): after the gap plus `ASK_AGAIN_SLACK_SECONDS`, capped at
-`ASK_AGAIN_MAX_WAIT_SECONDS`, and a second answer at or after the floor is
-taken. A second answer still before the floor, an `as_of` that cannot be read,
-or a `seen_after` that cannot be read (`soon`, or an instant with no offset) is
-refused. The refusal is one `read-fallback:` line with `read=cards
+An `as_of` before the floor is asked again before the fallback (the second
+ask, below), as a bounded wait for the door to reach the floor (DRE-9448): the
+first wait is the gap plus `ASK_AGAIN_SLACK_SECONDS`, capped at
+`ASK_AGAIN_MAX_WAIT_SECONDS`, and while the newest answer is still before the
+floor the door is asked again after that answer's gap plus the slack, capped
+the same, so no single wait is longer than 10 seconds. The first answer at or
+after the floor is taken. The waits stop when the job's
+`ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (below) is spent, and the read falls back. The
+door's `as_of` moves in steps, not every second — Triage Repair run 46515882296
+saw a 30-second gap on two reads 11 seconds apart — so one wait was not enough:
+in the hour of DRE-9257's record every one of its gaps, 21 to 79 seconds, fell
+back after one 10-second wait. An answer still before the floor when the
+budget is spent, an `as_of` that cannot be read, or a `seen_after` that cannot
+be read (`soon`, or an instant with no offset) is refused. The refusal is one `read-fallback:` line with `read=cards
 reason=older-than-needed`, and the caller reads Linear. With none of the three
 there is no floor.
 `floor=False` skips it, for a read of what never changes: the card's `id`,
@@ -177,13 +185,21 @@ again, and nothing else:
 
 | Reason | Where | The wait before the second ask |
 |---|---|---|
-| `older-than-needed` | `linear_ops.card_via_door`, when the door's `as_of` is before the card's floor | the gap (the floor minus `as_of`) plus `ASK_AGAIN_SLACK_SECONDS` |
+| `older-than-needed` | `linear_ops.card_via_door`, when the door's `as_of` is before the card's floor | the gap (the floor minus `as_of`) plus `ASK_AGAIN_SLACK_SECONDS`; then re-asked at most every 10 s, each wait the newest answer's gap plus the slack, until an answer reaches the floor or the job's budget is spent (DRE-9448) |
 | `stale` | `bureau_read`'s four reads with a Linear copy — `board`, `cards`, `dependents`, `workflow_states` — answered the door's own UNKNOWN with `freshness.reason` `stale`, or past the reader's max-age by the client's own check in `_accept` | the overage (the age minus the max-age) plus the slack; the door's UNKNOWN carries no age, so its wait is the slack alone |
 | `refused` | `bureau_read._get`, a 401 on one of those four reads that is not a `scope=fleet` refusal (those already leave the door in use, DRE-5848) | none: it is asked again at once |
 
 The constants live in `scripts/bureau_read.py`, and `linear_ops` reads them
 from there: `ASK_AGAIN_SLACK_SECONDS = 2`, `ASK_AGAIN_MAX_WAIT_SECONDS = 10`
-(no wait is longer) and `ASK_AGAIN_LIMIT = 3`. A gap is counted in whole
+(no single wait is longer), `ASK_AGAIN_LIMIT = 3` and
+`ASK_AGAIN_JOB_MAX_WAIT_SECONDS = 90`, the most one GitHub Actions job waits
+in total across every second ask in every one of its steps. 90 covers the
+largest gap on record, 79 seconds, plus the slack and one more 10-second ask.
+The job's waits are recorded in `$RUNNER_TEMP/read-door-waits.jsonl`
+(`ASK_AGAIN_WAITS_FILE`), one JSON line per wait, written before the wait
+starts: every step of a job shares `RUNNER_TEMP` and GitHub empties it at the
+start of each job, as with the own-write record below. With `RUNNER_TEMP`
+unset the record is kept in the process's memory. A gap is counted in whole
 seconds, rounded up.
 
 The `refused` ask is a plain retry: a second request, with its own fresh token
@@ -204,12 +220,27 @@ starts from the `first=` words.
   again for a `stale` second answer, and `card_via_door` does not ask again
   after a read that already has.
 * At most `ASK_AGAIN_LIMIT` (3) second asks per process, the three reasons
-  together. After the third, every later read falls back at once, exactly as
-  before, with no `asked again` line. The limit is per process, not per job:
-  `reconcile.yml`'s sweep job runs six steps that read the door, each its own
-  process, so a door stale for the whole sweep can add up to 6 × 3 ×
-  `ASK_AGAIN_MAX_WAIT_SECONDS`, three minutes of waiting, inside the job's
-  10-minute `timeout-minutes`.
+  together, and a floor read counts once however many times the door is
+  asked. After the third, every later read falls back at once, exactly as
+  before, with no `asked again` line.
+* At most `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90) seconds of waiting per job.
+  The budget is the job's, not the process's — a job runs at least one
+  process per step, and `medic.yml`'s 5-minute `classify` job runs nine — and
+  every wait counts against it, a served one as much as a fell-back one, a
+  `stale` one as much as an `older-than-needed` one: a job whose first floor
+  read is served after 80 seconds has 10 left for every later read. Before
+  each wait the client sums `read-door-waits.jsonl` and waits at most what is
+  left. Once it is spent, a second ask that would wait falls back at once, as
+  after `ASK_AGAIN_LIMIT`: no wait, no `asked again` line, and no count
+  against the limit. A record that cannot be read or written is named once on
+  stderr, and the process then makes no second ask that would wait;
+  `refused`, which waits nothing, is still asked again at once. So no job
+  waits more than 90 seconds for second asks, against the 5-minute
+  `timeout-minutes` that is the shortest of any job in `.github/workflows/`
+  (28 jobs, `test_the_job_budget_fits_every_job_timeout` holds the budget to
+  half of it). `reconcile.yml`'s sweep job, six door-reading steps that could
+  add up to 6 × 3 × `ASK_AGAIN_MAX_WAIT_SECONDS` before, now waits at most 90
+  seconds.
 * A `linear-hold` skip is never asked again, and neither is an `as_of` that
   cannot be read. In mode `off` or `shadow` nothing changes.
 * A second ask spends no Linear request.
@@ -219,7 +250,8 @@ floor, still stale or still refused falls back to Linear exactly as before. It
 prints the same one `read-fallback:` line, with the reason of the first answer,
 so the budget check counts it as before, and the door is stopped for the run
 after a second 401 as it was after a first one. The exit line counts the read
-once, by its second answer.
+once, by its last answer: a read the door served adds exactly 1 to
+`read-door: served <n>`, however many times it was asked.
 
 **The line.** Every second ask prints one line through `bureau_read._say`, so
 it reaches stderr and the lines file (`BUREAU_READ_LINES_FILE`):
@@ -235,7 +267,8 @@ read-door: asked again read=<read> reason=refused trailing 0s after 0s — <serv
   `refused`.
 * `<s>` is how far the first answer trailed, in whole seconds: the floor minus
   `as_of`, or the age minus the max-age, and `0` for `refused` and for a door
-  UNKNOWN that gives no age. `<w>` is the seconds waited.
+  UNKNOWN that gives no age. `<w>` is the read's total wait, every wait of a
+  floor read added up.
 * `served` means the second answer was taken (for `refused`, that the second
   request was answered 200); `fell back` means the read went to Linear.
 * `<body>` is the first 80 characters of the first 401's body, with each line

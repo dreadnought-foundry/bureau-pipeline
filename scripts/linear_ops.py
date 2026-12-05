@@ -2081,7 +2081,8 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
     to a caller that has one. With `floor` an unreadable `seen_after` is None
     after an `older-than-needed` fallback, and so is an answer whose `as_of`
     is before the latest floor of the ids asked, or cannot be read — after
-    one second ask (DRE-9250) when the answer gave its age."""
+    the second ask (DRE-9250), a bounded wait for the floor (DRE-9448), when
+    the answer gave its age and the job's wait budget is not spent."""
     label = ", ".join(ids)
     if not bureau_read.enabled():
         bureau_read.note_fallback("cards", bureau_read.disabled_reason() or "unavailable")
@@ -2116,9 +2117,12 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
         return None
     if wanted is not None:
         as_of = _instant(read.as_of)
-        if as_of is not None and as_of < wanted and bureau_read.may_ask_again():
-            return _card_asked_again(ask_door, wanted, (wanted - as_of).total_seconds(),
-                                     raise_skip=raise_skip)
+        if (as_of is not None and as_of < wanted
+                and bureau_read.may_ask_again(waits=True)):
+            asked = _card_asked_again(ask_door, wanted, (wanted - as_of).total_seconds(),
+                                      raise_skip=raise_skip)
+            if asked is not bureau_read.NOT_ASKED:
+                return asked
         if as_of is None or as_of < wanted:
             bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
             return None
@@ -2127,23 +2131,33 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
 
 def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: bool = False
                       ) -> bureau_read.DoorRead | None:
-    """`_cards_via_door`'s one second ask (DRE-9250): an answer `gap` seconds
-    older than the floor is asked once more, after the gap plus
+    """`_cards_via_door`'s one second ask (DRE-9250), a bounded wait for the
+    door to reach the floor (DRE-9448): an answer `gap` seconds older than
+    the floor is asked again after the gap plus
     `bureau_read.ASK_AGAIN_SLACK_SECONDS`, capped at
-    `bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS`. A second answer at or after the
-    floor is taken; any other falls back as the first would have, in one
-    `older-than-needed` line. A skip on the second ask is raised under
-    `raise_skip`, as on the first."""
+    `bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS`, and while the newest answer is
+    still older, again after its own gap plus the slack, each wait capped
+    the same. It stops at the first answer at or after the floor, which is
+    taken, or when the job's `bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS` is
+    spent — every step of the job books its waits, served or not, in
+    `$RUNNER_TEMP`'s `bureau_read.ASK_AGAIN_WAITS_FILE` — and then falls
+    back as the first would have, in one `older-than-needed` line. One
+    `asked again` line and one count against `ASK_AGAIN_LIMIT` and in
+    `served()`, however many times the door is asked. `bureau_read.NOT_ASKED`
+    when the budget left no first wait, for the caller to fall back. A skip
+    on a later ask is raised under `raise_skip`, as on the first."""
     def ask():
         again = ask_door()
         at = _instant(again.as_of)
-        if at is None or at < wanted:
-            return None, False
-        return again, True
+        return again, at is not None and at >= wanted
+
+    def behind(again) -> float | None:
+        at = _instant(again.as_of)
+        return None if at is None else (wanted - at).total_seconds()
 
     try:
         served = bureau_read.ask_again("cards", OLDER_THAN_NEEDED, gap, ask,
-                                       superseded="served")
+                                       superseded="served", behind=behind)
     except bureau_read.ReadUnknown as e:
         if e.skip:
             if raise_skip:
@@ -2156,8 +2170,12 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
               "— read from Linear", file=sys.stderr)
         bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
         return None
-    if served is None:
+    if served is bureau_read.NOT_ASKED:
+        return served
+    at = _instant(served.as_of)
+    if at is None or at < wanted:
         bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
+        return None
     return served
 
 
