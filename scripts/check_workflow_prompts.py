@@ -3,7 +3,9 @@
 
 `briefs/` and `standards/` are the obvious surface for "what the agents are
 told". They miss a whole class: prompts written in prose inside a `prompt: |`
-block in `.github/workflows/`. It is not a brief and not a standard, so nothing
+block in `.github/workflows/` (or `prompt: &<name> |`, the anchored form a
+repeated prompt is held once in; its `prompt: *<name>` aliases carry no prose
+of their own and are read where the anchor writes it — DRE-9628). It is not a brief and not a standard, so nothing
 else in the repo reaches it — and a prompt that names a lane the board no longer
 has sends its agent looking somewhere real cards are not.
 
@@ -52,7 +54,10 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "config" / "lane-contract.json"
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-_PROMPT = re.compile(r"^(?P<indent>\s*)prompt:\s*\|")
+#: `prompt: |`, and the anchored form `prompt: &build_prompt |` (DRE-9628). An
+#: alias line, `prompt: *build_prompt`, never matches: it carries no prose of its
+#: own, and the text it stands for is read where its anchor writes it.
+_PROMPT = re.compile(r"^(?P<indent>\s*)prompt:\s*(?:&[^\s|]+\s+)?\|")
 
 
 @dataclass(frozen=True)
@@ -113,8 +118,8 @@ def lanes_that_do_not_exist(
 
 
 def prompts(workflows: Path | None = None) -> list[Prompt]:
-    """Every `prompt: |` block in every workflow, with its body dedented enough
-    to read. Block scalars end at the first non-blank line indented at or below
+    """Every `prompt: |` block in every workflow — anchored or not, never an
+    alias — with its body dedented enough to read. Block scalars end at the first non-blank line indented at or below
     the key — the same rule the YAML loader applies."""
     directory = WORKFLOWS if workflows is None else workflows
     found: list[Prompt] = []
