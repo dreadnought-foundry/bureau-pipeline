@@ -106,6 +106,13 @@ Linear by design, so neither prints it; a skip (below) is not a fallback; and
 `planning_order()`, `split_history()`, `groom_removals()` and `open_alerts()`
 have no Linear copy to fall back to, so they never print it.
 
+The client never names a skip, because a skip reads nothing. A reader that has
+no phase to skip and reads the Linear copy on a `linear-hold` anyway —
+`linear_ops.card_via_door`'s callers, `reconcile._door_card`'s and
+`hygiene.newest_summary_digest` — names that read itself, through
+`note_fallback` with `reason=linear-hold`, before its first request
+(DRE-9565): a copy read with no line before it is a silent copy read.
+
 ## Asked once more before the fallback (DRE-9250)
 
 An answer a few seconds behind, or one 401, is asked once more before the read

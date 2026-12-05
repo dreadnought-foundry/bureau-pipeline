@@ -340,8 +340,11 @@ names the max-age:
 UNKNOWN (`thread-incomplete`, `stale`, `not-found`, `no-token`,
 `pull-request`, …). A door that stopped earlier in the run is named by
 `card_via_door` itself with the reason it stopped, the way `_door_state_list`
-names its own. `linear-hold` returns `None` with no fallback line, because a
-card read has no phase to skip. The tests are
+names its own. `linear-hold` returns `None`, because a card read has no
+phase to skip, and the caller reads the copy, so `_cards_via_door` names that
+read too, `reason=linear-hold` — or the first answer's reason when the hold
+came on the second ask (DRE-9565; until then it printed only its `read-door:`
+line, and the copy read was silent). The tests are
 `tests/test_linear_ops_card_via_door.py` and
 `tests/test_linear_ops_own_writes.py`.
 

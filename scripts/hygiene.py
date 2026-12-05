@@ -1033,13 +1033,16 @@ def newest_summary_digest(card: str) -> str | None:
     Read through the read door first (DRE-9309), at the job's own
     `BUREAU_READ_CARD_MAX_AGE`, and from `door_reads.linear_cards` when it
     cannot answer. A `linear-hold` reads the copy too, as
-    `linear_ops.card_via_door` does: the summary has no phase to skip."""
+    `linear_ops.card_via_door` does: the summary has no phase to skip. The
+    door's client names no skip, so that read is named here, in one
+    `read-fallback:` line before the copy is asked (DRE-9565)."""
     window = linear_ops.COMMENT_WINDOW
     try:
         found = door_reads.cards([card], max_age=None, comments=window)
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {card} unknown ({held.reason}) — read from Linear: "
               "a card read has no phase to skip", file=sys.stderr)
+        bureau_read.note_fallback("cards", held.reason)
         found = door_reads.linear_cards([card], comments=window)
     nodes = ((found[0] if found else {}).get("comments") or {}).get("nodes") or []
     for node in nodes:  # newest first, as Linear and the door answer the window
