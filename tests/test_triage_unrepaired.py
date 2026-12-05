@@ -873,3 +873,126 @@ class TestTheDeclarations:
         assert row["printed_by"] == "scripts/triage_unrepaired.py"
         assert row["constant"] == "TAG"
         assert proof_reach._log_line_problems(ROOT, row) == []
+
+
+# ── every copy read is named, in mode `on` (DRE-9565) ───────────────────────
+#
+# This step's copy reads are all `card_via_door`'s callers in `linear_ops`:
+# `_fetch_thread` (`comment_records(…, whole_thread=True)`, for each listed
+# card and for the open fallback card), `cmd_description` (the fallback card's
+# list) and `_comment_target` (a comment on it). A `linear-hold` read the copy
+# under no `read-fallback:` line until DRE-9565; now each read is named once,
+# before its first request. A whole thread past one page is ONE named read the
+# comment pager sends more than one request for, and is left as it is.
+
+import contextlib  # noqa: E402
+
+import bureau_read  # noqa: E402
+from bureau_read_fakes import FakeDoor, FakeIssuer, card as door_card, door_env  # noqa: E402
+
+_DOOR_ENVS = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE", "BUREAU_PIPELINE_REF",
+              "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+              "BUREAU_READ_TOKEN_BROKER", "BUREAU_READ_TOKEN_BROKER_SECRET",
+              "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_HEAD_REF",
+              "BUREAU_READ_CARD_MAX_AGE", "BUREAU_READ_CARD_SEEN_AFTER",
+              "BUREAU_READ_LINES_FILE")
+_REQUEST = "fake-linear: request"
+_FALLBACK_CARD = "DRE-950"
+
+
+@contextlib.contextmanager
+def _door_on(monkeypatch):
+    for name in _DOOR_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    bureau_read.reset_for_tests()
+    linear_ops._reset_budget_state()
+    linear_ops.reset_pass_cache()
+    world = {_FALLBACK_CARD: door_card(_FALLBACK_CARD, "Todo")}
+    try:
+        with FakeIssuer() as issuer, FakeDoor(world) as door:
+            for key, value in door_env(door_url=door.url, issuer=issuer).items():
+                monkeypatch.setenv(key, value)
+            # The step opts in, as Triage Repair's `unrepaired` step does.
+            monkeypatch.setenv(linear_ops.CARD_MAX_AGE_ENV, "300")
+            yield door
+    finally:
+        bureau_read.reset_for_tests()
+
+
+class _Copy:
+    """The open fallback card as the door's copy reads it: `size` comments,
+    none of them the client's door note, a hundred to the card's page and the
+    rest on one older page, and a description that lists two cards."""
+
+    def __init__(self, monkeypatch, size: int):
+        self.sent: list = []
+        self.thread = [{"body": f"an operator's note {i}", "createdAt": _at(NOW),
+                        "user": {"id": PERSON_USER}} for i in range(size - 1, -1, -1)]
+        monkeypatch.setattr(linear_ops, "gql", self.gql)
+
+    def gql(self, query, variables=None, **_kw):
+        variables = dict(variables or {})
+        if "viewer" in query and "issue" not in query:
+            return {"viewer": {"id": FLEET_USER}}
+        self.sent.append(variables)
+        print(_REQUEST, file=sys.stderr, flush=True)
+        if "numbers" in variables:
+            return {"issues": {"nodes": [{
+                "id": "uuid-fallback", "identifier": _FALLBACK_CARD,
+                "description": "DRE-7 — one card\nDRE-8 — another card\n",
+                "comments": {"pageInfo": {"hasNextPage": len(self.thread) > 100,
+                                          "endCursor": "c100"},
+                             "nodes": self.thread[:100]}}]}}
+        assert variables.get("after") == "c100", variables
+        return {"issue": {"comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                       "nodes": self.thread[100:]}}}
+
+
+def _order(err: str) -> list[str]:
+    """`line` and `request`, in the order the run said them."""
+    return ["line" if ln.startswith(bureau_read.FALLBACK_TAG) else "request"
+            for ln in err.splitlines()
+            if ln.startswith(bureau_read.FALLBACK_TAG) or ln == _REQUEST]
+
+
+def _fallbacks(err: str) -> list[str]:
+    return [ln for ln in err.splitlines() if ln.startswith(bureau_read.FALLBACK_TAG)]
+
+
+class TestEveryCopyReadIsNamed:
+    def test_a_skip_names_each_copy_read_before_its_request(self, monkeypatch, capsys):
+        """`listed_on` reads the fallback card's whole thread, then its
+        description: two copy reads under a `linear-hold`, two lines, each
+        said before its read's request."""
+        copy_ = _Copy(monkeypatch, size=3)
+        with _door_on(monkeypatch) as door:
+            door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+            assert triage_unrepaired.listed_on(_FALLBACK_CARD) == frozenset({"DRE-7", "DRE-8"})
+        err = capsys.readouterr().err
+        assert len(copy_.sent) == 2
+        assert _order(err) == ["line", "request", "line", "request"]
+        assert all(ln.endswith(" read=cards reason=linear-hold") for ln in _fallbacks(err))
+
+    def test_a_comment_target_skip_is_named_before_its_request(self, monkeypatch, capsys):
+        copy_ = _Copy(monkeypatch, size=1)
+        with _door_on(monkeypatch) as door:
+            door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+            assert linear_ops._comment_target(_FALLBACK_CARD) == "uuid-fallback"
+        err = capsys.readouterr().err
+        assert len(copy_.sent) == 1
+        assert _order(err) == ["line", "request"]
+
+    def test_a_whole_thread_past_one_page_is_one_line_for_two_requests(
+            self, monkeypatch, capsys):
+        """One named read the comment pager in `door_reads.linear_cards` sends
+        twice: the card with its newest hundred, then the older page. One
+        line, said before the first of the two; the description's read after
+        it is a read of its own, with its own line."""
+        copy_ = _Copy(monkeypatch, size=130)
+        with _door_on(monkeypatch) as door:
+            door.routes["/cards"] = door.unknown("reread-pending")
+            assert triage_unrepaired.listed_on(_FALLBACK_CARD) == frozenset({"DRE-7", "DRE-8"})
+        err = capsys.readouterr().err
+        assert len(copy_.sent) == 3
+        assert _order(err) == ["line", "request", "request", "line", "request"]
+        assert all(ln.endswith(" read=cards reason=reread-pending") for ln in _fallbacks(err))

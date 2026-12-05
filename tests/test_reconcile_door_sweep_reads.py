@@ -444,3 +444,93 @@ def test_off_and_shadow_read_the_six_from_linear_as_before(monkeypatch, linear, 
     # Shadow compares the board; neither mode asks the door for anything else.
     assert [r["path"].rsplit("/", 1)[-1] for r in door.requests] == (
         ["board"] if mode == "shadow" else [])
+
+
+# ── every copy read is named, in mode `on` (DRE-9565) ───────────────────────
+#
+# A `read-fallback:` line is one per READ; a `linear-read:` count is one per
+# REQUEST. A sweep path that sent `door_reads.linear_cards` a request in
+# mode `on` with no line before it was a silent copy read: a `linear-hold`
+# `_door_card` swallowed, and `_planning_card_now`, which never asks the
+# door. Each is named once now, before the copy's first request. A named read
+# the copy sends more than one request for is not silent, and stays as it is.
+
+#: What the Linear stub prints to stderr on every request it answers.
+REQUEST = "fake-linear: request"
+
+
+class MarkedLinear(Linear):
+    """`Linear`, saying each request on stderr as it is sent."""
+
+    def gql(self, query, variables=None):
+        print(REQUEST, file=sys.stderr, flush=True)
+        return super().gql(query, variables)
+
+
+@pytest.fixture
+def marked(monkeypatch):
+    return _wire(monkeypatch, MarkedLinear(*WORLD, card("DRE-40", "Queued",
+                                                        labels=(REPO_LABEL,),
+                                                        relations_partial=True)))
+
+
+def _fallbacks(err: str) -> list[str]:
+    return [ln for ln in err.splitlines() if ln.startswith(bureau_read.FALLBACK_TAG)]
+
+
+def _named_once_before_the_copy(err: str, reason: str) -> None:
+    lines = _fallbacks(err)
+    assert len(lines) == 1, lines
+    assert lines[0].endswith(f" read=cards reason={reason}"), lines[0]
+    assert REQUEST in err, "the copy was read"
+    assert err.index(lines[0]) < err.index(REQUEST)
+
+
+@pytest.mark.parametrize("read, ident", [
+    (lambda: reconcile.card_parked_for_human("DRE-7"), "DRE-7"),
+    (lambda: reconcile._blocker_card("DRE-8"), "DRE-8"),
+], ids=["card_parked_for_human", "_blocker_card"])
+def test_a_door_card_skip_is_named_before_the_copy(monkeypatch, marked, capsys, read, ident):
+    with door_at(monkeypatch, *WORLD) as door:
+        door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+        read()
+    assert marked.asked(ident) == 1
+    _named_once_before_the_copy(capsys.readouterr().err, bureau_read.LINEAR_HOLD)
+
+
+def test_a_door_card_the_door_answers_names_nothing(monkeypatch, marked, capsys):
+    with door_at(monkeypatch, *WORLD):
+        reconcile._blocker_card("DRE-8")
+    assert marked.reads == []
+    assert _fallbacks(capsys.readouterr().err) == []
+
+
+def test_the_plan_restarts_fresh_read_is_named_before_the_copy(monkeypatch, marked, capsys):
+    with door_at(monkeypatch, *WORLD) as door:
+        fresh = reconcile._planning_card_now("DRE-30")
+    assert fresh["identifier"] == "DRE-30"
+    assert door.requests == []  # the read needs the card as Linear has it now
+    assert marked.asked("DRE-30") == 1
+    _named_once_before_the_copy(capsys.readouterr().err, linear_ops.OLDER_THAN_NEEDED)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_the_plan_restarts_fresh_read_names_nothing_off_the_door(monkeypatch, marked,
+                                                                capsys, mode):
+    with door_at(monkeypatch, *WORLD, mode=mode):
+        assert reconcile._planning_card_now("DRE-30")["identifier"] == "DRE-30"
+    assert _fallbacks(capsys.readouterr().err) == []
+
+
+def test_a_named_queue_read_the_relation_top_up_sends_twice_is_one_line(
+        monkeypatch, marked, capsys):
+    """`backlog_children(only=…)` falls back once, named by the door's client,
+    and the copy sends two requests for it: the cards, then the relation
+    top-up in `door_reads.linear_cards`. That is one read, not a silent one."""
+    with door_at(monkeypatch, *WORLD) as door:
+        door.routes["/cards"] = door.unknown("reread-pending")
+        got = reconcile.backlog_children(["DRE-40"])
+    assert [c["identifier"] for c in got] == ["DRE-40"]
+    assert len(marked.reads) == 2
+    assert marked.asked("DRE-40") == 2
+    _named_once_before_the_copy(capsys.readouterr().err, "reread-pending")

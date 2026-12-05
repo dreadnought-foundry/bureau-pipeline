@@ -224,8 +224,11 @@ def test_a_second_answer_that_is_unknown_falls_back_once_as_older(card_door, wai
     assert fallback.endswith(" read=cards reason=older-than-needed")
 
 
-def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_no_fallback(
+def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_one_fallback(
         card_door, waits, capsys):
+    """The caller reads the copy, so the read is named once, with the first
+    answer's reason, as `ask_again` names every other (DRE-9565: until then
+    this copy read was silent)."""
     answers(card_door, "/cards", as_of(_iso(-3)),
             card_door.unknown(bureau_read.LINEAR_HOLD))
     assert linear_ops.card_via_door("DRE-1") is None
@@ -233,7 +236,8 @@ def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_no_fallback(
     assert lines(err, LINE)[0].endswith(" — fell back")
     assert lines(err, "read-door: unknown (linear-hold) on the second ask — read from "
                       "Linear: a card read has no phase to skip") != []
-    assert lines(err, bureau_read.FALLBACK_TAG) == []
+    (fallback,) = lines(err, bureau_read.FALLBACK_TAG)
+    assert fallback.endswith(" read=cards reason=older-than-needed")
 
 
 def test_the_wait_is_the_gap_plus_the_slack_capped(card_door, waits, capsys):
