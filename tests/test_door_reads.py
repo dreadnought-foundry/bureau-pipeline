@@ -1082,10 +1082,13 @@ def test_cards_asks_an_answer_behind_its_floor_once_more_and_takes_it(door, no_l
 
 
 def test_cards_whose_second_answer_is_still_behind_reads_the_copy_once(door, linear,
-                                                                      capsys):
-    stamped(door, DOOR_AS_OF, DOOR_AS_OF)
+                                                                      waits, capsys):
+    # A door that never catches up is asked again until the job's wait
+    # budget is spent (DRE-9448), then read off the copy once.
+    stamped(door, *[DOOR_AS_OF] * 200)
     door_reads.cards(["DRE-1"], max_age=60, seen_after=AFTER_THE_ANSWER)
-    assert len(door.asked("/cards")) == 2
+    assert len(door.asked("/cards")) == 1 + len(waits) > 2
+    assert sum(waits) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
     assert linear.sent
     lines = fallback_lines(capsys.readouterr().err)
     assert len(lines) == 1 and lines[0].endswith(" read=cards reason=older-than-needed")
