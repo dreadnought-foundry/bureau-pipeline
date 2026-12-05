@@ -1,0 +1,17 @@
+{
+ "_about": "What the gh stub answers for `gh api <path> --jq .name`. Any path not listed gets exit 1 and 'HTTP 404: Not Found', as gh does.",
+ "names": {
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91001": "Agent Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91002": "Agent Task",
+  "repos/dreadnought-foundry/agent-bureau/actions/runs/91003": "Agent Task",
+  "repos/dreadnought-foundry/portico/actions/runs/91004": "Agent Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91005": "Agent Task",
+  "repos/dreadnought-foundry/agent-bureau/actions/runs/91006": "Agent Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91007": "Proof Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91008": "Agent Task",
+  "repos/EveryBite/atlas/actions/runs/91010": "Agent Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91012": "Agent Task",
+  "repos/dreadnought-foundry/agent-bureau/actions/runs/91013": "Agent Task",
+  "repos/dreadnought-foundry/bureau-pipeline/actions/runs/91014": "Agent Task"
+ }
+}
