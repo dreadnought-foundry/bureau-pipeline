@@ -1,0 +1,1486 @@
+{
+ "_about": "DRE-9632 fixture logs. The test writes each transcript, gzipped, under its key in a temporary directory, as an operator's sync of the agent-log store would leave it. 'why' says what each run is there to prove.",
+ "runs": [
+  {
+   "key": "agent-logs/bureau-pipeline/2026-11-28/91001-1-execute.json.gz",
+   "why": "Opus 5.5 build run that opened a pull request: an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "gh pr create --title \"feat(DRE-1): x\" --body-file /tmp/body.md"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "https://github.com/dreadnought-foundry/bureau-pipeline/pull/1501\n",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "The pull request is open."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "The pull request is open."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-11-29/91002-1-execute.json.gz",
+   "why": "Opus 5.5 build run that wrote the hand-back note with the Write tool: an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Write",
+        "input": {
+         "file_path": "/tmp/agent-handback.txt",
+         "content": "split"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "File created successfully at: /tmp/agent-handback.txt",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Handed back with a split proposal."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Handed back."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-11-29/91003-1-execute.json.gz",
+   "why": "Opus 5.5 build run that wrote the escalation note through a Bash redirect: an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "cat > /tmp/agent-escalation.txt <<'NOTE'\nWhich way?\nNOTE"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Escalated the question."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Escalated."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/portico/2026-11-30/91004-1-execute.json.gz",
+   "why": "Opus 5.5 build run that wrote the blocker note with tee: an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "printf 'blocker-class: question\\n' | tee /tmp/agent-blocker.txt"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "blocker-class: question",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Stopped with a blocker."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Blocked."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-11-30/91005-1-execute.json.gz",
+   "why": "Opus 5.5 build run with no exit whose last message announces a next step it never took.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "python3 -m pytest tests/test_x.py"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "1 failed",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "The test is red as expected. NOW LET ME write the implementation in scripts/x.py."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "The test is red as expected. NOW LET ME write the implementation in scripts/x.py."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-01/91006-1-execute.json.gz",
+   "why": "Opus 5.5 build run with no exit whose last message announces nothing.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "I read the card and the files it names; the work is not finished."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "I read the card and the files it names; the work is not finished."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-01/91007-1-execute.json.gz",
+   "why": "Proof run: Opus 5.5, job execute, but GitHub names its workflow Proof Task, so it is excluded.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Now let me record the proof row."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Now let me record the proof row."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-02/91008-1-execute.json.gz",
+   "why": "A run on another model: excluded before GitHub is asked.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-sonnet-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Next, I'll open the pull request."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Next, I'll open the pull request."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/portico/2026-12-02/91009-1-execute.json.gz",
+   "why": "Opus 5.5 execute run GitHub cannot name (the stub answers not found): unresolved.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "I'll now push the branch."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "I'll now push the branch."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/atlas/2026-12-02/91010-1-execute.json.gz",
+   "why": "Opus 5.5 build run under the atlas slug, owned by EveryBite: the stub answers only at repos/EveryBite/atlas.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "gh pr create --fill"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "https://github.com/EveryBite/atlas/pull/77",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Opened the pull request."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Opened the pull request."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/retired-sandbox/2026-12-03/91011-1-execute.json.gz",
+   "why": "Opus 5.5 execute run under a slug absent from config/repo-map.json: unresolved, and gh is never called.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Let me now run the checks."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Let me now run the checks."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-03/91012-1-execute.json.gz",
+   "why": "Opus 5.5 build run whose gh pr create got back an error and no pull request URL: no exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "gh pr create --fill"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "pull request create failed: GraphQL: No commits between main and agent/DRE-1-x",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Opening the pull request failed; the branch has no commits ahead of main."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Opening the pull request failed; the branch has no commits ahead of main."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-03/91013-1-execute.json.gz",
+   "why": "Opus 5.5 build run with no exit whose last text block says Now let me but is followed by a tool_use: never counted as announcing.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Now let me run the tests."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "python3 -m pytest tests/test_y.py"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": ""
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-03/91014-1-critic.json.gz",
+   "why": "Opus 5.5 run whose job is not execute: excluded before GitHub is asked.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Next, I'll write the verdict."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Next, I'll write the verdict."
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-02/91015-1-execute.json.gz",
+   "why": "Opus 5.5 build run that DIED on a 429 (the shape of tests/fixtures/usage-limit-death.json) with a mid-task last message: counted as died before an exit, never as an early stop, so its 'Now let me' is not an announced next step.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "The RED test is in place. Now let me write the implementation."
+       }
+      ]
+     }
+    },
+    {
+     "type": "rate_limit_event",
+     "rate_limit_info": {
+      "status": "rejected",
+      "rateLimitType": "five_hour",
+      "utilization": 1.0
+     }
+    },
+    {
+     "type": "system",
+     "subtype": "api_retry",
+     "attempt": 1,
+     "max_retries": 10,
+     "retry_delay_ms": 512,
+     "error_status": 429,
+     "error": "rate_limit"
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": true,
+     "duration_ms": 1204,
+     "num_turns": 1,
+     "total_cost_usd": 0,
+     "api_error_status": 429,
+     "result": "You've hit your limit · resets 8:30pm (UTC)"
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-02/91016-1-execute.json.gz",
+   "why": "Attempt 1 of a re-run build run: cut off with no result record and no exit. Superseded by attempt 2, so it is read but never counted.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Tests are red. Now let me write the implementation."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-03/91016-2-execute.json.gz",
+   "why": "Attempt 2 of the same run, re-run the next day: it opened a pull request. The latest attempt decides the run, so the run counts once, as an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "gh pr create --fill"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "https://github.com/dreadnought-foundry/agent-bureau/pull/2901",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Opened the pull request."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Opened the pull request."
+    }
+   ]
+  }
+ ]
+}
