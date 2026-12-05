@@ -80,6 +80,21 @@ ALREADY_ON_DEFAULT_BRANCH = (
     "canceled with no diff."
 )
 
+#: Why a takeover's merge must leave the Dependabot pull request open
+#: (DRE-9675): bureau-pipeline #1577 merged with a closing keyword before
+#: Dependabot's number in its description, GitHub closed that pull request
+#: itself, and the sweep found both finished and wrote no `🔀 takeover-merged:`
+#: note. The sentence names the keywords but never puts one before a number or
+#: a link, so a description copied from the card cannot set the trap off.
+NO_CLOSING_KEYWORD = (
+    "Never put a GitHub closing keyword — close, closes, closed, fix, fixes, "
+    "fixed, resolve, resolves or resolved — directly before the Dependabot pull "
+    "request's number or link anywhere in your own pull request's description: "
+    "once your pull request merges, the sweep posts a note on the Dependabot "
+    "pull request naming yours and then closes it itself, and a closing keyword "
+    "closes it first, so that note is never written."
+)
+
 _RECEIPT_RE = re.compile(
     r"^\s*🔁\s+" + re.escape(RECEIPT_TAG) + r" @[0-9a-f]+: \S.*?\b(DRE-\d+)\b"
 )
@@ -190,7 +205,8 @@ def _comment_url(comment: dict | None) -> str:
 def takeover_body(pr: dict, repo_slug: str, verdict_comment: dict | None) -> str:
     """The card, in the order the sweep and the building agent read it: the
     join line, Dependabot's versions, the quoted findings, what to do, what to
-    do when another takeover already did it, and the acceptance criteria."""
+    do when another takeover already did it, the closing keyword to keep out of
+    the pull request's description, and the acceptance criteria."""
     url = str(pr.get("url") or "")
     number = pr.get("number")
     versions = dependabot_card.version_lines(pr.get("body"))
@@ -226,6 +242,8 @@ def takeover_body(pr: dict, repo_slug: str, verdict_comment: dict | None) -> str
         "name where they say the update should not land.",
         "",
         ALREADY_ON_DEFAULT_BRANCH,
+        "",
+        NO_CLOSING_KEYWORD,
         "",
         "## Acceptance criteria",
         "",
