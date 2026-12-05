@@ -77,7 +77,7 @@ def test_the_first_step_writes_the_prompt_and_every_retry_aliases_it(workflow):
 def test_only_the_prompt_scalar_is_aliased(workflow):
     """Actions rejects merge keys, and the `with:` mapping stays written out."""
     raw = (WORKFLOWS / workflow).read_text()
-    assert "<<:" not in raw
+    assert not re.search(r"^\s*(?:- )?<<:", raw, re.M), "a merge key"
     aliases = re.findall(r"^\s*([\w-]+): \*\w+\s*$", raw, re.M)
     assert set(aliases) == {"prompt"}
     anchors = re.findall(r"^\s*(?:- )?([\w-]+): &\w+", raw, re.M)
