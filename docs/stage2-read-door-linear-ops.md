@@ -241,6 +241,9 @@ starts from the `first=` words.
   half of it). `reconcile.yml`'s sweep job, six door-reading steps that could
   add up to 6 × 3 × `ASK_AGAIN_MAX_WAIT_SECONDS` before, now waits at most 90
   seconds.
+* A served read counts once on the exit line, `read-door: served <n>`,
+  however many times it was asked: each earlier answer of the read is taken
+  back as the next is counted.
 * A `linear-hold` skip is never asked again, and neither is an `as_of` that
   cannot be read. In mode `off` or `shadow` nothing changes.
 * A second ask spends no Linear request.
