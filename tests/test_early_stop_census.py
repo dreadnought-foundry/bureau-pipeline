@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import gzip
+import io
 import json
 import os
 import re
@@ -25,7 +26,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -40,14 +43,16 @@ import early_stop_census as census  # noqa: E402
 import upload_agent_log  # noqa: E402
 
 # The counts the fixtures were built to give (runs.json's `why` lines):
-#   14 logs, dated 2026-11-28 .. 2026-12-03;
-#   Opus 5.5 build runs: 91001-91006, 91010 (atlas), 91012, 91013 = 9;
+#   17 logs, dated 2026-11-28 .. 2026-12-03;
+#   Opus 5.5 build runs: 91001-91006, 91010 (atlas), 91012, 91013, 91015,
+#   91016 (two attempts, counted once) = 11;
 #   unresolved: 91009 (gh cannot name it), 91011 (slug not in the map) = 2;
+#   died before an exit: 91015 (a 429) = 1;
 #   no exit: 91005, 91006, 91012, 91013 = 4; of those announcing: 91005 = 1.
 EXPECTED_SUMMARY = (
-    "early-stop-census: window 2026-11-28..2026-12-03 · logs read 14 · "
-    "Opus 5.5 build runs 9 · unresolved 2 · ended with no exit 4 · "
-    "announce a next step without taking it 1 · "
+    "early-stop-census: window 2026-11-28..2026-12-03 · logs read 17 · "
+    "Opus 5.5 build runs 11 · unresolved 2 · died before an exit 1 · "
+    "ended with no exit 4 · announce a next step without taking it 1 · "
     "model tokens spent by the census 0"
 )
 
@@ -100,11 +105,12 @@ class _CensusRun(unittest.TestCase):
         self.calls_log.write_text("")
         self.logs = write_logs(base / "sync", fixture_runs())
 
-    def run_census(self, *extra: str, path: str | None = None):
+    def run_census(self, *extra: str, path: str | None = None,
+                   names: Path | None = None):
         env = dict(os.environ)
         env["PATH"] = path if path is not None else f"{self.bin}:{env.get('PATH', '')}"
         env["GH_STUB_LOG"] = str(self.calls_log)
-        env["GH_STUB_NAMES"] = str(FIXTURES / "gh-names.json")
+        env["GH_STUB_NAMES"] = str(names or FIXTURES / "gh-names.json")
         return subprocess.run(
             [sys.executable, str(SCRIPT), "count", "--logs", str(self.logs), *extra],
             capture_output=True, text=True, env=env, timeout=120,
@@ -160,7 +166,7 @@ class SummaryLine(_CensusRun):
     def test_a_gh_that_cannot_be_run_is_a_loud_failure_not_all_unresolved(self):
         missing = Path(self.tmp.name) / "no-such-gh"
         result = self.run_census("--gh", str(missing))
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2, result.stderr)
         self.assertNotIn("early-stop-census: window", result.stdout)
         self.assertIn("gh", result.stderr)
 
@@ -170,7 +176,7 @@ class SummaryLine(_CensusRun):
              str(Path(self.tmp.name) / "absent")],
             capture_output=True, text=True, timeout=60,
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2, result.stderr)
         self.assertNotIn("early-stop-census: window", result.stdout)
 
     def test_an_empty_directory_reads_zero_logs(self):
@@ -182,7 +188,7 @@ class SummaryLine(_CensusRun):
         self.assertEqual(
             result.stdout.splitlines()[0],
             "early-stop-census: window -..- · logs read 0 · Opus 5.5 build runs 0 · "
-            "unresolved 0 · ended with no exit 0 · "
+            "unresolved 0 · died before an exit 0 · ended with no exit 0 · "
             "announce a next step without taking it 0 · "
             "model tokens spent by the census 0",
         )
@@ -231,7 +237,7 @@ class OwnerFromRepoMap(_CensusRun):
             capture_output=True, text=True, env=env, timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Opus 5.5 build runs 8 · unresolved 3", result.stdout)
+        self.assertIn("Opus 5.5 build runs 10 · unresolved 3", result.stdout)
 
     def test_owner_is_read_from_the_map_not_assumed(self):
         self.assertEqual(census.repo_for_slug("atlas"), "EveryBite/atlas")
@@ -282,6 +288,14 @@ class Exits(unittest.TestCase):
 
     def test_reading_a_note_is_not_writing_it(self):
         self.assertFalse(census.took_exit(_bash("t1", "cat /tmp/agent-blocker.txt", "x")))
+        # A note as the SOURCE of cp/mv is read, not written — and `mv` takes
+        # the note away, so check_agent_result.py would find none.
+        self.assertFalse(census.took_exit(
+            _bash("t1", "cp /tmp/agent-handback.txt /tmp/mine.txt", "")))
+        self.assertFalse(census.took_exit(
+            _bash("t1", "mv /tmp/agent-blocker.txt /tmp/old.txt", "")))
+        self.assertFalse(census.took_exit(
+            _bash("t1", "cp /tmp/agent-escalation.txt /tmp/a.txt && cat /tmp/a.txt", "")))
         self.assertFalse(census.took_exit([
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": "t1", "name": "Read",
@@ -299,6 +313,150 @@ class Exits(unittest.TestCase):
                 self.assertTrue(census.took_exit(_bash("t1", f"echo x > {note}", "")))
             with self.subTest(note=note, via="append"):
                 self.assertTrue(census.took_exit(_bash("t1", f"echo x >> '{note}'", "")))
+            with self.subTest(note=note, via="cp"):
+                self.assertTrue(census.took_exit(_bash("t1", f"cp /tmp/draft.txt {note}", "")))
+            with self.subTest(note=note, via="mv then more"):
+                self.assertTrue(census.took_exit(
+                    _bash("t1", f"mv -f /tmp/draft.txt '{note}' && cat {note}", "")))
+
+
+class EachRunCountsOnce(_CensusRun):
+    """A re-run (`gh run rerun --failed`) keeps the run id and writes a new
+    `<run-id>-<attempt>-<job>` key, so the store holds every attempt."""
+
+    def _only(self, runs: list[dict], names: dict) -> subprocess.CompletedProcess:
+        self.logs = write_logs(Path(self.tmp.name) / "attempts", runs)
+        names_file = Path(self.tmp.name) / "attempt-names.json"
+        names_file.write_text(json.dumps({"names": names}))
+        return self.run_census(names=names_file)
+
+    def test_two_attempts_of_one_run_are_one_build_run(self):
+        transcript = [
+            {"type": "system", "subtype": "init", "model": "claude-opus-5-5-20261101"},
+            _text("Tests are red. Now let me write the implementation."),
+            {"type": "result", "subtype": "success", "is_error": False, "num_turns": 9},
+        ]
+        runs = [{"key": f"agent-logs/bureau-pipeline/2026-12-01/47576904836-{a}-execute.json.gz",
+                 "transcript": transcript} for a in (1, 2)]
+        result = self._only(runs, {
+            "repos/dreadnought-foundry/bureau-pipeline/actions/runs/47576904836": "Agent Task"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("logs read 2 · Opus 5.5 build runs 1 · unresolved 0 · "
+                      "died before an exit 0 · ended with no exit 1 · "
+                      "announce a next step without taking it 1", lines[0])
+        self.assertEqual(len([x for x in lines if x.startswith("early-stop-run: ")]), 1,
+                         result.stdout)
+
+    def test_the_latest_attempt_decides_the_run(self):
+        died = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                _text("Now let me write the implementation.")]
+        shipped = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                   *_bash("t1", "gh pr create --fill", "https://github.com/o/r/pull/9"),
+                   {"type": "result", "subtype": "success", "is_error": False}]
+        # Attempt 10 sorts before attempt 2 as text: the order must be numeric.
+        runs = [
+            {"key": "agent-logs/portico/2026-12-01/555-2-execute.json.gz", "transcript": died},
+            {"key": "agent-logs/portico/2026-12-02/555-10-execute.json.gz", "transcript": shipped},
+        ]
+        result = self._only(runs, {
+            "repos/dreadnought-foundry/portico/actions/runs/555": "Agent Task"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Opus 5.5 build runs 1 · unresolved 0 · died before an exit 0 · "
+                      "ended with no exit 0", result.stdout)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+
+    def test_the_same_run_id_in_two_repos_is_two_runs(self):
+        transcript = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                      _text("The work is not finished."),
+                      {"type": "result", "subtype": "success", "is_error": False}]
+        runs = [{"key": f"agent-logs/{slug}/2026-12-01/777-1-execute.json.gz",
+                 "transcript": transcript} for slug in ("portico", "agent-bureau")]
+        result = self._only(runs, {
+            "repos/dreadnought-foundry/portico/actions/runs/777": "Agent Task",
+            "repos/dreadnought-foundry/agent-bureau/actions/runs/777": "Agent Task"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Opus 5.5 build runs 2", result.stdout)
+
+
+def _died_transcript(final: dict | None) -> list[dict]:
+    """The shape of tests/fixtures/usage-limit-death.json, on Opus 5.5, with a
+    mid-task last message — `final` is its result record, None for none."""
+    transcript = [
+        {"type": "system", "subtype": "init", "model": "claude-opus-5-5-20261101"},
+        _text("The RED test is in place. Now let me write the implementation."),
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}},
+    ]
+    return transcript + ([final] if final is not None else [])
+
+
+class DiedBeforeAnExit(_CensusRun):
+    def test_the_real_usage_limit_death_fixture_died(self):
+        real = json.loads((ROOT / "tests" / "fixtures" / "usage-limit-death.json").read_text())
+        self.assertTrue(census.died(real))
+
+    def test_a_429_a_turn_cap_and_a_cut_off_transcript_all_died(self):
+        for why, final in (
+            ("429", {"type": "result", "subtype": "success", "is_error": True,
+                     "api_error_status": 429, "result": "You've hit your limit"}),
+            ("turn cap", {"type": "result", "subtype": "error_max_turns",
+                          "is_error": True, "num_turns": 200}),
+            ("turn cap, no is_error", {"type": "result", "subtype": "error_max_turns",
+                                       "is_error": False, "num_turns": 200}),
+            ("cut off: no result record", None),
+        ):
+            with self.subTest(why):
+                self.assertTrue(census.died(_died_transcript(final)))
+
+    def test_a_run_that_ended_on_its_own_did_not_die(self):
+        final = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 9}
+        self.assertFalse(census.died(_died_transcript(final)))
+
+    def test_a_died_run_is_not_an_early_stop_and_not_an_announcement(self):
+        result = self.run_census()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("91015", self.run_lines(result.stdout))
+        self.assertIn("died before an exit 1 · ended with no exit 4 · "
+                      "announce a next step without taking it 1", result.stdout)
+
+    def test_a_died_run_that_took_an_exit_first_counts_as_an_exit(self):
+        transcript = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                      *_bash("t1", "gh pr create --fill", "https://github.com/o/r/pull/3"),
+                      {"type": "result", "subtype": "error_max_turns", "is_error": True}]
+        self.logs = write_logs(Path(self.tmp.name) / "exit-then-died", [
+            {"key": "agent-logs/portico/2026-12-01/888-1-execute.json.gz",
+             "transcript": transcript}])
+        names = Path(self.tmp.name) / "names.json"
+        names.write_text(json.dumps({"names": {
+            "repos/dreadnought-foundry/portico/actions/runs/888": "Agent Task"}}))
+        result = self.run_census(names=names)
+        self.assertIn("Opus 5.5 build runs 1 · unresolved 0 · died before an exit 0 · "
+                      "ended with no exit 0", result.stdout)
+
+
+class UnreadableRepoMap(unittest.TestCase):
+    def test_an_unreadable_map_is_a_loud_failure_not_all_unresolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            logs = write_logs(base / "sync", fixture_runs())
+            for why, content in (("missing", None), ("truncated", '{"portico": '),
+                                 ("not a dict", '["portico"]')):
+                with self.subTest(why):
+                    bad = base / f"repo-map-{why.replace(' ', '-')}.json"
+                    if content is not None:
+                        bad.write_text(content)
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(census, "REPO_MAP_PATH", bad), \
+                            redirect_stdout(out), redirect_stderr(err):
+                        code = census.main(["count", "--logs", str(logs),
+                                            "--gh", "/nonexistent/gh"])
+                    self.assertEqual(code, 2, err.getvalue())
+                    self.assertNotIn("early-stop-census: window", out.getvalue())
+                    self.assertIn("repo map", err.getvalue())
+
+    def test_a_slug_absent_from_a_readable_map_is_still_none(self):
+        self.assertIsNone(census.repo_for_slug("retired-sandbox", {"portico": "o/portico"}))
+        self.assertEqual(census.repo_for_slug("portico", {"portico": "o/portico"}), "o/portico")
 
 
 class AnnouncesNextStep(unittest.TestCase):

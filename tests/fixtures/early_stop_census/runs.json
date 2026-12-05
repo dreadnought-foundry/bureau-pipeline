@@ -1249,6 +1249,238 @@
      "result": "Next, I'll write the verdict."
     }
    ]
+  },
+  {
+   "key": "agent-logs/bureau-pipeline/2026-12-02/91015-1-execute.json.gz",
+   "why": "Opus 5.5 build run that DIED on a 429 (the shape of tests/fixtures/usage-limit-death.json) with a mid-task last message: counted as died before an exit, never as an early stop, so its 'Now let me' is not an announced next step.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "The RED test is in place. Now let me write the implementation."
+       }
+      ]
+     }
+    },
+    {
+     "type": "rate_limit_event",
+     "rate_limit_info": {
+      "status": "rejected",
+      "rateLimitType": "five_hour",
+      "utilization": 1.0
+     }
+    },
+    {
+     "type": "system",
+     "subtype": "api_retry",
+     "attempt": 1,
+     "max_retries": 10,
+     "retry_delay_ms": 512,
+     "error_status": 429,
+     "error": "rate_limit"
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": true,
+     "duration_ms": 1204,
+     "num_turns": 1,
+     "total_cost_usd": 0,
+     "api_error_status": 429,
+     "result": "You've hit your limit · resets 8:30pm (UTC)"
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-02/91016-1-execute.json.gz",
+   "why": "Attempt 1 of a re-run build run: cut off with no result record and no exit. Superseded by attempt 2, so it is read but never counted.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t0",
+        "name": "Bash",
+        "input": {
+         "command": "ls scripts"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t0",
+        "content": "a.py\nb.py",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Tests are red. Now let me write the implementation."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "key": "agent-logs/agent-bureau/2026-12-03/91016-2-execute.json.gz",
+   "why": "Attempt 2 of the same run, re-run the next day: it opened a pull request. The latest attempt decides the run, so the run counts once, as an exit.",
+   "transcript": [
+    {
+     "type": "system",
+     "subtype": "init",
+     "model": "claude-opus-5-5",
+     "session_id": "fixture"
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Reading the card first."
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {
+         "command": "gh pr create --fill"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": "https://github.com/dreadnought-foundry/agent-bureau/pull/2901",
+        "is_error": false
+       }
+      ]
+     }
+    },
+    {
+     "type": "assistant",
+     "message": {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Opened the pull request."
+       }
+      ]
+     }
+    },
+    {
+     "type": "result",
+     "subtype": "success",
+     "is_error": false,
+     "num_turns": 9,
+     "result": "Opened the pull request."
+    }
+   ]
   }
  ]
 }
