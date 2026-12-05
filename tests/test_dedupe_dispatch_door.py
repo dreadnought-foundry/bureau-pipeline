@@ -331,14 +331,19 @@ def test_a_door_older_than_the_dispatch_makes_the_hand_back_read_linear(
         linear, meta, monkeypatch, capsys):
     """The planner's last edits land seconds before the dispatch: a door copy
     from before it would send the build the old title, description or labels."""
+    waits: list = []
+    monkeypatch.setattr(bureau_read, "_wait", waits.append)
     with door_up(monkeypatch, as_of=ONE_BEFORE) as door:
         got = dedupe_dispatch._one_off_card(CARD)
     assert got is not None and got["identifier"] == CARD
     assert _read_off_linear(linear)
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards" in line and "reason=older-than-needed" in line
-    # Asked once more after the gap (DRE-9250), and the thread is not asked a third time.
-    assert len(door.asked("/cards")) == 2, "the thread is not asked of the door a third time"
+    # Asked again after each gap until the job's wait budget is spent
+    # (DRE-9250, DRE-9448), and not once more after that.
+    assert len(door.asked("/cards")) == 1 + len(waits) > 2, \
+        "the thread is asked of the door once per wait, and no more"
+    assert sum(waits) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
 
 
 def test_a_rerun_reads_the_hand_back_card_off_linear(linear, meta, monkeypatch):
