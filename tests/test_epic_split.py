@@ -269,8 +269,10 @@ class _Board:
     it: the same five names, the same from-lane guard on `cmd_advance`.
     """
 
-    def __init__(self, children, *, parent_lane: str = "Planning", lanes=None):
+    def __init__(self, children, *, parent_lane: str = "Planning", lanes=None,
+                 door_behind: int = 0):
         self.children = children
+        self.door_behind = door_behind
         self.lanes = {PARENT: parent_lane}
         for child in children:
             self.lanes[child["identifier"]] = (lanes or {}).get(
@@ -290,9 +292,16 @@ class _Board:
             "children": {"nodes": [{"id": "c"}]},
         }
 
-    def cmd_children_detail(self, identifier):
-        assert identifier == PARENT
-        print(json.dumps(self.children))
+    def cmd_children_detail(self, *args):
+        """`linear_ops.py children-detail`: `--fresh` reads Linear, which
+        holds every child; without it the door's copy answers, and that copy
+        may not yet hold the last `door_behind` children created (DRE-9555)."""
+        cards = [a for a in args if not a.startswith("--")]
+        assert cards == [PARENT], args
+        children = self.children
+        if "--fresh" not in args and self.door_behind:
+            children = children[:-self.door_behind]
+        print(json.dumps(children))
 
     def count_comments(self, identifier, needle, **_kw):
         return sum(1 for body in self.comments.get(identifier, []) if needle in body)
@@ -374,6 +383,20 @@ class TestActivate:
         assert board.moves[-1] == (PARENT, "In Progress")
         assert (PARENT, "In Progress", "Planning") in board.advances
         assert board.lanes[PARENT] == "In Progress"
+
+    def test_a_child_the_door_has_not_caught_up_with_is_still_sent_and_recorded(self):
+        """The planner created the children seconds before `activate` runs,
+        and the door's copy may trail that by up to `CHILDREN_MAX_AGE`. The
+        activation reads Linear (`--fresh`), as the split check before it
+        does, so a child the copy lacks is still advanced and still named in
+        the receipt (DRE-9555's review, round 2, finding 1)."""
+        children = [_child("DRE-9101"), _child("DRE-9102"), _child("DRE-9103")]
+        board = _Board(children, door_behind=1)
+        assert _activate(board) == 0
+        assert [m for m in board.moves if m[0] != PARENT] == [
+            ("DRE-9101", "Planning"), ("DRE-9102", "Planning"),
+            ("DRE-9103", "Planning")]
+        assert "DRE-9103" in _receipts(board)[0]
 
     def test_a_retry_moves_nothing_twice(self):
         board = _Board(_valid())

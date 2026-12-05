@@ -127,7 +127,10 @@ Subcommands:
                                        STARTS WITH this prefix — the sweep
                                        finding its own fleet-outage card, whose
                                        title carries counts that change
-  children <DRE-N>                     print the number of child issues
+  children [--fresh] <DRE-N>           print the number of child issues; the
+                                       four children commands take --fresh to
+                                       read Linear, not the door, when they
+                                       check children this job just created
   count-comments <DRE-N> <needle> [--since <marker>]
                                        print how many comments contain <needle>.
                                        With --since, only those AFTER the most
@@ -2548,17 +2551,25 @@ def lane_history(identifier: str, first: int = 50) -> list[dict]:
     """The card's newest `first` lane moves, newest first, as Linear's issue
     history records them: `{"createdAt", "toState": {"name"}}` per entry.
 
-    `history(first: n)` is the n NEWEST entries (DRE-5034), so the card's
-    latest moves are always in the read however long its history is. An
-    entry that is not a lane move (a label, a title) carries no `toState`.
+    Read off the door's lane-history read at repo scope (DRE-9555), else its
+    Linear copy, `door_reads.linear_lane_history`, which reads `history(first:
+    n)` — the n NEWEST entries (DRE-5034) — and keeps the lane moves, so the
+    card's latest moves are always in the read however long its history is.
+    The door serves `first` moves and the copy `first` entries, of which it
+    keeps the moves: this reader wants the newest, never every move, so a
+    short answer is still its newest.
+
+    A `linear-hold` is raised to the caller as `bureau_read.ReadUnknown`,
+    with Linear not asked: each caller reads an unread history as it reads
+    any other, and skips what it would have decided from it.
     """
-    data = gql(
-        """query($id: String!) { issue(id: $id) {
-             history(first: %d) { nodes { createdAt toState { name } } } } }""" % first,
-        {"id": identifier},
-    )
-    nodes = (((data.get("issue") or {}).get("history") or {}).get("nodes")) or []
-    return [node for node in nodes if node.get("toState")]
+    import door_reads
+
+    (node,) = door_reads.lane_history([identifier], first=first,
+                                      lops=sys.modules[__name__])
+    return [{"createdAt": move.get("createdAt"), "toState": move.get("toState")}
+            for move in ((node.get("history") or {}).get("nodes") or [])
+            if move.get("toState")]
 
 
 def _expectation_refusal(
@@ -5150,18 +5161,59 @@ def cmd_state_of(identifier: str) -> None:
     print((get_issue(identifier, fresh=True).get("state") or {}).get("name") or "")
 
 
-def cmd_children(identifier: str) -> None:
-    """Print how many children the card has.
+def children_of(identifier: str, *, relations: bool = False,
+                fresh: bool = False) -> list[dict]:
+    """Every child of `identifier`, archived ones left out, oldest `createdAt`
+    first, then identifier — each a `/cards` node: off the door's `children`
+    read at repo scope (DRE-9555), else its Linear copy,
+    `door_reads.linear_children`, which puts its answer in the same order.
+    `relations` only for a reader that prints a blocker.
 
-    It reads Linear until DRE-9555 moves it onto the door's `children` read,
-    which serves each child whole, identifier included (DRE-9551). It stayed
-    on Linear under DRE-8898 because the door's node lists a card's children
-    by internal id."""
-    data = gql(
-        """query($id: String!) { issue(id: $id) { children { nodes { id } } } }""",
-        {"id": identifier},
-    )
-    print(len(data["issue"]["children"]["nodes"]))
+    `fresh` reads the copy and never the door. The door's `children` read
+    takes an age bound and no floor, and its `as_of` trails real time, so a
+    FRESH answer can predate a child created seconds before it: a reader
+    checking the children this job just created passes it (`--fresh`).
+
+    The four children commands read through here. None of them has a phase
+    to skip — each answers a workflow step — so a `linear-hold` reads the
+    copy under one `read-door:` line, as `card_via_door` reads a card."""
+    import door_reads
+
+    lops = sys.modules[__name__]
+    if fresh:
+        return door_reads.linear_children(identifier, relations=relations, lops=lops)
+    try:
+        return door_reads.children(identifier, relations=relations, lops=lops)
+    except bureau_read.ReadUnknown as held:
+        print(f"read-door: {identifier}'s children unknown ({held.reason}) — read from "
+              "Linear: a children read has no phase to skip", file=sys.stderr)
+        return door_reads.linear_children(identifier, relations=relations, lops=lops)
+
+
+#: The one flag the four children commands take: read Linear, not the door.
+CHILDREN_FRESH_FLAG = "--fresh"
+
+
+def _children_args(command: str, args: tuple) -> tuple[str, bool]:
+    """`(identifier, fresh)` off a children command's arguments: one card,
+    and `--fresh` before or after it. Anything else raises `LinearError`
+    before anything is read."""
+    flags = [a for a in args if str(a).startswith("--")]
+    unknown = [f for f in flags if f != CHILDREN_FRESH_FLAG]
+    if unknown:
+        raise LinearError(f"{command}: unknown flag(s) {unknown}")
+    cards = [a for a in args if not str(a).startswith("--")]
+    if len(cards) != 1:
+        raise LinearError(f"{command}: name one card, then {CHILDREN_FRESH_FLAG} "
+                          f"if the read checks this job's own creates (got {list(args)})")
+    return cards[0], CHILDREN_FRESH_FLAG in flags
+
+
+def cmd_children(*args: str) -> None:
+    """Print how many children the card has (`children_of`; `--fresh` reads
+    Linear)."""
+    identifier, fresh = _children_args("children", args)
+    print(len(children_of(identifier, fresh=fresh)))
 
 
 # ── The pass's read cache (DRE-3236, absorbing DRE-3175) ─────────────────────
@@ -5881,29 +5933,21 @@ def cmd_description(identifier: str) -> None:
     sys.stdout.write((found[0] if found else {}).get("description") or "")
 
 
-def cmd_child_descriptions(identifier: str) -> None:
+def cmd_child_descriptions(*args: str) -> None:
     """Print every child card's description, one after another.
 
     The plan run reads these to decide whether an epic is UI work (DRE-2720):
     a child carrying a `**Design:**` ref is EVIDENCE the epic builds screens,
-    where the plan's own prose is only a claim. Same degrade-quietly contract
-    as `description` — a childless epic or a body-less child prints nothing,
-    so the caller reads "no design refs" rather than the step erroring out.
+    where the plan's own prose is only a claim. A childless epic or a
+    body-less child prints nothing, so the caller reads "no design refs".
 
-    It reads Linear until DRE-9555 moves it onto the door's `children` read,
-    which serves each child whole, identifier included (DRE-9551). It stayed
-    on Linear under DRE-8898 because the door's node lists a card's children
-    by internal id.
+    The children are `children_of`'s, oldest first (DRE-9555), and `--fresh`
+    reads Linear. An epic Linear returns no card for is not childless: the
+    copy raises `LinearError` for it, so the step fails rather than read "no
+    design refs" off a card it could not read.
     """
-    data = gql(
-        """query($id: String!) {
-             issue(id: $id) { children { nodes { description } } }
-           }""",
-        {"id": identifier},
-    )
-    issue = data.get("issue") or {}
-    nodes = ((issue.get("children") or {}).get("nodes")) or []
-    for node in nodes:
+    identifier, fresh = _children_args("child-descriptions", args)
+    for node in children_of(identifier, fresh=fresh):
         body = (node or {}).get("description") or ""
         if body:
             sys.stdout.write(body.rstrip("\n") + "\n")
@@ -5933,7 +5977,7 @@ def child_json_records(nodes: list) -> list:
     return out
 
 
-def cmd_children_json(identifier: str) -> None:
+def cmd_children_json(*args: str) -> None:
     """Every child card as `{"identifier", "body", "labels", "parent", "state"}`
     records, as a JSON array.
 
@@ -5962,25 +6006,11 @@ def cmd_children_json(identifier: str) -> None:
     shape of every Done card. That send-back was the second of two, so the
     epic hit the bound and parked on a finding that was not a gap.
 
-    It reads Linear until DRE-9555 moves it onto the door's `children` read,
-    which serves each child whole, identifier included (DRE-9551). It stayed
-    on Linear under DRE-8898 because the door's node lists a card's children
-    by internal id.
+    The children are `children_of`'s, oldest first, read without their
+    relations: this prints no blocker (DRE-9555). `--fresh` reads Linear.
     """
-    data = gql(
-        """query($id: String!) {
-             issue(id: $id) { children { nodes {
-               identifier description
-               parent { identifier }
-               labels { nodes { name } }
-               state { name }
-             } } }
-           }""",
-        {"id": identifier},
-    )
-    issue = data.get("issue") or {}
-    nodes = ((issue.get("children") or {}).get("nodes")) or []
-    print(json.dumps(child_json_records(nodes)))
+    identifier, fresh = _children_args("children-json", args)
+    print(json.dumps(child_json_records(children_of(identifier, fresh=fresh))))
 
 
 def child_detail_records(nodes: list) -> list:
@@ -6023,7 +6053,7 @@ def child_detail_records(nodes: list) -> list:
     return sorted(out, key=lambda r: (r["created_at"], r["identifier"] or ""))
 
 
-def cmd_children_detail(identifier: str) -> None:
+def cmd_children_detail(*args: str) -> None:
     """Every child card as a full record, as a JSON array in creation order.
 
     `children-json` answers "which card is wrong" for the plan critics and
@@ -6032,26 +6062,12 @@ def cmd_children_detail(identifier: str) -> None:
     does it carry, and what formally blocks it — so it gets its own read rather
     than widening the critics' one with fields they never look at.
 
-    It reads Linear until DRE-9555 moves it onto the door's `children` read,
-    which serves each child whole, identifier included (DRE-9551). It stayed
-    on Linear under DRE-8898 because the door's node lists a card's children
-    by internal id.
+    The children are `children_of`'s with their relations — the one children
+    command that prints a blocker (DRE-9555). `--fresh` reads Linear.
     """
-    data = gql(
-        """query($id: String!) {
-             issue(id: $id) { children { nodes {
-               identifier title description createdAt
-               labels { nodes { name } }
-               inverseRelations(first: 50) { nodes {
-                 type issue { identifier }
-               } }
-             } } }
-           }""",
-        {"id": identifier},
-    )
-    issue = data.get("issue") or {}
-    nodes = ((issue.get("children") or {}).get("nodes")) or []
-    print(json.dumps(child_detail_records(nodes)))
+    identifier, fresh = _children_args("children-detail", args)
+    print(json.dumps(child_detail_records(
+        children_of(identifier, relations=True, fresh=fresh))))
 
 
 def cmd_epics_in_flight(*flags: str, states=None) -> None:

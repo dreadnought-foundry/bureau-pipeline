@@ -237,14 +237,18 @@ class TheReadSeamTest(unittest.TestCase):
         self.assertIn('"children-detail": cmd_children_detail', src)
 
     def test_it_asks_for_everything_the_gate_reads(self):
+        """The door's `children` read with relations (DRE-9555): each child a
+        `/cards` node, which carries every field the gate reads."""
+        import bureau_read
+
         src = open(os.path.join(SCRIPTS, "linear_ops.py")).read()
         body = re.search(
             r"^def cmd_children_detail\(.*?(?=^def )", src, re.S | re.M)
         self.assertIsNotNone(body, "cmd_children_detail must exist")
-        query = body.group(0)
-        for field in ("identifier", "title", "description", "createdAt",
-                      "labels", "inverseRelations"):
-            self.assertIn(field, query, field)
+        self.assertIn("relations=True", body.group(0))
+        for field in ("identifier", "title", "description", "createdAt", "labels"):
+            self.assertIn(field, bureau_read.CARD_FIELDS, field)
+        self.assertIn("inverseRelations", bureau_read.RELATION_FIELDS)
 
     def test_it_orders_by_creation_not_by_whatever_linear_returns(self):
         """`the last two children` is only meaningful against a stable order,

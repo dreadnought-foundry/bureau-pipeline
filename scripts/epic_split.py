@@ -598,12 +598,17 @@ def receipt_detail(parent: str, children: list, where: dict | None = None) -> st
 
 
 def read_children(linear_ops, parent: str) -> list:
-    """The parent's children exactly as `linear_ops.py children-detail` prints
-    them — the same read `check` is fed on stdin, so both commands judge the
-    same records."""
+    """The parent's children exactly as `linear_ops.py children-detail --fresh`
+    prints them — the same read `check` is fed on stdin, so both commands judge
+    the same records.
+
+    `--fresh` reads Linear, never the door's copy: the planner created these
+    children seconds ago, and the copy may not hold them yet. A child it
+    lacked would be left out of the receipt and never sent to be planned
+    (DRE-9555)."""
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        linear_ops.cmd_children_detail(parent)
+        linear_ops.cmd_children_detail("--fresh", parent)
     try:
         records = json.loads(buffer.getvalue() or "[]")
     except ValueError as e:

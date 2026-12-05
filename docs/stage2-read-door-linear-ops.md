@@ -137,10 +137,12 @@ children (one with children still reads Linear, because the door lists them by
 internal id). In the `publish` job only the `Plan artifact — announce` step
 sets the five, for its `linear_ops.py comment` pre-read. Sixty seconds, because
 the planner needs its card as it is now. The planner's reads that stay on
-Linear — an epic's children, issue history, the card-validation gate's read,
-the review re-dispatch's read, the fleet-wide reads, the initiative context,
-the allowance's rate-limit probe and the write path's reads — are listed on
-DRE-8903, each by its `linear-read:` caller.
+Linear — the card-validation gate's read, the review re-dispatch's read, the
+fleet-wide reads, the initiative context, the allowance's rate-limit probe and
+the write path's reads — are listed on DRE-8903, each by its `linear-read:`
+caller. An epic's children and its lane history moved onto the door under
+DRE-9555 (below), except where a step checks the children this job created:
+those reads pass `--fresh` and read Linear.
 
 ## The floor: a read sees every write it must see
 
@@ -303,11 +305,71 @@ one Linear request, the viewer query.
 | `get_issue(fresh=True)` | It is the DRE-2316 pre-write re-read, which must be live. |
 | `_clobbered_terminal_state` | It is the DRE-1877 history read-back of a write made seconds ago, and the door serves no history. |
 | `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. Since DRE-9310 `_comment_look` reads the thread and the viewer in its own body, never through `_fetch_thread` or the door's copy. |
-| `children`, `children-json`, `children-detail`, `child-descriptions` | Until DRE-9555 moves them onto the door's `children` read, which serves each child whole, identifier included (DRE-9551). DRE-8898 kept them here because the door's node lists a card's children by internal id. |
 | `find_open`, `find_open_prefix` | The door serves its fleet-wide search to the sweeps alone. |
 | `viewer_id` | Authorship is judged against this process's own key, and the door's viewer is the console's. |
 
 Each one's docstring says the same in one sentence.
+
+## The children commands and the lane history (DRE-9555)
+
+`children`, `child-descriptions`, `children-json` and `children-detail` read
+an epic's children through `children_of`: the door's `children` read at repo
+scope, archived children left out, else its Linear copy,
+`door_reads.linear_children`. Only `children-detail` asks for the children's
+relations, because it is the one that prints a blocker. The children come
+oldest `createdAt` first, then identifier, off the door and off the copy
+alike, so both print the same bytes for the same children. None of the four
+has a phase to skip, so a `linear-hold` reads the copy under one `read-door:`
+line, as `card_via_door` does. DRE-8898 kept them on Linear because the
+door's node listed a card's children by internal id; DRE-9302 serves them
+by identifier.
+
+**`--fresh`: a read that checks this job's own creates.** The door's
+`children` read takes an age bound (`CHILDREN_MAX_AGE`, 120 seconds) and no
+floor: `bureau_read.children` takes no `seen_after`, and the job's own-write
+record notes no create, so nothing it holds covers a new child.
+Its `as_of` trails real time, so a FRESH answer can predate a child created
+seconds earlier, and a gate reading it would see no children, or not all of
+them. Each command takes `--fresh`, before or after the card, which reads
+`door_reads.linear_children` and never the door; any other flag is refused
+before anything is read. In `plan.yml`'s `plan` job every step that reads the
+children after the planner wrote them passes it: the planner's own reads
+before it creates and its self-checks, `Validate created children`, the proof
+card, UI epic, re-check and routing-verdict gates, the three mechanical
+findings steps, the Green Light hand-off, the activation and the roll-up
+route's split check. The mechanical findings read fresh because their
+structural lines are not advice: `plan_seam_gate.py gate` turns them into a
+send-back whatever the critic wrote, so a child the copy lacked would bounce a
+sound plan, and two such rounds park the epic. The roll-up route's activation
+reads the children from Python, not from a step's text:
+`epic_split.read_children` calls `cmd_children_detail("--fresh", parent)`, the
+same read the split check before it takes, so a child the copy lacked is still
+named in the receipt and sent to be planned. Those reads cost Linear what they
+cost before this card. The critics' prompt reads, the turn ceilings, the
+route's opening count and the sweeps' reads stay on the door, where the saving
+is. A critic's prompt read is the model's input, not a gate: a list a minute
+behind can cost the critic's opinion of a card it did not see, and the
+critic's verdict is still the critic's. The ceilings and the opening count
+already read an unreadable count as unknown. The reads that stay on the door
+take `children_of`'s own `CHILDREN_MAX_AGE` (120 seconds), not the plan job's
+`BUREAU_READ_CARD_MAX_AGE` (60): none of them checks a write this job made.
+
+On the Linear copy `children` costs more than the one-field count it used to
+send: `linear_children` reads each child's whole node and its newest comment.
+It is still one request under 100 children, and it is the fallback, or a
+`--fresh` read — and with the plan job's post-create reads on `--fresh`, that
+is paid on every plan run, not only on a fallback.
+
+`child-descriptions` no longer prints nothing for an epic Linear returns no
+card for: the copy raises `LinearError` there, so the step fails rather than
+read "no design refs" off a card it could not read. A childless epic and a
+body-less child still print nothing.
+
+`lane_history` reads the door's `lane-history` read at repo scope, else
+`door_reads.linear_lane_history`, and hands its callers the same
+`{"createdAt", "toState"}` moves, newest first. A `linear-hold` is raised to
+the caller with Linear not asked; each caller already reads a history it
+could not read as unread, and decides nothing from it this pass.
 
 ## Readers outside `linear_ops` (DRE-8904)
 
