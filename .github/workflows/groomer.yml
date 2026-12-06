@@ -464,6 +464,10 @@ jobs:
             cat proposal.txt
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
+      # attempt's artifact instead of adding a second one with the same name.
+      # Without it a failed attempt's `groom-proposal` stays beside the
+      # retry's, and `lookup`, `routing`, `verify` and `post` may read it.
       - name: Keep the proposal
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -475,6 +479,7 @@ jobs:
             judgement-answer.txt
             verify-targets.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 30
 
       # THE RUN'S OWN DEATH-CAUSE RECEIPT (DRE-4340). 69 of the fleet's 1,310
@@ -1255,6 +1260,10 @@ jobs:
           fi
 
 
+      # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
+      # attempt's artifact instead of adding a second one with the same name.
+      # Groom Week run 47637369903 kept both, and its `week` job read the
+      # failed attempt's record as the run's own.
       - name: Keep the verified proposal
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1264,4 +1273,5 @@ jobs:
             proposal-verified.json
             proposal-verified.txt
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 30
