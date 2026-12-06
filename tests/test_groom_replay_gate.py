@@ -10,7 +10,9 @@ DRE-7971 writes and the verified proposal a replay leaves behind:
     steady on `main` (DRE-9503) fail? That case, `regressed`, fails the run —
     and so, failing closed (DRE-8741), does a case steady on `main` that the
     replay did not check, and a run that checked no case at all;
-  * `record-main` — the only writer of each case's `main` block.
+  * `record-main` — the only writer of each case's `main` block, which
+    writes nothing and exits 1 when the replay judged no case while a case
+    passes on `main` (DRE-9690).
 
 The failures this file holds shut: a change to the Cancel refusals in
 `groomer.py` not replayed; a new `groom_*` import nobody decided about; a case
@@ -20,7 +22,8 @@ pass (DRE-8741, bureau-pipeline #1362); a run that checked nothing exiting 0;
 the search a case was judged on changing a verdict; `record-main` touching any
 byte of a case but its `main` block; a case that passed on `main` one Sunday
 and not the one before holding a pull request (DRE-9503, bureau-pipeline
-#1532).
+#1532); `record-main` turning every case to `not judged` off a replay that
+judged nothing (DRE-9690, bureau-pipeline #1610).
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_groom_replay_gate.py -q
 """
@@ -905,15 +908,98 @@ def test_record_main_never_exits_1_even_on_a_regression(tmp_path, capsys):
     assert json.loads(path.read_text())["cases"][0]["main"]["passes"] is False
 
 
+#: A case the replay judges, beside one it does not — so the run checked a
+#: case and `record-main` writes (DRE-9690).
+JUDGED = ("c-judged", "DRE-109")
+
+
+def _judged_case():
+    return _case(*JUDGED, "off-planning", None)
+
+
 def test_record_main_on_an_unjudged_card_keeps_only_its_count(tmp_path):
-    cases = [_case("c-planning", "DRE-101", "off-planning", True)]
+    cases = [_case("c-planning", "DRE-101", "off-planning", True), _judged_case()]
     cases[0]["main"] = {"ended": "cancel", "at": "2026-10-18T15:00:00Z", "passes": True}
     path = _cases_file(tmp_path, cases)
-    proposal = _proposal(tmp_path, {"DRE-101": "excluded"})
+    proposal = _proposal(tmp_path, {"DRE-101": "excluded", JUDGED[1]: "cancel"})
     assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
                       "--cases", str(path)]) == 0
     assert json.loads(path.read_text())["cases"][0]["main"] == {
         "ended": "excluded", "at": AT, "passes": None, "passes_in_a_row": 1}
+
+
+# --------------------------------------------------------------------------
+# record-main fails closed when the replay judged nothing (DRE-9690)
+# --------------------------------------------------------------------------
+# bureau-pipeline #1610: a stale artifact judged none of the 20 cases, and
+# record-main wrote every case `not judged`, exited 0, and the build emptied
+# the gate set from 13 cards to 0.
+NOTHING_JUDGED = [
+    ({"DRE-101": "not-verified", "DRE-102": "not-verified", "DRE-103": "excluded"}, ()),
+    ({}, ()),
+    ({"DRE-101": "planning", "DRE-102": "planning", "DRE-103": "planning"},
+     ("DRE-101", "DRE-102", "DRE-103")),
+]
+
+
+@pytest.mark.parametrize("in_a_row", [1, 2], ids=["not-yet-steady", "steady"])
+@pytest.mark.parametrize("ends,no_record", NOTHING_JUDGED,
+                         ids=["every-leg-unverified-or-excluded", "empty-proposal",
+                              "no-record-at-all"])
+def test_record_main_writes_nothing_when_no_case_was_judged_and_one_passes_on_main(
+        ends, no_record, in_a_row, tmp_path, capsys, monkeypatch):
+    out = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=in_a_row),
+             _case("c-cancel", "DRE-102", "off-cancel", False),
+             _case("c-none", "DRE-103", "off-planning", None)]
+    path = _cases_file(tmp_path, cases)
+    original = path.read_bytes()
+    proposal = _proposal(tmp_path, ends, no_record=no_record,
+                         reasons={"DRE-101": gva.STEP_FAILED})
+
+    code = gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
+                      "--cases", str(path)])
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 1, lines
+    assert path.read_bytes() == original
+    assert lines[-2] == f"{TAG} 3 cases — 0 pass, 0 fail, 3 not judged, 0 regressed"
+    assert lines[-1] == (f"{TAG} failed closed — no case was checked: the replay "
+                         "judged none of the 3 cases")
+    assert not out.exists() or "count=" not in out.read_text()
+
+
+def test_record_main_writes_when_no_case_was_judged_and_none_passes_on_main(
+        tmp_path, capsys):
+    """The first Sundays: nothing on `main` to lose, so `not judged` is
+    written as it was — and said on the count line."""
+    cases = [_case("c-cancel", "DRE-102", "off-cancel", False),
+             _case("c-none", "DRE-103", "off-planning", None)]
+    path = _cases_file(tmp_path, cases)
+    proposal = _proposal(tmp_path, {"DRE-102": "not-verified"},
+                         reasons={"DRE-102": gva.STEP_FAILED})
+    assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
+                      "--cases", str(path)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1] == f"{TAG} 2 cases — 0 pass, 0 fail, 2 not judged, 0 regressed"
+    assert [c["main"]["passes"] for c in json.loads(path.read_text())["cases"]] == [
+        None, None]
+
+
+def test_record_main_hands_its_count_line_to_the_workflow(tmp_path, capsys, monkeypatch):
+    """The week's pull request body carries it (`steps.results.outputs.count`)."""
+    out = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    cases = [_case("c-planning", "DRE-101", "off-planning", True), _judged_case()]
+    path = _cases_file(tmp_path, cases)
+    proposal = _proposal(tmp_path, {"DRE-101": "not-verified", JUDGED[1]: "cancel"},
+                         reasons={"DRE-101": gva.STEP_FAILED})
+    assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
+                      "--cases", str(path)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    count = f"{TAG} 2 cases — 1 pass, 0 fail, 1 not judged, 0 regressed"
+    assert lines[-1] == count
+    assert out.read_text(encoding="utf-8") == f"count={count}\n"
 
 
 # --------------------------------------------------------------------------
@@ -942,9 +1028,10 @@ def test_a_block_s_own_count_is_read_as_written():
     ("not-verified", None, 1),
 ], ids=["passes", "fails", "excluded", "unverified"])
 def test_record_main_counts_the_passes_in_a_row(where, passes, count, tmp_path):
-    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=1)]
+    cases = [_case("c-planning", "DRE-101", "off-planning", True, in_a_row=1),
+             _judged_case()]
     path = _cases_file(tmp_path, cases)
-    proposal = _proposal(tmp_path, {"DRE-101": where},
+    proposal = _proposal(tmp_path, {"DRE-101": where, JUDGED[1]: "cancel"},
                          reasons={"DRE-101": gva.STEP_FAILED})
     assert gate.main(["record-main", "--proposal", str(proposal), "--at", AT,
                       "--cases", str(path)]) == 0
@@ -973,7 +1060,8 @@ SAME_WEEK = "2026-11-04T18:00:00Z"
 
 
 def _record_main(tmp_path, path, ended: dict, at: str) -> dict:
-    proposal = _proposal(tmp_path, ended, reasons={"DRE-101": gva.STEP_FAILED})
+    proposal = _proposal(tmp_path, {**ended, JUDGED[1]: "cancel"},
+                         reasons={"DRE-101": gva.STEP_FAILED})
     assert gate.main(["record-main", "--proposal", str(proposal), "--at", at,
                       "--cases", str(path)]) == 0
     return json.loads(path.read_text())["cases"][0]["main"]
@@ -1006,7 +1094,7 @@ def test_a_second_reading_in_the_week_still_fails_or_keeps(where, passes, count,
                                                            tmp_path):
     """A fail is new information even inside a week; not judged keeps."""
     path = _cases_file(tmp_path, [_case("c-planning", "DRE-101", "off-planning", True,
-                                        in_a_row=2)])
+                                        in_a_row=2), _judged_case()])
     assert _record_main(tmp_path, path, {"DRE-101": "cancel"}, AT)["passes_in_a_row"] == 3
     assert _record_main(tmp_path, path, {"DRE-101": where}, SAME_WEEK) == {
         "ended": where, "at": SAME_WEEK, "passes": passes, "passes_in_a_row": count}

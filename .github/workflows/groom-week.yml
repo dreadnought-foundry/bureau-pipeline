@@ -57,7 +57,12 @@
 #        what records every case's result on `main`, the seed's included.
 #   Q5 — a crash before the score posts leaves nothing written; after it and
 #        before the pull request, the score stands and the branch, if pushed,
-#        is reused by the next run. A dispatch re-runs the week.
+#        is reused by the next run. A dispatch re-runs the week. A replay that
+#        judged no case while a case passes on `main` makes `record-main`
+#        exit 1, and `build` refuses to empty a non-empty gate set (DRE-9690):
+#        either stops the step, so the score stands and nothing else is
+#        written — the run goes red rather than recording a week nothing
+#        answered.
 #
 # docs/groom-week.md says what it writes where; tests/test_groom_week_wiring.py
 # pins this file.
@@ -187,11 +192,15 @@ jobs:
           PY
 
       # The three commands, in order. A score that did not post stops the
-      # run before anything else is written (Q5). The read door's settings
+      # run before anything else is written (Q5), and so does a
+      # `record-main` or a `build` that refused (DRE-9690). `record-main`
+      # writes its count line to this step's outputs as `count`, for the
+      # pull request body. The read door's settings
       # are the Groom step's, as DRE-7821 handed them to `propose` — the
       # address, the audience and the ref, never the mode — and the same ones
       # serve `build`'s read of the console's removals.
       - name: Score the week, record main, build the cases
+        id: results
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           GROOM_PROPOSAL_CARD: ${{ vars.GROOM_PROPOSAL_CARD }}
@@ -229,11 +238,15 @@ jobs:
       # looked for before one is created — updated, never duplicated. Only
       # `tests/fixtures/groom-replay-cases/` is staged: test paths, so the TDD
       # check asks nothing of the commit, and no verify-step path, so the
-      # replay gate's `reach` is false for it.
+      # replay gate's `reach` is false for it. The body says what was
+      # judged on main — `record-main`'s count line, or that it did not run
+      # and why — and the gate set's size against main's (DRE-9690).
       - name: Open or update the week's pull request
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           WEEK_END: ${{ steps.week.outputs.end }}
+          RECORD_COUNT: ${{ steps.results.outputs.count }}
+          REPLAY_RESULT: ${{ needs.replay-main.result }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain -- tests/fixtures/groom-replay-cases/)" ]; then
@@ -251,6 +264,7 @@ jobs:
           import sys
 
           PATH = "tests/fixtures/groom-replay-cases/cases.json"
+          GATE = "tests/fixtures/groom-replay-cases/gate-set.json"
 
 
           def cases(text):
@@ -265,17 +279,43 @@ jobs:
               return text.replace("|", "\\|")
 
 
+          def gate_cards(text):
+              """The distinct cards a gate set holds, None when unreadable."""
+              try:
+                  rows = json.loads(text)["outcomes"]["now"]
+                  return len({r["identifier"] for r in rows
+                              if isinstance(r, dict) and r.get("identifier")})
+              except (ValueError, KeyError, TypeError):
+                  return None
+
+
+          def cards(n):
+              return f"{n} card{'' if n == 1 else 's'}"
+
+
           def result(main):
               main = main or {}
               passes = {True: "pass", False: "fail"}.get(main.get("passes"), "not judged")
               return f"{main.get('ended') or 'none'}, {passes}"
 
 
-          shown = subprocess.run(["git", "show", f"HEAD:{PATH}"],
-                                 capture_output=True, text=True)
-          before = cases(shown.stdout) if shown.returncode == 0 else {}
-          with open(PATH, encoding="utf-8") as fh:
-              after = cases(fh.read())
+          def on_main(path):
+              shown = subprocess.run(["git", "show", f"HEAD:{path}"],
+                                     capture_output=True, text=True)
+              return shown.stdout if shown.returncode == 0 else ""
+
+
+          def now(path):
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      return fh.read()
+              except OSError:
+                  return ""
+
+
+          before = cases(on_main(PATH))
+          after = cases(now(PATH))
+          gate_before, gate_after = gate_cards(on_main(GATE)), gate_cards(now(GATE))
           new = [c for key, c in after.items() if key not in before]
           recorded = [c for key, c in after.items() if key in before
                       and (c.get("main") or {}) != (before[key].get("main") or {})]
@@ -289,7 +329,32 @@ jobs:
                    f"(DRE-7975): {len(new)} new, {len(recorded)} recorded on main. "
                    "Only `tests/fixtures/groom-replay-cases/` changes, so the "
                    "replay gate's `reach` is false for this pull request.", "",
-                   "## New cases", ""]
+                   "## Judged on main", ""]
+          # What record-main said, never a guess: no count line is said as
+          # such, with the replay's own result (DRE-9690).
+          count = " ".join(os.environ.get("RECORD_COUNT", "").split())
+          if count:
+              lines.append(f"`{count}`")
+          else:
+              replay = os.environ.get("REPLAY_RESULT") or "unknown"
+              lines.append("No case was judged on main this week: the replay of "
+                           f"main ended `{replay}`, so `record-main` did not run.")
+          lines.append("")
+          if gate_before is None and gate_after is None:
+              lines.append("The gate set's size could not be read, on main or now.")
+          elif gate_before is None:
+              lines.append("The gate set's size on main could not be read; it holds "
+                           f"{cards(gate_after)} now.")
+          elif gate_after is None:
+              lines.append("The gate set's size now could not be read; it holds "
+                           f"{cards(gate_before)} on main.")
+          elif gate_after < gate_before:
+              lines.append(f"The gate set shrinks from {cards(gate_before)} "
+                           f"to {gate_after}.")
+          else:
+              lines.append(f"The gate set holds {cards(gate_after)} "
+                           f"({gate_before} on main).")
+          lines += ["", "## New cases", ""]
           if new:
               lines += ["| case | card | expect | reason |", "| --- | --- | --- | --- |"]
               lines += [f"| {cell(c.get('case'))} | {cell(c.get('card'))} | "
