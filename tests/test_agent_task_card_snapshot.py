@@ -771,4 +771,6 @@ def test_the_in_progress_step_succeeds_and_posts_the_start_receipt(tmp_path, lan
 def test_the_escalation_tells_the_agent_the_ceo_moves_it_back_to_in_progress():
     text = WORKFLOW.read_text()
     assert text.count("back to Todo to proceed") == 0
-    assert text.count("back to In Progress to proceed") == 3
+    # DRE-9629: the build prompt is held once — `Implement card` writes it
+    # out and both rate-limit retries alias it — so the phrase appears once.
+    assert text.count("back to In Progress to proceed") == 1

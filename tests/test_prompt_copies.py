@@ -239,9 +239,10 @@ class TestCheck:
             per_file[workflow] = per_file.get(workflow, 0) + 1
         # The counts this card re-measured on 2026-12-05. The sibling cards
         # that write the aliases (DRE-9629, DRE-9630) bring these to zero and
-        # change this test in the pull request that does it.
-        assert per_file == {"agent-task.yml": 2, "proof-task.yml": 2,
-                            "verify.yml": 1, "plan.yml": 4}
+        # change this test in the pull request that does it. DRE-9629 has:
+        # the build, proof and verifier retries alias their first step's
+        # prompt, so only plan.yml's four copies are left.
+        assert per_file == {"plan.yml": 4}
 
 
 class TestCompare:
