@@ -2580,10 +2580,12 @@ jobs:
             --model ${{ steps.plan_cap.outputs.model }}
             ${{ steps.plan_cap.outputs.effort_arg }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          # THE PROMPT IS HELD ONCE (DRE-9630): this is the `Plan epic`
-          # step's prompt, by alias. The alias holds the two identical —
-          # edit the prompt in that step. Only the prompt is aliased (Actions accepts no
-          # merge keys), and the model and turns above are this step's own.
+          # THE PROMPT IS HELD ONCE (DRE-9630): the step
+          # `Plan epic`
+          # writes it out as `prompt: &plan_prompt |` and this step says
+          # `prompt: *plan_prompt`, so edit the prompt in that step. Only
+          # the prompt is aliased (Actions accepts no merge keys); the
+          # model and turns above are this step's own.
           prompt: *plan_prompt
 
       - name: Plan epic — finished?
@@ -3418,10 +3420,12 @@ jobs:
             --model ${{ steps.replan_cap.outputs.model }}
             ${{ steps.replan_cap.outputs.effort_arg }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          # THE PROMPT IS HELD ONCE (DRE-9630): this is the `Re-plan after send-back`
-          # step's prompt, by alias. The alias holds the two identical —
-          # edit the prompt in that step. Only the prompt is aliased (Actions accepts no
-          # merge keys), and the model and turns above are this step's own.
+          # THE PROMPT IS HELD ONCE (DRE-9630): the step
+          # `Re-plan after send-back`
+          # writes it out as `prompt: &replan_prompt |` and this step says
+          # `prompt: *replan_prompt`, so edit the prompt in that step. Only
+          # the prompt is aliased (Actions accepts no merge keys); the
+          # model and turns above are this step's own.
           prompt: *replan_prompt
 
       - name: Re-plan after send-back — finished?
@@ -5052,10 +5056,12 @@ jobs:
             --model ${{ steps.postreplan_cap.outputs.model }}
             ${{ steps.postreplan_cap.outputs.effort_arg }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          # THE PROMPT IS HELD ONCE (DRE-9630): this is the `Re-plan after the second critic sent it back`
-          # step's prompt, by alias. The alias holds the two identical —
-          # edit the prompt in that step. Only the prompt is aliased (Actions accepts no
-          # merge keys), and the model and turns above are this step's own.
+          # THE PROMPT IS HELD ONCE (DRE-9630): the step
+          # `Re-plan after the second critic sent it back`
+          # writes it out as `prompt: &postreplan_prompt |` and this step says
+          # `prompt: *postreplan_prompt`, so edit the prompt in that step. Only
+          # the prompt is aliased (Actions accepts no merge keys); the
+          # model and turns above are this step's own.
           prompt: *postreplan_prompt
 
       - name: Re-plan after the second critic sent it back — finished?
@@ -5889,10 +5895,12 @@ jobs:
             --model ${{ steps.rollup_cap.outputs.model }}
             ${{ steps.rollup_cap.outputs.effort_arg }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          # THE PROMPT IS HELD ONCE (DRE-9630): this is the `Roll-up route — split into child epics`
-          # step's prompt, by alias. The alias holds the two identical —
-          # edit the prompt in that step. Only the prompt is aliased (Actions accepts no
-          # merge keys), and the model and turns above are this step's own.
+          # THE PROMPT IS HELD ONCE (DRE-9630): the step
+          # `Roll-up route — split into child epics`
+          # writes it out as `prompt: &rollup_prompt |` and this step says
+          # `prompt: *rollup_prompt`, so edit the prompt in that step. Only
+          # the prompt is aliased (Actions accepts no merge keys); the
+          # model and turns above are this step's own.
           prompt: *rollup_prompt
 
       - name: Roll-up route — split into child epics — finished?
