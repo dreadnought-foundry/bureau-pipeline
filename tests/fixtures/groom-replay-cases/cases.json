@@ -18,7 +18,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -39,7 +39,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -60,9 +60,9 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -81,7 +81,7 @@
       "repo": "portico",
       "main": {
         "ended": "excluded",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -102,9 +102,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -123,9 +123,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -144,9 +144,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -165,9 +165,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -186,9 +186,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -207,9 +207,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -228,9 +228,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -249,9 +249,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -270,9 +270,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -291,9 +291,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -311,8 +311,8 @@
       "title": "[EPIC] portico: Source list rebuild, part 4b — the viewer, …",
       "repo": "portico",
       "main": {
-        "ended": "excluded",
-        "at": "2026-11-29T10:15:27Z",
+        "ended": "not-verified",
+        "at": "2026-12-06T10:14:30Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -333,7 +333,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -354,7 +354,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -374,10 +374,10 @@
       "title": "qa-review posts a STALE verdict with no @sha when Resolve P…",
       "repo": "bureau-pipeline",
       "main": {
-        "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
-        "passes": true,
-        "passes_in_a_row": 1
+        "ended": "planning",
+        "at": "2026-12-06T10:14:30Z",
+        "passes": false,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -396,9 +396,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     },
     {
@@ -417,9 +417,9 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "cancel",
-        "at": "2026-11-29T10:15:27Z",
+        "at": "2026-12-06T10:14:30Z",
         "passes": true,
-        "passes_in_a_row": 3
+        "passes_in_a_row": 4
       }
     }
   ]
