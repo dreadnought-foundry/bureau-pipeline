@@ -50,7 +50,8 @@ EXPECTED_PROMPT_FILES = {
     # 6 → 7 with DRE-3041: the pre-approval critic reads the one-off exit.
     # 8 → 12 with DRE-3970: the four planner steps' re-runs on the next rung.
     # 12 → 13 with DRE-5376: the planner's revision of a sent-back one-off.
-    "plan.yml": 13,
+    # 13 → 9 with DRE-9630: the four next-rung twins became aliases of their first step's prompt.
+    "plan.yml": 9,
     # DRE-5924: the proof run's agent step and its two rate-limit retries.
     # One since DRE-9629: the retries alias the first step's prompt
     # (`prompt: *proof_prompt`), so it is written out once.
