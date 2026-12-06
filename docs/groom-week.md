@@ -43,9 +43,24 @@ Three jobs:
      thread alone, saying so, when the door does not answer.
    - **the results on `main`** — only when `replay-main` succeeded: the run's
      `groom-proposal-verified` artifact goes to `groom_replay_gate.py
-     record-main`, which rewrites each case's `main` block in `cases.json`.
-     When the replay failed, the log says `groom-replay-gate: main replay did
-     not finish — results not recorded` and nothing is recorded.
+     record-main`, which rewrites each case's `main` block in `cases.json`
+     and prints one line per case, then its count line:
+     `groom-replay-gate: <n> cases — <p> pass, <f> fail, <x> not judged,
+     <r> regressed`. When the replay failed, the log says `groom-replay-gate:
+     main replay did not finish — results not recorded` and nothing is
+     recorded.
+
+     **`record-main` fails closed when nothing was judged (DRE-9690).** When
+     the replay judged no case, and at least one case's `main` block already
+     says `passes: true`, `record-main` writes nothing, prints
+     `groom-replay-gate: failed closed — no case was checked: the replay
+     judged none of the <n> cases` after its count line, and exits 1. The
+     step stops there: the scorecard has posted, but `build` never runs and
+     no pull request is opened, so the run goes red instead of recording a
+     week nothing answered. bureau-pipeline #1610 is why — a stale artifact
+     judged none of 20 cases, `record-main` wrote all 20 `not judged`, and
+     the build emptied the gate set. When no case passes on `main` yet there
+     is nothing to lose, and the `not judged` blocks are written.
    - **the new cases** — `groom_replay_cases.py build` adds the week's
      recorded removals to `cases.json` and rewrites `replay-set.json` and
      `gate-set.json` from the `main` blocks just recorded.
@@ -66,12 +81,31 @@ Three jobs:
      Sunday is a reading, not an answer — bureau-pipeline #1532 sat red on
      DRE-3701, whose verdict flips between Cancel and Planning, because a
      single Sunday's Cancel made it a merge gate.
+
+     **`build` will not empty a gate set (DRE-9690).** When `gate-set.json`
+     holds at least one card and this build's would hold none, `build`
+     writes none of its three files, prints `groom-replay-cases: refused —
+     this build would empty gate-set.json: <n> cards on file, 0 after the
+     build; nothing written`, and exits 1, which stops the step before the
+     pull request. An empty gate set stops the replay gate without a word —
+     its `reach` reports `cards=0` and the gate's jobs skip, which the merge
+     gate counts green. A gate set that is missing, empty or cannot be read
+     may be written empty. Emptying it on purpose is a person's edit to the
+     file, in a pull request of its own.
    - **the pull request** — when any file under
      `tests/fixtures/groom-replay-cases/` changed, one pull request to `main`
      from `agent/groom-week-<week_end>`, titled `groom-week: replay cases for the
-     week ending <week_end> — <k> new, <n> recorded on main`. Its body lists
-     each new case with its card, `expect` and reason, and each case whose
-     result on `main` changed.
+     week ending <week_end> — <k> new, <n> recorded on main`. Its body opens
+     with **Judged on main**: `record-main`'s count line, handed over as the
+     step's `count` output, so a reviewer can tell "checked, and the answer
+     moved" from "nothing answered". When `record-main` did not run, the
+     body says `No case was judged on main this week: the replay of main
+     ended <result>, so record-main did not run.` — never an empty section.
+     Under it, one sentence on the gate set: `The gate set shrinks from <m>
+     cards to <n>.` when it gets smaller, `The gate set holds <n> cards (<m>
+     on main).` otherwise, and which side could not be read when one cannot.
+     Then the body lists each new case with its card, `expect` and reason,
+     and each case whose result on `main` changed.
 
 So it writes in three places: one comment on the standing groom card, one
 branch, and one pull request. Nothing is pushed to `main` — the replay set
