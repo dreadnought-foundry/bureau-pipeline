@@ -17,9 +17,9 @@
       "title": "Extend name_implies_undeclared to the modifier catalog",
       "repo": "atlas",
       "main": {
-        "ended": "not-verified",
+        "ended": "planning",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
+        "passes": false,
         "passes_in_a_row": 0
       }
     },
@@ -38,9 +38,9 @@
       "title": "MenuCalc serves soft-deleted ingredients into live recipes",
       "repo": "atlas",
       "main": {
-        "ended": "not-verified",
+        "ended": "planning",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
+        "passes": false,
         "passes_in_a_row": 0
       }
     },
@@ -59,10 +59,10 @@
       "title": "The harness's gate-paths scenario hangs to its 70-minute de…",
       "repo": "bureau-pipeline",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -101,10 +101,10 @@
       "title": "The runner fail-back moves the workflows but not the jobs a…",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -122,10 +122,10 @@
       "title": "A build on the mini LIGHT tier was SIGKILLed twice at ~34 m…",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -143,10 +143,10 @@
       "title": "portico: DRE-5400's proof record carries the ship.sh --veri…",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -164,10 +164,10 @@
       "title": "portico: DRE-5400's proof record carries the step-4 moderat…",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -185,10 +185,10 @@
       "title": "The console release row follows the NEWEST train run, so a …",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -206,10 +206,10 @@
       "title": "Every card read drags 3.3 KB of Linear description per row …",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -227,10 +227,10 @@
       "title": "agent-bureau's console, website and relay write their Linea…",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -248,10 +248,10 @@
       "title": "Capacity folds into the KPI tiles — one header carrying bot…",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -269,10 +269,10 @@
       "title": "Every new project is born on the release train — its first …",
       "repo": "agent-bureau",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -290,10 +290,10 @@
       "title": "Every new company gets its Portico share when its first pro…",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -374,10 +374,10 @@
       "title": "qa-review posts a STALE verdict with no @sha when Resolve P…",
       "repo": "bureau-pipeline",
       "main": {
-        "ended": "not-verified",
+        "ended": "planning",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 1
+        "passes": false,
+        "passes_in_a_row": 0
       }
     },
     {
@@ -395,10 +395,10 @@
       "title": "Flip the portal CSP from Report-Only to enforcing — author …",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     },
     {
@@ -416,10 +416,10 @@
       "title": "bureau-pipeline: groom_replay.py turns a stored groom proposal into a run's input and reports where each card ended",
       "repo": "bureau-pipeline",
       "main": {
-        "ended": "not-verified",
+        "ended": "cancel",
         "at": "2026-12-06T10:14:30Z",
-        "passes": null,
-        "passes_in_a_row": 3
+        "passes": true,
+        "passes_in_a_row": 4
       }
     }
   ]
