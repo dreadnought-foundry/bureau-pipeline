@@ -114,23 +114,40 @@ names that read itself, through `note_fallback` with `reason=linear-hold`,
 before its first request (DRE-9565): a copy read with no line before it is
 a silent copy read.
 
-## Asked once more before the fallback (DRE-9250)
+## Asked once more before the fallback (DRE-9250, DRE-9448)
 
 An answer a few seconds behind, or one 401, is asked once more before the read
 falls back: `stale` on `board`, `cards`, `dependents` and `workflow_states`
 after the overage plus `ASK_AGAIN_SLACK_SECONDS`, capped at
 `ASK_AGAIN_MAX_WAIT_SECONDS` (the slack alone for the door's own UNKNOWN); a
 401 on those reads that is not a `scope=fleet` refusal, at once; and, in
-`linear_ops.card_via_door`, an answer older than the card's floor. At most one
-second ask per read and `ASK_AGAIN_LIMIT` per process; never a skip, and never
-in mode `off` or `shadow`. Each prints one line, and a second answer that
-still fails falls back exactly as before, in one `read-fallback:` line with
-the first answer's reason:
+`linear_ops.card_via_door`, an answer older than the card's floor — re-asked
+after each answer's gap plus the slack, each wait capped at
+`ASK_AGAIN_MAX_WAIT_SECONDS`, until an answer reaches the floor or the job's
+budget is spent (DRE-9448). One second ask per read however many times the
+door is asked, and `ASK_AGAIN_LIMIT` per process; never a skip, and never in
+mode `off` or `shadow`. Each prints one line, `<s>` the first answer's gap and
+`<w>` the read's total wait, and a read that still fails falls back exactly as
+before, in one `read-fallback:` line with the first answer's reason:
 
     read-door: asked again read=<read> reason=<reason> trailing <s>s after <w>s — <served|fell back>
 
 A `refused` line ends ` first="HTTP 401 <body>"`, the first 80 characters of
 the first 401's body (`ask_again`; `docs/stage2-read-door-linear-ops.md`).
+
+Every wait, served or fell back, `stale` or `older-than-needed`, counts
+against one budget for the whole GitHub Actions job,
+`ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90 s): a job runs a process per step, so
+the waits are recorded in `$RUNNER_TEMP/read-door-waits.jsonl`
+(`ASK_AGAIN_WAITS_FILE`), one line per wait written before it starts, which
+every step of the job shares and GitHub empties per job — kept in memory off
+a runner. Before each wait the client sums the record and waits at most what
+is left; with nothing left a second ask that would wait is not made — no
+wait, no `asked again` line, no count against `ASK_AGAIN_LIMIT` — and the
+read falls back at once. A record that cannot be read or written is named
+once, and the process makes no second ask that waits; `refused` waits
+nothing and is still asked. A read the door served counts once in `served()`
+however many times it was asked.
 
 ## The one UNKNOWN that is not a fallback
 
@@ -331,11 +348,23 @@ PULL_REQUEST_REASON = "pull-request"
 #: The second ask (DRE-9250): an answer a few seconds behind, or one 401, is
 #: asked once more before the read falls back. The wait is how far the first
 #: answer trailed, in whole seconds, plus the slack, never more than the cap;
-#: a 401 is asked again at once. At most one second ask per read, and at most
-#: `ASK_AGAIN_LIMIT` per process. `linear_ops.card_via_door` reads these too.
+#: a 401 is asked again at once. An answer older than the card's floor
+#: (DRE-9448) is re-asked after each answer's own gap plus the slack, each
+#: wait at most the cap, until an answer reaches the floor or the job's
+#: budget is spent. One second ask per read however many times the door is
+#: asked, and at most `ASK_AGAIN_LIMIT` per process. Every wait, served or
+#: not, of every step of a GitHub Actions job counts against
+#: `ASK_AGAIN_JOB_MAX_WAIT_SECONDS`, kept in `$RUNNER_TEMP/` +
+#: `ASK_AGAIN_WAITS_FILE` (one `{"seconds": n, ...}` line per wait, written
+#: before it starts; in the process's memory off a runner). 90 covers the
+#: largest gap on record, 79 s, plus the slack and one more ask, and is at
+#: most half the shortest `timeout-minutes` of any job (5). No single wait
+#: is longer than the cap. `linear_ops.card_via_door` reads these too.
 ASK_AGAIN_SLACK_SECONDS = 2
 ASK_AGAIN_MAX_WAIT_SECONDS = 10
 ASK_AGAIN_LIMIT = 3
+ASK_AGAIN_JOB_MAX_WAIT_SECONDS = 90
+ASK_AGAIN_WAITS_FILE = "read-door-waits.jsonl"
 #: The line every second ask prints, once, after its answer:
 #: `read-door: asked again read=<read> reason=<reason> trailing <s>s after
 #: <w>s — <served|fell back>`, and for `refused` ` first="HTTP 401 <body>"`.
@@ -465,6 +494,8 @@ def reset_for_tests() -> None:
         asked_again=0,  # second asks this process (DRE-9250)
         read_asked=False,  # the read in hand has had its second ask
         second_ask=None,  # the first answer's reason while a second ask is out
+        waits=[],  # this process's waits, off a runner (DRE-9448)
+        waits_broken=False,  # the job's wait record could not be read or written
     )
 
 
@@ -570,13 +601,100 @@ def _wait(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def may_ask_again() -> bool:
+#: What `ask_again` returns when its first wait could not be made — the job's
+#: budget is spent, or its record cannot be written: no second ask was made,
+#: and the caller falls back exactly as it would have with none (DRE-9448).
+NOT_ASKED = object()
+
+
+def _waits_path() -> str | None:
+    """The job's wait record, or None off a runner (`RUNNER_TEMP` unset)."""
+    temp = os.environ.get("RUNNER_TEMP") or ""
+    return os.path.join(temp, ASK_AGAIN_WAITS_FILE) if temp else None
+
+
+def _waits_broken(path: str, what: str, exc) -> None:
+    """The record cannot be read or written: named once, and from now on
+    this process makes no second ask that would wait."""
+    if not _state["waits_broken"]:
+        _say(f"read-door: could not {what} {path} ({exc}) — this process makes no "
+             "second ask that waits")
+    _state["waits_broken"] = True
+
+
+def _waited_in_job() -> float | None:
+    """The seconds this job has waited for second asks so far, from its
+    record — this process's own off a runner — or None when the record
+    cannot be read."""
+    if _state["waits_broken"]:
+        return None
+    path = _waits_path()
+    if path is None:
+        return float(sum(_state["waits"]))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return 0.0
+    except (OSError, UnicodeDecodeError) as exc:
+        _waits_broken(path, "read", exc)
+        return None
+    total = 0.0
+    for line in text.splitlines():
+        try:
+            seconds = json.loads(line)["seconds"]
+        except (ValueError, TypeError, KeyError):
+            seconds = None
+        if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds) or seconds < 0):
+            _waits_broken(path, "read", f"a line reads {line[:80]!r}")
+            return None
+        total += seconds
+    return total
+
+
+def _wait_left() -> int:
+    """Whole seconds left of the job's `ASK_AGAIN_JOB_MAX_WAIT_SECONDS`; 0
+    when the record cannot be read."""
+    spent = _waited_in_job()
+    if spent is None:
+        return 0
+    return max(0, math.floor(ASK_AGAIN_JOB_MAX_WAIT_SECONDS - spent))
+
+
+def _book_wait(seconds: int, read: str, reason: str) -> int:
+    """The wait about to be made, recorded before it starts: `seconds`, cut
+    to what is left of the job's budget, or 0 — make no wait — when nothing
+    is left or the record cannot be written."""
+    seconds = min(seconds, _wait_left())
+    if seconds <= 0:
+        return 0
+    path = _waits_path()
+    if path is None:
+        _state["waits"].append(seconds)
+        return seconds
+    line = {"seconds": seconds, "read": read, "reason": reason,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except OSError as exc:
+        _waits_broken(path, "write", exc)
+        return 0
+    return seconds
+
+
+def may_ask_again(*, waits: bool = False) -> bool:
     """May the read in hand be asked once more (DRE-9250)? Mode `on` only,
     with the door still in use, not during a second ask, not twice for one
-    read, and not past `ASK_AGAIN_LIMIT` second asks this process."""
+    read, and not past `ASK_AGAIN_LIMIT` second asks this process. A second
+    ask that `waits` — `stale`, `older-than-needed` — also needs some of the
+    job's `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` left, and a record that can be
+    read (DRE-9448)."""
     return (mode() == "on" and _state["disabled"] is None
             and _state["second_ask"] is None and not _state["read_asked"]
-            and _state["asked_again"] < ASK_AGAIN_LIMIT)
+            and _state["asked_again"] < ASK_AGAIN_LIMIT
+            and (not waits or _wait_left() > 0))
 
 
 def _first_words(body: bytes) -> str:
@@ -587,8 +705,16 @@ def _first_words(body: bytes) -> str:
                    else ch for ch in text)
 
 
+def _wait_for(trailing: float | None) -> int:
+    """One wait for an answer `trailing` seconds behind: that, rounded up to
+    whole seconds, plus `ASK_AGAIN_SLACK_SECONDS`, never more than
+    `ASK_AGAIN_MAX_WAIT_SECONDS`."""
+    behind = max(0, math.ceil(trailing)) if trailing else 0
+    return min(behind + ASK_AGAIN_SLACK_SECONDS, ASK_AGAIN_MAX_WAIT_SECONDS)
+
+
 def ask_again(read: str, reason: str, trailing: float | None, ask, *,
-              first: str | None = None, superseded: str | None = None):
+              first: str | None = None, superseded: str | None = None, behind=None):
     """The read's one second ask (DRE-9250): wait, call `ask()`, say one line.
 
     The caller has checked `may_ask_again()`. `ask()` returns `(value,
@@ -597,38 +723,65 @@ def ask_again(read: str, reason: str, trailing: float | None, ask, *,
     rounded up to whole seconds, plus `ASK_AGAIN_SLACK_SECONDS`, never more
     than `ASK_AGAIN_MAX_WAIT_SECONDS`, and none for `refused`. `first` is the
     first answer's own words, on a `refused` line only. `superseded` names the
-    counter the first answer was counted in: the read is counted once, by its
-    second answer. A `ReadUnknown` that `ask()` raises falls back with the
-    FIRST answer's reason, in one `read-fallback:` line — none for a skip."""
+    counter each earlier answer was counted in: the read is counted once, by
+    its last answer, however many times it was asked. A `ReadUnknown` that
+    `ask()` raises falls back with the FIRST answer's reason, in one
+    `read-fallback:` line — none for a skip.
+
+    `behind`, for `older-than-needed` (DRE-9448), makes it the floor wait:
+    handed a value that was not served, it returns how many seconds that
+    answer still trails, or None when it cannot say, and while it trails the
+    read is asked again after that gap plus the slack, each wait at most
+    `ASK_AGAIN_MAX_WAIT_SECONDS`, until an answer is served or the job's
+    budget is spent. Every wait, served or not, is booked against the job's
+    `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` in its record before it starts and cut
+    to what is left; a first wait that cannot be booked makes no ask, says
+    nothing and does not count against `ASK_AGAIN_LIMIT` — `NOT_ASKED` is
+    returned, and the caller falls back as today. The one line names the
+    first answer's gap and the read's total wait."""
+    gap = max(0, math.ceil(trailing)) if trailing else 0
+    this_wait = 0 if reason == REFUSED else _wait_for(trailing)
+    if this_wait:
+        this_wait = _book_wait(this_wait, read, reason)
+        if not this_wait:
+            return NOT_ASKED
     _state["asked_again"] += 1
     _state["read_asked"] = True
-    behind = max(0, math.ceil(trailing)) if trailing else 0
-    waited = 0 if reason == REFUSED else min(behind + ASK_AGAIN_SLACK_SECONDS,
-                                             ASK_AGAIN_MAX_WAIT_SECONDS)
-    if superseded:
-        _state[superseded] -= 1
+    waited = this_wait
 
     def say(served: bool) -> None:
-        line = (f"{ASK_AGAIN_TAG} read={read} reason={reason} trailing {behind}s "
+        line = (f"{ASK_AGAIN_TAG} read={read} reason={reason} trailing {gap}s "
                 f"after {waited}s — {'served' if served else 'fell back'}")
         _say(line + (f' first="{first}"' if first is not None else ""))
 
-    if waited:
-        _wait(waited)
-    _state["second_ask"] = reason
-    try:
-        value, served = ask()
-    except ReadUnknown as e:
+    while True:
+        if this_wait:
+            _wait(this_wait)
+        if superseded:
+            _state[superseded] -= 1
+        _state["second_ask"] = reason
+        try:
+            value, served = ask()
+        except ReadUnknown as e:
+            _state["second_ask"] = None
+            say(False)
+            if not e.skip:
+                note_fallback(read, reason)
+            raise
+        except BaseException:
+            _state["second_ask"] = None
+            say(False)
+            raise
         _state["second_ask"] = None
-        say(False)
-        if not e.skip:
-            note_fallback(read, reason)
-        raise
-    except BaseException:
-        _state["second_ask"] = None
-        say(False)
-        raise
-    _state["second_ask"] = None
+        if served or behind is None:
+            break
+        still = behind(value)
+        if still is None:
+            break
+        this_wait = _book_wait(_wait_for(still), read, reason)
+        if not this_wait:
+            break
+        waited += this_wait
     say(served)
     return value
 
@@ -640,7 +793,8 @@ def _falls_back(read: str):
 
     One of the four `ASK_AGAIN_READS` answered `stale` is asked once more
     first (`ask_again`): the wrapped read again, after the overage plus the
-    slack. Inside that second ask the read names no fallback itself —
+    slack, a wait booked against the job's `ASK_AGAIN_JOB_MAX_WAIT_SECONDS`
+    and not made once it is spent. Inside that second ask the read names no fallback itself —
     `ask_again` names it, with the first answer's reason."""
     asks_again = read in ASK_AGAIN_READS
 
@@ -655,10 +809,12 @@ def _falls_back(read: str):
             except ReadUnknown as e:
                 if second or e.skip:
                     raise
-                if asks_again and e.reason == STALE and may_ask_again():
-                    return ask_again(read, STALE, e.trailing,
-                                     lambda: (reading(*args, **kwargs), True),
-                                     superseded="unknown")
+                if asks_again and e.reason == STALE and may_ask_again(waits=True):
+                    answer = ask_again(read, STALE, e.trailing,
+                                       lambda: (reading(*args, **kwargs), True),
+                                       superseded="unknown")
+                    if answer is not NOT_ASKED:
+                        return answer
                 stopped_by_event = (e.reason == "unavailable"
                                     and _state["disabled"] == EVENT_REFUSED)
                 note_fallback(read, EVENT_REFUSED if stopped_by_event else e.reason)

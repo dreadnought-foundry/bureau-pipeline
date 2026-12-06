@@ -13,8 +13,10 @@ that card is. What these tests pin, one class per acceptance criterion:
     not. The two existing parsers read the verdict line.
   * THE CARD — its first line, Dependabot's version lines, the quoted findings
     with no verdict marker in them and within the limit, the instruction, the
-    already-on-the-default-branch sentence word for word, and the two
-    acceptance criteria; its title and labels pass the live card gate.
+    already-on-the-default-branch sentence word for word, the sentence that
+    keeps a closing keyword off the Dependabot pull request's number (and
+    neither it nor the body carries one), and the two acceptance criteria;
+    its title and labels pass the live card gate.
   * THE RECEIPT — what the pull request is told, and the reader that finds the
     card again counting only the worker bot's comments.
   * THE LOOKUP — `linear_ops.find_by_pr_url` tells the automation card from
@@ -30,6 +32,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_dependabot_takeover.py -
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -695,6 +698,27 @@ ALREADY_SENTENCE = (
     "canceled with no diff."
 )
 
+#: The closing-keyword sentence, word for word (DRE-9675). bureau-pipeline
+#: #1577's description put `closes` straight before `#1551`, so its merge shut
+#: the Dependabot pull request itself and the sweep's takeover note was never
+#: written.
+NO_KEYWORD_SENTENCE = (
+    "Never put a GitHub closing keyword — close, closes, closed, fix, fixes, "
+    "fixed, resolve, resolves or resolved — directly before the Dependabot pull "
+    "request's number or link anywhere in your own pull request's description: "
+    "once your pull request merges, the sweep posts a note on the Dependabot "
+    "pull request naming yours and then closes it itself, and a closing keyword "
+    "closes it first, so that note is never written."
+)
+
+#: GitHub's closing-keyword form: one of the nine keywords, case-insensitive,
+#: an optional colon, whitespace, then `#<digits>` or a pull request URL.
+CLOSING_KEYWORD_RE = re.compile(
+    r"\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?\s+"
+    r"(?:#\d+|https://github\.com/[^/\s]+/[^/\s]+/pull/\d+)",
+    re.IGNORECASE,
+)
+
 #: The registry anchor the sweep card pins (DRE-9541).
 ANCHOR = "this pull request will be closed when that merges"
 
@@ -837,6 +861,43 @@ class Candidate1551(_Module):
         body = self.m.takeover_body(pr, "bureau-pipeline", pr["comments"][1])
         self.assertEqual(validate_card.missing(body, labels), [])
         self.assertIsNone(validate_card.repo_title_mismatch(title, labels))
+
+
+class NoClosingKeyword(_Module):
+    """DRE-9675: the takeover card warns its builder off a closing keyword.
+
+    bureau-pipeline #1577 merged with `closes` before `#1551` in its
+    description, GitHub closed #1551 by itself, and the sweep's Ending A found
+    both pull requests finished and wrote no `🔀 takeover-merged:` note."""
+
+    def setUp(self):
+        super().setUp()
+        pr = pr_1551()
+        self.body = self.m.takeover_body(pr, "bureau-pipeline", pr["comments"][1])
+
+    def test_the_sentence_word_for_word(self):
+        self.assertEqual(self.m.NO_CLOSING_KEYWORD, NO_KEYWORD_SENTENCE)
+
+    def test_the_body_holds_it_under_what_to_do_after_the_already_sentence(self):
+        what_to_do = self.body.index("## What to do")
+        already = self.body.index(ALREADY_SENTENCE)
+        sentence = self.body.index(NO_KEYWORD_SENTENCE)
+        criteria = self.body.index("## Acceptance criteria")
+        self.assertLess(what_to_do, already)
+        self.assertLess(already, sentence)
+        self.assertLess(sentence, criteria)
+
+    def test_the_pattern_catches_the_1577_wording(self):
+        # The pattern below is not vacuous: it reads what shut #1551.
+        for text in ("Dependabot closes #1551 on its own",
+                     "Fixes: #1551",
+                     f"RESOLVED {URL_1551}"):
+            with self.subTest(text=text):
+                self.assertRegex(text, CLOSING_KEYWORD_RE)
+
+    def test_neither_the_sentence_nor_the_body_can_set_the_trap_off(self):
+        self.assertNotRegex(self.m.NO_CLOSING_KEYWORD, CLOSING_KEYWORD_RE)
+        self.assertNotRegex(self.body, CLOSING_KEYWORD_RE)
 
 
 class Candidate4772(_Module):

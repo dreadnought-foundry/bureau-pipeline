@@ -79,6 +79,52 @@ class TestTheEnumeration:
             assert prompt.body.strip(), f"{prompt.workflow}:{prompt.line} is empty"
 
 
+class TestAnchoredAndAliasedPrompts:
+    """DRE-9628: sibling cards hold a repeated prompt once — the first step
+    writes `prompt: &build_prompt |` and every repeat says `prompt:
+    *build_prompt`. The anchored prompt is still prose an agent reads, so the
+    lane check must keep reading it; the alias line carries no prose of its
+    own, so it is read nowhere (its text is checked where it is written)."""
+
+    ANCHORED = (
+        "jobs:\n"
+        "  build:\n"
+        "    steps:\n"
+        "      - name: Implement card\n"
+        "        with:\n"
+        "          prompt: &build_prompt |\n"
+        "            Move the card to {lane} when the review starts.\n"
+        "      - name: Implement card (retry 1)\n"
+        "        with:\n"
+        "          prompt: *build_prompt\n"
+        "      - name: After\n"
+        "        run: echo done\n"
+    )
+
+    def _dir(self, tmp_path, lane: str):
+        directory = tmp_path / "workflows"
+        directory.mkdir()
+        (directory / "agent-task.yml").write_text(
+            self.ANCHORED.format(lane=lane), encoding="utf-8")
+        return directory
+
+    def test_an_anchored_prompt_is_read(self, tmp_path):
+        found = cwp.prompts(self._dir(tmp_path, "Green Light"))
+        assert len(found) == 1
+        assert found[0].line == 6
+        assert found[0].body.strip() == "Move the card to Green Light when the review starts."
+
+    def test_an_anchored_prompt_naming_a_retired_lane_is_still_reported(self, tmp_path):
+        directory = self._dir(tmp_path, RETIRED_LANES[0])
+        found = cwp.findings(directory, extra=RETIRED_LANES)
+        assert [(f.prompt.line, f.lane) for f in found] == [(6, RETIRED_LANES[0])]
+
+    def test_an_alias_line_contributes_no_prompt(self, tmp_path):
+        found = cwp.prompts(self._dir(tmp_path, "Green Light"))
+        assert all(p.line != 10 for p in found)
+        assert not any("echo done" in p.body for p in found)
+
+
 class TestNoPromptNamesALaneThatDoesNotExist:
     def test_the_repository_is_clean(self):
         findings = cwp.findings(WORKFLOWS)
