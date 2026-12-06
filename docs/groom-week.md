@@ -108,6 +108,13 @@ run 47637369903's `week` job read the failed attempt's record, every case
 the one exception: their names carry the attempt number, so two attempts
 never share one.
 
+`overwrite` deletes every artifact of the name in the whole run, not just
+the job's, and the morning's Self Groomer run calls the groomer twice — the
+real proposal, then the sandbox's. So the sandbox call names its records
+`groom-proposal-sandbox` and `groom-proposal-verified-sandbox`, and never
+deletes the real proposal's. The real call keeps the bare names, which are
+the ones Groom Week and the replay gate download — neither passes `sandbox`.
+
 ## The D5 widening it runs under
 
 The groomer runs on demand (D5, DRE-2683), with two clocks the CEO opened:

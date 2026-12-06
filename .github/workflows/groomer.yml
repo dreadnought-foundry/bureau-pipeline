@@ -467,12 +467,20 @@ jobs:
       # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
       # attempt's artifact instead of adding a second one with the same name.
       # Without it a failed attempt's `groom-proposal` stays beside the
-      # retry's, and `lookup`, `routing`, `verify` and `post` may read it.
+      # retry's, and `lookup`, `verify` and `post` may read it.
+      #
+      # NAMED PER CALL: `overwrite` deletes every artifact of the name in the
+      # whole RUN, and `self-groomer.yml` calls this workflow twice in one
+      # morning — the real proposal, then the sandbox's. The sandbox call's
+      # copy is `groom-proposal-sandbox`, so it never deletes the real one;
+      # the real call keeps the bare name `groom-week.yml` and
+      # `groom-replay-gate.yml` download. Every download below uses the same
+      # expression.
       - name: Keep the proposal
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: groom-proposal
+          name: groom-proposal${{ inputs.sandbox == 'true' && '-sandbox' || '' }}
           path: |
             proposal.json
             proposal.txt
@@ -575,7 +583,7 @@ jobs:
       - name: Download the proposal and its targets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: groom-proposal
+          name: groom-proposal${{ inputs.sandbox == 'true' && '-sandbox' || '' }}
 
       # Per owner, read-only, at the pin every mint in this file uses.
       # `continue-on-error`: a failed mint renders an empty token, and the
@@ -735,7 +743,7 @@ jobs:
       - name: Download the proposal and its targets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: groom-proposal
+          name: groom-proposal${{ inputs.sandbox == 'true' && '-sandbox' || '' }}
 
       # NOT merged, the post job's verdict download copied: every leg's
       # artifact lands in its own subdirectory, so the dreadnought-foundry
@@ -1110,7 +1118,7 @@ jobs:
       - name: Download the proposal
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: groom-proposal
+          name: groom-proposal${{ inputs.sandbox == 'true' && '-sandbox' || '' }}
 
       # NOT merged: every leg's file is `verdict.json`, so merged into one
       # directory they would overwrite one another and `apply` would read one
@@ -1263,12 +1271,14 @@ jobs:
       # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
       # attempt's artifact instead of adding a second one with the same name.
       # Groom Week run 47637369903 kept both, and its `week` job read the
-      # failed attempt's record as the run's own.
+      # failed attempt's record as the run's own. Named per call for the
+      # reason `Keep the proposal` gives: the sandbox call's copy is
+      # `groom-proposal-verified-sandbox`, so it never deletes the real one.
       - name: Keep the verified proposal
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: groom-proposal-verified
+          name: groom-proposal-verified${{ inputs.sandbox == 'true' && '-sandbox' || '' }}
           path: |
             proposal-verified.json
             proposal-verified.txt
