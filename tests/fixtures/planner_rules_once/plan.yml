@@ -1,0 +1,21 @@
+name: fixture plan
+on:
+  workflow_dispatch:
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Plan epic
+        id: claude
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9
+        with:
+          prompt: |
+            Plan the epic ${{ inputs.card }} now.
+            The planner writes every acceptance criterion as a check that a builder can run before the pull request opens.
+            Next comes the proof.
+            Every epic closes with a proof card that reads the shipped result against the promise the epic made.
+            Note: orange violin quietly measures distant harbor lights beneath seventeen paper lanterns at dawn.
+            The classifier reads the card against three shapes and stamps exactly one answer back onto the card.
+            End of prompt.

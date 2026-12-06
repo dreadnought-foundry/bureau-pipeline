@@ -1,0 +1,5 @@
+planner-instructions: brief words 126 · prompt words 79 · repeated runs 4 · never rules held 1 of 1
+repeated-run: brief:7 §Writing the cards | prompt:2 | the planner writes every acceptance criterion as a check that a builder can
+repeated-run: brief:9 §Writing the cards | brief:25 §Escalating | escalation choices are written in business terms so the chief executive can
+repeated-run: brief:11 §Writing the cards | standards/card-quality.md:3 | a card names every file it edits so that two sibling cards
+repeated-run: brief:13 §Writing the cards | prompt:4 | every epic closes with a proof card that reads the shipped result
