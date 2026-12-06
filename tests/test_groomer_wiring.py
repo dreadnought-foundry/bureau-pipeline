@@ -2241,5 +2241,80 @@ class WeeklyReplayRecordTest(unittest.TestCase):
                      r"`replay-main`")
 
 
+RUN_ATTEMPT = "${{ github.run_attempt }}"
+
+
+def upload_overwrite_gaps(doc: dict) -> tuple:
+    """Every `actions/upload-artifact` step in `doc`, read for `overwrite`.
+
+    Returns `(checked, gaps)`: the `with.name` of every upload this rule
+    covers, and the names among them that lack `overwrite: true`. A step whose
+    name holds the literal `${{ github.run_attempt }}` is exempt — its name
+    differs on every attempt, so two attempts never share it. Any other name,
+    a `${{ matrix.* }}` suffix included, is reused by "Re-run failed jobs",
+    and without `overwrite` the re-run adds a second artifact of that name
+    beside the first (DRE-9689).
+    """
+    checked, gaps = [], []
+    for step in _steps(doc):
+        if not str(step.get("uses") or "").startswith("actions/upload-artifact@"):
+            continue
+        name = str((step.get("with") or {}).get("name") or "")
+        if RUN_ATTEMPT in name:
+            continue
+        checked.append(name)
+        if (step.get("with") or {}).get("overwrite") is not True:
+            gaps.append(name)
+    return checked, gaps
+
+
+class ARerunReplacesTheArtifactTest(unittest.TestCase):
+    """DRE-9689: Groom Week run 47637369903 ran twice. Both attempts' `post`
+    jobs uploaded `groom-proposal-verified`, and the `week` job downloaded the
+    failed first attempt's — every case "not judged", `gate-set.json` emptied.
+    Every upload in `groomer.yml` whose name a re-run reuses sets
+    `overwrite: true`, so a re-run of failed jobs replaces the earlier
+    attempt's artifact instead of adding a second one with the same name."""
+
+    def setUp(self):
+        self.doc = _load("groomer.yml")
+
+    def test_every_reused_name_is_overwritten(self):
+        checked, gaps = upload_overwrite_gaps(self.doc)
+        self.assertEqual(gaps, [], "these uploads add a second artifact of "
+                                   "the same name on a re-run")
+        # Not vacuous: the two uploads the card fixed are among those read.
+        self.assertIn("groom-proposal", checked)
+        self.assertIn("groom-proposal-verified", checked)
+
+    def test_the_per_attempt_receipts_are_exempt_and_still_present(self):
+        names = [str((s.get("with") or {}).get("name") or "")
+                 for s in _steps(self.doc)
+                 if str(s.get("uses") or "").startswith("actions/upload-artifact@")]
+        exempt = [n for n in names if RUN_ATTEMPT in n]
+        self.assertEqual(len(exempt), 2, exempt)
+        checked, _ = upload_overwrite_gaps(self.doc)
+        for name in exempt:
+            self.assertNotIn(name, checked)
+
+    def test_dropping_overwrite_from_either_proposal_upload_is_caught(self):
+        for target in ("groom-proposal", "groom-proposal-verified"):
+            doc = yaml.safe_load((WORKFLOWS / "groomer.yml").read_text())
+            for step in _steps(doc):
+                if (str(step.get("uses") or "").startswith("actions/upload-artifact@")
+                        and (step.get("with") or {}).get("name") == target):
+                    step["with"].pop("overwrite", None)
+            _, gaps = upload_overwrite_gaps(doc)
+            self.assertEqual(gaps, [target])
+
+    def test_a_matrix_suffix_does_not_exempt(self):
+        doc = {"jobs": {"leg": {"steps": [{
+            "uses": "actions/upload-artifact@x",
+            "with": {"name": "groom-verdict-${{ matrix.card }}"}}]}}}
+        self.assertEqual(upload_overwrite_gaps(doc),
+                         (["groom-verdict-${{ matrix.card }}"],
+                          ["groom-verdict-${{ matrix.card }}"]))
+
+
 if __name__ == "__main__":                      # pragma: no cover
     unittest.main()
