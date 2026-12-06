@@ -2157,13 +2157,20 @@ def _door_card(decision: str, identifier: str, **kwargs) -> dict | None:
     `BUREAU_READ=on` (DRE-8907) — the node a Linear `issue(id:)` read selects
     the same fields of. None in `off` and `shadow`, which ask nothing, and on
     any UNKNOWN: the caller then makes the Linear read it always made, so its
-    fail-safe is where it was."""
+    fail-safe is where it was.
+
+    The door's client names every UNKNOWN it falls back on but a skip. A
+    `linear-hold` is None here too — none of the four callers skips its
+    phase on it — so it is named here, in one `read-fallback:` line before
+    the caller reads the copy (DRE-9565: until then that read was silent)."""
     if bureau_read.mode() != "on":
         return None
     try:
         read = _door_asked(decision, bureau_read.cards, [identifier], relations=False,
                            **kwargs)
-    except bureau_read.ReadUnknown:
+    except bureau_read.ReadUnknown as e:
+        if e.skip:
+            bureau_read.note_fallback("cards", e.reason)
         return None
     return read.nodes[0] if read.nodes else None
 
@@ -8226,13 +8233,18 @@ def advance_unblocked_epics(done_epic: str) -> None:
     `issue` off the epic's forward relations — the epic itself, which Linear
     puts there (`merge_sweep_gate.dependents`) — so this hook advanced nothing
     off the door, and `return_waiting_epics` did it a pass later.
+
+    A `linear-hold` reads the copy too, and the door's client names no skip,
+    so that read is named here, `read=dependents`, before the copy's first
+    request (DRE-9565: until then it was silent).
     """
     dependents = None
     if bureau_read.mode() == "on":
         try:
             read = _door_asked("epic-dependents", bureau_read.dependents, done_epic)
-        except bureau_read.ReadUnknown:
-            pass
+        except bureau_read.ReadUnknown as e:
+            if e.skip:
+                bureau_read.note_fallback("dependents", e.reason)
         else:
             dependents = {node["identifier"] for node in read.nodes}
     if dependents is None:
@@ -18187,7 +18199,14 @@ def _planning_card_now(ident: str) -> dict | None:
     `plan_run.payload` sends. A `plan_run.CARD_QUERY` read here would be a new
     direct Linear read site, which `check_linear_reads.py` refuses until its
     ledger row has merged on its own (DRE-9164) — so the card is read through
-    a listed one."""
+    a listed one.
+
+    The door is not asked: a restart needs the card as Linear has it now, and
+    any answer the door holds is older than that. In `BUREAU_READ=on` the
+    read is named first, in one `read-fallback:` line with
+    `reason=older-than-needed`, so the copy read is never silent (DRE-9565);
+    `off` and `shadow` name nothing, as the door's client never does there."""
+    bureau_read.note_fallback("cards", linear_ops.OLDER_THAN_NEEDED)
     try:
         found = door_reads.linear_cards([ident], lops=linear_ops)
     except Exception as e:  # noqa: BLE001 — an unread card is not restarted

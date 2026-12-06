@@ -2053,9 +2053,11 @@ def card_via_door(identifier: str, *, comments: int | str = 50, relations: bool 
     no `BUREAU_READ_CARD_MAX_AGE` or the door is not `on`. A stopped door is
     named here through `note_fallback`; a refusal or an UNKNOWN is named by
     `bureau_read.cards` itself; `linear-hold` is None too, since a reader here
-    has no phase to skip. With `floor` (the default) an answer whose `as_of`
-    is before the card's floor, or cannot be read, and a `seen_after` that
-    cannot be read, are None after an `older-than-needed` fallback.
+    has no phase to skip, and named here (DRE-9565), since the client names no
+    skip and the caller reads the copy. With `floor` (the default) an answer
+    whose `as_of` is before the card's floor, or cannot be read, and a
+    `seen_after` that cannot be read, are None after an `older-than-needed`
+    fallback.
     `floor=False` is for a read of what never changes, the card's `id`.
 
     The node's `viewer` is never used for authorship: the door's is the
@@ -2078,9 +2080,13 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
     A stopped door is named here through `note_fallback`; a refusal or an
     UNKNOWN is named by `bureau_read.cards` itself. `linear-hold` is None, as
     a card read has no phase to skip, unless `raise_skip`, when it is raised
-    to a caller that has one. With `floor` an unreadable `seen_after` is None
-    after an `older-than-needed` fallback, and so is an answer whose `as_of`
-    is before the latest floor of the ids asked, or cannot be read — after
+    to a caller that has one. The client names no skip, so a `linear-hold`
+    returned as None is named here, `reason=linear-hold`, before the caller
+    reads the copy (DRE-9565: until then that read was silent).
+
+    With `floor` an unreadable `seen_after` is None after an
+    `older-than-needed` fallback, and so is an answer whose `as_of` is before
+    the latest floor of the ids asked, or cannot be read — after
     the second ask (DRE-9250), a bounded wait for the floor (DRE-9448), when
     the answer gave its age and the job's wait budget is not spent."""
     label = ", ".join(ids)
@@ -2109,6 +2115,7 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
                 raise
             print(f"read-door: {label} unknown ({bureau_read.LINEAR_HOLD}) — read "
                   "from Linear: a card read has no phase to skip", file=sys.stderr)
+            bureau_read.note_fallback("cards", bureau_read.LINEAR_HOLD)
         return None
     except Exception as e:  # noqa: BLE001 — Linear on ANY door error
         print(f"read-door: {label} unreadable ({type(e).__name__}: {e}) — read "
@@ -2145,7 +2152,9 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
     `asked again` line and one count against `ASK_AGAIN_LIMIT` and in
     `served()`, however many times the door is asked. `bureau_read.NOT_ASKED`
     when the budget left no first wait, for the caller to fall back. A skip
-    on a later ask is raised under `raise_skip`, as on the first."""
+    on a later ask is raised under `raise_skip`, as on the first; otherwise
+    it falls back too, named here with the first answer's reason, as
+    `ask_again` names every other UNKNOWN (DRE-9565)."""
     def ask():
         again = ask_door()
         at = _instant(again.as_of)
@@ -2164,7 +2173,11 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
                 raise
             print(f"read-door: unknown ({bureau_read.LINEAR_HOLD}) on the second ask "
                   "— read from Linear: a card read has no phase to skip", file=sys.stderr)
-        return None  # named by `ask_again`, with the first answer's reason
+            # `ask_again` names no skip, so it is named here, first reason.
+            bureau_read.note_fallback("cards", OLDER_THAN_NEEDED)
+        # Either way named once: a skip just above, any other UNKNOWN by
+        # `ask_again` itself, with the first answer's reason.
+        return None
     except Exception as e:  # noqa: BLE001 — Linear on ANY door error
         print(f"read-door: card unreadable on the second ask ({type(e).__name__}: {e}) "
               "— read from Linear", file=sys.stderr)

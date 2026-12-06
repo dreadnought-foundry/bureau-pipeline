@@ -1168,3 +1168,67 @@ def test_linear_search_sends_at_most_its_bound_of_terms_per_request(linear):
 def test_linear_workflow_states_reads_the_modules_team_by_default():
     default = inspect.signature(door_reads.linear_workflow_states).parameters["team_key"]
     assert default.default is door_reads.TEAM_KEY
+
+
+# ── a skip `card_via_door` reads the copy for is named (DRE-9565) ───────────
+#
+# `card_via_door` has no phase to skip, so on `linear-hold` its caller reads
+# the copy. Until DRE-9565 that read printed a `read-door:` line and no
+# `read-fallback:` line: a silent copy read. Now it is named once, before the
+# copy's first request.
+
+
+def _named_before_the_copy(err: str, reason: str) -> None:
+    lines = fallback_lines(err)
+    assert len(lines) == 1, lines
+    assert lines[0].endswith(f" read=cards reason={reason}"), lines[0]
+    assert REQUEST_MARK in err, "the caller read the copy"
+    assert err.index(lines[0]) < err.index(REQUEST_MARK)
+
+
+def test_card_via_door_names_a_skip_before_its_caller_reads_the_copy(door, linear, capsys):
+    door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+    linear_ops.cmd_description("DRE-1")
+    out, err = capsys.readouterr()
+    assert len(door.asked("/cards")) == 1
+    assert len(linear.sent) == 1
+    _named_before_the_copy(err, bureau_read.LINEAR_HOLD)
+
+
+def test_card_via_door_names_a_skip_on_the_second_ask_with_the_first_reason(
+        door, linear, capsys):
+    hold = door.unknown(bureau_read.LINEAR_HOLD)
+    stamped(door, DOOR_AS_OF)
+
+    def second(endpoint, query, headers, first=door.routes["/cards"]):
+        if len(door.asked("/cards")) < 2:
+            return first(endpoint, query, headers)
+        return hold
+    door.routes["/cards"] = second
+    assert linear_ops.card_via_door("DRE-1", seen_after=AFTER_THE_ANSWER) is None
+    door_reads.linear_cards(["DRE-1"])
+    assert len(door.asked("/cards")) == 2
+    _named_before_the_copy(capsys.readouterr().err, linear_ops.OLDER_THAN_NEEDED)
+
+
+def test_door_reads_cards_still_raises_a_skip_and_names_nothing(door, no_linear, capsys):
+    """`raise_skip` is unchanged: a caller with a phase to skip gets the skip,
+    and a skip it then reads the copy for is its own to name."""
+    door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+    with pytest.raises(bureau_read.ReadUnknown) as raised:
+        door_reads.cards(["DRE-1"], max_age=60)
+    assert raised.value.skip
+    assert fallback_lines(capsys.readouterr().err) == []
+
+
+def test_a_named_whole_thread_read_past_one_page_is_one_line_for_every_request(
+        door, linear, capsys):
+    """More than one request for one named read is not a silent read: the
+    comment pager in `linear_cards` sends a request per older page, and the
+    read is named once (DRE-9565, the second cause)."""
+    linear.world["DRE-1"] = card("DRE-1", "Queued", comments=[f"c{i}" for i in range(230)])
+    door.routes["/cards"] = door.unknown("reread-pending")
+    assert linear_ops.card_via_door("DRE-1", comments="all") is None
+    door_reads.linear_cards(["DRE-1"], comments="all")
+    assert len(linear.sent) == 3
+    _named_before_the_copy(capsys.readouterr().err, "reread-pending")

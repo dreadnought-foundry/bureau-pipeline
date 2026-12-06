@@ -645,8 +645,10 @@ def _records(nodes, me) -> list:
 
 def _read_close(card: str) -> tuple:
     """`(issue, records)`: the card and its whole thread — through the read
-    door in mode `on`, else, and on a `ReadUnknown` (which the door's client
-    names on its `read-fallback:` line), from Linear."""
+    door in mode `on`, else, and on a `ReadUnknown`, from Linear. The door's
+    client names every UNKNOWN it falls back on with a `read-fallback:` line
+    but a skip: a `linear-hold` here reads Linear under no line at all
+    (DRE-9565 found it, and left it outside its three readers)."""
     if bureau_read.mode() == "on":
         try:
             read = bureau_read.cards([card], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE,

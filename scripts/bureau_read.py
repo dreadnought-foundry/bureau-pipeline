@@ -106,6 +106,23 @@ Linear by design, so neither prints it; a skip (below) is not a fallback; and
 `planning_order()`, `split_history()`, `groom_removals()` and `open_alerts()`
 have no Linear copy to fall back to, so they never print it.
 
+The client never names a skip, because a skip reads nothing. A reader that has
+no phase to skip and reads the Linear copy on a `linear-hold` anyway must name
+that read itself, through `note_fallback` with `reason=linear-hold`, before its
+first request: a copy read with no line before it is a silent copy read.
+DRE-9565 named the ones in the three steps DRE-9314's hour found silent —
+`linear_ops._cards_via_door` (so `card_via_door`'s callers),
+`reconcile._door_card` (its four callers), `reconcile.advance_unblocked_epics`
+and `hygiene.newest_summary_digest`. That is not every such reader: an
+`except ReadUnknown` handler elsewhere that goes on to a `door_reads.linear_*`
+copy without a `note_fallback` is still a silent copy read on a hold
+(`validate_card._fetch_card`, `triage_repair._lineage`,
+`review_rerun._cmd_dispatch`, `repair_card.read_card`, `proof_gap.epic_of`,
+`groomer._drafts_to_post`, `linear_ops._redispatch_in_place` and
+`agent_task_snapshot._workflow_states` when DRE-9565 merged), and so is a raw
+Linear read behind one (`operator_agent_apply._read_close`,
+`proof_overdue`'s `LinearReads.proofs`).
+
 ## Asked once more before the fallback (DRE-9250, DRE-9448)
 
 An answer a few seconds behind, or one 401, is asked once more before the read
