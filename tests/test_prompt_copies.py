@@ -229,20 +229,22 @@ class TestCheck:
         assert done.returncode == 0, done.stdout
         assert done.stdout.strip() == "prompt-copies: 0 copies across 1 prompt steps"
 
-    def test_the_repository_today_holds_the_nine_copies_the_card_names(self):
+    def test_the_repository_today_holds_no_copies(self):
         done = _run("check")
-        assert done.returncode == 1, done.stdout
+        assert done.returncode == 0, done.stdout
         lines = [ln for ln in done.stdout.splitlines() if ln.startswith("prompt-copy:")]
         per_file: dict[str, int] = {}
         for line in lines:
             workflow = line.split(": ", 1)[1].split(" | ")[0]
             per_file[workflow] = per_file.get(workflow, 0) + 1
-        # The counts this card re-measured on 2026-12-05. The sibling cards
-        # that write the aliases (DRE-9629, DRE-9630) bring these to zero and
-        # change this test in the pull request that does it. DRE-9629 has:
-        # the build, proof and verifier retries alias their first step's
-        # prompt, so only plan.yml's four copies are left.
-        assert per_file == {"plan.yml": 4}
+        # This card measured nine copies on 2026-12-05. The sibling cards
+        # that write the aliases (DRE-9629, DRE-9630) brought them to zero.
+        # DRE-9629: the build, proof and verifier retries alias their first
+        # step's prompt. DRE-9630: plan.yml's four next-rung retries alias
+        # theirs, so no workflow holds a copy. A copy that comes back is
+        # named here by its workflow.
+        assert per_file == {}
+        assert done.stdout.strip() == "prompt-copies: 0 copies across 32 prompt steps"
 
 
 class TestCompare:
