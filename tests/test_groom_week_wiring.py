@@ -27,6 +27,9 @@ What this file holds shut:
     only the cases' paths are staged, the branch is
     `agent/groom-week-<week_end>`, a branch left by a crash is reused, and an
     open pull request is updated, never duplicated;
+  * `record-main` refusing (DRE-9690) stops the step before `build`, and the
+    pull request body carries `record-main`'s count line — or says no case
+    was judged — and says so when the gate set shrinks, with both counts;
   * that branch is one the pipeline owns: `reconcile.pipeline_owns` and
     `fix_eligible` say yes, and `evaluate_and_merge.sh`'s branch case matches
     it, so the merge gate and the fix loop act on the week's pull request.
@@ -82,6 +85,12 @@ DOOR_ENV = {
     "BUREAU_READ_AUDIENCE": "${{ vars.BUREAU_READ_AUDIENCE }}",
     "BUREAU_PIPELINE_REF": "main",
 }
+
+#: The `week` step's id: `record-main` writes its count line to the step's
+#: outputs, and the pull request step reads it there (DRE-9690).
+RESULTS_ID = "results"
+COUNT = ("groom-replay-gate: 20 cases — 12 pass, 1 fail, 7 not judged, "
+         "0 regressed")
 
 DID_NOT_FINISH = ("groom-replay-gate: main replay did not finish — results "
                   "not recorded")
@@ -436,6 +445,23 @@ def test_a_week_ending_from_the_dispatch_reaches_the_score(tmp_path):
                         "--post", "--week-ending", "2026-10-17"]
 
 
+def test_a_record_main_that_refused_stops_before_the_build(tmp_path):
+    """bureau-pipeline #1610: a replay that judged nothing was recorded
+    and built, emptying the gate set (DRE-9690)."""
+    done, calls = _drive_week(tmp_path, "success",
+                              exits={"groom_replay_gate": 1})
+    assert done.returncode != 0
+    assert [c[0] for c in calls] == ["groom_scorecard.py", "groom_replay_gate.py"]
+
+
+def test_the_week_step_hands_record_main_s_count_to_the_pull_request():
+    week = _job("week")
+    assert _step(week, WEEK_STEP).get("id") == RESULTS_ID
+    env = _step(week, PR_STEP)["env"]
+    assert env["RECORD_COUNT"] == f"${{{{ steps.{RESULTS_ID}.outputs.count }}}}"
+    assert env["REPLAY_RESULT"] == "${{ needs.replay-main.result }}"
+
+
 def test_a_score_that_failed_writes_nothing_else(tmp_path):
     done, calls = _drive_week(tmp_path, "success",
                               exits={"groom_scorecard": 1})
@@ -542,8 +568,16 @@ def _git(cwd: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout
 
 
-def _repo(tmp_path: Path) -> tuple[Path, Path]:
-    """A throwaway origin with `main` holding one case, and a clone of it."""
+def _gate(cards) -> str:
+    """A gate set holding `cards`, in the shape `groom_replay_cases` writes."""
+    rows = [{"identifier": card, "position": n} for n, card in enumerate(cards, 1)]
+    return json.dumps({"id": "groom-replay-gate-set",
+                       "outcomes": {"now": rows, "not-now": [], "dead": []}})
+
+
+def _repo(tmp_path: Path, *, gate=None) -> tuple[Path, Path]:
+    """A throwaway origin with `main` holding one case — and a gate set of
+    `gate`'s cards, when given — and a clone of it."""
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
     work = tmp_path / "work"
@@ -556,6 +590,8 @@ def _repo(tmp_path: Path) -> tuple[Path, Path]:
               main={"ended": None, "at": None, "passes": None})]}
     (work / CASES_DIR / "cases.json").write_text(json.dumps(old, indent=2))
     (work / CASES_DIR / "replay-set.json").write_text("{}\n")
+    if gate is not None:
+        (work / CASES_DIR / "gate-set.json").write_text(_gate(gate))
     _git(work, "add", ".")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit",
          "--quiet", "-m", "main")
@@ -563,8 +599,9 @@ def _repo(tmp_path: Path) -> tuple[Path, Path]:
     return origin, work
 
 
-def _this_week(work: Path) -> None:
-    """What the week step leaves: the seed recorded on main, one new case."""
+def _this_week(work: Path, *, gate=None) -> None:
+    """What the week step leaves: the seed recorded on main, one new case —
+    and a gate set of `gate`'s cards, when given."""
     new = {"schema": "groom-replay-cases/1", "cases": [
         _case("seed-DRE-7239", "DRE-7239",
               main={"ended": "Cancel", "at": "2026-10-25T10:11:40Z",
@@ -574,9 +611,12 @@ def _this_week(work: Path) -> None:
     ]}
     (work / CASES_DIR / "cases.json").write_text(json.dumps(new, indent=2))
     (work / CASES_DIR / "replay-set.json").write_text('{"n": 2}\n')
+    if gate is not None:
+        (work / CASES_DIR / "gate-set.json").write_text(_gate(gate))
 
 
-def _drive_pr(tmp_path: Path, work: Path, *, open_pr: str = ""):
+def _drive_pr(tmp_path: Path, work: Path, *, open_pr: str = "",
+              count: str = COUNT, replay: str = "success"):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / "gh").write_text(GH_STUB)
@@ -590,7 +630,8 @@ def _drive_pr(tmp_path: Path, work: Path, *, open_pr: str = ""):
            "WEEK_END": "2026-10-24", "RUNNER_TEMP": str(temp),
            "GITHUB_REPOSITORY": "dreadnought-foundry/bureau-pipeline",
            "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "42",
-           "GIT_CONFIG_GLOBAL": "/dev/null"}
+           "GIT_CONFIG_GLOBAL": "/dev/null", "RECORD_COUNT": count,
+           "REPLAY_RESULT": replay}
     done = subprocess.run(["bash", "-c", _step(_job("week"), PR_STEP)["run"]],
                           cwd=work, env=env, capture_output=True, text=True)
     calls = ([json.loads(line) for line in log.read_text().splitlines()]
@@ -659,6 +700,66 @@ def test_a_branch_a_crash_left_with_no_pull_request_is_reused(tmp_path):
     cases = json.loads(_git(origin, "show",
                             f"agent/groom-week-2026-10-24:{CASES_DIR}/cases.json"))
     assert [c["card"] for c in cases["cases"]] == ["DRE-7239", "DRE-9001"]
+
+
+def _body(calls) -> str:
+    create = next(c for c in calls if c[:2] == ["pr", "create"])
+    return Path(_arg(create, "--body-file")).read_text()
+
+
+def test_the_body_carries_record_main_s_count_line(tmp_path):
+    """bureau-pipeline #1610 listed 17 results that changed and never said
+    0 of 20 cases were judged (DRE-9690)."""
+    origin, work = _repo(tmp_path, gate=["DRE-1", "DRE-2"])
+    _this_week(work, gate=["DRE-1", "DRE-2", "DRE-3"])
+    done, calls = _drive_pr(tmp_path, work)
+    assert done.returncode == 0, done.stderr
+    body = _body(calls)
+    assert "## Judged on main" in body
+    assert f"`{COUNT}`" in body
+    assert body.index(COUNT) < body.index("## Results on main that changed")
+    assert "The gate set holds 3 cards (2 on main)." in body
+    assert "shrinks" not in body
+
+
+def test_the_body_says_so_when_the_gate_set_shrinks_with_both_counts(tmp_path):
+    origin, work = _repo(tmp_path, gate=[f"DRE-{n}" for n in range(1, 14)])
+    _this_week(work, gate=[])
+    done, calls = _drive_pr(tmp_path, work)
+    assert done.returncode == 0, done.stderr
+    assert "The gate set shrinks from 13 cards to 0." in _body(calls)
+
+
+def test_the_body_says_a_shrink_that_leaves_a_card(tmp_path):
+    origin, work = _repo(tmp_path, gate=["DRE-1", "DRE-2"])
+    _this_week(work, gate=["DRE-2"])
+    done, calls = _drive_pr(tmp_path, work)
+    assert done.returncode == 0, done.stderr
+    assert "The gate set shrinks from 2 cards to 1." in _body(calls)
+
+
+@pytest.mark.parametrize("replay", ["failure", "skipped"])
+def test_a_body_with_no_count_line_says_nothing_was_judged_and_why(replay, tmp_path):
+    """Absent is rendered as absent: no count line is never an empty
+    section, and never last week's."""
+    origin, work = _repo(tmp_path)
+    _this_week(work)
+    done, calls = _drive_pr(tmp_path, work, count="", replay=replay)
+    assert done.returncode == 0, done.stderr
+    body = _body(calls)
+    assert (f"No case was judged on main this week: the replay of main ended "
+            f"`{replay}`, so `record-main` did not run.") in body
+    assert "groom-replay-gate:" not in body
+
+
+def test_a_gate_set_that_cannot_be_read_is_said_unknown(tmp_path):
+    origin, work = _repo(tmp_path)
+    _this_week(work, gate=["DRE-1"])
+    done, calls = _drive_pr(tmp_path, work)
+    assert done.returncode == 0, done.stderr
+    body = _body(calls)
+    assert "The gate set's size on main could not be read; it holds 1 card now." in body
+    assert "shrinks" not in body
 
 
 def test_a_week_with_no_changes_opens_nothing(tmp_path):
