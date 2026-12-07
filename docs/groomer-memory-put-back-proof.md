@@ -29,8 +29,8 @@
     - `state-of` on DRE-8335, DRE-8333, DRE-9479 and DRE-9476;
     - `dump-comments --with-authors` on DRE-8335, DRE-8780 (two requests) and DRE-8333;
     - one `linear_ops.gql` read of `identifier state completedAt` for DRE-8333 and DRE-8335 (two requests). No `linear_ops.py` subcommand prints a completion time.
-    - The name check run by `name_redact.py` on this record before the push reads Linear's user list.
-  - linear requests: 18 of 40. This is the sum of the `linear-calls:` lines, with the name check, the `⏳ 5/5 record pushed` heartbeat and the `agent-actor` marker counted at one request each.
+    - The name check, `name_redact.py guard`, read Linear's user list twice: once run by hand on the record, once by the pre-push hook. Both times it printed `name-guard: … roster unreadable: github members`, because the read token holds no member read. The hand run was refused and the hook ran dry. A search of the record for the console user's name and console user id found neither.
+  - linear requests: 18 of 40. This is the sum of the `linear-calls:` lines, with the `⏳ 5/5 record pushed` heartbeat and the `agent-actor` marker counted at one request each.
 - **aws** — `aws: none`. No caller role was provided, and no row needs one.
 - **console proof-reader** — not used. The card has no `Sandbox press:` row: the Put back is DRE-8335's, an OPERATOR card this proof is blocked by, and this record reads its result.
 - No scratch state was made.
