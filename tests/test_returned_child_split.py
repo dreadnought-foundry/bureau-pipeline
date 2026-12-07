@@ -257,12 +257,13 @@ class TestDecideWritesTheStepOutputs:
     def test_an_unreturned_epic_is_false_and_costs_no_family_read(self, tmp_path):
         """Every epic passes through `decide`; only a returned one pays for the
         parent read. Every epic does pay for its blockers read (DRE-6651), so
-        the family's reads — the door's Linear copy with no relations — are the
-        ones this counts."""
+        the family's reads — the door's Linear copy of its cards read with no
+        relations — are the ones this counts. The copy's lane-history read
+        (DRE-9555) is keyed by number too, and is not the family's."""
         outputs, calls = _decide(tmp_path, {CARD: [_planner_stamp("epic")]}, _family())
         assert outputs["returned_child"] == "false"
         family = [q for q in calls if "number: {in: $numbers}" in " ".join(q.split())
-                  and "inverseRelations" not in q]
+                  and "inverseRelations" not in q and "history(" not in q]
         assert family == []
         assert [q for q in calls if "inverseRelations" in q], "the blockers read is still made"
 

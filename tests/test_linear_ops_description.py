@@ -54,34 +54,71 @@ def test_missing_issue_prints_nothing_no_crash():
 #
 # The plan run needs the epic's children's bodies to decide whether the epic
 # is UI work — a card carrying a **Design:** ref is evidence, the planner's
-# own say-so is not. Same degrade-quietly contract as `description`.
+# own say-so is not. A childless epic or a body-less child prints nothing, as
+# `description` degrades. An epic Linear returns no card for is not childless:
+# since DRE-9555 the children are `door_reads`' and its copy raises
+# `LinearError` for it, so the step fails rather than read "no design refs".
 
 
-def _children(payload):
+def _children(nodes):
+    """The command over `nodes`, as `door_reads.children` hands them back
+    (DRE-9555): the door's read, else its Linear copy."""
+    import door_reads
+
+    asked = []
+
+    def children(identifier, **kw):
+        asked.append((identifier, kw.get("relations", False)))
+        return nodes
+
+    def no_linear(query, *_a, **_k):
+        raise AssertionError(f"Linear was asked: {query[:80]!r}")
+
     buf = io.StringIO()
-    with patch.object(linear_ops, "gql", return_value=payload):
+    with patch.object(door_reads, "children", side_effect=children), \
+            patch.object(linear_ops, "gql", side_effect=no_linear):
         with redirect_stdout(buf):
             linear_ops.cmd_child_descriptions("DRE-2668")
+    assert asked == [("DRE-2668", False)]
     return buf.getvalue()
 
 
 def test_child_descriptions_prints_every_child_body():
-    out = _children({"issue": {"children": {"nodes": [
+    out = _children([
         {"description": "Build the board.\n**Design:** screens/board.png"},
         {"description": "Wire the relay."},
-    ]}}})
+    ])
     assert "**Design:** screens/board.png" in out
     assert "Wire the relay." in out
 
 
 def test_child_descriptions_survives_a_body_less_child():
-    out = _children({"issue": {"children": {"nodes": [
+    out = _children([
         {"description": None},
         {"description": "Wire the relay."},
-    ]}}})
+    ])
     assert "Wire the relay." in out
 
 
 def test_child_descriptions_on_a_childless_epic_prints_nothing():
-    assert _children({"issue": {"children": {"nodes": []}}}) == ""
-    assert _children({"issue": None}) == ""
+    assert _children([]) == ""
+
+
+def test_child_descriptions_raises_for_an_epic_linear_returns_no_card_for(monkeypatch):
+    """The copy's answer for a card Linear returns no issue for (DRE-9555):
+    its children cannot be read, and are never said to be none."""
+    import pytest
+
+    monkeypatch.setenv("BUREAU_READ", "off")
+    buf = io.StringIO()
+    with patch.object(linear_ops, "gql", return_value={"issue": None}):
+        with redirect_stdout(buf), pytest.raises(linear_ops.LinearError,
+                                                 match="no card"):
+            linear_ops.cmd_child_descriptions("DRE-404")
+    assert buf.getvalue() == ""
+
+
+def test_child_descriptions_docstring_names_the_raise():
+    doc = " ".join((linear_ops.cmd_child_descriptions.__doc__ or "").split())
+    assert "rather than the step erroring out" not in doc
+    assert "LinearError" in doc

@@ -634,10 +634,12 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
 
 # ── only the moved readers call them ────────────────────────────────────────
 
-#: The readers DRE-9554 moved onto the door's children and lane-history reads,
-#: through the door-first wrapper. A new reader is a card of its own, and it
-#: names itself here — the guard below fails on any file not listed.
-WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py"}
+#: The readers DRE-9554 and DRE-9555 (`linear_ops`' four children commands
+#: and its `lane_history`) moved onto the door's children and lane-history
+#: reads, through the door-first wrapper. A new reader is a card of its own,
+#: and it names itself here — the guard below fails on any file not listed.
+WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py",
+                   "scripts/linear_ops.py"}
 
 
 def _callers(call: re.Pattern) -> list[str]:
@@ -668,7 +670,7 @@ def test_no_reader_calls_comment_search_yet():
 
 def test_only_the_moved_readers_call_children_and_lane_history():
     """DRE-9554 moved `reconcile.py` and `repo_held_epics.py` onto the wrapper's
-    `children` / `lane_history`; any other reader is a new move and must be
+    `children` / `lane_history`, and DRE-9555 `linear_ops.py`; any other reader is a new move and must be
     declared in `WRAPPER_CALLERS` by the card that makes it."""
     call = re.compile(r"\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
                       r"|from door_reads import [^\n]*\b(children|lane_history)\b")

@@ -165,7 +165,7 @@ def get_issue(identifier, *, fresh=False):
             "state": {"name": _states().get(identifier)}}
 
 
-def cmd_children_detail(identifier):
+def cmd_children_detail(*_args):
     sys.stdout.write(_children())
 
 

@@ -1070,27 +1070,37 @@ class TestACardBackInPlanningIsAskedAgain:
         assert card.states == [(DRE_4710, planning_escalation.destination())]
 
     def test_lane_history_keeps_only_lane_moves_newest_first(self):
-        """`lane_history` asks for the newest `first` entries and drops every
-        entry that is not a lane move, in Linear's order — read against the
-        shape Linear actually answered for DRE-5034."""
+        """`lane_history` asks the door's lane-history read for the newest
+        `first` moves (DRE-9555) and hands back each move's `createdAt` and
+        `toState`, in its order — read against the shape Linear actually
+        answered for DRE-5034, as the door's node carries it."""
+        import door_reads
+
         recorded = json.loads((ROOT / "tests" / "fixtures"
                                / "dre-5034-history-2026-09-29.json").read_text(encoding="utf-8"))
         nodes = recorded["history_first_12"]
-        queries = []
+        moves_served = [{"createdAt": n["createdAt"], "fromState": n.get("fromState"),
+                         "toState": n["toState"]} for n in nodes if n.get("toState")]
+        asked = []
 
-        def gql(query, variables):
-            queries.append((query, variables))
-            return {"issue": {"history": {"nodes": nodes}}}
+        def lane_history(ids, **kw):
+            asked.append((list(ids), kw.get("first")))
+            return [{"identifier": "DRE-5034", "history": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": moves_served}}]
 
-        with patch.object(linear_ops, "gql", side_effect=gql):
+        def no_linear(query, *_a, **_k):
+            raise AssertionError(f"Linear was asked: {query[:80]!r}")
+
+        with patch.object(door_reads, "lane_history", side_effect=lane_history), \
+                patch.object(linear_ops, "gql", side_effect=no_linear):
             moves = linear_ops.lane_history("DRE-5034", first=12)
         assert [m["createdAt"] for m in moves] == [
             n["createdAt"] for n in nodes if n.get("toState")]
         assert all(m["toState"]["name"] for m in moves)
+        assert all(set(m) == {"createdAt", "toState"} for m in moves)
         assert len(moves) < len(nodes), "the fixture carries no non-lane entry to drop"
-        query, variables = queries[0]
-        assert "history(first: 12)" in query
-        assert variables == {"id": "DRE-5034"}
+        assert asked == [(["DRE-5034"], 12)]
 
     def test_a_card_with_no_prior_note_reads_no_history(self):
         """The ordinary first park is unchanged and costs no extra request."""

@@ -124,7 +124,7 @@ its own, and the findings are posted to the epic before the model reads them**
 — all of them input to its judgement except the seam above, which the gate has
 already decided for it:
 
-    python3 scripts/linear_ops.py children-json <EPIC> \
+    python3 scripts/linear_ops.py children-json --fresh <EPIC> \
       | python3 scripts/plan_critic.py mechanical --surfaces-dir <design dir> \
           --note-file <note>
 

@@ -272,30 +272,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "linear_ops.cmd_child_descriptions",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
-      "card": null
-    },
-    {
-      "caller": "linear_ops.cmd_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
-      "card": null
-    },
-    {
-      "caller": "linear_ops.cmd_children_detail",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
-      "card": null
-    },
-    {
-      "caller": "linear_ops.cmd_children_json",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9555: the door's `children` read answers it whole. It stayed on Linear under DRE-8898, because the door's node lists a card's children by internal id, not identifier. The store holds a card's children, and the door's `children` read serves each one whole, identifier included. A new caller of this function is not a new read site.",
-      "card": null
-    },
-    {
       "caller": "linear_ops.cmd_epics_in_flight",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the whole team's board to every repo, not only to steward repos, which DRE-9258 does not add. A new caller of this function is not a new read site.",
@@ -342,12 +318,6 @@
       "class": "kept",
       "reason": "It stays on Linear (DRE-8898): it asks whether a create landed seconds ago, which a door answer trailing real time cannot say. Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read confirms a write — whether a create sent seconds ago landed, so a write whose answer was lost is never sent twice. A new caller of this function is not a new read site.",
       "card": "DRE-9171"
-    },
-    {
-      "caller": "linear_ops.lane_history",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9555: the door's `lane-history` read answers it whole. A new caller of this function is not a new read site.",
-      "card": null
     },
     {
       "caller": "linear_ops.remove_label",

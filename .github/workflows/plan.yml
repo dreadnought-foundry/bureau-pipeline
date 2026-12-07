@@ -229,7 +229,9 @@ jobs:
       # `linear_ops` thread read and comment pre-read asks the door first
       # (DRE-8898), and so do the classifier's parent read and the critic's
       # card read. Sixty seconds, because the planner needs its card as it is
-      # now; a write this job made is a floor no answer may predate.
+      # now; a write this job made is a floor no answer may predate. An
+      # epic's children have no floor, so a step that checks the children
+      # this job created reads them with `--fresh`, off Linear (DRE-9555).
       BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
       BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
       BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
@@ -2402,7 +2404,7 @@ jobs:
                computed onto it. The run checks the cards you created and sends
                the epic back to Planning if it is missing, so check your own
                work first (`--no-stamp` reads without writing):
-                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail \
+                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh \
                    "${{ github.event.client_payload.identifier }}" \
                    | python3 .bureau-pipeline/scripts/proof_and_demo.py check \
                        --epic "${{ github.event.client_payload.identifier }}" \
@@ -2706,7 +2708,7 @@ jobs:
           ESCALATED: ${{ steps.escalated.outputs.escalated }}
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
-          KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children "$EPIC")
+          KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children --fresh "$EPIC")
           # The artifact steps below key off this AND `steps.escalated`: a
           # planner that asked questions wrote no artifact, and must not be
           # failed for the absence of one.
@@ -2755,7 +2757,7 @@ jobs:
           EPIC="${{ github.event.client_payload.identifier }}"
           CHILDREN="${{ runner.temp }}/proof-demo-children.json"
           BOUNCE_FILE="${{ runner.temp }}/proof-demo-bounce.md"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
           if ! python3 .bureau-pipeline/scripts/proof_and_demo.py check \
                  --epic "$EPIC" --comment-file "$BOUNCE_FILE" < "$CHILDREN"; then
             if [ -s "$BOUNCE_FILE" ]; then
@@ -2890,7 +2892,7 @@ jobs:
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
-          UI=$(python3 .bureau-pipeline/scripts/linear_ops.py child-descriptions "$EPIC" \
+          UI=$(python3 .bureau-pipeline/scripts/linear_ops.py child-descriptions --fresh "$EPIC" \
                  | python3 .bureau-pipeline/scripts/plan_artifact.py ui-epic)
           echo "ui=$UI" >> "$GITHUB_OUTPUT"
           echo "UI epic: $UI"
@@ -3003,8 +3005,8 @@ jobs:
           # `blocks` relations only `children-detail` carries.
           CHILDREN="${{ runner.temp }}/plan-children.json"
           DETAIL="${{ runner.temp }}/plan-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
@@ -3485,7 +3487,7 @@ jobs:
           # A revision is the planner's output too (DRE-2746). A re-plan that
           # adds a card after the proof card, or drops it, must not reach
           # the CEO just because the first pass was clean.
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
           if ! python3 .bureau-pipeline/scripts/proof_and_demo.py check \
                  --epic "$EPIC" --comment-file "$BOUNCE_FILE" < "$CHILDREN"; then
             if [ -s "$BOUNCE_FILE" ]; then
@@ -3524,8 +3526,8 @@ jobs:
           NOTE="${{ runner.temp }}/plan-mechanical.md"
           CHILDREN="${{ runner.temp }}/plan-children.json"
           DETAIL="${{ runner.temp }}/plan-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
@@ -3840,7 +3842,7 @@ jobs:
           CHILDREN="${{ runner.temp }}/child-verdicts.json"
           HELD="${{ runner.temp }}/child-verdicts-held.md"
           rm -f "$HELD"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
           python3 .bureau-pipeline/scripts/plan_child_verdicts.py stamp \
             --epic "$EPIC" --comment-file "$HELD" < "$CHILDREN"
           # A child nothing will ever stamp freezes in Queued on
@@ -4604,7 +4606,7 @@ jobs:
           BOUNCE_FILE="${{ runner.temp }}/green-light-bounce.md"
           THREAD="${{ runner.temp }}/green-light-thread.json"
           rm -f "$HELD" "$BOUNCE_FILE"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
           if ! python3 .bureau-pipeline/scripts/proof_and_demo.py check \
                  --epic "$EPIC" --comment-file "$BOUNCE_FILE" < "$CHILDREN"; then
             if [ -s "$BOUNCE_FILE" ]; then
@@ -4938,7 +4940,7 @@ jobs:
             it sees in the round it sees it, so this list is the whole of what
             it found, and the next round checks these fixes rather than finding
             them again. Read the existing children first:
-              python3 .bureau-pipeline/scripts/linear_ops.py children-json "${{ github.event.client_payload.identifier }}"
+              python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "${{ github.event.client_payload.identifier }}"
             Update the existing sub-issues in place (`linear_ops.py`
             set-description) and create only the cards that are genuinely
             missing — do NOT duplicate cards, and do not delete work the critic
@@ -5170,7 +5172,7 @@ jobs:
             FAILED="the child card check (validate_card.py check-children) refused one or more of its cards"
           fi
           if [ -z "$FAILED" ]; then
-            UI=$(python3 .bureau-pipeline/scripts/linear_ops.py child-descriptions "$EPIC" \
+            UI=$(python3 .bureau-pipeline/scripts/linear_ops.py child-descriptions --fresh "$EPIC" \
                    | python3 .bureau-pipeline/scripts/plan_artifact.py ui-epic)
             echo "UI epic: $UI"
             UI_FLAG=""
@@ -5180,7 +5182,7 @@ jobs:
             fi
           fi
           if [ -z "$FAILED" ]; then
-            python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+            python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
             if ! python3 .bureau-pipeline/scripts/proof_and_demo.py check \
                    --epic "$EPIC" --comment-file "$BOUNCE_FILE" < "$CHILDREN"; then
               FAILED="the proof-card check (proof_and_demo.py check) refused the revised cards"
@@ -5259,13 +5261,13 @@ jobs:
           NOTE="${{ runner.temp }}/plan-mechanical.md"
           CHILDREN="${{ runner.temp }}/plan-review-children.json"
           DETAIL="${{ runner.temp }}/plan-review-children-detail.json"
-          python3 .bureau-pipeline/scripts/linear_ops.py children-json "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh "$EPIC" > "$CHILDREN"
           python3 .bureau-pipeline/scripts/plan_critic.py mechanical \
               --surfaces-dir console/design/images/screens \
               --note-file "$NOTE" < "$CHILDREN"
           # The proof-reach check (DRE-6606), on the note only: this route
           # writes no structural file, so its findings are the critic's input.
-          if python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$DETAIL"; then
+          if python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$DETAIL"; then
             python3 .bureau-pipeline/scripts/plan_proof_reach.py operator-cards \
                 --out "${{ runner.temp }}/plan-operator-cards.json"
             python3 .bureau-pipeline/scripts/plan_proof_reach.py findings \
@@ -5566,12 +5568,12 @@ jobs:
           RELEASED=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.POST_RELEASED)')
           echo "the second critic on this attempt: $POST"
           if [ "$POST" = "$RELEASED" ]; then
-            KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children "$EPIC")
+            KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children --fresh "$EPIC")
             CHILDREN="${{ runner.temp }}/activate-children.json"
             HELD="${{ runner.temp }}/activate-children-held.md"
             BOUNCE_FILE="${{ runner.temp }}/activate-bounce.md"
             rm -f "$HELD" "$BOUNCE_FILE"
-            python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+            python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
             # The proof card's verdict first, from its own writer — the child
             # stamp below leaves a `PROOF:` card alone by title (DRE-6604). A
             # refusal activates nothing: no lane, no note, no promotion. The
@@ -5660,7 +5662,9 @@ jobs:
       #      them in Queued under a parent still in Planning, owing a split.
       #      The next run's `check` reads the children that exist, so nothing
       #      is created twice as long as the planner reads `children-detail`
-      #      first, which the prompt tells it to. A crash inside `activate`
+      #      first, which the prompt tells it to — with `--fresh`, off Linear,
+      #      since the door's copy can trail a create by its max-age
+      #      (DRE-9555). A crash inside `activate`
       #      leaves a state its retry finishes (epic_split.py's docstring).
       - name: Roll-up route — planner context
         if: steps.shape.outputs.route == 'roll-up'
@@ -5748,7 +5752,7 @@ jobs:
             1. Read the children that already exist FIRST. A run that stopped
                part-way may have created some of them; keep what still holds
                and create only the missing ones, never a second copy:
-                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail "${{ github.event.client_payload.identifier }}"
+                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "${{ github.event.client_payload.identifier }}"
             2. Explore this repo enough to cut on real seams — where the later
                work depends on observing the earlier work live, or where the
                file footprints part. A split that cites nothing is an opinion.
@@ -5772,7 +5776,7 @@ jobs:
                planner files get theirs from that run.
             5. Check your own work before you finish — the run reads the same
                check and fails on a finding:
-                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail "${{ github.event.client_payload.identifier }}" \
+                 python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "${{ github.event.client_payload.identifier }}" \
                    | python3 .bureau-pipeline/scripts/epic_split.py check --epic "${{ github.event.client_payload.identifier }}"
             6. Post a PLAIN-ENGLISH comment on this card for the CEO — what each
                child covers, in what order, and that each one is green-lit on
@@ -5961,14 +5965,14 @@ jobs:
           BOUNCE_FILE="${{ runner.temp }}/roll-up-bounce.md"
           REASON="${{ runner.temp }}/planner-escalation.txt"
           CHOICES="${{ runner.temp }}/planner-escalation-choices.json"
-          KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children "$EPIC")
+          KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children --fresh "$EPIC")
           if [ -s "$REASON" ] && [ "$KIDS" -eq 0 ]; then
             python3 .bureau-pipeline/scripts/planning_escalation.py escalate \
               "$EPIC" --reason-file "$REASON" --choices-file "$CHOICES"
             echo "escalated=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 .bureau-pipeline/scripts/linear_ops.py children-detail "$EPIC" > "$CHILDREN"
+          python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh "$EPIC" > "$CHILDREN"
           if ! python3 .bureau-pipeline/scripts/epic_split.py check \
                  --epic "$EPIC" --comment-file "$BOUNCE_FILE" < "$CHILDREN"; then
             if [ -s "$BOUNCE_FILE" ]; then

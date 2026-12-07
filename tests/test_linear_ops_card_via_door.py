@@ -665,10 +665,15 @@ STAYS = {
     "get_issue_fresh": lambda: linear_ops.get_issue("DRE-1", fresh=True),
     "history_read_back": lambda: linear_ops._clobbered_terminal_state(
         "DRE-1", "state-1", linear_ops.datetime.now(linear_ops.UTC)),
-    "children_json": lambda: linear_ops.cmd_children_json("DRE-1"),
-    "children": lambda: linear_ops.cmd_children("DRE-1"),
     "find_open": lambda: linear_ops.find_open("a title"),
 }
+
+
+def test_the_children_reads_left_stays_and_three_reads_remain():
+    """`children-json` and `children` read the door's `children` read since
+    DRE-9555 (`tests/test_linear_ops_door_new_reads.py`); the other three
+    still stay on Linear."""
+    assert set(STAYS) == {"get_issue_fresh", "history_read_back", "find_open"}
 
 
 @pytest.mark.parametrize("name", sorted(STAYS))

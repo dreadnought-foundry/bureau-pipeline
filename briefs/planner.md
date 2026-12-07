@@ -744,7 +744,7 @@ bounced back to Planning with the reason named, the same way an epic with
 invalid children is. Check it yourself before you finish (`--no-stamp` reads
 without writing, so your own check leaves the cards alone):
 
-    python3 .bureau-pipeline/scripts/linear_ops.py children-detail <EPIC> \
+    python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh <EPIC> \
       | python3 .bureau-pipeline/scripts/proof_and_demo.py check --epic <EPIC> \
           --no-stamp
 
@@ -948,7 +948,7 @@ acceptance criteria on every card, a repo on every card, cards that sum to
 the epic, and no two cards touching the same file. The cheap half is
 mechanical and you can run it yourself before you finish:
 
-    python3 .bureau-pipeline/scripts/linear_ops.py children-json <EPIC> \
+    python3 .bureau-pipeline/scripts/linear_ops.py children-json --fresh <EPIC> \
       | python3 .bureau-pipeline/scripts/plan_critic.py mechanical
 
 Each record in that block carries the child's **state**, and the note prints

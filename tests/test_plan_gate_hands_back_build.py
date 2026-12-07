@@ -168,10 +168,16 @@ class FakeLinear:
         if "history(" in q:
             if "history" in self.fail:
                 return {"errors": [{"message": "history unreadable"}]}
-            return {"data": {"issue": {"history": {"nodes": [
+            history = {"nodes": [
                 {"createdAt": ENTERED_IN_PROGRESS, "toState": {"name": "In Progress"}},
                 {"createdAt": "2026-10-18T16:30:00.000Z", "toState": {"name": "Queued"}},
-            ]}}}}
+            ]}
+            if "number: {in: $numbers}" in q:
+                # The read door's Linear copy of its lane-history read, keyed
+                # by number (DRE-9555).
+                return {"data": {"issues": {"nodes": [
+                    {"identifier": CARD, "history": history}]}}}
+            return {"data": {"issue": {"history": history}}}
         if "number: {in: $numbers}" in q:
             # The comment thread, through the read door's Linear copy (DRE-9310),
             # and the hand-back's card with every comment (DRE-9311).
