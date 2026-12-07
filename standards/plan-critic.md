@@ -393,6 +393,30 @@ finding whatever the critic wrote, recorded as one, with the finding first in
 the list the planner is handed. DRE-4109 passed the critic and was parked on
 the CEO by the exit's refusal three seconds later, with no judgement to ask.
 
+**A card that takes a mechanism away names its replacement** (DRE-9725). When
+a card's title carries one of the phrases `scripts/plan_replacement.py` lists,
+read after its `<repo>: ` prefix, it carries one line in one of two forms:
+
+```
+**Replaced by:** DRE-123, DRE-456
+**Replaced by:** nothing — <why nothing needs to>
+```
+
+On a one-off, `plan_critic.one_off_precheck` reads it after the criteria rule
+and before the critic's word, and a missing line, a second line, a line in
+neither form, or a named card that is neither Done nor a `blockedBy` relation
+of this card — or is Canceled, Duplicate or unread — is decided as a
+`SEND_BACK` of that finding, with a note opening in its own words. The
+`--read-card` mode makes one read of its own for the named cards' states and
+the card's relations; the offline `--card-file` mode checks the form only. On
+an epic the same check runs at both first-critic steps and appends one
+`replacement:` line per refused child to the structural file. Both first
+critics' charters carry one sentence asking whether a `nothing — <reason>` is
+true, and whether a removal the title words differently still owes the line.
+DRE-9417 removed the Operator Agent's hourly schedule with nothing in place,
+and the Hand-work lane went unworked for a week. The whole rule is in
+`standards/card-quality.md`.
+
 **The reason lands on the card either way** — pass, send-back or question — so
 the planner scorer can grade critic against classifier against outcome.
 
