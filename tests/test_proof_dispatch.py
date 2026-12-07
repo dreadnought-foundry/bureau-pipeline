@@ -469,24 +469,34 @@ def _relation(ident: str, state_name: str) -> dict:
 
 
 class PagedLinear:
-    """`linear_ops.gql` for the real `LinearReads.card`: the card's read
-    returns a full first page of Done blockers, and the top-up read returns
-    `rest` — or raises `fail`."""
+    """`linear_ops.gql` for the real `LinearReads.card`, which reads through
+    `door_reads`' copies (DRE-9556): the card's read (`linear_cards`) returns
+    a full first page of Done blockers, its epic's children read
+    (`linear_children`) the siblings, and the top-up read returns `rest` — or
+    raises `fail`."""
 
     def __init__(self, rest=(), fail=None):
         self.rest, self.fail = list(rest), fail
         self.topups: list = []
 
     def __call__(self, query, variables=None):
-        if query == proof_dispatch.CARD_QUERY:
+        variables = dict(variables or {})
+        if "$numbers" in query:
             first = [_relation(f"DRE-60{i:02d}", "Done")
                      for i in range(proof_dispatch.reconcile.INVERSE_PAGE)]
-            issue = detail()  # the query asks for no identifier
+            issue = detail()
+            children = issue["parent"].pop("children")
+            self.children = children["nodes"]
+            issue["identifier"] = f"DRE-{variables['numbers'][0]}"
             issue["inverseRelations"] = {
                 "pageInfo": {"hasNextPage": True, "endCursor": "cursor-20"},
                 "nodes": first}
-            return {"issue": issue}
-        self.topups.append(dict(variables or {}))
+            return {"issues": {"nodes": [issue]}}
+        if "children(first: 100, after:" in query:
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{**c, "trashed": None} for c in self.children]}}}
+        self.topups.append(variables)
         if self.fail:
             raise self.fail
         return {"issue": {"inverseRelations": {
