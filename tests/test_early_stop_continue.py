@@ -108,11 +108,13 @@ def _wrote(note: str) -> list:
             _answer("t1", "ok"), _say("Wrote the note."), _result()]
 
 
+# The note paths come from the census's own table, so no test here names a
+# fixed note path (tests/test_agent_notes_dir.py) — these transcripts only
+# describe a write; nothing is written to /tmp.
 EXITS = {
     "pull-request": OPENED_PR,
-    "hand-back": _wrote("/tmp/agent-handback.txt"),
-    "escalation": _wrote("/tmp/agent-escalation.txt"),
-    "blocker": _wrote("/tmp/agent-blocker.txt"),
+    **{name: _wrote(path) for name, path in early_stop_census.EXITS.items()
+       if name != "pull-request"},
 }
 
 

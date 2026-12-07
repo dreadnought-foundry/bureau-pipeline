@@ -282,7 +282,8 @@ def test_each_agent_step_and_no_other_receives_the_read_token_as_gh_read_token()
     ref = _token_ref(_read_mint()["id"])
     agents = [s for s in _task_steps()
               if str(s.get("uses") or "").split("@", 1)[0] == AGENT_ACTION]
-    assert len(agents) == 3
+    # Three rate-limit attempts and two early-stop continuations (DRE-9619).
+    assert len(agents) == 5
     for step in agents:
         assert ref.fullmatch(str((step.get("env") or {}).get(READ_TOKEN, ""))), step.get("name")
         assert not ref.search(json.dumps(step.get("with") or {})), step.get("name")
