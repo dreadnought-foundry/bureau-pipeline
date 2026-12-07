@@ -200,6 +200,18 @@ def test_the_nightly_watch_row_carries_both_of_its_keys():
     ]
 
 
+def test_the_dead_fix_run_alert_is_declared_and_reads_repointed():
+    """DRE-9773: the sweep's alert for an Agent Fix run GitHub never started
+    is a notice writer, read at its own site in reconcile.py."""
+    r = declared()["dead-fix-run"]
+    assert (r["repo"], r["file"], r["site"], r["disposition"], r["notice_key"]) == (
+        "bureau-pipeline", "scripts/reconcile.py", "report_dead_fix_runs",
+        "notice", "dead_fix_run:<repo>")
+    out = run(SCRIPT, "report")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "notice-writers: dead-fix-run repointed" in out.stdout.splitlines()
+
+
 def test_the_notice_fallback_is_kept_as_a_record():
     r = declared()["notice-fallback"]
     assert (r["file"], r["disposition"]) == ("scripts/pipeline_notice.py", "kept")

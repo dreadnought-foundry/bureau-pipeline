@@ -934,7 +934,8 @@ class TheGathererReadsTheRunName(unittest.TestCase):
         self.assertEqual(record["runs"],
                          [{"id": 5, "status": "in_progress",
                            "display_title": "Agent Fix",
-                           "jobs": ["call / fix PR #713"]}])
+                           "jobs": ["call / fix PR #713"],
+                           "created_at": "", "jobs_read": True}])
         self.assertEqual(sf.read_lane(record).by_pr, {713: 5})
 
     def test_a_pending_run_with_no_run_name_and_no_jobs_still_holds_every_pr(self):
@@ -946,3 +947,269 @@ class TheGathererReadsTheRunName(unittest.TestCase):
         refusal = sf.lane_refusal(sf.read_lane(record), 708)
         self.assertIsNotNone(refusal)
         self.assertIn("36095868349", refusal)
+
+
+# --------------------------------------------------------------------------- #
+# DRE-9773: a run GitHub will never start does not hold the lane forever.      #
+# Live, 2026-12-07: GitHub's Actions incident (11:11–11:36 AM PT) left Agent   #
+# Fix run 47899844889 `queued` with no job, a PR title for its run-name, and   #
+# both cancel calls refused. Every Merge Gate run in bureau-pipeline waited on #
+# it as "unattributed" from 11:16 AM until an operator merged #1622 and #1624  #
+# by hand at 12:50 PM. The bound frees the lane at 11:46 AM instead.           #
+# --------------------------------------------------------------------------- #
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+DEAD_RUN = 47899844889
+#: The run's creation, 11:16 AM PT, and the gate's clock at three moments.
+CREATED = "2026-12-07T19:16:00Z"
+CREATED_AT = datetime(2026, 12, 7, 19, 16, tzinfo=timezone.utc)
+PR_TITLE = "feat(DRE-9684): the planner brief, first half"
+
+
+def stuck(status: str = "queued", *, created_at=CREATED, jobs_read=True,
+          jobs=(), title: str = PR_TITLE, run_id: int = DEAD_RUN) -> dict:
+    """The incident run as `stranded_fix.py lane` records it."""
+    record = {"id": run_id, "status": status, "display_title": title,
+              "jobs": list(jobs)}
+    if created_at is not None:
+        record["created_at"] = created_at
+    if jobs_read is not None:
+        record["jobs_read"] = jobs_read
+    return record
+
+
+def at(minutes: float) -> datetime:
+    """The gate's clock `minutes` after the run was created."""
+    return CREATED_AT + timedelta(minutes=minutes)
+
+
+class TheBoundIsPinned(unittest.TestCase):
+
+    def test_the_bound_is_thirty_minutes(self):
+        self.assertEqual(sf.DEAD_QUEUED_RUN_MINUTES, 30)
+
+    def test_the_bound_applies_to_status_queued_alone(self):
+        """`pending` waits on its concurrency group, `waiting` on an approval,
+        `requested` is GitHub's own early state: legitimate waits, judged as
+        before whatever their age. Only `queued` can be passed over."""
+        self.assertEqual(sf.DEAD_QUEUED_STATUS, "queued")
+        for status in sorted(sf.IN_FLIGHT_STATUSES):
+            with self.subTest(status=status):
+                lane = sf.read_lane(lane_payload(runs=[stuck(status)]),
+                                    now=at(120))
+                if status == "queued":
+                    self.assertEqual(lane.unattributed, ())
+                    self.assertEqual(lane.passed_over, ((DEAD_RUN, 120),))
+                else:
+                    self.assertEqual(lane.unattributed, (DEAD_RUN,))
+                    self.assertEqual(lane.passed_over, ())
+
+
+class TheGatePassesOverADeadRun(unittest.TestCase):
+    """The gate on #1624 (approved, green, CLEAN) with the incident run in
+    the lane, at the clock each case names."""
+
+    def gate(self, *runs, now, pr_number=1624):
+        lane = sf.read_lane(lane_payload(runs=list(runs)), now=now)
+        decision = merge_gate.decide(
+            head_sha=HEAD, qa_login=QA, check_runs=green_checks(),
+            comments=[approve()], fix_lane=lane, pr_number=pr_number,
+        )
+        return lane, decision
+
+    def test_a_young_queued_run_with_no_job_waits_as_today(self):
+        lane, decision = self.gate(stuck(), now=at(24))
+        self.assertEqual(decision.action, "wait")
+        self.assertIn(str(DEAD_RUN), decision.reason)
+        self.assertIn("unattributed", decision.reason.lower())
+        self.assertEqual(lane.passed_over, ())
+
+    def test_exactly_at_the_bound_still_waits(self):
+        """More than the bound, never equal to it."""
+        _, decision = self.gate(stuck(), now=at(30))
+        self.assertEqual(decision.action, "wait")
+
+    def test_a_queued_run_past_the_bound_with_a_read_empty_job_list_is_passed_over(self):
+        """THE INCIDENT, at 11:47 AM PT: the gate merges #1624."""
+        lane, decision = self.gate(stuck(), now=at(31))
+        self.assertEqual(decision.action, "merge", decision.reason)
+        self.assertEqual(lane.unattributed, ())
+        self.assertEqual(lane.passed_over, ((DEAD_RUN, 31),))
+
+    def test_a_job_list_that_could_not_be_read_waits(self):
+        """Unknown is not "no job": `jobs_read` false, or absent (a record
+        from a gatherer older than this card), waits whatever the age."""
+        for jobs_read in (False, None, "yes", 1):
+            with self.subTest(jobs_read=jobs_read):
+                lane, decision = self.gate(stuck(jobs_read=jobs_read),
+                                           now=at(120))
+                self.assertEqual(decision.action, "wait")
+                self.assertEqual(lane.passed_over, ())
+
+    def test_a_legitimate_wait_past_the_bound_still_waits(self):
+        for status in ("pending", "waiting", "requested"):
+            with self.subTest(status=status):
+                _, decision = self.gate(stuck(status), now=at(120))
+                self.assertEqual(decision.action, "wait")
+
+    def test_a_missing_unparseable_or_future_creation_time_waits(self):
+        for created_at in (None, "", "yesterday", 1733598960, "2026-12-07T19:50:00Z"):
+            with self.subTest(created_at=created_at):
+                lane, decision = self.gate(stuck(created_at=created_at),
+                                           now=at(31))
+                self.assertEqual(decision.action, "wait")
+                self.assertEqual(lane.passed_over, ())
+
+    def test_a_running_run_or_a_run_with_a_job_waits_whatever_its_age(self):
+        for record in (stuck("in_progress"),
+                       stuck(jobs=["Agent Fix"]),
+                       stuck("in_progress", jobs=["Agent Fix"])):
+            with self.subTest(record=record):
+                for minutes in (5, 120, 60 * 24 * 3):
+                    _, decision = self.gate(record, now=at(minutes))
+                    self.assertEqual(decision.action, "wait")
+
+    def test_a_run_attributed_to_this_pull_request_holds_whatever_its_age(self):
+        for record in (stuck(title="Agent Fix #1624"),
+                       stuck(title="Agent Fix", jobs=["call / fix PR #1624"])):
+            with self.subTest(record=record):
+                lane, decision = self.gate(record, now=at(60 * 24))
+                self.assertEqual(decision.action, "wait")
+                self.assertIn("#1624", decision.reason)
+                self.assertEqual(lane.passed_over, ())
+
+    def test_a_dead_run_beside_a_live_one_still_waits_on_the_live_one(self):
+        lane, decision = self.gate(stuck(), stuck(run_id=5, created_at="2026-12-07T19:45:00Z"),
+                                   now=at(31))
+        self.assertEqual(decision.action, "wait")
+        self.assertEqual(lane.unattributed, (5,))
+        self.assertEqual(lane.passed_over, ((DEAD_RUN, 31),))
+
+    def test_the_clock_defaults_to_now(self):
+        """The gate passes no clock: a run created two hours before the real
+        now is past the bound, one created a minute ago is not."""
+        now = datetime.now(timezone.utc)
+        old = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        young = (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(
+            sf.read_lane(lane_payload(runs=[stuck(created_at=old)])).unattributed, ())
+        self.assertEqual(
+            sf.read_lane(lane_payload(runs=[stuck(created_at=young)])).unattributed,
+            (DEAD_RUN,))
+
+    def test_the_judgment_is_one_function(self):
+        """The sweep's alert asks the same question; it must not be able to
+        disagree with the gate about which runs are dead."""
+        self.assertEqual(sf.dead_queued_minutes(stuck(), at(31)), 31)
+        self.assertIsNone(sf.dead_queued_minutes(stuck(), at(30)))
+        self.assertIsNone(sf.dead_queued_minutes(stuck(title="Agent Fix #1624"), at(90)))
+        self.assertIsNone(sf.dead_queued_minutes(stuck(jobs_read=False), at(90)))
+
+
+class TheGateSaysItPassedOver(unittest.TestCase):
+    """The gate's own log names every passed-over run in one line on stderr,
+    so `/tmp/gate-decision` — grepped for `decision=` and `reason=` — is
+    unchanged."""
+
+    def _run(self, runs):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            argv = GateCliThreadsTheRecord._files(None, Path(d), lane_payload(runs=runs))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(merge_gate.main(argv), 0)
+        return out.getvalue(), err.getvalue()
+
+    def test_a_dead_run_is_named_once_and_the_gate_merges(self):
+        created = (datetime.now(timezone.utc) - timedelta(minutes=95, seconds=20)
+                   ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out, err = self._run([stuck(created_at=created)])
+        self.assertIn("decision=merge", out)
+        lines = [ln for ln in err.splitlines() if ln.startswith("fix-lane: ")]
+        self.assertEqual(lines, [
+            f"fix-lane: passed over Agent Fix run {DEAD_RUN} — queued 95 min "
+            "with no job, past the 30-min bound (DRE-9773)"])
+        self.assertNotIn("passed over", out)
+
+    def test_a_young_run_is_waited_on_and_named_nowhere(self):
+        created = (datetime.now(timezone.utc) - timedelta(minutes=3)
+                   ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out, err = self._run([stuck(created_at=created)])
+        self.assertIn("decision=wait", out)
+        self.assertNotIn("passed over", err)
+
+
+class TheGathererRecordsAgeAndJobRead(unittest.TestCase):
+
+    def _gather(self, listing, jobs=None, failing=()):
+        calls = []
+
+        def fake(args):
+            calls.append(list(args))
+            if args[:2] == ["run", "list"]:
+                return json.dumps(listing), None
+            joined = " ".join(args)
+            for run_id in failing:
+                if f"/actions/runs/{run_id}/jobs" in joined:
+                    return None, "HTTP 502: Bad Gateway"
+            for run_id, names in (jobs or {}).items():
+                if f"/actions/runs/{run_id}/jobs" in joined:
+                    return names if isinstance(names, str) else json.dumps(names), None
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with mock.patch.object(sf, "_gh", side_effect=fake):
+            return sf.gather_lane(sf.SELF_HOST_REPO, "self-agent-fix.yml"), calls
+
+    def test_the_listing_asks_for_created_at(self):
+        _, calls = self._gather([])
+        listing = calls[0]
+        fields = listing[listing.index("--json") + 1].split(",")
+        self.assertIn("createdAt", fields)
+
+    def test_each_record_carries_created_at_and_jobs_read(self):
+        record, _ = self._gather(
+            [{"status": "queued", "databaseId": DEAD_RUN, "displayTitle": PR_TITLE,
+              "createdAt": CREATED},
+             {"status": "pending", "databaseId": 7, "displayTitle": "Agent Fix #1622",
+              "createdAt": "2026-12-07T19:20:00Z"},
+             {"status": "queued", "databaseId": 8, "displayTitle": "Agent Fix",
+              "createdAt": "2026-12-07T19:21:00Z"},
+             {"status": "queued", "databaseId": 9, "displayTitle": "Agent Fix",
+              "createdAt": "2026-12-07T19:22:00Z"}],
+            jobs={DEAD_RUN: [], 9: "not json"},
+            failing=(8,),
+        )
+        by_id = {r["id"]: r for r in record["runs"]}
+        self.assertEqual(by_id[DEAD_RUN]["created_at"], CREATED)
+        self.assertIs(by_id[DEAD_RUN]["jobs_read"], True)
+        self.assertEqual(by_id[DEAD_RUN]["jobs"], [])
+        # Skipped because the run-name already names the pull request.
+        self.assertIs(by_id[7]["jobs_read"], False)
+        self.assertEqual(by_id[7]["created_at"], "2026-12-07T19:20:00Z")
+        # The jobs call failed, or answered something that does not parse.
+        self.assertIs(by_id[8]["jobs_read"], False)
+        self.assertIs(by_id[9]["jobs_read"], False)
+
+    def test_a_failed_jobs_read_is_never_passed_over(self):
+        record, _ = self._gather(
+            [{"status": "queued", "databaseId": DEAD_RUN, "displayTitle": PR_TITLE,
+              "createdAt": CREATED}],
+            failing=(DEAD_RUN,),
+        )
+        lane = sf.read_lane(record, now=at(120))
+        self.assertEqual(lane.unattributed, (DEAD_RUN,))
+        self.assertEqual(lane.passed_over, ())
+
+    def test_the_incident_run_is_passed_over_end_to_end(self):
+        record, _ = self._gather(
+            [{"status": "queued", "databaseId": DEAD_RUN, "displayTitle": PR_TITLE,
+              "createdAt": CREATED}],
+            jobs={DEAD_RUN: []},
+        )
+        lane = sf.read_lane(record, now=at(31))
+        self.assertIsNone(sf.lane_refusal(lane, 1624))
+        self.assertEqual(lane.passed_over, ((DEAD_RUN, 31),))

@@ -131,6 +131,9 @@ if args[0] == "api":
     if "/compare/" in path:
         emit({"status": "ahead", "files": [{"filename": "scripts/a.py"}],
               "commits": [{"sha": fx["view"]["headRefOid"]}]})
+    if path.endswith("/jobs"):
+        # The lane's jobs read, already through its `--jq` (DRE-9773).
+        emit(fx.get("jobs", {}).get(path.rsplit("/", 2)[-2], []))
     if "actions/runs" in path:
         emit({"workflow_runs": fx["workflow_runs"]})
     if path.endswith("/commits?per_page=100"):
@@ -216,7 +219,7 @@ class Run:
 
 
 def run_gate(lanes, *, view_overrides=None, seed=(APPROVE,), check_runs=None,
-             workflow_runs=None, pr_commits=None, knobs=None) -> Run:
+             workflow_runs=None, pr_commits=None, knobs=None, jobs=None) -> Run:
     """Run scripts/evaluate_and_merge.sh against the stubs, its `/tmp/`
     records moved into this run's directory. `knobs` is the env the re-read
     reads; None leaves both unset, so the script's defaults answer."""
@@ -228,6 +231,8 @@ def run_gate(lanes, *, view_overrides=None, seed=(APPROVE,), check_runs=None,
     }
     if pr_commits is not None:
         fixture["pr_commits"] = pr_commits
+    if jobs is not None:
+        fixture["jobs"] = jobs
     env = {k: v for k, v in os.environ.items()
            if k not in ("FIX_LANE_RECHECK_SECONDS",
                         "FIX_LANE_RECHECK_CEILING_SECONDS")}
@@ -441,6 +446,45 @@ class OnlyConditionFIsReReadTest(unittest.TestCase):
         self.assertEqual(run.decisions(), ["human"], run.explain())
         self.assertEqual(run.lane_reads, 1, run.explain())
         self.assertEqual(run.merges, [], run.explain())
+
+
+class ARunGitHubNeverStartedIsPassedOverTest(unittest.TestCase):
+    """DRE-9773, 2026-12-07: Agent Fix run 47899844889 sat `queued` with no
+    job and a pull request's title for its run-name from 11:16 AM PT, and
+    every gate in bureau-pipeline waited on it until #1622 and #1624 were
+    merged by hand at 12:50 PM. Past the 30-minute bound, with its job list
+    read and empty, the gate merges on its first read and its log says why."""
+
+    DEAD = 47899844889
+
+    def dead_run(self, minutes: int) -> dict:
+        from datetime import datetime, timedelta, timezone
+
+        created = datetime.now(timezone.utc) - timedelta(minutes=minutes, seconds=20)
+        return {"status": "queued", "databaseId": self.DEAD,
+                "displayTitle": "feat(DRE-9684): the planner brief, first half",
+                "createdAt": created.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_past_the_bound_the_gate_merges_and_names_the_run(self):
+        run = run_gate([[self.dead_run(94)]], jobs={str(self.DEAD): []},
+                       knobs=KNOBS_AT_ZERO)
+        self.assertEqual(run.proc.returncode, 0, run.explain())
+        self.assertEqual(run.decisions(), ["merge"], run.explain())
+        self.assertEqual(run.lane_reads, 1, run.explain())
+        self.assertEqual(len(run.merges), 1, run.explain())
+        named = [ln for ln in run.proc.stderr.splitlines()
+                 if ln.startswith("fix-lane: passed over")]
+        self.assertEqual(named, [
+            f"fix-lane: passed over Agent Fix run {self.DEAD} — queued 94 min "
+            "with no job, past the 30-min bound (DRE-9773)"], run.explain())
+
+    def test_inside_the_bound_the_gate_waits_as_today(self):
+        run = run_gate([[self.dead_run(5)]], jobs={str(self.DEAD): []},
+                       knobs=KNOBS_AT_ZERO)
+        self.assertEqual(run.decisions()[-1], "wait", run.explain())
+        self.assertIn("unattributed", run.reasons()[-1].lower())
+        self.assertEqual(run.merges, [], run.explain())
+        self.assertNotIn("passed over", run.proc.stderr)
 
 
 class EveryLaneRefusalIsReadAsConditionFTest(unittest.TestCase):
