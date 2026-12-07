@@ -688,9 +688,18 @@ def _sentence_in(path: Path) -> str:
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
-@pytest.mark.parametrize("doc", ["standards/card-quality.md", "briefs/planner.md"])
+@pytest.mark.parametrize("doc", ["standards/card-quality.md"])
 def test_the_docs_say_an_epics_proof_blocker_does_not_hold_its_cards(doc):
     text = _sentence_in(ROOT / doc)
     assert ("A relation from an EPIC to a PROOF card does not hold the epic's cards "
             "once the proved epic is built; a card that must wait for a proof carries "
             "the relation itself") in text, doc
+
+
+def test_the_planner_brief_cites_the_standard_for_it():
+    # DRE-9684: the brief states no rule card-quality.md states; it names the
+    # section that holds this one (DRE-9284) instead of a second copy.
+    text = _sentence_in(ROOT / "briefs" / "planner.md")
+    assert ("DRE-9284) is in `standards/card-quality.md`, `When a plan is two "
+            "epics — the observation-gated seam`") in text
+    assert "A relation from an EPIC to a PROOF card does not hold" not in text

@@ -125,13 +125,48 @@ class TestACardWithNoVerdictIsADefect:
             )
 
 
+#: The card-quality sections the planner brief cites instead of restating
+#: them (DRE-9684): the verdict table and its rule, and the lanes.
+VERDICT_SECTION = "Routing verdicts (DRE-2724)"
+LIFECYCLE_SECTION = "Lifecycle — build by default; escalate by exception (DRE-1655)"
+
+
+def _flat_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
 class TestThePlannerBriefDescribesTheRoutingVerdict:
-    def test_it_names_every_verdict_and_its_destination(self):
+    """Since DRE-9684 the planner brief states no rule `standards/card-quality.md`
+    states: the verdict table and the acceptance-criteria rule live in that
+    standard, which the planner's assembled context prepends, and the brief
+    names the section."""
+
+    def test_the_brief_cites_the_standard_sections_it_no_longer_copies(self):
+        brief = _flat_text(_read(BRIEFS / "planner.md"))
+        standard = _read(STANDARDS / "card-quality.md")
+        for section in (VERDICT_SECTION, LIFECYCLE_SECTION):
+            assert f"## {section}" in standard, (
+                f"card-quality.md lost the section {section!r} the brief cites"
+            )
+            assert f"`standards/card-quality.md`, `{section}`" in brief, (
+                f"planner.md does not cite card-quality.md's {section!r}"
+            )
+
+    def test_the_brief_carries_no_copy_of_the_verdict_table(self):
         body = _read(BRIEFS / "planner.md")
         for verdict in _verdicts():
-            assert verdict["name"] in body, f"planner.md never names {verdict['name']}"
+            assert not any(ln.startswith(f"| **{verdict['name']}** |")
+                           for ln in body.splitlines()), (
+                f"planner.md restates the {verdict['name']} row of the table "
+                "card-quality.md owns"
+            )
+
+    def test_it_names_every_verdict_and_its_destination(self):
+        body = _read(STANDARDS / "card-quality.md")
+        for verdict in _verdicts():
+            assert verdict["name"] in body, f"card-quality.md never names {verdict['name']}"
             assert verdict["destination"] in body, (
-                f"planner.md names {verdict['name']} without its destination "
+                f"card-quality.md names {verdict['name']} without its destination "
                 f"{verdict['destination']!r}"
             )
 
@@ -147,8 +182,8 @@ class TestThePlannerBriefDescribesTheRoutingVerdict:
         )
 
     def test_it_states_the_acceptance_criteria_rule(self):
-        body = _read(BRIEFS / "planner.md")
-        assert re.search(r"acceptance criteria", body, re.I)
+        assert re.search(r"acceptance criteria", _read(BRIEFS / "planner.md"), re.I)
+        body = _read(STANDARDS / "card-quality.md")
         assert "SATISFY" in body, (
             "the mechanical rule is whether an unattended agent can SATISFY "
             "the acceptance criteria, not whether it could write the code"
@@ -229,7 +264,8 @@ class TestTheCEOsRuleOnHandBuilt:
     def test_the_verdict_tables_carry_the_vocabularys_marks(self):
         verdicts = _verdicts()
         labels = {m for v in verdicts for m in v["marks"]} | {"hand-built"}
-        for doc in (STANDARDS / "card-quality.md", BRIEFS / "planner.md"):
+        # The planner brief cites this table rather than copying it (DRE-9684).
+        for doc in (STANDARDS / "card-quality.md",):
             body = _read(doc)
             for verdict in verdicts:
                 rows = [
@@ -248,8 +284,8 @@ class TestTheCEOsRuleOnHandBuilt:
 
     def test_the_planner_rule_routes_no_card_workbench_on_a_phrase(self):
         body = _read(BRIEFS / "planner.md")
-        start = body.index("### The rule is mechanical")
-        rule = self._flat(body[start : body.index("**An epic never gets", start)])
+        start = body.index("**Every card leaving planning carries exactly one routing verdict**")
+        rule = self._flat(body[start : body.index("## Creating each sub-issue", start)])
         for phrase in ('"sign in"', '"past expiry"', '"in production"', '"by hand"'):
             assert phrase not in rule, (
                 f"planner.md's criteria rule still names {phrase} as WORKBENCH"
@@ -464,9 +500,15 @@ class TestTheQueueIsCalledQueued:
         ]
         assert not stale, "; ".join(stale)
 
-    def test_the_planner_lane_order_line_reads_queued(self):
+    def test_the_planner_brief_reads_the_lanes_from_the_standard(self):
+        # DRE-9684: the planner brief no longer draws the board; it cites the
+        # card-quality section that states the lanes, and the lane order a
+        # build brief draws is held by the test below.
         body = self._flat(_read(BRIEFS / "planner.md"))
-        assert f"The board is {self.LANE_ORDER}," in body
+        assert "The board is `Intake`" not in body
+        assert f"`standards/card-quality.md`, `{LIFECYCLE_SECTION}`" in body
+        assert "Queued → In Progress → In Review → Done" in self._flat(
+            _read(STANDARDS / "card-quality.md")).replace("`", "")
 
     def test_every_brief_that_draws_the_board_draws_queued(self):
         drawn = []
@@ -492,7 +534,7 @@ class TestTheQueueIsCalledQueued:
         assert rows[0].split("|")[3].strip() == "`Queued`"
 
     def test_the_parked_row_lands_in_queued(self):
-        for doc in (STANDARDS / "card-quality.md", BRIEFS / "planner.md"):
+        for doc in (STANDARDS / "card-quality.md",):
             rows = [ln for ln in _read(doc).splitlines() if ln.startswith("| **PARKED** |")]
             assert len(rows) == 1, f"{doc.name} has {len(rows)} PARKED rows"
             assert rows[0].split("|")[3].strip().startswith("`Queued`"), (
@@ -520,7 +562,9 @@ class TestTheLifecycleStartsInProgress:
     """
 
     LIFECYCLE = "Queued → In Progress → In Review → Done"
-    DOCS = (STANDARDS / "card-quality.md", BRIEFS / "planner.md")
+    # The planner brief cites card-quality.md for the lanes and the verdicts
+    # rather than restating them (DRE-9684).
+    DOCS = (STANDARDS / "card-quality.md",)
 
     @staticmethod
     def _flat(text: str) -> str:
