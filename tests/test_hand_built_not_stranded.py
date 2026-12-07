@@ -234,12 +234,12 @@ def _pr(number=270, branch="agent/DRE-2499-hand-built", mstate="DIRTY", sha="a" 
     }
 
 
-def _fake_gh(prs, statuses="[]", head_age_min=999.0):
+def _fake_gh(prs, checks='[{"total_count": 0, "check_runs": []}]', head_age_min=999.0):
     def gh(*args):
         if args[:2] == ("pr", "list"):
             return json.dumps(prs)
-        if args[0] == "api" and "/check-runs" in args[1]:
-            return statuses
+        if args[0] == "api" and "/check-runs" in args[-1]:
+            return checks
         if args[0] == "api" and "/git/commits/" in args[1]:
             return json.dumps({"committer": {"date": _iso(head_age_min)}})
         return ""

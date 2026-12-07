@@ -218,7 +218,7 @@
       "tag": "no-checks-watchdog",
       "adopted": true,
       "kind": "hold",
-      "means": "An open pull request has had zero completed check runs on its head commit — no CI, no verdict and no merge gate will ever fire on it.",
+      "means": "No check has run on an open pull request's head commit — it has none, or every one was skipped — so no CI, no verdict and no merge gate will ever fire on it.",
       "state": "unchanged",
       "next_actor": "operator",
       "discharges": null,
