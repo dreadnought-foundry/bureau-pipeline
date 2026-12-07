@@ -18,6 +18,8 @@ Pinned here, over a fixture board:
   * the cards never dispatched: PROOF, `epic-queued`, not an epic, not ours;
   * the bound, the budget trailer, a failed dispatch, an unreadable thread;
   * the dry run, the missing `REPO` / `REPO_SLUG`;
+  * a passing network fault on the lane read ends the pass green, and
+    every other error on it stays red (DRE-9770);
   * the receipt's shape and its `unconverted` row in the act registry;
   * the step in `reconcile.yml` and the critic's sentence in `plan.yml`.
 """
@@ -767,6 +769,129 @@ def test_without_repo_or_slug_nothing_is_read_and_it_exits_2(unset):
     assert last.startswith("linear-budget:")
     # Nothing was read: no rate-limit headers were ever seen.
     assert "unknown" in last, last
+
+
+# --------------------------------------------------------------------------- #
+# a passing network fault on the lane read (DRE-9770)                          #
+# --------------------------------------------------------------------------- #
+
+
+def _http_error(code: int):
+    import io
+    import urllib.error
+    return urllib.error.HTTPError(linear_ops.API, code, "fault", {},
+                                  io.BytesIO(b'{"errors":[{"message":"fault"}]}'))
+
+
+def _tls_handshake_timeout():
+    import urllib.error
+    # The shape reconcile runs 47414597980 and 47455629264 ended in.
+    return urllib.error.URLError(
+        TimeoutError("_ssl.c:983: The handshake operation timed out"))
+
+
+def _refused():
+    import urllib.error
+    return urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+
+class _Wire:
+    """`urlopen` for the real lane read — `LinearReads.lane` →
+    `reconcile.active_cards` → `linear_ops.gql` — raising `fault` on every
+    request it is sent, and every write the pass could make counted."""
+
+    def __init__(self, monkeypatch, fault):
+        self.fault = fault
+        self.sent: list = []
+        self.writes: list = []
+        monkeypatch.setenv("REPO", REPO)
+        monkeypatch.setenv("REPO_SLUG", SLUG)
+        monkeypatch.setenv("LINEAR_API_KEY", "test-key")
+        monkeypatch.delenv(linear_ops.FALLBACK_ENV, raising=False)
+        monkeypatch.setenv(glr.LIVE_VARIABLE, "true")
+        monkeypatch.setattr(linear_ops, "RETRY_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(linear_ops.urllib.request, "urlopen", self._urlopen)
+        monkeypatch.setattr(linear_ops, "cmd_comment",
+                            lambda *a, **k: self.writes.append(("comment", a)))
+        monkeypatch.setattr(plan_run, "fire",
+                            lambda *a, **k: self.writes.append(("fire", a)) or (True, ""))
+
+    def _urlopen(self, req, timeout=None):
+        self.sent.append(req.data.decode())
+        raise self.fault()
+
+
+@pytest.mark.parametrize("fault, why", [
+    (_tls_handshake_timeout, "The handshake operation timed out"),
+    (_refused, "Connection refused"),
+    (lambda: _http_error(503), "503"),
+], ids=["tls-handshake-timeout", "connection-refused", "linear-503"])
+def test_a_passing_fault_on_the_lane_read_ends_the_pass_green(monkeypatch, capsys,
+                                                              fault, why):
+    wire = _Wire(monkeypatch, fault)
+    assert glr.main([]) == 0
+    out, err = _out(capsys)
+    said = [line for line in out if "the lane could not be read —" in line]
+    assert len(said) == 1, out
+    assert said[0].startswith(f"{glr.PREFIX} the lane could not be read — ")
+    assert said[0].endswith("; it is read on the next pass")
+    assert why in said[0]
+    assert out[-1].startswith("linear-budget:")
+    # The lane was asked for, and nothing was written.
+    assert wire.sent
+    assert not any("mutation" in body for body in wire.sent)
+    assert wire.writes == []
+
+
+@pytest.mark.parametrize("fault", [
+    TimeoutError("timed out"),
+    __import__("ssl").SSLError(1, "handshake failure"),
+    ConnectionResetError(104, "Connection reset by peer"),
+    _http_error(500), _http_error(502), _http_error(504),
+], ids=["timeout", "ssl-error", "connection-reset", "500", "502", "504"])
+def test_every_named_fault_is_a_passing_one(fault):
+    assert glr.passing_fault(fault)
+
+
+def test_a_linear_5xx_is_named_by_the_status_under_the_linear_error():
+    try:
+        try:
+            raise _http_error(503)
+        except Exception as cause:
+            raise linear_ops.LinearError("Linear API returned 503") from cause
+    except linear_ops.LinearError as error:
+        assert glr.passing_fault(error)
+    try:
+        try:
+            raise _http_error(401)
+        except Exception as cause:
+            raise linear_ops.LinearError("Linear API returned 401") from cause
+    except linear_ops.LinearError as error:
+        assert not glr.passing_fault(error)
+
+
+@pytest.mark.parametrize("fault", [
+    lambda: _http_error(401), lambda: _http_error(403),
+    lambda: _http_error(400), lambda: _http_error(429),
+], ids=["401", "403", "400", "429"])
+def test_any_other_answer_on_the_lane_read_stays_red(monkeypatch, capsys, fault):
+    """A refused key, a malformed query, a quota — raised exactly as before,
+    which the step's `sys.exit(main(...))` turns into a non-zero exit."""
+    wire = _Wire(monkeypatch, fault)
+    with pytest.raises(linear_ops.LinearError):
+        glr.main([])
+    out, _ = _out(capsys)
+    assert not any("the lane could not be read" in line for line in out)
+    assert out[-1].startswith("linear-budget:")
+    assert wire.writes == []
+
+
+@pytest.mark.parametrize("fault", [
+    ValueError("malformed answer"), KeyError("data"), RuntimeError("linear error"),
+    linear_ops.LinearError("Linear API returned 200 with errors"),
+], ids=["value-error", "key-error", "runtime-error", "linear-error-no-status"])
+def test_a_fault_outside_the_list_is_not_a_passing_one(fault):
+    assert not glr.passing_fault(fault)
 
 
 # --------------------------------------------------------------------------- #
