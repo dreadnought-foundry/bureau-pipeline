@@ -424,6 +424,12 @@ class EffortGroupsPolicyTest(unittest.TestCase):
             "effort_held:",
             lambda raw: raw["effort_held"].append({"critic": "low"}))
 
+    def test_a_held_entry_the_defaults_do_not_name_is_refused(self):
+        # The typo `effort_agents` refuses is refused here too.
+        self._assert_refused(
+            "effort_held.plan-critic:",
+            lambda raw: raw["effort_held"].append("plan-critic"), "agent")
+
     def test_a_group_the_defaults_do_not_name_is_refused(self):
         self._assert_refused(
             "effort_groups.builders:",
