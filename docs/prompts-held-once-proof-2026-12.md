@@ -7,7 +7,7 @@
 - Proof run: `Proof Task` run 47720546588, attempt 1 —
   https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47720546588 —
   dispatched as the first proof run. Observations taken 2026-12-06 16:10 PT to
-  2026-12-06 16:20 PT.
+  2026-12-06 16:13 PT; the record was committed at 16:15 PT.
 - Released bureau-pipeline commit observed: `stable` =
   `790060acaf476a5489503edb329ab3e58fdb4370` (the merge of #1611, committed
   2026-12-06 04:15 PT). `.github/bureau/release.json` declares one surface,
