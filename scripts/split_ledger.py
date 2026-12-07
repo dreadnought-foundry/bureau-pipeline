@@ -567,7 +567,7 @@ def _label_value(labels, prefix: str) -> str:
 def size_of(labels) -> str:
     """The `size:` label the card declares, or UNKNOWN.
 
-    `briefs/planner.md`: "`size:XS` through `size:XL` already exist and mean
+    `briefs/planner.md`: "`size:XS` through `size:XL` mean
     EFFORT". A card carrying none declared no size, which is a read that found
     nothing — not a size of zero.
     """

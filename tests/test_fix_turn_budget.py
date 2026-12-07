@@ -250,7 +250,8 @@ def test_the_engineer_is_budgeted_the_same_way_the_fixer_is():
     This is the test that would have caught agent-fix's 60 when agent-task
     moved: the two ceilings are now the same expression, evaluated per card.
     """
-    for step_id in ("claude", "claude_retry1", "claude_retry2"):
+    for step_id in ("claude", "claude_retry1", "claude_retry2", "claude_continue1",
+                    "claude_continue2"):
         assert _max_turns("agent-task.yml", "execute", step_id) == SELECTED_TURNS, (
             f"agent-task's {step_id} step must declare `--max-turns "
             f"{SELECTED_TURNS}` with no `||` fallback. The fallback cannot "

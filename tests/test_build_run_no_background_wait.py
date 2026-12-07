@@ -43,7 +43,8 @@ BRIEF = ROOT / "briefs" / "engineer.md"
 
 # The three build steps: attempt 1 and the two rate-limit retries, whose
 # `with:` blocks tests/test_agent_task_rate_limit_retry.py holds identical.
-MODEL_STEPS = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)")
+MODEL_STEPS = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)",
+               "Implement card (continue 1)", "Implement card (continue 2)")
 
 DISABLE_BACKGROUND = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 DOCS_SOURCE = "code.claude.com/docs/en/env-vars"

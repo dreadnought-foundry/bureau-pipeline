@@ -612,6 +612,25 @@ class UploaderBehaviourTest(unittest.TestCase):
                       "a role scoped to agent-logs/<slug>/ must be able to "
                       "write this key")
 
+    def test_a_kept_record_writes_its_own_key_beside_the_final_one(self):
+        """DRE-9619: a build continued after an early stop keeps the record of
+        the session that stopped. It goes up under the job's key plus its
+        name, so it never collides with the final record's write-once key and
+        the census can find it by run."""
+        self._run(extra=("--kept-as", "before-continue1"))
+        call = self._calls()[0]
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self.assertIn(f"agent-logs/{SLUG}/{today}/"
+                      f"{RUN_ID}-{RUN_ATTEMPT}-{JOB}-before-continue1.json.gz", call)
+
+    def test_a_kept_as_name_outside_its_grammar_is_a_gap_and_uploads_nothing(self):
+        for name in ("../x", "Before", "a/b", "", "x-", "a--b"):
+            with self.subTest(name=name):
+                result = self._run(extra=("--kept-as", name))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self._calls(), [])
+                self.assertIn("gap", result.stdout.lower())
+
     def test_the_uploaded_body_is_gzip_and_carries_no_secret(self):
         self._run()
         call = self._calls()[0]

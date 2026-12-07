@@ -1,0 +1,10 @@
+2026-12-07T17:04:02.1034138Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-12-07T17:04:02.1034456Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-12-07T17:04:02.1034781Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-12-07T17:04:02.1035140Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.16/x64/lib
+2026-12-07T17:04:02.1035494Z   VIRTUAL_ENV: /home/runner/work/bureau-pipeline/bureau-pipeline/.venv
+2026-12-07T17:04:02.1035944Z   PARTS: failure
+2026-12-07T17:04:02.1036150Z ##[endgroup]
+2026-12-07T17:04:02.1085579Z ##[error]the unit test parts finished 'failure', not 'success' — see the scripts unit tests (part N) jobs
+2026-12-07T17:04:02.1091623Z ##[error]Process completed with exit code 1.
+2026-12-07T17:04:02.1260136Z Post job cleanup.

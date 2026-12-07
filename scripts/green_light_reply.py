@@ -65,6 +65,38 @@ Its `linear-budget:` trailer is printed on every exit.
 Unless `GREEN_LIGHT_REPLY_LIVE` is exactly `true`, the phase prints a
 `would:` line per qualifying card it read and writes nothing.
 
+## Failures
+
+A lane read lost to a passing network fault ends the pass green (DRE-9770).
+Reconcile runs 47414597980 and 47455629264 died on a TLS handshake timeout
+in the first read of the lane, turned red, and passed on the medic's re-run;
+the next pass reads the same lane fifteen minutes later, so the red run
+bought nothing. The fault is a `TimeoutError`, `ssl.SSLError` or
+`ConnectionError`, bare or as the reason of a `URLError`, or a Linear answer
+of 500, 502, 503 or 504 (a `LinearError` raised from the `HTTPError` that
+carries the status — `passing_fault`). The pass prints one line,
+`green-light-reply: the lane could not be read — <why>; it is read on the
+next pass`, writes nothing, and exits 0, and the step lifts that line into
+its summary. Every other error on that read stays red exactly as before: a
+401 or 403, a malformed answer, and the faults that never heal on their own
+— a certificate that fails verification (`ssl.SSLCertVerificationError`), a
+name that does not resolve (`socket.gaierror`), a `URLError` whose reason is
+a plain string ("unknown url type") — which would otherwise end every pass
+green while the phase reads nothing. Only the lane read is wrapped; a fault
+in a later read or write of the pass is handled as it always was.
+
+`passing_fault` follows `linear_ops.is_transient`, the retry classifier, and
+is wider than it in exactly two places, on purpose: a 500 (which a retry
+within the second cannot fix, but a read fifteen minutes later can), and all
+of `ConnectionError` and `ssl.SSLError` where the retry takes only
+`ConnectionResetError` and `TimeoutError`. A tight retry and a pass that
+reads again in fifteen minutes bet on different horizons.
+`tests/test_green_light_reply.py` pins the two classifiers shape by shape,
+the divergences included, so neither drifts unseen.
+
+A failed dispatch, or a receipt that could not be posted, exits 1 after the
+pass. A read door holding the board exits 0 having read nothing.
+
 CLI (the step's own call; reads `REPO`, `REPO_SLUG`, `GREEN_LIGHT_REPLY_LIVE`):
 
     green_light_reply.py
@@ -75,7 +107,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import sys
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -152,6 +186,47 @@ def _named(body: str | None) -> str | None:
 
 def _author(node: dict) -> str | None:
     return (node.get("user") or {}).get("id")
+
+
+#: The statuses from Linear that are a passing fault, not a refusal (DRE-9770).
+PASSING_STATUSES = frozenset({500, 502, 503, 504})
+#: The connection-level faults that are passing ones. `ssl.SSLError` and
+#: `ConnectionError` are `OSError`s, but `OSError` itself is not on the list,
+#: so `socket.gaierror` (a name that does not resolve) is not either.
+_PASSING_TYPES = (TimeoutError, ssl.SSLError, ConnectionError)
+#: The `ssl.SSLError` that never heals on its own: a certificate the runner
+#: cannot trust.
+_NEVER_PASSING_TYPES = (ssl.SSLCertVerificationError,)
+
+
+def passing_fault(error: BaseException) -> bool:
+    """True when `error` is a connection-level fault the next pass can read
+    past (DRE-9770): a `TimeoutError`, `ssl.SSLError` or `ConnectionError`,
+    bare or as the reason of a `URLError`, or a Linear 500, 502, 503 or 504 —
+    which `linear_ops.gql` raises as a `LinearError` from the `HTTPError`
+    that carries the status. A certificate that fails verification, a name
+    that does not resolve, a `URLError` whose reason is a plain string, a
+    401, 403 or any other status, and anything else, is not.
+
+    The same shape as `linear_ops.is_transient`, deliberately wider in the
+    places the module docstring's `## Failures` names;
+    `tests/test_green_light_reply.py` pins the two shape by shape."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in PASSING_STATUSES
+    if isinstance(error, linear_ops.LinearError):
+        cause = error.__cause__
+        return (isinstance(cause, urllib.error.HTTPError)
+                and cause.code in PASSING_STATUSES)
+    if isinstance(error, urllib.error.URLError):
+        reason = error.reason
+        return isinstance(reason, BaseException) and passing_fault(reason)
+    return (isinstance(error, _PASSING_TYPES)
+            and not isinstance(error, _NEVER_PASSING_TYPES))
+
+
+def _why(error: BaseException) -> str:
+    """The error on one line, capped."""
+    return " ".join(str(error).split())[:300] or type(error).__name__
 
 
 # --------------------------------------------------------------------------- #
@@ -366,7 +441,14 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
                 voices=voices or spoken_thread.voices,
                 ids=ceo_user_ids() if ceo_ids is None else ceo_ids)
     tally = one.tally
-    cards = one.linear.lane(LANE)
+    try:
+        cards = one.linear.lane(LANE)
+    except Exception as error:  # noqa: BLE001 — only a passing fault is kept
+        if not passing_fault(error):
+            raise
+        print(f"{PREFIX} the lane could not be read — {_why(error)}; "
+              "it is read on the next pass")
+        return tally
     tally.lane = len(cards)
     queue = []
     for card in cards:

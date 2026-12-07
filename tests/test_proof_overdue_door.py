@@ -15,8 +15,12 @@ nothing either decides. These pin `proof_overdue.DoorReads`:
 * only a door card is ever named to the door — a card from the Linear lanes,
   and every card once the board read is UNKNOWN, reads through
   `LinearReads`;
-* a `thread-incomplete` batch is asked again card by card, and only that
-  reason is;
+* a `thread-incomplete` cards batch is asked again card by card, and no
+  other reason on that batch is;
+* a `not-found` lane read of more than one card — a card the door does not
+  hold, such as one in another repo — is asked again card by card, and only
+  the cards the door does not hold go to Linear; a list longer than
+  `STATES_ONE_BY_ONE_MAX` reads whole from Linear instead (DRE-9769);
 * every door request sends `X-Bureau-Max-Age: 900` (`60` for the once-a-day
   re-check) and prints its `read-door: read decision=…` line;
 * the once-a-day check reads the thread it already holds first;
@@ -698,3 +702,160 @@ def test_the_doors_open_alerts_resolve_the_repos_older_keys_and_no_other_repos(
     assert writes["resolved"] == older
     assert len(door.asked(bureau_read.OPEN_ALERTS_PATH)) == 1
     assert "not checked" not in out, out
+
+
+# --------------------------------------------------------------------------- #
+# the lane read: only the cards the door does not hold go to Linear (DRE-9769) #
+# --------------------------------------------------------------------------- #
+
+#: Five cards the door holds, and one it answers 404 for — a blocker in
+#: another repo, which the door never answers at `scope=repo`.
+HELD = {"DRE-201": "Done", "DRE-202": "In Progress", "DRE-203": "In Review",
+        "DRE-204": "Queued", "DRE-205": "Done"}
+ELSEWHERE = "DRE-299"
+FALLBACK = re.compile(r'^read-fallback: reader="[^"]*" read=(?P<read>\S+) reason=(?P<reason>\S+)$')
+
+
+class LinearStates:
+    """`LinearReads.states`, stubbed: each call is one Linear request,
+    recorded with the cards it names, answered from `lanes`."""
+
+    def __init__(self, lanes: dict):
+        self.lanes = lanes
+        self.requests: list[list] = []
+
+    def __call__(self, reads, identifiers):
+        self.requests.append(list(identifiers))
+        return {i: self.lanes[i] for i in identifiers}
+
+
+@pytest.fixture
+def linear_states(monkeypatch):
+    stub = LinearStates({**HELD, ELSEWHERE: "In Progress"})
+    monkeypatch.setattr(proof_overdue.LinearReads, "states",
+                        lambda r, ids: stub(r, ids))
+    return stub
+
+
+def _states(monkeypatch, capsys, held: dict, asked: list, *, route=None):
+    """`DoorReads.states(asked)` against a door holding `held`: the answer,
+    the door, the `read-door:` lines and the `read-fallback:` lines."""
+    world = [fakes.card(i, lane, labels=(f"repo:{SLUG}",)) for i, lane in held.items()]
+    with door_at(monkeypatch, *world) as door:
+        if route is not None:
+            door.routes["/cards"] = route(door)
+        capsys.readouterr()
+        got = proof_overdue.DoorReads().states(asked)
+    printed = capsys.readouterr()
+    text = printed.out + printed.err
+    fallbacks = [m.groupdict() for m in map(FALLBACK.match, text.splitlines()) if m]
+    return got, door, door_lines(text), fallbacks
+
+
+def test_a_list_with_one_card_the_door_does_not_hold_reads_only_that_card_from_linear(
+        monkeypatch, capsys, linear_states):
+    asked = list(HELD) + [ELSEWHERE]
+    # The longest list still asked card by card: the cap's boundary.
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked)
+    assert got == {**HELD, ELSEWHERE: "In Progress"}
+    # Five from the door, one from Linear, in exactly one request.
+    assert linear_states.requests == [[ELSEWHERE]]
+    # The list once, then each of its six cards once.
+    assert cards_asked(door) == [asked] + [[i] for i in asked]
+    assert len(door.asked("/cards")) <= 7
+    # One fallback line for the list, one for the card's own request.
+    assert fallbacks == [{"read": "cards", "reason": "not-found"}] * 2
+    assert [(read, reason) for _, read, reason in bureau_read.fallbacks()] == [
+        ("cards", "not-found")] * 2
+    assert [(line["verdict"], line["reason"]) for line in lines
+            if line["decision"] == "proof-overdue-states"] == [("UNKNOWN", "not-found")]
+    one = [line for line in lines if line["decision"] == "proof-overdue-state"]
+    assert [line["verdict"] for line in one] == ["FRESH"] * 5 + ["UNKNOWN"]
+    assert [line["reason"] for line in one] == ["-"] * 5 + ["not-found"]
+    assert all(line["max_age"] == "900" for line in lines)
+
+
+def test_a_list_the_door_holds_whole_reads_nothing_from_linear(
+        monkeypatch, capsys, linear_states):
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, list(HELD))
+    assert got == HELD
+    assert linear_states.requests == []
+    assert fallbacks == [] and bureau_read.fallbacks() == []
+    assert cards_asked(door) == [list(HELD)]
+    assert [line["decision"] for line in lines] == ["proof-overdue-states"]
+
+
+def test_any_other_unknown_on_the_list_reads_the_whole_list_from_linear(
+        monkeypatch, capsys, linear_states):
+    asked = list(HELD) + [ELSEWHERE]
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked,
+                                          route=lambda door: door.unknown("stale"))
+    assert got == {**HELD, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    # A stale answer is asked once more by the client (DRE-9250), never card
+    # by card.
+    assert cards_asked(door) == [asked, asked]
+    assert "proof-overdue-state" not in [line["decision"] for line in lines]
+    assert [f["reason"] for f in fallbacks] == ["stale"]
+
+
+def test_a_list_of_one_card_the_door_does_not_hold_is_not_asked_again(
+        monkeypatch, capsys, linear_states):
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, [ELSEWHERE])
+    assert got == {ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [[ELSEWHERE]]
+    assert cards_asked(door) == [[ELSEWHERE]]
+    assert "proof-overdue-state" not in [line["decision"] for line in lines]
+    assert len(fallbacks) == 1
+
+
+def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear(
+        monkeypatch, capsys, linear_states):
+    asked = ["DRE-201", ELSEWHERE, "DRE-202", "DRE-203"]
+
+    def route(door):
+        def answer(endpoint, query, headers):
+            ids = query["ids"].split(",")
+            if len(ids) > 1 or ids[0] == ELSEWHERE:
+                return 404, {"error": {"code": "NOT_FOUND"}}
+            if ids == ["DRE-202"]:
+                return door.unknown("missing-field")
+            return 200, door.envelope([door._shaped(door.world[i], query) for i in ids])
+        return answer
+
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked, route=route)
+    assert got == {i: ({**HELD, ELSEWHERE: "In Progress"})[i] for i in asked}
+    assert linear_states.requests == [[ELSEWHERE, "DRE-202", "DRE-203"]]
+    # DRE-203 is never asked on its own once DRE-202's ask stops.
+    assert cards_asked(door) == [asked, ["DRE-201"], [ELSEWHERE], ["DRE-202"]]
+    assert [f["reason"] for f in fallbacks] == ["not-found", "not-found", "missing-field"]
+
+
+def test_a_list_longer_than_the_cap_reads_the_whole_list_from_linear(
+        monkeypatch, capsys, linear_states):
+    """Past `STATES_ONE_BY_ONE_MAX` cards one Linear request is cheaper than a
+    door request per card, inside the sweep's 75 s of reading: the list is
+    read whole from Linear, as before DRE-9769, and no card is asked alone."""
+    held = {**HELD, "DRE-206": "Done", "DRE-207": "Queued"}
+    linear_states.lanes.update(held)
+    asked = list(held) + [ELSEWHERE]
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX + 2
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
+    assert got == {**held, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    assert cards_asked(door) == [asked]
+    assert "proof-overdue-state" not in [line["decision"] for line in lines]
+    assert fallbacks == [{"read": "cards", "reason": "not-found"}]
+
+
+def test_a_list_one_past_the_cap_is_not_asked_card_by_card(
+        monkeypatch, capsys, linear_states):
+    held = {**HELD, "DRE-206": "Done"}
+    linear_states.lanes.update(held)
+    asked = list(held) + [ELSEWHERE]
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX + 1
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
+    assert got == {**held, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    assert cards_asked(door) == [asked]

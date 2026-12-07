@@ -1,0 +1,106 @@
+[
+  {
+    "total_count": 9,
+    "check_runs": [
+      {
+        "id": 146820707492,
+        "name": "scripts unit tests",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": "2026-12-07T17:04:06Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146820707492",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146820711370,
+        "name": "unit test durations refresh",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "skipped",
+        "completed_at": "2026-12-07T17:03:17Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146820711370",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146801941477,
+        "name": "scripts unit tests (part 2)",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": "2026-12-07T17:00:07Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146801941477",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146801941401,
+        "name": "scripts unit tests (part 1)",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-07T16:50:06Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146801941401",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146801941502,
+        "name": "scripts unit tests (part 3)",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-07T17:03:17Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146801941502",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146801941530,
+        "name": "TDD commit discipline",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-07T16:37:24Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868705195/job/146801941530",
+        "check_suite": {"id": 50112233441},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146813303094,
+        "name": "QA critic review",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-07T16:53:00Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/pull/1617",
+        "check_suite": {"id": 50112299001},
+        "app": {"slug": "agent-bureau-bot"}
+      },
+      {
+        "id": 146801925330,
+        "name": "Proof",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "skipped",
+        "completed_at": "2026-12-07T16:37:14Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868700001/job/146801925330",
+        "check_suite": {"id": 50112230001},
+        "app": {"slug": "github-actions"}
+      },
+      {
+        "id": 146801942058,
+        "name": "reach",
+        "head_sha": "ff064f318de565082c72acb54d9456778cd35a70",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-07T16:37:25Z",
+        "details_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/47868700002/job/146801942058",
+        "check_suite": {"id": 50112230002},
+        "app": {"slug": "github-actions"}
+      }
+    ]
+  }
+]

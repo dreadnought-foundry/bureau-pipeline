@@ -70,8 +70,9 @@ def _prompts() -> list:
         for s in _steps()
         if "anthropics/claude-code-action" in (s.get("uses") or "")
     ]
-    assert len(prompts) == 3, (
-        f"expected the three attempt copies of the build prompt, found {len(prompts)}"
+    assert len(prompts) == 5, (
+        f"expected the five attempt copies of the build prompt (three rate-limit "
+        f"attempts and two early-stop continuations, DRE-9619), found {len(prompts)}"
     )
     return prompts
 

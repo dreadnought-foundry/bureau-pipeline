@@ -763,7 +763,9 @@ jobs:
           STATUS=0
           python3 .bureau-pipeline/scripts/green_light_reply.py 2>&1 | tee green-light-reply.log || STATUS=$?
           BUDGET=$(grep '^linear-budget:' green-light-reply.log || true)
-          SUMMARY=$(grep -E '^(green-light-reply: green light|would:)' green-light-reply.log || true)
+          # DRE-9770: a pass whose lane read hit a passing fault has no tally;
+          # its one line says why, so the record is not blank.
+          SUMMARY=$(grep -E '^(green-light-reply: green light|green-light-reply: the lane could not be read|would:)' green-light-reply.log || true)
           {
             echo "### Green Light reply — spend"
             echo
