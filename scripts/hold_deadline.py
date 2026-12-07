@@ -60,9 +60,11 @@ The sweep hands every alarmed card, holding or not, and the writer:
 * on a complete read — every Hand-work card judged and every Queued card's
   relations read to the end — reads `bureau_read.open_alerts()` once and
   resolves each open alert of this kind in this repo whose card was not
-  raised on this pass: it left Hand-work, or holds nothing any more. A short
-  read resolves nothing and asks nothing; an open-alerts read that fails
-  resolves nothing;
+  raised on this pass: it left Hand-work, holds nothing any more, or is a
+  card the sweep now stands down for (`held`), which the watchdog skips
+  before it judges — the way `hand-work-overdue` already treats a held card.
+  A short read resolves nothing and asks nothing; an open-alerts read that
+  fails resolves nothing;
 * handed `None` — the Queued lane was not read on this pass — calls the door
   not at all and asks nothing.
 

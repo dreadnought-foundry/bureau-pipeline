@@ -184,8 +184,10 @@ hold without one — so no card is named twice.
 **When it ends.** On a complete read — every Hand-work card judged and every
 Queued card's relations read to the end — the open alerts of this kind are
 read once through `bureau_read.open_alerts()`, and each one in this repo whose
-card was not raised on this pass is resolved: its card left Hand-work, or
-holds no Queued card any more. A short read resolves nothing and asks
+card was not raised on this pass is resolved: its card left Hand-work, holds
+no Queued card any more, or is one the sweep now stands down for (`held`) —
+the watchdog skips a held card before it judges it, as `hand-work-overdue`
+already does. A short read resolves nothing and asks
 nothing; an open-alerts read that fails resolves nothing.
 
 **When the Queued lane was not read** (`_queued_cards` is `None`: promotion
