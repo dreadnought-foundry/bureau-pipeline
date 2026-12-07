@@ -2064,7 +2064,11 @@ def card_via_door(identifier: str, *, comments: int | str = 50, relations: bool 
     `floor=False` is for a read of what never changes, the card's `id`.
 
     The node's `viewer` is never used for authorship: the door's is the
-    console's key, and authorship is judged against this process's own."""
+    console's key, and authorship is judged against this process's own.
+
+    A `comments` window the door does not serve raises `ValueError` in every
+    mode, before anything else (DRE-9704)."""
+    bureau_read.check_cards_comments(comments)
     max_age = _card_max_age()
     if max_age is None or _door_mode() != "on":
         return None
@@ -2091,7 +2095,12 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
     `older-than-needed` fallback, and so is an answer whose `as_of` is before
     the latest floor of the ids asked, or cannot be read — after
     the second ask (DRE-9250), a bounded wait for the floor (DRE-9448), when
-    the answer gave its age and the job's wait budget is not spent."""
+    the answer gave its age and the job's wait budget is not spent.
+
+    A `comments` window the door does not serve raises `ValueError` first,
+    before anything is asked and outside the `try` below, which would turn
+    it into one more `unavailable` fallback no test sees (DRE-9704)."""
+    bureau_read.check_cards_comments(comments)
     label = ", ".join(ids)
     if not bureau_read.enabled():
         bureau_read.note_fallback("cards", bureau_read.disabled_reason() or "unavailable")

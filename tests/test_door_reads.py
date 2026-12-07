@@ -364,7 +364,8 @@ def count_copies(monkeypatch) -> dict:
 P = inspect.Parameter
 SIGNATURES = {
     "cards": [("ids", P.POSITIONAL_OR_KEYWORD, P.empty), ("max_age", P.KEYWORD_ONLY, P.empty),
-              ("comments", P.KEYWORD_ONLY, 50), ("relations", P.KEYWORD_ONLY, False),
+              ("comments", P.KEYWORD_ONLY, 50), ("copy_comments", P.KEYWORD_ONLY, None),
+              ("relations", P.KEYWORD_ONLY, False),
               ("seen_after", P.KEYWORD_ONLY, None), ("floor", P.KEYWORD_ONLY, True),
               ("lops", P.KEYWORD_ONLY, None)],
     "board": [("lanes", P.POSITIONAL_OR_KEYWORD, P.empty), ("scope", P.KEYWORD_ONLY, P.empty),
@@ -1033,9 +1034,16 @@ def test_a_copy_refuses_an_argument_it_does_not_take(call, no_linear):
     lambda: door_reads.board(["Queued"], scope="repo", max_age=60, comments="all"),
     lambda: door_reads.board(["Queued"], scope="team", max_age=60),
     lambda: door_reads.cards(["DRE-1"], max_age=60, comments=0),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments=250),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments=51),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments=250, copy_comments=250),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments="all", copy_comments=0),
+    lambda: door_reads.cards(["DRE-1"], max_age=60, comments="all", copy_comments="some"),
     lambda: door_reads.search(["door"], scope="team"),
     lambda: door_reads.search(["door"], first=0),
-], ids=["board-all", "board-scope", "cards-zero", "search-scope", "search-first"])
+], ids=["board-all", "board-scope", "cards-zero", "cards-250", "cards-51",
+        "cards-250-copy-250", "cards-copy-zero", "cards-copy-word",
+        "search-scope", "search-first"])
 def test_a_door_first_read_refuses_a_bad_argument_before_asking_anyone(
         call, mode, clean, no_linear, monkeypatch, capsys):
     issuer, door = _door(monkeypatch, mode=mode)
@@ -1232,3 +1240,81 @@ def test_a_named_whole_thread_read_past_one_page_is_one_line_for_every_request(
     door_reads.linear_cards(["DRE-1"], comments="all")
     assert len(linear.sent) == 3
     _named_before_the_copy(capsys.readouterr().err, "reread-pending")
+
+
+# ── the door's window and the copy's (DRE-9704) ─────────────────────────────
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_cards_names_the_window_the_door_refuses(mode, clean, no_linear, monkeypatch):
+    """The epic record's 250, sent to the door from 2026-12-02: refused here,
+    in every mode, with the value and the door's rule — never sent, and never
+    a 400 that closes the door for the run."""
+    issuer, door = _door(monkeypatch, mode=mode)
+    try:
+        with pytest.raises(ValueError) as refused:
+            door_reads.cards(["DRE-1"], max_age=60, comments=250)
+        assert door.requests == []
+    finally:
+        door.__exit__(None, None, None)
+        issuer.__exit__(None, None, None)
+    assert no_linear.sent == []
+    assert "250" in str(refused.value) and "0 to 50 or 'all'" in str(refused.value)
+
+
+def test_cards_asks_the_door_its_window_and_the_copy_its_own(door, linear, capsys):
+    """`comments` is the door's, `copy_comments` the copy's: the door is asked
+    for the whole thread, and a door that cannot answer hands the copy 250."""
+    door.routes["/cards"] = door.unknown("reread-pending")
+    got = door_reads.cards(["DRE-1"], max_age=60, comments="all", copy_comments=250,
+                           relations=True)
+    assert [n["identifier"] for n in got] == ["DRE-1"]
+    assert [r["query"]["comments"] for r in door.asked("/cards")] == ["all"]
+    (query,) = linear.queries()
+    assert FakeLinear._first(query, "comments") == 250
+    assert bureau_read.enabled()
+
+
+def test_cards_with_no_copy_window_hands_the_copy_the_doors(door, linear):
+    """`copy_comments=None` is `comments`: every caller before DRE-9704 reads
+    exactly as it did."""
+    door.routes["/cards"] = door.unknown("reread-pending")
+    door_reads.cards(["DRE-1"], max_age=60, comments=7)
+    assert [r["query"]["comments"] for r in door.asked("/cards")] == ["7"]
+    (query,) = linear.queries()
+    assert FakeLinear._first(query, "comments") == 7
+
+
+def test_cards_in_mode_off_hands_the_copy_its_own_window(clean, linear, monkeypatch):
+    issuer, door = _door(monkeypatch, mode="off")
+    try:
+        door_reads.cards(["DRE-1"], max_age=60, comments="all", copy_comments=250)
+        assert door.requests == []
+    finally:
+        door.__exit__(None, None, None)
+        issuer.__exit__(None, None, None)
+    (query,) = linear.queries()
+    assert FakeLinear._first(query, "comments") == 250
+
+
+def test_card_via_door_raises_on_a_window_the_door_refuses(door, no_linear, capsys):
+    """Before its `try`: inside it, the error would be one more Linear
+    fallback counted `unavailable`, and no test would see the caller's bug."""
+    with pytest.raises(ValueError) as refused:
+        linear_ops.card_via_door("DRE-1", comments=51)
+    assert "51" in str(refused.value)
+    assert door.requests == [] and no_linear.sent == []
+    assert fallback_lines(capsys.readouterr().err) == []
+    assert bureau_read.enabled()
+
+
+def test_cards_via_door_raises_before_its_try_on_a_window_the_door_refuses(door, no_linear,
+                                                                            capsys):
+    """The third wrapper holds the rule itself: called directly, its `try`
+    would otherwise turn the client's `ValueError` into an `unavailable`
+    fallback and return None."""
+    with pytest.raises(ValueError) as refused:
+        linear_ops._cards_via_door(["DRE-1"], max_age=60, comments=250)
+    assert "250" in str(refused.value)
+    assert door.requests == []
+    assert fallback_lines(capsys.readouterr().err) == []

@@ -582,11 +582,20 @@ rows left `config/linear-direct-reads.json` with the code, and
 
 * `reconcile._read_epic_records`, the pass's batched epic record, reads each
   epic's own fields through `door_reads.cards` (`EPIC_RECORD_PAGE` epics a
-  read, with the first 250 comments and the first relation page), their lane
-  moves through `door_reads.lane_history` (up to fifty a read) and each epic's
-  children through `door_reads.children`. `_epic_record` puts the three
-  together in `EPIC_RECORD_GQL`'s shape — the record's contract, which no
-  request sends any more;
+  read, with the first relation page), their lane moves through
+  `door_reads.lane_history` (up to fifty a read) and each epic's children
+  through `door_reads.children`. `_epic_record` puts the three together in
+  `EPIC_RECORD_GQL`'s shape — the record's contract, which no request sends
+  any more. The cards read asks the door for every comment
+  (`EPIC_RECORD_DOOR_COMMENTS`, `all`) and its Linear copy for the newest 250
+  (`copy_comments=EPIC_RECORD_COMMENTS`): the door's `/cards` serves 0 to 50
+  or `all` and answers anything else HTTP 400, which closes it for the rest
+  of the run. Until DRE-9704 the door was sent 250, and every sweep from
+  2026-12-02 lost it that way. `bureau_read.check_cards_comments` now refuses
+  such a window before any request, in `bureau_read.cards`,
+  `door_reads.cards` and `linear_ops.card_via_door`, and
+  `tests/test_card_read_comment_windows.py` fails on any call site in
+  `scripts/` that sends one;
 * `reconcile._read_one_epic_record`, the batch's one-at-a-time retry, reads
   the same three for one epic;
 * `reconcile._blocker_epic` reads the blocker epic through `door_reads.cards`
