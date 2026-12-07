@@ -1000,8 +1000,15 @@ jobs:
               --run-url "$RUN_URL" \
               || echo "::warning title=Environment evidence note not written::$CARD crashed on the runner's environment (${SIGNATURE}) and the note could not be posted. Nothing was retried and nothing was rejected; the cause is in this run's log."
           else
-            python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-              "🔌 The code reviewer was temporarily unavailable (an infrastructure rate-limit, not a problem with the work). The pipeline is deliberately NOT retrying right now — retrying would make the rate-limit worse. The review will run again on its own once the limit resets or the next change is pushed. No action needed from you; nothing was rejected." || true
+            # The first line is matched word for word by three readers
+            # (reviewer_down.MEDIC_BACKOFF_MARKER, reviewer_environment's
+            # CRITIC_UNAVAILABLE_MARKER, the act row's anchor). The run link
+            # goes on a line of its own after it, so the fleet alarm's witness
+            # can name the repository that crashed (DRE-9737).
+            NOTE=$(printf '%s\n\nThe failed run: %s' \
+              "🔌 The code reviewer was temporarily unavailable (an infrastructure rate-limit, not a problem with the work). The pipeline is deliberately NOT retrying right now — retrying would make the rate-limit worse. The review will run again on its own once the limit resets or the next change is pushed. No action needed from you; nothing was rejected." \
+              "$RUN_URL")
+            python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" "$NOTE" || true
           fi
 
   # Upstream outage back-off (DRE-2488). GitHub itself answered 5xx, so there

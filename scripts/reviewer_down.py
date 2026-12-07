@@ -60,7 +60,8 @@ paired by run id or by time (operator, 2026-09-29, answering the pre-approval
 critic). Instead: a sweep skips a note whose run link names ITS OWN
 repository, because it already counts that repository's crashes from its
 pull requests; a note naming another repository is one run there; and a note
-with no readable run link — the generic 429 line carries none — is a run in
+with no readable run link — the generic 429 line carried none until DRE-9737
+added one, and the notes already on cards still carry none — is a run in
 `UNKNOWN_REPO`, which never counts toward the spread rule. Ledger lines
 already written stay exactly as they were.
 
@@ -108,7 +109,6 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import lane_contract  # noqa: E402 — the queue's names (DRE-6749)
 import medic_classify  # noqa: E402
 import merge_gate  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -199,7 +199,8 @@ _LOG_PREFIX = reviewer_environment._LOG_PREFIX
 # two generic shapes.
 _ERROR_PHRASES = ("ReferenceError", "native binary not found", "Error:", "error:")
 
-# The run a medic note is about: `evidence_note` ends `The failed run: <url>`.
+# The run a medic note is about: `evidence_note` ends `The failed run: <url>`,
+# and so does the generic rate-limit note since DRE-9737.
 # The REPOSITORY is the url's second path segment, lowercased the way
 # reconcile.yml slugs its own (`basename "$GITHUB_REPOSITORY" | tr …`).
 _RUN_URL = re.compile(
@@ -712,16 +713,20 @@ def card_body(first_run, lines) -> str:
     body.extend(f"- {line}" for line in (lines or ["(none recorded yet)"]))
     body.extend([
         "",
-        "The sweep closes this card by itself on the first successful verdict "
-        "it can see on an open pull request in a repository listed above, "
-        "posted after that repository's last counted crash — or, when no line "
-        "names a repository, in any repository after the last counted crash. "
-        "It reads this card on every sweep for as long as the card is open in "
-        "Triage or in another lane the sweep reads, however long ago the "
-        "crashes were. It cannot see a verdict on a pull request that has "
-        "since merged or closed, and it does not read "
-        f"{', '.join(lane_contract.QUEUE_LANES)} or Green Light; in those cases a "
-        "person closes this card.",
+        # Read in two places (DRE-9737): the sweep raises this body as the
+        # console alert and clears that alert by itself, and only when the
+        # console cannot take it does it become a Triage card, which
+        # `pipeline_notice.resolve_notice` never touches. So it promises each
+        # only what the sweep does there.
+        "On the console, the sweep clears this alert by itself, with an "
+        "all-clear, on the first sweep that finds no crashed run in its window "
+        "and a successful verdict after the last crash. That sweep's log says "
+        "`reviewer-outage: nothing to report — … a verdict at … after the last "
+        "crash`. If this reached you as a Linear card instead, because the "
+        "console could not take the alert, the sweep never closes the card. "
+        "While the outage holds it finds the open card by its title and posts "
+        "each new alert on it. A person closes the card once that log line "
+        "shows reviews are running again.",
     ])
     return "\n".join(body)
 
@@ -752,9 +757,9 @@ def outage_receipt(decision) -> str:
         "\n\n"
         "The card names the first failed run, the exact error line, the action "
         "reference those runs used and the three checks that tell the causes "
-        "apart. The sweep closes it on the first successful verdict it can see "
-        "in a repository it counted, after that repository's last counted "
-        "crash."
+        "apart. The sweep clears the console alert by itself once reviews are "
+        "running again; it never closes a Linear card filed for this outage, "
+        "and a person closes that card."
     )
 
 
