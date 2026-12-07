@@ -525,6 +525,69 @@ def test_a_raise_with_no_fallback_the_door_could_not_take_is_lost(
         "pipeline-notice: lost http-503 kind=pipeline_notice:medic:atlas:agent-task.yml"]
 
 
+# ── the last lost raise, for a caller that weighs why (DRE-9550) ────────────
+
+
+def test_last_lost_names_the_reason_and_detail_of_a_lost_raise(
+        monkeypatch, capsys, issuer, board):
+    with FakeNoticeDoor(status=503) as door:
+        _point(monkeypatch, door, issuer)
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "http-503"
+    assert isinstance(detail, str)
+
+
+def test_last_lost_carries_a_failed_mint_and_its_detail(monkeypatch, capsys, issuer, board):
+    """The overdue-proof sweep's two lost raises of 2026-12-04: the mint
+    itself failed, which `last_lost` says apart from a job with no
+    `id-token: write`."""
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        # Nothing listens on port 1: the mint's own request fails.
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "http://127.0.0.1:1/token")
+        assert _raise(fallback=None) == "lost"
+        assert door.requests == []
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "no-token"
+    assert detail.startswith("minting failed:")
+    assert _lines(capsys.readouterr().out) == [
+        "pipeline-notice: lost no-token kind=pipeline_notice:medic:atlas:agent-task.yml"]
+
+
+def test_last_lost_says_a_job_with_no_id_token_permission(monkeypatch, capsys, issuer, board):
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL")
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "no-token"
+    assert "id-token: write" in detail
+    assert not detail.startswith("minting failed:")
+
+
+def test_last_lost_is_none_after_a_raise_that_was_not_lost(
+        monkeypatch, capsys, issuer, board):
+    with FakeNoticeDoor(status=503) as door:
+        _point(monkeypatch, door, issuer)
+        assert _raise(fallback=None) == "lost"
+    assert pipeline_notice.last_lost() is not None
+    # The next raise lands: the earlier one's reason does not carry over.
+    with FakeNoticeDoor(outcome="raised") as door:
+        _point(monkeypatch, door, issuer)
+        assert _raise(fallback=None) == "raised"
+    assert pipeline_notice.last_lost() is None
+
+
+def test_last_lost_is_none_after_a_raise_filed_as_the_fallback_card(
+        monkeypatch, capsys, issuer, board):
+    with FakeNoticeDoor(status=503) as door:
+        _point(monkeypatch, door, issuer)
+        assert _raise(fallback=None) == "lost"
+        assert _raise() == "fallback-card"
+    assert pipeline_notice.last_lost() is None
+
+
 def test_the_fallback_repo_is_read_from_a_repo_label(monkeypatch, capsys, issuer, board):
     fallback = pipeline_notice.Fallback(title="t", lane="Triage",
                                         labels=("repo:atlas", "red-main"))
