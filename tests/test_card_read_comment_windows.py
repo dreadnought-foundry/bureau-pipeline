@@ -150,7 +150,7 @@ def _default(read: str):
     return inspect.signature(getattr(_module(stem), name)).parameters["comments"].default
 
 
-class _Function(ast.NodeVisitor):
+class _Function:
     """The single assignments in one function, for a local window."""
 
     def __init__(self, func: ast.AST):

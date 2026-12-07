@@ -1306,3 +1306,15 @@ def test_card_via_door_raises_on_a_window_the_door_refuses(door, no_linear, caps
     assert door.requests == [] and no_linear.sent == []
     assert fallback_lines(capsys.readouterr().err) == []
     assert bureau_read.enabled()
+
+
+def test_cards_via_door_raises_before_its_try_on_a_window_the_door_refuses(door, no_linear,
+                                                                            capsys):
+    """The third wrapper holds the rule itself: called directly, its `try`
+    would otherwise turn the client's `ValueError` into an `unavailable`
+    fallback and return None."""
+    with pytest.raises(ValueError) as refused:
+        linear_ops._cards_via_door(["DRE-1"], max_age=60, comments=250)
+    assert "250" in str(refused.value)
+    assert door.requests == []
+    assert fallback_lines(capsys.readouterr().err) == []
