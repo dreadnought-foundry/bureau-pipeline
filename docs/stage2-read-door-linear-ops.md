@@ -380,7 +380,11 @@ sound plan, and two such rounds park the epic. The roll-up route's activation
 reads the children from Python, not from a step's text:
 `epic_split.read_children` calls `cmd_children_detail("--fresh", parent)`, the
 same read the split check before it takes, so a child the copy lacked is still
-named in the receipt and sent to be planned. Those reads cost Linear what they
+named in the receipt and sent to be planned. The planner's self-checks are
+also written in `briefs/planner.md`, which is in its assembled context, and
+`standards/plan-critic.md` shows the mechanical half: both pass `--fresh` too,
+and `test_every_children_read_a_brief_or_standard_instructs_is_fresh` holds
+every children command in `briefs/` and `standards/` to it. Those reads cost Linear what they
 cost before this card. The critics' prompt reads, the turn ceilings, the
 route's opening count and the sweeps' reads stay on the door, where the saving
 is. A critic's prompt read is the model's input, not a gate: a list a minute
