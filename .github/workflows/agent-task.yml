@@ -623,7 +623,7 @@ jobs:
       # and nothing that writes — no `repositories`, so it reaches every repo
       # the installation covers there and none in another organization. The
       # agent holds it as GH_READ_TOKEN, the name proof runs use, and only the
-      # three agent steps receive it (tests/test_app_token_inputs.py). A
+      # five agent steps receive it (tests/test_app_token_inputs.py). A
       # refused mint leaves it empty and such a read stays a blocker — never
       # a failed build. The worker and bot mints keep their repository scope.
       - name: Mint the build run's read-only organization token
@@ -1467,7 +1467,8 @@ jobs:
       # A continuation's `if` says `!cancelled()` where the retries say
       # `always()`: a retry follows a failed attempt, which `always()` is for,
       # and a continuation follows a successful one, so the only run its
-      # status check must still stop is a cancelled one.
+      # status check must still stop is a cancelled one — plus a refused
+      # mint of its own token, which it names explicitly for that reason.
       #
       # A FRESH CREDENTIAL (DRE-3043). A decision and a continuation follow a
       # whole agent session, the part of the job most likely to have passed
@@ -1548,9 +1549,11 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       # Continuation 1's own credential, minted at the moment it starts
-      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated exactly as the
-      # continuation is, and NOT continue-on-error — a model step's mint goes
-      # red at the mint (tests/test_fix_worker_on_the_pool.py).
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated as the continuation
+      # is, and NOT continue-on-error — a model step's mint goes red at the
+      # mint (tests/test_fix_worker_on_the_pool.py). The continuation's `if`
+      # also names this step's outcome: its `!cancelled()` drops the implicit
+      # `success()`, so a refused mint would not skip it otherwise.
       - name: Mint continuation token 1
         id: continue_token1
         if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' }}
@@ -1569,7 +1572,7 @@ jobs:
 
       - name: Implement card (continue 1)
         id: claude_continue1
-        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' }}
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' && steps.continue_token1.outcome == 'success' }}
         continue-on-error: true
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
@@ -1663,9 +1666,11 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       # Continuation 2's own credential, minted at the moment it starts
-      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated exactly as the
-      # continuation is, and NOT continue-on-error — a model step's mint goes
-      # red at the mint (tests/test_fix_worker_on_the_pool.py).
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated as the continuation
+      # is, and NOT continue-on-error — a model step's mint goes red at the
+      # mint (tests/test_fix_worker_on_the_pool.py). The continuation's `if`
+      # also names this step's outcome: its `!cancelled()` drops the implicit
+      # `success()`, so a refused mint would not skip it otherwise.
       - name: Mint continuation token 2
         id: continue_token2
         if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' }}
@@ -1684,7 +1689,7 @@ jobs:
 
       - name: Implement card (continue 2)
         id: claude_continue2
-        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' }}
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' && steps.continue_token2.outcome == 'success' }}
         continue-on-error: true
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
