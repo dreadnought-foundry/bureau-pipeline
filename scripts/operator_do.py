@@ -217,7 +217,9 @@ TAG = operator_decide.LOG_TAG
 #: The variables a command's environment keeps besides its one credential.
 KEPT_ENV = ("PATH", "HOME")
 #: The installation's permissions `grants` reads and the probe prints, in
-#: order, under GitHub's own keys.
+#: order, under GitHub's own keys. No kind's `grants` names `actions`: it is
+#: read for the record, the grant the App lacks and the reason a dispatch runs
+#: on the calling workflow's own token.
 PROBED = ("actions_variables", "pull_requests", "contents", "actions")
 #: The credential a command is handed under another name: the calling
 #: workflow's own token is `GH_DISPATCH_TOKEN`, and `gh` reads `GH_TOKEN`.

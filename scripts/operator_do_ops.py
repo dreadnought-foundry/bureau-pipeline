@@ -615,7 +615,9 @@ def needs(plan: dict, doc: dict | None = None) -> dict:
 def unmet(needs: dict, held: dict) -> list:
     """Each need `held` does not meet, as `<permission>=<held level or none>
     on <owner/name>, needs <level>`. A repository `held` lacks, or answers
-    with a text (`unread <why>`), holds nothing."""
+    with a text (`unread <why>`), holds nothing, and so does a level outside
+    `LEVELS`: it fails closed, though GitHub reports only `read` or `write`
+    for every permission a kind's `grants` names."""
     out = []
     for repo, wanted in needs.items():
         has = held.get(repo) if isinstance(held, dict) else None
