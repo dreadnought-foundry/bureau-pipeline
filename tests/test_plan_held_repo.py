@@ -501,7 +501,14 @@ def test_the_documents_say_what_is_checked_and_what_is_guidance(section):
     assert "max_wip" in text and "INTAKE_HOLD" in text
     assert _loose("plan's own repo").search(text)
     assert _loose("guidance").search(text)
-    assert _loose("checked").search(text)
+    if section is _dre_7521_section:
+        assert _loose("checked").search(text)
+    else:
+        # DRE-9685: the brief states no rule card-quality.md states — it
+        # names the section that says what is checked (DRE-7521).
+        assert _loose("`standards/card-quality.md` states that rule, "
+                      "what the check sends back").search(text)
+        assert "DRE-7521" in text
 
 
 def test_the_brief_says_where_the_paragraph_goes():
@@ -518,9 +525,14 @@ def test_the_standard_names_dre_7523_as_the_check_on_every_other_hand_step():
 
 
 def test_the_brief_says_dre_7523_checks_the_other_steps():
+    # DRE-9685: what the `ceo-step:` check reads, and what stays guidance, is
+    # stated once, in card-quality.md's DRE-7521 section; the brief says what
+    # to write and cites it.
     text = _planner_section()
     assert "DRE-7523" in text
     assert not _loose("nothing checks it yet").search(text)
-    assert _loose("ceo-step:").search(text)
     assert _loose("by its identifier").search(text)
-    assert _loose("neither an operator card nor carries a person's row").search(text)
+    assert "`needs the CEO's press:`" in text
+    standard = _dre_7521_section()
+    assert _loose("ceo-step:").search(standard)
+    assert _loose("neither an operator card nor carries a person's row").search(standard)

@@ -232,7 +232,10 @@ class TestTheSecondHalfsStoriesMoved:
         assert DRE_6603_PHRASE in standard
         assert DRE_6603_PHRASE not in _brief()
         assert "## DRE-6603" not in _read(ADR)
-        assert f"`standards/card-quality.md`, `{DRE_6603_SECTION}`" in _flat(_brief())
+        # Cited by its DRE number: the heading itself is a 12-word run the
+        # check would count as a second copy.
+        assert ("`standards/card-quality.md`, in the section its DRE-6603 heading "
+                "opens") in _flat(_brief())
 
     def test_the_record_names_this_card(self):
         head = _read(ADR).split("\n## ", 1)[0]
