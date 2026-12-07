@@ -81,8 +81,10 @@ record pull request at the head, as `proof_dispatch.record_pr` and
 record pull request that MODIFIES its one record file under `docs/` or
 `architecture/` instead of adding one (DRE-5357's #3876) is still read
 (`record_path`); the gate's refusal of that shape is unchanged. The states of
-the cards the holds and rows name are read in one request, and the card's
-`blocks` relations ride on the card's own read.
+the cards the holds and rows name are read in one request — or, in
+`BUREAU_READ=on` when the door does not hold one of them, up to one door
+request per card and one Linear request for the rest (`DoorReads.states`) —
+and the card's `blocks` relations ride on the card's own read.
 
 In `BUREAU_READ=on` those reads ask the read door first, at a 15-minute
 max-age (`DoorReads`, DRE-8909); `docs/proof-overdue.md` says which.
@@ -586,6 +588,14 @@ THREAD_INCOMPLETE = "thread-incomplete"
 #: The reason a door read is UNKNOWN when the door does not hold an id it was
 #: asked for (a 404); the door stays in use (DRE-9769).
 NOT_FOUND = "not-found"
+#: The longest `not-found` lane list asked again card by card (DRE-9769);
+#: a longer one is read whole from Linear, in one request, as before. Each
+#: card-by-card ask is one door round trip inside the sweep's read deadline
+#: (`proof_overdue_sweep.RESERVE`: about 75 s for every overdue card in the
+#: pass), and a door failure stops the door for the run, so one card's lane
+#: read costs at most 1 + this many door requests — the fixtures' longest
+#: list (DRE-6673, 13 cards) goes to Linear as one request instead of 14.
+STATES_ONE_BY_ONE_MAX = 6
 
 
 def _lanes(nodes) -> dict:
@@ -601,12 +611,17 @@ class DoorReads(LinearReads):
     Linear query, `_linear_lane_proofs`. A DOOR CARD — one that FRESH board
     read returned — has its card and thread served off ONE `comments=all`
     cards read for every door card (`proof-overdue-cards`), held for the
-    process. When that read is `thread-incomplete`, and only then, each card
-    is asked again on its own the first time it is read (`proof-overdue-card`).
-    Every other card, and every card a read could not serve, reads through
-    `LinearReads` and is never named to the door: how the door answers an id
-    it does not hold is not known, and an answer missing an id stops the door
-    for the run. The door does not serve the lane history or the epic's
+    process. When that cards read is `thread-incomplete`, and only then, each
+    card is asked again on its own the first time it is read
+    (`proof-overdue-card`). Every other card, and every card a read could not
+    serve, reads through `LinearReads` and is not named to the door again.
+    The door answers a 404 for an id it does not hold, which the client reads
+    as `not-found` with the door still in use (DRE-9769); an answer missing
+    an id stops the door for the run. The lanes `states` reads are the one
+    read that names cards beyond the door cards: ONE list read
+    (`proof-overdue-states`), asked again card by card on `not-found` when
+    the list holds 2 to `STATES_ONE_BY_ONE_MAX` cards (`proof-overdue-state`).
+    The door does not serve the lane history or the epic's
     children; `_lane_entry` and `_epic_children` read each from Linear, only
     where the decision needs it (`gather`, `with_children`). Every door request
     sends `OVERDUE_MAX_AGE` (the once-a-day re-read `TOLD_MAX_AGE`) and prints
@@ -716,20 +731,21 @@ class DoorReads(LinearReads):
         """Each named card's lane, off ONE door read of the list
         (`proof-overdue-states`). The door answers a whole list `not-found`
         when it does not hold one id on it — a card in another repo it never
-        answers at `scope=repo` — and the door stays in use, so a list of more
-        than one card is then asked again card by card (`proof-overdue-state`,
-        DRE-9769), and only the cards the door does not hold are read from
+        answers at `scope=repo` — and the door stays in use, so a list of 2
+        to `STATES_ONE_BY_ONE_MAX` cards is then asked again card by card
+        (`proof-overdue-state`, DRE-9769), and only the cards the door does not hold are read from
         Linear, in one `LinearReads.states` call. A one-card ask with any
         other reason stops the asking: that card and every card not yet
-        asked go to Linear. Any other reason on the list reads it all from
-        Linear."""
+        asked go to Linear. Any other reason on the list, a list of one card,
+        or a list longer than `STATES_ONE_BY_ONE_MAX` reads it all from
+        Linear in one request."""
         if not self._on() or not identifiers:
             return super().states(identifiers)
         try:
             read = self._asked("proof-overdue-states", bureau_read.cards, list(identifiers),
                                relations=False)
         except bureau_read.ReadUnknown as error:
-            if error.reason != NOT_FOUND or len(identifiers) < 2:
+            if error.reason != NOT_FOUND or not 2 <= len(identifiers) <= STATES_ONE_BY_ONE_MAX:
                 return super().states(identifiers)
             return self._states_one_by_one(list(identifiers))
         return _lanes(read.nodes)

@@ -97,7 +97,9 @@ is nothing the pipeline will wait out.
 - The unmet rows of its record. These come from its open record pull request at
   the head, or from its record branch at the head when no pull request is open.
 - For a card never run, the release reading of its siblings' merges.
-- The state of every card its holds and rows name, read in one request.
+- The state of every card its holds and rows name, read in one request — or,
+  when the door does not hold one of them, one door request per card and one
+  Linear request for the rest (see *Where it is read from*).
 - Its `blocks` relations. A card blocking it that is not closed holds its first
   run (the dispatcher's condition 3) without posting a hold, so it reads
   `release`, naming that card. On 2026-11-01 three bureau-pipeline proofs waited
@@ -129,8 +131,13 @@ Linear's, exactly as before.
   door read of the list. When the door answers that list `not-found` — it does
   not hold one card on it, such as a card in another repo — each card is asked
   again on its own, and only the cards the door does not hold are read from
-  Linear, in one request (DRE-9769). Any other UNKNOWN, or a list of one card,
-  reads the whole list from Linear.
+  Linear, in one request (DRE-9769). A card's own ask that comes back with any
+  other UNKNOWN stops the asking: the cards the door already answered are
+  kept, and that card and the ones not yet asked are read from Linear in that
+  one request. Any other UNKNOWN on the list, a list of one card, or a list
+  longer than `STATES_ONE_BY_ONE_MAX` (6) reads the whole list from Linear in
+  one request: each card-by-card ask is a door round trip inside the sweep's
+  read deadline, so the asking is capped at 1 + 6 door requests per card.
 - The two fields the door does not serve are read from Linear only when the
   decision needs them: the lane history when a card has no `🔬 proof-run`
   receipt and no open record pull request, and the epic's children only for the
