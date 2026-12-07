@@ -583,6 +583,14 @@ EPIC_CHILDREN_QUERY = """query($id: String!) { issue(id: $id) {
                identifier title state { name } labels { nodes { name } } } } } } }"""
 #: The one batch UNKNOWN that is asked again card by card.
 THREAD_INCOMPLETE = "thread-incomplete"
+#: The reason a door read is UNKNOWN when the door does not hold an id it was
+#: asked for (a 404); the door stays in use (DRE-9769).
+NOT_FOUND = "not-found"
+
+
+def _lanes(nodes) -> dict:
+    """identifier → lane name, for each node a `/cards` read answered."""
+    return {n.get("identifier"): (n.get("state") or {}).get("name") for n in nodes}
 
 
 class DoorReads(LinearReads):
@@ -705,14 +713,43 @@ class DoorReads(LinearReads):
         return got
 
     def states(self, identifiers: list) -> dict:
+        """Each named card's lane, off ONE door read of the list
+        (`proof-overdue-states`). The door answers a whole list `not-found`
+        when it does not hold one id on it — a card in another repo it never
+        answers at `scope=repo` — and the door stays in use, so a list of more
+        than one card is then asked again card by card (`proof-overdue-state`,
+        DRE-9769), and only the cards the door does not hold are read from
+        Linear, in one `LinearReads.states` call. A one-card ask with any
+        other reason stops the asking: that card and every card not yet
+        asked go to Linear. Any other reason on the list reads it all from
+        Linear."""
         if not self._on() or not identifiers:
             return super().states(identifiers)
         try:
             read = self._asked("proof-overdue-states", bureau_read.cards, list(identifiers),
                                relations=False)
-        except bureau_read.ReadUnknown:
-            return super().states(identifiers)
-        return {n.get("identifier"): (n.get("state") or {}).get("name") for n in read.nodes}
+        except bureau_read.ReadUnknown as error:
+            if error.reason != NOT_FOUND or len(identifiers) < 2:
+                return super().states(identifiers)
+            return self._states_one_by_one(list(identifiers))
+        return _lanes(read.nodes)
+
+    def _states_one_by_one(self, identifiers: list) -> dict:
+        got, linear = {}, []
+        for at, identifier in enumerate(identifiers):
+            try:
+                read = self._asked("proof-overdue-state", bureau_read.cards, [identifier],
+                                   relations=False)
+            except bureau_read.ReadUnknown as error:
+                if error.reason != NOT_FOUND:
+                    linear.extend(identifiers[at:])
+                    break
+                linear.append(identifier)
+            else:
+                got.update(_lanes(read.nodes))
+        if linear:
+            got.update(super().states(linear))
+        return got
 
     def _lane_entry(self, identifier: str) -> dict:
         """The card's `history`, when it entered its lane — read only for a

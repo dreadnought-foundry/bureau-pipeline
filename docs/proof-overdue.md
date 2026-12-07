@@ -125,6 +125,12 @@ Linear's, exactly as before.
 - Each door card's card and whole thread come from one door read for all of
   them. When that read cannot prove one thread whole, each card is asked again
   on its own; any other UNKNOWN reads every card from Linear.
+- The lanes of the cards a proof's holds and unmet rows name come from one
+  door read of the list. When the door answers that list `not-found` — it does
+  not hold one card on it, such as a card in another repo — each card is asked
+  again on its own, and only the cards the door does not hold are read from
+  Linear, in one request (DRE-9769). Any other UNKNOWN, or a list of one card,
+  reads the whole list from Linear.
 - The two fields the door does not serve are read from Linear only when the
   decision needs them: the lane history when a card has no `🔬 proof-run`
   receipt and no open record pull request, and the epic's children only for the
