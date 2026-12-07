@@ -2270,9 +2270,13 @@ class StagingIdentityStepsTest(unittest.TestCase):
         self.assertEqual("stager_cleanup", _step(CLEANUP_MINT).get("id"))
         for name in (STAGE_MINT, STAGE_APPLY):
             self.assertIn("steps.stage_gate.outputs.stage == 'true'", str(_step(name)["if"]))
+        # The cleanup is gated on the attempt, never on its outcome: a stage
+        # step that wrote and then died, or a branch-create refused because an
+        # earlier run left the branch, still has its branch cleared.
         for name in (CLEANUP_MINT, CLEANUP_STEP):
             cond = str(_step(name)["if"])
-            self.assertIn("steps.stage.outputs.wrote == 'true'", cond)
+            self.assertIn("steps.stage_gate.outputs.stage == 'true'", cond)
+            self.assertNotIn("steps.stage.outputs", cond)
             self.assertIn("always()", cond)
         for name in (STAGE_GATE, STAGE_MINT, STAGE_APPLY, CLEANUP_MINT, CLEANUP_STEP):
             self.assertIn("!inputs.shadow", str(_step(name).get("if")), name)

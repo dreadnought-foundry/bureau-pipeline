@@ -183,8 +183,8 @@ PRE_CHANGE_STEPS = [
     ('Back off before the agent retry (attempt 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
     ('Implement proof card (retry 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
     # DRE-9733: the staging identity's cleanup, with a fresh mint.
-    ("Mint the proof's staging identity for the cleanup", "always() && steps.stage.outputs.wrote == 'true'"),
-    ("Clean up the proof's setup on the sandbox", "always() && steps.stage.outputs.wrote == 'true'"),
+    ("Mint the proof's staging identity for the cleanup", "always() && steps.stage_gate.outputs.stage == 'true'"),
+    ("Clean up the proof's setup on the sandbox", "always() && steps.stage_gate.outputs.stage == 'true'"),
     # DRE-9253: the sessions' read lines printed, and the broker stopped.
     ("Read token broker — print the sessions' read lines, and stop", 'always()'),
     ('Resolve agent step result', 'always()'),

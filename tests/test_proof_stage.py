@@ -377,9 +377,10 @@ def test_apply_stops_at_the_first_op_github_refuses(tmp_path, capsys):
     runner = _Runner(codes=[1])
     handoff = _apply(tmp_path, runner)
     assert len(runner.calls) == 2  # the read, op 1, and nothing after it
-    # Nothing reached the sandbox, so the cleanup will not run either.
+    # The cleanup step runs whenever this step did (a refused branch-create
+    # may be a branch an earlier run left behind), and lists its own ops.
     assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
-        ("stage", "refused"), ("stage", "skipped"), ("cleanup", "skipped")]
+        ("stage", "refused"), ("stage", "skipped")]
     assert handoff["staged"] is False
     assert "op 1 branch-create" in handoff["why"]
     out = capsys.readouterr().out
@@ -399,7 +400,8 @@ def test_apply_runs_nothing_when_the_resolved_check_refuses(tmp_path, monkeypatc
     runner = _Runner()
     handoff = _apply(tmp_path, runner)
     assert [argv for argv, _ in runner.calls] == [READ_MAIN]
-    assert [e["outcome"] for e in handoff["ops"]] == ["skipped", "refused", "skipped"]
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
+        ("stage", "skipped"), ("stage", "refused")]
     assert handoff["ops"][0]["command"] == operator_do_ops.command_line(
         dict(STAGE[0], **{"from": SHA}))
     assert handoff["staged"] is False
@@ -414,7 +416,7 @@ def test_apply_held_back_when_the_read_pool_picked_slot_one(tmp_path, capsys):
     assert handoff["why"] == SLOT_ONE
     assert handoff["identity"] == "agent-bureau-bot"
     assert handoff["read_identity"] == "agent-bureau-bot-3"
-    assert [e["outcome"] for e in handoff["ops"]] == ["skipped"] * 3
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [("stage", "skipped")] * 2
     assert SLOT_ONE in capsys.readouterr().out
 
 
@@ -437,6 +439,50 @@ def test_apply_held_back_by_an_unmet_grant(tmp_path, held):
     assert handoff["staged"] is False
     assert handoff["why"].startswith("the staging App's grant on dreadnought-foundry/agent-bureau-demo")
     assert "contents=" in handoff["why"]
+
+
+def _main_apply(tmp_path, monkeypatch, runner) -> tuple:
+    """`apply` through the CLI, as the stage step runs it: `(exit, outputs, hand-off)`."""
+    card = tmp_path / "card.md"
+    card.write_text(_card())
+    grants = tmp_path / "grants.json"
+    grants.write_text(json.dumps(HELD))
+    out, output = tmp_path / "proof-stage.json", tmp_path / "output"
+    monkeypatch.setenv("GH_TOKEN", "ghs_stage")
+    monkeypatch.setattr(proof_stage, "run_command", runner)
+    code = proof_stage.main([
+        "apply", "--card-file", str(card), "--card", "DRE-9736",
+        "--repo", "dreadnought-foundry/bureau-pipeline", "--read-slot", "3",
+        "--identity", "agent-bureau-bot", "--read-identity", "agent-bureau-bot-3",
+        "--grants", str(grants), "--out", str(out), "--github-output", str(output)])
+    outputs = dict(l.split("=", 1) for l in output.read_text().splitlines())
+    return code, outputs, json.loads(out.read_text())
+
+
+def test_a_stage_list_stopped_halfway_says_it_wrote(tmp_path, monkeypatch):
+    # Op 1 ran and op 2 was refused: the branch is on the sandbox, so the
+    # step says it wrote, and no cleanup op is written off as skipped.
+    code, outputs, handoff = _main_apply(tmp_path, monkeypatch, _Runner(codes=[0, 1]))
+    assert code == 1
+    assert outputs == {"staged": "false", "wrote": "true"}
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
+        ("stage", "ran"), ("stage", "refused")]
+    assert "op 2 file-put" in handoff["why"]
+
+
+def test_a_stage_list_refused_at_op_one_wrote_nothing(tmp_path, monkeypatch):
+    code, outputs, handoff = _main_apply(tmp_path, monkeypatch, _Runner(codes=[1]))
+    assert code == 1
+    assert outputs == {"staged": "false", "wrote": "false"}
+    assert not [e for e in handoff["ops"] if e["phase"] == "cleanup"]
+
+
+def test_an_op_with_no_repo_is_refused(tmp_path):
+    no_repo = {k: v for k, v in CLEANUP[0].items() if k != "repo"}
+    refusals = _check(_card(cleanup=[no_repo]))
+    # This script's own rule refuses it, whatever operator-do.json declares.
+    assert (f"cleanup: op 1 branch-delete: names no repo — a proof-stage op writes on "
+            f"the sandbox repository {DEMO} only") in refusals, refusals
 
 
 def test_apply_refuses_a_refused_block_before_any_read(tmp_path):
@@ -489,6 +535,64 @@ def test_cleanup_runs_the_cleanup_list_and_appends_it(tmp_path, capsys):
     assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
         ("stage", "ran"), ("stage", "ran"), ("cleanup", "ran")]
     assert "proof-stage: cleanup 1/1 branch-delete — ran —" in capsys.readouterr().out
+
+
+def test_cleanup_after_a_refused_stage_still_clears_the_branch(tmp_path):
+    # A branch an earlier run left behind: branch-create is refused (422), and
+    # the cleanup still deletes it, so the next run can stage again.
+    _apply(tmp_path, _Runner(codes=[1]))
+    again = _Runner()
+    handoff = proof_stage.cleanup(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
+                                  token="ghs_fresh", identity="agent-bureau-bot",
+                                  read_identity="agent-bureau-bot-3",
+                                  out=str(tmp_path / "proof-stage.json"), runner=again)
+    assert [argv for argv, _ in again.calls] == [operator_do_ops.render(CLEANUP[0])]
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
+        ("stage", "refused"), ("stage", "skipped"), ("cleanup", "ran")]
+
+
+#: A cleanup list with an op whose `sha` field is written `main`.
+CLEANUP_NAMING_MAIN = [
+    {"op": "branch-delete", "repo": DEMO, "branch": "proof-stage-demo"},
+    {"op": "branch-create", "repo": DEMO, "branch": "proof-stage-demo", "from": "main"},
+]
+
+
+def test_cleanup_reads_main_when_its_list_names_it(tmp_path):
+    runner = _Runner()
+    handoff = proof_stage.cleanup(_card(cleanup=CLEANUP_NAMING_MAIN), REPO_MAP,
+                                  "bureau-pipeline", card="DRE-9736", token="ghs_fresh",
+                                  identity="agent-bureau-bot",
+                                  read_identity="agent-bureau-bot-3",
+                                  out=str(tmp_path / "proof-stage.json"), runner=runner)
+    resolved = dict(CLEANUP_NAMING_MAIN[1], **{"from": SHA})
+    assert [argv for argv, _ in runner.calls] == [
+        READ_MAIN, operator_do_ops.render(CLEANUP_NAMING_MAIN[0]),
+        operator_do_ops.render(resolved)]
+    assert {env["GH_TOKEN"] for _argv, env in runner.calls} == {"ghs_fresh"}
+    assert [e["outcome"] for e in handoff["ops"]] == ["ran", "ran"]
+    assert handoff["ops"][1]["command"] == operator_do_ops.command_line(resolved)
+
+
+@pytest.mark.parametrize("runner", [_Runner(read_code=1), _Runner(sha="")])
+def test_cleanup_runs_nothing_when_main_it_names_cannot_be_read(tmp_path, runner, capsys):
+    handoff = proof_stage.cleanup(_card(cleanup=CLEANUP_NAMING_MAIN), REPO_MAP,
+                                  "bureau-pipeline", card="DRE-9736", token="ghs_fresh",
+                                  identity="agent-bureau-bot",
+                                  read_identity="agent-bureau-bot-3",
+                                  out=str(tmp_path / "proof-stage.json"), runner=runner)
+    assert [argv for argv, _ in runner.calls] == [READ_MAIN]
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [("cleanup", "skipped")] * 2
+    assert f"proof-stage: the cleanup did not finish — {UNREAD_MAIN}" in capsys.readouterr().out
+
+
+def test_the_cleanup_command_takes_no_github_output(tmp_path):
+    card = tmp_path / "card.md"
+    card.write_text(_card())
+    with pytest.raises(SystemExit) as exc:
+        proof_stage.main(["cleanup", "--card-file", str(card),
+                          "--github-output", str(tmp_path / "output")])
+    assert exc.value.code == 2
 
 
 # --- gate: the read pool's slot and the grant, before the mint --------------
