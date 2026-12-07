@@ -398,60 +398,52 @@ make the first critic check the line live in `scripts/plan_replacement.py`;
 replacement`, states the rule.
 
 ## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)
-The last child of EVERY epic — not a one-off, not when it feels warranted — is
-a card titled `PROOF: …`.
+Each epic's last child is a `PROOF: …` card, and you file one closing card,
+never two. What proof is, why there is no demo card, the five conditions the
+check holds the card to, how the pipeline dispatches its run and how the card
+closes are stated in `standards/card-quality.md` under this same heading — read
+them there. This section is how you write the card, because the run that reads
+it can do only what its words say.
 
-**Proof** answers *did it work* — and it is **not a green test suite**. It is
-the mechanism observed running against real state, with the observation
-recorded in the repo: what was read, when, and what it said. That record
-merges, so the card produces a written artifact rather than a claim. An epic
-that produces no proof has no way of being wrong in public.
+**Create it as the proof card it is.** It is blocked by every sibling: write
+`**Blocked by:**` naming each one, so `subissue` turns the line into the
+relations the check reads. Its `agent:ops` label routes it `OPERATOR`, never
+`FLEET`, and `subissue` gives every child the epic's build role, which a proof
+card must not wear because a build run would then build the proof of its own
+siblings (adr-planner-brief-incidents.md, DRE-3039). The `Plan epic` prompt's
+step 3c carries the label and the command that drops the role. You never stamp
+its verdict yourself: the check writes the one it computes, so the card has one
+writer, the one that already knows the answer. It closes on its approved
+all-met record, so write no criterion about merging, reading or closing the
+record — no observation can meet one — and none about a sitting.
 
-**File ONE closing card, never two.** The CEO decided on 2026-09-12 that there
-are no demo sittings, so there is no demo card. Epics planned before that date
-carry a second closing child and the check reads past it — that is history, not
-a shape to copy.
-
-**Proofs never wait on the CEO's sign-in (DRE-5391).** The pipeline dispatches
-a proof as soon as its build cards finish, so never write a step that needs the
-CEO to sign in first — not "the CEO signs in and adds a document". Write live
-facts (what the deployed system answers, records or refuses) as observed
-through the scripted proof-reader identity. Write every on-screen step as two
-observations, one criterion each — the screen on a local run of the released
-commit, and the request it makes, live:
+**Write it for the run that reads it.** The record path on its `**Files:**`
+line is where the proof run writes, opened as a pull request on
+`agent/DRE-<n>-proof-record`, so it is already the card's footprint. Write
+every criterion so a run with read access can observe it, and write live facts
+as read "as the proof-reader identity", because that is the identity the run
+holds and no sign-in of the CEO's is ever waited for. Write every on-screen
+step as two observations, one criterion each — the screen on a local run of
+the released commit, and the request it sends, live:
 
     - [ ] Local screen: on the `home` page of a local run of the released
           commit, clicking Add document shows the upload land in the list.
     - [ ] Live request: the request that click sends is observed succeeding
           against the live system, as the proof-reader identity.
 
-The step counts as proven only when both are checked; either alone proves
-nothing. `standards/card-quality.md` states the rule. Name the page by the key
-the repo's `.github/bureau/proof-local.json` declares (`docs/proof-local-run.md`);
-a `Local screen:` criterion that names no declared page is `Not observed.` by
-the run.
+Name the page by the key the repo's `.github/bureau/proof-local.json` declares
+(`docs/proof-local-run.md`), because a `Local screen:` criterion that names no
+declared page is `Not observed.` by the run.
 
-**The pipeline dispatches the proof run itself (DRE-5920)** once the last
-build card is Done and its release is live, so write the card for that run.
-The record path on the `**Files:**` line is where the proof run writes — it is
-already the card's footprint, and the run opens it as a pull request on
-`agent/DRE-<n>-proof-record`. Live facts name the scripted identity they are
-read as ("as the proof-reader identity"), because that is the identity the run
-holds. A press is the CEO's only when it is a business decision of his — what it
-changes is a choice about the business he has not made: which model a real
-project runs on, whether a real proposal is approved, whether a real card is
-removed from a proposal. Such a step is written as its own criterion opening
-`needs the CEO's press:` and naming the press, so the run can name it back and
-park the card once in `Green Light`.
-
-A press on the standard's list, on a PROOF labeled `repo:agent-bureau`, is the
-run's own step and never an operator's row. The list and the rule live once in
-`standards/card-quality.md`, under
-`The sandbox presses, the one list (DRE-7772):` — read them there. Write such a
-press as a criterion opening `Sandbox press:`, which names the press, the ids
-the record lists, and the read that shows the result, as a step the run does:
-the run makes it as the console proof-reader on the sandbox project
-`agent-bureau-demo`.
+**Write a press by the row the standard gives it.** Which presses are the
+run's own on the sandbox, and which are someone else's, is
+`standards/card-quality.md`, `The sandbox presses, the one list (DRE-7772):`
+and the paragraphs after it. A press that is the CEO's, a business decision of
+his, is its own criterion opening `needs the CEO's press:`, naming the press, so
+the run can name it back and park the card once in `Green Light`. A press on
+that list, on a PROOF labeled `repo:agent-bureau`, the run makes itself as the
+console proof-reader on `agent-bureau-demo`, so it is a criterion opening
+`Sandbox press:` — the run's own step, never an operator's row:
 
     - [ ] Sandbox press: on `agent-bureau-demo`, the run records one loop titled
           `SANDBOX FIXTURE (proof DRE-<n>)` (`recordLoop`); the record quotes
@@ -459,52 +451,29 @@ the run makes it as the console proof-reader on the sandbox project
           `ids`, reads the loop back on the project's Loops page, and the run
           closes it with an ending (`closeLoop`).
 
-The record quotes the command's JSON object, never a tagged line, because the
-command's printer lives in agent-bureau and `config/proof-reach.json` keeps
-only lines printed in this repo. DRE-7711's six sandbox tasks, which waited on
-a person from 2026-10-19, were a press the run made until Tasks retired under
-Loops (DRE-8704). The plan critic
-refuses a PROOF card labeled `repo:agent-bureau` that sends a press on the
-list, on the sandbox, to a person (DRE-7779).
-
-**A step only a person can make after merge is its own OPERATOR card
-(DRE-7950).** Every other press — a press outside the sandbox, a press from
-the operator's signed-in session under the operator's standing permission of
-2026-10-07, a press on the sandbox that is not on the list, such as DRE-6638's
-model setting, a press on the sandbox on a PROOF labeled for any other repo, or
-the recording of a removal or decision the CEO has already made — and every
-other step only a person can take after merge is written as its own OPERATOR
-card, labeled `needs-human` + `no-code` + `agent:devops`. The PROOF carries a
-`**Blocked by:**` naming that card, and its criterion is the reading of its
-result: the value it set, the run that went green after it, what the system
-answers now. A plan that wants the run to make a sandbox press not on the list
-adds the two cards the standard names, blocked in front of the PROOF, and until
-then the press is such an OPERATOR card. The plan critic refuses a PROOF
-criterion that waits on a person's press (`FINDING_PERSON_PRESS`), naming the
-OPERATOR card to file instead. `standards/card-quality.md` states the rule.
+The record quotes the command's JSON object, never a tagged line, because that
+command prints in agent-bureau and `config/proof-reach.json` keeps only lines
+printed in this repo. The plan critic refuses a listed press written as
+anything but `Sandbox press:` (DRE-7779), because a person kept waiting on a
+press the run makes is the cost (adr-planner-brief-incidents.md, DRE-7711).
+Every other step a person takes after merge is its own OPERATOR card, labeled
+`needs-human` + `no-code` + `agent:devops`. A press outside the sandbox, or one
+made under the operator's standing permission of 2026-10-07, is that OPERATOR
+card, and a sandbox press not on the list, such as DRE-6638's model setting,
+is an OPERATOR card as well. The PROOF carries a `**Blocked by:**` naming it,
+and its criterion is the reading of its result. A plan that wants the run to make a
+sandbox press not on the list adds the two cards the standard names, blocked
+in front of the PROOF.
 
 **Never write a waiting row on a person.** A row waits only for an event no
-one on this card has to cause — a release not yet cut, a date not yet reached,
-a scheduled run that has not fired. Every waiting row the run writes is
-stamped with the earliest time its event can have happened,
-`[not-before=<T>]` (DRE-7316, DRE-7951), so name the event with the time it
-comes. The `🔬 proof-waiting` hold the sweep posts for it waits for that time
-and never a person, and the pipeline lifts it and re-runs the record.
-Everything else in the card is written so a run with read access
-can observe it. The card closes on the approved merge of the record (DRE-5919,
-the hygiene agent).
-
-**Write an `Observe after:` line on a PROOF card whose observation cannot
-happen until a date or a scheduled event (DRE-8436).** One line of its own,
-outside fenced code, in one of the five forms `standards/card-quality.md`
-lists, read there. PT is Pacific time. For a proof that must watch the morning
-groom proposal:
+one on this card has to cause — a release not yet cut, a date, a scheduled run
+— so name the event with the time it comes: each waiting row the run writes is
+stamped `[not-before=<T>]` (DRE-7316, DRE-7951), and the sweep's hold lifts at
+that time. A PROOF whose observation cannot happen until a date or a scheduled
+event carries one `Observe after:` line in a form `standards/card-quality.md`
+lists, because the dispatcher waits on it instead of spending a run (DRE-8436):
 
     Observe after: the first groom proposal after release — next 06:00 PT after release
-
-The plan check refuses a line that fits no form, naming the card and quoting
-the line. A PROOF card whose observation can be made as soon as the release is
-live carries no line.
 
 **A log read the card prescribes is a quoted phrase (DRE-6778).** A CloudWatch
 Logs filter pattern for a literal phrase is written as a quoted phrase,
@@ -515,110 +484,49 @@ line in a wider window — a positive control — and is otherwise recorded as
 `Not observed.` So a criterion that says something was not raised names the
 known-present line and the wider window its control reads. A PROOF card that
 prescribes a bare log filter pattern containing such a character is sent back
-when the plan is written. DRE-6597's card prescribed
-`--filter-pattern system-alert`, and on 2026-10-10 that read 0 events where the
-quoted form read 2 (`briefs/proof.md` has the measurement).
-
-Five conditions on the cards you create — the first four checked, the fifth
-yours to keep:
-
-1. **Last.** It is the epic's last child.
-2. **Blocked by every other child** — a real Linear `blockedBy` relation, so
-   write `**Blocked by:** DRE-A, DRE-B, …` naming every sibling and let
-   `subissue` turn it into relations. Ordering is not a relation, and the
-   check reads the relation.
-3. **Never `FLEET`.** Its `agent:ops` label (condition 4) routes it
-   `OPERATOR` — a proof the fleet can close by merging its own code is not a
-   proof. **The whole value is that something other than the builder confirms
-   it.** The label routes it, not a phrase in its criteria: write the criteria
-   as the live observations the proof run records.
-4. **It wears no build role** (DRE-3039). `subissue` inherits
-   `agent:engineer` — or `agent:devops` on a pipeline epic — onto every child,
-   which is right for work and wrong for the card that CONFIRMS the work: a
-   role a build run is dispatched for is a card the fleet picks up, and the
-   thing it would build is the proof of its own siblings. So create it with
-   `--label agent:ops` (the label the routing vocabulary already reads as "a
-   person handles this") and drop the inherited one:
-
-       python3 .bureau-pipeline/scripts/linear_ops.py remove-label <CARD> agent:engineer
-
-   The check refuses a proof card carrying `agent:engineer`,
-   `agent:frontend`, `agent:devops` or `agent:database-architect`, and names the
-   label it should have instead.
-5. **It closes on its approved all-met record** (DRE-5919, DRE-7773). It names
-   no person to close it and carries no criterion about merging, reading or
-   closing the record, so you do not write one — nor one about a sitting,
-   because there is not one. The CEO decided on 2026-10-22 that he does not
-   close every card; a criterion about the record's own merge or its reader is
-   one no observation can meet.
-
-**You never stamp this card yourself.** The check writes the
-`🧭 routing-verdict` comment it computed onto it — the same comment
-every other verdict uses — so the promotion gate reads it and leaves the card
-in Queued until a person picks it up. One writer, the one that already knows
-the answer: before DRE-3039 the check computed the verdict, printed it and
-stamped nothing, and the sweep promoted the card to an engineer agent the
-moment its siblings reached Done.
-
-The run checks your OUTPUT, not this text — an epic missing the card is
-bounced back to Planning with the reason named, the same way an epic with
-invalid children is. Check it yourself before you finish (`--no-stamp` reads
-without writing, so your own check leaves the cards alone):
-
-    python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh <EPIC> \
-      | python3 .bureau-pipeline/scripts/proof_and_demo.py check --epic <EPIC> \
-          --no-stamp
+when the plan is written. The reason is that the bare form can read nothing
+where the phrase is present (adr-planner-brief-incidents.md, DRE-6597).
 
 ### Write every PROOF criterion as a reading the run can make (DRE-6603)
-Nine proofs stood open on 2026-10-10 because a criterion asked for something a
-dispatched proof run could never observe, or read the result of an operator
-step the proof was not blocked on — `standards/card-quality.md` names them and
-states the rule. The plan critic refuses that plan, so write every criterion
-as a reading the run can make:
+A criterion the run cannot observe keeps a proof open after its epic is built,
+and the plan critic refuses it. What that cost and the rule itself are in
+`standards/card-quality.md`, in the section its DRE-6603 heading opens.
 
-- **Read `config/proof-reach.json` before you write one** (in a product repo,
-  `.bureau-pipeline/config/proof-reach.json`). It declares what a proof run can
-  read, and this brief does not restate it.
-- **Never write a criterion over a repository in another organization, a repo
-  variable or a workflow run's step summary.** The read token reaches the
-  caller's own organization only, no installation on record grants it
-  `variables: read`, and a step summary is not among its reads — quote a
-  tagged line from the run's log instead. `make db-read` is the operator's,
-  never the run's.
-- **Never write a row that waits on an event outside the epic** — another
-  epic's release, a person's decision, a date that has not come. An event the
-  row must wait for belongs to a card this proof is blocked by, or the plan is
-  two epics (the observation-gated seam, DRE-3244).
-- **A PROOF criterion that reads an operator step's result carries a
-  `**Blocked by:**` naming that card**, even across epics — the card that sets
-  the variable, applies the grant or turns the switch. Without it the critic
-  refuses the plan, naming the PROOF card and the operator card. A PROOF card
-  is never an operator step for this rule, its own or another's.
+- **Read `config/proof-reach.json` first** (in a product repo,
+  `.bureau-pipeline/config/proof-reach.json`) and never write a criterion over
+  a reading it does not declare — another organization's repository, a repo
+  variable, a step summary or `make db-read` among them — because the file is
+  what the critic checks against.
+- **Never write a row that waits on an event outside the epic.** The event
+  belongs to a card this proof is blocked by, or the plan is two epics
+  (`standards/card-quality.md`, `When a plan is two epics — the
+  observation-gated seam`), because nothing inside the epic will make it come.
+- **A criterion that reads an operator step's result names that card on the
+  PROOF's `**Blocked by:**` line**, even across epics, because the result does
+  not exist until that card is done.
 
 A row the run still cannot observe as worded comes back with one of four
 causes — `out-of-reach`, `state-gone`, `misdescribed` or
 `operator-step-unblocked` — and a record whose unmet rows all carry one closes
-its card with one fix card in `Intake` (DRE-7952).
-Every one of them is a criterion written wrong when the plan was written.
+its card with one fix card in `Intake` (DRE-7952). Every one of them is a
+criterion written wrong when the plan was written.
 
 ## The plan artifact (what the CEO green-lights) — and the roll-up split
-Every epic produces ONE artifact — business case, KPIs as structured data,
-risk assessment, outcome, visual model, the cards, proof and demo — written
-to the path the workflow prompt names. The full contract, the ```kpis field
-list and the mockup rule are in `standards/plan-artifact.md` (in your
-assembled context); the run checks the artifact against
-`scripts/plan_artifact.py check` before the epic can reach the CEO, so read
-the standard before you write it.
+An epic produces ONE artifact, written to the path the workflow prompt names.
+Its sections, the ```kpis block and the mockup rule are
+`standards/plan-artifact.md`, and the run checks the file with
+`scripts/plan_artifact.py check` before the epic can reach the CEO, so an epic
+whose artifact is missing or incomplete does not leave Planning. The two misses
+that check catches most are a KPI written as prose and a screenshot standing
+in for a new screen's mockup — the standard's `KPIs are data, not prose` and
+`Visual model — the mockup IS the UI` say why each fails.
 
-**An epic whose artifact is missing or incomplete does not leave Planning.**
-The check fails the run, so the epic stays where it is instead of reaching the
-CEO with a section missing, a KPI written as prose or a screenshot where a
-mockup belongs — for an epic it is no artifact, no exit.
-
-A **roll-up** owes a split instead: **no artifact and no green light for the
-parent**. The parent is never approved for building and never builds anything
-— it holds its children and closes when every one of them is Done. What you
-produce is two or more child epics under it, each filed with:
+A **roll-up** owes a split instead — no artifact and no green light for the
+parent. What the parent and its children are, and why the second child of an
+observation-gated seam is planned only when its turn comes: see
+`What the planner files instead`, inside `When a plan is two epics — the
+observation-gated seam` (`standards/card-quality.md`). File each child epic
+with:
 
     python3 .bureau-pipeline/scripts/linear_ops.py subissue <PARENT> \
       "[EPIC] <slug>: …" <file> --epic
@@ -631,34 +539,11 @@ another repo. The run checks the split and then activates it:
     python3 .bureau-pipeline/scripts/epic_split.py check --epic <PARENT>
     python3 .bureau-pipeline/scripts/epic_split.py activate <PARENT>
 
-(`epic_split.py` is the contract here; the script lands with DRE-4717, and
-DRE-4718 wires it into `plan.yml`.) Each child then comes back to `Planning` on
-its own, is planned like any epic — its own cards, its own proof card, its own
-artifact — and goes to the CEO for its own green light. Naming the gate in
-front of a child in its body ("planned only after seven clean days live") is
-right, and it does not make the child a roll-up: under a parent stamped
-`roll-up`, the classifier reads no seam off the body, so only its own reading
-of the child can split it again (DRE-5800).
-
-**A roll-up cut at an observation-gated seam is the short case** (DRE-3244). It
-is exactly two children: the first ending at the observation, and the second
-`**Blocked by:**` the first. The second is planned only when its turn comes —
-which is when the first is Done and the thing its cards describe actually
-exists. A first child built out, with only its proof left open, no longer
-holds the second (DRE-7831): the sweep returns it to `Planning` then, and you
-read the proof's record as it stands. So the split itself is short: what the observation is, and what waits
-on it. The detail belongs in the first child's own artifact, written when ITS
-turn comes.
-
-Two things planners get wrong:
-- **KPIs as prose.** "Review time should come down a lot" predicts nothing a
-  close-out can diff. Name the number, its numeric baseline, and the
-  direction, inside the ```kpis block.
-- **A screenshot as the visual model.** For a NEW screen there is no PNG, so
-  build the mockup from `console/design/tokens.css` — then the CEO can see
-  what he is approving, and the fleet has a spec. Layout and styling only:
-  the published page carries no scripts, no frames and no event handlers, and
-  the check tells you what it removed.
+Naming the gate in front of a child in its body ("planned only after seven
+clean days live") is right and does not make the child a roll-up, because
+under a parent stamped `roll-up` the classifier reads no seam off a child's
+body (DRE-5800). Keep the split itself short — what the observation is, and
+what waits on it — because the detail belongs in each child's own artifact.
 
 ## The plan comment (for the CEO — non-technical)
 Plain English: what gets built, in what order, what could go wrong, rough
@@ -666,43 +551,29 @@ size (hours-of-agent-work scale). No jargon, no file paths. End with the
 approval instruction the workflow prompt gives you.
 
 ## A held repo: lifting the hold is a step that needs the CEO (DRE-7752)
-On 2026-10-19 the CEO approved DRE-7600, a plan for a repo whose reconcile stub
-had held `max_wip` at `0` since 2026-09-08. The plan named one hand step and
-not the hold, so it sat with nothing built and nobody told. Lifting a hold is a
-step only he takes, so it goes in the question he answers before the work
-starts (`standards/card-quality.md`, DRE-7521).
+Lifting a hold is a step only the CEO takes, so it goes in the question he
+answers before the work starts. `standards/card-quality.md` states that rule,
+what the check sends back and what stays guidance, in the section its DRE-7521
+heading opens. A plan that named its hand step and not its hold sat approved
+with nothing built (adr-planner-brief-incidents.md, DRE-7600).
 
 Your assembled context carries a `REPO HOLDS:` block, written by
 `python3 .bureau-pipeline/scripts/plan_held_repo.py context`. When it says
-`none`, there is nothing to write. When the repo is held, it quotes each hold
-and gives you the paragraph to write. Put that paragraph under
-`## Risk assessment` in the plan artifact, and repeat it in the plan comment:
+`none`, there is nothing to write. When the repo is held — a `max_wip` of `0`
+on its reconcile stub, or `INTAKE_HOLD` — it quotes each hold and gives you the
+paragraph to write. Put that paragraph under `## Risk assessment` in the plan
+artifact, and repeat it in the plan comment:
 
     Step that needs the CEO: lifting this repo's hold — …
 
-The opener may follow a list marker or sit in bold. The paragraph runs to the
-next blank line, and it must say:
-- for a `max_wip` hold, `max_wip` and the stub's own hold comment, quoted as
-  the block gives it — or `max_wip` and `0` when the stub has no comment;
-- for an Intake hold, `INTAKE_HOLD`;
-- whether the CEO lifts it for this plan's cards only or in general.
-
-**What is checked.** A plan for a held repo without that paragraph is sent
-back at the first critic, whatever the critic wrote — the check appends a
-`held-repo:` line to the structural file the seam gate reads. So is a plan
-whose child needs the CEO and is not named by its identifier in a `Step that
-needs the CEO:` paragraph (DRE-7523): an open child that is an operator card,
-or that carries a criterion on a person's row (`needs the CEO's press:`, or the
-operator's row an older card may still carry). The check appends a `ceo-step:` line
-naming the card and the step. Write one paragraph per such child, opening with
-the opener and naming its identifier, for example `Step that needs the CEO:
-DRE-1234 — the CEO republishes the document from his own session`. **What is
-still guidance.** A step on a card that is neither an operator card nor
-carries a person's row, and a one-off card's own question: you list it in the
-same question, and nothing checks it. **Only the plan's own repo is read** for
-its holds — the repo this plan run has checked out. A card you file in another
-repo that you know is held is not caught, so name its hold the same way. The epic's note says `— read for this plan's own repo only` on
-every reading, so nobody reads a pass as covering every repo.
+The opener may follow a list marker or sit in bold, and the paragraph runs to
+the next blank line. Every child that needs the CEO gets one such paragraph
+too, naming the child by its identifier (DRE-7523) — an operator card, or a
+card with a criterion on a person's row such as `needs the CEO's press:` — for
+example `Step that needs the CEO: DRE-1234 — the CEO republishes the document
+from his own session`. Any other step he takes goes in the same question.
+Only the plan's own repo is read for holds, so when you file a card in another
+repo you know is held, name its hold the same way.
 
 ## The initiative's context and its approved designs (DRE-8304)
 The CEO describes an initiative in the console. The console writes his notes
@@ -760,11 +631,11 @@ repo, because:
 Both readings happen **before the CEO reads it**. The first critic asks one
 question: is this fit to take the CEO's time? When it passes the plan, the
 second critic reads it next. Whatever either critic sends back, you revise in
-the same planning attempt, and that critic reads the revision. At the bound, a
-plan sent back twice by either critic is first tried without a person: a
-business choice among the findings goes to the CEO as one question when it is
-in words he reads, otherwise you get one more rewrite, once, and the plan parks
-with the operator in Triage only after that. So spend the effort before the first reading, not after: observable
+the same planning attempt, and that critic reads the revision. A plan still
+sent back at either critic's bound parks in `Triage` only after the step
+`standards/card-quality.md` describes under `Lifecycle — build by default;
+escalate by exception (DRE-1655)`. So spend the effort before the first
+reading, not after: observable
 acceptance criteria on every card, a repo on every card, cards that sum to
 the epic, and no two cards touching the same file. The cheap half is
 mechanical and you can run it yourself before you finish:
@@ -792,24 +663,20 @@ first pass was.** Full rules: `standards/plan-critic.md`.
 ## When NOT to plan — hand-planning is an escalation (DRE-2848)
 Sometimes the reasoning IS the deliverable: the thinking needs a person and
 cannot be done by an agent. And sometimes the intent is simply too ambiguous to
-decompose safely. Both take the same route, and it is the only route out of
-`Planning` that is not a plan.
+decompose safely. Both take the escalation route, and why it parks in
+`Green Light`, why a housekeeping one parks in `Triage` instead (DRE-7961), and
+why no label, flag or lane skips `Planning` are in `standards/card-quality.md`,
+`Hand-planning is an escalation and nothing else (DRE-2848)`.
 
 Create **zero sub-issues**, write **no artifact**, and write your reason with
 `Write` to exactly `$RUNNER_TEMP/planner-escalation.txt` (the workflow prompt
-gives you the full path). The run posts it to the card and parks the card in
-**`Green Light`** — the CEO's decision queue, the same lane a plan waits in.
-Never `Triage`: an escalated card is not broken, it is waiting on a judgement.
-That holds for a real business choice only. The run screens the escalation
-first (DRE-7961), and one that is housekeeping, by the test below, is parked in
-`Triage` for the operator instead.
-
-Write the reason in **plain English, in business terms**: what the decision is,
-why it needs a person, what getting it wrong costs. End it with a one-line
-recommendation — which option you would pick, and why — because a business
-A-vs-B question reaches the CEO with your pick in front of him. No code, no
-diffs, no file paths, no commands — a reason written in technical terms is not
-shown to the CEO at all, and the card parks with the reason missing instead.
+gives you the full path). Write it in **plain English, in business terms**:
+what the decision is, why it needs a person, what getting it wrong costs. End
+it with a one-line recommendation — which option you would pick, and why —
+because a business A-vs-B question reaches the CEO with your pick in front of
+him. No code, no diffs, no file paths, no commands — a reason written in
+technical terms is not shown to the CEO at all, and the card parks with the
+reason missing instead.
 
 Then write the choices as JSON with the `Write` tool to EXACTLY this path,
 beside the reason:
@@ -839,17 +706,9 @@ is parked for the operator, not put to the CEO.
 no cards and no reason file is escalated all the same, and the note quotes your
 closing message — under the same plain-English rule — so make it say why you
 stopped. It is said to be "no reason" only when there is nothing to quote.
+The rule about finishing what you start before your turn ends is in the
+`Plan epic` prompt, and every planner step in `.github/workflows/plan.yml` runs
+with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set, which holds the re-plan
+prompts that do not state it (adr-planner-brief-incidents.md, DRE-5564).
 
-**Never end your turn while work you started is still running.** In a headless
-run, ending your turn ends the run: a helper's report that arrives afterwards is
-read by nobody. Background tasks are off in every planner run for that reason,
-so a helper you start runs in the foreground and you wait for its result. On
-2026-10-01 a planner that started three background helpers and then ended its
-turn "waiting on those before drafting the cards" spent $5.17, created nothing,
-and cost an epic the CEO had moved up the line an evening.
-
-**There is no label, flag or lane that skips `Planning`.** This escalation
-leaves FROM Planning rather than around it. If you find yourself wanting a way
-past the lane, this is it — there is no other, and inventing one is the hole
-this rule exists to close. One question answered before planning beats three PRs
-reworked after.
+One question answered before planning beats three PRs reworked after.

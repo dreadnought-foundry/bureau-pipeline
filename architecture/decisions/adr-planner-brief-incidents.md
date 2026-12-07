@@ -5,8 +5,10 @@
   planner's instructions state each rule once, with one sentence of why.
 - **Date:** 2026-12-07
 - **Cards:** [DRE-9684](https://linear.app/dreadnoughtfoundry/issue/DRE-9684)
-  (the first half of `briefs/planner.md`). The second brief card adds its
-  stories after these.
+  (the first half of `briefs/planner.md`) and
+  [DRE-9685](https://linear.app/dreadnoughtfoundry/issue/DRE-9685) (the second
+  half, from `## Every epic ends with a proof card` to the end, whose stories
+  follow the first half's).
 
 ## Context
 
@@ -22,7 +24,7 @@ first thing to read before anyone proposes dropping one. They moved here, one
 section per incident, and each rule in the brief cites its section as
 `(adr-planner-brief-incidents.md, DRE-<n>)`.
 
-Two stories the first half told are not copied here, because a standard in
+Three stories the brief told are not copied here, because a standard in
 the planner's context already tells them, and the brief cites the standard:
 
 - **DRE-3164** — thirteen build cards and one proof naming every one:
@@ -31,6 +33,9 @@ the planner's context already tells them, and the brief cites the standard:
 - **DRE-2837 and DRE-2838** — clean splits whose pull requests went `DIRTY` on
   merge order alone: `standards/card-quality.md`, `When a card is too big for
   one run`, tell 6.
+- **DRE-6603** — nine proofs open on 2026-10-10 over criteria no proof run
+  could observe: `standards/card-quality.md`, the section its DRE-6603 heading
+  opens, under `Every epic ends with a proof card`.
 
 ## DRE-608 — two sub-issues invented two names for one string
 
@@ -121,3 +126,68 @@ had said they were left out, so nobody had decided to leave them out.
 **The rule it taught:** an epic with a design contract accounts for every
 designed surface — a card with a `**Design:**` ref, or a `deferred:` line with
 a reason the CEO can read and veto. `standards/design-parity.md` states it.
+
+## DRE-7711 — six sandbox tasks waited on a person
+
+DRE-7711's six sandbox tasks (`createTask`) waited on a person from
+2026-10-19, although creating them was a press on the sandbox project
+`agent-bureau-demo` — a press the proof run makes itself, as the console
+proof-reader. Tasks later retired under Loops (DRE-8704), and the task presses
+left the list; `briefs/proof.md` tells the same story from the proof run's
+side.
+
+**The rule it taught:** a press on the standard's sandbox list, on a PROOF
+labeled `repo:agent-bureau`, is written as a `Sandbox press:` criterion the run
+makes, never as a step for a person; the plan critic refuses one sent to a
+person (DRE-7779).
+
+## DRE-6597 — a bare log filter read nothing that was there
+
+DRE-6597's PROOF card prescribed the CloudWatch Logs read
+`--filter-pattern system-alert`, written bare. On 2026-10-10 that pattern read
+0 events where the quoted form, `'"system-alert"'`, read 2 over the same
+window, so the row recorded an absence that was not real. `briefs/proof.md` has
+the measurement.
+
+**The rule it taught:** a log read a card prescribes is a quoted phrase, never
+a bare pattern holding a hyphen, colon or other non-alphanumeric character,
+and an empty read counts as none only after the same pattern form has found a
+known-present line in a wider window (DRE-6778).
+
+## DRE-3039 — the check computed a proof's verdict and stamped nothing
+
+Before DRE-3039 the proof-card check computed the proof card's routing
+verdict, printed it and stamped nothing. A child with no verdict promoted the
+way every child did, so the sweep sent the proof card to an engineer agent the
+moment its siblings reached Done, inheriting `agent:engineer` from
+`subissue` — a build run dispatched to build the proof of its own siblings.
+
+**The rule it taught:** a proof card wears no build role (it carries
+`agent:ops`), and the check that computes its verdict is the one that writes
+it, as the `🧭 routing-verdict` comment every other verdict uses; the planner
+never stamps it.
+
+## DRE-7600 — a plan approved for a held repo
+
+On 2026-10-19 the CEO approved DRE-7600, a plan for a repo whose reconcile
+stub had held `max_wip` at `0` since 2026-09-08. The plan named one hand step
+and not the hold, so it sat with nothing built and nobody told.
+
+**The rule it taught:** lifting a hold is a step only the CEO takes, so a plan
+for a held repo names it in a `Step that needs the CEO:` paragraph, in the
+question he answers before the work starts (DRE-7521, DRE-7752).
+
+## DRE-5564 — a planner ended its turn on background helpers
+
+On 2026-10-01 a planner started three background helpers and then ended its
+turn "waiting on those before drafting the cards". In a headless run, ending
+the turn ends the run, so the helpers' reports were read by nobody. The run
+spent $5.17, created nothing, and cost an epic the CEO had moved up the line an
+evening.
+
+**The rule it taught:** a planner finishes the work it starts before its turn
+ends, and helpers run in the foreground. The rule's home is the `Plan epic`
+prompt's step 1, and every planner step in `.github/workflows/plan.yml` runs
+with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set, which holds the re-plan
+prompts that do not state it. A run that ends with no cards and no reason file
+is escalated quoting the planner's last message.

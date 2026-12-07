@@ -92,8 +92,12 @@ class World:
     thread as the pipeline's, so a later pass reads it back."""
 
     def __init__(self, cards, threads=None, *, list_error=None, post_errors=(),
-                 capped=(), thread_errors=(), door="up", slug=SLUG, alerts_error=None):
+                 capped=(), thread_errors=(), door="up", slug=SLUG, alerts_error=None,
+                 lost=("http-500", "the console answered 500")):
         self.slug, self.alerts_error = slug, alerts_error
+        # What `pipeline_notice.last_lost` says of a raise `door="down"` lost
+        # (DRE-9550): by default a reason the next pass would only repeat.
+        self.lost = lost
         self.cards = dict(cards)
         self.threads = {k: list(v) for k, v in (threads or {}).items()}
         self.list_error = list_error
@@ -154,6 +158,9 @@ class World:
         self.open_keys.add(key)
         return "raised"
 
+    def last_lost(self):
+        return self.lost if self.door == "down" else None
+
     def resolve_notice(self, key, **kw):
         self.resolved.append(key)
         self.resolved_with.append(kw)
@@ -178,6 +185,7 @@ class World:
                 mock.patch.object(linear_ops, "comment_records", self.comment_records), \
                 mock.patch.object(linear_ops, "cmd_comment", self.cmd_comment), \
                 mock.patch.object(pipeline_notice, "raise_notice", self.raise_notice), \
+                mock.patch.object(pipeline_notice, "last_lost", self.last_lost, create=True), \
                 mock.patch.object(pipeline_notice, "resolve_notice", self.resolve_notice), \
                 mock.patch.object(bureau_read, "open_alerts", self.open_alerts), \
                 redirect_stdout(out):
@@ -628,11 +636,11 @@ class DryRunTest(unittest.TestCase):
 class FailureTest(unittest.TestCase):
 
     def test_an_unreadable_card_is_named_and_the_rest_are_handled(self):
-        world = World({"DRE-1": ("In Review", RuntimeError("GitHub answered 502")),
+        world = World({"DRE-1": ("In Review", RuntimeError("HTTP 404: Not Found")),
                        "DRE-2": ("In Review", _diag("DRE-2"))})
         status, out = world.run(NOON)
         self.assertEqual(1, status)
-        self.assertIn("proof-overdue: DRE-1 · could not be read — GitHub answered 502",
+        self.assertIn("proof-overdue: DRE-1 · could not be read — HTTP 404: Not Found",
                       _lines(out))
         self.assertEqual(1, len(world.posted_on("DRE-2")))
         self.assertEqual([], world.posted_on("DRE-1"))
@@ -762,12 +770,204 @@ class FailureTest(unittest.TestCase):
         self.assertIn("could not be read", out)
 
 
+#: The passing faults a card's read met in agent-bureau's Reconcile runs of
+#: 2026-12-03 to 2026-12-05, and their kin (DRE-9550): each is read again on
+#: the next pass, 15 minutes later.
+TRANSIENT_READS = {
+    "HTTP 500": "HTTP 500: this diff is temporarily unavailable due to heavy server load "
+                "(https://api.github.com/repos/x/y/pulls/1)",
+    "HTTP 502": "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+    "HTTP 503": "gh: HTTP 503: Service Unavailable",
+    "HTTP 504": "HTTP 504: Gateway Timeout (https://api.github.com/repos/x/y/pulls/1/files)",
+    "connection refused": "Post \"https://api.github.com/graphql\": dial tcp "
+                          "172.182.252.137:443: connect: connection refused",
+    "connection reset": "read tcp 10.1.0.4:51234->140.82.112.6:443: read: Connection "
+                        "reset by peer",
+    "i/o timeout": "dial tcp 140.82.112.6:443: i/o timeout",
+    "TLS handshake timeout": "Get \"https://api.github.com/repos/x/y\": net/http: "
+                             "TLS handshake timeout",
+    "handshake operation timed out": "_ssl.c:980: The handshake operation timed out",
+}
+
+
+class PassingFaultReadTest(unittest.TestCase):
+    """DRE-9550: a card read lost to a passing server or network fault is set
+    aside and read on the next pass, as a rate-limited one is (DRE-8696),
+    under its own label in the note."""
+
+    def _run(self, error):
+        world = World({"DRE-1": ("In Review", RuntimeError(error)),
+                       "DRE-2": ("In Review", _diag("DRE-2"))})
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            status, out = world.run(NOON)
+        return world, status, out, err.getvalue()
+
+    def test_each_passing_fault_is_skipped_and_the_step_stays_green(self):
+        for name, error in TRANSIENT_READS.items():
+            with self.subTest(fault=name):
+                world, status, out, err = self._run(error)
+                self.assertEqual(0, status, out + err)
+                self.assertNotIn("ERROR:", out + err)
+                self.assertNotIn("could not be read", out)
+                said = [line for line in _lines(out)
+                        if line.startswith("proof-overdue: DRE-1 · skipped — ")]
+                self.assertEqual(1, len(said), out)
+                self.assertTrue(said[0].endswith("; it is read on the next pass"), said[0])
+                self.assertNotIn("rate limit", said[0])
+                note = next(line for line in _lines(out)
+                            if line.startswith("proof-overdue: note"))
+                self.assertIn(" · not read (server or network fault): DRE-1", note)
+                self.assertNotIn("not read (rate limit)", note)
+                # Every other card is still handled.
+                self.assertEqual([], world.posted_on("DRE-1"))
+                self.assertEqual(1, len(world.posted_on("DRE-2")))
+                self.assertEqual(["proof_overdue:bureau-pipeline:2026-11-01"],
+                                 [k for k, _ in world.raised])
+                self.assertIn("not read (server or network fault): DRE-1",
+                              world.raised[0][1]["body"])
+
+    def test_the_skipped_line_names_the_server_error(self):
+        _, _, out, _ = self._run(TRANSIENT_READS["HTTP 500"])
+        self.assertIn("proof-overdue: DRE-1 · skipped — HTTP 500", out)
+        self.assertIn("it is read on the next pass", out)
+
+    def test_the_skipped_line_names_the_connection_fault(self):
+        _, _, out, _ = self._run(TRANSIENT_READS["connection refused"])
+        line = next(line for line in _lines(out)
+                    if line.startswith("proof-overdue: DRE-1 · skipped — "))
+        self.assertIn("connection refused", line.lower())
+
+    def test_the_skipped_line_names_the_handshake_timeout(self):
+        _, _, out, _ = self._run(TRANSIENT_READS["TLS handshake timeout"])
+        line = next(line for line in _lines(out)
+                    if line.startswith("proof-overdue: DRE-1 · skipped — "))
+        self.assertIn("TLS handshake timeout", line)
+
+    def test_the_fault_is_read_from_the_whole_error_not_the_trimmed_one(self):
+        _, status, out, _ = self._run("x" * 400 + " connect: connection refused")
+        self.assertEqual(0, status, out)
+        self.assertNotIn("could not be read", out)
+
+    def test_a_rate_limited_and_a_faulted_card_are_each_named_under_their_own_label(self):
+        world = World({"DRE-1": ("In Review", RATE_LIMITED),
+                       "DRE-2": ("In Review", RuntimeError(TRANSIENT_READS["HTTP 503"])),
+                       "DRE-3": ("In Review", _diag("DRE-3"))})
+        status, out = world.run(NOON)
+        self.assertEqual(0, status, out)
+        note = next(line for line in _lines(out) if line.startswith("proof-overdue: note"))
+        self.assertIn(" · not read (rate limit): DRE-1 · not read (server or network "
+                      "fault): DRE-2", note)
+        self.assertEqual(1, len(world.posted_on("DRE-3")))
+
+    def test_a_lone_faulted_card_leaves_the_newest_open_alert_open(self):
+        world = World({"DRE-1": ("In Review", RuntimeError(TRANSIENT_READS["HTTP 502"]))})
+        world.open_keys |= {"proof_overdue:bureau-pipeline:2026-10-30",
+                            "proof_overdue:bureau-pipeline:2026-10-31"}
+        status, out = world.run(NOON)
+        self.assertEqual(0, status, out)
+        self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-30"], world.resolved)
+        self.assertIn("proof-overdue: proof_overdue:bureau-pipeline:2026-10-31 left open — "
+                      "1 card(s) not read", _lines(out))
+
+    def test_a_bare_status_number_is_still_red(self):
+        # No `HTTP` in front of it: not gh's form of a server error.
+        world, status, out, err = self._run("GitHub answered 502")
+        self.assertEqual(1, status, out)
+        self.assertIn("proof-overdue: DRE-1 · could not be read — GitHub answered 502",
+                      _lines(out))
+        self.assertIn("ERROR: proof-overdue: DRE-1 could not be read", err)
+        self.assertNotIn("server or network fault", out)
+
+    def test_other_errors_stay_red(self):
+        for error in ("HTTP 404: Not Found", "HTTP 501: Not Implemented",
+                      "HTTP 5000: nothing", "XHTTP 500: not gh's form",
+                      "Linear answered 503"):
+            with self.subTest(error=error):
+                _, status, out, _ = self._run(error)
+                self.assertEqual(1, status, out)
+                self.assertIn("proof-overdue: DRE-1 · could not be read — ", out)
+
+    def test_the_note_orders_the_unread_labels(self):
+        got = sweep_mod.note_line(SLUG, [], [], ["DRE-1"], ["DRE-3"], transient=["DRE-2"])
+        self.assertTrue(got.endswith(" · not read (rate limit): DRE-1 · not read (server "
+                                     "or network fault): DRE-2 · not read (out of time): "
+                                     "DRE-3"), got)
+        self.assertNotIn("server or network fault",
+                         sweep_mod.note_line(SLUG, [], [], ["DRE-1"], ["DRE-3"]))
+
+
+class PassingFaultAlertTest(unittest.TestCase):
+    """DRE-9550: today's alert raise lost to a passing fault is raised again by
+    the next pass, so it is not red; a lost raise the next pass would only
+    repeat still is."""
+
+    def _run(self, lost):
+        world = World({"DRE-1": ("In Review", _diag("DRE-1"))}, door="down", lost=lost)
+        world.open_keys |= {"proof_overdue:bureau-pipeline:2026-10-30",
+                            "proof_overdue:bureau-pipeline:2026-10-31"}
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            status, out = world.run(NOON)
+        return world, status, out, err.getvalue()
+
+    def test_a_raise_lost_to_a_passing_fault_is_not_red(self):
+        for lost in (("no-token", "minting failed: _ssl.c:980: The handshake operation "
+                                  "timed out"),
+                     ("timeout", "timed out"),
+                     ("unreachable", "ConnectionRefusedError: [Errno 111] Connection refused")):
+            with self.subTest(reason=lost[0]):
+                world, status, out, err = self._run(lost)
+                self.assertEqual(0, status, out + err)
+                self.assertNotIn("ERROR:", out + err)
+                self.assertIn("proof-overdue: the alert proof_overdue:bureau-pipeline:"
+                              f"2026-11-01 was not raised — {lost[0]}; the next pass "
+                              "raises it again", _lines(out))
+                # The newest open alert stays open; only the older is resolved.
+                self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-30"], world.resolved)
+                self.assertIn("proof_overdue:bureau-pipeline:2026-10-31", world.open_keys)
+                self.assertIn("proof-overdue: proof_overdue:bureau-pipeline:2026-10-31 left "
+                              "open — today's alert was not raised", _lines(out))
+
+    def test_a_raise_lost_to_a_fault_the_next_pass_would_repeat_is_red(self):
+        for lost in (("http-500", "the console answered 500"),
+                     ("malformed", "the 200 was not JSON"),
+                     ("no-token", "no ACTIONS_ID_TOKEN_REQUEST_URL — the job does not "
+                                  "grant id-token: write"),
+                     ("no-token", "the runner's OIDC endpoint answered 500"),
+                     ("no-url", "BUREAU_READ_URL is not set"),
+                     ("bad-url", "BUREAU_READ_URL must be https"),
+                     # A wrong door, not an absent one (DRE-9550 review): a host
+                     # that does not resolve, a certificate that does not verify,
+                     # an OIDC endpoint that answered no JSON or does not resolve.
+                     ("bad-host", "gaierror: [Errno -2] Name or service not known"),
+                     ("bad-tls", "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] "
+                                 "certificate verify failed: certificate has expired "
+                                 "(_ssl.c:1081)"),
+                     ("no-token", "the runner's OIDC endpoint answered no JSON: Expecting "
+                                  "value: line 1 column 1 (char 0)"),
+                     ("no-token", "the runner's OIDC endpoint names a host that does not "
+                                  "resolve: gaierror: [Errno -2] Name or service not known")):
+            with self.subTest(lost=lost):
+                world, status, out, err = self._run(lost)
+                self.assertEqual(1, status, out + err)
+                self.assertIn("ERROR: proof-overdue: the alert proof_overdue:bureau-pipeline:"
+                              "2026-11-01 was not raised", err)
+                self.assertNotIn("the next pass raises it again", out)
+                self.assertEqual(["proof_overdue:bureau-pipeline:2026-10-30"], world.resolved)
+                self.assertIn("proof_overdue:bureau-pipeline:2026-10-31", world.open_keys)
+
+    def test_a_lost_raise_with_no_reason_is_red(self):
+        world, status, out, err = self._run(None)
+        self.assertEqual(1, status, out + err)
+
+
 class ReadingLineTest(unittest.TestCase):
     """DRE-9470: a sweep cut in the middle of a card named nothing, because a
     card's line was printed only once it was read. Each card is named first."""
 
     def test_each_card_is_named_before_it_is_read(self):
-        world = World({"DRE-1": ("In Review", RuntimeError("GitHub answered 502")),
+        world = World({"DRE-1": ("In Review", RuntimeError("HTTP 404: Not Found")),
                        "DRE-2": ("In Review", _diag("DRE-2")),
                        "DRE-3": ("In Review", None)})
         _, out = world.run(NOON)
@@ -777,9 +977,9 @@ class ReadingLineTest(unittest.TestCase):
                           "proof-overdue: DRE-3 · reading"], reading)
         self.assertLess(lines.index("proof-overdue: DRE-1 · reading"),
                         lines.index("proof-overdue: DRE-1 · could not be read — "
-                                    "GitHub answered 502"))
+                                    "HTTP 404: Not Found"))
         self.assertLess(lines.index("proof-overdue: DRE-1 · could not be read — "
-                                    "GitHub answered 502"),
+                                    "HTTP 404: Not Found"),
                         lines.index("proof-overdue: DRE-2 · reading"))
         for ident in ("DRE-1", "DRE-2", "DRE-3"):
             with self.subTest(card=ident):
@@ -892,6 +1092,19 @@ class DocstringTest(unittest.TestCase):
                       "three passes in a row"):
             with self.subTest(words=words):
                 self.assertIn(words, doc)
+
+    def test_it_says_a_passing_fault_is_not_red(self):
+        # DRE-9550: the read rule and the alert rule, beside DRE-8696's.
+        doc = " ".join((sweep_mod.__doc__ or "").split())
+        failures = doc[doc.index("## Failures"):]
+        for words in ("DRE-9550", "DRE-8696", "HTTP 500", "connection refused",
+                      "TLS handshake timeout", "bare status number",
+                      "the next pass raises it again", "minting failed:",
+                      "id-token: write", "`bad-host`", "`bad-tls`", "no JSON"):
+            with self.subTest(words=words):
+                self.assertIn(words, failures)
+        note = doc[doc.index("## The note"):doc.index("## A pass inside its time")]
+        self.assertIn(" · not read (server or network fault):", note)
 
     def test_the_step_limits_docstring_says_a_sweep_that_ends_itself_is_not_cut(self):
         import proof_step_limit
