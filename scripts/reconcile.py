@@ -11460,9 +11460,26 @@ def _startup_failures(sha: str) -> str:
     """The receipt line's clause naming each workflow whose run at `sha` ended
     `startup_failure` (DRE-9772) — one Actions read, made only for a head
     about to be re-pushed. Evidence, never the decision: the check runs
-    decided it, so an unreadable listing is said and the re-push still goes."""
-    runs = _head_workflow_runs(sha)
-    if runs is None:
+    decided it, so an unreadable listing is said and the re-push still goes.
+
+    Read through `_actions_read`, never `gh_actions_read`: that seam records
+    a refusal on `_read_failures`, which turns the run red for a read that
+    decides nothing — a successful repair would exit 1 and wake the medic
+    (DRE-4214), and an Actions incident is exactly when this read is refused.
+    A refusal goes on `_degraded` instead, which never decides the exit, as
+    "rate-limited" when GitHub said so (DRE-9214)."""
+    out, detail = _actions_read(
+        ("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100"))
+    if detail is not None:
+        _degrade("dead head", f"the workflow runs at {sha[:8]}", detail,
+                 then="naming no startup_failure on its line; the re-push still goes",
+                 state="rate-limited" if _is_rate_limit_refusal(detail) else "unreadable")
+        return "workflow runs unreadable"
+    try:
+        runs = json.loads(out).get("workflow_runs") if out else None
+    except (ValueError, AttributeError):
+        runs = None
+    if not isinstance(runs, list):
         return "workflow runs unreadable"
     names = sorted({
         r.get("name") or r.get("path") or "?"
@@ -11502,10 +11519,12 @@ def merge_ref_built(number: int) -> bool | None:
     return True if raw else None
 
 
-def _repush_refusal(pr: dict, commit: dict) -> str | None:
+def _repush_refusal(pr: dict, depth: int) -> str | None:
     """Why the lost-event backstop must NOT re-push this head, or None when
     GitHub has told us — definitely — that it can build the merge commit and
-    the head is not already carrying a stack of re-pushes.
+    the head is not already carrying a stack of re-pushes. `depth` is
+    `_repush_depth` of the head commit, walked once by the caller, which
+    names it again on the receipt line.
 
     THE RULE (DRE-2767): never act on an indefinite mergeability. It is the
     rule `unstick_conflicts` has held since DRE-2121, stated one function up
@@ -11552,7 +11571,6 @@ def _repush_refusal(pr: dict, commit: dict) -> str | None:
             f"the test-merge commit, which is conflict however "
             f"mergeStateStatus reads ({status})"
         )
-    depth = _repush_depth(commit)
     if depth >= RETRIGGER_CAP:
         return (
             f"the head already carries {depth} re-push(es), the cap "
@@ -11614,19 +11632,38 @@ def retrigger_dead_heads() -> None:
     check-run and commit reads have already established that the PR is a
     candidate at all — the common case (a PR with checks) spends nothing.
     Only a head about to be re-pushed has its workflow runs read, to name
-    on its `dead head:` line each workflow that ended `startup_failure`. The
-    pass ends with one summary line on every sweep, a quiet one included.
+    on its `dead head:` line each workflow that ended `startup_failure` — a
+    read that decides nothing, so its refusal keeps the run green
+    (`_startup_failures`). The pass ends with one summary line on every
+    sweep, a quiet one included, counting every open `agent/*` pull request
+    it listed and the DIRTY ones it skipped; a listing it could not read is
+    said as that, never as "read 0".
     """
-    prs = json.loads(_gh_as_reader(
+    raw = _gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,mergeStateStatus,headRefOid",
-    ) or "[]")
-    read = repushed = refused = 0
+    )
+    try:
+        prs = json.loads(raw) if raw else None
+    except ValueError:
+        prs = None
+    if not isinstance(prs, list):
+        # An empty answer is a refused read, never "nothing open" — `gh pr
+        # list` answers `[]` for that (DRE-2034). Said, and not a zero.
+        _degrade("dead heads", "the open pull request listing",
+                 f"answered {(raw or '')[:200]!r}", then="re-pushing nothing this sweep")
+        print("dead heads: open pull request listing unreadable — "
+              "re-pushing nothing this sweep")
+        return
+    read = repushed = refused = dirty = 0
     for pr in prs:
-        if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
+        if not card_branch(pr["headRefName"]):
+            continue
+        read += 1
+        if pr.get("mergeStateStatus") == "DIRTY":
+            dirty += 1  # unstick_conflicts owns it; a re-push fires nothing
             continue
         sha = pr["headRefOid"]
-        read += 1
         runs = _checks_at_head(sha)
         if runs is None:
             # Unread is never "never ran" (DRE-2034): a pool installation
@@ -11641,21 +11678,23 @@ def retrigger_dead_heads() -> None:
         when = (commit.get("committer") or {}).get("date")
         if not when or age_minutes(when) < 15:
             continue  # fresh push — give GitHub a minute to spin up checks
-        skipped = len(runs)
-        refusal = _repush_refusal(pr, commit)
+        found = (f"{len(runs)} skipped check run(s)" if runs
+                 else "no check run at all")
+        depth = _repush_depth(commit)
+        refusal = _repush_refusal(pr, depth)
         if refusal:
             refused += 1
             print(
                 f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on "
-                f"it after {age_minutes(when):.0f}m ({skipped} skipped check "
-                f"run(s)), but NOT re-pushing — {refusal}"
+                f"it after {age_minutes(when):.0f}m ({found}), but NOT "
+                f"re-pushing — {refusal}"
             )
             continue
         print(
             f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on it "
-            f"after {age_minutes(when):.0f}m ({skipped} skipped check run(s); "
+            f"after {age_minutes(when):.0f}m ({found}; "
             f"{_startup_failures(sha)}) — re-push "
-            f"{_repush_depth(commit) + 1} of {RETRIGGER_CAP} as empty commit"
+            f"{depth + 1} of {RETRIGGER_CAP} as empty commit"
         )
         new = gh(
             "api", "-X", "POST", f"repos/{REPO}/git/commits",
@@ -11670,7 +11709,7 @@ def retrigger_dead_heads() -> None:
             repushed += 1
     print(
         f"dead heads: read {read} open agent/* pull request(s) — "
-        f"re-pushed {repushed}, refused {refused}"
+        f"re-pushed {repushed}, refused {refused}, skipped {dirty} DIRTY"
     )
 
 

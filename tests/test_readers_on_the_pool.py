@@ -949,7 +949,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
             self.assertEqual(token, self.APP, argv)
         reads = [c for c in calls if "-X" not in c[0]]
         # The re-push's workflow-run read (DRE-9772) is an Actions read, made
-        # through `gh_actions_read` and never the reader seam: named apart.
+        # through `_actions_read` and never the reader seam: named apart.
         workflow_reads = [c for c in reads if "actions/runs" in " ".join(c[0])]
         self.assertEqual(len(workflow_reads), 1)
         self.assertIn("head_sha=deadbeef1234", " ".join(workflow_reads[0][0]))
