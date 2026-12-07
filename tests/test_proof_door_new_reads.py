@@ -157,6 +157,7 @@ def linear(monkeypatch):
 def door_at(monkeypatch, mode="on"):
     with FakeIssuer() as issuer, FakeDoor(world()) as door:
         door.lane_history = {PROOF: list(MOVES)}
+        door.alerts = []  # the sweep's open-alerts read: none open (DRE-9581)
         for key, value in door_env(door_url=door.url, issuer=issuer, mode=mode).items():
             monkeypatch.setenv(key, value)
         yield door
@@ -472,6 +473,35 @@ def test_a_held_card_leaves_the_overdue_card_named_unread(monkeypatch, no_linear
         status = proof_overdue._replay_repo(SLUG, linear=Reads(), gh=None, now=NOW)
     assert status == 1
     assert f"{PROOF} · could not be read" in capsys.readouterr().out
+    assert no_linear.sent == []
+
+
+class _Proofs(proof_overdue.DoorReads):
+    """The proof as the one door card the board read named."""
+
+    def proofs(self, slug):
+        self.door_cards = [PROOF]
+        return [PROOF]
+
+
+@pytest.mark.parametrize("endpoint", ["cards", "lane-history"])
+def test_a_held_read_skips_the_card_in_the_daily_sweep_and_stays_green(
+        monkeypatch, no_linear, capsys, endpoint):
+    """The daily sweep skips a card whose read the door answered
+    `linear-hold`, as it skips one GitHub refused for its rate limit: named,
+    not read this pass, never red — and Linear is not asked."""
+    import proof_overdue_sweep as sweep_mod
+    from test_proof_overdue_door import GitHub
+
+    monkeypatch.setattr(linear_ops, "viewer_id", lambda: "pipeline-user")
+    with door_at(monkeypatch) as door:
+        _unknown(door, endpoint, bureau_read.LINEAR_HOLD)
+        status = sweep_mod.sweep(SLUG, now=NOW, live=False, linear=_Proofs(), gh=GitHub())
+    out = capsys.readouterr().out
+    assert status == 0, out
+    assert f"{PROOF} · skipped — the console's Linear key is held" in out
+    assert f"not read (rate limit): {PROOF}" in out
+    assert "could not be read" not in out
     assert no_linear.sent == []
 
 
