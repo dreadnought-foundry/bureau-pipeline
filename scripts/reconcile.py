@@ -3842,10 +3842,11 @@ def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
     `QUEUE_LANES`, or None when the lane was not read. No other read of the
     lane is made. For each alarmed card — past the 24-hour alarm, carrying
     the alarm for its current entry — the cards it holds are those of
-    `queued` that are in `QUEUE_LANE` (never Backlog), are this repo's
-    (`card_repo`, which filters the team-wide Linear fallback too), and name
-    it among their unmet blockers (`prose_blockers.relation_blockers`). A
-    Queued card whose relations were not read to the end
+    `queued` that are in `QUEUE_LANE` (never the other of `QUEUE_LANES`), are
+    this repo's (`card_repo`, which filters the team-wide Linear fallback
+    too), and name it among their unmet blockers
+    (`prose_blockers.relation_blockers`). A Queued card whose relations were
+    not read to the end
     (`prose_blockers.relations_unknown`) is counted on what was read, and the
     pass is short. `hold_deadline.settle_holds_queued` gives each card that
     holds one its own alert and resolves the ones whose reason ended on a
