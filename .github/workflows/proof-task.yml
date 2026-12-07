@@ -900,8 +900,8 @@ jobs:
       # The one read of the sandbox's `main` head, made by `apply` with the
       # staging token and no other; the resolved lists are checked again, then
       # each op runs as an argv. `staged` is true when every stage op ran;
-      # `wrote` when any did, which is what the cleanup runs on — a stage list
-      # that stopped halfway still leaves its branch to clean up.
+      # `wrote` when any did, kept for the record — the cleanup runs whenever
+      # this step did, whatever it wrote.
       - name: Stage the proof's setup on the sandbox
         id: stage
         if: steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
@@ -1796,10 +1796,15 @@ jobs:
       # THE STAGING IDENTITY'S CLEANUP (DRE-9733): the block's `cleanup` list,
       # after every agent attempt whatever their outcome, with a fresh mint of
       # the same staging identity — the first one may have outlived its hour.
-      # Only when the stage step wrote something on the sandbox. No model.
+      # Gated on the attempt, never on its outcome: whenever the stage step
+      # ran, whatever it wrote. A stage step that wrote and then died before
+      # it said so, or a branch-create refused because an earlier run left the
+      # branch behind, still has its branch cleared, so one unfinished cleanup
+      # cannot wedge the card's every later run. A delete of a branch that is
+      # not there is a refusal this step already warns on. No model.
       - name: Mint the proof's staging identity for the cleanup
         id: stager_cleanup
-        if: always() && steps.stage.outputs.wrote == 'true' && !inputs.shadow
+        if: always() && steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -1812,7 +1817,7 @@ jobs:
 
       - name: Clean up the proof's setup on the sandbox
         id: stage_cleanup
-        if: always() && steps.stage.outputs.wrote == 'true' && !inputs.shadow
+        if: always() && steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.stager_cleanup.outputs.token }}

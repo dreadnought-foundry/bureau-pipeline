@@ -54,8 +54,11 @@ line per op:
 
 `$RUNNER_TEMP/proof-stage.json`, which the proof agent reads and copies into
 its record: `{"staged", "why", "identity", "read_identity", "repo", "ops":
-[{"phase", "op", "command", "outcome"}]}`. When the stage step writes nothing
-on the sandbox, the cleanup ops are listed `skipped` too, since the cleanup
+[{"phase", "op", "command", "outcome"}]}`. `apply` lists the stage ops only:
+the cleanup step runs whenever the stage step did, whatever it wrote — a
+branch-create refused because an earlier run left the branch behind is then
+cleared — and appends the cleanup ops itself. A hold before the stage step
+(`check`, `gate`) lists both, the cleanup ops `skipped`, since the cleanup
 step will not run.
 
 Exit codes: `check` 0 passes, 1 refused, 3 no block; `gate` 0 go, 1 held
@@ -83,6 +86,7 @@ SANDBOX = "dreadnought-foundry/agent-bureau-demo"
 #: The one kind a proof-stage block holds.
 KIND = "bot-pr"
 PHASES = ("stage", "cleanup")
+STAGE_ONLY = ("stage",)
 #: What `main` is checked as wherever it is checked before it is read: the
 #: plan check, the fixture test and the top of the stage step. Forty zeros,
 #: so a commit sha nothing could ever point a branch at.
@@ -211,7 +215,10 @@ def _own_refusals(ops: list, doc: dict) -> list:
         kind, _row = _kind_of(op, doc)
         if kind is not None and kind != KIND:
             why.append(f"{head}: a {kind} op — a proof-stage block holds {KIND} ops only")
-        if "repo" in op and op["repo"] != SANDBOX:
+        if "repo" not in op:
+            why.append(f"{head}: names no repo — a proof-stage op writes on the sandbox "
+                       f"repository {SANDBOX} only")
+        elif op["repo"] != SANDBOX:
             why.append(f"{head}: repo `{op['repo']}` is not {SANDBOX} — a proof-stage op "
                        "writes on the sandbox repository only")
         branch = op.get("branch")
@@ -295,9 +302,10 @@ def _entries(found: dict | None, phases, refused: set, doc: dict, lists=None) ->
 
 
 def _hold(found, why: str, refusals: list, identity: str, read_identity: str,
-          out: str | None, doc: dict, lists=None) -> dict:
-    """Nothing staged: every op listed, the refused ones named, and said."""
-    entries = _entries(found, PHASES, _refused_ops(refusals), doc, lists)
+          out: str | None, doc: dict, lists=None, phases=PHASES) -> dict:
+    """Nothing staged: every op of `phases` listed, the refused ones named,
+    and said."""
+    entries = _entries(found, phases, _refused_ops(refusals), doc, lists)
     handoff = _handoff(False, why, identity, read_identity, entries)
     _say(entries, identity, {p: len(found[p]) for p in PHASES} if entries else {})
     print(f"proof-stage: staged nothing — {why}")
@@ -406,35 +414,40 @@ def apply(card_text: str, repo_map: dict, card_repo: str | None, *, token: str, 
     """Stage the block's `stage` list and return the hand-off, written to
     `out`. In order: the plan-time check, the read pool's slot, the grant,
     the one read of the sandbox's `main` with `token`, the check over the
-    resolved lists, then each op — and the first refusal stops it."""
+    resolved lists, then each op — and the first refusal stops it. Only the
+    stage ops are listed: the cleanup step, which runs whenever this one did,
+    appends its own."""
     runner = runner or run_command
     doc = operator_do_ops.load()
     try:
         found = block(card_text)
     except ValueError as exc:
-        return _hold(None, str(exc), [], identity, read_identity, out, doc)
+        return _hold(None, str(exc), [], identity, read_identity, out, doc,
+                     phases=STAGE_ONLY)
     if found is None:
         return _hold(None, "the card carries no proof-stage block", [], identity,
-                     read_identity, out, doc)
+                     read_identity, out, doc, phases=STAGE_ONLY)
     refusals = check_card(card_text, repo_map, card_repo, PLAN_TIME_SHA, card=card)
     if refusals:
-        return _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc)
+        return _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc,
+                     phases=STAGE_ONLY)
     if not _slot_ok(read_slot):
-        return _hold(found, SLOT_ONE, [], identity, read_identity, out, doc)
+        return _hold(found, SLOT_ONE, [], identity, read_identity, out, doc,
+                     phases=STAGE_ONLY)
     short = _short(held, found, card, doc)
     if short:
-        return _hold(found, short, [], identity, read_identity, out, doc)
+        return _hold(found, short, [], identity, read_identity, out, doc,
+                     phases=STAGE_ONLY)
     sha = _read_main(token, runner)
     if sha is None:
-        return _hold(found, UNREAD_MAIN, [], identity, read_identity, out, doc)
+        return _hold(found, UNREAD_MAIN, [], identity, read_identity, out, doc,
+                     phases=STAGE_ONLY)
     resolved = {p: _resolve(found[p], sha, doc) for p in PHASES}
     refusals = check_card(card_text, repo_map, card_repo, sha, card=card)
     if refusals:
         return _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc,
-                     lists=resolved)
+                     lists=resolved, phases=STAGE_ONLY)
     entries, why = _run_list("stage", resolved["stage"], token, runner, doc)
-    if why and not any(e["outcome"] == "ran" for e in entries):
-        entries += [_entry("cleanup", op, "skipped", doc) for op in resolved["cleanup"]]
     _say(entries, identity, {p: len(found[p]) for p in PHASES})
     if why:
         print(f"proof-stage: staged nothing whole — {why}")
@@ -549,7 +562,7 @@ def main(argv: list | None = None) -> int:
             p.add_argument("--grants-out", help="where the grant read is kept for apply")
         if name == "apply":
             p.add_argument("--grants", help="the grant gate read")
-        if name in ("apply", "cleanup"):
+        if name == "apply":
             p.add_argument("--github-output", help="where staged= and wrote= are appended")
     args = parser.parse_args(argv)
     try:
