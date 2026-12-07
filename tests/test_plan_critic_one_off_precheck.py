@@ -520,5 +520,85 @@ class TheWordsSayTheSame(unittest.TestCase):
                          text)
 
 
+# --- A card that takes a mechanism away names its replacement (DRE-9725) --------
+
+DRE_9417 = os.path.join(ROOT, "tests", "fixtures", "dre-9417-card.json")
+
+
+def dre_9417_card() -> dict:
+    doc = json.load(open(DRE_9417, encoding="utf-8"))
+    return {"identifier": doc["identifier"], "title": doc["title"],
+            "description": doc["description"], "labels": doc["labels"],
+            "has_children": False}
+
+
+class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
+
+    def test_the_precheck_returns_the_refusal_for_dre_9417(self):
+        import plan_replacement
+
+        reason = pc.one_off_precheck(dre_9417_card())
+        self.assertIsNotNone(reason)
+        self.assertTrue(reason.startswith(plan_replacement.FINDING_PREFIX), reason)
+        self.assertTrue("“stops running”" in reason or "“is removed”" in reason,
+                        reason)
+
+    def test_one_off_decide_answers_what_a_send_back_gets(self):
+        reason = pc.one_line(pc.one_off_precheck(dre_9417_card()))
+        for prior in (0, pc.MAX_ROUNDS):
+            sent_back, _ = pc.one_off_decide(pc.SEND_BACK, reason, prior)
+            for result, said in ((pc.PASS, PASS_SENTENCE), (pc.QUESTION, QUESTION_TEXT),
+                                 (pc.SEND_BACK, SEND_BACK_FIRST)):
+                action, _ = pc.one_off_decide(result, said, prior, precheck=reason)
+                self.assertEqual(sent_back, action, (result, prior))
+
+    def test_its_note_opens_with_its_own_words(self):
+        reason = pc.one_line(pc.one_off_precheck(dre_9417_card()))
+        _, note = pc.one_off_decide(pc.PASS, PASS_SENTENCE, precheck=reason)
+        self.assertTrue(note.startswith(pc.REPLACEMENT_PRECHECK_OPENING), note)
+        self.assertNotIn(pc.ONE_OFF_PRECHECK_OPENING, note)
+        self.assertNotIn("no acceptance criteria", note)
+
+    def test_the_criteria_rule_keeps_its_opening(self):
+        _, note = pc.one_off_decide(pc.PASS, PASS_SENTENCE,
+                                    precheck=expected_finding())
+        self.assertTrue(note.startswith(pc.ONE_OFF_PRECHECK_OPENING), note)
+
+    def test_read_card_mode_revises_dre_9417_on_a_critic_pass(self):
+        c = dre_9417_card()
+        run = _Run(self)
+        with _gql_returning(c["description"], title=c["title"], labels=c["labels"]):
+            got = run(pass_text(), read_card=True, epic=c["identifier"])
+        self.assertEqual(pc.REVISE, got["outputs"]["action"])
+        self.assertIn(pc.REPLACEMENT_PRECHECK_OPENING, got["note"])
+
+    def test_read_card_mode_reads_the_named_cards_and_the_relations(self):
+        """`--read-card` makes one read of its own for the named card's state
+        and this card's `blockedBy` relations: a named Queued card that
+        blocks it passes, the same card not blocking it is revised."""
+        c = dre_9417_card()
+        text = c["description"] + "\n\n**Replaced by:** DRE-9716\n"
+        card_node = {"identifier": c["identifier"], "title": c["title"],
+                     "description": text,
+                     "labels": {"nodes": [{"name": n} for n in c["labels"]]},
+                     "children": {"nodes": []}}
+
+        def gql(relations):
+            def answer(query, variables=None, **_):
+                if "inverseRelations" in query:
+                    return {"card": {"inverseRelations": {"nodes": relations}},
+                            "n0": {"identifier": "DRE-9716",
+                                   "state": {"name": "Queued"}}}
+                return {"issue": card_node}
+            return answer
+
+        blocks = [{"type": "blocks", "issue": {"identifier": "DRE-9716"}}]
+        for relations, want in ((blocks, pc.PROCEED), ([], pc.REVISE)):
+            run = _Run(self)
+            with mock.patch.object(linear_ops, "gql", side_effect=gql(relations)):
+                got = run(pass_text(), read_card=True, epic=c["identifier"])
+            self.assertEqual(want, got["outputs"]["action"], relations)
+
+
 if __name__ == "__main__":
     unittest.main()
