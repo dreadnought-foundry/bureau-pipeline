@@ -881,7 +881,12 @@ class TestTheRun:
             "(secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY) || '' }}")
         assert _secrets(step) == {"LINEAR_PLANNER_KEY", "LINEAR_API_KEY"}
         for kind in operator_do_ops.load()["kinds"]:
-            assert operator_do_ops.credential(kind) in ("GH_TOKEN", "LINEAR_API_KEY")
+            assert operator_do_ops.credential(kind) in ("GH_TOKEN", "LINEAR_API_KEY",
+                                                        "GH_DISPATCH_TOKEN")
+        # The do job hands no dispatch token (DRE-9719): a `workflow` plan here
+        # runs with no token and its command fails, and the applying workflow
+        # is the one that passes `GH_DISPATCH_TOKEN`.
+        assert "GH_DISPATCH_TOKEN" not in env
 
 
 class TestThePost:
