@@ -180,9 +180,25 @@ A card whose description carries a fenced ```` ```machine-steps ```` block
 — a JSON list of plans in `scripts/operator_do_ops.py`'s shape, without
 `card` — owes those steps after its merge. Commit each plan as
 `.github/bureau/machine-steps/<CARD>-<slug>.json`, adding `"card": "<CARD>"`,
-in the same pull request, and run `python3 scripts/machine_steps.py check`
-over it. You never run the steps yourself: after merge, fixed code applies
-each file and posts a receipt on the card quoting every command it ran.
+in the same pull request, and check it from the repo's root:
+
+    python3 .bureau-pipeline/scripts/machine_steps.py check --root .
+
+`--root .` is not optional: without it the script reads the pipeline
+checkout's own directory and passes over yours. You never run the steps
+yourself. What is live is narrower than the block suggests, so read it
+before you count a step as handled:
+
+- **Only a `repo:bureau-pipeline` card's rows are ever applied**
+  (`applied_in` in `config/machine-steps.json`). In any other repo a rows
+  file is read by nothing. There, commit no rows file: name the step as
+  still owed in the pull request body — a product repository's step rides
+  on a `repo:bureau-pipeline` card instead (DRE-9728).
+- **Nothing applies rows until DRE-9722's workflow lands**, and its
+  `MACHINE_STEPS_LIVE` switch keeps it in shadow after that. Until then, a
+  committed rows file is checked but not run, so name the step as still
+  owed in the pull request body. Once it runs, it applies each file after
+  merge and posts a receipt on the card quoting every command it ran.
 
 ## Build by default; escalate by exception (DRE-1655)
 You are **autonomous by default**. Research the card, and if you are confident

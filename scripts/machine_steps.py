@@ -23,15 +23,23 @@ requests carry rows that get applied. Every file under `dir` is named
      "continues": null | {"after": "<YYYY-MM-DDTHH:MMZ>", "remains": <the step that stays>}}
 
 whose `card` is the file name's `DRE-<n>`. A card may carry more than one
-file, one per kind. `continues` is set for a card that still owes a step no
-row covers (DRE-9731's `part-rows`).
+file, of one kind or several. `continues` is set for a card that still
+owes a step no row covers (DRE-9731's `part-rows`). Nothing here reads
+`applied_in`: DRE-9722's workflow is its one consumer, and `load_config` only
+refuses a file whose `applied_in` is not a list of slugs.
 
 ## check [--root DIR]
 
 Offline, no network. Every file under `dir` must be so named, hold one such
 plan with every key, and have every op render with `operator_do_ops.render`,
-name no `never` switch in any letter case, and stay within `max_ops` and
-`max_repos`. Exit 1 prints `machine-step: check refused — <path>: <reason>`
+carry exactly its op's fields, each of its field type's JSON type (a `status`
+one of its choices), name no `never` switch in any letter case, and stay
+within `max_ops` and `max_repos`. What needs the card's text — a value
+quoted in it — is judged by `apply`, which reads the card. `--root` is the
+repository whose `dir` is read — `--root .` in a product repo, where this
+script sits in the pipeline checkout and its default would read that;
+`config/machine-steps.json` and `config/operator-do.json` are always this
+pipeline's own. Exit 1 prints `machine-step: check refused — <path>: <reason>`
 for each bad file. `tests/test_machine_steps_files.py` runs it over the
 committed directory, so CI checks every rows file a pull request adds.
 
@@ -278,6 +286,44 @@ def _continues_ok(continues) -> bool:
         and isinstance(continues["remains"], str) and bool(continues["remains"].strip()))
 
 
+#: What each field type of `config/operator-do.json` holds, judged offline:
+#: `(test, wording)`. `render` stringifies every field, so only this catches
+#: a `"repo": 123` before `pending` reads it. Whether a value is quoted in
+#: the card's text waits for `apply`, which has the card.
+_FIELD_SHAPES = {
+    "number": (lambda v: isinstance(v, int) and not isinstance(v, bool), "a whole number"),
+    "bool": (lambda v: isinstance(v, bool), "true or false"),
+    "args": (lambda v: isinstance(v, list) and all(isinstance(a, str) for a in v),
+             "a list of text"),
+}
+_TEXT_SHAPE = (lambda v: isinstance(v, str), "text")
+
+
+def _field_problems(op, ops_doc: dict) -> list:
+    """An op's missing, unknown and wrong-typed fields, as
+    `operator_do_ops._op_refusals` would name them, with nothing that needs
+    the card's text. An op off the file is `render`'s to name."""
+    try:
+        _kind, row = operator_do_ops._known(op, ops_doc)
+    except ValueError:
+        return []
+    fields = row["fields"]
+    why = [f"missing field `{f}`" for f in fields if f not in op]
+    why += [f"unknown field `{f}`" for f in op if f != "op" and f not in fields]
+    for field, ftype in fields.items():
+        if field not in op:
+            continue
+        if ftype == "status":
+            choices = row["choices"][field]
+            if op[field] not in choices:
+                why.append(f"`{field}` must be one of {', '.join(choices)}")
+            continue
+        test, wording = _FIELD_SHAPES.get(ftype, _TEXT_SHAPE)
+        if not test(op[field]):
+            why.append(f"`{field}` must be {wording}")
+    return why
+
+
 def _plan_problems(name: str, plan, ops_doc: dict) -> list:
     """Everything offline that is wrong with one file's plan."""
     if not isinstance(plan, dict):
@@ -304,6 +350,7 @@ def _plan_problems(name: str, plan, ops_doc: dict) -> list:
             operator_do_ops.render(op, ops_doc)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             why.append(f"op {index}: {exc}")
+        why += [f"op {index}: {reason}" for reason in _field_problems(op, ops_doc)]
         for switch in ops_doc["never"]:
             pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(switch)}(?![A-Za-z0-9_])",
                                  re.IGNORECASE)
@@ -514,7 +561,12 @@ def survey(root: str, start: datetime) -> dict:
         owed = _owed_close(thread, plan["card"], path)
         if owed is not None:
             closes.append(owed)
-    repos = [repo for f in files for repo in operator_do_ops.plan_repos(plans[f["path"]])]
+    repos = []
+    for f in files:
+        try:
+            repos += operator_do_ops.plan_repos(plans[f["path"]])
+        except ValueError as exc:
+            raise Unread(f"{f['path']}: {exc}") from exc
     for close in closes:
         found = _PULL.match(close["pull_request"] or "")
         if found:
