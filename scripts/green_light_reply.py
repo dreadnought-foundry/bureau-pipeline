@@ -65,6 +65,25 @@ Its `linear-budget:` trailer is printed on every exit.
 Unless `GREEN_LIGHT_REPLY_LIVE` is exactly `true`, the phase prints a
 `would:` line per qualifying card it read and writes nothing.
 
+## Failures
+
+A lane read lost to a passing network fault ends the pass green (DRE-9770).
+Reconcile runs 47414597980 and 47455629264 died on a TLS handshake timeout
+in the first read of the lane, turned red, and passed on the medic's re-run;
+the next pass reads the same lane fifteen minutes later, so the red run
+bought nothing. The fault is a `URLError`, `TimeoutError`, `ssl.SSLError`
+or `ConnectionError`, or a Linear answer of 500, 502, 503 or 504 (a
+`LinearError` raised from the `HTTPError` that carries the status —
+`passing_fault`). The pass prints one line, `green-light-reply: the lane
+could not be read — <why>; it is read on the next pass`, writes nothing,
+and exits 0. Every other error on that read stays red exactly as before: a
+401 or 403, a malformed answer, anything not named here. Only the lane read
+is wrapped; a fault in a later read or write of the pass is handled as it
+always was.
+
+A failed dispatch, or a receipt that could not be posted, exits 1 after the
+pass. A read door holding the board exits 0 having read nothing.
+
 CLI (the step's own call; reads `REPO`, `REPO_SLUG`, `GREEN_LIGHT_REPLY_LIVE`):
 
     green_light_reply.py
@@ -75,7 +94,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import sys
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -152,6 +173,34 @@ def _named(body: str | None) -> str | None:
 
 def _author(node: dict) -> str | None:
     return (node.get("user") or {}).get("id")
+
+
+#: The statuses from Linear that are a passing fault, not a refusal (DRE-9770).
+PASSING_STATUSES = frozenset({500, 502, 503, 504})
+#: The connection-level faults that are passing ones. `ssl.SSLError` and
+#: `ConnectionError` are `OSError`s, but `OSError` itself is not on the list.
+_PASSING_TYPES = (TimeoutError, ssl.SSLError, ConnectionError)
+
+
+def passing_fault(error: BaseException) -> bool:
+    """True when `error` is a connection-level fault the next pass can read
+    past (DRE-9770): a `URLError`, `TimeoutError`, `ssl.SSLError` or
+    `ConnectionError`, or a Linear 500, 502, 503 or 504 — which
+    `linear_ops.gql` raises as a `LinearError` from the `HTTPError` that
+    carries the status. A 401, 403 or any other status, and anything else,
+    is not."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in PASSING_STATUSES
+    if isinstance(error, linear_ops.LinearError):
+        cause = error.__cause__
+        return (isinstance(cause, urllib.error.HTTPError)
+                and cause.code in PASSING_STATUSES)
+    return isinstance(error, (urllib.error.URLError, *_PASSING_TYPES))
+
+
+def _why(error: BaseException) -> str:
+    """The error on one line, capped."""
+    return " ".join(str(error).split())[:300] or type(error).__name__
 
 
 # --------------------------------------------------------------------------- #
@@ -366,7 +415,14 @@ def sweep(repo: str, slug: str, *, live: bool, linear=None,
                 voices=voices or spoken_thread.voices,
                 ids=ceo_user_ids() if ceo_ids is None else ceo_ids)
     tally = one.tally
-    cards = one.linear.lane(LANE)
+    try:
+        cards = one.linear.lane(LANE)
+    except Exception as error:  # noqa: BLE001 — only a passing fault is kept
+        if not passing_fault(error):
+            raise
+        print(f"{PREFIX} the lane could not be read — {_why(error)}; "
+              "it is read on the next pass")
+        return tally
     tally.lane = len(cards)
     queue = []
     for card in cards:
