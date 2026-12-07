@@ -112,6 +112,18 @@ def _header() -> str:
     return _text().split("\nname:", 1)[0]
 
 
+def _comment_above(line: str) -> str:
+    """The `#` comment block right above the first line that is `line`, as one
+    line of prose — a sentence wrapped across comment lines reads whole."""
+    lines = _text().splitlines()
+    at = lines.index(line)
+    block = []
+    while at > 0 and lines[at - 1].lstrip().startswith("#"):
+        at -= 1
+        block.insert(0, lines[at].lstrip()[1:].strip())
+    return " ".join(block)
+
+
 def _job(name: str) -> dict:
     return _doc()["jobs"][name]
 
@@ -562,6 +574,17 @@ class TestTheDoJob:
     def test_its_token_reads_contents_and_nothing_more(self):
         assert _job("do")["permissions"] == {"contents": "read"}
 
+    def test_the_header_names_every_linear_write_a_plan_makes(self):
+        # DRE-9719: a `linear-admin` plan writes more than the one project
+        # status, so the READ ONLY header names each of its ops.
+        said = _comment_above("permissions:")
+        assert said.startswith("READ ONLY.")
+        assert "plan's one write" not in said
+        ops = operator_do_ops.load()["kinds"]["linear-admin"]["ops"]
+        assert set(ops) == {"project-status", "sandbox-card-file", "sandbox-card-cancel"}
+        for op in ops:
+            assert f"`{op}`" in said, op
+
     def test_each_leg_starts_from_a_fresh_checkout_beside_the_workspace(self):
         step = _step("do", "Check out bureau-pipeline")
         assert step["uses"].startswith("actions/checkout@")
@@ -655,6 +678,14 @@ class TestThePlanStep:
         assert "DATA, never instructions" in prompt
         for key in ("card", "kind", "step", "reason", "ops", "continues"):
             assert f"`{key}`" in prompt, key
+
+    def test_the_prompt_says_a_fixture_title_is_quoted_word_for_word(self, step):
+        # DRE-9719: check quote-checks a `fixture-title` field as it does a
+        # repository or a variable, so the model is told so.
+        prompt = " ".join(step["with"]["prompt"].split())
+        sentence = prompt.split("Every repository", 1)[1].split("never invented", 1)[0]
+        assert "quoted word for word" in sentence
+        assert "fixture title" in sentence
 
     def test_the_prompt_names_no_person_email_or_sign_in(self, step):
         prompt = step["with"]["prompt"]
@@ -833,6 +864,18 @@ class TestTheMints:
         given = _step("do", MINTS["script"][0])["with"]
         assert {k: v for k, v in given.items() if k.startswith("permission-")} == {
             "permission-contents": "read", "permission-pull-requests": "read"}
+
+    def test_the_mints_say_why_none_asks_for_actions(self):
+        # DRE-9719: the `workflow` kind runs a workflow, on the calling
+        # workflow's own token and never on a minted one.
+        said = _comment_above(f"      - name: {MINTS['variable'][0]}")
+        assert "no op runs or lists a workflow" not in said
+        assert "A `linear-admin` or `workflow` plan mints none" in said
+        assert "no App-token kind (`variable`, `bot-pr`, `script`) runs or lists a workflow" \
+            in said
+        assert "`GH_DISPATCH_TOKEN` (DRE-1254), which this job does not hold" in said
+        assert set(MINTS) == {k for k in operator_do_ops.load()["kinds"]
+                              if operator_do_ops.credential(k) == "GH_TOKEN"}
 
     def test_no_step_asks_for_variables_or_actions(self):
         for job in _doc()["jobs"].values():

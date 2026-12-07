@@ -1114,15 +1114,17 @@ def test_the_sandbox_commands_add_no_linear_read_site():
                  if isinstance(node, ast.FunctionDef)}
     behind = [name for name in functions if "sandbox" in name]
     assert {"sandbox_card_file", "sandbox_card_cancel"} <= set(behind)
-    called = set()
+    called_by_any = set()
     for name in behind:
+        called = set()
         for node in ast.walk(functions[name]):
             if isinstance(node, ast.Attribute):
                 called.add(node.attr)
             elif isinstance(node, ast.Name):
                 called.add(node.id)
         assert not {"gql", "gql_paged"} & called, name
-    assert {"find_open", "create_card", "cmd_state"} <= called
+        called_by_any |= called
+    assert {"find_open", "create_card", "cmd_state"} <= called_by_any
 
 
 # --------------------------------------------------------------------------- #

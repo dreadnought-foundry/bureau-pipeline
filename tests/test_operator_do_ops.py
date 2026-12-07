@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -138,6 +139,39 @@ def test_the_workflows_table_starts_with_the_one_sweep_pass():
     assert entry["why"] == "a sweep pass, which runs every 15 minutes anyway"
 
 
+def _triggers(path: Path) -> set:
+    """The events a workflow file's `on:` names, whichever form it takes.
+    PyYAML reads a bare `on` key as the boolean True."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on}
+    return set(on or ())
+
+
+def test_every_listed_workflow_can_be_dispatched():
+    """`gh workflow run` answers 422 on a workflow that declares no
+    `workflow_dispatch` — `agent-fix.yml`, `workflow_call` only, 422'd every
+    sweep (run 29198533233, DRE-2056) — so a listed workflow is checked here
+    rather than by a reviewer's eye. Only this repository's files are in
+    reach: an entry on another repository widens this test first."""
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    assert doc["workflows"]
+    for path, entry in doc["workflows"].items():
+        assert entry["repos"] == [PIPELINE], (path, "read its `on:` on that repository")
+        assert (ROOT / path).is_file(), path
+        assert "workflow_dispatch" in _triggers(ROOT / path), path
+
+
+def test_a_workflow_call_only_file_reads_as_not_dispatchable(tmp_path):
+    called = tmp_path / "called.yml"
+    called.write_text("on:\n  workflow_call:\n    inputs: {}\njobs: {}\n", encoding="utf-8")
+    assert "workflow_dispatch" not in _triggers(called)
+    listed = tmp_path / "listed.yml"
+    listed.write_text("on: [schedule, workflow_dispatch]\njobs: {}\n", encoding="utf-8")
+    assert "workflow_dispatch" in _triggers(listed)
+
+
 def test_the_workflow_kind_dispatches_on_the_runs_own_token():
     doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     row = doc["kinds"]["workflow"]
@@ -163,7 +197,9 @@ def test_the_readme_states_the_new_kind_tables_caps_and_grants():
     readme = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["_readme"]
     assert "No op runs or lists a workflow" not in readme
     for said in ("workflow", "fixture-title", "SANDBOX FIXTURE (", "max_repos", "workflows",
-                 "grants", "GH_DISPATCH_TOKEN", "sandbox-card-file", "sandbox-card-cancel"):
+                 "grants", "GH_DISPATCH_TOKEN", "sandbox-card-file", "sandbox-card-cancel",
+                 "path from the repository root", "bare file name", "workflow_dispatch",
+                 "DRE-2056"):
         assert said in readme, said
 
 
