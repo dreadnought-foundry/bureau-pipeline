@@ -427,10 +427,11 @@ declared page is `Not observed.` by the run.
 **Write a press by the row the standard gives it.** Which presses are the
 run's own on the sandbox, and which are someone else's, is
 `standards/card-quality.md`, `The sandbox presses, the one list (DRE-7772):`
-and the paragraphs after it. A press that is a business decision of the CEO's
-is its own criterion opening `needs the CEO's press:`, naming the press, so the
-run can name it back and park the card once in `Green Light`. A press on that
-list, on a PROOF labeled `repo:agent-bureau`, is a criterion opening
+and the paragraphs after it. A press that is the CEO's, a business decision of
+his, is its own criterion opening `needs the CEO's press:`, naming the press, so
+the run can name it back and park the card once in `Green Light`. A press on
+that list, on a PROOF labeled `repo:agent-bureau`, the run makes itself as the
+console proof-reader on `agent-bureau-demo`, so it is a criterion opening
 `Sandbox press:` — the run's own step, never an operator's row:
 
     - [ ] Sandbox press: on `agent-bureau-demo`, the run records one loop titled
@@ -444,10 +445,12 @@ command prints in agent-bureau and `config/proof-reach.json` keeps only lines
 printed in this repo. The plan critic refuses a listed press written as
 anything but `Sandbox press:` (DRE-7779), because a person kept waiting on a
 press the run makes is the cost (adr-planner-brief-incidents.md, DRE-7711).
-Every other step a person takes after merge — DRE-6638's model setting among
-them — is its own OPERATOR card, labeled `needs-human` + `no-code` +
-`agent:devops`. The PROOF carries a `**Blocked by:**` naming it, and its
-criterion is the reading of its result. A plan that wants the run to make a
+Every other step a person takes after merge is its own OPERATOR card, labeled
+`needs-human` + `no-code` + `agent:devops`. A press outside the sandbox, or one
+made under the operator's standing permission of 2026-10-07, is that OPERATOR
+card, and a sandbox press not on the list, such as DRE-6638's model setting,
+is an OPERATOR card as well. The PROOF carries a `**Blocked by:**` naming it,
+and its criterion is the reading of its result. A plan that wants the run to make a
 sandbox press not on the list adds the two cards the standard names, blocked
 in front of the PROOF.
 
@@ -502,10 +505,10 @@ An epic produces ONE artifact, written to the path the workflow prompt names.
 Its sections, the ```kpis block and the mockup rule are
 `standards/plan-artifact.md`, and the run checks the file with
 `scripts/plan_artifact.py check` before the epic can reach the CEO, so an epic
-whose artifact is missing or incomplete does not leave Planning. The two misses that check catches most are a
-KPI written as prose and a screenshot standing in for a new screen's mockup —
-the standard's `KPIs are data, not prose` and `Visual model — the mockup IS
-the UI` say why each fails.
+whose artifact is missing or incomplete does not leave Planning. The two misses
+that check catches most are a KPI written as prose and a screenshot standing
+in for a new screen's mockup — the standard's `KPIs are data, not prose` and
+`Visual model — the mockup IS the UI` say why each fails.
 
 A **roll-up** owes a split instead — no artifact and no green light for the
 parent. What the parent and its children are, and why the second child of an
