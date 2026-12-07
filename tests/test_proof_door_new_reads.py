@@ -13,12 +13,15 @@ under DRE-9556`:
 * `proof_dispatch._epic_children` — `door_reads.children` of the epic, at
   repo scope, archived children left out;
 * `proof_overdue.card` — `LinearReads.card` reads the card with its
-  relations, its newest 100 lane moves and its epic's children through the
-  three copies; `DoorReads.card` serves a door card off the door's node;
+  relations through `door_reads.linear_cards`, and `LinearReads._lane_entry`
+  and `LinearReads._epic_children` its newest 100 lane moves and its epic's
+  children through the other two copies, each only where `gather` and
+  `with_children` need it; `DoorReads.card` serves a door card off the
+  door's node;
 * `proof_overdue._epic_children` — `door_reads.children` of the epic;
 * `proof_overdue._lane_entry` — `door_reads.lane_history([card], first=100)`;
-* `proof_overdue_act.card` — `LinearReads.card` reads the card and its epic's
-  children through the copies.
+* `proof_overdue_act.card` — `LinearReads.card` reads the card through the
+  copy, and its epic's children are read as `proof_overdue`'s are.
 
 Each falls back to Linear only through `door_reads`' copies, named once. A
 `linear-hold` is raised to the caller, which reads the card as unread, and
@@ -65,7 +68,7 @@ MOVED = (
     "proof_overdue.card", "proof_overdue._epic_children", "proof_overdue._lane_entry",
     "proof_overdue_act.card",
 )
-#: The five rows of the two modules DRE-9299's first card keeps by name.
+#: The six rows of the two modules DRE-9299's first card keeps by name.
 KEPT = (
     "proof_dispatch._with_relation_times", "proof_dispatch.blocking",
     "proof_dispatch.fix_card", "proof_dispatch.lane",
@@ -326,7 +329,9 @@ def test_overdue_card_off_the_door_is_what_the_linear_read_gives(monkeypatch, li
     assert linear.sent == []
     bureau_read.reset_for_tests()
     monkeypatch.setenv("BUREAU_READ", "off")
-    linear_issue = proof_overdue.LinearReads().card(PROOF)
+    copies = proof_overdue.LinearReads()
+    linear_issue = proof_overdue.with_children(copies.card(PROOF), copies)
+    linear_issue = {**linear_issue, "history": copies._lane_entry(PROOF)}
     for issue in (door_issue, linear_issue):
         assert _children(issue["parent"]["children"]["nodes"]) == WANT_CHILDREN
         assert _blockers(issue) == [("blocks", "DRE-22", "Done"), ("blocks", "DRE-23", "Done")]
@@ -397,22 +402,47 @@ def test_overdue_unknown_children_read_the_copy_named_once(monkeypatch, linear, 
 
 
 @pytest.mark.parametrize("cls", [proof_overdue.DoorReads, act.DoorReads])
-def test_overdue_unknown_card_reads_the_copies_named_once(monkeypatch, linear, capsys, cls):
+def test_overdue_unknown_card_reads_the_card_off_the_copy_named_once(monkeypatch, linear,
+                                                                     capsys, cls):
+    """The card read alone reads no lane history and no children: the
+    epic's children are the door's, read only by `with_children`, and the
+    lane entry of a card the door did not serve is the copy's — the card is
+    never named to the door again."""
     with door_at(monkeypatch) as door:
         _unknown(door, "cards", "relations-unproved")
-        issue = _overdue_reads(cls).card(PROOF)
+        reads = _overdue_reads(cls)
+        issue = reads.card(PROOF)
         assert door.asked("/children") == [] and door.asked("/lane-history") == []
+        assert "children" not in issue["parent"] and "history" not in issue
+        assert linear.children_reads() == [] and linear.history_reads() == []
+        issue = proof_overdue.with_children(issue, reads)
+        history = reads._lane_entry(PROOF)
+        assert _children_asked(door) == [(EPIC, "repo", "0")]
+        assert door.asked("/lane-history") == []
     assert _children(issue["parent"]["children"]["nodes"]) == WANT_CHILDREN
-    assert len(linear.children_reads()) == 1
+    assert linear.children_reads() == []
+    assert len(linear.history_reads()) == 1
+    assert proof_overdue._entered({**issue, "history": history}) == ENTERED
     if cls is act.DoorReads:
         assert issue["id"] == f"uuid-{PROOF}"
-        assert linear.history_reads() == []
     else:
-        assert proof_overdue._entered(issue) == ENTERED
         assert _blockers(issue) == [("blocks", "DRE-22", "Done"), ("blocks", "DRE-23", "Done")]
-        assert len(linear.history_reads()) == 1
     (line,) = fallback_lines(capsys.readouterr().err)
     assert "read=cards" in line and "reason=relations-unproved" in line
+
+
+def test_overdue_lane_entry_of_a_card_the_door_does_not_serve_names_it_to_no_door(
+        monkeypatch, linear, capsys):
+    """A PROOF card in `PROOF_LINEAR_LANES` is not a door card: its lane
+    entry is the copy's, and the door is never asked for it."""
+    with door_at(monkeypatch) as door:
+        reads = proof_overdue.DoorReads()
+        reads.door_cards = []
+        history = reads._lane_entry(PROOF)
+        assert door.asked("/lane-history") == []
+    assert proof_overdue._entered({"state": {"name": "Hand-work"}, "history": history}) == ENTERED
+    assert len(linear.history_reads()) == len(linear.sent) == 1
+    assert fallback_lines(capsys.readouterr().err) == []
 
 
 # ── 4. linear-hold: raised, and Linear is not asked ────────────────────────
@@ -528,13 +558,16 @@ def test_mode_off_dispatch_epic_children_reads_the_copy_with_no_line(
 @pytest.mark.parametrize("cls", [proof_overdue.DoorReads, act.DoorReads])
 def test_mode_off_overdue_card_reads_the_copies_with_no_line(monkeypatch, linear, capsys, cls):
     monkeypatch.setenv("BUREAU_READ", "off")
-    issue = _overdue_reads(cls).card(PROOF)
+    reads = _overdue_reads(cls)
+    issue = reads.card(PROOF)
+    assert len(linear.sent) == 1, "the card alone: no history, no children"
+    issue = proof_overdue.with_children(issue, reads)
+    history = reads._lane_entry(PROOF)
     assert _children(issue["parent"]["children"]["nodes"]) == WANT_CHILDREN
-    assert len(linear.children_reads()) == 1
+    assert len(linear.children_reads()) == len(linear.history_reads()) == 1
+    assert proof_overdue._entered({**issue, "history": history}) == ENTERED
     if cls is act.DoorReads:
         assert issue["id"] == f"uuid-{PROOF}"
-    else:
-        assert proof_overdue._entered(issue) == ENTERED
     assert fallback_lines(capsys.readouterr().err) == []
 
 
@@ -557,3 +590,58 @@ def test_mode_off_lane_entry_and_epic_children_read_the_copies_with_no_line(
 def test_no_query_constant_of_a_moved_read_is_left(module):
     for name in ("CARD_QUERY", "EPIC_CHILDREN_QUERY", "LANE_ENTRY_QUERY"):
         assert not hasattr(module, name), (module.__name__, name)
+
+
+# ── 7. the copy path's Linear cost: the card, then only what is needed ────
+
+
+class _CardReads(proof_overdue.LinearReads):
+    """`proof_overdue.LinearReads` with the thread and the named cards'
+    states served here, so `linear.sent` counts the card's own reads."""
+
+    def __init__(self, thread: list):
+        self._thread = thread
+
+    def thread(self, identifier: str):
+        return self._thread, "viewer"
+
+    def states(self, identifiers: list) -> dict:
+        return {}
+
+
+def _gather_cost(monkeypatch, linear, *, thread: list, record_pr: dict | None) -> tuple:
+    released: list = []
+    monkeypatch.setattr(proof_overdue, "_record", lambda *_a: {
+        "pr": record_pr, "branch": "b", "head": None, "path": None, "text": None})
+    monkeypatch.setattr(proof_overdue, "_release",
+                        lambda issue, *_a: released.append(issue) or None)
+    saved = proof_overdue.gather(PROOF, now=NOW, gh=lambda _args: "", linear=_CardReads(thread))
+    return saved, released, len(linear.sent)
+
+
+def test_a_card_with_a_receipt_and_an_open_record_costs_one_linear_request(monkeypatch, linear):
+    """The clock is the receipt's and the record's, so the lane entry is
+    never read; the record is open, so the release reading — and the epic's
+    children — are never read either."""
+    monkeypatch.setenv("BUREAU_READ", "off")
+    receipt = {"body": "🔬 proof-run: dispatched a proof run at 2026-10-25 09:00 PT — "
+                       "the proof is due (dispatch 1 of 2)",
+               "createdAt": "2026-10-25T16:00:00.000Z"}
+    record = {"number": 7, "state": "OPEN", "createdAt": "2026-10-26T00:00:00.000Z"}
+    saved, released, sent = _gather_cost(monkeypatch, linear, thread=[receipt], record_pr=record)
+    assert sent == 1
+    assert linear.history_reads() == [] and linear.children_reads() == []
+    assert "history" not in saved["card"] and released == []
+
+
+def test_an_overdue_card_that_never_ran_costs_three_linear_requests(monkeypatch, linear):
+    """No receipt and no record: the clock is the lane entry (one request),
+    the card is overdue, and the release reading needs the epic's children
+    (one more) — three with the card itself."""
+    monkeypatch.setenv("BUREAU_READ", "off")
+    saved, released, sent = _gather_cost(monkeypatch, linear, thread=[], record_pr=None)
+    assert sent == 3
+    assert len(linear.history_reads()) == len(linear.children_reads()) == 1
+    assert proof_overdue._entered(saved["card"]) == ENTERED
+    (issue,) = released
+    assert _children(issue["parent"]["children"]["nodes"]) == WANT_CHILDREN
