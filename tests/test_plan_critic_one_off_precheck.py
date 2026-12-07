@@ -587,9 +587,12 @@ class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
         def gql(relations):
             def answer(query, variables=None, **_):
                 if "inverseRelations" in query:
-                    return {"card": {"inverseRelations": {"nodes": relations}},
-                            "n0": {"identifier": "DRE-9716",
-                                   "state": {"name": "Queued"}}}
+                    return {"issues": {"nodes": [
+                        {"identifier": c["identifier"], "state": {"name": "Planning"},
+                         "inverseRelations": {"pageInfo": {"hasNextPage": False},
+                                              "nodes": relations}},
+                        {"identifier": "DRE-9716", "state": {"name": "Queued"}},
+                    ]}}
                 return {"issue": card_node}
             return answer
 
@@ -597,7 +600,8 @@ class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
         for relations, want in ((blocks, pc.PROCEED), ([], pc.REVISE)):
             run = _Run(self)
             with mock.patch.object(linear_ops, "gql", side_effect=gql(relations)), \
-                    mock.patch.object(linear_ops, "card_via_door", return_value=None):
+                    mock.patch.object(linear_ops, "card_via_door", return_value=None), \
+                    mock.patch("door_reads._door_on", return_value=False):
                 got = run(pass_text(), read_card=True, epic=c["identifier"])
             self.assertEqual(want, got["outputs"]["action"], relations)
 

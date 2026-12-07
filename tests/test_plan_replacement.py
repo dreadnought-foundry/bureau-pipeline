@@ -290,26 +290,44 @@ class OfflineReadsTheFormOnly(unittest.TestCase):
 # --- The board read ------------------------------------------------------------------
 
 class TheBoardRead(unittest.TestCase):
+    """One read through `door_reads.cards`, the door first and then its listed
+    Linear copy — never a new direct Linear read (`check_linear_reads.py`)."""
+
+    def setUp(self):
+        import door_reads
+
+        patcher = mock.patch.object(door_reads, "_door_on", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_one_read_for_the_states_and_the_relations(self):
         calls = []
 
         def gql(query, variables=None, **_):
             calls.append((query, variables))
-            return {
-                "card": {"inverseRelations": {"nodes": [
-                    {"type": "blocks", "issue": {"identifier": NEW}},
-                    {"type": "related", "issue": {"identifier": OTHER}},
-                ]}},
-                "n0": {"identifier": NEW, "state": {"name": "Queued"}},
-                "n1": {"identifier": OTHER, "state": {"name": "Done"}},
-            }
+            return {"issues": {"nodes": [
+                {"identifier": CARD, "state": {"name": "Planning"},
+                 "inverseRelations": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                     {"type": "blocks", "issue": {"identifier": NEW}},
+                     {"type": "related", "issue": {"identifier": OTHER}},
+                 ]}},
+                {"identifier": NEW, "state": {"name": "Queued"}},
+                {"identifier": OTHER, "state": {"name": "Done"}},
+            ]}}
 
         lops = mock.Mock(gql=gql)
         b = pr.read_board(lops, CARD, [NEW, OTHER])
         self.assertEqual(1, len(calls))
+        self.assertIn("inverseRelations", calls[0][0])
         self.assertEqual({NEW: "Queued", OTHER: "Done"}, b.states)
         self.assertEqual(frozenset({NEW}), b.blocked_by)
+
+    def test_a_card_linear_does_not_return_is_unread(self):
+        lops = mock.Mock(gql=lambda *a, **k: {"issues": {"nodes": [
+            {"identifier": CARD, "state": {"name": "Planning"},
+             "inverseRelations": {"nodes": []}}]}})
+        b = pr.read_board(lops, CARD, [NEW])
+        self.assertEqual({NEW: None}, b.states)
 
     def test_a_failed_read_leaves_every_card_unread(self):
         lops = mock.Mock(gql=mock.Mock(side_effect=RuntimeError("boom")))
@@ -318,6 +336,21 @@ class TheBoardRead(unittest.TestCase):
         v = pr.check(CARD, TITLE, body(f"**Replaced by:** {NEW}"), board=b)
         self.assertIn("could not be read", v.refusal)
         self.assertIn("boom", v.refusal)
+
+    def test_the_states_outside_an_epic_are_read_the_same_way(self):
+        lops = mock.Mock(gql=lambda *a, **k: {"issues": {"nodes": [
+            {"identifier": OTHER, "state": {"name": "Done"}}]}})
+        self.assertEqual({OTHER: "Done", NEW: None},
+                         pr.read_states(lops, [OTHER, NEW]))
+
+    def test_no_new_direct_linear_read_site(self):
+        """The module's reads are callers of a listed site, so the ledger
+        check (`check_linear_reads.scan`) names no site in it."""
+        import check_linear_reads
+
+        sites = check_linear_reads.scan(ROOT)
+        self.assertEqual([], [name for name in sites
+                              if name.startswith("plan_replacement.")])
 
 
 # --- Epic children: findings ------------------------------------------------------------
