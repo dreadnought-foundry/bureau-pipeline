@@ -75,7 +75,9 @@ def _iso(at: datetime) -> str:
 
 
 def _op(name="SOME_FLAG", repo=BP, value="true", op="variable-set") -> dict:
-    out = {"op": op, "repo": repo, "name": name}
+    out = {"op": op, "repo": repo}
+    if op != "variable-list":
+        out["name"] = name
     if op == "variable-set":
         out["value"] = value
     return out
@@ -114,6 +116,7 @@ class Board:
         self.unreadable: set = set()
         self.state_moves: list = []
         self.url_reads: list = []
+        self.clock = _now() - timedelta(hours=1)
 
     def add(self, card=CARD, *, title="bureau-pipeline: set the flags", description=TEXT,
             state="In Progress", labels=("repo:bureau-pipeline", "no-code"), history=()):
@@ -122,8 +125,10 @@ class Board:
                             "history": list(history)}
 
     def say(self, card, body, *, user=FLEET, at=None):
+        """A comment, each one a second after the one before."""
+        self.clock += timedelta(seconds=1)
         self.cards[card]["comments"].append(
-            {"body": body, "createdAt": _iso(at or _now()), "user": {"id": user}})
+            {"body": body, "createdAt": _iso(at or self.clock), "user": {"id": user}})
 
     def bodies(self, card) -> list:
         return [c["body"] for c in self.cards[card]["comments"]]
@@ -286,7 +291,9 @@ def _receipts(board: Board, card: str) -> list:
 def _body(receipt: str) -> list:
     """The receipt's lines without the act registry's trailer."""
     trailer = f"{pipeline_act.TRAILER_MARK} {pipeline_act.TRAILER_TAG}:"
-    return [line for line in receipt.splitlines() if not line.startswith(trailer)]
+    return [line for line in receipt.strip().splitlines()
+            if not line.startswith(trailer)] if trailer not in receipt else \
+        receipt.split(trailer)[0].strip().splitlines()
 
 
 # --------------------------------------------------------------------------- #
