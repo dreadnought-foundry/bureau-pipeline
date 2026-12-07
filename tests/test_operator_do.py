@@ -17,6 +17,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_operator_do.py -v
 """
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -49,6 +50,7 @@ REPO = "dreadnought-foundry/agent-bureau"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PR_URL = "https://github.com/dreadnought-foundry/agent-bureau/pull/4242"
 GH_SECRET = "ghs_thisIsTheTestsOwnInstallationToken0001"
+DISPATCH_SECRET = "ghs_thisIsTheTestsOwnDispatchToken000001"
 LINEAR_SECRET = "lin_api_thisIsTheTestsOwnLinearKey0001"
 
 
@@ -56,7 +58,8 @@ LINEAR_SECRET = "lin_api_thisIsTheTestsOwnLinearKey0001"
 def _sealed(monkeypatch):
     """Whatever the runner's own tokens are, no test reads them, and no test
     reaches Linear unless it stubs the read it means."""
-    for name in ("GH_TOKEN", "LINEAR_API_KEY", "BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"):
+    for name in ("GH_TOKEN", "LINEAR_API_KEY", "BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY",
+                 "GH_DISPATCH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
 
     def no_linear(*args, **kwargs):
@@ -175,6 +178,45 @@ def test_a_live_run_gives_each_command_an_argv_no_shell_and_one_credential(
             assert absent not in env
     assert transcript["dry_run"] is False
     assert transcript["failed"] is False
+
+
+def test_a_workflow_command_holds_the_dispatch_token_as_gh_token_and_nothing_else(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", GH_SECRET)
+    monkeypatch.setenv("GH_DISPATCH_TOKEN", DISPATCH_SECRET)
+    monkeypatch.setenv("LINEAR_API_KEY", LINEAR_SECRET)
+    monkeypatch.setenv("BUREAU_APP_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----")
+    env = operator_do.command_env("workflow")
+    assert env["GH_TOKEN"] == DISPATCH_SECRET
+    assert set(env) <= {"PATH", "HOME", "GH_TOKEN"} and "GH_TOKEN" in env
+    assert GH_SECRET not in env.values() and LINEAR_SECRET not in env.values()
+    assert "GH_DISPATCH_TOKEN" not in env and "BUREAU_APP_PRIVATE_KEY" not in env
+
+
+def test_a_workflow_command_without_the_dispatch_token_holds_no_token(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", GH_SECRET)
+    env = operator_do.command_env("workflow")
+    assert "GH_TOKEN" not in env
+
+
+def test_a_live_workflow_run_gives_its_command_the_dispatch_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", GH_SECRET)
+    monkeypatch.setenv("GH_DISPATCH_TOKEN", DISPATCH_SECRET)
+    recorder = Recorder()
+    monkeypatch.setattr(subprocess, "run", recorder)
+    op = {"op": "workflow-dispatch", "repo": "dreadnought-foundry/bureau-pipeline",
+          "workflow": ".github/workflows/self-reconcile.yml"}
+    code, transcript = _run(tmp_path, _plan("workflow", op))
+    assert code == 0 and transcript["failed"] is False
+    (call,) = recorder.calls
+    assert call["argv"] == ["gh", "workflow", "run", ".github/workflows/self-reconcile.yml",
+                            "--ref", "main", "-R", "dreadnought-foundry/bureau-pipeline"]
+    assert call["env"]["GH_TOKEN"] == DISPATCH_SECRET
+    assert transcript["commands"][0]["writes"] is True
+
+
+def test_clean_reads_the_dispatch_token_as_token(monkeypatch):
+    monkeypatch.setenv("GH_DISPATCH_TOKEN", DISPATCH_SECRET)
+    assert DISPATCH_SECRET not in operator_do.clean(f"auth {DISPATCH_SECRET} failed")
 
 
 def test_each_command_prints_its_ran_line_and_records_writes_exit_and_output(
@@ -417,6 +459,7 @@ def test_check_writes_the_plans_one_repository_and_the_claims_command_lines(tmp_
     assert code == 0
     assert checked == {
         "ok": True, "kind": "variable", "repo": "dreadnought-foundry/bureau-pipeline",
+        "repos": ["dreadnought-foundry/bureau-pipeline"],
         "command_lines": [operator_do_ops.command_line(op) for op in ALARM_PLAN["ops"]]}
     assert not _tag_lines(capsys.readouterr().out)
     assert not (tmp_path / "transcript.json").exists()
@@ -429,7 +472,23 @@ def test_check_gives_a_linear_admin_plan_no_repository(tmp_path):
     code, checked = _check_cli(tmp_path, "DRE-7579", plan, _card_md(tmp_path, "DRE-7579"))
     assert code == 0
     assert checked["ok"] is True and checked["repo"] is None
+    assert checked["repos"] == []
     assert checked["kind"] == "linear-admin"
+
+
+def test_check_writes_every_repository_the_plan_names_and_the_first_as_repo(tmp_path):
+    demo = "dreadnought-foundry/agent-bureau-demo"
+    description = "\n\n".join(e["text"] for e in _fixture_row("DRE-8637")["excerpts"]
+                              if e["from"] == "description") + f"\n\nAnd on `{demo}`."
+    plan = _plan("variable",
+                 {"op": "variable-list", "repo": demo},
+                 {"op": "variable-list", "repo": "dreadnought-foundry/bureau-pipeline"},
+                 {"op": "variable-list", "repo": demo}, card="DRE-8637")
+    code, checked = _check_cli(tmp_path, "DRE-8637", plan,
+                               _card_md(tmp_path, "DRE-8637", description=description))
+    assert code == 0, checked
+    assert checked["repo"] == demo
+    assert checked["repos"] == [demo, "dreadnought-foundry/bureau-pipeline"]
 
 
 def test_a_refused_plan_runs_nothing_and_writes_the_refusal(tmp_path, monkeypatch, capsys):
@@ -512,7 +571,9 @@ def test_check_still_writes_its_file_when_the_card_file_is_missing(tmp_path, cap
     code = operator_do.main(["check", "DRE-8637", "--plan", str(plan_path),
                              "--card", str(tmp_path / "missing.md"), "--out", str(out)])
     assert code == 1
-    assert json.loads(out.read_text(encoding="utf-8"))["ok"] is False
+    checked = json.loads(out.read_text(encoding="utf-8"))
+    assert checked["ok"] is False
+    assert checked["repo"] is None and checked["repos"] == []
     assert _tag_lines(capsys.readouterr().out)[0].startswith(f"{TAG} DRE-8637 do refused — plan ·")
 
 
@@ -754,7 +815,7 @@ def test_project_status_without_a_linear_key_sends_nothing(monkeypatch, capsys):
 FLEET = list(dict.fromkeys(v for v in REPO_MAP.values() if v.startswith("dreadnought-foundry/")))
 INSTALLATION = {"id": 4242, "app_slug": "agent-bureau-bot",
                 "permissions": {"actions_variables": "write", "contents": "write",
-                                "pull_requests": "write", "metadata": "read"}}
+                                "pull_requests": "write", "metadata": "read", "actions": "write"}}
 
 
 class StubGitHub:
@@ -802,7 +863,7 @@ def test_probe_prints_one_line_per_fleet_repository_and_one_for_linear(monkeypat
     assert code == 0
     lines = _probe_lines(capsys)
     assert lines == [f"{TAG} credential {repo} — actions_variables=write pull_requests=write "
-                     "contents=write" for repo in FLEET] + [
+                     "contents=write actions=write" for repo in FLEET] + [
         f"{TAG} credential linear — admin=false guest=false"]
     assert not any("EveryBite" in line or "DeltaSolv" in line for line in lines)
     assert [r[1] for r in github.requests] == [
@@ -823,7 +884,7 @@ def test_probe_reads_none_for_a_permission_the_installation_lacks(monkeypatch, c
     code, _github, _asked = _probe(monkeypatch, lambda repo: lacking)
     assert code == 0
     assert _probe_lines(capsys)[0] == (f"{TAG} credential {FLEET[0]} — actions_variables=none "
-                                       "pull_requests=write contents=write")
+                                       "pull_requests=write contents=write actions=write")
 
 
 def test_probe_never_reads_a_variables_key_as_actions_variables(monkeypatch, capsys):
@@ -832,7 +893,7 @@ def test_probe_never_reads_a_variables_key_as_actions_variables(monkeypatch, cap
     code, _github, _asked = _probe(monkeypatch, lambda repo: only)
     assert code == 0
     assert _probe_lines(capsys)[0] == (f"{TAG} credential {FLEET[0]} — actions_variables=none "
-                                       "pull_requests=none contents=none")
+                                       "pull_requests=none contents=none actions=none")
 
 
 def test_probe_reads_unread_with_the_status_for_a_refused_read(monkeypatch, capsys):
@@ -878,6 +939,192 @@ def test_probe_without_the_app_key_reads_unread_and_exits_0(monkeypatch, capsys)
     assert lines[-1] == f"{TAG} credential linear — admin=false guest=true"
 
 
+def _grants(monkeypatch, answers, repos):
+    monkeypatch.setenv("BUREAU_APP_ID", "3350400")
+    monkeypatch.setenv("BUREAU_APP_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----\nx\n")
+    monkeypatch.setattr(operator_do.app_token, "app_jwt", lambda *a, **k: "the-app-jwt")
+    github = StubGitHub(answers)
+    monkeypatch.setattr(operator_do, "_github_opener", github)
+    return operator_do.grants(repos), github
+
+
+def test_grants_reads_actions_beside_the_three_permissions_read_today(monkeypatch):
+    repos = ["dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/agent-bureau-demo"]
+    held, github = _grants(monkeypatch, lambda repo: INSTALLATION, repos)
+    assert held == {repo: {"actions_variables": "write", "pull_requests": "write",
+                           "contents": "write", "actions": "write"} for repo in repos}
+    assert operator_do.PROBED == ("actions_variables", "pull_requests", "contents", "actions")
+    assert [r[:2] for r in github.requests] == [
+        ("GET", f"https://api.github.com/repos/{repo}/installation") for repo in repos]
+    assert {r[2] for r in github.requests} == {"Bearer the-app-jwt"}
+
+
+def test_grants_answers_unread_for_a_repository_whose_read_fails(monkeypatch):
+    repos = ["dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/agent-bureau-demo"]
+    held, _github = _grants(monkeypatch,
+                            lambda repo: 404 if repo == repos[1] else INSTALLATION, repos)
+    assert held[repos[0]]["actions"] == "write"
+    assert held[repos[1]] == "unread 404"
+
+
+def test_grants_leaves_out_a_permission_the_installation_lacks(monkeypatch):
+    only = {**INSTALLATION, "permissions": {"contents": "read", "variables": "write"}}
+    held, _github = _grants(monkeypatch, lambda repo: only, ["dreadnought-foundry/foundry"])
+    assert held == {"dreadnought-foundry/foundry": {"contents": "read"}}
+
+
+def test_grants_without_the_app_key_answers_unread_for_each_repository(monkeypatch):
+    def never(req):
+        raise AssertionError("grants read GitHub with no App key")
+    monkeypatch.setattr(operator_do, "_github_opener", never)
+    held = operator_do.grants(["dreadnought-foundry/foundry"])
+    assert held == {"dreadnought-foundry/foundry":
+                    "unread no App key in BUREAU_APP_ID and BUREAU_APP_PRIVATE_KEY"}
+
+
+def test_unmet_reads_what_grants_answers(monkeypatch):
+    lacking = {**INSTALLATION, "permissions": {"actions_variables": "read", "contents": "write",
+                                               "pull_requests": "write"}}
+    repo = "dreadnought-foundry/bureau-pipeline"
+    held, _github = _grants(monkeypatch, lambda r: lacking, [repo])
+    plan = _plan("variable", {"op": "variable-set", "repo": repo, "name": "X", "value": "1"})
+    assert operator_do_ops.unmet(operator_do_ops.needs(plan), held) == [
+        f"actions_variables=read on {repo}, needs write"]
+
+
+# --------------------------------------------------------------------------- #
+# linear sandbox-card-file and sandbox-card-cancel                             #
+# --------------------------------------------------------------------------- #
+
+
+FIXTURE_TITLE = "SANDBOX FIXTURE (DRE-9731) the stock card"
+
+
+class StubCards:
+    """`linear_ops.find_open`, `create_card` and `cmd_state`, recorded."""
+
+    def __init__(self, found=(), state=True):
+        self.found = list(found)
+        self.state = state
+        self.finds, self.creates, self.states = [], [], []
+
+    def find_open(self, title):
+        self.finds.append(title)
+        return self.found.pop(0) if self.found else None
+
+    def create_card(self, title, description, **kwargs):
+        self.creates.append((title, description, kwargs))
+        return {"identifier": "DRE-9999", "url": "https://linear.app/x/issue/DRE-9999"}
+
+    def cmd_state(self, identifier, state_name, *flags, **kwargs):
+        self.states.append((identifier, state_name, flags, kwargs))
+        return self.state
+
+
+def _sandbox(monkeypatch, stub, *argv):
+    monkeypatch.setenv("LINEAR_API_KEY", LINEAR_SECRET)
+    for name in ("find_open", "create_card", "cmd_state"):
+        monkeypatch.setattr(linear_ops, name, getattr(stub, name))
+    return operator_do.main(["linear", *argv])
+
+
+def test_sandbox_card_file_files_one_intake_card_on_the_demo_repository(monkeypatch, capsys):
+    stub = StubCards(found=[None])
+    assert _sandbox(monkeypatch, stub, "sandbox-card-file", FIXTURE_TITLE, "The stock card.") == 0
+    assert stub.finds == [FIXTURE_TITLE]
+    assert stub.creates == [(FIXTURE_TITLE, "The stock card.",
+                             {"repo_slug": "agent-bureau-demo", "lane": "Intake"})]
+    assert stub.states == []
+    assert "DRE-9999" in capsys.readouterr().out
+
+
+def test_sandbox_card_file_refuses_a_title_an_open_card_already_carries(monkeypatch, capsys):
+    stub = StubCards(found=["DRE-9100"])
+    assert _sandbox(monkeypatch, stub, "sandbox-card-file", FIXTURE_TITLE, "x") == 1
+    assert stub.creates == [] and stub.states == []
+    assert "DRE-9100" in capsys.readouterr().out
+
+
+def test_sandbox_card_cancel_cancels_nothing_when_no_open_card_carries_the_title(monkeypatch):
+    stub = StubCards(found=[None])
+    assert _sandbox(monkeypatch, stub, "sandbox-card-cancel", FIXTURE_TITLE) == 1
+    assert stub.states == [] and stub.creates == []
+
+
+def test_sandbox_card_cancel_cancels_the_one_card_and_exits_0(monkeypatch, capsys):
+    stub = StubCards(found=["DRE-9100", None])
+    assert _sandbox(monkeypatch, stub, "sandbox-card-cancel", FIXTURE_TITLE) == 0
+    assert stub.states == [("DRE-9100", "Canceled", (), {})]
+    assert stub.finds == [FIXTURE_TITLE, FIXTURE_TITLE]
+    assert stub.creates == []
+    assert "DRE-9100" in capsys.readouterr().out
+
+
+def test_sandbox_card_cancel_names_a_second_open_card_and_leaves_it(monkeypatch, capsys):
+    stub = StubCards(found=["DRE-9100", "DRE-9101", "DRE-9102"])
+    assert _sandbox(monkeypatch, stub, "sandbox-card-cancel", FIXTURE_TITLE) == 1
+    assert stub.states == [("DRE-9100", "Canceled", (), {})]
+    assert len(stub.finds) == 2
+    assert "DRE-9101" in capsys.readouterr().out.splitlines()[-1]
+
+
+def test_sandbox_card_cancel_exits_1_when_the_cancel_is_refused(monkeypatch):
+    stub = StubCards(found=["DRE-9100", None], state=False)
+    assert _sandbox(monkeypatch, stub, "sandbox-card-cancel", FIXTURE_TITLE) == 1
+    assert len(stub.states) == 1
+
+
+@pytest.mark.parametrize("argv", [["sandbox-card-file", "Fixture (x)", "d"],
+                                  ["sandbox-card-cancel", "Fixture (x)"]])
+def test_a_sandbox_command_refuses_a_title_off_the_prefix_and_sends_nothing(monkeypatch, argv):
+    stub = StubCards(found=[None, None])
+    assert _sandbox(monkeypatch, stub, *argv) == 1
+    assert stub.finds == [] and stub.creates == [] and stub.states == []
+
+
+@pytest.mark.parametrize("argv", [["sandbox-card-file", FIXTURE_TITLE, "d"],
+                                  ["sandbox-card-cancel", FIXTURE_TITLE]])
+def test_a_sandbox_command_without_a_linear_key_sends_nothing(monkeypatch, argv):
+    stub = StubCards(found=[None, None])
+    for name in ("find_open", "create_card", "cmd_state"):
+        monkeypatch.setattr(linear_ops, name, getattr(stub, name))
+    assert operator_do.main(["linear", *argv]) == 1
+    assert stub.finds == [] and stub.creates == [] and stub.states == []
+
+
+@pytest.mark.parametrize("argv", [["sandbox-card-file", FIXTURE_TITLE, "d"],
+                                  ["sandbox-card-cancel", FIXTURE_TITLE]])
+def test_a_sandbox_command_exits_1_when_linear_refuses_a_read(monkeypatch, argv, capsys):
+    stub = StubCards()
+
+    def refused(title):
+        raise linear_ops.LinearError("Linear API returned 401")
+    stub.find_open = refused
+    assert _sandbox(monkeypatch, stub, *argv) == 1
+    assert stub.creates == [] and stub.states == []
+    assert "401" in capsys.readouterr().out
+
+
+def test_the_sandbox_commands_add_no_linear_read_site():
+    """`scripts/check_linear_reads.py` refuses a new function that sends
+    Linear a read: the functions behind both commands call neither `gql` nor
+    `gql_paged`, only `linear_ops.find_open`, `create_card` and `cmd_state`."""
+    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, ast.FunctionDef)}
+    behind = [name for name in functions if "sandbox" in name]
+    assert {"sandbox_card_file", "sandbox_card_cancel"} <= set(behind)
+    called = set()
+    for name in behind:
+        for node in ast.walk(functions[name]):
+            if isinstance(node, ast.Attribute):
+                called.add(node.attr)
+            elif isinstance(node, ast.Name):
+                called.add(node.id)
+        assert not {"gql", "gql_paged"} & called, name
+    assert {"find_open", "create_card", "cmd_state"} <= called
+
+
 # --------------------------------------------------------------------------- #
 # the module                                                                   #
 # --------------------------------------------------------------------------- #
@@ -889,7 +1136,8 @@ def test_the_docstring_names_every_linear_read_and_its_bound():
     for said in ("one card read", "one whole-thread read", "max_do_per_pass",
                  "two reads per `project-status` op", "one read of the key's user",
                  "linear-calls:", "linear-budget:", "DRE-8789", "DRE-8790", "DRE-8928",
-                 "id-token: write"):
+                 "id-token: write", "one find_open read per sandbox-card-file op",
+                 "two find_open reads per sandbox-card-cancel op"):
         assert said in doc, said
 
 
@@ -900,10 +1148,20 @@ def test_the_module_names_no_email_and_no_sign_in_and_says_the_ceo():
     assert "the CEO" in text
 
 
-def test_every_write_the_executor_holds_is_the_project_status_update():
-    """The claim, the receipt and the close stay in operator_agent_apply.py."""
+def test_every_write_the_executor_holds_is_the_project_status_update_and_the_sandbox_two():
+    """The claim, the receipt and the close stay in operator_agent_apply.py.
+    Its own writes are the one `projectUpdate` and, for the sandbox fixture
+    card, `linear_ops.create_card` and `linear_ops.cmd_state`."""
     source = MODULE_PATH.read_text(encoding="utf-8")
     assert source.count("mutation") == 1
     assert "projectUpdate" in source
-    for call in ("commentCreate", "issueUpdate", "cmd_comment", "add_label", "cmd_state"):
+    assert "linear_ops.create_card(" in source and "linear_ops.cmd_state(" in source
+    for call in ("commentCreate", "issueUpdate", "cmd_comment", "add_label"):
         assert call not in source, call
+    doc = operator_do.__doc__
+    for section in ("## linear sandbox-card-file", "## linear sandbox-card-cancel"):
+        assert section in doc, section
+    file_section = doc.split("## linear sandbox-card-file", 1)[1].split("\n## ", 1)[0]
+    cancel_section = doc.split("## linear sandbox-card-cancel", 1)[1].split("\n## ", 1)[0]
+    assert "create_card" in file_section
+    assert "cmd_state" in cancel_section
