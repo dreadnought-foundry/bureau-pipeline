@@ -2181,10 +2181,11 @@ _STAGED_DESCRIPTION = (
     + "\n```\n")
 
 #: A `gh` that answers the sandbox's main head, logs every call with the
-#: token it held, and exits 0.
+#: token it held, and exits 0. The log's path is written into the stub:
+#: `proof_stage.py` hands a command no environment but its token.
 _GH_STUB = f"""#!/usr/bin/env python3
 import json, os, sys
-with open(os.environ["GH_CALLS"], "a") as fh:
+with open(GH_CALLS, "a") as fh:
     fh.write(json.dumps({{"argv": sys.argv[1:], "token": os.environ.get("GH_TOKEN")}}) + "\\n")
 if sys.argv[1:3] == ["api", "repos/{SANDBOX}/git/ref/heads/main"]:
     print("{STAGE_SHA}")
@@ -2205,10 +2206,10 @@ class StagingIdentityStepsTest(unittest.TestCase):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"
-        gh.write_text(_GH_STUB)
+        self.gh_calls = self.tmp / "gh-calls.log"
+        gh.write_text(_GH_STUB.replace("GH_CALLS", repr(str(self.gh_calls)), 1))
         gh.chmod(0o755)
         self.path = f"{bin_dir}:{os.environ['PATH']}"
-        self.gh_calls = self.tmp / "gh-calls.log"
         self.output = self.tmp / "output"
         self.handoff = self.tmp / "proof-stage.json"
 
@@ -2222,7 +2223,7 @@ class StagingIdentityStepsTest(unittest.TestCase):
             ["bash", "-e", "-c", script], cwd=self.tmp, capture_output=True, text=True,
             timeout=120,
             env={"PATH": self.path, "HOME": str(self.tmp), "RUNNER_TEMP": str(self.tmp),
-                 "GITHUB_OUTPUT": str(self.output), "GH_CALLS": str(self.gh_calls), **env})
+                 "GITHUB_OUTPUT": str(self.output), **env})
 
     def _gate(self, description: str = _STAGED_DESCRIPTION, slot: str = "3",
               app_id: str = "") -> subprocess.CompletedProcess:
@@ -2298,8 +2299,9 @@ class StagingIdentityStepsTest(unittest.TestCase):
                          _step(CLEANUP_STEP)["env"]["GH_TOKEN"])
         for name in (STAGE_APPLY, CLEANUP_STEP):
             text = json.dumps(_step(name)["env"])
-            for other in ("steps.worker.", "steps.readtoken.", "steps.reader.",
-                          "steps.reader_narrow.", "steps.app.outputs.token", "GH_READ_TOKEN"):
+            for other in ("steps.worker.", "steps.readtoken.", "steps.reader.outputs.token",
+                          "steps.reader_narrow.outputs.token", "steps.app.outputs.token",
+                          "GH_READ_TOKEN"):
                 self.assertNotIn(other, text, name)
 
     def test_no_step_before_the_staging_mint_reads_the_sandbox(self):

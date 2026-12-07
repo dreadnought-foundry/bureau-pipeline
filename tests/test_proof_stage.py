@@ -377,7 +377,9 @@ def test_apply_stops_at_the_first_op_github_refuses(tmp_path, capsys):
     runner = _Runner(codes=[1])
     handoff = _apply(tmp_path, runner)
     assert len(runner.calls) == 2  # the read, op 1, and nothing after it
-    assert [e["outcome"] for e in handoff["ops"]] == ["refused", "skipped"]
+    # Nothing reached the sandbox, so the cleanup will not run either.
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
+        ("stage", "refused"), ("stage", "skipped"), ("cleanup", "skipped")]
     assert handoff["staged"] is False
     assert "op 1 branch-create" in handoff["why"]
     out = capsys.readouterr().out
@@ -397,7 +399,9 @@ def test_apply_runs_nothing_when_the_resolved_check_refuses(tmp_path, monkeypatc
     runner = _Runner()
     handoff = _apply(tmp_path, runner)
     assert [argv for argv, _ in runner.calls] == [READ_MAIN]
-    assert [e["outcome"] for e in handoff["ops"]] == ["skipped", "refused"]
+    assert [e["outcome"] for e in handoff["ops"]] == ["skipped", "refused", "skipped"]
+    assert handoff["ops"][0]["command"] == operator_do_ops.command_line(
+        dict(STAGE[0], **{"from": SHA}))
     assert handoff["staged"] is False
     assert "op 2 file-put" in handoff["why"]
 

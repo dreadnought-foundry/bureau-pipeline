@@ -153,6 +153,10 @@ PRE_CHANGE_STEPS = [
     ('Mint the read-only proof identity without variables', "steps.reader.outcome != 'success'"),
     ('Hand the read-only proof identity to the agent', None),
     ('Record the read-only proof identity', None),
+    # DRE-9733: a proof's setup staged on the sandbox by the staging identity.
+    ("Check the proof's staging block", None),
+    ("Mint the proof's staging identity", "steps.stage_gate.outputs.stage == 'true'"),
+    ("Stage the proof's setup on the sandbox", "steps.stage_gate.outputs.stage == 'true'"),
     ('Read whether the caller provides a proof role', None),
     ("Assume the caller's proof identity", "steps.proof_role.outputs.provided == 'true'"),
     ("Record the caller's proof identity", None),
@@ -178,6 +182,9 @@ PRE_CHANGE_STEPS = [
     ('Retry decision (attempt 2)', 'always()'),
     ('Back off before the agent retry (attempt 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
     ('Implement proof card (retry 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
+    # DRE-9733: the staging identity's cleanup, with a fresh mint.
+    ("Mint the proof's staging identity for the cleanup", "always() && steps.stage.outputs.wrote == 'true'"),
+    ("Clean up the proof's setup on the sandbox", "always() && steps.stage.outputs.wrote == 'true'"),
     # DRE-9253: the sessions' read lines printed, and the broker stopped.
     ("Read token broker — print the sessions' read lines, and stop", 'always()'),
     ('Resolve agent step result', 'always()'),
