@@ -567,7 +567,8 @@ class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
     def test_read_card_mode_revises_dre_9417_on_a_critic_pass(self):
         c = dre_9417_card()
         run = _Run(self)
-        with _gql_returning(c["description"], title=c["title"], labels=c["labels"]):
+        with _gql_returning(c["description"], title=c["title"], labels=c["labels"]), \
+                mock.patch.object(linear_ops, "card_via_door", return_value=None):
             got = run(pass_text(), read_card=True, epic=c["identifier"])
         self.assertEqual(pc.REVISE, got["outputs"]["action"])
         self.assertIn(pc.REPLACEMENT_PRECHECK_OPENING, got["note"])
@@ -595,7 +596,8 @@ class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
         blocks = [{"type": "blocks", "issue": {"identifier": "DRE-9716"}}]
         for relations, want in ((blocks, pc.PROCEED), ([], pc.REVISE)):
             run = _Run(self)
-            with mock.patch.object(linear_ops, "gql", side_effect=gql(relations)):
+            with mock.patch.object(linear_ops, "gql", side_effect=gql(relations)), \
+                    mock.patch.object(linear_ops, "card_via_door", return_value=None):
                 got = run(pass_text(), read_card=True, epic=c["identifier"])
             self.assertEqual(want, got["outputs"]["action"], relations)
 
