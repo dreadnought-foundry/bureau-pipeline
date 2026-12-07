@@ -49,13 +49,33 @@ import model_fallback as mf  # noqa: E402
 COHORTS = ["workhorse", "proof", "medic", "verifier"]
 LEVEL = "medium"
 
-# One agent per cohort: `cohort_of` answers the agent itself for an
-# `effort_agents` key, the group otherwise.
-AGENT_OF = {"workhorse": "engineer", "proof": "proof",
-            "medic": "medic", "verifier": "verifier"}
-
 HELD_ROLES = ("planner", "critic", "plan-critic-pre", "plan-critic-post")
 REFUSED = HELD_ROLES + ("judgement", "advisory")
+
+# Which agent runs in which group is a console choice (DRE-6866), so it is read
+# off the defaults in the code — what a selector with no home answers from,
+# which is how every CLI test here runs — never written as a literal.
+DEFAULTS = mf.code_defaults()
+GROUP_OF = dict(DEFAULTS["agents"])
+EFFORT_AGENT_KEYS = set(DEFAULTS["effort_agents"])
+# The agents a group's own level answers for: not held, not an
+# `effort_agents` key, and not a session agent (whose group selects nothing).
+PLAIN = [a for a in GROUP_OF
+         if a not in HELD_ROLES and a not in EFFORT_AGENT_KEYS
+         and a not in DEFAULTS["session_agents"]]
+
+
+def agent_of(cohort: str) -> str:
+    """One agent of `cohort`: the agent itself for an `effort_agents` key,
+    otherwise the first plain agent of that group."""
+    if cohort in EFFORT_AGENT_KEYS:
+        return cohort
+    return next(a for a in PLAIN if GROUP_OF[a] == cohort)
+
+
+AGENT_OF = {cohort: agent_of(cohort) for cohort in COHORTS}
+# The builder — `engineer` in today's defaults — that most tests select for.
+BUILDER = AGENT_OF["workhorse"]
 
 SWEEP_LINE = re.compile(
     r"^effort-sweep: card=(?P<card>\S+) cohort=(?P<cohort>\S+) "
@@ -208,20 +228,30 @@ class ArmTest(unittest.TestCase):
     def test_each_cohort_tosses_its_own_coin(self):
         # Two cohorts on the same card are independent coins, not one.
         cards = [f"DRE-{n}" for n in range(1, 201)]
-        self.assertNotEqual([es.arm(c, "workhorse") for c in cards],
-                            [es.arm(c, "proof") for c in cards])
+        first, second = COHORTS[:2]
+        self.assertNotEqual([es.arm(c, first) for c in cards],
+                            [es.arm(c, second) for c in cards])
 
 
 class CohortTest(unittest.TestCase):
 
     def test_an_effort_agents_key_is_its_own_cohort(self):
-        self.assertEqual(es.cohort_of("medic", "advisory"), "medic")
-        self.assertEqual(es.cohort_of("verifier", "advisory"), "verifier")
+        self.assertTrue(EFFORT_AGENT_KEYS, "guard: some agent has its own level")
+        for agent in EFFORT_AGENT_KEYS:
+            with self.subTest(agent=agent):
+                self.assertEqual(es.cohort_of(agent, GROUP_OF[agent]), agent)
 
     def test_any_other_role_is_its_groups_cohort(self):
-        self.assertEqual(es.cohort_of("engineer", "workhorse"), "workhorse")
-        self.assertEqual(es.cohort_of("proof", "proof"), "proof")
-        self.assertEqual(es.cohort_of("critic", "advisory"), "advisory")
+        others = [a for a in GROUP_OF if a not in EFFORT_AGENT_KEYS]
+        self.assertTrue(others)
+        for agent in others:
+            with self.subTest(agent=agent):
+                self.assertEqual(es.cohort_of(agent, GROUP_OF[agent]), GROUP_OF[agent])
+
+    def test_the_contracts_cohorts_each_have_an_agent(self):
+        for cohort, agent in AGENT_OF.items():
+            with self.subTest(cohort=cohort):
+                self.assertEqual(es.cohort_of(agent, GROUP_OF[agent]), cohort)
 
 
 # --------------------------------------------------------------------------- #
@@ -400,8 +430,9 @@ class SweepSelectTest(_ProductCase):
 
     def test_every_run_on_one_card_gets_the_same_level(self):
         card = card_on("workhorse", "swept")
-        levels = {select(self.product, agent, card)[1]
-                  for agent in ("engineer", "fixer", "repairer", "devops")}
+        agents = [a for a in PLAIN if GROUP_OF[a] == "workhorse"]
+        self.assertGreater(len(agents), 1, "guard: several agents share the group")
+        levels = {select(self.product, agent, card)[1] for agent in agents}
         self.assertEqual(levels, {LEVEL})
 
     def test_the_declaration_beside_the_script_is_read_and_the_product_repos_is_not(self):
@@ -410,19 +441,19 @@ class SweepSelectTest(_ProductCase):
         own = json.loads((self.product / "config" / "effort-sweep.json").read_text())
         self.assertEqual(own["level"], "low")
         self.assertFalse(es.in_window(own, la_today()))
-        out, level, err = select(self.product, "engineer", card)
+        out, level, err = select(self.product, BUILDER, card)
         self.assertEqual(level, LEVEL)
         self.assertEqual(parsed_sweep(err)["window"], "open")
         # And with the checkout's declaration gone, the product repo's is not
         # picked up in its place: no sweep line at all.
         write_declaration(self.product, None)
-        out, level, err = select(self.product, "engineer", card)
+        out, level, err = select(self.product, BUILDER, card)
         self.assertEqual(level, "high")
         self.assertEqual(sweep_lines(err), [])
 
     def test_a_lower_case_card_is_the_same_card(self):
         card = card_on("workhorse", "swept")
-        out, level, err = select(self.product, "engineer", card.lower())
+        out, level, err = select(self.product, BUILDER, card.lower())
         self.assertEqual(level, LEVEL)
         self.assertEqual(parsed_sweep(err)["card"], card)
 
@@ -449,7 +480,7 @@ class SweepSelectTest(_ProductCase):
 
     def test_a_refused_declaration_sweeps_nothing_and_says_why(self):
         write_declaration(self.product, declaration(cohorts=["workhorse", "planner"]))
-        out, level, err = select(self.product, "engineer", card_on("workhorse", "swept"))
+        out, level, err = select(self.product, BUILDER, card_on("workhorse", "swept"))
         self.assertEqual(level, "high")
         self.assertEqual(sweep_lines(err), [])
         self.assertIn("'planner'", err)
@@ -457,12 +488,12 @@ class SweepSelectTest(_ProductCase):
 
     def test_no_declaration_and_no_card_change_nothing(self):
         card = card_on("workhorse", "swept")
-        out, level, err = select(self.product, "engineer")
+        out, level, err = select(self.product, BUILDER)
         self.assertEqual(level, "high")
         self.assertEqual(sweep_lines(err), [])
         self.assertNotEqual(parsed_effort(err)["source"], "sweep")
         write_declaration(self.product, None)
-        out, level, err = select(self.product, "engineer", card)
+        out, level, err = select(self.product, BUILDER, card)
         self.assertEqual(level, "high")
         self.assertEqual(sweep_lines(err), [])
         self.assertNotEqual(parsed_effort(err)["source"], "sweep")
@@ -483,14 +514,14 @@ class SweepSelectTest(_ProductCase):
                     self.assertNotEqual(parsed_effort(err)["source"], "sweep")
 
     def test_a_model_with_no_effort_entry_writes_no_level_on_either_arm(self):
-        walk = mf.LADDERS["workhorse"]
-        bare = next(m for m in walk if m not in mf.EFFORT)
+        walk = DEFAULTS["ladders"]["workhorse"]
+        bare = next(m for m in walk if m not in DEFAULTS["effort"])
         above = walk[:walk.index(bare)]
         available = {m: m not in above for m in walk}
         for arm in ("swept", "held"):
             card = card_on("workhorse", arm)
             with self.subTest(arm=arm):
-                out, level, err = select(self.product, "engineer", card,
+                out, level, err = select(self.product, BUILDER, card,
                                          available=available)
                 self.assertEqual(out.strip(), bare)
                 self.assertEqual(level, "")
@@ -500,8 +531,9 @@ class SweepSelectTest(_ProductCase):
                                  ("workhorse", arm, "none", bare, "open"))
 
     def test_the_lines_fields_and_order_and_stdout_is_the_model_only(self):
-        card = card_on("medic", "swept")
-        out, level, err = select(self.product, "medic", card)
+        cohort = COHORTS[-1]
+        card = card_on(cohort, "swept")
+        out, level, err = select(self.product, AGENT_OF[cohort], card)
         self.assertEqual(out.splitlines(), [out.strip()])
         self.assertRegex(out.strip(), r"^[a-z0-9-]+$")
         self.assertNotIn("effort-sweep:", out)
@@ -515,7 +547,7 @@ class SweepSelectTest(_ProductCase):
 
     def test_the_line_is_printed_with_a_card_and_no_effort_file(self):
         card = card_on("workhorse", "swept")
-        out, _, err = select(self.product, "engineer", card, effort=False)
+        out, _, err = select(self.product, BUILDER, card, effort=False)
         m = parsed_sweep(err)
         self.assertEqual((m["arm"], m["level"]), ("swept", LEVEL))
 
@@ -530,7 +562,7 @@ class NoSweepModuleTest(unittest.TestCase):
             product = product_layout(Path(tmp) / "product", with_sweep_module=False)
             write_declaration(product, declaration())
             card = card_on("workhorse", "swept")
-            out, level, err = select(product, "engineer", card)
+            out, level, err = select(product, BUILDER, card)
         self.assertEqual(level, "high")
         self.assertEqual(sweep_lines(err), [])
         self.assertEqual(parsed_effort(err)["source"], "group")
