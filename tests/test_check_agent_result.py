@@ -189,6 +189,23 @@ class EarlyStopExhaustedTest(unittest.TestCase):
             {"is_error": False}, branch_exists=True, pr_exists=True,
             early_stop_exhausted=True))
 
+    def test_exhausted_with_the_work_on_the_runner_does_not_fail(self):
+        """DRE-3262's waiver holds: `Push rescue` was refused, the commits are
+        on the runner and already an artifact, and the Report step is already
+        dispatching their delivery. That run did the work — failing it sends
+        the medic to redo a card whose patch exists."""
+        self.assertIsNone(check_agent_result.failure_reason(
+            {"is_error": False}, branch_exists=False, pr_exists=False,
+            work_on_runner=True, ignore_is_error=True, claude_outcome="success",
+            early_stop_exhausted=True))
+
+    def test_cli_exhausted_with_the_work_on_the_runner_exits_0(self):
+        p = self._run({"is_error": False}, branch="",
+                      extra=("--ignore-is-error", "--claude-outcome", "success",
+                             "--work-on-runner", "true",
+                             "--early-stop-exhausted", "true"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_cli_exhausted_with_no_pull_request_exits_1(self):
         p = self._run({"is_error": False}, branch="agent/DRE-1-x",
                       extra=("--ignore-is-error", "--claude-outcome", "success",

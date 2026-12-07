@@ -539,9 +539,19 @@ class WorkflowWiring(unittest.TestCase):
         warns about; there is NO intended difference here, because the thing
         being retried never reached the model."""
         first = _step("claude")["with"]
-        for retry_id in AGENT_IDS[1:]:
+        for retry_id in ATTEMPT_IDS[1:]:
             with self.subTest(step=retry_id):
                 self.assertEqual(_step(retry_id)["with"], first)
+        # DRE-9619: a continuation follows a whole agent session, so it may run
+        # past the hour the job-start token lives (DRE-3043). Its
+        # `github_token` is minted just before it — the ONE intended
+        # difference, pinned in tests/test_early_stop_continue.py.
+        for continuation_id in CONTINUATION_IDS:
+            with self.subTest(step=continuation_id):
+                given = dict(_step(continuation_id)["with"])
+                self.assertNotEqual(given.pop("github_token"), first["github_token"])
+                self.assertEqual(given, {k: v for k, v in first.items()
+                                         if k != "github_token"})
 
     def test_every_attempt_runs_the_proved_binary(self):
         for step_id in AGENT_IDS:

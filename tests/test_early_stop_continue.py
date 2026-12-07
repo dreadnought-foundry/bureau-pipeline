@@ -463,6 +463,170 @@ class TheDecisionStepsAsWired(unittest.TestCase):
         self.assertEqual(out.get("continue"), "false")
         self.assertEqual(out.get("exhausted"), "true")
 
+    def test_each_keep_as_path_is_named_by_the_kept_record_prefix(self):
+        for n, decision_id in enumerate(("early_stop1", "early_stop2"), start=1):
+            with self.subTest(step=decision_id):
+                self.assertIn(f"$RUNNER_TEMP/claude-execution-{esc.KEPT_RECORD_PREFIX}{n}.json",
+                              _step(decision_id)["run"])
+
+
+# --------------------------------------------------------------------------- #
+# The kept record outlives the runner                                          #
+# --------------------------------------------------------------------------- #
+
+UPLOAD_STEP = "Keep the run's working log"
+
+
+def _named(name: str) -> dict:
+    found = [s for s in _steps() if s.get("name") == name]
+    assert len(found) == 1, f"agent-task.yml has {len(found)} steps named {name!r}"
+    return found[0]
+
+
+class TheKeptRecordIsUploaded(unittest.TestCase):
+    """The census reads only the agent-log store, and the store holds only what
+    `Keep the run's working log` uploads. A record `early_stop1` or
+    `early_stop2` moved aside is the transcript of the session that stopped
+    early; left on the runner, it dies with it, and a continuation that opens
+    the pull request makes that run read as `took an exit`. The step's own
+    `run:` is executed here with a stub uploader that records its argv."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.dir = Path(self._td.name)
+        self.calls = self.dir / "calls.jsonl"
+        scripts = self.dir / "work" / ".bureau-pipeline" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "upload_agent_log.py").write_text(
+            "import json, os, sys\n"
+            "with open(os.environ['UPLOAD_CALLS'], 'a') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _run(self, kept: tuple[int, ...]) -> list[list[str]]:
+        temp = self.dir / "temp"
+        temp.mkdir(exist_ok=True)
+        final = temp / "claude-execution-output.json"
+        final.write_text("[]")
+        for n in kept:
+            (temp / f"claude-execution-{esc.KEPT_RECORD_PREFIX}{n}.json").write_text("[]")
+        env = dict(os.environ)
+        env.update({"RUNNER_TEMP": str(temp), "UPLOAD_CALLS": str(self.calls),
+                    "CLAUDE_EXECUTION_FILE": str(final), "EFFORT_ARG": "--effort high",
+                    "SCRUB_X": "y"})
+        proc = subprocess.run(["bash", "-c", _named(UPLOAD_STEP)["run"]],
+                              capture_output=True, text=True, env=env,
+                              cwd=str(self.dir / "work"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        if not self.calls.exists():
+            return []
+        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+    def test_a_run_with_no_continuation_uploads_one_record_as_before(self):
+        calls = self._run(kept=())
+        self.assertEqual(len(calls), 1, calls)
+        self.assertNotIn("--kept-as", calls[0])
+
+    def test_each_kept_record_is_uploaded_under_its_own_name(self):
+        calls = self._run(kept=(1, 2))
+        self.assertEqual(len(calls), 3, calls)
+        kept = {}
+        for argv in calls[1:]:
+            self.assertIn("--kept-as", argv)
+            kept[argv[argv.index("--kept-as") + 1]] = argv[argv.index("--log-file") + 1]
+            self.assertIn("--secrets-env-prefix", argv)
+            self.assertIn("--effort", argv)
+        self.assertEqual(sorted(kept), [f"{esc.KEPT_RECORD_PREFIX}1",
+                                        f"{esc.KEPT_RECORD_PREFIX}2"])
+        for name, path in kept.items():
+            self.assertTrue(path.endswith(f"claude-execution-{name}.json"), path)
+
+    def test_only_the_records_that_exist_are_uploaded(self):
+        calls = self._run(kept=(1,))
+        self.assertEqual(len(calls), 2, calls)
+
+
+# --------------------------------------------------------------------------- #
+# A fresh credential for every read and every continuation                     #
+# --------------------------------------------------------------------------- #
+
+MINT = "actions/create-github-app-token"
+CONTINUATION_TOKENS = {"claude_continue1": "continue_token1",
+                       "claude_continue2": "continue_token2"}
+DECISION_TOKENS = {"early_stop1": "early_stop_token1",
+                   "early_stop2": "early_stop_token2",
+                   "early_stop3": "early_stop_token3"}
+
+
+def _before(step_id: str) -> dict:
+    steps = _steps()
+    index = next(n for n, s in enumerate(steps) if s.get("id") == step_id)
+    return steps[index - 1]
+
+
+class FreshCredentials(unittest.TestCase):
+    """GitHub gives an App installation token 60 minutes (DRE-3043), and a
+    continuation follows a whole agent session — the part of the job most
+    likely to have passed the hour. The token minted at the top of the job is
+    the one `git push` and `gh pr create` would otherwise spend, so each
+    continuation gets its own mint, from the pool slot the worker came from,
+    immediately before it; and each decision's pull request read gets one too,
+    or an expired token reads `unreadable` and switches the feature off on
+    exactly the long runs it is for."""
+
+    def test_each_continuation_spends_a_token_minted_just_before_it(self):
+        worker = _step("worker")
+        for continuation_id, mint_id in CONTINUATION_TOKENS.items():
+            with self.subTest(step=continuation_id):
+                continuation = _step(continuation_id)
+                self.assertEqual(continuation["with"]["github_token"],
+                                 f"${{{{ steps.{mint_id}.outputs.token }}}}")
+                mint = _before(continuation_id)
+                self.assertEqual(mint.get("id"), mint_id)
+                self.assertTrue(str(mint.get("uses", "")).startswith(MINT))
+                self.assertEqual(mint["uses"], worker["uses"])
+                self.assertEqual(mint["with"], worker["with"])
+                # Gated identically, so a build that is not continued mints
+                # nothing, and a continuation never runs on a mint that did not.
+                self.assertEqual(mint["if"], continuation["if"])
+                # The rule every model step's mint follows
+                # (tests/test_fix_worker_on_the_pool.py): it goes red AT the mint.
+                self.assertFalse(mint.get("continue-on-error"))
+
+    def test_each_decision_reads_with_a_fresh_token_and_falls_back(self):
+        worker = _step("worker")
+        for decision_id, mint_id in DECISION_TOKENS.items():
+            with self.subTest(step=decision_id):
+                self.assertEqual(
+                    _step(decision_id)["env"]["GH_TOKEN"],
+                    f"${{{{ steps.{mint_id}.outputs.token || steps.worker.outputs.token }}}}")
+                mint = _before(decision_id)
+                self.assertEqual(mint.get("id"), mint_id)
+                self.assertEqual(mint["uses"], worker["uses"])
+                self.assertEqual(mint["with"], worker["with"])
+                # A decision is fail-soft, and so is the mint that serves it:
+                # a refused mint leaves the read exactly as it was.
+                self.assertIs(mint.get("continue-on-error"), True)
+                self.assertIn("steps.gate.outputs.bounced != 'true'", mint["if"])
+                self.assertIn("steps.dedupe.outputs.skip != 'true'", mint["if"])
+
+    def test_a_later_decision_mints_only_when_a_continuation_ran(self):
+        for decision_id, previous in (("early_stop2", "early_stop1"),
+                                      ("early_stop3", "early_stop2")):
+            with self.subTest(step=decision_id):
+                mint = _before(decision_id)
+                self.assertEqual(mint.get("id"), DECISION_TOKENS[decision_id])
+                self.assertIn(f"steps.{previous}.outputs.continue == 'true'", mint["if"])
+
+    def test_no_continuation_or_decision_spends_the_job_start_token_alone(self):
+        for step_id in list(CONTINUATION_TOKENS) + list(DECISION_TOKENS):
+            with self.subTest(step=step_id):
+                step = _step(step_id)
+                rendered = json.dumps({"env": step.get("env"), "with": step.get("with")})
+                self.assertNotIn("${{ steps.worker.outputs.token }}", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()
