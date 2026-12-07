@@ -30,11 +30,16 @@ would go silently blind:
 import contextlib
 import io
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -599,6 +604,91 @@ class TestWitnessAttribution(unittest.TestCase):
         self.assertEqual(one.repo, rd.UNKNOWN_REPO)
 
 
+#: The generic note's first line as the medic has always posted it. Three
+#: readers match on it — `MEDIC_BACKOFF_MARKER`,
+#: `reviewer_environment.CRITIC_UNAVAILABLE_MARKER` and the act row's anchor in
+#: `config/pipeline-acts.json` — so it is pinned word for word (DRE-9737).
+GENERIC_NOTE_FIRST_LINE = (
+    "\U0001f50c The code reviewer was temporarily unavailable (an "
+    "infrastructure rate-limit, not a problem with the work). The pipeline is "
+    "deliberately NOT retrying right now — retrying would make the rate-limit "
+    "worse. The review will run again on its own once the limit resets or the "
+    "next change is pushed. No action needed from you; nothing was rejected."
+)
+
+#: The stand-in for `linear_ops.py`: it records the comment body it was asked
+#: to post, so the test reads the note exactly as the step writes it.
+_LINEAR_OPS_STUB = (
+    "import os, sys\n"
+    "assert sys.argv[1] == 'comment', sys.argv\n"
+    "with open(os.environ['NOTE_OUT'], 'w', encoding='utf-8') as handle:\n"
+    "    handle.write(sys.argv[3])\n"
+)
+
+
+def _reviewer_down_step() -> dict:
+    steps = yaml.safe_load(MEDIC.read_text(encoding="utf-8"))["jobs"]["backoff"]["steps"]
+    (step,) = [s for s in steps
+               if s.get("name", "").startswith("Note reviewer-down (infra)")]
+    return step
+
+
+def _generic_note_as_the_step_writes_it(run_url: str) -> str:
+    """Run the step's own shell, with `linear_ops.py` stubbed, and return the
+    comment body it posts for a non-environment infra crash."""
+    step = _reviewer_down_step()
+    with tempfile.TemporaryDirectory() as work:
+        scripts = Path(work) / ".bureau-pipeline" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "linear_ops.py").write_text(_LINEAR_OPS_STUB, encoding="utf-8")
+        out = Path(work) / "note.txt"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "NOTE_OUT": str(out),
+            "HEAD_BRANCH": "agent/DRE-9343-something",
+            "CLASS": "infra",
+            "CLASSIFIED_CARD": "DRE-9343",
+            "SIGNATURE": "",
+            "CHECK": "",
+            "MEANING": "",
+            "HEAD_SHA": SHA,
+            "RUN_URL": run_url,
+        }
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
+                       check=True, capture_output=True, text=True, timeout=60)
+        return out.read_text(encoding="utf-8")
+
+
+class TestTheGenericNoteNamesItsRun(unittest.TestCase):
+    """The rate-limit note ends with its failed run, so the witness can say
+    which repository crashed (DRE-9737). On 2026-12-02 eight of them reached
+    the sweep with no link, and the outage card could name no repository."""
+
+    def test_the_step_reads_the_run_url_from_env_never_inline(self):
+        run = _reviewer_down_step()["run"]
+        generic = run[run.index(rd.MEDIC_BACKOFF_MARKER):]
+        self.assertIn('"$RUN_URL"', generic)
+        self.assertNotIn("${{", run)  # DRE-1996
+
+    def test_the_first_line_is_unchanged_and_the_body_ends_with_the_run(self):
+        note = _generic_note_as_the_step_writes_it(DEMO_RUN_URL)
+        self.assertEqual(merge_gate.first_line(note), GENERIC_NOTE_FIRST_LINE)
+        self.assertEqual(note.splitlines()[0], GENERIC_NOTE_FIRST_LINE)
+        self.assertTrue(note.rstrip().endswith(DEMO_RUN_URL), note)
+        self.assertTrue(merge_gate.first_line(note).startswith(rd.MEDIC_BACKOFF_MARKER))
+        self.assertTrue(merge_gate.first_line(note).startswith(
+            reviewer_environment.CRITIC_UNAVAILABLE_MARKER))
+
+    def test_the_witness_reads_the_repository_off_the_note(self):
+        note = _generic_note_as_the_step_writes_it(DEMO_RUN_URL)
+        comments = [{"body": note, "createdAt": MEDIC_NOTE_AT}]
+        (one,) = rd.witness_from_comments("bureau-pipeline", "DRE-9343", comments)
+        self.assertEqual(one.repo, "agent-bureau-demo")
+        self.assertEqual(one.kind, rd.COULD_NOT_RUN)
+        self.assertEqual(
+            rd.witness_from_comments("agent-bureau-demo", "DRE-9343", comments), [])
+
+
 class TestTheDRE5273Replay(unittest.TestCase):
     """One crash, counted once — the filing the sandbox's sweep got wrong."""
 
@@ -807,7 +897,7 @@ class TestTheCardText(unittest.TestCase):
                          "vendor action release, then the credential, then the "
                          "status page — that order is the diagnosis order")
         self.assertIn("run repo=agent-bureau", body)
-        self.assertIn("first successful verdict", body)
+        self.assertIn("a verdict at … after the last crash", body)
 
     def test_the_receipt_names_the_act_and_the_counts(self):
         d = rd.decide(
@@ -1007,27 +1097,25 @@ class TestTheDRE6568Replay(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 BODY_CLOSE_PROMISE = (
-    "The sweep closes this card by itself on the first successful verdict it "
-    "can see on an open pull request in a repository listed above, posted "
-    "after that repository's last counted crash — or, when no line names a "
-    "repository, in any repository after the last counted crash. It reads "
-    "this card on every sweep for as long as the card is open in Triage or in "
-    "another lane the sweep reads, however long ago the crashes were. It "
-    "cannot see a verdict on a pull request that has since merged or closed, "
-    f"and it does not read {', '.join(lane_contract.QUEUE_LANES)} or Green "
-    "Light; in those cases a person closes this card."
+    "On the console, the sweep clears this alert by itself, with an all-clear, "
+    "on the first sweep that finds no crashed run in its window and a "
+    "successful verdict after the last crash. That sweep's log says "
+    "`reviewer-outage: nothing to report — … a verdict at … after the last "
+    "crash`. If this reached you as a Linear card instead, because the console "
+    "could not take the alert, the sweep never closes the card. While the "
+    "outage holds it finds the open card by its title and posts each new alert "
+    "on it. A person closes the card once that log line shows reviews are "
+    "running again."
 )
 RECEIPT_CLOSE_PROMISE = (
-    "The sweep closes it on the first successful verdict it can see in a "
-    "repository it counted, after that repository's last counted crash."
+    "The sweep clears the console alert by itself once reviews are running "
+    "again; it never closes a Linear card filed for this outage, and a person "
+    "closes that card."
 )
 
 
 class TestTheQueueIsNamedUnderEveryName(unittest.TestCase):
     """The sweep reads neither name the queue carries (DRE-6749)."""
-
-    def test_the_promise_names_every_queue_name(self):
-        self.assertIn("Queued, Backlog or Green Light", BODY_CLOSE_PROMISE)
 
     def test_no_string_constant_in_the_module_names_the_old_lane(self):
         path = str(ROOT / "scripts" / "reviewer_down.py")
@@ -1035,21 +1123,18 @@ class TestTheQueueIsNamedUnderEveryName(unittest.TestCase):
 
 
 class TestThePromiseMatchesTheBehavior(unittest.TestCase):
-    """Each sentence is asserted, and then every case it promises — a close,
-    or a person — is driven through `decide`."""
+    """The body is read in two places — the console alert the sweep clears by
+    itself, and the fallback card nobody but a person closes — so it promises
+    each only what the sweep does there (DRE-9737). What it promises is driven
+    through the sweep in `tests/test_reconcile_reviewer_down.py`."""
 
-    FILED = "2026-09-08T22:27:00Z"
     CRASH = _cnr("bureau-pipeline", "2026-09-08T22:20:00Z",
                  "https://example.invalid/pull/351#issuecomment-1", pr=351)
 
-    def _card(self, text=None):
-        return rd.OpenCard("DRE-3500", self.FILED,
-                           text if text is not None
-                           else rd.card_body(None, [rd.ledger_line(self.CRASH)]))
-
     def test_the_body_says_it(self):
         body = rd.card_body(None, [rd.ledger_line(self.CRASH)])
-        self.assertIn(BODY_CLOSE_PROMISE, body)
+        self.assertTrue(body.endswith(BODY_CLOSE_PROMISE), body)
+        self.assertNotIn("The sweep closes this card", body)
         self.assertNotIn("Nothing else needs to happen here", body)
         self.assertNotIn("after it was filed", body)
 
@@ -1059,7 +1144,22 @@ class TestThePromiseMatchesTheBehavior(unittest.TestCase):
                       None, NOW, _threshold())
         receipt = rd.outage_receipt(d)
         self.assertTrue(receipt.endswith(RECEIPT_CLOSE_PROMISE), receipt)
+        self.assertNotIn("The sweep closes it", receipt)
         self.assertNotIn("after it was filed", receipt)
+
+
+class TestDecideOpenCardBranch(unittest.TestCase):
+    """`decide`'s open-card branch: the close rule `replay` and its fixtures
+    run, not anything the card says. The sweep passes no open card
+    (DRE-7455), so this is the decision a recorded incident replays."""
+
+    FILED = "2026-09-08T22:27:00Z"
+    CRASH = TestThePromiseMatchesTheBehavior.CRASH
+
+    def _card(self, text=None):
+        return rd.OpenCard("DRE-3500", self.FILED,
+                           text if text is not None
+                           else rd.card_body(None, [rd.ledger_line(self.CRASH)]))
 
     def test_every_row_of_the_table(self):
         v = "https://example.invalid/v"
@@ -1091,8 +1191,6 @@ class TestThePromiseMatchesTheBehavior(unittest.TestCase):
              [between, unappended], self._card(), NOW, False),
             ("its pull request is no longer in the listing — not seen",
              [], self._card(), two_hours_on, False),
-            ("the card is in Backlog or Green Light — not read",
-             [in_window], None, two_hours_on, False),
         ]
         for name, local, card, now, closes in rows:
             with self.subTest(name):
