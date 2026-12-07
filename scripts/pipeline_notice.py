@@ -102,6 +102,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
@@ -178,7 +179,8 @@ def destinations() -> tuple:
 class DoorMissed(Exception):
     """The door did not take the call. `reason` is the one word the log line
     carries (`no-url`, `bad-url`, `no-token`, `timeout`, `unreachable`,
-    `http-<status>`, `malformed`); the detail goes to stderr."""
+    `bad-host`, `bad-tls`, `http-<status>`, `malformed`); the detail goes to
+    stderr."""
 
     def __init__(self, reason: str, detail: str = ""):
         super().__init__(f"{reason}: {detail}" if detail else reason)
@@ -235,6 +237,34 @@ def _fit(notice: str, field: str, text: str | None, cut) -> str | None:
     return fitted
 
 
+# ── a wrong door, told apart from an absent one ─────────────────────────────
+
+#: What a transport failure says when it is a configuration fault the next try
+#: would only repeat (DRE-9550), by the reason `_send` gives it.
+WRONG_DOOR = {
+    "bad-host": "names a host that does not resolve",
+    "bad-tls": "fails certificate verification",
+}
+#: TLS errors that are a connection cut mid-handshake, not a wrong certificate.
+_TLS_CUT = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError)
+
+
+def _wrong_door(error: BaseException) -> tuple[str, BaseException] | None:
+    """`(reason, cause)` when `error` says the door is wrong rather than
+    briefly away (DRE-9550), else None: a host whose lookup said it does not
+    exist — a lookup that failed for now (`EAI_AGAIN`) is not one — or a TLS
+    failure other than a cut connection, an expired or wrong certificate
+    first. `urlopen` wraps the cause in a `URLError`, which is unwrapped."""
+    cause = error
+    if isinstance(error, urllib.error.URLError) and isinstance(error.reason, BaseException):
+        cause = error.reason
+    if isinstance(cause, socket.gaierror):
+        return None if cause.errno == socket.EAI_AGAIN else ("bad-host", cause)
+    if isinstance(cause, ssl.SSLError) and not isinstance(cause, _TLS_CUT):
+        return "bad-tls", cause
+    return None
+
+
 # ── the OIDC token ──────────────────────────────────────────────────────────
 
 
@@ -262,6 +292,15 @@ def _mint() -> str:
         raise DoorMissed("no-token", f"the runner's OIDC endpoint answered {e.code}"
                          + (f": {said}" if said else "")) from e
     except Exception as e:  # noqa: BLE001 — any failure to mint is a miss
+        wrong = _wrong_door(e)
+        if wrong:
+            # Not `minting failed:` (DRE-9550): the next try would only repeat it.
+            reason, cause = wrong
+            raise DoorMissed("no-token", f"the runner's OIDC endpoint {WRONG_DOOR[reason]}: "
+                             f"{type(cause).__name__}: {cause}") from e
+        if isinstance(e, ValueError):
+            raise DoorMissed("no-token", "the runner's OIDC endpoint answered no JSON: "
+                             f"{e}") from e
         raise DoorMissed("no-token", f"minting failed: {e}") from e
     value = payload.get("value") if isinstance(payload, dict) else None
     if not isinstance(value, str) or not value:
@@ -339,7 +378,9 @@ def _send(payload: dict) -> str:
     except TimeoutError as e:
         raise DoorMissed("timeout", str(e)) from e
     except Exception as e:  # noqa: BLE001 — every other transport failure
-        raise DoorMissed("unreachable", f"{type(e).__name__}: {e}") from e
+        wrong = _wrong_door(e)
+        reason = wrong[0] if wrong else "unreachable"
+        raise DoorMissed(reason, f"{type(e).__name__}: {e}") from e
     if status != 200:
         detail = raw.decode("utf-8", "replace").strip()[:300]
         raise DoorMissed(f"http-{status}", detail or "no body")

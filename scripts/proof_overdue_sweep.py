@@ -204,9 +204,14 @@ failed, as in both lost raises of 2026-12-04. It prints
 `the alert <key> was not raised — <reason>; the next pass raises it again`,
 and the newest open alert is left open as for any raise that did not land.
 Every other lost raise stays red: `no-url`, `bad-url`, `http-<status>`,
-`malformed`, and a `no-token` saying the job lacks `id-token: write` or that
-the OIDC endpoint answered a status — configuration faults the next pass
-would only repeat.
+`malformed`, `bad-host` (the door's host does not resolve), `bad-tls` (its
+certificate does not verify), and a `no-token` saying the job lacks
+`id-token: write`, that the OIDC endpoint answered a status, answered no JSON,
+does not resolve or fails certificate verification — configuration faults the
+next pass would only repeat. `pipeline_notice` sorts those out of
+`unreachable` and `minting failed:` where the exception is known, so a
+renamed host or an expired certificate is red, never a green step that
+raises nothing.
 
 A repo that is not a key of `config/repo-map.json` is not red either
 (DRE-8709): a new repo runs Reconcile before its routing pull request merges,
@@ -451,8 +456,9 @@ def passing_loss(lost) -> bool:
     detail)`, met a passing fault the next pass raises again (DRE-9550): a
     door that timed out or could not be reached, or a token whose minting
     failed. Anything else — no URL, a bad one, a refusing door, a malformed
-    answer, a job without `id-token: write`, an OIDC endpoint that answered
-    a status — is a configuration fault the next pass would only repeat."""
+    answer, a host that does not resolve, a certificate that does not verify,
+    a job without `id-token: write`, an OIDC endpoint that answered a status
+    or no JSON — is a configuration fault the next pass would only repeat."""
     if not lost:
         return False
     reason, detail = lost
