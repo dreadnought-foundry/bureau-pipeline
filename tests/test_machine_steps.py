@@ -331,6 +331,27 @@ def test_check_passes_an_absent_directory(tmp_path, capsys):
     ("DRE-9001-not-json.json", "{not json", "is not readable JSON"),
     ("DRE-9001-no-continues.json", {k: v for k, v in _plan().items() if k != "continues"},
      "missing key continues"),
+    # A field of the wrong JSON type renders, so only a type check catches it
+    # offline (the critic's finding on DRE-9721).
+    ("DRE-9001-repo-int.json", _plan(ops=[_op(repo=123)]), "op 1: `repo` must be text"),
+    ("DRE-9001-name-null.json", _plan(ops=[_op(name=None)]), "op 1: `name` must be text"),
+    ("DRE-9001-name-list.json", _plan(ops=[_op(name=["A"])]), "op 1: `name` must be text"),
+    ("DRE-9001-value-dict.json", _plan(ops=[_op(value={"a": 1})]), "op 1: `value` must be text"),
+    ("DRE-9001-draft-text.json", _plan(kind="bot-pr", ops=[
+        {"op": "pr-open", "repo": BP, "branch": "agent/DRE-9001-x", "title": "t", "body": "b",
+         "draft": "yes"}]), "op 1: `draft` must be true or false"),
+    ("DRE-9001-number-text.json", _plan(kind="bot-pr", ops=[
+        {"op": "pr-view", "repo": BP, "number": "7"}]), "op 1: `number` must be a whole number"),
+    ("DRE-9001-status.json", _plan(kind="linear-admin", ops=[
+        {"op": "project-status", "project": "P", "status": "Done"}]),
+     "op 1: `status` must be one of Completed, Canceled"),
+    ("DRE-9001-args.json", _plan(kind="script", ops=[
+        {"op": "script", "repo": BP, "path": "x.py", "args": "a"}]),
+     "op 1: `args` must be a list of text"),
+    ("DRE-9001-unknown-field.json", _plan(ops=[{**_op(), "extra": "x"}]),
+     "op 1: unknown field `extra`"),
+    ("DRE-9001-missing-field.json", _plan(ops=[{"op": "variable-delete", "repo": BP}]),
+     "op 1: missing field `name`"),
 ])
 def test_check_fails_a_bad_rows_file_naming_it_and_its_reason(tmp_path, capsys, name, plan, reason):
     _write(tmp_path, "DRE-9003-good.json", _plan(card="DRE-9003"))
@@ -416,6 +437,34 @@ def test_pending_writes_nothing_and_exits_1_when_a_card_read_fails(world):
     code, data = _pending(root)
     assert code == 1
     assert data is None
+
+
+def test_pending_over_a_wrong_typed_op_refuses_by_its_documented_line(world, capsys):
+    root, board, _shell, _console = world
+    _write(root, "DRE-9001-bad-repo.json", _plan(ops=[_op(repo=123)]))
+    _write(root, "DRE-9002-good.json", _plan(card=SECOND))
+    board.add(CARD)
+    board.add(SECOND)
+    code, data = _pending(root)
+    assert code == 1
+    assert data is None
+    out = capsys.readouterr().out
+    assert "machine-step: pending unread — " in out
+    assert "DRE-9001-bad-repo.json: op 1: `repo` must be text" in out
+
+
+def test_pending_reads_a_plan_repos_refusal_as_unread_not_a_traceback(world, capsys):
+    root, board, _shell, _console = world
+    _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    with patch.object(machine_steps.operator_do_ops, "plan_repos",
+                      side_effect=ValueError("the plan's repo 123 is not an owner/name")):
+        code, data = _pending(root)
+    assert code == 1
+    assert data is None
+    out = capsys.readouterr().out
+    assert "machine-step: pending unread — " in out
+    assert "the plan's repo 123 is not an owner/name" in out
 
 
 def test_no_function_in_machine_steps_calls_gql_itself():
@@ -912,3 +961,18 @@ def test_the_engineer_brief_names_the_machine_steps_block_and_its_path():
     brief = (ROOT / "briefs" / "engineer.md").read_text(encoding="utf-8")
     assert "```machine-steps" in brief
     assert ".github/bureau/machine-steps/<CARD>-<slug>.json" in brief
+
+
+def test_the_engineer_brief_checks_the_product_repo_through_the_pipeline_checkout():
+    """The brief is generic across repos: the script is the pipeline
+    checkout's, and `--root .` points it at the repo the agent is in rather
+    than the checkout's own empty directory."""
+    brief = (ROOT / "briefs" / "engineer.md").read_text(encoding="utf-8")
+    block = brief.split("## A machine step after merge", 1)[1].split("\n## ", 1)[0]
+    assert "python3 .bureau-pipeline/scripts/machine_steps.py check --root ." in block
+    assert "python3 scripts/machine_steps.py" not in block
+    # Only a repo:bureau-pipeline card's rows are applied, and not before
+    # DRE-9722's workflow; a product repo's step rides on such a card.
+    assert "repo:bureau-pipeline" in block
+    assert "DRE-9722" in block
+    assert "DRE-9728" in block
