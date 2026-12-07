@@ -343,9 +343,12 @@ class EffortGroupsContractTest(unittest.TestCase):
                 self.assertEqual(raw.get(key), value)
 
     def test_the_defaults_in_the_code_declare_the_contract(self):
+        # Read through the literal's one accessor, never by its name; the
+        # literal itself is held to the file key by key in
+        # tests/test_model_fallback.py (CodeDefaultsTest).
         for key, value in CONTRACT.items():
             with self.subTest(key=key):
-                self.assertEqual(mf.CODE_DEFAULTS.get(key), value)
+                self.assertEqual(mf.code_defaults().get(key), value)
 
     def test_every_road_into_config_carries_the_three_keys(self):
         # `_normalize_config` builds its result key by key: a key it does not
