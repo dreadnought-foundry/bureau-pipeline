@@ -23,11 +23,21 @@ never guessed at.
 In scope is an alert that has a card, severity `WARN` or `CRITICAL`, and a
 `raised_at` at least `ALARM_REPAIR_AFTER_HOURS` (2) hours ago. Every write
 this module may make is a write on a card, so an alert whose kind names none
-— the overdue `hand-work-overdue` holds among them — is `skip` with the
-reason `no card`, and gets no attempt: it reaches the CEO as a row of the
-morning briefing's `Open over a day` section once it is a day old.
+— the per-repo summary of late Hand-work holds,
+`hold-late:<repo>:hand-work-overdue`, among them — is `skip` with the reason
+`no card`, and gets no attempt: it reaches the CEO as a row of the morning
+briefing's `Open over a day` section once it is a day old. A Hand-work card
+that holds Queued work has an alert of its own,
+`hand-work-holds-queued:<repo>:<CARD>` (DRE-9727, `hold_deadline`), whose
+kind ends in its card, so it is worked like any other.
 
-For each alert in scope, oldest first, the card's WHOLE thread is read
+The order (DRE-9727): alerts of the class `hand-work-holds-queued` come
+first, most Queued cards held first — the count read off the title by
+`hold_deadline.holds_queued_count`, a title it cannot read ranking as 0 —
+and every other alert after them, oldest raise first. The limit counts in
+that order, so the worst blocker is reached first.
+
+For each alert, in that order, the card's WHOLE thread is read
 (`linear_ops.comment_records(card, whole_thread=True)`) and the card itself
 in one read: lane, labels, description, its `blocks` inverse relations with
 their states, and its live hold stamp (`hold.read_stamp`). Both ask the read
@@ -51,6 +61,9 @@ hint — a card may carry several:
   * `queued-terminal-blockers` — the card is not an epic, is in `Queued`, has
     at least one `blocks` relation, and every blocker is terminal.
   * `standing-defect` — the alert's kind opens `pipeline_notice:standing-defect:`.
+  * `hand-work-holds-queued` — the alert's kind opens
+    `pipeline_notice:hand-work-holds-queued:`: a Hand-work card, waiting on a
+    person, that holds Queued work (DRE-9727).
   * `other` — none of the above. The agent still gets its attempt.
 
 `--out` gets every alert's record, and at most `--limit` repair records; a
@@ -120,6 +133,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402
 import door_reads  # noqa: E402
 import hold  # noqa: E402
+import hold_deadline  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -179,6 +193,10 @@ QUEUED_TERMINAL_BLOCKERS = "queued-terminal-blockers"
 STANDING_DEFECT = "standing-defect"
 OTHER = "other"
 STANDING_DEFECT_PREFIX = "pipeline_notice:standing-defect:"
+#: A Hand-work card that holds Queued work (DRE-9727): the sweep's per-card
+#: alert, whose tag `hold_deadline` owns.
+HAND_WORK_HOLDS_QUEUED = hold_deadline.HOLDS_QUEUED_TAG
+HAND_WORK_HOLDS_QUEUED_PREFIX = f"{hold_deadline.NOTICE_KIND_PREFIX}{HAND_WORK_HOLDS_QUEUED}:"
 
 # The agent's decision.
 DECISION_FILE = "decision.json"
@@ -357,6 +375,8 @@ def classes_of(kind: str, card: dict) -> list[str]:
         found.append(QUEUED_TERMINAL_BLOCKERS)
     if (kind or "").startswith(STANDING_DEFECT_PREFIX):
         found.append(STANDING_DEFECT)
+    if (kind or "").startswith(HAND_WORK_HOLDS_QUEUED_PREFIX):
+        found.append(HAND_WORK_HOLDS_QUEUED)
     return found or [OTHER]
 
 
@@ -429,8 +449,20 @@ def decide(alert: dict, now: datetime) -> dict:
                    f"classes {', '.join(classes)}", issue, records)
 
 
+def _order(alert: dict) -> tuple:
+    """The pass's order (DRE-9727): a Hand-work card holding Queued work first,
+    most held first, a count the title does not state ranking as 0; every
+    other alert after, oldest raise first."""
+    kind = str(alert.get("kind") or "")
+    raised = str(alert.get("raised_at") or "")
+    if kind.startswith(HAND_WORK_HOLDS_QUEUED_PREFIX):
+        held = hold_deadline.holds_queued_count(alert.get("title")) or 0
+        return (0, -held, raised, kind)
+    return (1, 0, raised, kind)
+
+
 def select(limit: int = DEFAULT_LIMIT) -> list[dict]:
-    """Every open alert, decided, oldest first, with at most `limit` repair
+    """Every open alert, decided, in `_order`, with at most `limit` repair
     records. Prints one line per alert."""
     try:
         answer = bureau_read.open_alerts()
@@ -438,8 +470,7 @@ def select(limit: int = DEFAULT_LIMIT) -> list[dict]:
         print(f"{LOG_PREFIX} open alerts unreadable — {exc}")
         return []
     now = _now()
-    alerts = sorted(answer.get("alerts") or [],
-                    key=lambda a: (str(a.get("raised_at") or ""), str(a.get("kind") or "")))
+    alerts = sorted(answer.get("alerts") or [], key=_order)
     rows: list[dict] = []
     repairs = 0
     for alert in alerts:

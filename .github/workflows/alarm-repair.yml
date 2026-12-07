@@ -64,7 +64,8 @@
 #   Q4 command limits — while ALARM_REPAIR_LIVE is off the run selects and
 #      prints only: one open-alerts read at the door, and one whole-thread
 #      read and one card read per alert in scope. At most 3 alerts are worked
-#      a run (`select`'s limit, oldest raise first), one at a time.
+#      a run (`select`'s limit — a `hand-work-holds-queued` alert first,
+#      most held first, then oldest raise first), one at a time.
 #   Q5 our crash — a crash after the claim leaves a `started` receipt with no
 #      finished receipt; `apply` runs under `!cancelled()`, so a dead agent
 #      still reaches the `unfinished` receipt. A job killed outright leaves
