@@ -2012,6 +2012,14 @@ _returned_epics: set[str] = set()
 # is not the same fact as a lane with nothing in it. Reset with the board.
 _queued_cards: list[dict] | None = None
 
+# What `flag_stranded` judged of this repo's Hand-work cards this pass — its
+# `judged` list and its `hand_work` map — for the settle `main` runs after
+# promotion, beside `alarm_held_proofs`, so the settle can read the Queued
+# lane off promotion's read (DRE-9727). None when `flag_stranded` did not
+# judge this pass: skipped off the rail, a held board, or an idle pass. Reset
+# with the board.
+_hand_work_judged: tuple[list, dict] | None = None
+
 # The loops across the epic gate and the card gate the promotion pass found
 # (DRE-3539) — what `cycles_line()` counts for the full sweep's summary.
 # Replaced by each pass, reset with the sweep's board.
@@ -2205,12 +2213,14 @@ def reset_sweep_cards() -> None:
     strict gate released (DRE-7831) and waiting epics (DRE-6653), the loops
     the promotion pass found (DRE-3539), its workflows listing
     (DRE-4378), its in-flight build runs (DRE-4830), its Queued read
-    (DRE-7965) and its plan runs (DRE-8815). Called once at the top of main()."""
-    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards
+    (DRE-7965), what the watchdog judged in Hand-work (DRE-9727) and its plan
+    runs (DRE-8815). Called once at the top of main()."""
+    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards, _hand_work_judged
     global _build_runs, _build_runs_unreadable, _build_runs_listed, _linear_lane_cards
     global _plan_runs, _plan_runs_unreadable
     _swept_cards = None
     _queued_cards = None
+    _hand_work_judged = None
     _linear_lane_cards = None
     _fleet_lane_cards.clear()
     _fleet_hold.clear()
@@ -3581,16 +3591,23 @@ def flag_stranded() -> set[str]:
     `_hand_work_age` reads it — is `due_hours` old. A `PROOF:` card that
     `_proof_wait_clock` gives a clock is left out, late or not: it is judged
     on the proof-waiting clock only, by `alarm_held_proofs`, so it is never
-    listed twice. After the loop `settle` is called once with the late ones:
-    `complete` is false when a card was not judged — an unreadable entry, an
-    alarm that could not be posted, a `PROOF:` card past the limit whose
-    proof run could not be read — or when `_proof_wait_clock` answered
-    `read=False` or raised for a `PROOF:` card it asked about. A card `held`
-    stands the sweep down for is skipped before it is judged, on purpose: it
-    is already in a person's queue, so it is neither listed nor unjudged. An
-    idle pass calls `settle` not at all, and a held board never reaches it
-    (`BoardHeld`).
+    listed twice. `settle` is called once with the late ones, by
+    `_settle_hand_work`: `complete` is false when a card was not judged — an
+    unreadable entry, an alarm that could not be posted, a `PROOF:` card past
+    the limit whose proof run could not be read — or when `_proof_wait_clock`
+    answered `read=False` or raised for a `PROOF:` card it asked about. A card
+    `held` stands the sweep down for is skipped before it is judged, on
+    purpose: it is already in a person's queue, so it is neither listed nor
+    unjudged.
+
+    This loop judges; it no longer settles (DRE-9727). What it judged is kept
+    in `_hand_work_judged`, and `main` hands it to `_settle_hand_work` in its
+    own phase AFTER `promote_ready`, the one read of the Queued lane, so the
+    settle can count the Queued cards each alarmed card holds. An idle pass
+    keeps nothing, so nothing is settled, and a held board never reaches the
+    end of this loop (`BoardHeld`).
     """
+    global _hand_work_judged
     flagged: set[str] = set()
     live: frozenset[str] | None = None
     live_fetched = False  # one canonical-snapshot read per sweep, and only if needed
@@ -3801,24 +3818,57 @@ def flag_stranded() -> set[str]:
         flagged.add(ident)
         print(f"watchdog: {ident} in {state} flagged ({'no-run' if routable else 'no-route'})")
     if not _idle_pass:
-        _settle_hand_work(judged, hand_work)
+        _hand_work_judged = (judged, hand_work)
     return flagged | flag_stalled_planning()
 
 
+def _holds_queued(ident: str, queued: list[dict]) -> tuple[tuple[str, str], ...]:
+    """`(identifier, title)` of each card in `queued` that names `ident` among
+    its unmet blockers, by card number (DRE-9727)."""
+    held = [c for c in queued if ident in prose_blockers.relation_blockers(c)]
+    held.sort(key=lambda c: int(c["identifier"].split("-")[1]))
+    return tuple((c["identifier"], c.get("title") or "") for c in held)
+
+
 def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
-                      cards: dict[str, dict]) -> None:
-    """`flag_stranded`'s one `hand-work-overdue` settle, off what
-    `_hand_work_age` judged (DRE-7965; the rule is in `flag_stranded`'s
-    docstring). `cards` maps each judged identifier to its card."""
+                      cards: dict[str, dict], queued: list[dict] | None) -> None:
+    """The `hand-work-overdue` settle, off what `flag_stranded`'s loop judged
+    through `_hand_work_age` (DRE-7965; the late rule is in `flag_stranded`'s
+    docstring). `cards` maps each judged identifier to its card. `main` calls
+    it after `promote_ready`, on full sweeps only, when `flag_stranded`
+    judged this pass (DRE-9727).
+
+    `queued` is `_queued_cards`, promotion's whole read of the lanes in
+    `QUEUE_LANES`, or None when the lane was not read. No other read of the
+    lane is made. For each alarmed card — past the 24-hour alarm, carrying
+    the alarm for its current entry — the cards it holds are those of
+    `queued` that are in `QUEUE_LANE` (never the other of `QUEUE_LANES`), are
+    this repo's (`card_repo`, which filters the team-wide Linear fallback
+    too), and name it among their unmet blockers
+    (`prose_blockers.relation_blockers`). A Queued card whose relations were
+    not read to the end
+    (`prose_blockers.relations_unknown`) is counted on what was read, and the
+    pass is short. `hold_deadline.settle_holds_queued` gives each card that
+    holds one its own alert and resolves the ones whose reason ended on a
+    complete pass; `settle` then lists every late hold without an alert of its
+    own, so no card is named twice.
+
+    With `queued` None the per-card writer is told the lane is unread — it
+    raises, resolves and asks nothing — and `settle` lists every late hold
+    with `complete=False`: the pass cannot tell which hold Queued work."""
     now = datetime.now(UTC)
     late: list[hold_deadline.LateHold] = []
+    alarmed_cards: list[tuple[str, datetime]] = []
     complete = True
     for ident, entered, alarmed in judged:
         started = _moment(entered)
         if started is None:
             complete = False
             continue
-        if alarmed is None or hold_deadline.phase(
+        if alarmed is None:
+            continue
+        alarmed_cards.append((ident, started))
+        if hold_deadline.phase(
                 HAND_WORK_OVERDUE_TAG, started, now) != hold_deadline.LATE:
             continue
         card = cards[ident]
@@ -3835,6 +3885,21 @@ def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
                 continue  # the proof-waiting clock's, or not judged
         late.append(hold_deadline.LateHold(
             ident, started, f"a person, in Hand-work — alarmed {_pt(alarmed)}"))
+    if queued is None:
+        hold_deadline.settle_holds_queued(REPO_SLUG, None, complete=False)
+        hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=False, now=now)
+        return
+    lane = [c for c in queued
+            if (c.get("state") or {}).get("name") == QUEUE_LANE
+            and card_repo(c) == REPO_SLUG]
+    short = any(prose_blockers.relations_unknown(c) for c in lane)
+    outcomes = hold_deadline.settle_holds_queued(
+        REPO_SLUG,
+        [hold_deadline.HeldQueued(ident, started, _holds_queued(ident, lane))
+         for ident, started in alarmed_cards],
+        complete=complete, short=short)
+    own = {ident for ident, outcome in outcomes.items() if outcome != hold_deadline.LOST}
+    late = [h for h in late if h.ident not in own]
     hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=complete, now=now)
 
 
@@ -7514,9 +7579,17 @@ EPIC_RECORD_GQL = """
 EPIC_RECORD_PAGE = 8
 #: The epic's first comment page, the growth report's (DRE-3644), and its
 #: newest lane moves, its green light's (DRE-5034): `EPIC_RECORD_GQL`'s own
-#: `comments(first: 250)` and `history(first: 50)`.
+#: `comments(first: 250)` and `history(first: 50)`. Since DRE-9704 the 250 is
+#: the Linear copy's window alone (`copy_comments`): the door's `/cards`
+#: serves 0 to 50 or `all`, and answers 250 with a 400 that closed it for the
+#: rest of every sweep from 2026-12-02.
 EPIC_RECORD_COMMENTS = 250
 EPIC_RECORD_HISTORY = 50
+#: The door's window for the epic record: every comment. A door that cannot
+#: prove it holds a whole thread answers UNKNOWN `thread-incomplete`, which
+#: reads that one batch from the copy at `EPIC_RECORD_COMMENTS` and leaves
+#: the door open (DRE-9704).
+EPIC_RECORD_DOOR_COMMENTS = "all"
 #: How fresh the door's answer for an epic record must be: the children
 #: read's own bound, so the epic, its children and its lane moves are read
 #: to one bound.
@@ -7595,7 +7668,8 @@ def _read_epic_records(identifiers: list[str]) -> None:
             nodes += _epic_record_read(door_reads.cards,
                                        askable[start:start + EPIC_RECORD_PAGE],
                                        max_age=EPIC_RECORD_MAX_AGE,
-                                       comments=EPIC_RECORD_COMMENTS, relations=True,
+                                       comments=EPIC_RECORD_DOOR_COMMENTS,
+                                       copy_comments=EPIC_RECORD_COMMENTS, relations=True,
                                        lops=linear_ops)
         answered = {node.get("identifier"): node for node in nodes if node.get("identifier")}
         found = [ident for ident in askable if ident in answered]
@@ -7701,7 +7775,9 @@ def _read_one_epic_record(identifier: str) -> None:
     as the batch, for one epic; a `linear-hold` skips the phase."""
     try:
         found = _epic_record_read(door_reads.cards, [identifier],
-                                  max_age=EPIC_RECORD_MAX_AGE, comments=EPIC_RECORD_COMMENTS,
+                                  max_age=EPIC_RECORD_MAX_AGE,
+                                  comments=EPIC_RECORD_DOOR_COMMENTS,
+                                  copy_comments=EPIC_RECORD_COMMENTS,
                                   relations=True, lops=linear_ops)
         if not found:
             _epic_record_gaps[identifier] = "Linear returned no issue for it"
@@ -13244,7 +13320,10 @@ def fix_approved_but_red() -> None:
     halt at `fix_convergence.HALT_AFTER`: the sweep's reading decides who gets
     the pass's one dispatch, and a run that will halt still spends it.
     A run the critic overtook — its quiet line marked `approved`, DRE-8785 —
-    had nothing to fix, so it never passes the head over.
+    had nothing to fix, so it never passes the head over. Nor does a
+    `nothing-to-fix` round that looked before the head's newest failed check
+    finished (DRE-9750): its line is weighed against `_red_since` and passes
+    the head over only once that check had finished red.
 
     A proof record is the proof run's, except when it is red on a check
     (DRE-6571): `proof_dispatch.record_red_checks` is the one rule, and the
@@ -13313,7 +13392,7 @@ def fix_approved_but_red() -> None:
         ))
         if not failed:
             continue
-        if _no_commit_fix_runs(pr):
+        if _no_commit_fix_runs(pr, _red_since(split.red)):
             print(
                 f"approved-but-red: PR #{pr['number']} @{sha[:8]} is red on "
                 f"{', '.join(failed)} — the last fix run at this head pushed no "
@@ -14369,7 +14448,7 @@ def _worker_receipt_count(pr: dict, tag: str, by=is_worker_bot_comment) -> int:
     )
 
 
-def _no_commit_fix_runs(pr: dict) -> int:
+def _no_commit_fix_runs(pr: dict, red_since: datetime | None = None) -> int:
     """How many fix runs at the PR's current head ended without pushing a
     commit (DRE-6583) — `fix_convergence.is_no_progress`'s three conditions,
     read over the sweep's GraphQL comment shape (`author.login`, no `[bot]`)
@@ -14382,7 +14461,19 @@ def _no_commit_fix_runs(pr: dict) -> int:
     DRE-8785: a quiet line whose round the critic overtook — the head was
     approved after the round was sent, so it had nothing to fix — is not a
     fix that failed, and is not counted. Read off the marker its writer owns
-    (`fix_exit.overtaken_by_approval`); every other no-commit line counts."""
+    (`fix_exit.overtaken_by_approval`); every other no-commit line counts.
+
+    DRE-9750: nor is a `nothing-to-fix` quiet line posted before the head's
+    newest failed check finished — `red_since`, `_red_since(split.red)`. That
+    round looked before the failure it is held to answer for: on
+    bureau-pipeline #1617 (2026-12-07) the fix agent looked at 9:05 AM PT,
+    mid re-run, found no failed check, and its line passed the head over
+    after the re-run failed at 9:25. Read off the marker its writer owns
+    (`fix_exit.outcome_marker(fix_exit.NOTHING)`, first line only) and the
+    comment's `createdAt`. A line posted after, every escalation line, and
+    any line whose time or `red_since` cannot be read count as before, so one
+    head gets at most one extra round; the fix run's own halt
+    (`fix_convergence.HALT_AFTER`) is unchanged."""
     sha8 = (pr.get("headRefOid") or "")[:8]
     if not sha8:
         return 0
@@ -14393,7 +14484,25 @@ def _no_commit_fix_runs(pr: dict) -> int:
         and fix_convergence.NO_PROGRESS in (c.get("body") or "")
         and sha8 in (c.get("body") or "")
         and not fix_exit.overtaken_by_approval(c.get("body"))
+        and not _nothing_to_fix_before_red(c, red_since)
     )
+
+
+def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> bool:
+    """Is `comment` a `nothing-to-fix` quiet line posted strictly before
+    `red_since` (DRE-9750)? False whenever either time cannot be read, so an
+    unreadable time never admits a round."""
+    if red_since is None or red_since.tzinfo is None:
+        return False
+    marker = fix_exit.outcome_marker(fix_exit.NOTHING)
+    if marker not in merge_gate.first_line(comment.get("body")):
+        return False
+    try:
+        posted = datetime.fromisoformat(
+            str(comment.get("createdAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return posted.tzinfo is not None and posted < red_since
 
 
 def dependabot_receipt_count(pr: dict) -> int:
@@ -19540,6 +19649,20 @@ def main(
     except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
         _write_failures.append(f"held-proof alarm: {e}")
         print(f"ERROR: alarm_held_proofs: {e}", file=sys.stderr)
+    # The Hand-work late list and each alarmed card's own alert (DRE-7965,
+    # DRE-9727): off what `flag_stranded` judged above and promotion's Queued
+    # read, `_queued_cards` — which is why it runs AFTER `promote_ready`, the
+    # one read of that lane, and why it sends no Linear request of its own
+    # beyond a `PROOF:` card's paged thread. Not when `flag_stranded` did not
+    # judge this pass (off the rail, a held board) nor on an idle pass; full
+    # sweeps only — the event modes have returned above.
+    if _hand_work_judged is not None:
+        try:
+            with _phase("settle_hand_work"):
+                _settle_hand_work(*_hand_work_judged, _queued_cards)
+        except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
+            _write_failures.append(f"hand-work settle: {e}")
+            print(f"ERROR: _settle_hand_work: {e}", file=sys.stderr)
     # The auto-advance's backstop (DRE-6653): a Backlog epic whose blockers
     # are all terminal goes back to Planning, whoever closed the blocker. Off
     # the promotion phase's Backlog read, so after it; full sweeps only — the

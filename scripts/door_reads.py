@@ -284,13 +284,21 @@ def _door_cards(ids: list[str], max_age, comments, relations: bool, seen_after,
                                       floor=floor, raise_skip=True)
 
 
-def cards(ids, *, max_age, comments=50, relations=False, seen_after=None, floor=True,
-          lops=None) -> list[dict]:
+def cards(ids, *, max_age, comments=50, copy_comments=None, relations=False, seen_after=None,
+          floor=True, lops=None) -> list[dict]:
     """Exactly the cards named, in the order asked, off the door when it can
     answer them, else `linear_cards`. `max_age=None` is the step's
     `BUREAU_READ_CARD_MAX_AGE`. The door binds the SET of cards it answers,
-    not their order, so its nodes are put in the order asked here."""
-    _count(comments, whole=True)
+    not their order, so its nodes are put in the order asked here.
+
+    `comments` is the door's window, 0 to `bureau_read.CARDS_COMMENTS_MAX` or
+    `"all"`; `copy_comments` is the window `linear_cards` asks for when the
+    door does not answer, None for the same as `comments` (DRE-9704). Both
+    are checked before anything is asked, in every mode: a window the door
+    refuses would be a 400 that closes it for the run."""
+    copy_window = comments if copy_comments is None else copy_comments
+    _count(copy_window, whole=True)
+    bureau_read.check_cards_comments(comments)
     wanted = _identifiers(ids)
     if not wanted:
         return []
@@ -300,7 +308,7 @@ def cards(ids, *, max_age, comments=50, relations=False, seen_after=None, floor=
             place = {ident: i for i, ident in enumerate(wanted)}
             return sorted(read.nodes, key=lambda n: place.get(
                 str(n.get("identifier") or "").upper(), len(place)))
-    return linear_cards(wanted, comments=comments, relations=relations, lops=lops)
+    return linear_cards(wanted, comments=copy_window, relations=relations, lops=lops)
 
 
 def board(lanes, *, scope, max_age, comments=50, relations=False, lops=None) -> list[dict]:

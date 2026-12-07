@@ -14,12 +14,53 @@ lets each keep that fake: `door_reads.linear_children` and
 `door_reads.linear_cards`, so through the suite's own Linear fake — one
 request each, as the real copies spend one — and answer with the children
 and the lane moves that card node carries, in the shapes the copies return.
+
+`epic_records_off_the_door` is the record's DOOR side (DRE-9704): it serves
+the epics it is given through a `bureau_read_fakes.FakeDoor` with the read
+door `on`, so the record's three reads go the real way —
+`door_reads.cards` → `linear_ops._cards_via_door` → `bureau_read.cards`, and
+the children and lane-history reads beside it — to that fake, which answers
+a `/cards` window the console refuses with the console's own 400. Until it,
+nothing here had a door side, and the epic record sent the door a window it
+refuses for a week with every suite green.
 """
 from __future__ import annotations
 
+import contextlib
+
+import bureau_read
 import door_reads
 import linear_ops
 import reconcile
+from bureau_read_fakes import FakeDoor, FakeIssuer, door_env
+
+#: Every variable that points the read door's client somewhere: cleared
+#: before the door side sets its own, so nothing the runner carries leaks in.
+DOOR_ENVS = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE", "BUREAU_PIPELINE_REF",
+             "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+             "BUREAU_READ_TOKEN_BROKER", "BUREAU_READ_TOKEN_BROKER_SECRET",
+             "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_HEAD_REF",
+             "BUREAU_READ_CARD_MAX_AGE", "BUREAU_READ_CARD_SEEN_AFTER")
+
+
+@contextlib.contextmanager
+def epic_records_off_the_door(monkeypatch, nodes, *, lane_history=None):
+    """A `FakeDoor` holding `nodes` — each `bureau_read_fakes.card`'s shape,
+    the epics and their children, a child naming its epic as `parent` — with
+    `lane_history` (identifier → lane moves, newest first) as its
+    `/lane-history`, and the read door `on` against it. Yields the door; its
+    `requests` are every request the record sent it."""
+    for name in DOOR_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    bureau_read.reset_for_tests()
+    with FakeIssuer() as issuer, FakeDoor({n["identifier"]: n for n in nodes}) as door:
+        door.lane_history = dict(lane_history or {})
+        for key, value in door_env(door_url=door.url, issuer=issuer, mode="on").items():
+            monkeypatch.setenv(key, value)
+        try:
+            yield door
+        finally:
+            bureau_read.reset_for_tests()
 
 
 def _cards(ids, lops):

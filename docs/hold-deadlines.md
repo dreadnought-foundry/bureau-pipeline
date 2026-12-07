@@ -58,15 +58,18 @@ once per pass, after its loop:
   leaves the card unjudged and the pass incomplete. Event waits count, and
   are the holds nothing else chases. Nothing reads the card's epic, so a
   proof under a closed epic is listed like any other.
-- **`hand-work-overdue`** — `flag_stranded`, over this repo's Hand-work cards
-  that carry the alarm for their current entry. An unreadable entry, an
-  alarm that could not be posted, or a `PROOF:` card past the limit whose
-  proof run could not be read, or whose holds could not be read, leaves the
-  pass incomplete. A `PROOF:` card with a qualifying hold is left to
-  `proof-waiting`, so no card is listed twice. A card whose hold the sweep
-  stands down for (`held`) is skipped before it is judged, as the watchdog
-  always skipped it — it is already in a person's queue — so it is never
-  listed here and never makes the pass incomplete.
+- **`hand-work-overdue`** — judged by `flag_stranded`, over this repo's
+  Hand-work cards that carry the alarm for their current entry, and settled
+  by `_settle_hand_work` in its own phase after `promote_ready` (DRE-9727,
+  below). An unreadable entry, an alarm that could not be posted, or a
+  `PROOF:` card past the limit whose proof run could not be read, or whose
+  holds could not be read, leaves the pass incomplete. A `PROOF:` card with a
+  qualifying hold is left to `proof-waiting`, so no card is listed twice. A
+  card whose hold the sweep stands down for (`held`) is skipped before it is
+  judged, as the watchdog always skipped it — it is already in a person's
+  queue — so it is never listed here and never makes the pass incomplete. A
+  late card that has an alert of its own because it holds Queued work is
+  left out of this list on a pass that read the Queued lane.
 
 ### The alarm says why a person is needed (DRE-9295)
 
@@ -136,6 +139,79 @@ event hold, so it is never chased — it lifts itself instead.
 A standing card in `config/hand-work-age.json` and a `hand-built` card are
 listed by neither. An idle pass, a held board read and `promote_only` call
 `settle` from neither.
+
+## A Hand-work card that holds Queued work gets an alert of its own (DRE-9727)
+
+On 2026-12-07, 38 of 67 Queued cards waited behind a Hand-work card, and the
+fleet read 0 cards building. The 72-hour `hold-late:<repo>:hand-work-overdue`
+summary names no card in its kind, so Alarm Repair skips it (`no card`) and it
+reaches a person only as a row of the morning briefing. So a Hand-work card
+that has stood past its 24-hour alarm and holds Queued work is put on the
+console under its own card, and Alarm Repair works it.
+
+**Where it is counted.** `flag_stranded` judges every Hand-work card through
+`_hand_work_age` and keeps what it judged (`_hand_work_judged`, reset with the
+board). `main` hands that to `_settle_hand_work` in its own phase,
+`settle_hand_work`, after `promote_ready` and beside `alarm_held_proofs`,
+with `_queued_cards` — promotion's whole read of `Queued` and `Backlog`, or
+`None` when the lane was not read. The phase reads no lane of its own. It
+runs on full sweeps only, and not when `flag_stranded` did not judge (off the
+rail, a held board) or on an idle pass.
+
+For each alarmed card — past the 24-hour alarm, carrying the alarm for its
+current entry — the cards it holds are the cards of that read that are in
+`Queued` (never `Backlog`), belong to this repo (`card_repo`, so the read's
+team-wide Linear fallback is filtered too), and name it among their unmet
+blockers (`prose_blockers.relation_blockers`). A Queued card whose relations
+were not read to the end is counted on what was read, and the alert says the
+count may be short.
+
+**The alert.** `hold_deadline.settle_holds_queued` is its one writer:
+
+- **Key:** `hand-work-holds-queued:<repo>:<CARD>`, so the door serves the
+  alert with its card and the console needs no change. No fallback card.
+- **Severity:** `WARN`.
+- **Title:** `{card} holds {n} Queued card(s) in {repo} — waiting on a person since {since}`,
+  one constant, `HOLDS_QUEUED_TITLE`; `holds_queued_count` reads `n` back
+  out of a title.
+- **Body:** one line per held card, by number, and, on a short relations
+  read, `Some Queued cards' relations could not be read to the end on this pass, so this count may be short.`
+
+On a pass that read the lane, a card with an alert of its own is left out of
+the 72-hour summary, which keeps its key and wording and lists every late
+hold without one — so no card is named twice.
+
+**When it ends.** On a complete read — every Hand-work card judged and every
+Queued card's relations read to the end — the open alerts of this kind are
+read once through `bureau_read.open_alerts()`, and each one in this repo whose
+card was not raised on this pass is resolved: its card left Hand-work, holds
+no Queued card any more, or is one the sweep now stands down for (`held`) —
+the watchdog skips a held card before it judges it, as `hand-work-overdue`
+already does. A short read resolves nothing and asks
+nothing; an open-alerts read that fails resolves nothing.
+
+**When the Queued lane was not read** (`_queued_cards` is `None`: promotion
+was skipped or its read failed), that is not the same fact as "nothing is
+held", and one rule covers it: no per-card alert is raised, re-raised or
+resolved, `open_alerts()` is not asked, and the 72-hour summary is settled
+with `complete=False`, so it carries its short-read line and is not resolved
+when its list is empty. It lists every late hold, because the pass cannot tell
+which hold Queued work — a card whose own alert stands open from an earlier
+pass may be named in both until the next pass that reads the lane.
+
+**Each pass says so** in one line:
+
+    hold-deadline: hand-work-holds-queued repo=<repo> queued=<read|unread> alerts=<card:n,… most held first, or none> complete=<yes|no> resolved=<cards|none>
+
+**Alarm Repair.** `alarm_repair.decide` gives the alert its one attempt per
+raise once it has stood 2 hours, about 26 hours after the card entered
+Hand-work. `classes_of` names the class `hand-work-holds-queued`, and within a
+pass those alerts come first, most Queued cards held first — a title whose
+count cannot be read ranks as 0 — ahead of every other alert, oldest raise
+first; the limit of 3 a pass is unchanged. The repair can do nothing new: for
+a Hand-work card the usual outcome is `none`, a `🔩 alarm-repair: diagnosed`
+receipt on the card. The per-repo summary still has no card and is still
+skipped. The 24-hour `🚨 hand-work-overdue:` comment is unchanged.
 
 ## Where the sweep reads `unlanded-work-watchdog` (DRE-7966)
 

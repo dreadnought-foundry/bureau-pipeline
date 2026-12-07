@@ -2344,66 +2344,41 @@ jobs:
                report that arrives after that is read by nobody, and the
                epic is left with no cards (DRE-5564).
             2. Decompose into the SMALLEST number of independently-shippable
-               sub-issues (each one PR, each with clear acceptance criteria).
-               If two sub-issues would share an interface, schema field, or
-               name string, define that contract explicitly in BOTH descriptions.${{ steps.shape.outputs.returned_child == 'true' && format(' THIS CARD IS A RETURNED CHILD of the epic {0} (DRE-5242): it came back to Planning with a return receipt — the newest comment on it that opens with the hand-back or turn-exhaustion mark — and was read afresh as an epic. A card has no children, so its pieces are SIBLINGS under {0} and this card is canceled. Steps 3, 3b, 3c, 4 and 5 below do not apply to it: never run `linear_ops.py subissue` on {1}, file no proof card, write no plan artifact and post no plan — the original does not go to Green Light. Instead: (a) decompose the work the receipt describes into the smallest number of independently-shippable pieces, each one PR with its own `## Acceptance criteria`, each naming the sibling it does not depend on, and a `**Blocked by:**` line only where a piece truly waits for another; (b) write each description to a file and file the piece with: python3 .bureau-pipeline/scripts/mid_epic.py discovery {0} --kind addition --because "<one line quoting the return receipt>" --title "<title>" --body <desc-file> --verdict FLEET ; (c) then cancel the original, never Done: post one comment naming every sibling you filed, with python3 .bureau-pipeline/scripts/linear_ops.py comment {1} "<comment>" , and move it with python3 .bureau-pipeline/scripts/linear_ops.py state {1} Canceled . If the pieces cannot be cut safely, take step 6 (ESCALATE) instead and cancel nothing.', steps.shape.outputs.parent, github.event.client_payload.identifier) || '' }}
+               sub-issues (each one PR, each with clear acceptance criteria),
+               writing a contract two of them share into BOTH descriptions.${{ steps.shape.outputs.returned_child == 'true' && format(' THIS CARD IS A RETURNED CHILD of the epic {0} (DRE-5242): it came back to Planning with a return receipt — the newest comment on it that opens with the hand-back or turn-exhaustion mark — and was read afresh as an epic. A card has no children, so its pieces are SIBLINGS under {0} and this card is canceled. Steps 3, 3b, 3c, 4 and 5 below do not apply to it: never run `linear_ops.py subissue` on {1}, file no proof card, write no plan artifact and post no plan — the original does not go to Green Light. Instead: (a) decompose the work the receipt describes into the smallest number of independently-shippable pieces, each one PR with its own `## Acceptance criteria`, each naming the sibling it does not depend on, and a `**Blocked by:**` line only where a piece truly waits for another; (b) write each description to a file and file the piece with: python3 .bureau-pipeline/scripts/mid_epic.py discovery {0} --kind addition --because "<one line quoting the return receipt>" --title "<title>" --body <desc-file> --verdict FLEET ; (c) then cancel the original, never Done: post one comment naming every sibling you filed, with python3 .bureau-pipeline/scripts/linear_ops.py comment {1} "<comment>" , and move it with python3 .bureau-pipeline/scripts/linear_ops.py state {1} Canceled . If the pieces cannot be cut safely, take step 6 (ESCALATE) instead and cancel nothing.', steps.shape.outputs.parent, github.event.client_payload.identifier) || '' }}
             3. Create each sub-issue with:
                  python3 .bureau-pipeline/scripts/linear_ops.py subissue \
                    "${{ github.event.client_payload.identifier }}" "<title>" <desc-file>
-               `subissue` inherits the `repo:${{ steps.repo.outputs.slug }}`
-               label from this epic, which is the canonical repo signal
-               (DRE-1699) — do NOT write the deprecated repo stamp line into
-               the body. Every description MUST
-               include `## Acceptance criteria`, and — for every sub-issue
-               that must wait for a sibling — end with a line in EXACTLY this
-               form (the dependency gate parses it):
+               What `subissue` inherits and what each description carries are
+               in the brief's `## Creating each sub-issue — write the file's CONTENTS, never its path`
+               and in `standards/card-quality.md` in your assembled context.
+               A sub-issue that must wait for a sibling ends with a line in
+               EXACTLY this form (the
+               dependency gate parses it), and `standards/engineering.md`,
+               under "Blockers & heartbeats", says which ids it may name:
                  **Blocked by:** DRE-N, DRE-M
-               Never write an epic's id on a "Blocked by"/"serialize after"
-               line in a child — epics stay In Progress for their whole life
-               and would deadlock the gate.
                You do NOT stamp the children's routing verdicts (DRE-4593):
-               once the plan is checked, this run classifies every child by the
-               vocabulary's own precedence and writes each verdict itself. Your
-               job is the ACCEPTANCE CRITERIA — they are what the classifier
-               reads, so a child whose criteria name an interactive flow or
-               live system state routes to a person, and one that states no
-               criteria at all routes nowhere and is held.
+               once the plan is checked, this run classifies every child from
+               its acceptance criteria and writes each verdict itself.
             3b. A ONE-OFF — a card the plan concludes stands on its own and
-               needs no epic — has no parent to inherit labels from, so create
-               it PARENTLESS and take every label from the plan (DRE-2754):
+               needs no epic — is created PARENTLESS, with every label taken
+               from the plan (DRE-2754):
                  python3 .bureau-pipeline/scripts/linear_ops.py oneoff \
                    "<title>" <desc-file> \
                    --label repo:${{ steps.repo.outputs.slug }} \
                    --label agent:<role> --label initiative:<x>
-               It lands in Planning with no epic above it — it has been
-               through nobody's planning run of its own, so it owes the
-               classification Planning makes (DRE-2858) — and reaches the CEO
-               only if it needs a decision. Use `subissue`, NOT `oneoff`, for
-               anything that belongs to THIS epic's decomposition — a parentless
-               card never promotes with the epic.
-            3c. EVERY epic's LAST child is a `PROOF: <…>` card — always, not
-               when it feels warranted, and it is the ONLY closing card (the
-               CEO decided on 2026-09-12 that there is no demo sitting, so
-               there is no second closing card to file). Proof answers "did
-               it work" and is NOT a green test suite: it is the mechanism
-               observed running against real state, with the observation
-               recorded in the repo. Create it last, give it a `**Blocked by:**`
-               line naming EVERY other child (so the relations, not the
-               ordering, hold it), and make sure it is not fleet-buildable —
-               write acceptance criteria naming the live observation, or add
-               `--label no-code` for work an operator runs. The card closes on
-               its approved all-met record (DRE-5919) and names no person to
-               close it, so it carries no criterion about merging, reading or
-               closing the record (DRE-7773) — and none about a sitting.
-               IT WEARS NO BUILD ROLE (DRE-3039): create it with
+               Use `subissue`, NOT `oneoff`, for anything that belongs to THIS
+               epic's decomposition — a parentless card never promotes with
+               the epic. Where it lands is in the brief's
+               `## Where what you create lands`.
+            3c. EVERY epic's LAST child is a `PROOF: <…>` card. The brief's
+               `## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)`
+               holds its conditions and their reasons. Create it with
                `--label agent:ops` and drop the role `subissue` inherits
-               (`linear_ops.py remove-label <CARD> agent:engineer`), because a
-               role a build run is dispatched for is a card the fleet picks up
-               — and the thing it would build is the proof of its own siblings.
-               You do NOT stamp it: the check writes the routing verdict it
-               computed onto it. The run checks the cards you created and sends
-               the epic back to Planning if it is missing, so check your own
-               work first (`--no-stamp` reads without writing):
+               (`linear_ops.py remove-label <CARD> agent:engineer`). The run
+               checks the cards you created and sends the epic back to
+               Planning if the proof card is missing or wrong, so check your
+               own work first (`--no-stamp` reads without writing):
                  python3 .bureau-pipeline/scripts/linear_ops.py children-detail --fresh \
                    "${{ github.event.client_payload.identifier }}" \
                    | python3 .bureau-pipeline/scripts/proof_and_demo.py check \
@@ -2412,72 +2387,30 @@ jobs:
             4. Write the PLAN ARTIFACT — the thing the CEO green-lights —
                with `Write`, to EXACTLY this path:
                  ${{ runner.temp }}/plan-artifact.md
-               `standards/plan-artifact.md` in your assembled context is the
-               contract: seven `##` sections (Business case, KPIs, Risk
-               assessment, Outcome, Visual model, The cards, Proof and demo),
-               the KPIs as a fenced ```kpis JSON block where every record
-               carries `name`, a NUMERIC `baseline` and a `direction`, and —
-               for UI work — a fenced ```mockup block of HTML built from
-               console/design/tokens.css rather than a screenshot. A non-UI
-               epic writes "Not applicable — <reason>" under Visual model.
-               The run checks this file and FAILS if it is incomplete, so
-               check your own work first:
+               Its contract is `standards/plan-artifact.md` in your assembled
+               context, and the brief's
+               `## The plan artifact (what the CEO green-lights) — and the roll-up split`
+               says how to write it. The run checks this file and FAILS if it
+               is incomplete, so check your own work first:
                  python3 .bureau-pipeline/scripts/plan_artifact.py check \
                    "${{ runner.temp }}/plan-artifact.md"
-               You do not render or publish it — the run turns it into
-               plan.html and publishes it.
+               You do not render or publish it — the run does.
             5. Post the plan to the epic for CEO review:
                  python3 .bureau-pipeline/scripts/linear_ops.py comment \
                    "${{ github.event.client_payload.identifier }}" "<plan>"
-               Write the plan in PLAIN ENGLISH for a non-technical reader:
-               what will be built, in what order, what could go wrong, rough
-               size. End with: "To start the build: move ONLY this epic to
+               Write it as the brief's `## The plan comment (for the CEO — non-technical)`
+               says. End with: "To start the build: move ONLY this epic to
                In Progress — the children promote automatically, in order.
                Do not move the children by hand."
             6. ESCALATE — the one way out of Planning that is not a plan.
-               Use it when the reasoning ITSELF is the deliverable (the
-               thinking needs a person and cannot be done by an agent), or
-               when the intent is too ambiguous to decompose safely. Create
-               NO sub-issues, write NO artifact, and write your reason with
-               the `Write` tool to EXACTLY this path:
+               The brief's `## When NOT to plan — hand-planning is an escalation (DRE-2848)`
+               says when to take it and what the reason and the choices must
+               say. Create NO sub-issues and write NO artifact. Write the
+               reason with the `Write` tool to EXACTLY this path:
                  ${{ runner.temp }}/planner-escalation.txt
-               Write it in PLAIN ENGLISH for a non-technical reader: what the
-               decision is, why it needs a person, and what getting it wrong
-               costs. No code, no diffs, no file paths, no commands — a reason
-               written in technical terms is not put in front of the CEO at
-               all, so the card parks with the reason missing.
-               Then write the choices as JSON with the `Write`
-               tool to EXACTLY this path, beside the reason:
+               and the choices, when the section says to write them, to
+               EXACTLY this path, beside the reason:
                  ${{ runner.temp }}/planner-escalation-choices.json
-               One object, with exactly these keys and no others: `question` —
-               one sentence. `context` — one short paragraph. `choices` — 2 or
-               3 of them, each carrying `id` (a lowercase slug, unique),
-               `label` (a few words), `effect` (one line on what happens), an
-               optional `preview` (a few lines of plain text showing the
-               result) and `outcome` (`proceed`, `replan` or `close`: build it,
-               plan it again, or cancel the card). `recommended` — the `id` of
-               the choice you recommend. `why` — one sentence saying why. No
-               card numbers in a label or an effect. The reason itself still
-               carries no code and still names your recommendation. Only a real
-               business choice goes to the CEO: two or three defensible options
-               whose difference is a business outcome — a price, a policy, what
-               to make public, what a customer sees, scope or priority, or a
-               risky or destructive change. Anything else is housekeeping: a
-               fact an agent can look up, a mechanical step for a person (lift
-               a hold, set or clear a label, re-run or retry, move a card,
-               merge, set a secret or variable, fix a repo label), or a
-               question with only one sensible answer. For housekeeping, write
-               the reason and no choices file. An escalation with no choices
-               file, a choices file that breaks these rules, a count of choices
-               other than 2 or 3, or words saying it is not a real question is
-               parked for the operator, not put to the CEO.
-               The run posts it to the card and parks the card in Green Light,
-               the CEO's decision queue — the same lane a plan waits in. Never
-               Triage: an escalated card is not broken, it is waiting on a
-               judgement.
-               There is no label, flag or lane that skips Planning. This
-               escalation is the only route, and it leaves FROM Planning
-               rather than around it.
                If you end without creating cards for any reason, your last
                message is posted on the epic as the reason when no reason
                file was written, so make it say why in plain English.

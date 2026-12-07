@@ -83,7 +83,8 @@ _LINES = (("Finding", FINDING_PREFIX), ("Question", QUESTION_PREFIX),
 #: was given either.
 NO_RECOMMENDATION_STATED = "no recommendation was stated"
 
-#: The `plan_critic.one_line` bound on a derived Finding.
+#: The `plan_critic.one_line` bound on a Finding `complete` derives. The
+#: planner's own lines are never cut (DRE-9715, `_whole_first_sentence`).
 ONE_LINE_LIMIT = 300
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
@@ -402,9 +403,17 @@ def _one_line(text: str, limit: int = ONE_LINE_LIMIT) -> str:
     return flat[: limit - 1] + "…" if len(flat) > limit else flat
 
 
+def _whole_first_sentence(text: str) -> str:
+    """The first sentence of `text`, flattened onto one line and never cut
+    (DRE-9715): the planner's Finding is carried whole, and the flattening
+    alone keeps it off a line of its own."""
+    return _SENTENCE_END.split(_flat(text), maxsplit=1)[0]
+
+
 def _first_sentence(text: str) -> str:
-    flat = " ".join(text.split())
-    return _one_line(_SENTENCE_END.split(flat, maxsplit=1)[0])
+    """`_whole_first_sentence` cut at `ONE_LINE_LIMIT` — the form `complete`
+    uses for other agents' notes."""
+    return _one_line(_whole_first_sentence(text))
 
 
 def complete(text: str, *, question: str, who: str,

@@ -19,6 +19,7 @@ carved out of DRE-2727 to avoid.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -318,9 +319,196 @@ class TestTheExecutionPlan:
     def test_it_names_what_ignoring_the_footprints_cost(self):
         # Three PRs that passed full review went DIRTY within an hour of each
         # other purely on merge order, with no defect in any of them. A rule
-        # with no cost attached is a rule a planner under pressure drops.
-        plan = _section(_brief(), "execution plan")
-        assert re.search(r"DIRTY|merge order", plan, re.I), (
-            "planner.md states the footprint rule without the incident that "
-            "produced it"
+        # with no cost attached is a rule a planner under pressure drops. Since
+        # DRE-9684 the story is told once, in card-quality.md's size tells, and
+        # the brief cites it there rather than telling it a second time.
+        plan = " ".join(_section(_brief(), "execution plan").split())
+        section = "When a card is too big for one run"
+        standard = _read(ROOT / "standards" / "card-quality.md")
+        told = standard[standard.index(f"## {section}"):]
+        assert re.search(r"DRE-2837 and DRE-2838[^.]*DIRTY", " ".join(told.split())), (
+            "card-quality.md no longer tells the footprint incident the brief cites"
         )
+        assert f"`standards/card-quality.md`, `{section}`" in plan, (
+            "planner.md states the footprint rule without citing the incident "
+            "that produced it"
+        )
+        assert "DRE-2837" in plan
+        assert not re.search(r"DIRTY|merge order", plan, re.I), (
+            "planner.md tells the DRE-2837/DRE-2838 story again instead of "
+            "citing card-quality.md, which tells it"
+        )
+
+
+# --------------------------------------------------------------------------- #
+# DRE-9684 — the first half states each rule once; its stories moved to an ADR #
+# --------------------------------------------------------------------------- #
+
+ADR = ROOT / "architecture" / "decisions" / "adr-planner-brief-incidents.md"
+CARD_QUALITY = ROOT / "standards" / "card-quality.md"
+CLASSIFY_HEADING = "## Classifying the card itself (DRE-3029)"
+PROOF_HEADING = "## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)"
+
+#: The classification section at 74ee2b8, by length and sha256: it is the
+#: classifier's prompt (`scripts/planning_classify.py`) and must not change by
+#: one byte when the brief around it is rewritten.
+CLASSIFY_LEN = 4247
+CLASSIFY_SHA256 = "0ddefdf7710a20f82809732a1d121d64b1dde4b30ad90345fcb493f81972cbb4"
+
+#: Each story the first half told, by the heading key the brief cites it by,
+#: and a phrase only the telling carried — so a story told again fails here.
+MOVED = {
+    "DRE-608": "DRE-611",
+    "DRE-1572": "DRE-1569",
+    "DRE-1537": "DRE-1545",
+    "DRE-1277": "#1348",
+    "DRE-1442": "#1600",
+    "DRE-3278": "DRE-3275",
+    "DRE-1477": "DRE-1478",
+    "DeltaSolv gap audit, 2026-07-13": "67 designed screens",
+}
+
+#: The two stories a planner standard already tells: the brief cites the
+#: section, and the phrase that told the story stays out of the brief.
+TOLD_IN_CARD_QUALITY = {
+    "DRE-3164": ("When a plan is two epics — the observation-gated seam",
+                 "thirteen build cards"),
+    "DRE-2837": ("When a card is too big for one run", "#2206"),
+}
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _first_half(body: str) -> str:
+    return body[: body.index(PROOF_HEADING)]
+
+
+class TestTheIncidentStoriesLiveInTheirRecord:
+    def test_the_record_has_the_shape_of_the_other_decisions(self):
+        text = _read(ADR)
+        assert text.startswith("# ADR: ")
+        for field in ("- **Status:**", "- **Date:**", "- **Cards:**"):
+            assert field in text, field
+        context = text[text.index("## Context"):]
+        assert "DRE-9620" in context[: context.index("\n## ", 1)]
+
+    def test_each_story_has_its_own_heading_and_the_brief_cites_it(self):
+        record = _read(ADR)
+        brief = _flat(_brief())
+        for key in MOVED:
+            assert re.search(rf"^## {re.escape(key)} — \S", record, re.M), (
+                f"the record has no `## {key} — <short title>` heading"
+            )
+            assert f"(adr-planner-brief-incidents.md, {key})" in brief, (
+                f"the brief does not cite the record's {key!r} heading"
+            )
+
+    def test_no_moved_story_is_still_told_in_the_brief(self):
+        brief = _brief()
+        for key, phrase in MOVED.items():
+            assert phrase not in brief, f"the brief still tells the {key} story"
+            assert phrase in _read(ADR), f"the record does not tell the {key} story"
+        assert "Bureau origin" not in _first_half(brief)
+
+    def test_the_stories_a_standard_tells_are_cited_not_copied(self):
+        brief = _flat(_brief())
+        standard = _read(CARD_QUALITY)
+        for key, (section, phrase) in TOLD_IN_CARD_QUALITY.items():
+            assert f"## {section}" in standard
+            assert phrase in standard, f"card-quality.md no longer tells {key}"
+            assert phrase not in brief, f"the brief tells {key} a second time"
+            assert f"`standards/card-quality.md`, `{section}`" in brief, section
+            assert key in brief, f"the brief's citation does not name {key}"
+            assert f"## {key}" not in _read(ADR), (
+                f"the record copies {key}, which card-quality.md already tells"
+            )
+
+
+class TestTheFirstHalfStatesEachRuleOnce:
+    def test_the_classification_section_is_byte_for_byte_74ee2b8(self):
+        body = _brief()
+        start = body.index(CLASSIFY_HEADING)
+        section = body[start: body.index("\n## ", start + 1)]
+        assert len(section) == CLASSIFY_LEN
+        assert hashlib.sha256(section.encode("utf-8")).hexdigest() == CLASSIFY_SHA256
+
+    def test_no_repeated_run_starts_in_the_first_half(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import planner_rules_once
+
+        proof_line = _brief().split("\n").index(PROOF_HEADING) + 1
+        runs = planner_rules_once.measure(ROOT).runs
+        first_half = []
+        for run in runs:
+            for side in (run.first, run.second):
+                match = re.match(r"brief:(\d+) ", side)
+                if match and int(match.group(1)) < proof_line:
+                    first_half.append(run.line())
+        assert not first_half, "\n".join(first_half)
+
+    def test_the_fixture_holds_29_unique_records(self):
+        # tests/fixtures/planner-never-rules/brief-part-1.json holds the 29
+        # first-half lines outside the classification section that said
+        # `never` at 74ee2b8; tests/test_planner_never_rules.py holds each.
+        # This counts the fixture; it does not re-derive the 29 from the brief.
+        records = json.loads((ROOT / "tests" / "fixtures" / "planner-never-rules"
+                              / "brief-part-1.json").read_text(encoding="utf-8"))
+        assert len(records) == 29
+        assert len({r["rule"] for r in records}) == 29
+
+
+# --------------------------------------------------------------------------- #
+# DRE-9684 review — what a citation or a shortened rule must still carry      #
+# --------------------------------------------------------------------------- #
+
+LIFECYCLE_SECTION = "Lifecycle — build by default; escalate by exception (DRE-1655)"
+ENGINEERING = ROOT / "standards" / "engineering.md"
+
+
+def _standard_section(text: str, heading: str) -> str:
+    start = text.index(f"## {heading}")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+class TestTheFirstHalfCitesWhatTheSectionStates:
+    def test_every_lane_the_lifecycle_citation_names_is_in_that_section(self):
+        # A citation that sends the planner to a section which does not state
+        # the thing it was sent for is a dropped rule with a pointer on it.
+        brief = _flat(_brief())
+        match = re.search(
+            r"What ([^.]*?) mean is in `standards/card-quality\.md`, "
+            + re.escape(f"`{LIFECYCLE_SECTION}`"), brief)
+        assert match, "the brief no longer cites the lifecycle section for the lanes"
+        section = _flat(_standard_section(_read(CARD_QUALITY), LIFECYCLE_SECTION))
+        lanes = re.findall(r"`([^`]+)`", match.group(1))
+        assert lanes
+        missing = [lane for lane in lanes if lane not in section]
+        assert not missing, (
+            f"card-quality.md's {LIFECYCLE_SECTION!r} does not state {missing}"
+        )
+
+    def test_the_blocker_reason_rule_keeps_the_ledger_case_the_gate_enforces(self):
+        # scripts/plan_blocker_footprint.py admits an edge between cards that
+        # share only a declared ledger, lines apart, on a reason alone.
+        plan = _flat(_section(_brief(), "execution plan"))
+        start = plan.index("A blocker between disjoint footprints")
+        rule = plan[start: plan.index("4. **Restructuring", start)]
+        assert "config/ledger-files.json" in rule, rule
+        assert "three words or more" in rule, rule
+        owner = "Don't fight over shared files"
+        assert f"`standards/engineering.md`, `{owner}`" in rule, rule
+        assert "config/ledger-files.json" in _standard_section(
+            _read(ENGINEERING), owner)
+
+    def test_the_operator_only_rule_has_a_heading_of_its_own(self):
+        bullets = [ln for ln in _brief().splitlines()
+                   if ln.startswith("- **The operator-only set is exactly what "
+                                    "the `OPERATOR` verdict names**")]
+        assert len(bullets) == 1, bullets
+
+    def test_the_rewritten_text_is_american_english(self):
+        for path in (BRIEF, ADR):
+            assert "labelled" not in _read(path), path.name

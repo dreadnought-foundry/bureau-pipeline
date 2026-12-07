@@ -107,10 +107,11 @@ card moves to `Triage` (`planning_escalation.HOUSEKEEPING_LANE`), the way
 already left Planning, or carries a current routing verdict, is stood down as
 before and gets neither.
 
-The judgment the code cannot make is the planner's, in its brief and the five
-prompt copies, and the medic's diagnosis agent's, in its prompt, in the same
-words: a real business choice is two or three
-defensible options whose difference is a business outcome — a price, a policy,
+The judgment the code cannot make is the planner's, in its brief and the three
+prompt copies that carry the choices paragraph (the two `Plan epic` prompts
+name the choices file and cite the brief's section, DRE-9683), and the
+medic's diagnosis agent's, in its prompt, in the same words: a real business
+choice is two or three defensible options whose difference is a business outcome — a price, a policy,
 what to make public, what a customer sees, scope or priority, or a risky or
 destructive change. A fact an agent can look up, a mechanical step for a person
 (lift a hold, set or clear a label, re-run or retry, move a card, merge, set a

@@ -35,7 +35,8 @@ import step_shell  # noqa: E402
 
 WF = ROOT / ".github" / "workflows" / "agent-task.yml"
 VOCABULARY = ROOT / "config" / "blocker-classes.json"
-STEP_NAMES = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)")
+STEP_NAMES = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)",
+              "Implement card (continue 1)", "Implement card (continue 2)")
 ROLE_BRIEFS = ("engineer", "devops", "frontend", "database-architect")
 MECHANICAL = ("nothing-to-change", "wrong-repo", "branch-without-pr")
 
@@ -109,9 +110,10 @@ def test_the_vocabulary_is_the_one_the_contract_names():
     assert sorted(_class_names()) == sorted(MECHANICAL + ("question",))
 
 
-def test_the_three_copies_of_item_7_are_byte_identical():
+def test_the_five_copies_of_item_7_are_byte_identical():
+    # Three rate-limit attempts and two early-stop continuations (DRE-9619).
     items = _items()
-    assert len(items) == 3
+    assert len(items) == 5
     assert len(set(items)) == 1, "item 7 differs between the Implement card steps"
 
 

@@ -1463,9 +1463,16 @@ class TestPlanYmlEscalates:
         prompt = text[text.index("Process (mandatory):"):]
         assert "plain English" in prompt or "PLAIN ENGLISH" in prompt
 
-    def test_the_prompt_states_that_nothing_skips_planning(self):
-        text = WF.read_text(encoding="utf-8")
-        assert "no label, flag or lane" in text.lower()
+    def test_the_prompt_points_to_the_rule_that_nothing_skips_planning(self):
+        """DRE-9683: the rule is stated once, in `standards/card-quality.md`
+        (in the planner's assembled context) and the brief's escalation
+        section, and the `Plan epic` prompt names that section instead of
+        restating it."""
+        standard = (ROOT / "standards" / "card-quality.md").read_text(encoding="utf-8")
+        assert "no label, flag or lane skips" in standard.lower()
+        heading = "## When NOT to plan — hand-planning is an escalation (DRE-2848)"
+        assert heading in (ROOT / "briefs" / "planner.md").read_text(encoding="utf-8")
+        assert f"`{heading}`" in _step("Plan epic")["with"]["prompt"]
 
 
 # ===========================================================================

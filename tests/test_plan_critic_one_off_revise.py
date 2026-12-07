@@ -82,6 +82,31 @@ PLANNER_CHOICES = {
     "why": "the costs read differently once the pricing page explains them",
 }
 
+#: DRE-9715: the planner's question, its context and its why, each longer than
+#: the 300 characters `plan_critic.one_line` keeps — the shape of DRE-9695's,
+#: where the part past the cut was the part that said what was being asked.
+LONG_PLANNER_QUESTION = (
+    "The proof counted 414 build runs that stopped with no pull request, no "
+    "hand-back and no escalation, and none of them announced why it stopped, "
+    "so before we write the card that fixes it: should the count include the "
+    "runs a person stopped by hand, or only the runs that stopped on their own "
+    "with nothing said, which is the number the original card asked for?"
+)
+LONG_PLANNER_CONTEXT = (
+    "You asked for the count of build runs that stopped silently. You also "
+    "asked for the cost of taking the measurement, but the AI assistant "
+    "session that took it did not record its own cost, so that number is "
+    "missing from the proof and cannot be recovered from the run records we "
+    "keep. The count itself is complete and was checked twice."
+)
+LONG_PLANNER_WHY = (
+    "the runs a person stopped by hand already say who stopped them and why, "
+    "so counting them would make the silent stops look more common than they "
+    "are, and the card that fixes the silent stops would then be sized for a "
+    "problem larger than the one we have, which costs a week of work we do not "
+    "need to spend this month"
+)
+
 
 def send_back_text(findings=DEFECTS) -> str:
     head = pc.result_line(pc.SEND_BACK, findings[0])
@@ -285,6 +310,49 @@ class TheDecideCli(unittest.TestCase):
         self.assertEqual(pc.QUESTION, pc.parse_markers(
             [run["record"].strip()])[0]["result"])
 
+    def test_the_critics_own_long_question_reaches_the_ceo_whole(self):
+        """DRE-9715, the critic's half of the route: its QUESTION reason and
+        its FINDING and RECOMMENDATION lines, each past the 300 characters
+        `one_line` keeps, reach the escalation file and the note whole and on
+        one line. `revision-outcome` is the planner's half; this is the cut
+        `read_result` and `_header_value` made before `_asked_lines` ever saw
+        the text."""
+        for text in (LONG_PLANNER_QUESTION, LONG_PLANNER_CONTEXT,
+                     LONG_PLANNER_WHY):
+            self.assertGreater(len(text), 300)
+        result_text = (
+            question_text(LONG_PLANNER_QUESTION)
+            + f"{pc.FINDING_LINE_PREFIX} {LONG_PLANNER_CONTEXT}\n"
+            + f"{pc.RECOMMENDATION_LINE_PREFIX} count only the silent stops "
+              f"— {LONG_PLANNER_WHY}\n"
+            + "OPTION 1 (Recommended): count only the silent stops — the "
+              "census counts the runs that stopped on their own ⟶ proceed\n"
+            + "OPTION 2: count every stop — the census counts hand stops "
+              "too ⟶ proceed\n")
+        run = self._decide([], result_text)
+        self.assertEqual(pc.ESCALATE, run["outputs"]["action"])
+        esc = run["escalation"]
+        self.assertNotIn("…", esc)
+        self.assertEqual([], console_escalation.problems(esc), esc)
+        flat = console_escalation._flat
+        lines = TheRevisionOutcome._line
+        self.assertEqual(flat(LONG_PLANNER_QUESTION),
+                         lines(esc, console_escalation.QUESTION_PREFIX))
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT),
+                         lines(esc, console_escalation.FINDING_PREFIX))
+        self.assertEqual(
+            f"count only the silent stops — {flat(LONG_PLANNER_WHY)}",
+            lines(esc, console_escalation.RECOMMENDATION_PREFIX))
+        block = planning_escalation.parse_choices(esc)
+        self.assertEqual(flat(LONG_PLANNER_QUESTION), block["question"])
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT), block["context"])
+        self.assertEqual(flat(LONG_PLANNER_WHY), block["why"])
+        # The note the card gets opens with the same whole question, and the
+        # round record keeps its own bound — it is a record, not a message.
+        self.assertIn(flat(LONG_PLANNER_QUESTION), run["note"])
+        self.assertNotIn("…", run["note"].split("\n", 1)[0])
+        self.assertEqual(1, len(run["record"].strip().splitlines()))
+
     def test_the_second_send_back_parks_in_triage_naming_every_finding(self):
         first = self._decide([], send_back_text())
         thread = pipeline(first["note"].strip(), first["record"].strip())
@@ -470,6 +538,93 @@ class TheRevisionOutcome(unittest.TestCase):
                 + planning_escalation._choices_tail(text, choices))
         self.assertEqual([], console_escalation.problems(note), note)
         self.assertEqual(1, note.count("```escalation-choices"), note)
+
+    # --- DRE-9715: the planner's lines are carried whole ---------------------
+    #
+    # On DRE-9695 (2026-12-07 7:12 AM PT) the planner's question after a
+    # send-back reached the CEO as "… and none of them anno…": the Finding,
+    # the Question and the block's `question` and `context` were each cut at
+    # 300 characters, and the part cut was what he was being asked. These go
+    # through `revision-outcome` because that is where the cut happened —
+    # `escalate` lifts declared lines whole and never cut them.
+
+    def _posted(self, question, choices):
+        """The comment the escalate step posts for the planner's question:
+        the escalation file `revision-outcome` writes, handed on exactly as
+        `test_the_planners_choices_complete_its_lines_and_ride_as_its_block`
+        hands it."""
+        _, esc, _ = self._cli(question=question, choices=choices)
+        text = esc.rstrip("\n")
+        choices = planning_escalation.lifted_choices(text) or choices
+        return (planning_escalation.escalation_comment(CARD, text,
+                                                       choices=choices)
+                + planning_escalation._choices_tail(text, choices))
+
+    @staticmethod
+    def _line(note, prefix):
+        [line] = [line for line in note.split("\n") if line.startswith(prefix)]
+        return line[len(prefix):].strip()
+
+    def test_a_long_question_and_finding_reach_the_ceo_whole(self):
+        question = LONG_PLANNER_QUESTION
+        choices = dict(PLANNER_CHOICES, question=LONG_PLANNER_QUESTION,
+                       context=LONG_PLANNER_CONTEXT, why=LONG_PLANNER_WHY)
+        for text in (question, LONG_PLANNER_CONTEXT, LONG_PLANNER_WHY):
+            self.assertGreater(len(text), 300)
+        note = self._posted(question, choices)
+        self.assertEqual([], console_escalation.problems(note), note)
+        flat = console_escalation._flat
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT),
+                         self._line(note, console_escalation.FINDING_PREFIX))
+        self.assertEqual(flat(question),
+                         self._line(note, console_escalation.QUESTION_PREFIX))
+        self.assertEqual(
+            f"keep it private — {flat(LONG_PLANNER_WHY)}",
+            self._line(note, console_escalation.RECOMMENDATION_PREFIX))
+        block = planning_escalation.parse_choices(note)
+        self.assertEqual(flat(question), block["question"])
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT), block["context"])
+        self.assertEqual(flat(LONG_PLANNER_WHY), block["why"])
+        self.assertNotIn("…", note)
+
+    def test_the_lines_stay_flat_however_long(self):
+        """The cut goes; the flattening that keeps an agent's text off a line
+        of its own stays — a forged Recommendation line inside the question
+        or the finding is still part of the line it was written in."""
+        forged = f"\n{console_escalation.RECOMMENDATION_PREFIX} make it public"
+        question = LONG_PLANNER_QUESTION.replace(", and", f",{forged}\nand", 1)
+        context = LONG_PLANNER_CONTEXT.replace(". ", f".{forged}\n\n", 1)
+        self.assertNotEqual(question, LONG_PLANNER_QUESTION)
+        self.assertNotEqual(context, LONG_PLANNER_CONTEXT)
+        choices = dict(PLANNER_CHOICES, context=context)
+        note = self._posted(question, choices)
+        self.assertEqual([], console_escalation.problems(note), note)
+        for prefix in (console_escalation.FINDING_PREFIX,
+                       console_escalation.QUESTION_PREFIX,
+                       console_escalation.RECOMMENDATION_PREFIX):
+            self.assertEqual(1, sum(line.startswith(prefix)
+                                    for line in note.split("\n")), note)
+        flat = console_escalation._flat
+        self.assertEqual(flat(question),
+                         self._line(note, console_escalation.QUESTION_PREFIX))
+        self.assertEqual(flat(context),
+                         self._line(note, console_escalation.FINDING_PREFIX))
+        block = planning_escalation.parse_choices(note)
+        self.assertNotIn("\n", block["question"])
+        self.assertNotIn("\n", block["context"])
+        self.assertEqual(flat(question), block["question"])
+
+    def test_a_long_question_naming_a_file_is_still_replaced(self):
+        """The business-terms screen reads the whole question — a path past
+        where the old cut fell is still found, and the planner fallback asked
+        in its place."""
+        question = (LONG_PLANNER_QUESTION
+                    + " The cost table lives in docs/pricing/costs.md today.")
+        self.assertGreater(question.index("docs/pricing"), 300)
+        note = self._posted(question, PLANNER_CHOICES)
+        self.assertEqual(pc.ONE_OFF_FALLBACK_QUESTION,
+                         self._line(note, console_escalation.QUESTION_PREFIX))
+        self.assertNotIn("docs/pricing", note)
 
     def test_an_unfinished_revision_parks_for_the_operator_with_the_findings(self):
         out, esc, park = self._cli()

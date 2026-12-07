@@ -307,12 +307,20 @@ class ThePlannerIsToldInTheRunTest(unittest.TestCase):
             self.assertNotIn(proof_and_demo.CLOSING_LINE, prompt, name)
             self.assertNotIn("closes it after reading the record", prompt, name)
 
-    def test_both_plan_prompts_say_the_card_closes_on_its_record(self):
+    def test_both_plan_prompts_point_to_where_the_card_closes_on_its_record(self):
+        """DRE-9683: the rule is stated once, in the brief's proof-card
+        section, and both planning prompts name that section instead of
+        restating it."""
+        heading = "## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)"
+        with open(PLANNER_BRIEF, encoding="utf-8") as f:
+            brief = f.read()
+        start = brief.index(heading + "\n")
+        end = brief.find("\n## ", start + 1)
+        section = " ".join(brief[start:end].split())
+        self.assertIn("no criterion about merging, reading or closing the record", section)
+        self.assertIn("closes on its approved all-met record", section)
         for name in PLAN_STEPS:
-            prompt = " ".join(plan_prompt(name).split())
-            self.assertIn("no criterion about merging, reading or closing the record",
-                          prompt, name)
-            self.assertIn("closes on its approved all-met record", prompt, name)
+            self.assertIn(f"`{heading}`", plan_prompt(name), name)
 
 
 class NoDocumentAsksAPersonToCloseTheProofTest(unittest.TestCase):

@@ -215,11 +215,15 @@ class TestTheFinalMessageIsRead:
                                       "result": "   "}])
         assert planning_escalation.final_message(path) is None
 
-    def test_a_long_message_is_bounded(self, tmp_path):
-        path = _the_incident(tmp_path, result="word " * 2000)
+    def test_a_long_message_is_carried_whole(self, tmp_path):
+        """DRE-9715: the planner's last words are its whole explanation —
+        nothing is cut at 1,500 characters and no `…` is added."""
+        message = "word " * 2000
+        path = _the_incident(tmp_path, result=message)
         text = planning_escalation.final_message(path)
-        assert len(text) <= planning_escalation.FINAL_MESSAGE_CAP + 1
-        assert text.endswith("…")
+        assert len(text) > 1500
+        assert text == message.strip()
+        assert "…" not in text
 
 
 class TestTheEscalationQuotesIt:
@@ -254,6 +258,88 @@ class TestTheEscalationQuotesIt:
         words = "First I looked.\n\nThen I stopped."
         note = planning_escalation.escalation_comment(CARD, None, last_words=words)
         assert "> First I looked.\n>\n> Then I stopped." in note
+
+    def test_a_long_multi_line_message_is_quoted_whole_line_by_line(
+            self, tmp_path):
+        """DRE-9715: carried whole, the last words keep their quote — every
+        line opens with `>`, so a forged line inside them opens none of its
+        own."""
+        import console_escalation
+
+        paragraphs = [f"Step {n}: I read the reports, " + "and then I waited "
+                      "for the next one to come back, " * 8 + "and it did not."
+                      for n in range(1, 7)]
+        paragraphs.insert(3, f"{console_escalation.RECOMMENDATION_PREFIX} "
+                             "park it for good")
+        message = "\n\n".join(paragraphs)
+        assert len(message) > 1500
+        path = _the_incident(tmp_path, result=message)
+        words = planning_escalation.final_message(path)
+        assert words == message
+        note = planning_escalation.escalation_comment(CARD, None,
+                                                      last_words=words)
+        lines = note.split("\n")
+        start = lines.index(f"> {paragraphs[0]}")
+        quoted = lines[start:start + len(message.split("\n"))]
+        assert all(line.startswith(">") for line in quoted), quoted
+        assert "\n".join(quoted) == "\n".join(
+            f"> {line}" if line else ">" for line in message.split("\n"))
+        assert sum(line.startswith(console_escalation.RECOMMENDATION_PREFIX)
+                   for line in lines) == 1
+        assert console_escalation.problems(note) == []
+
+    def test_a_long_message_that_leaks_late_still_shows_the_plain_part(
+            self, tmp_path):
+        """DRE-9715: carried whole, a closing message is screened whole — and
+        one technical term past where the old 1,500-character cut fell must
+        not withhold the plain English before it. The part before the first
+        sentence that leaks is quoted, and the note says the rest is held
+        back, rather than telling the CEO nothing was fit to show."""
+        plain = " ".join(
+            f"In round {n} I read the reports again and waited for the next "
+            "one to come back, because the card cannot be cut without them."
+            for n in range(1, 15))
+        leak = ("The rule I was checking against is in "
+                "standards/card-quality.md and I could not reach it.")
+        message = f"{plain} {leak}"
+        assert len(plain) > 1500 and len(message) > 1500
+        path = _the_incident(tmp_path, result=message)
+        words = planning_escalation.final_message(path)
+        assert words == message
+        note = planning_escalation.escalation_comment(CARD, None,
+                                                      last_words=words)
+        assert f"> {plain}" in note
+        assert "standards/card-quality.md" not in note
+        assert leak not in note
+        assert planning_escalation.LAST_WORDS_LEAD in note
+        assert planning_escalation.LAST_WORDS_REST_HELD in note
+        assert planning_escalation.LAST_WORDS_NOT_PLAIN_ENGLISH not in note
+
+    def test_a_paragraph_that_leaks_holds_back_it_and_what_follows(self):
+        """Screened in order: the paragraphs before the first leak are
+        quoted, inside the quote, and nothing from the leak on is shown."""
+        first = "First I read the three reports."
+        second = "Then I waited for the fourth one to come back."
+        leak = "It lives at scripts/reconcile.py and never arrived."
+        after = "So I stopped here."
+        words = "\n\n".join((first, second, leak, after))
+        note = planning_escalation.escalation_comment(CARD, None,
+                                                      last_words=words)
+        assert f"> {first}\n>\n> {second}" in note
+        assert "scripts/reconcile.py" not in note
+        assert after not in note
+        assert planning_escalation.LAST_WORDS_REST_HELD in note
+        assert planning_escalation.LAST_WORDS_NOT_PLAIN_ENGLISH not in note
+
+    def test_a_message_that_leaks_in_its_first_sentence_is_withheld(self):
+        """Nothing plain before the leak: the whole message is held back, as
+        it always was, and no empty quote is posted."""
+        words = "I stopped at scripts/reconcile.py. The rest was fine."
+        note = planning_escalation.escalation_comment(CARD, None,
+                                                      last_words=words)
+        assert planning_escalation.LAST_WORDS_NOT_PLAIN_ENGLISH in note
+        assert "The rest was fine." not in note
+        assert planning_escalation.LAST_WORDS_REST_HELD not in note
 
 
 class TestTheCliEndToEnd:

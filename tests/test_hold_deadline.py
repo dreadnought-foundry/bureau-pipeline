@@ -393,3 +393,188 @@ class TestSettle:
 
     def test_the_log_tag(self):
         assert hold_deadline.TAG == "hold-deadline:"
+
+
+# ── a Hand-work card that holds Queued work (DRE-9727) ───────────────────────
+#
+# The 72-hour summary has no card, so Alarm Repair skips it. An alarmed
+# Hand-work card that holds Queued work gets an alert of its own, named for its
+# card, so the repair reaches it — and the alert ends when its reason does.
+
+import bureau_read  # noqa: E402
+
+HELD = (("DRE-31", "the first card it holds"), ("DRE-32", "the second card it holds"))
+HOLDS = hold_deadline.HeldQueued("DRE-21", T0, HELD)
+HOLDS_NOTHING = hold_deadline.HeldQueued("DRE-22", T0 + 2 * H, ())
+
+
+def queued_lines(out: str) -> list[str]:
+    return [ln for ln in hold_lines(out)
+            if ln.startswith(f"hold-deadline: {hold_deadline.HOLDS_QUEUED_TAG} ")]
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    """The open-alerts read, stubbed: `install(*kinds)` serves those kinds,
+    `install(exc)` raises it, and `asked` counts the reads."""
+    state = {"asked": 0}
+
+    def install(*kinds):
+        def read():
+            state["asked"] += 1
+            if kinds and isinstance(kinds[0], Exception):
+                raise kinds[0]
+            return {"schema": bureau_read.SCHEMA, "alerts": [
+                {"kind": k, "severity": "WARN", "title": "t", "raised_at": "x",
+                 "card": k.rsplit(":", 1)[-1]} for k in kinds]}
+        monkeypatch.setattr(bureau_read, "open_alerts", read)
+        return state
+    return install
+
+
+def kind(card: str, repo: str = "portico") -> str:
+    return f"pipeline_notice:hand-work-holds-queued:{repo}:{card}"
+
+
+class TestHoldsQueued:
+    def test_one_card_holding_two_raises_its_own_alert(self, door, alerts, capsys):
+        alerts()
+        d = door("raised")
+        outcomes = hold_deadline.settle_holds_queued(
+            "portico", [HOLDS], complete=True)
+        assert outcomes == {"DRE-21": "raised"}
+        [payload] = d.payloads
+        assert payload["action"] == "raise"
+        assert payload["notice"] == "hand-work-holds-queued:portico:DRE-21"
+        assert payload["notice"] == hold_deadline.holds_queued_key("portico", "DRE-21")
+        assert payload["severity"] == "WARN"
+        assert payload["title"] == (
+            "DRE-21 holds 2 Queued card(s) in portico — waiting on a person "
+            "since 2026-10-20 09:00 PT")
+        assert payload["title"] == hold_deadline.HOLDS_QUEUED_TITLE.format(
+            card="DRE-21", n=2, repo="portico", since="2026-10-20 09:00 PT")
+        assert hold_deadline.holds_queued_count(payload["title"]) == 2
+        assert "DRE-31 — the first card it holds" in payload["body"]
+        assert "DRE-32 — the second card it holds" in payload["body"]
+        assert hold_deadline.HOLDS_SHORT_LINE not in payload["body"]
+
+    def test_the_raise_is_handed_no_fallback(self, monkeypatch, alerts):
+        alerts()
+        calls = []
+        monkeypatch.setattr(pipeline_notice, "raise_notice",
+                            lambda key, **kw: calls.append((key, kw)) or "raised")
+        hold_deadline.settle_holds_queued("portico", [HOLDS], complete=True)
+        [(key, kw)] = calls
+        assert key == "hand-work-holds-queued:portico:DRE-21"
+        assert kw.get("fallback") is None
+        assert kw["severity"] == "WARN"
+
+    def test_a_card_that_holds_nothing_raises_no_alert(self, door, alerts):
+        alerts()
+        d = door()
+        outcomes = hold_deadline.settle_holds_queued(
+            "portico", [HOLDS_NOTHING], complete=True)
+        assert outcomes == {}
+        assert [p for p in d.payloads if p["action"] == "raise"] == []
+
+    def test_the_count_is_read_back_out_of_a_title(self):
+        title = hold_deadline.HOLDS_QUEUED_TITLE.format(
+            card="DRE-5", n=17, repo="agent-bureau", since="2026-12-01 08:00 PT")
+        assert hold_deadline.holds_queued_count(title) == 17
+        for other in ("1 hand-work-overdue hold(s) past their due date in portico",
+                      "", None, "DRE-5 holds many Queued card(s) in x — waiting on "
+                      "a person since then"):
+            assert hold_deadline.holds_queued_count(other) is None
+
+    def test_relations_not_read_to_the_end_say_the_count_may_be_short(
+            self, door, alerts):
+        alerts()
+        d = door("raised")
+        hold_deadline.settle_holds_queued("portico", [HOLDS], complete=True,
+                                          short=True)
+        [payload] = d.payloads
+        assert payload["body"].splitlines()[-1] == hold_deadline.HOLDS_SHORT_LINE
+
+    def test_a_complete_read_resolves_each_alert_whose_reason_ended(
+            self, door, alerts, capsys):
+        """DRE-22 holds nothing any more, DRE-23 left Hand-work; DRE-21 still
+        holds two, and another repo's alert is that repo's sweep's."""
+        state = alerts(kind("DRE-21"), kind("DRE-22"), kind("DRE-23"),
+                       kind("DRE-24", "atlas"),
+                       "pipeline_notice:hold-late:portico:hand-work-overdue")
+        d = door()
+        hold_deadline.settle_holds_queued("portico", [HOLDS, HOLDS_NOTHING],
+                                          complete=True)
+        assert state["asked"] == 1
+        assert [p["notice"] for p in d.payloads if p["action"] == "resolve"] == [
+            "hand-work-holds-queued:portico:DRE-22",
+            "hand-work-holds-queued:portico:DRE-23"]
+        assert [p["notice"] for p in d.payloads if p["action"] == "raise"] == [
+            "hand-work-holds-queued:portico:DRE-21"]
+        assert queued_lines(capsys.readouterr().out) == [
+            "hold-deadline: hand-work-holds-queued repo=portico queued=read "
+            "alerts=DRE-21:2 complete=yes resolved=DRE-22,DRE-23"]
+
+    @pytest.mark.parametrize("short", [False, True], ids=["unjudged", "relations-short"])
+    def test_a_short_read_resolves_nothing(self, door, alerts, short, capsys):
+        state = alerts(kind("DRE-22"), kind("DRE-23"))
+        d = door()
+        hold_deadline.settle_holds_queued("portico", [HOLDS, HOLDS_NOTHING],
+                                          complete=short, short=short)
+        assert state["asked"] == 0
+        assert [p["action"] for p in d.payloads] == ["raise"]
+        assert queued_lines(capsys.readouterr().out) == [
+            "hold-deadline: hand-work-holds-queued repo=portico queued=read "
+            "alerts=DRE-21:2 complete=no resolved=none"]
+
+    def test_unreadable_open_alerts_resolve_nothing(self, door, alerts, capsys):
+        state = alerts(bureau_read.ReadUnknown("unavailable", "the door is down"))
+        d = door()
+        outcomes = hold_deadline.settle_holds_queued(
+            "portico", [HOLDS, HOLDS_NOTHING], complete=True)
+        assert state["asked"] == 1
+        assert outcomes == {"DRE-21": "raised"}
+        assert [p["action"] for p in d.payloads] == ["raise"]
+
+    def test_an_unread_queued_lane_calls_no_door_and_asks_nothing(
+            self, door, alerts, monkeypatch, capsys):
+        state = alerts(kind("DRE-22"))
+        d = door()
+        for name in ("raise_notice", "resolve_notice"):
+            monkeypatch.setattr(pipeline_notice, name,
+                                lambda *a, **k: pytest.fail("the door was called"))
+        outcomes = hold_deadline.settle_holds_queued("portico", None, complete=True)
+        assert outcomes == {}
+        assert state["asked"] == 0
+        assert d.payloads == []
+        assert queued_lines(capsys.readouterr().out) == [
+            "hold-deadline: hand-work-holds-queued repo=portico queued=unread "
+            "alerts=none complete=no resolved=none"]
+
+    def test_most_held_first_in_the_line(self, door, alerts, capsys):
+        alerts()
+        door()
+        one = hold_deadline.HeldQueued("DRE-25", T0, (("DRE-41", "x"),))
+        hold_deadline.settle_holds_queued("portico", [one, HOLDS], complete=True)
+        [line] = queued_lines(capsys.readouterr().out)
+        assert " alerts=DRE-21:2,DRE-25:1 " in line
+
+    def test_a_door_that_throws_never_throws_out(self, monkeypatch, alerts, capsys):
+        alerts(kind("DRE-22"))
+
+        def boom(*a, **k):
+            raise RuntimeError("the client itself broke")
+        monkeypatch.setattr(pipeline_notice, "raise_notice", boom)
+        monkeypatch.setattr(pipeline_notice, "resolve_notice", boom)
+        outcomes = hold_deadline.settle_holds_queued(
+            "portico", [HOLDS, HOLDS_NOTHING], complete=True)
+        assert outcomes == {"DRE-21": "lost"}
+        assert len(queued_lines(capsys.readouterr().out)) == 1
+
+    def test_a_refused_resolve_is_not_counted_resolved(self, door, alerts, capsys):
+        alerts(kind("DRE-22"))
+        door(pipeline_notice.DoorMissed("http-503", "down"))
+        hold_deadline.settle_holds_queued("portico", [HOLDS_NOTHING], complete=True)
+        assert queued_lines(capsys.readouterr().out) == [
+            "hold-deadline: hand-work-holds-queued repo=portico queued=read "
+            "alerts=none complete=yes resolved=none"]
