@@ -62,9 +62,10 @@ set -e
 #      that left no PR and no blocker note), infra (a run warning, the card
 #      left where it is)
 #      or defer (a receipt only, for a cancelled run). An api_death asks
-#      `vendor_wait.py kind` first: `rotation` or `vendor-transient` passes
-#      `--wait-kind <kind> --run-id`, and `decide` answers limit, one marker
-#      and no move; any other answer passes `--is-error` and `--error-model`.
+#      `vendor_wait.py kind` first: `rotation`, `vendor-transient` or
+#      `sign-in` passes `--wait-kind <kind> --run-id`, and `decide` answers
+#      limit, one marker and no move; any other answer passes `--is-error`
+#      and `--error-model`.
 # 5. A turn-cap death that an escalation, a blocker, a rescue delivery or
 #    the unreadable receipt took still gets its tagged receipt from
 #    `dead_run.py turn-noted`, so the turn-cap count sees it.
@@ -283,6 +284,14 @@ set -e
 #   waits in a row reads. It waited on DRE-7805: the build still ends red, and
 #   the medic had to read the marker as a wait before this switch could turn
 #   on.
+# 2026-12-01, DRE-9347. An expired or refused Claude sign-in is the fleet's
+#   fault, not the card's: DRE-9331's first three builds died on one on
+#   2026-11-30 and the third parked it. The reader's `sign-in` passes
+#   `--wait-kind sign-in` like the other two, and DRE-7801's cap bounds it.
+#   Only this script asks the reader, so only a build's sign-in death waits;
+#   a fix run's keeps `fix_dead_run`'s handling. It waited on DRE-9341 and
+#   DRE-9415: the sweep's sign-in hold and the build guard's refusal keep a
+#   waited card from being built again into the same refused sign-in.
 # The agent's three notes sit where the prompt tells it to write them, /tmp.
 # AGENT_NOTES_DIR moves them, and only a test sets it (DRE-6961).
 NOTES_DIR="${AGENT_NOTES_DIR:-/tmp}"
@@ -473,11 +482,12 @@ else
     python3 .bureau-pipeline/scripts/linear_ops.py dump-comments "$CARD" \
       > "$COMMENTS_FILE" || ERR_FLAGS=""
     if [ "$DEATH_CLASS" = "api_death" ]; then
-      # Our renewal's 401 or the vendor's moment is a wait, not a strike;
-      # any other word, or a call that fails, is today's call (DRE-7802).
+      # Our renewal's 401, the vendor's moment or the fleet's refused
+      # sign-in (DRE-9347) is a wait, not a strike; any other word, or a
+      # call that fails, is today's call (DRE-7802).
       WAIT_KIND=$(python3 .bureau-pipeline/scripts/vendor_wait.py kind "$EXEC_FILE") || WAIT_KIND=none
       case "$WAIT_KIND" in
-        rotation|vendor-transient) ERR_FLAGS="$ERR_FLAGS --wait-kind $WAIT_KIND --run-id ${RUN_ID:-unknown}" ;;
+        rotation|vendor-transient|sign-in) ERR_FLAGS="$ERR_FLAGS --wait-kind $WAIT_KIND --run-id ${RUN_ID:-unknown}" ;;
         *) ERR_FLAGS="$ERR_FLAGS --is-error --error-model $MODEL_USED" ;;
       esac
     fi
