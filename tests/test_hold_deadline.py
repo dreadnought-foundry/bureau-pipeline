@@ -441,7 +441,7 @@ class TestHoldsQueued:
         alerts()
         d = door("raised")
         outcomes = hold_deadline.settle_holds_queued(
-            "portico", [HOLDS], complete=True, now=NOW)
+            "portico", [HOLDS], complete=True)
         assert outcomes == {"DRE-21": "raised"}
         [payload] = d.payloads
         assert payload["action"] == "raise"
@@ -463,7 +463,7 @@ class TestHoldsQueued:
         calls = []
         monkeypatch.setattr(pipeline_notice, "raise_notice",
                             lambda key, **kw: calls.append((key, kw)) or "raised")
-        hold_deadline.settle_holds_queued("portico", [HOLDS], complete=True, now=NOW)
+        hold_deadline.settle_holds_queued("portico", [HOLDS], complete=True)
         [(key, kw)] = calls
         assert key == "hand-work-holds-queued:portico:DRE-21"
         assert kw.get("fallback") is None
@@ -473,7 +473,7 @@ class TestHoldsQueued:
         alerts()
         d = door()
         outcomes = hold_deadline.settle_holds_queued(
-            "portico", [HOLDS_NOTHING], complete=True, now=NOW)
+            "portico", [HOLDS_NOTHING], complete=True)
         assert outcomes == {}
         assert [p for p in d.payloads if p["action"] == "raise"] == []
 
@@ -491,7 +491,7 @@ class TestHoldsQueued:
         alerts()
         d = door("raised")
         hold_deadline.settle_holds_queued("portico", [HOLDS], complete=True,
-                                          short=True, now=NOW)
+                                          short=True)
         [payload] = d.payloads
         assert payload["body"].splitlines()[-1] == hold_deadline.HOLDS_SHORT_LINE
 
@@ -504,7 +504,7 @@ class TestHoldsQueued:
                        "pipeline_notice:hold-late:portico:hand-work-overdue")
         d = door()
         hold_deadline.settle_holds_queued("portico", [HOLDS, HOLDS_NOTHING],
-                                          complete=True, now=NOW)
+                                          complete=True)
         assert state["asked"] == 1
         assert [p["notice"] for p in d.payloads if p["action"] == "resolve"] == [
             "hand-work-holds-queued:portico:DRE-22",
@@ -520,7 +520,7 @@ class TestHoldsQueued:
         state = alerts(kind("DRE-22"), kind("DRE-23"))
         d = door()
         hold_deadline.settle_holds_queued("portico", [HOLDS, HOLDS_NOTHING],
-                                          complete=short, short=short, now=NOW)
+                                          complete=short, short=short)
         assert state["asked"] == 0
         assert [p["action"] for p in d.payloads] == ["raise"]
         assert queued_lines(capsys.readouterr().out) == [
@@ -531,7 +531,7 @@ class TestHoldsQueued:
         state = alerts(bureau_read.ReadUnknown("unavailable", "the door is down"))
         d = door()
         outcomes = hold_deadline.settle_holds_queued(
-            "portico", [HOLDS, HOLDS_NOTHING], complete=True, now=NOW)
+            "portico", [HOLDS, HOLDS_NOTHING], complete=True)
         assert state["asked"] == 1
         assert outcomes == {"DRE-21": "raised"}
         assert [p["action"] for p in d.payloads] == ["raise"]
@@ -543,7 +543,7 @@ class TestHoldsQueued:
         for name in ("raise_notice", "resolve_notice"):
             monkeypatch.setattr(pipeline_notice, name,
                                 lambda *a, **k: pytest.fail("the door was called"))
-        outcomes = hold_deadline.settle_holds_queued("portico", None, complete=True, now=NOW)
+        outcomes = hold_deadline.settle_holds_queued("portico", None, complete=True)
         assert outcomes == {}
         assert state["asked"] == 0
         assert d.payloads == []
@@ -555,7 +555,7 @@ class TestHoldsQueued:
         alerts()
         door()
         one = hold_deadline.HeldQueued("DRE-25", T0, (("DRE-41", "x"),))
-        hold_deadline.settle_holds_queued("portico", [one, HOLDS], complete=True, now=NOW)
+        hold_deadline.settle_holds_queued("portico", [one, HOLDS], complete=True)
         [line] = queued_lines(capsys.readouterr().out)
         assert " alerts=DRE-21:2,DRE-25:1 " in line
 
@@ -567,6 +567,14 @@ class TestHoldsQueued:
         monkeypatch.setattr(pipeline_notice, "raise_notice", boom)
         monkeypatch.setattr(pipeline_notice, "resolve_notice", boom)
         outcomes = hold_deadline.settle_holds_queued(
-            "portico", [HOLDS, HOLDS_NOTHING], complete=True, now=NOW)
+            "portico", [HOLDS, HOLDS_NOTHING], complete=True)
         assert outcomes == {"DRE-21": "lost"}
         assert len(queued_lines(capsys.readouterr().out)) == 1
+
+    def test_a_refused_resolve_is_not_counted_resolved(self, door, alerts, capsys):
+        alerts(kind("DRE-22"))
+        door(pipeline_notice.DoorMissed("http-503", "down"))
+        hold_deadline.settle_holds_queued("portico", [HOLDS_NOTHING], complete=True)
+        assert queued_lines(capsys.readouterr().out) == [
+            "hold-deadline: hand-work-holds-queued repo=portico queued=read "
+            "alerts=none complete=yes resolved=none"]

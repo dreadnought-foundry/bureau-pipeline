@@ -2012,6 +2012,14 @@ _returned_epics: set[str] = set()
 # is not the same fact as a lane with nothing in it. Reset with the board.
 _queued_cards: list[dict] | None = None
 
+# What `flag_stranded` judged of this repo's Hand-work cards this pass — its
+# `judged` list and its `hand_work` map — for the settle `main` runs after
+# promotion, beside `alarm_held_proofs`, so the settle can read the Queued
+# lane off promotion's read (DRE-9727). None when `flag_stranded` did not
+# judge this pass: skipped off the rail, a held board, or an idle pass. Reset
+# with the board.
+_hand_work_judged: tuple[list, dict] | None = None
+
 # The loops across the epic gate and the card gate the promotion pass found
 # (DRE-3539) — what `cycles_line()` counts for the full sweep's summary.
 # Replaced by each pass, reset with the sweep's board.
@@ -2205,12 +2213,14 @@ def reset_sweep_cards() -> None:
     strict gate released (DRE-7831) and waiting epics (DRE-6653), the loops
     the promotion pass found (DRE-3539), its workflows listing
     (DRE-4378), its in-flight build runs (DRE-4830), its Queued read
-    (DRE-7965) and its plan runs (DRE-8815). Called once at the top of main()."""
-    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards
+    (DRE-7965), what the watchdog judged in Hand-work (DRE-9727) and its plan
+    runs (DRE-8815). Called once at the top of main()."""
+    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards, _hand_work_judged
     global _build_runs, _build_runs_unreadable, _build_runs_listed, _linear_lane_cards
     global _plan_runs, _plan_runs_unreadable
     _swept_cards = None
     _queued_cards = None
+    _hand_work_judged = None
     _linear_lane_cards = None
     _fleet_lane_cards.clear()
     _fleet_hold.clear()
@@ -3581,16 +3591,23 @@ def flag_stranded() -> set[str]:
     `_hand_work_age` reads it — is `due_hours` old. A `PROOF:` card that
     `_proof_wait_clock` gives a clock is left out, late or not: it is judged
     on the proof-waiting clock only, by `alarm_held_proofs`, so it is never
-    listed twice. After the loop `settle` is called once with the late ones:
-    `complete` is false when a card was not judged — an unreadable entry, an
-    alarm that could not be posted, a `PROOF:` card past the limit whose
-    proof run could not be read — or when `_proof_wait_clock` answered
-    `read=False` or raised for a `PROOF:` card it asked about. A card `held`
-    stands the sweep down for is skipped before it is judged, on purpose: it
-    is already in a person's queue, so it is neither listed nor unjudged. An
-    idle pass calls `settle` not at all, and a held board never reaches it
-    (`BoardHeld`).
+    listed twice. `settle` is called once with the late ones, by
+    `_settle_hand_work`: `complete` is false when a card was not judged — an
+    unreadable entry, an alarm that could not be posted, a `PROOF:` card past
+    the limit whose proof run could not be read — or when `_proof_wait_clock`
+    answered `read=False` or raised for a `PROOF:` card it asked about. A card
+    `held` stands the sweep down for is skipped before it is judged, on
+    purpose: it is already in a person's queue, so it is neither listed nor
+    unjudged.
+
+    This loop judges; it no longer settles (DRE-9727). What it judged is kept
+    in `_hand_work_judged`, and `main` hands it to `_settle_hand_work` in its
+    own phase AFTER `promote_ready`, the one read of the Queued lane, so the
+    settle can count the Queued cards each alarmed card holds. An idle pass
+    keeps nothing, so nothing is settled, and a held board never reaches the
+    end of this loop (`BoardHeld`).
     """
+    global _hand_work_judged
     flagged: set[str] = set()
     live: frozenset[str] | None = None
     live_fetched = False  # one canonical-snapshot read per sweep, and only if needed
@@ -3801,24 +3818,56 @@ def flag_stranded() -> set[str]:
         flagged.add(ident)
         print(f"watchdog: {ident} in {state} flagged ({'no-run' if routable else 'no-route'})")
     if not _idle_pass:
-        _settle_hand_work(judged, hand_work)
+        _hand_work_judged = (judged, hand_work)
     return flagged | flag_stalled_planning()
 
 
+def _holds_queued(ident: str, queued: list[dict]) -> tuple[tuple[str, str], ...]:
+    """`(identifier, title)` of each card in `queued` that names `ident` among
+    its unmet blockers, by card number (DRE-9727)."""
+    held = [c for c in queued if ident in prose_blockers.relation_blockers(c)]
+    held.sort(key=lambda c: int(c["identifier"].split("-")[1]))
+    return tuple((c["identifier"], c.get("title") or "") for c in held)
+
+
 def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
-                      cards: dict[str, dict]) -> None:
-    """`flag_stranded`'s one `hand-work-overdue` settle, off what
-    `_hand_work_age` judged (DRE-7965; the rule is in `flag_stranded`'s
-    docstring). `cards` maps each judged identifier to its card."""
+                      cards: dict[str, dict], queued: list[dict] | None) -> None:
+    """The `hand-work-overdue` settle, off what `flag_stranded`'s loop judged
+    through `_hand_work_age` (DRE-7965; the late rule is in `flag_stranded`'s
+    docstring). `cards` maps each judged identifier to its card. `main` calls
+    it after `promote_ready`, on full sweeps only, when `flag_stranded`
+    judged this pass (DRE-9727).
+
+    `queued` is `_queued_cards`, promotion's whole read of the lanes in
+    `QUEUE_LANES`, or None when the lane was not read. No other read of the
+    lane is made. For each alarmed card — past the 24-hour alarm, carrying
+    the alarm for its current entry — the cards it holds are those of
+    `queued` that are in `QUEUE_LANE` (never Backlog), are this repo's
+    (`card_repo`, which filters the team-wide Linear fallback too), and name
+    it among their unmet blockers (`prose_blockers.relation_blockers`). A
+    Queued card whose relations were not read to the end
+    (`prose_blockers.relations_unknown`) is counted on what was read, and the
+    pass is short. `hold_deadline.settle_holds_queued` gives each card that
+    holds one its own alert and resolves the ones whose reason ended on a
+    complete pass; `settle` then lists every late hold without an alert of its
+    own, so no card is named twice.
+
+    With `queued` None the per-card writer is told the lane is unread — it
+    raises, resolves and asks nothing — and `settle` lists every late hold
+    with `complete=False`: the pass cannot tell which hold Queued work."""
     now = datetime.now(UTC)
     late: list[hold_deadline.LateHold] = []
+    alarmed_cards: list[tuple[str, datetime]] = []
     complete = True
     for ident, entered, alarmed in judged:
         started = _moment(entered)
         if started is None:
             complete = False
             continue
-        if alarmed is None or hold_deadline.phase(
+        if alarmed is None:
+            continue
+        alarmed_cards.append((ident, started))
+        if hold_deadline.phase(
                 HAND_WORK_OVERDUE_TAG, started, now) != hold_deadline.LATE:
             continue
         card = cards[ident]
@@ -3835,6 +3884,21 @@ def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
                 continue  # the proof-waiting clock's, or not judged
         late.append(hold_deadline.LateHold(
             ident, started, f"a person, in Hand-work — alarmed {_pt(alarmed)}"))
+    if queued is None:
+        hold_deadline.settle_holds_queued(REPO_SLUG, None, complete=False)
+        hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=False, now=now)
+        return
+    lane = [c for c in queued
+            if (c.get("state") or {}).get("name") == QUEUE_LANE
+            and card_repo(c) == REPO_SLUG]
+    short = any(prose_blockers.relations_unknown(c) for c in lane)
+    outcomes = hold_deadline.settle_holds_queued(
+        REPO_SLUG,
+        [hold_deadline.HeldQueued(ident, started, _holds_queued(ident, lane))
+         for ident, started in alarmed_cards],
+        complete=complete, short=short)
+    own = {ident for ident, outcome in outcomes.items() if outcome != hold_deadline.LOST}
+    late = [h for h in late if h.ident not in own]
     hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=complete, now=now)
 
 
@@ -19540,6 +19604,20 @@ def main(
     except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
         _write_failures.append(f"held-proof alarm: {e}")
         print(f"ERROR: alarm_held_proofs: {e}", file=sys.stderr)
+    # The Hand-work late list and each alarmed card's own alert (DRE-7965,
+    # DRE-9727): off what `flag_stranded` judged above and promotion's Queued
+    # read, `_queued_cards` — which is why it runs AFTER `promote_ready`, the
+    # one read of that lane, and why it sends no Linear request of its own
+    # beyond a `PROOF:` card's paged thread. Not when `flag_stranded` did not
+    # judge this pass (off the rail, a held board) nor on an idle pass; full
+    # sweeps only — the event modes have returned above.
+    if _hand_work_judged is not None:
+        try:
+            with _phase("settle_hand_work"):
+                _settle_hand_work(*_hand_work_judged, _queued_cards)
+        except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
+            _write_failures.append(f"hand-work settle: {e}")
+            print(f"ERROR: _settle_hand_work: {e}", file=sys.stderr)
     # The auto-advance's backstop (DRE-6653): a Backlog epic whose blockers
     # are all terminal goes back to Planning, whoever closed the blocker. Off
     # the promotion phase's Backlog read, so after it; full sweeps only — the

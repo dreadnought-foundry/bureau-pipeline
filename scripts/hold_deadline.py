@@ -43,6 +43,34 @@ door failure, and prints exactly one line under `TAG`:
 A pass whose whole read did not happen does not call `settle` at all. The
 door's own `pipeline-notice:` line is the one a proof reads.
 
+## settle_holds_queued — a Hand-work card's own alert (DRE-9727)
+
+`hold-late:<repo>:hand-work-overdue` has no card, so Alarm Repair skips it.
+An alarmed Hand-work card that holds Queued work gets an alert of its own,
+`hand-work-holds-queued:<repo>:<CARD>` at `WARN`, with NO fallback card: the
+title is `HOLDS_QUEUED_TITLE` filled in, `holds_queued_count` reads its count
+back out, and the body lists the held cards, ending in `HOLDS_SHORT_LINE`
+when some Queued card's relations were not read to the end. Because the kind
+ends in the card, the door serves the alert with that card.
+
+The sweep hands every alarmed card, holding or not, and the writer:
+
+* raises one alert per card that holds a Queued card, every pass, so the
+  console refreshes its count;
+* on a complete read — every Hand-work card judged and every Queued card's
+  relations read to the end — reads `bureau_read.open_alerts()` once and
+  resolves each open alert of this kind in this repo whose card was not
+  raised on this pass: it left Hand-work, or holds nothing any more. A short
+  read resolves nothing and asks nothing; an open-alerts read that fails
+  resolves nothing;
+* handed `None` — the Queued lane was not read on this pass — calls the door
+  not at all and asks nothing.
+
+It returns `{card: outcome}` for each raise, never raises out of a door
+failure, and prints exactly one line under `TAG`, most held first:
+
+    hold-deadline: hand-work-holds-queued repo=<repo> queued=<read|unread> alerts=<card:n,…|none> complete=<yes|no> resolved=<cards|none>
+
 ## check
 
 `python3 scripts/hold_deadline.py check` exits 1 naming each problem: a tag
@@ -57,12 +85,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import bureau_read
 import pipeline_notice
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -85,10 +115,23 @@ LATE = "late"
 UNREAD = "unread"
 #: The outcome when the door could not take the call, as the client names it.
 LOST = "lost"
+#: The door's word for a resolve it could not take, as the client names it.
+RESOLVE_REFUSED = "resolve-refused"
 SEVERITY = "WARN"
 TITLE = "{n} {tag} hold(s) past their due date in {repo}"
 UNREAD_LINE = ("Some holds of this kind could not be read on this pass, "
                "so this list may be short.")
+
+#: A Hand-work card's own alert when it holds Queued work (DRE-9727): its tag,
+#: the one title constant, and the line a short relations read adds.
+HOLDS_QUEUED_TAG = "hand-work-holds-queued"
+HOLDS_QUEUED_TITLE = ("{card} holds {n} Queued card(s) in {repo} — waiting on a "
+                      "person since {since}")
+HOLDS_SHORT_LINE = ("Some Queued cards' relations could not be read to the end on "
+                    "this pass, so this count may be short.")
+#: How the door serves a notice's kind: the key behind this prefix.
+NOTICE_KIND_PREFIX = "pipeline_notice:"
+_CARD_ID = re.compile(r"^DRE-\d+$")
 
 _PT = ZoneInfo("America/Los_Angeles")
 
@@ -234,6 +277,122 @@ def settle(tag: str, repo: str, late: list[LateHold], *, complete: bool,
     print(f"{TAG} {tag} repo={repo} late={len(late)} cards={cards} "
           f"complete={'yes' if complete else 'no'} outcome={outcome}", flush=True)
     return outcome
+
+
+# ── a Hand-work card's own alert (DRE-9727) ────────────────────────────────
+
+
+@dataclass(frozen=True)
+class HeldQueued:
+    """One alarmed Hand-work card: its card, its entry, and the Queued cards
+    of the repo that name it among their unmet blockers, as
+    `(identifier, title)`."""
+
+    ident: str
+    started: datetime
+    held: tuple[tuple[str, str], ...] = ()
+
+
+def holds_queued_key(repo: str, card: str) -> str:
+    return f"{HOLDS_QUEUED_TAG}:{repo}:{card}"
+
+
+def _title_pattern() -> re.Pattern:
+    pattern = re.escape(HOLDS_QUEUED_TITLE)
+    for name, rx in (("card", r"\S+"), ("n", r"\d+"), ("repo", r"\S+"),
+                     ("since", r".+")):
+        pattern = pattern.replace(re.escape("{" + name + "}"), f"(?P<{name}>{rx})")
+    return re.compile(f"^{pattern}$")
+
+
+_HOLDS_QUEUED_TITLE_RE = _title_pattern()
+
+
+def holds_queued_title(hold: HeldQueued, repo: str) -> str:
+    return HOLDS_QUEUED_TITLE.format(card=hold.ident, n=len(hold.held), repo=repo,
+                                     since=_pt(hold.started))
+
+
+def holds_queued_count(title) -> int | None:
+    """The count `HOLDS_QUEUED_TITLE` states, read back out of a title, or
+    None for a title not of that shape."""
+    match = _HOLDS_QUEUED_TITLE_RE.match(title) if isinstance(title, str) else None
+    return int(match["n"]) if match else None
+
+
+def holds_queued_body(hold: HeldQueued, repo: str, *, short: bool) -> str:
+    lines = [f"{hold.ident} has waited on a person in Hand-work since "
+             f"{_pt(hold.started)}, and these Queued card(s) in {repo} name it "
+             "among their unmet blockers:"]
+    lines += [f"{ident} — {title}" for ident, title in hold.held]
+    if short:
+        lines.append(HOLDS_SHORT_LINE)
+    return "\n".join(lines)
+
+
+def _open_cards(repo: str) -> list[str] | None:
+    """The cards of this repo's open alerts of this kind, or None when the
+    open alerts could not be read."""
+    prefix = NOTICE_KIND_PREFIX + holds_queued_key(repo, "")
+    try:
+        answer = bureau_read.open_alerts()
+    except Exception as e:  # noqa: BLE001 — an unread list resolves nothing
+        print(f"{TAG} {HOLDS_QUEUED_TAG} open alerts unreadable — "
+              f"{type(e).__name__}: {e}; nothing resolved", file=sys.stderr, flush=True)
+        return None
+    cards = []
+    for alert in answer.get("alerts") or []:
+        kind = str((alert or {}).get("kind") or "")
+        card = kind[len(prefix):] if kind.startswith(prefix) else ""
+        if _CARD_ID.match(card) and card not in cards:
+            cards.append(card)
+    return cards
+
+
+def settle_holds_queued(repo: str, alarmed: list[HeldQueued] | None, *,
+                        complete: bool, short: bool = False) -> dict[str, str]:
+    """The one writer of `hand-work-holds-queued:<repo>:<CARD>` (the rule is
+    in the module's docstring). `alarmed` is every alarmed Hand-work card, or
+    None when the Queued lane was not read; `complete` false when a Hand-work
+    card went unjudged; `short` when a Queued card's relations were not read
+    to the end. Returns `{card: outcome}` for each raise."""
+    outcomes: dict[str, str] = {}
+    resolved: list[str] = []
+    if alarmed is None:
+        print(f"{TAG} {HOLDS_QUEUED_TAG} repo={repo} queued=unread alerts=none "
+              "complete=no resolved=none", flush=True)
+        return outcomes
+    holding = sorted((h for h in alarmed if h.held),
+                     key=lambda h: (-len(h.held), h.started, h.ident))
+    for hold in holding:
+        key = holds_queued_key(repo, hold.ident)
+        try:
+            outcomes[hold.ident] = pipeline_notice.raise_notice(
+                key, severity=SEVERITY, title=holds_queued_title(hold, repo),
+                body=holds_queued_body(hold, repo, short=short))
+        except Exception as e:  # noqa: BLE001 — a door failure never stops a sweep
+            print(f"{TAG} the door call for {key} failed — {type(e).__name__}: {e}",
+                  file=sys.stderr, flush=True)
+            outcomes[hold.ident] = LOST
+    whole = complete and not short
+    if whole:
+        for card in _open_cards(repo) or ():
+            if card in outcomes:
+                continue  # still holds Queued work: raised above
+            key = holds_queued_key(repo, card)
+            try:
+                outcome = pipeline_notice.resolve_notice(key)
+            except Exception as e:  # noqa: BLE001 — a door failure never stops a sweep
+                print(f"{TAG} the door call for {key} failed — {type(e).__name__}: {e}",
+                      file=sys.stderr, flush=True)
+                continue
+            if outcome != RESOLVE_REFUSED:
+                resolved.append(card)
+    named = ",".join(f"{h.ident}:{len(h.held)}" for h in holding) or "none"
+    print(f"{TAG} {HOLDS_QUEUED_TAG} repo={repo} queued=read alerts={named} "
+          f"complete={'yes' if whole else 'no'} resolved={','.join(resolved) or 'none'}",
+          flush=True)
+    return outcomes
 
 
 # ── check ───────────────────────────────────────────────────────────────────

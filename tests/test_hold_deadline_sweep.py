@@ -228,6 +228,12 @@ def _deadline_lines(capsys) -> list[str]:
             if ln.startswith(hold_deadline.TAG)]
 
 
+def _late_lines(lines: list[str]) -> list[str]:
+    """`settle`'s lines alone, without the per-card writer's (DRE-9727)."""
+    return [ln for ln in lines
+            if not ln.startswith(f"{hold_deadline.TAG} {hold_deadline.HOLDS_QUEUED_TAG} ")]
+
+
 def _held_pass(cards, capsys, **kw):
     """`alarm_held_proofs` over `cards`, the way `main` hands it `mine`."""
     board_read = kw.pop("board_read", True)
@@ -535,7 +541,7 @@ class TestHandWorkOverdue:
             got = _stranded_pass(cards, capsys)
         settle.assert_called_once()
         assert _listed(got, HAND_TAG) == ["DRE-7202", "DRE-7201"]
-        assert got.lines == [
+        assert _late_lines(got.lines) == [
             "hold-deadline: hand-work-overdue repo=portico late=2 "
             "cards=DRE-7202,DRE-7201 complete=yes outcome=raised"]
 
@@ -647,7 +653,7 @@ class TestNeverListedTwice:
         got = self._both(self._proof_in_hand_work(80.0), capsys, order)
         assert _listed(got, PROOF_TAG) == ["DRE-7301"]
         assert _listed(got, HAND_TAG) == []
-        assert len(got.lines) == 2
+        assert len(_late_lines(got.lines)) == 2
 
     @pytest.mark.parametrize("order", [("flag_stranded", "alarm_held_proofs"),
                                        ("alarm_held_proofs", "flag_stranded")])
@@ -713,7 +719,7 @@ class TestTheSweep:
         settle = self._pass(monkeypatch)
         assert sorted(c.args[0] for c in settle.call_args_list) == [HAND_TAG, PROOF_TAG]
         assert all(c.kwargs["complete"] is True for c in settle.call_args_list)
-        lines = _deadline_lines(capsys)
+        lines = _late_lines(_deadline_lines(capsys))
         assert len(lines) == 2
 
     def test_a_proof_card_in_hand_work_is_read_by_the_proof_waiting_list(
