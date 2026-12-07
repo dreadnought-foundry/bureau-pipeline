@@ -52,7 +52,7 @@ import bureau_read_fakes  # noqa: E402
 import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
-from epic_record_fakes import epic_records_off_the_door  # noqa: E402
+from epic_record_fakes import DOOR_ENVS, epic_records_off_the_door  # noqa: E402
 
 AT = "2026-09-12T08:00:00.000Z"
 
@@ -185,10 +185,14 @@ class FakeLinear:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_pass():
+def _fresh_pass(monkeypatch):
     """The record is a PASS cache: in production one process is one sweep, in a
     test session one process is hundreds. (`tests/conftest.py` resets it around
-    every test too; this says so where the reader is.)"""
+    every test too; this says so where the reader is.) And the door is off
+    unless a test turns it on: a runner that carries `BUREAU_READ=on` and a
+    real console's address must not reach that console from here."""
+    for name in DOOR_ENVS:
+        monkeypatch.delenv(name, raising=False)
     reconcile.reset_sweep_cards()
     yield
     reconcile.reset_sweep_cards()
