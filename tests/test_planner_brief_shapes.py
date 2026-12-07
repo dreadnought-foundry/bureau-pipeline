@@ -448,11 +448,67 @@ class TestTheFirstHalfStatesEachRuleOnce:
                     first_half.append(run.line())
         assert not first_half, "\n".join(first_half)
 
-    def test_every_first_half_never_line_has_a_record(self):
+    def test_the_fixture_holds_29_unique_records(self):
         # tests/fixtures/planner-never-rules/brief-part-1.json holds the 29
         # first-half lines outside the classification section that said
         # `never` at 74ee2b8; tests/test_planner_never_rules.py holds each.
+        # This counts the fixture; it does not re-derive the 29 from the brief.
         records = json.loads((ROOT / "tests" / "fixtures" / "planner-never-rules"
                               / "brief-part-1.json").read_text(encoding="utf-8"))
         assert len(records) == 29
         assert len({r["rule"] for r in records}) == 29
+
+
+# --------------------------------------------------------------------------- #
+# DRE-9684 review — what a citation or a shortened rule must still carry      #
+# --------------------------------------------------------------------------- #
+
+LIFECYCLE_SECTION = "Lifecycle — build by default; escalate by exception (DRE-1655)"
+ENGINEERING = ROOT / "standards" / "engineering.md"
+
+
+def _standard_section(text: str, heading: str) -> str:
+    start = text.index(f"## {heading}")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+class TestTheFirstHalfCitesWhatTheSectionStates:
+    def test_every_lane_the_lifecycle_citation_names_is_in_that_section(self):
+        # A citation that sends the planner to a section which does not state
+        # the thing it was sent for is a dropped rule with a pointer on it.
+        brief = _flat(_brief())
+        match = re.search(
+            r"What ([^.]*?) mean is in `standards/card-quality\.md`, "
+            + re.escape(f"`{LIFECYCLE_SECTION}`"), brief)
+        assert match, "the brief no longer cites the lifecycle section for the lanes"
+        section = _flat(_standard_section(_read(CARD_QUALITY), LIFECYCLE_SECTION))
+        lanes = re.findall(r"`([^`]+)`", match.group(1))
+        assert lanes
+        missing = [lane for lane in lanes if lane not in section]
+        assert not missing, (
+            f"card-quality.md's {LIFECYCLE_SECTION!r} does not state {missing}"
+        )
+
+    def test_the_blocker_reason_rule_keeps_the_ledger_case_the_gate_enforces(self):
+        # scripts/plan_blocker_footprint.py admits an edge between cards that
+        # share only a declared ledger, lines apart, on a reason alone.
+        plan = _flat(_section(_brief(), "execution plan"))
+        start = plan.index("A blocker between disjoint footprints")
+        rule = plan[start: plan.index("4. **Restructuring", start)]
+        assert "config/ledger-files.json" in rule, rule
+        assert "three words or more" in rule, rule
+        owner = "Don't fight over shared files"
+        assert f"`standards/engineering.md`, `{owner}`" in rule, rule
+        assert "config/ledger-files.json" in _standard_section(
+            _read(ENGINEERING), owner)
+
+    def test_the_operator_only_rule_has_a_heading_of_its_own(self):
+        bullets = [ln for ln in _brief().splitlines()
+                   if ln.startswith("- **The operator-only set is exactly what "
+                                    "the `OPERATOR` verdict names**")]
+        assert len(bullets) == 1, bullets
+
+    def test_the_rewritten_text_is_american_english(self):
+        for path in (BRIEF, ADR):
+            assert "labelled" not in _read(path), path.name
