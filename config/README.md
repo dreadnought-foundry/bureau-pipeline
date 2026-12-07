@@ -1041,8 +1041,10 @@ the level is written down rather than left to a default that may move.
 A model that is **not named here gets no `--effort` argument at all**, which is
 what keeps an adoption of one model's level from moving another model's spend.
 The level travels with the model actually CHOSEN: `select --effort-file <path>`
-writes the chosen rung's level (empty when it declares none), so a run that
-*fell* to a lower rung gets that rung's answer, never the top of the ladder's.
+writes the chosen rung's level for that agent (empty when the rung declares
+none; which level, the agent's group decides — "The level per group" below), so
+a run that *fell* to a lower rung gets that rung's answer, never the top of the
+ladder's.
 `model_fallback.py effort <model>` answers the same question by id, for the one
 step whose model arrives as an input rather than off a ladder (the trial run).
 
@@ -1069,9 +1071,15 @@ run's level moved when it landed.
 line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
 source being `held`, `agent`, `group`, `model` or `none`. Validation refuses a
 level outside the CLI's set, a group or an agent the defaults in the code do
-not name, an `effort_held` missing any of the four held roles, and a held role
-in `effort_agents`. A file that declares none of the three still validates:
-it reads as declaring nothing, with the four held roles held.
+not name (in `effort_held` as in `effort_agents`), an `effort_held` missing any
+of the four held roles, and a held role in `effort_agents`. A file that
+declares none of the three still validates: it reads as declaring nothing, with
+the four held roles held.
+
+`effort_groups` names only the groups the defaults in the code name, so a group
+added from the console (DRE-6834) cannot be given a level here: an agent the
+home places in it takes `effort[model]`, the model's own level, unless it is
+held or has an `effort_agents` entry.
 
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;

@@ -274,8 +274,9 @@ review_separation:
 # It is DATA here: one place a human edits, one reader
 # (`model_fallback.effort_for`), and every workflow step that chooses a model
 # emits the argument for the model it actually chose. A run that FELL to
-# another model gets that model's level — Opus 5's, which is to say none,
-# because Opus 5 already defaults to `high`.
+# another model gets its level on THAT model — none for Opus 5, which has no
+# entry because it already defaults to `high`; for a model with an entry, the
+# level the per-group blocks below give that run (DRE-9756).
 #
 # Claude Sonnet 5.5 (DRE-5116) is declared at `high` too. That is the level the
 # fleet runs Sonnet 5 at — Sonnet 5 has no entry because its default IS `high`

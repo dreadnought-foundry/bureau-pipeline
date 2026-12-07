@@ -1066,7 +1066,8 @@ def _effort_scope_errors(cfg: Mapping) -> list[str]:
 
     Each block is judged on the defaults in the code: a group of
     `effort_groups` must be one of their groups, an agent of `effort_agents`
-    one of their agents. Every level is one of `EFFORT_LEVELS`. `effort_held`
+    one of their agents, and so must every entry of `effort_held`. Every level
+    is one of `EFFORT_LEVELS`. `effort_held`
     names all of `EFFORT_HELD_ROLES`, and `effort_agents` names none of them —
     a held role's level is `high` and is said in one place. An ABSENT block is
     tolerated: it declares nothing, and an absent `effort_held` holds
@@ -1112,9 +1113,15 @@ def _effort_scope_errors(cfg: Mapping) -> list[str]:
         errors.append(f"effort_held: must be a list of agent names, got "
                       f"{type(held).__name__}")
         return errors
+    agent_names = known["effort_agents"][1]
     for name in held:
         if not isinstance(name, str) or not name:
             errors.append(f"effort_held: {name!r} is not an agent name")
+        elif name not in agent_names:
+            errors.append(
+                f"effort_held.{name}: is not an agent the defaults in the code "
+                f"name (choose one of {sorted(agent_names)})"
+            )
     for role in EFFORT_HELD_ROLES:
         if role not in held:
             errors.append(
@@ -1494,7 +1501,8 @@ AGENT_KINDS: dict[str, str] = {
 # proposed for the advisory ladder by a human) or `none`. Never `workhorse`.
 DISCOVERY: dict = CONFIG["discovery"]
 
-# model id → the effort level every run on it asks for (DRE-4836). Read by
+# model id → its effort level (DRE-4836): the fallback a run on it asks for
+# when no held role, agent or group entry answers first (DRE-9756). Read by
 # `effort_for`; a model absent from it runs with no `--effort` argument.
 EFFORT: dict[str, str] = CONFIG["effort"]
 
