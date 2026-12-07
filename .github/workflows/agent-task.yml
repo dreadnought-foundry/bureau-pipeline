@@ -1468,14 +1468,60 @@ jobs:
       # `always()`: a retry follows a failed attempt, which `always()` is for,
       # and a continuation follows a successful one, so the only run its
       # status check must still stop is a cancelled one.
+      #
+      # A FRESH CREDENTIAL (DRE-3043). A decision and a continuation follow a
+      # whole agent session, the part of the job most likely to have passed
+      # the hour GitHub gives the worker token minted at the top of it — and
+      # with that token a continuation could commit but never push or open
+      # the pull request it exists to open, while a decision's pull request
+      # read would come back `unreadable` and switch the continuation off on
+      # exactly the long runs it is for. So each continuation is handed its
+      # own `github_token`, minted from the same pool slot (the explicit
+      # per-N map again) immediately before it and only when it runs. That
+      # input is the session's one write credential — the token `git push`
+      # and `gh pr create` spend (the engineer brief's "Push before the
+      # credential expires"); the vendor action rewrites git's `origin` with
+      # it (groomer.yml relies on the same). And each decision reads
+      # on a mint of its own, `continue-on-error` and falling back to the
+      # worker token, so a refused mint leaves the decision as it was. The
+      # session's read-only GH_READ_TOKEN is not re-minted: its reads are
+      # the read door's (BUREAU_READ_TOKEN_BROKER), which mints per call.
+      #
+      # THE COST. A continuation is a whole further session on the same
+      # runner, so an early stop can take up to three sessions' model spend
+      # and runner minutes instead of one; two continuations is the only
+      # bound. The job's 120-minute `timeout-minutes` is unchanged: a
+      # continuation cut off by it ends `cancelled`, `Push rescue` and the
+      # result gate are `always()` and get GitHub's cancellation grace window
+      # to run, and the gate reads a cancelled outcome as a slow run, never a
+      # silent death — the same exposure a long attempt 1 has today.
+      # The read token for `early_stop1` (see "A FRESH CREDENTIAL" above).
+      - name: Mint early-stop read token (decision 1)
+        id: early_stop_token1
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       - name: Early-stop decision (after the agent attempts)
         id: early_stop1
         if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
         continue-on-error: true
         env:
           # The pull request read below is the one `Gate on agent result`
-          # makes, on the same token, with the branch resolved its way.
-          GH_TOKEN: ${{ steps.worker.outputs.token }}
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token1.outputs.token || steps.worker.outputs.token }}
           CARD: ${{ github.event.client_payload.identifier }}
           RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
           RESUME_SHA: ${{ steps.resume.outputs.sha }}
@@ -1500,6 +1546,26 @@ jobs:
             --pr "$PR" \
             --keep-as "$RUNNER_TEMP/claude-execution-before-continue1.json" \
             --github-output "$GITHUB_OUTPUT"
+
+      # Continuation 1's own credential, minted at the moment it starts
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated exactly as the
+      # continuation is, and NOT continue-on-error — a model step's mint goes
+      # red at the mint (tests/test_fix_worker_on_the_pool.py).
+      - name: Mint continuation token 1
+        id: continue_token1
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
 
       - name: Implement card (continue 1)
         id: claude_continue1
@@ -1535,7 +1601,9 @@ jobs:
           path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          github_token: ${{ steps.worker.outputs.token }}
+          # DRE-9619: minted just before this step, never the job-start
+          # token — see "A FRESH CREDENTIAL" above.
+          github_token: ${{ steps.continue_token1.outputs.token }}
           # github-actions: reconcile dispatches on the workflow's own
           # GITHUB_TOKEN, so its workflow_dispatch runs initiate as
           # github-actions (DRE-2053).
@@ -1547,14 +1615,34 @@ jobs:
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
           prompt: *build_prompt
 
+      # Minted only when continuation 1 ran: otherwise `early_stop2` reads a
+      # skipped outcome and never needs the pull request read it makes.
+      - name: Mint early-stop read token (decision 2)
+        id: early_stop_token2
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       - name: Early-stop decision (after continuation 1)
         id: early_stop2
         if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
         continue-on-error: true
         env:
           # The pull request read below is the one `Gate on agent result`
-          # makes, on the same token, with the branch resolved its way.
-          GH_TOKEN: ${{ steps.worker.outputs.token }}
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token2.outputs.token || steps.worker.outputs.token }}
           CARD: ${{ github.event.client_payload.identifier }}
           RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
           RESUME_SHA: ${{ steps.resume.outputs.sha }}
@@ -1573,6 +1661,26 @@ jobs:
             --pr "$PR" \
             --keep-as "$RUNNER_TEMP/claude-execution-before-continue2.json" \
             --github-output "$GITHUB_OUTPUT"
+
+      # Continuation 2's own credential, minted at the moment it starts
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated exactly as the
+      # continuation is, and NOT continue-on-error — a model step's mint goes
+      # red at the mint (tests/test_fix_worker_on_the_pool.py).
+      - name: Mint continuation token 2
+        id: continue_token2
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
 
       - name: Implement card (continue 2)
         id: claude_continue2
@@ -1608,7 +1716,9 @@ jobs:
           path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          github_token: ${{ steps.worker.outputs.token }}
+          # DRE-9619: minted just before this step, never the job-start
+          # token — see "A FRESH CREDENTIAL" above.
+          github_token: ${{ steps.continue_token2.outputs.token }}
           # github-actions: reconcile dispatches on the workflow's own
           # GITHUB_TOKEN, so its workflow_dispatch runs initiate as
           # github-actions (DRE-2053).
@@ -1622,14 +1732,33 @@ jobs:
 
       # The last decision: no continuation follows it, so it passes `--final`
       # and only ever says whether the continuations ran out.
+      # Minted only when continuation 2 ran, for `early_stop2`'s reason.
+      - name: Mint early-stop read token (decision 3)
+        id: early_stop_token3
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       - name: Early-stop decision (after continuation 2, the last)
         id: early_stop3
         if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
         continue-on-error: true
         env:
           # The pull request read below is the one `Gate on agent result`
-          # makes, on the same token, with the branch resolved its way.
-          GH_TOKEN: ${{ steps.worker.outputs.token }}
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token3.outputs.token || steps.worker.outputs.token }}
           CARD: ${{ github.event.client_payload.identifier }}
           RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
           RESUME_SHA: ${{ steps.resume.outputs.sha }}
@@ -1885,7 +2014,8 @@ jobs:
       # transcript, scrubbed and put straight into our own store over OIDC —
       # never an Actions artifact and never echoed, because several of the
       # repos these runs happen in are public. The execution file is the
-      # resolved attempt's, exactly as the receipt above reads it.
+      # resolved attempt's, exactly as the receipt above reads it, plus the
+      # records an early-stop continuation kept aside (DRE-9619).
       #
       # `always()` + `continue-on-error`, and `upload_agent_log.py` exits 0 on
       # every path of its own: the runs worth keeping are the ones that died,
@@ -1934,6 +2064,20 @@ jobs:
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \
               --log-file "$EXEC_FILE" $EFFORT_ARG || true
+          # DRE-9619: the records `early_stop1` and `early_stop2` moved aside
+          # before each continuation — the only transcripts of the sessions
+          # that stopped early. Each goes up beside the final one as
+          # `<job>-before-continue<n>`, and the census judges a continued run
+          # by the first (scripts/early_stop_census.py). A run that was not
+          # continued has none, and uploads exactly what it did before.
+          for N in 1 2; do
+            KEPT="${RUNNER_TEMP:-/tmp}/claude-execution-before-continue${N}.json"
+            [ -f "$KEPT" ] || continue
+            python3 .bureau-pipeline/scripts/upload_agent_log.py \
+                --secrets-env-prefix SCRUB_ \
+                --kept-as "before-continue${N}" \
+                --log-file "$KEPT" $EFFORT_ARG || true
+          done
 
       # ---- RE-MINT BEFORE THE PUSH (DRE-3043) ----
       # The token minted at the top of this job is dead by now if the run
@@ -2171,7 +2315,10 @@ jobs:
           # exit and was still unfinished after its 2 continuations. With no
           # pull request on the card after `Push rescue`, the gate fails and
           # the run is the medic's; with one, or an unreadable read, it
-          # changes nothing.
+          # changes nothing. Both flags can be true at once, and then
+          # --work-on-runner wins (DRE-3262, the waiver described above): the
+          # work is committed, its patch is an artifact and its delivery is in
+          # flight, so the run is not the medic's to redo.
           python3 .bureau-pipeline/scripts/check_agent_result.py \
             "$EXEC_FILE" "$BRANCH" "$PR_URL" /tmp/agent-blocker.txt \
             --escalation-file /tmp/agent-escalation.txt \

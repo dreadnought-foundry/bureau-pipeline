@@ -128,7 +128,9 @@ gate is passed `--early-stop-exhausted true`. With no pull request on the card
 after `Push rescue` ran, the gate fails with `EARLY_STOP_EXHAUSTED`, and a
 failed Agent Task run is the medic's. With a pull request, or an unreadable
 read, the flag changes nothing: the work was delivered, or it cannot be said
-that it was not.
+that it was not. Nor with `--work-on-runner true` (DRE-3262): the rescue push
+was refused, the commits are an artifact and the Report step is dispatching
+their delivery, so the run is not one with nothing to show.
 """
 
 from __future__ import annotations
@@ -575,9 +577,12 @@ def failure_reason(
 
     `early_stop_exhausted` (DRE-9619): the last continuation of an early stop
     stopped early too. It fails the run only when the card has no pull
-    request — `pr_exists` is also true for an unreadable read — and is
-    affirmative evidence the agent ran and ended, so the waivers below do not
-    apply to it.
+    request — `pr_exists` is also true for an unreadable read — and the work
+    is not on the runner. It is affirmative evidence the agent ran and ended,
+    so the outcome and branch waivers below do not apply to it; DRE-3262's
+    `work_on_runner` waiver does, because there the work exists and its
+    delivery is already in flight (`rescue-<card>.patch`, then
+    `deliver-rescue`), and failing the run would send the medic to redo it.
     """
     if not ignore_is_error and is_error_death(execution):
         return "execution result has is_error=true"
@@ -588,7 +593,10 @@ def failure_reason(
     # shipped card back to Planning or bury a hand-back the planner needs.
     if handback_note and pr_exists:
         return HANDBACK_CONTRADICTION
-    if early_stop_exhausted and not pr_exists:
+    # Not over DRE-3262's waiver: work committed on the runner that `Push
+    # rescue` could not push is already an artifact whose delivery the Report
+    # step is dispatching — that run did the work, and the medic would redo it.
+    if early_stop_exhausted and not pr_exists and not work_on_runner:
         return EARLY_STOP_EXHAUSTED
     if claude_outcome in ("cancelled", "skipped"):
         return None

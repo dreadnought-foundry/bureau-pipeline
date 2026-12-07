@@ -51,7 +51,11 @@ ONE RECORD PATH. The vendor action writes every attempt's record to the same
 path. On `continue` the record just read is MOVED to `--keep-as`, so a
 continuation that writes no record is never judged on the earlier one. A
 `continue` whose record cannot be moved, or that names no `--keep-as`, is not
-continued: that guarantee is the point of the move.
+continued: that guarantee is the point of the move. The moved record is
+`claude-execution-<KEPT_RECORD_PREFIX><n>.json` (the census's own stem), and
+`Keep the run's working log` uploads it beside the final record, because it is
+the only transcript of the session that stopped early and the census judges a
+continued run by it (`early_stop_census.py`).
 
 FAIL-SOFT. Any error prints one line, writes `continue=false` and
 `exhausted=false`, and exits 0 — a decision that can fail a build is a new way
@@ -70,7 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from check_agent_result import EARLY_STOP_CONTINUATIONS  # noqa: E402
 from claude_rate_limit_retry import resolve_attempts  # noqa: E402
-from early_stop_census import NOTE_FILES, died, took_exit  # noqa: E402
+from early_stop_census import KEPT_RECORD_PREFIX, NOTE_FILES, died, took_exit  # noqa: E402
 
 #: How many continuation steps agent-task.yml carries after the rate-limit
 #: attempts. The gate's failure sentence names the same number.

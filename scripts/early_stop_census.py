@@ -21,6 +21,19 @@ every attempt of a run — the census groups the `execute` logs by `(slug,
 run-id)` and reads only the HIGHEST attempt, the one that decided the run's
 outcome. The earlier attempts count in `logs read` and nowhere else, so `logs
 read` and `Opus 5.5 build runs` differ by more than the exclusions below.
+A CONTINUED RUN IS JUDGED BY THE SESSION THAT STOPPED EARLY (DRE-9619).
+Since DRE-9619 agent-task.yml continues a build that ended its turn with no
+exit, at most twice, and the run's own record is then the LAST session's. The
+early-stopping session's record is kept beside it under the same key plus
+`-<KEPT_RECORD_PREFIX><n>`
+(`<run-id>-<attempt>-execute-before-continue1.json.gz`, then `…2`), uploaded
+by the same step (`upload_agent_log.py --kept-as`). Within the chosen attempt
+the census reads `before-continue1` when it is there — the run's FIRST session —
+and the final record only when it is not. So a run whose continuation opened
+the pull request still counts in `ended with no exit`: the count measures how
+often a build stops early, the thing the prompt half of ADR decision D1 is
+meant to move, and a continuation that rescues the run never hides one. The
+kept records count in `logs read` like any other log.
 All three must hold, cheapest first:
   1. the key's job is `BUILD_JOB` (`execute`), read before any log is opened;
   2. the chosen attempt's `system`/`init` record names a `model` starting with
@@ -142,6 +155,11 @@ NEXT_STEP_PHRASES = (
 )
 
 TAIL_CHARS = 200
+
+#: The stem of a record agent-task.yml keeps before a continuation (DRE-9619):
+#: `early_stop_continue.py` imports it, the workflow moves the record to
+#: `claude-execution-<stem><n>.json`, and the upload names it `<job>-<stem><n>`.
+KEPT_RECORD_PREFIX = "before-continue"
 
 PR_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
 _FILE_TOOLS = ("Write", "Edit", "MultiEdit")
@@ -345,22 +363,26 @@ def count(logs: Path, gh: str = "gh", err=sys.stderr) -> Tally:
     repo_map = load_repo_map()
     tally = Tally()
     dates = []
-    # (slug, run id) -> (attempt, path) of the latest `execute` attempt.
-    latest: dict[tuple[str, str], tuple[int, Path]] = {}
+    # (slug, run id) -> {attempt: path}: the latest `execute` attempt decides
+    # the run, and within it the first session's kept record stands in for
+    # the final one when there is one.
+    records: dict[tuple[str, str], dict[int, Path]] = {}
+    first_session = f"{BUILD_JOB}-{KEPT_RECORD_PREFIX}1"
     for path in sorted(logs.rglob("*.json.gz")):
         key = _KEY_NAME.match(path.name)
         if not key or len(path.parts) < 3:
             continue
         tally.logs_read += 1
         dates.append(path.parts[-2])
-        if key["job"] != BUILD_JOB:
+        if key["job"] not in (BUILD_JOB, first_session):
             continue
-        run = (path.parts[-3], key["run"])
+        attempts = records.setdefault((path.parts[-3], key["run"]), {})
         attempt = int(key["attempt"])
-        if run not in latest or attempt > latest[run][0]:
-            latest[run] = (attempt, path)
+        if key["job"] == first_session or attempt not in attempts:
+            attempts[attempt] = path
+    latest = {run: attempts[max(attempts)] for run, attempts in records.items()}
     rows = []
-    for (slug, run_id), (_, path) in sorted(latest.items()):
+    for (slug, run_id), path in sorted(latest.items()):
         transcript = _read(path)
         if transcript is None:
             print(f"early-stop-census: unreadable log {path}", file=err)
