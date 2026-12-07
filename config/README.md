@@ -263,19 +263,27 @@ mints (see `models.yaml` below).
   `tests/test_operator_rules.py` pins every fixture card the table sends to
   the CEO or to the studio host.
 - **`operator-do.json`** — the steps the operator agent may carry out itself
-  (DRE-8922, epic DRE-8738): a `_readme`; `max_ops` (20, one plan's cap),
+  (DRE-8922, epic DRE-8738; grown by DRE-9719): a `_readme`; `max_ops` (20,
+  one plan's cap), `max_repos` (3, the repositories one plan may name),
   `max_do_per_pass` (3), `max_close_per_pass` (10) and `pr_wait_days` (14);
   `org`, the one organization a plan's repository may open; `never`, the
   agent's own switches and their `_OFF_UNTIL` companions; `never_branches`;
   `scripts`, the one script a `script` op may run and its one argument form;
-  and `kinds` — exactly `variable`, `bot-pr`, `linear-admin` and `script`,
-  each with its `credential` (`GH_TOKEN` or `LINEAR_API_KEY`), its `mint` and
-  its `ops`, each op with `fields` (name to type), `writes` and the argv
-  `command` it becomes. Read only through `scripts/operator_do_ops.py`, whose
-  `load` refuses `deploy`, a kind outside `operator_step_kind.MACHINE_KINDS`,
-  any other credential and a command naming an undeclared field, and whose
-  `check` refuses a plan that names an op not in the file, a second
-  repository, or a target the card's own text does not quote.
+  `workflows`, the workflows a `workflow-dispatch` op may run, each with the
+  `repos` it may run on and a `why`; and `kinds` — exactly `variable`,
+  `bot-pr`, `linear-admin`, `script` and `workflow`, each with its
+  `credential` (`GH_TOKEN`, `LINEAR_API_KEY` or `GH_DISPATCH_TOKEN`), its
+  `mint`, its `grants` (the bureau App permissions its commands need on each
+  repository the plan names) and its `ops`, each op with `fields` (name to
+  type), `writes` and the argv `command` it becomes. Read only through
+  `scripts/operator_do_ops.py`, whose `load` refuses `deploy`, a kind outside
+  `operator_step_kind.MACHINE_KINDS`, any other credential, a kind with no
+  `grants` or a level other than `read` or `write`, and a command naming an
+  undeclared field, and whose `check` refuses a plan that names an op not in
+  the file, more than `max_repos` repositories, or a target the card's own
+  text does not quote. `check(..., row=True)` checks a row as declared: it
+  never classifies the card's text and compares each op with the plan's own
+  `kind`.
 - **`notice-writers.json`** — every writer that files a Linear card
   automatically (DRE-7452): a `_readme`, `found`, then `writers`, one row per
   writer with `id`, `repo` (`bureau-pipeline` or `agent-bureau`), `file`,
