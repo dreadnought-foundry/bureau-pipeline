@@ -128,6 +128,21 @@ true.
   even a run still pending, and otherwise only in the job name
   (`fix_concurrency.JOB_PR_PREFIX`, DRE-2908) — and "unattributed" means
   *could be any pull request*, never *not this one*.
+
+  One bound on that wait (DRE-9773): an unattributed run that is `queued`,
+  whose job list was read and is empty, and that was created more than
+  `stranded_fix.DEAD_QUEUED_RUN_MINUTES` (30) minutes ago is a run GitHub will
+  never start, and the gate passes over it, naming it on its log. GitHub's
+  Actions incident of 2026-12-07 left Agent Fix run 47899844889 exactly so —
+  no job, refusing both cancel calls — and every gate in bureau-pipeline
+  waited on it for two hours until two pull requests were merged by hand.
+  `pending`, `waiting` and `requested` are legitimate waits and are never
+  bounded; a job list that could not be read is unknown and still waits. A
+  run passed over that does start later gets a job and is waited on again,
+  and one that starts after its pull request merged meets the other two
+  halves below. The sweep raises `dead_fix_run:<repo>` at WARN while such a
+  run stands, judged by the same function, so a person knows the fix it
+  carried never ran.
 - **The hook fails OPEN.** It runs on every push of every fix run, and a hook
   that refused on an API blip would break the loop it protects. It announces
   the unproven read rather than swallowing it.

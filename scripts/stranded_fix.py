@@ -58,7 +58,10 @@ visible the symptom is, never whether the finding is true.
 
   * The gate fails CLOSED. An unreadable lane record, or an in-flight run
     GitHub will not attribute, is `wait` — a wait costs one gate wake, and
-    the direction that reads a blip as "no fix run" is the bug itself.
+    the direction that reads a blip as "no fix run" is the bug itself. The
+    one bound (DRE-9773): an unattributed run `queued` past
+    `DEAD_QUEUED_RUN_MINUTES` whose job list was read and is empty is a run
+    GitHub will never start, and is passed over — `dead_queued_minutes`.
   * The hook fails OPEN. It runs on every push of every fix run, and a hook
     that refused on an API blip would break the loop it protects. It
     announces the unproven read rather than swallowing it.
