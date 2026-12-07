@@ -174,6 +174,16 @@ is still a blocker, exactly as it was before this token existed: name the read
 and the empty token in the blocker note, and do not retry it with `GH_TOKEN`.
 It is minted at the top of the job, so the 60-minute expiry applies to it too.
 
+## A machine step after merge: the `machine-steps` block (DRE-9721)
+
+A card whose description carries a fenced ```` ```machine-steps ```` block
+— a JSON list of plans in `scripts/operator_do_ops.py`'s shape, without
+`card` — owes those steps after its merge. Commit each plan as
+`.github/bureau/machine-steps/<CARD>-<slug>.json`, adding `"card": "<CARD>"`,
+in the same pull request, and run `python3 scripts/machine_steps.py check`
+over it. You never run the steps yourself: after merge, fixed code applies
+each file and posts a receipt on the card quoting every command it ran.
+
 ## Build by default; escalate by exception (DRE-1655)
 You are **autonomous by default**. Research the card, and if you are confident
 you understand what's wanted and how to do it safely, **build and ship it** —
