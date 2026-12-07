@@ -137,7 +137,13 @@
       "tag": "effort-level:",
       "printed_by": "scripts/model_fallback.py",
       "constant": "EFFORT_LEVEL_TAG",
-      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written"
+      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|sweep|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written, or `sweep` when the effort sweep set it (DRE-9757)"
+    },
+    {
+      "tag": "effort-sweep:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": null,
+      "when": "every `model_fallback.py select … --card <DRE-N>` since DRE-9757 while bureau-pipeline's own `config/effort-sweep.json` declares a sweep, inside its window or not: one line on stderr after the `effort-level:` line, built from `effort_sweep.SWEEP_TAG` in `scripts/effort_sweep.py`, `effort-sweep: card=<DRE-N> cohort=<cohort or none> arm=<swept|held|none> level=<level or none> model=<model id> window=<open|closed>` — a card belongs to a cohort and an arm only through its `window=open` lines, and its `window=closed` lines tie the run's cost to the card and nothing else. No declaration, or no `--card`, prints none"
     },
     {
       "tag": "shadow-verdict:",

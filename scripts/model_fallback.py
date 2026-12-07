@@ -1553,6 +1553,30 @@ def _home_reader():
     return model_home
 
 
+def _effort_sweep(role: str, model: str, card: str):
+    """`(level, source, line)` for this run under the effort sweep (DRE-9757,
+    `scripts/effort_sweep.py`), or None when there is no sweep to apply: no
+    `effort_sweep.py` beside this file (the console keeps a copy of this file
+    alone, and selects exactly as if there were no sweep), no declaration in
+    this checkout, or a declaration the checks refuse. A refused one is
+    named on stderr as a `::warning::` and sweeps nothing — never fails the
+    selection, which is on the dispatch path of every card."""
+    try:
+        import effort_sweep
+    except ImportError:
+        return None
+    me = sys.modules[__name__]
+    try:
+        declaration = effort_sweep.load(selector=me)
+        if declaration is None:
+            return None
+        return effort_sweep.decide(declaration, card, role, model, selector=me)
+    except Exception as exc:  # a bad declaration must not kill a run
+        print(f"::warning::model_fallback: no effort sweep applied — {exc}",
+              file=sys.stderr)
+        return None
+
+
 def _replace(target, value):
     """`value`, put in `target` in place when both are a dict or both a list,
     so a name imported before the change sees it."""
@@ -2136,10 +2160,13 @@ def effort_for(model: str, role: str | None = None) -> str | None:
     return effort_resolution(model, role)[0]
 
 
-def effort_level_line(agent: str, model: str) -> str:
+def effort_level_line(agent: str, model: str,
+                      resolved: tuple[str | None, str] | None = None) -> str:
     """The one stderr line `select --effort-file` prints per selection
-    (DRE-9756), its six fields in the contract's order."""
-    level, source = effort_resolution(model, agent)
+    (DRE-9756), its six fields in the contract's order. `resolved` is the
+    `(level, source)` the run takes when the effort sweep set it (DRE-9757,
+    source `sweep`); without it, `effort_resolution`'s."""
+    level, source = resolved or effort_resolution(model, agent)
     return (f"{EFFORT_LEVEL_TAG} agent={agent} group={kind_for(agent)} "
             f"model={model} level={level or 'none'} source={source}")
 
@@ -2744,7 +2771,7 @@ def main(argv: list[str]) -> int:
       select [<agent>] [--explain-file <path>] [--avoid <model>]...
              [--out-of-capacity <model>]... [--fallback-file <path>]
              [--effort-file <path>] [--built-on <model>] [--built-on-unknown]
-             [--repo <slug-or-owner/name>]
+             [--repo <slug-or-owner/name>] [--card <DRE-N>]
                                    print the model the next attempt should use
                                    (reads the home once, DRE-6939, then walks
                                    that agent's ladder from the home or the
@@ -2763,6 +2790,16 @@ def main(argv: list[str]) -> int:
                                    (DRE-9756) — empty when the model declares
                                    none (DRE-4836), and prints one
                                    `effort-level:` line to stderr;
+                                   --card <DRE-N> names the card the run is
+                                   for (DRE-9757): while bureau-pipeline's own
+                                   config/effort-sweep.json declares a sweep,
+                                   a swept cohort's run on a `swept` card
+                                   takes the declared level inside the window
+                                   (source `sweep`), and one
+                                   `effort-sweep: card=… cohort=… arm=…
+                                   level=… model=… window=…` line goes to
+                                   stderr after the `effort-level:` line, on
+                                   any date (`scripts/effort_sweep.py`);
                                    --built-on names the models the pull request
                                    under review was BUILT on, joined with
                                    commas (DRE-7303), and every one is barred;
@@ -2860,6 +2897,7 @@ def main(argv: list[str]) -> int:
         built_on = None
         built_on_unknown = False
         repo = None
+        card = None
         args: list[str] = []
         pending = list(rest)
         while pending:
@@ -2880,6 +2918,8 @@ def main(argv: list[str]) -> int:
                 built_on_unknown = True
             elif arg == "--repo":
                 repo = pending.pop(0) if pending else ""
+            elif arg == "--card":
+                card = (pending.pop(0) if pending else "").strip() or None
             else:
                 args.append(arg)
         # Ignore a legacy comments-file 2nd arg if the workflow still passes one
@@ -2914,20 +2954,26 @@ def main(argv: list[str]) -> int:
             except OSError as exc:  # same rule as the note
                 print(f"model_fallback: could not write {fallback_path} ({exc})",
                       file=sys.stderr)
+        # The effort sweep (DRE-9757): only with --card, and imported only
+        # there, as `model_home` is — see `_effort_sweep`.
+        sweep = _effort_sweep(role, decision["model"], card) if card else None
         if effort_path:
             # The level of the model actually CHOSEN, never the ladder's top:
             # a run that fell to another rung takes that rung's level, which
             # is none for a model `effort` does not name (DRE-4836). The
             # level itself is this agent's group's, its own, or `high` for a
             # held role (DRE-9756), and the one `effort-level:` line says
-            # which answered.
+            # which answered — `sweep` when the effort sweep set it (DRE-9757).
+            resolved = sweep[:2] if sweep else effort_resolution(decision["model"], role)
             try:
                 with open(effort_path, "w") as fh:
-                    fh.write((effort_for(decision["model"], role) or "") + "\n")
+                    fh.write((resolved[0] or "") + "\n")
             except OSError as exc:  # same rule as the note
                 print(f"model_fallback: could not write {effort_path} ({exc})",
                       file=sys.stderr)
-            print(effort_level_line(role, decision["model"]), file=sys.stderr)
+            print(effort_level_line(role, decision["model"], resolved), file=sys.stderr)
+        if sweep:
+            print(sweep[2], file=sys.stderr)
         return 0
     print(f"unknown command {cmd!r}")
     return 2

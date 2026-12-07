@@ -1069,7 +1069,8 @@ run's level moved when it landed.
 
 `select <agent> --effort-file <path>` writes that agent's level and prints one
 line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
-source being `held`, `agent`, `group`, `model` or `none`. Validation refuses a
+source being `held`, `agent`, `group`, `model`, `none`, or `sweep` when the
+effort sweep below set it. Validation refuses a
 level outside the CLI's set, a group or an agent the defaults in the code do
 not name (in `effort_held` as in `effort_agents`), an `effort_held` missing any
 of the four held roles, and a held role in `effort_agents`. A file that
@@ -1080,6 +1081,39 @@ the four held roles held.
 added from the console (DRE-6834) cannot be given a level here: an agent the
 home places in it takes `effort[model]`, the model's own level, unless it is
 held or has an `effort_agents` entry.
+
+### The effort sweep (DRE-9757)
+
+During a declared window, each swept cohort's level on a card is decided by a
+fixed coin per card and cohort, so about half of a cohort's cards run at the
+declared level and half at the cohort's own, side by side over the same weeks.
+The declaration is `config/effort-sweep.json` in bureau-pipeline's own
+checkout, read through `effort_sweep.SWEEP_PATH`, which resolves against the
+script's location like `models.yaml` does — never the working directory, so a
+file a product repo carries is never read:
+
+    {"level": "medium", "cohorts": ["workhorse", "proof", "medic", "verifier"],
+     "from": "YYYY-MM-DD", "until": "YYYY-MM-DD"}
+
+No file means no sweep, and none is committed until the wiring card adds it. A
+cohort is an `effort_agents` key when the agent is one, its group otherwise;
+the coin is `sha256("<CARD>:<cohort>")`, odd for `swept`. The checks refuse a
+level outside the CLI's set, a cohort neither `effort_groups` nor
+`effort_agents` names, any held role or the `judgement` and `advisory` groups
+as a cohort, and dates that are not `YYYY-MM-DD` or run backwards.
+
+`select <agent> --card <DRE-N>` applies it: inside the window (both dates
+inclusive, read in America/Los_Angeles), a swept cohort's run on a `swept`
+card on a model `effort:` names takes the declared level, source `sweep`; a
+held role never does, since `effort_held` is checked first. Whenever `--card`
+is given and the declaration loads, on any date, one more stderr line follows
+the `effort-level:` one:
+`effort-sweep: card=… cohort=… arm=… level=… model=… window=open|closed`.
+After `until` a swept card's runs are back at their own level and the line
+reads `window=closed arm=none level=none`, still tying the run's cost to its
+card. A declaration the checks refuse sweeps nothing and says why in a
+`::warning::`; a checkout with no `scripts/effort_sweep.py` selects as if
+there were no sweep.
 
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;
