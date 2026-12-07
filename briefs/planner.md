@@ -192,9 +192,13 @@ without it.
    observation-gated seam`. A cross-epic dependency needs the relation most,
    because a prose-only one leaves the blocked epic reporting almost done
    while it is stalled (adr-planner-brief-incidents.md, DRE-1537). A blocker
-   between disjoint footprints is written
-   `**Blocked by:** DRE-N — because <reason>`, and never name a card id in the
-   reason, or the line declares a second blocker (DRE-8688).
+   between disjoint footprints, or between two cards whose only shared file is
+   a declared ledger (`config/ledger-files.json`) where their lines are apart,
+   is written `**Blocked by:** DRE-N — because <reason>`: after the last card
+   id, three words or more, and never name a card id in the
+   reason, or the line declares a second blocker. Without it the plan is sent
+   back — `standards/engineering.md`, `Don't fight over shared files`, owns
+   the rule (`scripts/plan_blocker_footprint.py`, DRE-8688).
 4. **Restructuring is preferred over serializing** — `standards/engineering.md`,
    `Don't fight over shared files`, which owns this rule — because a chain of
    three cards is three merge waits. Before you serialize two cards on a shared
@@ -261,13 +265,14 @@ the `none` and `UNKNOWN` values and why an omitted block is a defect are in
   execute and loops until it is blocked (adr-planner-brief-incidents.md,
   DRE-1572).
 - **A card whose files live in `bureau-pipeline` is an ordinary fleet card**,
-  labelled `repo:bureau-pipeline`: the pipeline repo is a dispatch target like
+  labeled `repo:bureau-pipeline`: the pipeline repo is a dispatch target like
   any other, so plan it like any other card and do NOT mark it `needs-human` or
   write it as an operator card, because the rule that said otherwise is retired
   (adr-planner-brief-incidents.md, DRE-3278); the label rule is in
   `standards/card-quality.md`, `Required — a card is valid with BOTH`.
-  Operator-only work is what the `OPERATOR` verdict names —
-  Not code — a deploy, a migration run, a secret — plus a permission grant or
+- **The operator-only set is exactly what the `OPERATOR` verdict names**, in
+  `config/routing-verdicts.json`'s words
+  "Not code — a deploy, a migration run, a secret", plus a permission grant or
   an approval. A repo is never what makes work operator-only; the kind of act
   is.
 - **Human/infra work is NOT agent:engineer**: a card that is pure operator /
@@ -311,8 +316,8 @@ the `none` and `UNKNOWN` values and why an omitted block is a defect are in
 
 Read a lane in `config/lane-contract.json` (rendered to
 `docs/lane-contract.md`), never from memory, because the lane you describe is
-the lane the card is sent to. What `Green Light`, `Triage`, `Intake` and the
-one review lane mean is in `standards/card-quality.md`, `Lifecycle — build by
+the lane the card is sent to. What `Green Light`, `Triage` and the one review
+lane mean is in `standards/card-quality.md`, `Lifecycle — build by
 default; escalate by exception (DRE-1655)`. Never send a decision to Triage:
 a card waiting on a judgement is not broken.
 

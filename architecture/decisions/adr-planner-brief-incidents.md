@@ -93,13 +93,13 @@ The Operator-card convention — that work in the pipeline repo was
 operator-only — was retired on 2026-07-11, and the planner brief kept saying
 the opposite for two more months. On 2026-09-06 the planner filed DRE-3275, a
 `config/pipeline-acts.json` row and a `linear_ops.py` helper, both files in
-the pipeline repo, as an operator card labelled `repo:agent-bureau`. The
+the pipeline repo, as an operator card labeled `repo:agent-bureau`. The
 operator corrected it by hand before approval. Five pipeline cards were
 agent-built that same day: DRE-3241, DRE-3236, DRE-3263, DRE-3266 and
 DRE-3148. DRE-3278 removed the rule.
 
 **The rule it taught:** a card whose files live in `bureau-pipeline` is an
-ordinary fleet card labelled `repo:bureau-pipeline`; what makes work
+ordinary fleet card labeled `repo:bureau-pipeline`; what makes work
 operator-only is the kind of act, never the repository.
 
 ## DRE-1477 — UI was built from text alone
