@@ -109,6 +109,29 @@ IN_FLIGHT_STATUSES = frozenset({
     "queued", "in_progress", "requested", "waiting", "pending",
 })
 
+#: How long an unattributed Agent Fix run may sit `queued` with no job before
+#: the gate stops reading it as "could be any pull request" (DRE-9773). Not a
+#: builder's choice, and not to be lowered: of bureau-pipeline's 200 Agent Fix
+#: runs from 2026-12-02 to 2026-12-07, 197 listed their job within 11 seconds
+#: of being created, the two slowest took 11 and 12 minutes (both pending on
+#: their concurrency group, and both named by their run-name), and the one run
+#: with no job at all was 47899844889 — left `queued` forever by GitHub's
+#: Actions incident of 2026-12-07, refusing both cancel calls, and holding
+#: every merge in the repository for two hours. Thirty minutes is more than
+#: twice the longest job-less wait seen in any status. A run past it that does
+#: start later gets a job and is waited on again from that moment; one that
+#: starts after its pull request merged is refused by the push guard and
+#: reported by the detector, so a wrong pass costs a re-routed fix, never a
+#: lost one.
+DEAD_QUEUED_RUN_MINUTES = 30
+
+#: The one status the bound applies to. `pending` is a run waiting on its
+#: concurrency group — no job by design, for as long as the run holding the
+#: group runs (the fix job's timeout is 120 minutes); `waiting` is an
+#: environment approval and `requested` GitHub's own early state. Those are
+#: legitimate waits and are judged as before, whatever their age.
+DEAD_QUEUED_STATUS = "queued"
+
 # push_decision's vocabulary.
 PUSH = "push"
 REFUSE = "refuse"
@@ -138,9 +161,63 @@ class Lane:
     by_pr: dict = field(default_factory=dict)
     unattributed: tuple = ()
     detail: str = ""
+    #: `(run id, age in whole minutes)` for each unattributed run the gate
+    #: passed over as one GitHub will never start (DRE-9773) — named on the
+    #: gate's log, and never waited on.
+    passed_over: tuple = ()
 
 
-def read_lane(payload) -> Lane:
+def _attributed_pr(item: dict):
+    """The pull request one lane run is working, or None (DRE-4845): the
+    run-name first — resolved when the run is created, so it names a run
+    still pending on its concurrency group — then the job names."""
+    number = fix_concurrency.pr_of_run_name(item.get("display_title"))
+    if number is None:
+        jobs = item.get("jobs")
+        number = fix_concurrency.pr_of_job_names(
+            jobs if isinstance(jobs, list) else [])
+    return number
+
+
+def dead_queued_minutes(item, now) -> int | None:
+    """The age in whole minutes of a run GitHub will never start, or None.
+
+    THE one judgment of "dead" (DRE-9773): the merge gate passes over the run
+    it answers for, and the sweep's `dead_fix_run:<repo>` alert names exactly
+    those runs, so the two cannot disagree. A lane record (the shape `lane`
+    writes) is dead only when ALL of these hold:
+
+      * no pull request is attributed to it — an attributed run is judged as
+        before whatever its age;
+      * its status is `DEAD_QUEUED_STATUS`;
+      * `jobs_read` is exactly True and its job list is an empty list — a job
+        list nobody could read is unknown, never "no job";
+      * `created_at` parses, is not in the future, and is more than
+        `DEAD_QUEUED_RUN_MINUTES` whole minutes before `now`.
+
+    Every other record — a record from a gatherer older than this card,
+    which carries neither field, among them — answers None, and the gate
+    waits on it as it always has.
+    """
+    if not isinstance(item, dict):
+        return None
+    if str(item.get("status") or "") != DEAD_QUEUED_STATUS:
+        return None
+    if item.get("jobs_read") is not True or item.get("jobs") != []:
+        return None
+    if _attributed_pr(item) is not None:
+        return None
+    created = _instant(item.get("created_at"))
+    if created is None or now is None:
+        return None
+    seconds = (now - created).total_seconds()
+    if seconds < 0:
+        return None
+    minutes = int(seconds // 60)
+    return minutes if minutes > DEAD_QUEUED_RUN_MINUTES else None
+
+
+def read_lane(payload, now: datetime | None = None) -> Lane:
     """Parse the record `stranded_fix.py lane` writes.
 
     Anything that is not provably a lane record reads as UNREADABLE, which
@@ -149,8 +226,13 @@ def read_lane(payload) -> Lane:
     call per in-flight run, and the gathering belongs in one place.
 
     A run is attributed by its run-name (`display_title`) first, then by its
-    job names; one neither names stays unattributed (DRE-4845).
+    job names; one neither names stays unattributed (DRE-4845) — unless
+    `dead_queued_minutes` proves it is a run GitHub will never start, which
+    goes in `passed_over` instead (DRE-9773). `now` is the gate's clock, the
+    current UTC time unless a test hands one in.
     """
+    if now is None:
+        now = datetime.now(timezone.utc)
     if not isinstance(payload, dict):
         return Lane(readable=False, detail="the lane record is not an object")
     if not payload.get("readable"):
@@ -162,25 +244,31 @@ def read_lane(payload) -> Lane:
         return Lane(readable=False, detail="the lane record carries no run list")
     by_pr: dict = {}
     unattributed: list = []
+    passed_over: list = []
     for item in runs:
         if not isinstance(item, dict):
             return Lane(readable=False,
                         detail="the lane record carries a shapeless run")
         if str(item.get("status") or "") not in IN_FLIGHT_STATUSES:
             continue
-        # The run-name first (DRE-4845): it is resolved when the run is
-        # created, so it names a run still pending on its concurrency group,
-        # which lists no jobs yet. A stub without one falls to the job names.
-        number = fix_concurrency.pr_of_run_name(item.get("display_title"))
-        if number is None:
-            jobs = item.get("jobs")
-            number = fix_concurrency.pr_of_job_names(
-                jobs if isinstance(jobs, list) else [])
-        if number is None:
-            unattributed.append(item.get("id"))
-        else:
+        number = _attributed_pr(item)
+        if number is not None:
             by_pr.setdefault(number, item.get("id"))
-    return Lane(by_pr=by_pr, unattributed=tuple(unattributed))
+            continue
+        age = dead_queued_minutes(item, now)
+        if age is not None:
+            passed_over.append((item.get("id"), age))
+        else:
+            unattributed.append(item.get("id"))
+    return Lane(by_pr=by_pr, unattributed=tuple(unattributed),
+                passed_over=tuple(passed_over))
+
+
+def passed_over_line(run_id, age: int) -> str:
+    """The gate's log line for one run it passed over (DRE-9773)."""
+    return (f"fix-lane: passed over Agent Fix run {run_id} — queued {age} min "
+            f"with no job, past the {DEAD_QUEUED_RUN_MINUTES}-min bound "
+            "(DRE-9773)")
 
 
 def lane_refusal(lane: Lane, pr_number) -> str | None:
@@ -579,7 +667,7 @@ def gather_lane(repo: str, workflow: str) -> dict:
     """
     out, detail = _gh([
         "run", "list", "--repo", repo, "--workflow", workflow,
-        "--limit", "20", "--json", "status,databaseId,displayTitle",
+        "--limit", "20", "--json", "status,databaseId,displayTitle,createdAt",
     ])
     if out is None:
         if workflow_on_default_branch(repo, workflow) is False:
@@ -609,11 +697,18 @@ def gather_lane(repo: str, workflow: str) -> dict:
         run_id = item.get("databaseId")
         title = item.get("displayTitle")
         title = title if isinstance(title, str) else ""
+        created = item.get("createdAt")
+        # Every record carries its age and whether its job list was READ
+        # (DRE-9773): `jobs_read` is True only when the jobs call answered
+        # and parsed to a list, because an empty list nobody could read is
+        # "unknown", never "no job", and the gate waits on unknown.
+        record = {"id": run_id, "status": status, "display_title": title,
+                  "jobs": [], "created_at": created if isinstance(created, str) else "",
+                  "jobs_read": False}
         if fix_concurrency.pr_of_run_name(title) is not None:
             # The run-name already names the PR (DRE-4845); the jobs call
             # could only repeat it, and for a pending run it has nothing.
-            runs.append({"id": run_id, "status": status,
-                         "display_title": title, "jobs": []})
+            runs.append(record)
             continue
         jobs_out, jobs_detail = _gh([
             "api", f"repos/{repo}/actions/runs/{run_id}/jobs",
@@ -625,15 +720,17 @@ def gather_lane(repo: str, workflow: str) -> dict:
             # direction as an unreadable listing, scoped to one run.
             print(f"stranded_fix: run {run_id} job names unreadable: "
                   f"{jobs_detail}", file=sys.stderr)
-            runs.append({"id": run_id, "status": status,
-                         "display_title": title, "jobs": []})
+            runs.append(record)
             continue
         try:
-            names = json.loads(jobs_out or "[]")
+            # `--jq` prints `[]` for a run with no job, so an empty answer is
+            # not one and stays unread.
+            names = json.loads(jobs_out)
         except ValueError:
-            names = []
-        runs.append({"id": run_id, "status": status, "display_title": title,
-                     "jobs": names if isinstance(names, list) else []})
+            names = None
+        if isinstance(names, list):
+            record.update(jobs=names, jobs_read=True)
+        runs.append(record)
     return {"readable": True, "runs": runs}
 
 

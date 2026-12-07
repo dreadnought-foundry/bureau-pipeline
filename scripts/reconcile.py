@@ -16920,6 +16920,226 @@ def report_fleet_reviewer_outage() -> None:
     print(f"reviewer-outage: {outcome} — {decision.title}")
 
 
+# ── An Agent Fix run GitHub never started (DRE-9773) ────────────────────────
+# GitHub's Actions incident of 2026-12-07 (11:11 to 11:36 AM PT) left Agent Fix
+# run 47899844889 `queued` forever: no job, a pull request's title for its
+# run-name, and both cancel calls refused. The merge gate read it as "could be
+# any pull request" and waited on it, so nothing merged in bureau-pipeline
+# until an operator merged #1622 and #1624 by hand at 12:50 PM. The gate now
+# passes over such a run (`stranded_fix.dead_queued_minutes`); after that the
+# run blocks nothing, and this alert is how a person learns that a fix request
+# never ran. WARN, not CRITICAL: CRITICAL is for an outage that stops work.
+
+#: How far back the alert looks. GitHub will not cancel or delete a run it
+#: never started, so with no window the alert would stand forever; 24 hours
+#: gives a person a full working day to see it.
+DEAD_RUN_LOOKBACK_HOURS = 24
+#: The most queued runs one listing asks for. A normal day has none.
+DEAD_RUN_LISTING_LIMIT = 100
+#: The log prefix — not a `_TAG`, which `pipeline_act.py` reads as an act.
+DEAD_FIX_RUN_PREFIX = "dead-fix-run"
+#: How the alert's body names each run, and how `_dead_fix_run_unchanged`
+#: reads them back off an open fallback card.
+_DEAD_FIX_RUN_LINE = re.compile(r"Agent Fix run (\d+) ")
+
+
+def _dead_fix_run_title() -> str:
+    return f"Agent Fix run(s) GitHub never started — {REPO_SLUG}"
+
+
+def _dead_fix_run_listed(card: str) -> frozenset:
+    """The run ids the open fallback card names now: its newest
+    pipeline-authored comment carrying the client's door note, else its
+    description — the reading `triage_unrepaired.listed_on` makes. A read
+    that fails raises, and the client comments."""
+    door = pipeline_notice.DOOR_NOTE
+    for record in reversed(linear_ops.comment_records(card, whole_thread=True)):
+        body = (record.get("body") if isinstance(record, dict) else record) or ""
+        pipeline = (not isinstance(record, dict)
+                    or bool(record.get("authored_by_pipeline")))
+        if pipeline and door in body:
+            return frozenset(_DEAD_FIX_RUN_LINE.findall(body))
+    import io  # noqa: PLC0415 — only on the fallback path
+
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        linear_ops.cmd_description(card)
+    return frozenset(_DEAD_FIX_RUN_LINE.findall(said.getvalue()))
+
+
+def _dead_fix_run_unchanged(ids):
+    """`Fallback.unchanged` for this pass (DRE-9460): True when the open card
+    already names exactly these runs, so a door that stays down does not
+    comment the same list every fifteen minutes."""
+    wanted = frozenset(str(i) for i in ids)
+    return lambda card: _dead_fix_run_listed(card) == wanted
+
+
+def _dead_fix_run_body(dead: list) -> str:
+    lines = "\n".join(
+        f"- Agent Fix run {run_id} — {url or 'no link'} — created "
+        f"{_pt(created)}, queued {age} min with no job"
+        for run_id, url, created, age in dead
+    )
+    return (
+        f"GitHub created these Agent Fix runs in {REPO_SLUG} and never started "
+        f"them: each has sat queued for more than "
+        f"{stranded_fix.DEAD_QUEUED_RUN_MINUTES} minutes with no job.\n\n"
+        f"{lines}\n\n"
+        "The merge gate no longer waits on them (DRE-9773): a run queued this "
+        "long with no job is not a fix in flight. GitHub will not cancel such "
+        "a run — the cancel and the force-cancel calls both refuse it — so it "
+        "stays listed as queued, and this alert clears once none is left "
+        f"inside the {DEAD_RUN_LOOKBACK_HOURS}-hour look-back.\n\n"
+        "The fix each run was asked for never ran. If it is still wanted, ask "
+        "for it again on its pull request. If one of these runs does start "
+        "later, it gets a job and the gate waits on it again; the fix run's "
+        "push guard refuses a push onto a pull request that has already merged."
+    )
+
+
+def report_dead_fix_runs(now: datetime | None = None) -> None:
+    """Raise `dead_fix_run:<repo>` while an Agent Fix run GitHub never started
+    stands in this repository, and resolve it when none does (DRE-9773).
+
+    Reads, in order: the fix workflow's `queued` runs created in the last
+    `DEAD_RUN_LOOKBACK_HOURS` (one listing), then the job list of each run in
+    it older than `stranded_fix.DEAD_QUEUED_RUN_MINUTES` that no run-name
+    attributes — nothing else is ever judged dead, so nothing else is read.
+    Each is judged with `stranded_fix.dead_queued_minutes`, the gate's own
+    function, so the alert names exactly the runs the gate passes over.
+
+      * one or more dead: the alert is raised at WARN, its body naming every
+        one. Every pass that finds one raises the same key again, and the
+        door answers `repeat` and delivers nothing while it is open; the log
+        names every dead run on every pass.
+      * none, with the listing and every candidate's job list read: resolved
+        with the recovery copy.
+      * the listing, or any candidate's job list, unreadable: neither —
+        unknown is not clear. The read failure is recorded and the sweep
+        goes red, as every other Actions read here does.
+
+    A sweep in a repo outside config/repo-map.json raises and resolves
+    nothing and says so, as the reviewer-outage writer does.
+    """
+    now = now or datetime.now(UTC)
+    workflow = fix_workflow()
+    since = now - timedelta(hours=DEAD_RUN_LOOKBACK_HOURS)
+    args = ("run", "list", "--repo", REPO, "--workflow", workflow,
+            "--status", "queued",
+            "--created", f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            "--limit", str(DEAD_RUN_LISTING_LIMIT),
+            "--json", "databaseId,status,createdAt,displayTitle,url")
+    out, detail = _actions_read(args)
+    listed = None
+    if detail is not None:
+        if workflow_on_default_branch(workflow) is False:
+            listed = []  # no such stub here, so no run of it can be stuck
+        else:
+            _note_actions_read_failure(args, detail)
+    elif out is not None:
+        try:
+            parsed = json.loads(out or "[]")
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            listed = parsed
+        else:
+            _read_failures.append(
+                f"unparseable run listing for {workflow}: {str(out)[:200]!r}")
+    if listed is None:
+        print(f"{DEAD_FIX_RUN_PREFIX}: the {workflow} listing could not be read "
+              "— nothing raised and nothing cleared")
+        return
+
+    dead: list = []
+    unread: list = []
+    bound = stranded_fix.DEAD_QUEUED_RUN_MINUTES
+    for item in listed:
+        if not isinstance(item, dict) or item.get("status") != "queued":
+            continue
+        created = item.get("createdAt")
+        when = stranded_fix._instant(created)
+        if when is None or when < since or now - when <= timedelta(minutes=bound):
+            continue  # outside the look-back, or not yet past the bound
+        run_id = item.get("databaseId")
+        title = item.get("displayTitle")
+        title = title if isinstance(title, str) else ""
+        if fix_concurrency.pr_of_run_name(title) is not None:
+            continue  # attributed: the gate holds it whatever its age
+        record = {"id": run_id, "status": "queued", "display_title": title,
+                  "jobs": [], "created_at": created, "jobs_read": False}
+        jobs_args = ("api", f"repos/{REPO}/actions/runs/{run_id}/jobs",
+                     "--jq", "[.jobs[].name]")
+        jobs_out, jobs_detail = _actions_read(jobs_args)
+        if jobs_detail is not None:
+            _note_actions_read_failure(jobs_args, jobs_detail)
+        elif jobs_out:
+            try:
+                names = json.loads(jobs_out)
+            except ValueError:
+                names = None
+            if isinstance(names, list):
+                record.update(jobs=names, jobs_read=True)
+        if not record["jobs_read"]:
+            unread.append(run_id)
+            continue
+        age = stranded_fix.dead_queued_minutes(record, now)
+        if age is not None:
+            dead.append((run_id, str(item.get("url") or ""), created, age))
+
+    for run_id, url, created, age in dead:
+        print(f"{DEAD_FIX_RUN_PREFIX}: Agent Fix run {run_id} queued {age} min "
+              f"with no job, created {_pt(created)} — GitHub never started it, "
+              "and the merge gate passes over it (DRE-9773)")
+    if unread:
+        print(f"{DEAD_FIX_RUN_PREFIX}: the job list of run(s) "
+              f"{', '.join(str(i) for i in unread)} could not be read — "
+              "nothing raised and nothing cleared")
+        return
+    if REPO_SLUG not in validate_card.VALID_SLUGS:
+        print(f"{DEAD_FIX_RUN_PREFIX}: {len(dead)} dead run(s), but "
+              f"{REPO_SLUG!r} is not a repo the pipeline serves "
+              "(config/repo-map.json), so nothing is raised or cleared from here")
+        return
+    notice = f"dead_fix_run:{REPO_SLUG}"
+    if not dead:
+        print(f"{DEAD_FIX_RUN_PREFIX}: no Agent Fix run queued past the "
+              f"{bound}-min bound with no job in the last "
+              f"{DEAD_RUN_LOOKBACK_HOURS} h")
+        pipeline_notice.resolve_notice(
+            notice,
+            recovery_title=f"No Agent Fix run left unstarted — {REPO_SLUG}",
+            recovery_body=(
+                f"The reconcile sweep at {dead_run.pacific(now)} found no "
+                f"Agent Fix run in {REPO_SLUG} queued past the {bound}-minute "
+                "bound with no job. The runs this alert named started, "
+                f"finished, or are now older than the {DEAD_RUN_LOOKBACK_HOURS}"
+                "-hour look-back and still sit queued on GitHub, which will "
+                "not cancel them."),
+        )
+        return
+    title = _dead_fix_run_title()
+    # The fallback is a card in Triage, the reviewer outage's precedent: the
+    # card is not work and not broken — the pipeline is telling a person
+    # something. `no-code` and no `agent:*` role, so no run is ever started.
+    outcome = pipeline_notice.raise_notice(
+        notice, severity="WARN", title=title, body=_dead_fix_run_body(dead),
+        fallback=NoticeFallback(
+            title=title, lane=FLEET_OUTAGE_LANE,
+            labels=(f"repo:{REPO_SLUG}", linear_ops.NO_CODE_LABEL),
+            unchanged=_dead_fix_run_unchanged(d[0] for d in dead)),
+    )
+    if outcome == "lost":
+        err = (f"{DEAD_FIX_RUN_PREFIX}: raise failed: the console door did not "
+               "take the alert and its fallback card was not filed — the "
+               "pipeline-notice line above says why")
+        _write_failures.append(err)
+        print(f"ERROR: {err}", file=sys.stderr)
+        return
+    print(f"{DEAD_FIX_RUN_PREFIX}: {outcome} — {title}")
+
+
 # Dependabot slot-capacity monitor (DRE-2119, found by the DRE-2110
 # vendor-boundary audit, checklist Q3/Q5). Vendor behavior at the bound:
 # once open-pull-requests-limit PRs are open for an ecosystem, Dependabot
@@ -19344,6 +19564,11 @@ def main(
             # correctly returns the moment a branch has a PR in any state, so
             # this class fell between every backstop in the file.
             flag_stranded_fixes,
+            # DRE-9773, beside it because it is the gate's third DRE-4486
+            # question asked from the sweep: an Agent Fix run GitHub never
+            # started is passed over by the gate, and named here once per
+            # repository as a console alert so a person knows it never ran.
+            report_dead_fix_runs,
             fix_approved_but_red,
             retry_dead_fix_runs,
             # DRE-3130, beside the dead-fix-run retry because they answer the
