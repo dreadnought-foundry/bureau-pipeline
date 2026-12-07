@@ -894,6 +894,96 @@ def test_a_fault_outside_the_list_is_not_a_passing_one(fault):
     assert not glr.passing_fault(fault)
 
 
+def _permanent_faults():
+    """The connection-level faults that never heal on their own: a name that
+    does not resolve, a certificate the runner cannot trust, an address that
+    is not one. Each is red on every pass, not green forever (DRE-9770)."""
+    import socket
+    import ssl
+    import urllib.error
+    cert = ssl.SSLCertVerificationError(
+        1, "certificate verify failed: unable to get local issuer certificate")
+    return [
+        urllib.error.URLError(socket.gaierror(-2, "Name or service not known")),
+        socket.gaierror(-2, "Name or service not known"),
+        urllib.error.URLError(cert),
+        ssl.SSLCertVerificationError(1, "certificate verify failed"),
+        urllib.error.URLError("unknown url type: htps"),
+        urllib.error.URLError(OSError(22, "Invalid argument")),
+    ]
+
+
+_PERMANENT_IDS = ["dns-wrapped", "dns-bare", "cert-verify-wrapped",
+                  "cert-verify-bare", "string-reason", "other-oserror"]
+
+
+@pytest.mark.parametrize("fault", _permanent_faults(), ids=_PERMANENT_IDS)
+def test_a_fault_that_never_heals_is_not_a_passing_one(fault):
+    assert not glr.passing_fault(fault)
+
+
+@pytest.mark.parametrize("fault", _permanent_faults(), ids=_PERMANENT_IDS)
+def test_a_fault_that_never_heals_on_the_lane_read_stays_red(monkeypatch, capsys,
+                                                             fault):
+    wire = _Wire(monkeypatch, lambda: fault)
+    with pytest.raises(type(fault)):
+        glr.main([])
+    out, _ = _out(capsys)
+    assert not any("the lane could not be read" in line for line in out)
+    assert wire.writes == []
+
+
+def _agreeing_shapes():
+    """The shapes `passing_fault` and `linear_ops.is_transient` must answer
+    alike — every fault the retry classifier calls transient, and every
+    fault it refuses on purpose."""
+    import ssl
+    import urllib.error
+    return [
+        TimeoutError("timed out"),
+        ConnectionResetError(104, "Connection reset by peer"),
+        _tls_handshake_timeout(),
+        urllib.error.URLError(ConnectionResetError(104, "reset")),
+        _http_error(502), _http_error(503), _http_error(504),
+        _http_error(400), _http_error(401), _http_error(403), _http_error(429),
+        ValueError("malformed answer"),
+        *_permanent_faults(),
+        urllib.error.URLError(ssl.SSLCertVerificationError(1, "verify failed")),
+    ]
+
+
+@pytest.mark.parametrize("fault", _agreeing_shapes())
+def test_passing_fault_agrees_with_the_retry_classifier(fault):
+    """The drift guard (DRE-9770): a third classifier beside
+    `linear_ops.is_transient` and `console_receipt.is_transient`, pinned to
+    them shape by shape so it cannot quietly widen."""
+    assert glr.passing_fault(fault) is linear_ops.is_transient(fault)
+
+
+def _deliberate_divergences():
+    """Where `passing_fault` is wider than the retry classifier, on purpose:
+    a pass that ends green and reads again in fifteen minutes can afford a
+    500, a refused connection, and a bare TLS failure that a retry within
+    the second cannot."""
+    import ssl
+    import urllib.error
+    return [
+        _http_error(500),
+        urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+        ConnectionRefusedError(111, "Connection refused"),
+        ConnectionAbortedError(103, "Software caused connection abort"),
+        BrokenPipeError(32, "Broken pipe"),
+        ssl.SSLError(1, "handshake failure"),
+        urllib.error.URLError(ssl.SSLError(1, "handshake failure")),
+    ]
+
+
+@pytest.mark.parametrize("fault", _deliberate_divergences())
+def test_the_divergences_from_the_retry_classifier_are_the_named_ones(fault):
+    assert glr.passing_fault(fault)
+    assert not linear_ops.is_transient(fault)
+
+
 # --------------------------------------------------------------------------- #
 # the receipt and the act registry                                             #
 # --------------------------------------------------------------------------- #
@@ -991,14 +1081,18 @@ def test_the_step_carries_the_proof_steps_env_and_its_own_switch():
     assert "python3 .bureau-pipeline/scripts/green_light_reply.py" in run
 
 
-def _run_step(tmp_path, status=0):
+_PASS_LINES = ("would: dispatch DRE-7001 — fixture",
+               "green-light-reply: green light 1, dispatched 0")
+
+
+def _run_step(tmp_path, status=0, lines=_PASS_LINES):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     seen = tmp_path / "python-env"
     fake = bin_dir / "python3"
+    said = "".join(f"echo '{line}'\n" for line in lines)
     fake.write_text(f"#!/bin/sh\necho \"$@ $REPO_SLUG\" > {seen}\n"
-                    "echo 'would: dispatch DRE-7001 — fixture'\n"
-                    "echo 'green-light-reply: green light 1, dispatched 0'\n"
+                    f"{said}"
                     "echo 'linear-budget: fixture'\n"
                     f"exit {status}\n")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -1027,6 +1121,19 @@ def test_the_step_carries_the_phases_status_past_the_summary(tmp_path):
     done, _, summary = _run_step(tmp_path, status=1)
     assert done.returncode == 1
     assert "linear-budget: fixture" in summary.read_text(encoding="utf-8")
+
+
+def test_the_step_summary_says_when_the_lane_could_not_be_read(tmp_path):
+    """A pass that ends green on a passing fault has no tally; the step's
+    record says why rather than coming out blank (DRE-9770)."""
+    fault = (f"{glr.PREFIX} the lane could not be read — <urlopen error "
+             "_ssl.c:983: The handshake operation timed out>; "
+             "it is read on the next pass")
+    done, _, summary = _run_step(tmp_path, lines=(fault,))
+    assert done.returncode == 0, done.stderr
+    text = summary.read_text(encoding="utf-8")
+    assert fault in text
+    assert "linear-budget: fixture" in text
 
 
 # --------------------------------------------------------------------------- #
