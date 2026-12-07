@@ -137,6 +137,19 @@ class AlarmRepairBoard:
         self.alerts.append(row)
         return row
 
+    def holds_queued(self, card: str, n: int | None, *, raised_at: str,
+                     repo: str = "portico") -> dict:
+        """The sweep's per-card alert for a Hand-work card holding `n` Queued
+        cards (DRE-9727), its title off `hold_deadline`'s one constant — or,
+        with `n` None, a title no count can be read from."""
+        import hold_deadline  # noqa: PLC0415 — only the scenarios that raise one
+
+        title = (hold_deadline.HOLDS_QUEUED_TITLE.format(
+            card=card, n=n, repo=repo, since="2026-12-06 09:00 PT")
+            if n is not None else f"{card} holds Queued work in {repo}")
+        return self.alert(f"pipeline_notice:{hold_deadline.holds_queued_key(repo, card)}",
+                          raised_at=raised_at, title=title)
+
     def say(self, identifier: str, body: str, *, user: str = FLEET_USER) -> None:
         """A comment posted outside any code under test."""
         self.cards[identifier].comments.append(Comment(body, self._now(), user))
