@@ -265,6 +265,348 @@ class SelectorCliTest(unittest.TestCase):
             self.assertEqual(path.read_text().strip(), "")
 
 
+# --------------------------------------------------------------------------- #
+# The level per group (DRE-9756)                                               #
+# --------------------------------------------------------------------------- #
+
+# The contract every later card of DRE-9621 reads: the three code-side facts,
+# with every level left where it was (`high`), so no run's level moved when it
+# merged.
+CONTRACT = {
+    "effort_groups": {"workhorse": "high", "advisory": "high",
+                      "judgement": "high", "proof": "high"},
+    "effort_agents": {"medic": "high", "verifier": "high"},
+    "effort_held": ["planner", "critic", "plan-critic-pre", "plan-critic-post"],
+}
+HELD = tuple(CONTRACT["effort_held"])
+
+# A spread of levels, one per group and a different one per agent entry, so a
+# level written for an agent says which of the five steps answered it.
+SPREAD = {
+    "effort_groups": {"workhorse": "low", "advisory": "medium",
+                      "judgement": "xhigh", "proof": "max"},
+    "effort_agents": {"medic": "low", "verifier": "xhigh"},
+    "effort_held": list(HELD),
+}
+
+EFFORT_LINE = re.compile(
+    r"^effort-level: agent=(?P<agent>\S+) group=(?P<group>\S+) "
+    r"model=(?P<model>\S+) level=(?P<level>\S+) source=(?P<source>\S+)$")
+
+
+def _no_home_env(**extra) -> dict:
+    """This environment with no home named, so a tree's selector answers from
+    its own defaults in the code, and every model up without a network call."""
+    import json
+    import os
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("BUREAU_MODEL_HOME_TOKEN", "BUREAU_MODEL_HOME_FILE")}
+    env["BUREAU_FAKE_AVAILABLE"] = json.dumps(extra.pop("available", {}))
+    env.update(extra)
+    return env
+
+
+def _tree_with(dest: Path, blocks: dict) -> Path:
+    """A fixture tree whose models.yaml is the frozen file with `blocks`
+    written after it — the frozen file declares none of the three."""
+    tree = model_fixture.fixture_tree(dest, regenerate=False)
+    path = tree / "config" / "models.yaml"
+    path.write_text(path.read_text().rstrip("\n") + "\n\n"
+                    + yaml.safe_dump(blocks, sort_keys=False))
+    return tree
+
+
+def _select(tree: Path, agent: str, available=None):
+    """`select <agent> --effort-file` in `tree` with no home: (model, the
+    level written, stderr)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "effort.txt"
+        proc = subprocess.run(
+            [sys.executable, str(tree / "scripts" / "model_fallback.py"),
+             "select", agent, "--effort-file", str(path)],
+            capture_output=True, text=True, env=_no_home_env(available=available or {}),
+            timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "REFUSING" not in proc.stderr, proc.stderr
+        return proc.stdout, path.read_text().strip(), proc.stderr
+
+
+class EffortGroupsContractTest(unittest.TestCase):
+    """The three keys, declared in the file and the code, and carried."""
+
+    def test_the_file_declares_the_contract(self):
+        raw = _canonical()
+        for key, value in CONTRACT.items():
+            with self.subTest(key=key):
+                self.assertEqual(raw.get(key), value)
+
+    def test_the_defaults_in_the_code_declare_the_contract(self):
+        for key, value in CONTRACT.items():
+            with self.subTest(key=key):
+                self.assertEqual(mf.CODE_DEFAULTS.get(key), value)
+
+    def test_every_road_into_config_carries_the_three_keys(self):
+        # `_normalize_config` builds its result key by key: a key it does not
+        # name reaches CONFIG from neither the file nor the defaults.
+        for name, config in (("CONFIG", mf.CONFIG),
+                             ("code_defaults()", mf.code_defaults()),
+                             ("_load_code_side()", mf._load_code_side())):
+            for key, value in CONTRACT.items():
+                with self.subTest(source=name, key=key):
+                    self.assertEqual(config.get(key), value)
+
+    def test_a_level_is_stripped_and_lower_cased(self):
+        raw = _canonical()
+        raw["effort_groups"]["advisory"] = " Medium "
+        raw["effort_agents"]["medic"] = "LOW"
+        cfg = mf._normalize_config(raw)
+        self.assertEqual(cfg["effort_groups"]["advisory"], "medium")
+        self.assertEqual(cfg["effort_agents"]["medic"], "low")
+        self.assertEqual(mf.policy_errors(raw), [])
+
+    def test_a_group_level_outside_the_set_reaches_the_policy_and_is_refused(self):
+        raw = _canonical()
+        raw["effort_groups"]["advisory"] = "extreme"
+        self.assertEqual(mf._normalize_config(raw)["effort_groups"]["advisory"], "extreme")
+        errors = mf.policy_errors(raw)
+        self.assertTrue(any(e.startswith("effort_groups.advisory:") and "extreme" in e
+                            for e in errors), errors)
+
+    def test_a_level_of_the_wrong_kind_is_kept_as_written_and_refused(self):
+        raw = _canonical()
+        raw["effort_groups"]["proof"] = 3
+        self.assertEqual(mf._normalize_config(raw)["effort_groups"]["proof"], 3)
+        errors = mf.policy_errors(raw)
+        self.assertTrue(any(e.startswith("effort_groups.proof:") for e in errors), errors)
+
+    def test_the_frozen_file_that_declares_none_of_them_still_validates(self):
+        # A missing key is tolerated: the frozen fixture predates all three.
+        for key in CONTRACT:
+            self.assertNotIn(key, FIXTURE)
+        self.assertEqual(mf.policy_errors(FIXTURE), [])
+
+
+class EffortGroupsPolicyTest(unittest.TestCase):
+    """Every refusal names the key it is about."""
+
+    def _errors(self, edit) -> list:
+        raw = _canonical()
+        edit(raw)
+        return mf.policy_errors(raw)
+
+    def _assert_refused(self, prefix, edit, *words):
+        errors = self._errors(edit)
+        hits = [e for e in errors if e.startswith(prefix)]
+        self.assertTrue(hits, errors)
+        for word in words:
+            self.assertTrue(any(word in e for e in hits), (word, hits))
+
+    def test_the_committed_file_validates(self):
+        self.assertEqual(mf.policy_errors(_canonical()), [])
+
+    def test_a_group_level_outside_the_set_is_refused(self):
+        self._assert_refused(
+            "effort_groups.workhorse:",
+            lambda raw: raw["effort_groups"].update(workhorse="turbo"), "'turbo'")
+
+    def test_an_agent_level_outside_the_set_is_refused(self):
+        self._assert_refused(
+            "effort_agents.medic:",
+            lambda raw: raw["effort_agents"].update(medic="turbo"), "'turbo'")
+
+    def test_a_held_entry_that_is_not_a_name_is_refused(self):
+        self._assert_refused(
+            "effort_held:",
+            lambda raw: raw["effort_held"].append({"critic": "low"}))
+
+    def test_a_group_the_defaults_do_not_name_is_refused(self):
+        self._assert_refused(
+            "effort_groups.builders:",
+            lambda raw: raw["effort_groups"].update(builders="high"), "group")
+
+    def test_an_agent_the_defaults_do_not_name_is_refused(self):
+        self._assert_refused(
+            "effort_agents.medik:",
+            lambda raw: raw["effort_agents"].update(medik="high"), "agent")
+
+    def test_an_effort_held_missing_any_held_role_is_refused_naming_it(self):
+        for role in HELD:
+            with self.subTest(role=role):
+                self._assert_refused(
+                    "effort_held:",
+                    lambda raw, role=role: raw["effort_held"].remove(role),
+                    repr(role))
+
+    def test_an_effort_held_that_is_not_a_list_is_refused(self):
+        self._assert_refused(
+            "effort_held:", lambda raw: raw.update(effort_held="planner"))
+
+    def test_a_block_that_is_not_a_mapping_is_refused(self):
+        for key in ("effort_groups", "effort_agents"):
+            with self.subTest(key=key):
+                self._assert_refused(
+                    f"{key}:", lambda raw, key=key: raw.update({key: ["high"]}))
+
+    def test_a_held_role_in_effort_agents_is_refused(self):
+        for role in HELD:
+            with self.subTest(role=role):
+                self._assert_refused(
+                    f"effort_agents.{role}:",
+                    lambda raw, role=role: raw["effort_agents"].update({role: "high"}),
+                    "effort_held")
+
+
+class EffortGroupsResolutionTest(unittest.TestCase):
+    """`effort_for(model, role)` and `select <agent> --effort-file`, in trees
+    whose models.yaml spreads the levels so each answer says where it came
+    from. With no home, the choices are the tree's own defaults in the code."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        base = Path(cls._tmp.name)
+        cls.spread = _tree_with(base / "spread", SPREAD)
+        moved = copy.deepcopy(SPREAD)
+        moved["effort_groups"]["workhorse"] = "medium"
+        cls.moved = _tree_with(base / "moved", moved)
+        lowered = copy.deepcopy(CONTRACT)
+        lowered["effort_groups"].update(judgement="medium", advisory="medium")
+        cls.lowered = _tree_with(base / "lowered", lowered)
+        cls.sfx = model_fixture.fixture_module(cls.spread)
+        cls.lfx = model_fixture.fixture_module(cls.lowered)
+        cls.agents = list(cls.sfx.code_defaults()["agents"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _expected(self, blocks, agent) -> str:
+        if agent in HELD:
+            return "high"
+        if agent in blocks["effort_agents"]:
+            return blocks["effort_agents"][agent]
+        return blocks["effort_groups"][self.sfx.kind_for(agent)]
+
+    def test_the_trees_load_their_blocks(self):
+        for key, value in SPREAD.items():
+            self.assertEqual(self.sfx.CONFIG[key], value)
+
+    def test_every_agent_of_the_defaults_writes_its_level(self):
+        groups = set()
+        for agent in self.agents:
+            with self.subTest(agent=agent):
+                model, level, _ = _select(self.spread, agent)
+                self.assertIn(model.strip(), self.sfx.EFFORT, "guard: a declared rung")
+                self.assertEqual(level, self._expected(SPREAD, agent))
+                groups.add(self.sfx.kind_for(agent))
+        # Guard: the agents reach every group the defaults name.
+        self.assertEqual(groups, set(SPREAD["effort_groups"]))
+
+    def test_moving_one_groups_level_moves_only_that_groups_agents(self):
+        moved = {a for a in self.agents
+                 if _select(self.spread, a)[1] != _select(self.moved, a)[1]}
+        expected = {a for a in self.agents
+                    if a not in HELD and a not in SPREAD["effort_agents"]
+                    and self.sfx.kind_for(a) == "workhorse"}
+        self.assertTrue(expected)
+        self.assertEqual(moved, expected)
+
+    def test_the_held_roles_stay_high_when_their_groups_are_medium(self):
+        for role in HELD:
+            with self.subTest(role=role):
+                model, level, _ = _select(self.lowered, role)
+                self.assertEqual(level, "high")
+                self.assertEqual(self.lfx.effort_for(model.strip(), role), "high")
+        # Guard: both groups really are `medium` in this tree.
+        self.assertEqual(self.lfx.CONFIG["effort_groups"]["judgement"], "medium")
+        self.assertEqual(self.lfx.CONFIG["effort_groups"]["advisory"], "medium")
+
+    def test_an_unheld_agent_of_a_lowered_group_takes_its_groups_level(self):
+        # No agent of the defaults is unheld in `judgement` and runs there (a
+        # session agent's group selects nothing), so the in-process reader is
+        # asked for a role `kind_for` places there.
+        declared = next(iter(self.lfx.EFFORT))
+        self.lfx.AGENT_KINDS["test-judge"] = "judgement"
+        try:
+            self.assertEqual(self.lfx.effort_for(declared, "test-judge"), "medium")
+            self.assertEqual(self.lfx.effort_for(declared, "planner"), "high")
+        finally:
+            del self.lfx.AGENT_KINDS["test-judge"]
+
+    def test_a_model_with_no_effort_entry_gets_no_level_whatever_its_group_says(self):
+        bare = [m for m in self.sfx.LADDERS["workhorse"] if m not in self.sfx.EFFORT]
+        self.assertTrue(bare)
+        for role in ("engineer", "planner", "medic", None):
+            with self.subTest(role=role):
+                self.assertIsNone(self.sfx.effort_for(bare[0], role))
+        # Through the CLI: the walk falls to the bare rung.
+        walk = self.sfx.LADDERS["workhorse"]
+        above = walk[:walk.index(bare[0])]
+        model, level, err = _select(self.spread, "engineer",
+                                    available={m: m not in above for m in walk})
+        self.assertEqual(model.strip(), bare[0])
+        self.assertEqual(level, "")
+        line = [m for m in map(EFFORT_LINE.match, err.splitlines()) if m]
+        self.assertEqual(len(line), 1, err)
+        self.assertEqual((line[0]["level"], line[0]["source"]), ("none", "none"))
+
+    def test_with_no_role_it_answers_as_before(self):
+        for model, level in self.sfx.EFFORT.items():
+            with self.subTest(model=model):
+                self.assertEqual(self.sfx.effort_for(model), level)
+                self.assertEqual(self.lfx.effort_for(model), level)
+        self.assertIsNone(self.sfx.effort_for("claude-who"))
+
+    def test_a_group_absent_from_effort_groups_takes_the_models_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _tree_with(Path(tmp) / "t", {
+                "effort_groups": {"workhorse": "low"},
+                "effort_agents": {},
+                "effort_held": list(HELD),
+            })
+            fx_ = model_fixture.fixture_module(tree)
+            model = fx_.LADDERS["proof"][0]
+            self.assertEqual(fx_.effort_for(model, "proof"), fx_.EFFORT[model])
+            _, level, err = _select(tree, "proof")
+        self.assertEqual(level, fx_.EFFORT[model])
+        self.assertIn("source=model", err)
+
+    def test_select_prints_the_effort_level_line_and_stdout_is_the_model_only(self):
+        self.assertEqual(mf.EFFORT_LEVEL_TAG, "effort-level:")
+        for agent, source in (("engineer", "group"), ("medic", "agent"),
+                              ("critic", "held"), ("proof", "group")):
+            with self.subTest(agent=agent):
+                out, level, err = _select(self.spread, agent)
+                self.assertEqual(out.splitlines(), [out.strip()])
+                self.assertRegex(out.strip(), r"^[a-z0-9-]+$")
+                lines = [ln for ln in err.splitlines()
+                         if ln.startswith(mf.EFFORT_LEVEL_TAG)]
+                self.assertEqual(len(lines), 1, err)
+                m = EFFORT_LINE.match(lines[0])
+                self.assertTrue(m, lines[0])
+                self.assertEqual(
+                    (m["agent"], m["group"], m["model"], m["level"], m["source"]),
+                    (agent, self.sfx.kind_for(agent), out.strip(), level, source))
+                self.assertNotIn(mf.EFFORT_LEVEL_TAG, out)
+
+
+class EffortLevelReachTest(unittest.TestCase):
+    """The `effort-level:` line is declared where the proof's reach is."""
+
+    def test_proof_reach_declares_the_tag(self):
+        import json
+
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text())
+        tags = {e["tag"]: e for e in doc["log_lines"]}
+        self.assertIn("effort-level:", tags)
+        entry = tags["effort-level:"]
+        self.assertEqual((entry["printed_by"], entry["constant"]),
+                         ("scripts/model_fallback.py", "EFFORT_LEVEL_TAG"))
+        self.assertIn("--effort-file", entry["when"])
+
+
 class WorkflowWiringTest(unittest.TestCase):
     """Every run that reaches a model passes the level with it.
 
