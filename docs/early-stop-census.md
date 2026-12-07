@@ -22,11 +22,12 @@ BUCKET=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import upload_ag
 REGION=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import upload_agent_log; print(upload_agent_log.REGION)')
 aws s3 sync "s3://$BUCKET/agent-logs/" ./agent-logs/ \
     --profile <your-profile> --region "$REGION" \
-    --exclude '*' --include '*-execute.json.gz'
+    --exclude '*' --include '*-execute.json.gz' --include '*-execute-before-continue1.json.gz'
 ```
 
-The `--include` filter downloads only the `execute` jobs, which are the only jobs the census
-counts. Leave it off and the census still reads every log, but the `logs read` count changes.
+The `--include` filters download only the `execute` jobs, which are the only jobs the census
+counts, and the first-session record a continued build keeps (below). Leave them off and the
+census still reads every log, but the `logs read` count changes.
 If uploads ran with `BUREAU_AGENT_LOG_BUCKET` set, the logs are in that bucket instead.
 
 ## 2. Confirm `gh` can read every owner in the map
@@ -67,6 +68,14 @@ The census counts runs, not logs. A re-run keeps its run id and stores a new log
 attempt, so the census reads only the latest attempt of each run, which is the one that decided
 how the run ended. The earlier attempts count in `logs read` and nowhere else. That is why
 `logs read` can be larger than the build runs plus the exclusions.
+
+A continued run is judged by its first session (DRE-9619). Since DRE-9619 a build that ends its
+turn with no exit is continued, at most twice, and the run's own log is then the last session's.
+The session that stopped early is kept beside it as `<run-id>-<attempt>-execute-before-continue1.json.gz`
+(and `…2` for the second continuation). When that record is there, the census reads it in place of
+the run's own log, so a run whose continuation opened the pull request still counts in
+`ended with no exit`. The count measures how often a build stops early, not how often the
+continuation rescued it. Logs uploaded before DRE-9619 have no such record and are read as before.
 
 Every Opus 5.5 build run is exactly one of three things. It took an exit, it died before an exit,
 or it ended with no exit. A run **died** when it was cut off from outside: a usage limit (429),

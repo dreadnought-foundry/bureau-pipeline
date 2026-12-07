@@ -366,6 +366,61 @@ class EachRunCountsOnce(_CensusRun):
                       "ended with no exit 0", result.stdout)
         self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
 
+    def test_a_continued_run_is_judged_by_the_session_that_stopped_early(self):
+        """DRE-9619: agent-task.yml continues a build that ended its turn with
+        no exit, and the run's final record is then the continuation's — which
+        opened the pull request. The early-stopping session's record is kept
+        beside it as `<job>-before-continue1`, and the census reads THAT one,
+        so a continuation that rescues the run never hides the early stop the
+        count exists to measure."""
+        stopped = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                   _text("The suite is running in the background. I'll now wait "
+                         "for it and open the pull request when it reports."),
+                   {"type": "result", "subtype": "success", "is_error": False}]
+        shipped = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                   *_bash("t1", "gh pr create --fill", "https://github.com/o/r/pull/9"),
+                   {"type": "result", "subtype": "success", "is_error": False}]
+        day = "agent-logs/portico/2026-12-08"
+        runs = [
+            {"key": f"{day}/888-1-execute.json.gz", "transcript": shipped},
+            {"key": f"{day}/888-1-execute-before-continue1.json.gz", "transcript": stopped},
+            {"key": f"{day}/888-1-execute-before-continue2.json.gz", "transcript": shipped},
+        ]
+        result = self._only(runs, {
+            "repos/dreadnought-foundry/portico/actions/runs/888": "Agent Task"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("logs read 3 · Opus 5.5 build runs 1 · unresolved 0 · "
+                      "died before an exit 0 · ended with no exit 1 · "
+                      "announce a next step without taking it 1", result.stdout)
+        self.assertEqual(len(self.run_lines(result.stdout)), 1, result.stdout)
+
+    def test_a_kept_record_of_an_earlier_attempt_never_judges_a_later_one(self):
+        """A re-run writes a new `<attempt>`; the highest attempt still
+        decides, and only ITS kept record stands in for it."""
+        stopped = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                   _text("I'll open the pull request when it reports."),
+                   {"type": "result", "subtype": "success", "is_error": False}]
+        shipped = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
+                   *_bash("t1", "gh pr create --fill", "https://github.com/o/r/pull/9"),
+                   {"type": "result", "subtype": "success", "is_error": False}]
+        day = "agent-logs/portico/2026-12-08"
+        runs = [
+            {"key": f"{day}/889-1-execute-before-continue1.json.gz", "transcript": stopped},
+            {"key": f"{day}/889-1-execute.json.gz", "transcript": stopped},
+            {"key": f"{day}/889-2-execute.json.gz", "transcript": shipped},
+        ]
+        result = self._only(runs, {
+            "repos/dreadnought-foundry/portico/actions/runs/889": "Agent Task"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Opus 5.5 build runs 1 · unresolved 0 · died before an exit 0 · "
+                      "ended with no exit 0", result.stdout)
+
+    def test_the_kept_name_is_the_one_the_harness_writes(self):
+        """One spelling: the census's suffix is the stem of the record
+        `early_stop_continue.py` keeps and the upload names."""
+        import early_stop_continue
+        self.assertEqual(census.KEPT_RECORD_PREFIX, early_stop_continue.KEPT_RECORD_PREFIX)
+
     def test_the_same_run_id_in_two_repos_is_two_runs(self):
         transcript = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"},
                       _text("The work is not finished."),

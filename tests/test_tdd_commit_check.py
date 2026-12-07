@@ -2850,7 +2850,8 @@ class TheRuleIsStatedOnceEverywhereTest(unittest.TestCase):
             if "anthropics/claude-code-action" in (step.get("uses") or "")
         ]
         prompts = [p for p in prompts if "COMMIT-ORDER SELF-CHECK" in p]
-        self.assertEqual(len(prompts), 3)
+        # Three rate-limit attempts and two early-stop continuations (DRE-9619).
+        self.assertEqual(len(prompts), 5)
         for prompt in prompts:
             text = _norm(prompt)
             self.assertIn("since the previous code commit", text)

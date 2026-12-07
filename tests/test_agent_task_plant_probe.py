@@ -47,7 +47,8 @@ SCRUB_PROBE = "SCRUB_BUREAU_PLANT_PROBE"
 AGENT_ACTION = "anthropics/claude-code-action"
 UPLOAD_SCRIPT = "upload_agent_log.py"
 
-AGENT_STEPS = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)")
+AGENT_STEPS = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)",
+               "Implement card (continue 1)", "Implement card (continue 2)")
 # Every secret the agent's shell may read: the two Linear keys its heartbeats
 # use, and the probe. Anything else added to an agent step's env fails here.
 AGENT_ENV_SECRETS = {"LINEAR_API_KEY", "LINEAR_PLANNER_KEY", PROBE}
@@ -90,7 +91,7 @@ class ThePlantProbeReachesTheAgent(unittest.TestCase):
     def setUp(self):
         self.doc = load()
 
-    def test_there_are_exactly_the_three_agent_steps(self):
+    def test_there_are_exactly_the_five_agent_steps(self):
         # So the per-step checks below cannot pass by finding none.
         names = [s.get("name") for s in agent_steps(self.doc)]
         self.assertEqual(names, list(AGENT_STEPS))

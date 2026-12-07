@@ -145,7 +145,9 @@ class PoolCoversEveryWorkerAllowlistTest(unittest.TestCase):
             # them is checked for the whole pool below, which is the
             # point — a retry admitting a narrower set than the attempt
             # it repeats would crash on the actor the first one allowed.
-            "agent-task.yml": 3,
+            # Three rate-limit attempts and two early-stop continuations
+            # (DRE-9619).
+            "agent-task.yml": 5,
             "plan.yml": 13,
         }
         for filename, count in expected.items():
