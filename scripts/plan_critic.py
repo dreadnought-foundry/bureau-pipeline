@@ -3179,6 +3179,13 @@ def _asked_lines(question: str, finding: str, recommendation: str, why: str,
     """The three lines and the choices for an asked question, each line the
     asker's own when it is fit to show and its stated fallback otherwise.
 
+    Each line is flattened onto one line and never cut (DRE-9715): on
+    DRE-9695 the planner's Finding and Question reached the CEO cut at 300
+    characters, and the part cut was the part that said what he was asked.
+    The flattening is the guard — it keeps an agent's text from opening a
+    line of its own — and the cut was never part of it. `one_line` keeps its
+    limit for everything else it guards.
+
     A block rides only beside a recommendation that may be shown: the block
     names a recommended choice and why, and its label IS the Recommendation
     line's answer, so with no recommendation stated there is nothing to put
@@ -3194,14 +3201,15 @@ def _asked_lines(question: str, finding: str, recommendation: str, why: str,
         _not_fit("question", question)
         question, found = ONE_OFF_FALLBACK_QUESTION, leaked("question")
     else:
-        found = one_line(finding)
+        found = console_escalation._flat(finding)
         if not found:
             found = (f"{who} found a decision in this card that only the CEO "
                      "can make, and stated no separate finding")
         elif jargon(found):
             _not_fit("finding", found)
             found = leaked("finding")
-    answer, because = one_line(recommendation), one_line(why)
+    answer = console_escalation._flat(recommendation)
+    because = console_escalation._flat(why)
     choices = tuple(options or ())
     if not answer:
         answer, because, choices = None, f"{who} stated no recommendation", ()
@@ -3237,7 +3245,7 @@ def one_off_escalation(result: str, reason: str = "",
     lines — Finding, Question, Recommendation — with the `escalation-choices`
     block last when the asker gave choices the block's validator accepts
     (`console_escalation.render_with_block`). The Question line IS the reason,
-    verbatim: the critic's charter tells it to write the question itself, and
+    verbatim and whole, flattened onto one line but never cut (DRE-9715): the critic's charter tells it to write the question itself, and
     a generic "settle it yourself" sentence is what this replaced. The old
     "The question: …" paragraph and its closing ask are gone rather than kept
     beside the lines, because they carried the same question, and one note
@@ -3264,7 +3272,7 @@ def one_off_escalation(result: str, reason: str = "",
     two-run escalation that told it here is gone. The no-result text below
     is what a direct caller still gets.
     """
-    stated = one_line(reason)
+    stated = console_escalation._flat(reason)
     asked = result in (QUESTION, SEND_BACK) and bool(stated)
     if _ran_out_of_turns(result, reason, ran_out):
         return one_off_ran_out_request(ran_out)

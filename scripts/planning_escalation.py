@@ -257,10 +257,6 @@ LAST_WORDS_NOT_PLAIN_ENGLISH = (
     "repeated here — it is in the run's own log."
 )
 
-#: How much of the last message is quoted. Enough for a paragraph of
-#: explanation; a closing message longer than this is a transcript, not a reason.
-FINAL_MESSAGE_CAP = 1500
-
 # --------------------------------------------------------------------------- #
 # the OTHER reason a classification produced nothing (DRE-3074)                #
 # --------------------------------------------------------------------------- #
@@ -438,7 +434,12 @@ def final_message(path: str | None) -> str | None:
     The `result` of a run that ended WITHOUT an error is the agent's own last
     message. A run that died carries the provider's error there instead, which
     is not the planner speaking, so it yields nothing — as does a missing or
-    unreadable file. Bounded at `FINAL_MESSAGE_CAP` characters.
+    unreadable file.
+
+    Never cut (DRE-9715): when the planner wrote no reason, its last words are
+    the only explanation the CEO gets, and nobody is left to ask for a shorter
+    one. They are posted as a block quote (`_quoted`), every line opened with
+    `> `, so none of them opens a line of its own.
     """
     if not path:
         return None
@@ -450,10 +451,7 @@ def final_message(path: str | None) -> str | None:
     text = record.get("result")
     if not isinstance(text, str) or not text.strip():
         return None
-    text = text.strip()
-    if len(text) > FINAL_MESSAGE_CAP:
-        text = text[:FINAL_MESSAGE_CAP].rstrip() + "…"
-    return text
+    return text.strip()
 
 
 def _quoted(text: str) -> str:
@@ -504,8 +502,6 @@ ORDINARY_QUESTION = (
     "Is this something you want to settle yourself, or should we put it back "
     "in the queue as it stands?"
 )
-#: How much of the Finding the completed question names.
-FALLBACK_FINDING_CUT = 160
 #: What the rewrite note asks (DRE-4058).
 REWRITE_QUESTION = (
     "Rewrite the card and send it back through, or park it for good?"
@@ -616,16 +612,19 @@ def fallback_question(shown: str) -> str:
     """The Question line when the reason declared none (DRE-6358).
 
     The reason's own question when its last sentence asks one — the
-    classifier's refusal carries its question in its prose — cut to one line.
-    Otherwise a question naming the Finding, so two different findings never
-    reach the CEO as one fixed sentence asked twice. `shown` is the text the
-    reason block shows, never a reason `refusal()` held back."""
-    flat = " ".join((shown or "").split())
+    classifier's refusal carries its question in its prose — flattened onto
+    one line. Otherwise a question naming the Finding, so two different
+    findings never reach the CEO as one fixed sentence asked twice. `shown` is
+    the text the reason block shows, never a reason `refusal()` held back.
+
+    Neither is cut (DRE-9715): on DRE-9695 the part past the cut was the part
+    that said what was being asked. The flattening stays — it is what keeps
+    the text off a line of its own."""
+    flat = console_escalation._flat(shown or "")
     last = console_escalation._SENTENCE_END.split(flat)[-1]
     if last.endswith("?"):
-        return console_escalation._one_line(last)
-    finding = console_escalation._one_line(
-        console_escalation._first_sentence(flat), FALLBACK_FINDING_CUT)
+        return last
+    finding = console_escalation._whole_first_sentence(flat)
     if finding.endswith("."):
         finding = finding[:-1]
     return (f"Do you want to settle this yourself — {finding} — or should we "
@@ -648,14 +647,14 @@ def _three_lines(shown: str | None,
             TRANSPORT_WHY)
     else:
         # The first sentence of what the reason block states — the reason
-        # itself, or the sentence that stands for one refused or never written.
-        # The Question is the one that text asks, else one naming that Finding
+        # itself, or the sentence that stands for one refused or never written,
+        # whole and on one line (DRE-9715). The Question is the one that text asks, else one naming that Finding
         # (DRE-6358). The Recommendation is the one the reason states in prose,
         # and `none given` only when it states none.
         stated = _why_lines("", shown, last_words)[0].strip()
         recommended = _stated_recommendation(shown)
         esc = console_escalation.Escalation(
-            console_escalation._first_sentence(stated),
+            console_escalation._whole_first_sentence(stated),
             REWRITE_QUESTION if rewrite else fallback_question(stated),
             recommended,
             NO_RECOMMENDATION if recommended is None else RECOMMENDED_IN_REASON)
