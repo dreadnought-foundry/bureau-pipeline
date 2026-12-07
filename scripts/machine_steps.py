@@ -127,6 +127,10 @@ or `shadow-run: MACHINE_STEPS_LIVE refused — <reason>` only when the run
 itself failed: the rows directory fails `check` at HEAD, or the pending,
 grant or card read failed.
 
+A receipt Linear does not take stops the run (exit 1), after its commands
+ran: no claim stands before a file runs, so a person reads the run's log
+and posts the receipt, or the next run applies the file again.
+
 Every line this script prints opens `machine-step:` (or `shadow-run:`), and
 no credential value reaches a line or a receipt. `apply` holds `GH_TOKEN`,
 `GH_DISPATCH_TOKEN`, `LINEAR_API_KEY`, the App JWT pair for the grant read,

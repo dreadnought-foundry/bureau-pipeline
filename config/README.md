@@ -262,6 +262,16 @@ mints (see `models.yaml` below).
   a sentence of `tests/fixtures/operator-agent-board-2026-11-01.json`, and
   `tests/test_operator_rules.py` pins every fixture card the table sends to
   the CEO or to the studio host.
+- **`machine-steps.json`** — machine steps as rows (DRE-9721, epic
+  DRE-9716): a `_readme`; `dir`, where a card's pull request commits its rows
+  files (`.github/bureau/machine-steps/`, each `DRE-<n>-<slug>.json` holding
+  one plan in `operator-do.json`'s shape); `switch`, the repository variable
+  that keeps the applier in shadow (`MACHINE_STEPS_LIVE`); and `applied_in`,
+  the repo slugs whose pull requests carry rows that get applied
+  (`bureau-pipeline` only). Read only through `scripts/machine_steps.py`,
+  whose `load_config` refuses a `dir` without its trailing `/`, an empty
+  `switch` or an `applied_in` that is not a list of slugs; its `check` runs in
+  CI over the committed directory (`tests/test_machine_steps_files.py`).
 - **`operator-do.json`** — the steps the operator agent may carry out itself
   (DRE-8922, epic DRE-8738; grown by DRE-9719): a `_readme`; `max_ops` (20,
   one plan's cap), `max_repos` (3, the repositories one plan may name),
