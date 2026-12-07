@@ -187,7 +187,8 @@ class IdempotencyTest(unittest.TestCase):
 class ExclusionsTest(unittest.TestCase):
     def test_queued_or_in_progress_checks_not_reported(self):
         """Queued/running checks mean the pipeline CAN see the PR — only a
-        head commit with zero check runs at all is invisible."""
+        head commit nothing ran on is invisible: no check run at all, or
+        every one finished `skipped` (`head_never_ran`, DRE-9772)."""
         comments, _, _, _ = sweep(
             [_pr()], checks=_pages(("queued", None), ("in_progress", None)))
         self.assertEqual(comments, [])

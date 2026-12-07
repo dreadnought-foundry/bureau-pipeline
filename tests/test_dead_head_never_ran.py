@@ -172,15 +172,32 @@ class _Sweeps:
         self.github = github
         self.comments = []
         self.stdout = ""
+        # The sweep's three ledgers, fresh for every sweep: what would turn
+        # the run red (`_read_failures`, `_write_failures`) and what keeps
+        # it green but says so (`_degraded`).
+        self.read_failures = []
+        self.write_failures = []
+        self.degraded = []
 
-    def sweep(self, passes=("retrigger_dead_heads", "flag_no_checks_prs")):
+    def sweep(self, passes=("retrigger_dead_heads", "flag_no_checks_prs"),
+              dispatch_token=None, run=None):
+        """`dispatch_token` sets GH_DISPATCH_TOKEN the way reconcile.yml
+        does, which sends every Actions read through `subprocess.run` —
+        answered by `run` — instead of the quiet `gh()` seam."""
         out = io.StringIO()
         env = {k: v for k, v in os.environ.items()
                if k not in ("GH_READ_TOKEN", "GH_DISPATCH_TOKEN")}
+        if dispatch_token:
+            env["GH_DISPATCH_TOKEN"] = dispatch_token
+        self.read_failures, self.write_failures, self.degraded = [], [], []
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(reconcile, "gh", side_effect=self.github.gh), \
                 mock.patch.object(reconcile, "gh_read", side_effect=self.github.gh_read), \
-                mock.patch.object(reconcile, "_write_failures", []), \
+                mock.patch.object(reconcile, "_write_failures", self.write_failures), \
+                mock.patch.object(reconcile, "_read_failures", self.read_failures), \
+                mock.patch.object(reconcile, "_degraded", self.degraded), \
+                mock.patch.object(reconcile.subprocess, "run",
+                                  side_effect=run or self._no_subprocess), \
                 mock.patch.object(reconcile, "card_parked_for_human", return_value=False), \
                 mock.patch.object(reconcile.linear_ops, "comment_bodies",
                                   side_effect=lambda *_a, **_k: [b for _, b in self.comments]), \
@@ -192,6 +209,10 @@ class _Sweeps:
                 getattr(reconcile, name)()
         self.stdout += out.getvalue()
         return self
+
+    @staticmethod
+    def _no_subprocess(argv, **_kw):
+        raise AssertionError(f"an unmodelled subprocess ran: {argv}")
 
 
 def _one(sha, checks, age_min=20.0, number=1626, mstate="CLEAN",
@@ -256,6 +277,9 @@ class NeverRanTest(unittest.TestCase):
         self.assertEqual(gh.patched, [])
         self.assertEqual(s.comments, [], "an unread head was reported silent")
         self.assertIn("unreadable", s.stdout)
+        # The unread answer is stored too: the second pass does not read the
+        # head again, which is the reason the memo keeps None at all.
+        self.assertEqual(len(gh.check_run_reads()), 1, gh.check_run_reads())
 
     def test_at_the_cap_nothing_is_pushed_and_one_notice_is_posted(self):
         # A head already sitting on RETRIGGER_CAP re-pushes, still carrying
@@ -309,6 +333,11 @@ class NeverRanTest(unittest.TestCase):
         self.assertNotIn("Groom", line)
         self.assertIn(f"re-push 2 of {reconcile.RETRIGGER_CAP}", line)
         self.assertEqual(len(gh.pushed), 1)
+        # The re-push depth is walked once: the refusal's cap check and the
+        # receipt line's "re-push N" share one walk of the first parents.
+        parent_reads = [a for a in gh.calls
+                        if any(f"/git/commits/{PARENT}" in str(x) for x in a)]
+        self.assertEqual(len(parent_reads), 1, parent_reads)
 
         # The workflow-run listing unreadable: the line says so, and the
         # check runs still decide — the commit is written.
@@ -352,6 +381,13 @@ class NeverRanTest(unittest.TestCase):
             {dead: []},
         )
         s = _Sweeps(gh).sweep()
+        # The summary counts every open agent/* pull request the pass
+        # listed, and names the conflicted one it skipped apart.
+        summary = next(ln for ln in s.stdout.splitlines()
+                       if ln.startswith("dead heads:"))
+        self.assertIn("read 3 open agent/* pull request(s)", summary)
+        self.assertIn("re-pushed 1", summary)
+        self.assertIn("skipped 1 DIRTY", summary)
         reads = gh.check_run_reads()
         for sha in (ran, dirty, dead):
             with self.subTest(head=sha[:8]):
@@ -370,6 +406,79 @@ class NeverRanTest(unittest.TestCase):
         # A second sweep reads every head again: nothing stored outlives it.
         _Sweeps(gh).sweep()
         self.assertEqual(len(gh.check_run_reads()), 6)
+
+    def test_a_head_with_no_check_run_at_all_says_so(self):
+        # The original case this backstop has repaired since PR #25: no check
+        # run on the head. Its line says that, never "0 skipped".
+        sha = "9" * 40
+        gh = _one(sha, [], age_min=20.0)
+        s = _Sweeps(gh).sweep(passes=("retrigger_dead_heads",))
+        line = next(ln for ln in s.stdout.splitlines()
+                    if ln.startswith("dead head:") and "re-push" in ln)
+        self.assertIn("no check run at all", line)
+        self.assertNotIn("0 skipped", line)
+        self.assertEqual(len(gh.pushed), 1)
+
+        # The refusal line says it the same way.
+        gh = _one(sha, [], age_min=20.0, mstate="UNKNOWN")
+        s = _Sweeps(gh).sweep(passes=("retrigger_dead_heads",))
+        line = next(ln for ln in s.stdout.splitlines()
+                    if ln.startswith("dead head:") and "NOT re-pushing" in ln)
+        self.assertIn("no check run at all", line)
+        self.assertNotIn("0 skipped", line)
+        self.assertEqual(gh.pushed, [])
+
+    def test_a_refused_workflow_listing_keeps_the_sweep_green(self):
+        """The workflow-run read names `startup_failure` on the receipt line
+        and decides nothing — so a refusal of it, on the path every pipeline
+        run takes (GH_DISPATCH_TOKEN set), is said on the `_degraded` ledger
+        and never on `_read_failures`, which would turn a successful repair
+        red and dispatch the medic (DRE-4214). An Actions incident is when
+        this read is most likely to be refused."""
+        sha = HEADS_OF_2026_12_07[0][1]
+        refusals = {
+            "forbidden": ("HTTP 403: Resource not accessible by integration",
+                          "unreadable"),
+            "rate limit": ("HTTP 403: API rate limit exceeded for installation",
+                           "rate-limited"),
+        }
+        for label, (stderr, state) in refusals.items():
+            with self.subTest(refusal=label):
+                gh = _one(sha, [SKIPPED_PROOF], number=1623)
+                ran = []
+
+                def run(argv, _stderr=stderr, _ran=ran, **_kw):
+                    _ran.append(argv)
+                    return reconcile.subprocess.CompletedProcess(argv, 1, "", _stderr)
+
+                s = _Sweeps(gh).sweep(passes=("retrigger_dead_heads",),
+                                      dispatch_token="dispatch", run=run)
+                self.assertEqual(len(ran), 1, ran)
+                self.assertIn(f"head_sha={sha}", " ".join(ran[0]))
+                self.assertEqual(s.read_failures, [], "an evidence-only read reddened the sweep")
+                self.assertEqual(s.write_failures, [])
+                self.assertEqual(len(s.degraded), 1, s.degraded)
+                self.assertIn(sha[:8], s.degraded[0])
+                self.assertIn(state, s.degraded[0])
+                line = next(ln for ln in s.stdout.splitlines()
+                            if ln.startswith("dead head:") and "re-push" in ln)
+                self.assertIn("workflow runs unreadable", line)
+                self.assertEqual(len(gh.pushed), 1, "the refusal stopped the re-push")
+                self.assertEqual(len(gh.patched), 1)
+
+    def test_an_unreadable_listing_is_said_never_counted_as_none(self):
+        # The pull request listing read answered nothing: the summary says it
+        # could not look, never "read 0", and the miss is on the ledger.
+        gh = _GitHub([], {}, {})
+        gh.gh = lambda *a: "" if a[:2] == ("pr", "list") else _GitHub.gh(gh, *a)
+        s = _Sweeps(gh).sweep(passes=("retrigger_dead_heads",))
+        summary = [ln for ln in s.stdout.splitlines() if ln.startswith("dead heads:")]
+        self.assertEqual(len(summary), 1, s.stdout)
+        self.assertIn("listing unreadable", summary[0])
+        self.assertNotIn("read 0", summary[0])
+        self.assertEqual(len(s.degraded), 1, s.degraded)
+        self.assertEqual(s.read_failures, [])
+        self.assertEqual(gh.pushed, [])
 
     def test_the_stored_answers_are_cleared_with_the_sweep(self):
         reconcile._head_checks["d" * 40] = [SKIPPED_PROOF]
