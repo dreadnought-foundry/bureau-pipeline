@@ -118,6 +118,17 @@ agent_started() is the discriminator, and it reads only facts:
         [--claude-outcome <outcome>] [--branch <ref>]
 
 prints `yes` / `no`. The Report step branches on it BEFORE it counts anything.
+
+DRE-9619 — OUT OF CONTINUATIONS. A build attempt that ended its turn with no
+pull request, hand-back, escalation or blocker note — an EARLY STOP, by the
+rule `scripts/early_stop_continue.py` imports from the census — is continued by
+agent-task.yml, at most `EARLY_STOP_CONTINUATIONS` times. When the last
+continuation stopped early too, its decision step says `exhausted=true` and the
+gate is passed `--early-stop-exhausted true`. With no pull request on the card
+after `Push rescue` ran, the gate fails with `EARLY_STOP_EXHAUSTED`, and a
+failed Agent Task run is the medic's. With a pull request, or an unreadable
+read, the flag changes nothing: the work was delivered, or it cannot be said
+that it was not.
 """
 
 from __future__ import annotations
@@ -168,6 +179,16 @@ OUTCOME_NONE = "no outcome (the agent step was cancelled or never ran)"
 
 # Both are true and they cannot both be true (DRE-4376). Kept as a constant so
 # the sentence a run fails with is one string, not a formatted guess.
+# DRE-9619: the build harness continues an early stop this many times
+# (agent-task.yml's `claude_continue1` and `claude_continue2`). Held here so
+# the gate's sentence and scripts/early_stop_continue.py name one number.
+EARLY_STOP_CONTINUATIONS = 2
+EARLY_STOP_EXHAUSTED = (
+    "the build stopped early — it ended its turn with no pull request, "
+    "hand-back, escalation or blocker note — and was still unfinished after "
+    f"the {EARLY_STOP_CONTINUATIONS} continuations it was given"
+)
+
 HANDBACK_CONTRADICTION = (
     "a hand-back note AND a pull request — the agent both handed this card "
     "back to Planning and shipped it; the gate will not pick one"
@@ -519,6 +540,7 @@ def failure_reason(
     ignore_is_error: bool = False,
     claude_outcome: str = "",
     work_on_runner: bool = False,
+    early_stop_exhausted: bool = False,
 ) -> str | None:
     """Why this run should fail, or None if it is acceptable.
 
@@ -550,6 +572,12 @@ def failure_reason(
     gate choosing which half of that to believe. Callers pass the note's
     presence as `has_handback_note()` reads it: whitespace is not a list of
     pieces.
+
+    `early_stop_exhausted` (DRE-9619): the last continuation of an early stop
+    stopped early too. It fails the run only when the card has no pull
+    request — `pr_exists` is also true for an unreadable read — and is
+    affirmative evidence the agent ran and ended, so the waivers below do not
+    apply to it.
     """
     if not ignore_is_error and is_error_death(execution):
         return "execution result has is_error=true"
@@ -560,6 +588,8 @@ def failure_reason(
     # shipped card back to Planning or bury a hand-back the planner needs.
     if handback_note and pr_exists:
         return HANDBACK_CONTRADICTION
+    if early_stop_exhausted and not pr_exists:
+        return EARLY_STOP_EXHAUSTED
     if claude_outcome in ("cancelled", "skipped"):
         return None
     if (
@@ -687,6 +717,13 @@ def main(argv: list[str]) -> int:
         i = argv.index("--work-on-runner")
         work_on_runner = _truthy(argv[i + 1] if i + 1 < len(argv) else "")
         del argv[i : i + 2]
+    # Optional --early-stop-exhausted <bool> (DRE-9619): `early_stop3`'s
+    # `exhausted` output — the build's continuations ran out on an early stop.
+    early_stop_exhausted = False
+    if "--early-stop-exhausted" in argv:
+        i = argv.index("--early-stop-exhausted")
+        early_stop_exhausted = _truthy(argv[i + 1] if i + 1 < len(argv) else "")
+        del argv[i : i + 2]
     exec_path, branch, pr_url, blocker_file = (argv + ["", "", "", ""])[:4]
 
     def _has_note(path: str) -> bool:
@@ -711,6 +748,7 @@ def main(argv: list[str]) -> int:
         execution,
         ignore_is_error=ignore_is_error,
         claude_outcome=claude_outcome,
+        early_stop_exhausted=early_stop_exhausted,
         **facts,
     )
     if reason:
