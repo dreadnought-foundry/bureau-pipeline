@@ -125,14 +125,15 @@ Linear's, exactly as before.
 - Each door card's card and whole thread come from one door read for all of
   them. When that read cannot prove one thread whole, each card is asked again
   on its own; any other UNKNOWN reads every card from Linear, and a
-  `linear-hold` reads none: each door card is named as not read.
+  `linear-hold` reads none: each door card is skipped this pass.
 - The two fields the card read does not carry come off the door's own reads
   of them, at repo scope, only when the decision needs them (DRE-9556): the
   card's newest 100 lane moves (`lane-history`) when it has no `🔬 proof-run`
   receipt and no open record pull request, and the epic's children
   (`children`, archived ones left out) only for the release reading. An
   UNKNOWN reads Linear's copy of that one read under one `read-fallback:`
-  line; a `linear-hold` reads nothing, and the card is named as not read.
+  line; a `linear-hold` reads nothing, and the card is skipped this pass —
+  named, never red, as a card GitHub refused for its rate limit is.
 - A card read from Linear — every card in `off` and `shadow`, and every card
   the door did not serve — reads the card, its lane moves and its epic's
   children through the door's Linear copies (`door_reads.linear_cards`,
