@@ -41,7 +41,7 @@ CONFIG_PATH = ROOT / "config" / "operator-step-kinds.json"
 
 MACHINE = "machine"
 PERSON = "person"
-MACHINE_KINDS = ("deploy", "script", "variable", "linear-admin", "bot-pr")
+MACHINE_KINDS = ("deploy", "script", "variable", "linear-admin", "bot-pr", "workflow")
 NO_MATCH = "no machine kind matched"
 
 _APOSTROPHES = str.maketrans({"‘": "'", "’": "'"})
