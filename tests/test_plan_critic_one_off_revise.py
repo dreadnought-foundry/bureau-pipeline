@@ -310,6 +310,49 @@ class TheDecideCli(unittest.TestCase):
         self.assertEqual(pc.QUESTION, pc.parse_markers(
             [run["record"].strip()])[0]["result"])
 
+    def test_the_critics_own_long_question_reaches_the_ceo_whole(self):
+        """DRE-9715, the critic's half of the route: its QUESTION reason and
+        its FINDING and RECOMMENDATION lines, each past the 300 characters
+        `one_line` keeps, reach the escalation file and the note whole and on
+        one line. `revision-outcome` is the planner's half; this is the cut
+        `read_result` and `_header_value` made before `_asked_lines` ever saw
+        the text."""
+        for text in (LONG_PLANNER_QUESTION, LONG_PLANNER_CONTEXT,
+                     LONG_PLANNER_WHY):
+            self.assertGreater(len(text), 300)
+        result_text = (
+            question_text(LONG_PLANNER_QUESTION)
+            + f"{pc.FINDING_LINE_PREFIX} {LONG_PLANNER_CONTEXT}\n"
+            + f"{pc.RECOMMENDATION_LINE_PREFIX} count only the silent stops "
+              f"— {LONG_PLANNER_WHY}\n"
+            + "OPTION 1 (Recommended): count only the silent stops — the "
+              "census counts the runs that stopped on their own ⟶ proceed\n"
+            + "OPTION 2: count every stop — the census counts hand stops "
+              "too ⟶ proceed\n")
+        run = self._decide([], result_text)
+        self.assertEqual(pc.ESCALATE, run["outputs"]["action"])
+        esc = run["escalation"]
+        self.assertNotIn("…", esc)
+        self.assertEqual([], console_escalation.problems(esc), esc)
+        flat = console_escalation._flat
+        lines = TheRevisionOutcome._line
+        self.assertEqual(flat(LONG_PLANNER_QUESTION),
+                         lines(esc, console_escalation.QUESTION_PREFIX))
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT),
+                         lines(esc, console_escalation.FINDING_PREFIX))
+        self.assertEqual(
+            f"count only the silent stops — {flat(LONG_PLANNER_WHY)}",
+            lines(esc, console_escalation.RECOMMENDATION_PREFIX))
+        block = planning_escalation.parse_choices(esc)
+        self.assertEqual(flat(LONG_PLANNER_QUESTION), block["question"])
+        self.assertEqual(flat(LONG_PLANNER_CONTEXT), block["context"])
+        self.assertEqual(flat(LONG_PLANNER_WHY), block["why"])
+        # The note the card gets opens with the same whole question, and the
+        # round record keeps its own bound — it is a record, not a message.
+        self.assertIn(flat(LONG_PLANNER_QUESTION), run["note"])
+        self.assertNotIn("…", run["note"].split("\n", 1)[0])
+        self.assertEqual(1, len(run["record"].strip().splitlines()))
+
     def test_the_second_send_back_parks_in_triage_naming_every_finding(self):
         first = self._decide([], send_back_text())
         thread = pipeline(first["note"].strip(), first["record"].strip())
