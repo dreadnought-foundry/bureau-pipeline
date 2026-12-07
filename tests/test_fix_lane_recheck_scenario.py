@@ -54,7 +54,8 @@ CI_RUN_DONE = {"id": 11, "name": "Pipeline Tests",
 
 
 def fix_run(status: str) -> dict:
-    """Agent Fix #904 as `gh run list --json status,databaseId,displayTitle`
+    """Agent Fix #904 as `gh run list --json
+    status,databaseId,displayTitle,createdAt`
     renders it."""
     return {"status": status, "databaseId": FIX_RUN,
             "displayTitle": f"Agent Fix #{PR}"}
