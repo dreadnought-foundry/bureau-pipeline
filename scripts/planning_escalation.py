@@ -256,6 +256,16 @@ LAST_WORDS_NOT_PLAIN_ENGLISH = (
     "own. Its last message was written in technical terms, so it is not "
     "repeated here — it is in the run's own log."
 )
+#: What the note says under last words quoted only up to their first
+#: technical term (DRE-9715).
+LAST_WORDS_REST_HELD = (
+    "The rest of its last message was written in technical terms, so it is "
+    "not repeated here — it is in the run's own log."
+)
+
+#: Where a closing message may be quoted up to: the end of a sentence, or the
+#: end of a line.
+_LAST_WORDS_BREAK = re.compile(r"[.!?](?=\s)|\n")
 
 # --------------------------------------------------------------------------- #
 # the OTHER reason a classification produced nothing (DRE-3074)                #
@@ -460,12 +470,35 @@ def _quoted(text: str) -> str:
                      for line in text.splitlines())
 
 
+def _plain_lead(text: str) -> str:
+    """The longest opening of `text`, ended at a sentence or a line, that
+    `refusal()` passes — "" when its first sentence already leaks.
+
+    A closing message is carried whole (DRE-9715), so the screen reads all of
+    it, and one file path in its last sentence must not withhold the plain
+    English before it: when the planner wrote no reason, its last words are
+    the only explanation the CEO gets. Read in order and stopped at the first
+    opening that leaks, so nothing after a leak is ever shown."""
+    plain = ""
+    ends = [m.end() for m in _LAST_WORDS_BREAK.finditer(text)]
+    for end in ends + [len(text)]:
+        opening = text[:end].strip()
+        if not opening or opening == plain:
+            continue
+        if refusal(opening) is not None:
+            break
+        plain = opening
+    return plain
+
+
 def _why_lines(heading: str, reason: str | None,
                last_words: str | None) -> list[str]:
     """The reason block of a note: the stated reason when there is one that
     may be shown, else the planner's last words (DRE-5564), else the plain
     statement that nothing was said. Every text an agent wrote passes
-    `refusal()` before it is shown."""
+    `refusal()` before it is shown. Last words that leak are quoted up to the
+    first sentence that does, with the rest said to be held back (DRE-9715),
+    and withheld whole only when their first sentence leaks."""
     if (reason or "").strip():
         if refusal(reason) is None:
             return [f"{heading} {reason.strip()}", ""]
@@ -474,6 +507,10 @@ def _why_lines(heading: str, reason: str | None,
         if refusal(last_words) is None:
             return [f"{heading} {LAST_WORDS_LEAD}", "",
                     _quoted(last_words.strip()), ""]
+        plain = _plain_lead(last_words.strip())
+        if plain:
+            return [f"{heading} {LAST_WORDS_LEAD}", "", _quoted(plain), "",
+                    LAST_WORDS_REST_HELD, ""]
         return [f"{heading} {LAST_WORDS_NOT_PLAIN_ENGLISH}", ""]
     return [f"{heading} {NO_REASON_STATED}", ""]
 
@@ -648,9 +685,10 @@ def _three_lines(shown: str | None,
     else:
         # The first sentence of what the reason block states — the reason
         # itself, or the sentence that stands for one refused or never written,
-        # whole and on one line (DRE-9715). The Question is the one that text asks, else one naming that Finding
-        # (DRE-6358). The Recommendation is the one the reason states in prose,
-        # and `none given` only when it states none.
+        # whole and on one line (DRE-9715). The Question is the one that text
+        # asks, else one naming that Finding (DRE-6358). The Recommendation is
+        # the one the reason states in prose, and `none given` only when it
+        # states none.
         stated = _why_lines("", shown, last_words)[0].strip()
         recommended = _stated_recommendation(shown)
         esc = console_escalation.Escalation(

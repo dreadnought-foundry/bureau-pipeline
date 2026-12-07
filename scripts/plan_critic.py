@@ -1022,7 +1022,8 @@ def one_line(text: str, limit: int = 300) -> str:
     return flat[: limit - 1] + "…" if len(flat) > limit else flat
 
 
-def read_result(text: str, stage: str | None = None) -> tuple[str, str]:
+def read_result(text: str, stage: str | None = None, *,
+                cut: bool = True) -> tuple[str, str]:
     """`(result, reason)` from a critic's result file.
 
     The FIRST result line wins: whatever the critic writes underneath is its
@@ -1043,13 +1044,19 @@ def read_result(text: str, stage: str | None = None) -> tuple[str, str]:
     like a send-back it needs its words: a question nobody asked is a stall.
     Every other stage — and a caller that names none — reads it as NO_RESULT,
     exactly as it read before the verdict existed.
+
+    The reason is always flattened onto one line. `cut=False` keeps it whole
+    (DRE-9715): on the one-off route a QUESTION's reason IS the Question the
+    CEO reads, and cut at `one_line`'s 300 characters it lost the part that
+    said what he was asked. Every other reader keeps the bound.
     """
+    flatten = one_line if cut else console_escalation._flat
     for raw in (text or "").splitlines():
         m = _RESULT_LINE.match(raw.strip())
         if not m:
             continue
         result = m.group("result")
-        reason = one_line(m.group("reason") or "")
+        reason = flatten(m.group("reason") or "")
         if result == PASS:
             return PASS, reason
         if result == SEND_BACK and reason:
@@ -1108,26 +1115,29 @@ class Options(list):
         self.recommended = recommended
 
 
-def _header_value(text: str, prefix: str) -> str | None:
-    """The first line opening with `prefix`, flattened, or None."""
+def _header_value(text: str, prefix: str, cut: bool = True) -> str | None:
+    """The first line opening with `prefix`, flattened, or None. Cut at
+    `one_line`'s bound unless `cut=False` (DRE-9715), the form the CEO's
+    escalation reads."""
+    flatten = one_line if cut else console_escalation._flat
     for raw in (text or "").splitlines():
         line = raw.strip()
         if line.startswith(prefix):
-            return one_line(line[len(prefix):])
+            return flatten(line[len(prefix):])
     return None
 
 
-def read_finding(text: str) -> str:
+def read_finding(text: str, *, cut: bool = True) -> str:
     """The critic's `FINDING:` line, or "" when it wrote none. A second one
-    is its working, never a second finding."""
-    return _header_value(text, FINDING_LINE_PREFIX) or ""
+    is its working, never a second finding. `cut` is `_header_value`'s."""
+    return _header_value(text, FINDING_LINE_PREFIX, cut) or ""
 
 
-def read_recommendation(text: str) -> Recommendation:
+def read_recommendation(text: str, *, cut: bool = True) -> Recommendation:
     """The critic's `RECOMMENDATION:` line as its answer and its why, or
     `Recommendation("", "")` when it wrote none. A line with no separator is
-    an answer with no why."""
-    value = _header_value(text, RECOMMENDATION_LINE_PREFIX)
+    an answer with no why. `cut` is `_header_value`'s."""
+    value = _header_value(text, RECOMMENDATION_LINE_PREFIX, cut)
     if not value:
         return Recommendation("", "")
     m = _RECOMMENDATION_VALUE.match(value)
@@ -3027,7 +3037,7 @@ def one_off_decide(result: str, reason: str = "",
     if result == QUESTION and one_line(reason):
         classified = one_off_finding(finding, reason)
         if send_back_class.route_class(classified) != send_back_class.REVISION:
-            return ESCALATE, one_line(reason)
+            return ESCALATE, console_escalation._flat(reason)
         failed = int(prior_send_backs) + 1
         read_as = (
             f"the critic asked the CEO: {one_line(reason)} — it wrote "
@@ -3245,8 +3255,9 @@ def one_off_escalation(result: str, reason: str = "",
     lines — Finding, Question, Recommendation — with the `escalation-choices`
     block last when the asker gave choices the block's validator accepts
     (`console_escalation.render_with_block`). The Question line IS the reason,
-    verbatim and whole, flattened onto one line but never cut (DRE-9715): the critic's charter tells it to write the question itself, and
-    a generic "settle it yourself" sentence is what this replaced. The old
+    verbatim and whole, flattened onto one line but never cut (DRE-9715): the
+    critic's charter tells it to write the question itself, and a generic
+    "settle it yourself" sentence is what this replaced. The old
     "The question: …" paragraph and its closing ask are gone rather than kept
     beside the lines, because they carried the same question, and one note
     asks once (`standards/comms.md`). `finding`, `recommendation`, `why` and
@@ -4089,7 +4100,11 @@ def _cmd_decide(args) -> int:
     thread = _stdin_json([])
     result_text = _read(args.result_file)
     # The stage decides the grammar: QUESTION is a one-off result (DRE-5376).
-    result, reason = read_result(result_text, args.stage)
+    # On the one-off route the reason is read whole (DRE-9715): a QUESTION's
+    # reason is the Question the CEO reads. The round record (`marker`) and
+    # the step outputs (`_write_outputs`) still apply their own bound.
+    result, reason = read_result(result_text, args.stage,
+                                 cut=args.stage != STAGE_ONE_OFF)
     collisions = collisions_declared(result_text)
     # Every finding this round has, ranked (DRE-3251). `reason` is still the
     # first of them and still the only one the marker carries.
@@ -4165,7 +4180,7 @@ def _cmd_decide(args) -> int:
         # criteria is decided as a send-back of that finding, whatever the
         # critic wrote, and the finding is the first item the planner gets.
         precheck = _one_off_precheck_finding(args)
-        finding = read_finding(result_text)
+        finding = read_finding(result_text, cut=False)
         prior = send_backs(since_bound_rewrite(cycle), args.stage)
         action, note = one_off_decide(result, reason, prior, ran_out,
                                       finding=finding, precheck=precheck,
@@ -4360,11 +4375,11 @@ def _cmd_decide(args) -> int:
         # The critic's own finding, recommendation and choices (DRE-3910),
         # read off the same file in the same process — no step output carries
         # them, because no step needs them.
-        said = read_recommendation(result_text)
+        said = read_recommendation(result_text, cut=False)
         with open(args.escalation_file, "w", encoding="utf-8") as f:
             f.write(one_off_escalation(
                 result, reason, prior, items, ran_out,
-                finding=read_finding(result_text),
+                finding=finding,
                 recommendation=said.recommendation,
                 why=said.recommendation_why,
                 options=read_options(result_text)) + "\n")
