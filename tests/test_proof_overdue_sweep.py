@@ -936,7 +936,18 @@ class PassingFaultAlertTest(unittest.TestCase):
                                   "grant id-token: write"),
                      ("no-token", "the runner's OIDC endpoint answered 500"),
                      ("no-url", "BUREAU_READ_URL is not set"),
-                     ("bad-url", "BUREAU_READ_URL must be https")):
+                     ("bad-url", "BUREAU_READ_URL must be https"),
+                     # A wrong door, not an absent one (DRE-9550 review): a host
+                     # that does not resolve, a certificate that does not verify,
+                     # an OIDC endpoint that answered no JSON or does not resolve.
+                     ("bad-host", "gaierror: [Errno -2] Name or service not known"),
+                     ("bad-tls", "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] "
+                                 "certificate verify failed: certificate has expired "
+                                 "(_ssl.c:1081)"),
+                     ("no-token", "the runner's OIDC endpoint answered no JSON: Expecting "
+                                  "value: line 1 column 1 (char 0)"),
+                     ("no-token", "the runner's OIDC endpoint names a host that does not "
+                                  "resolve: gaierror: [Errno -2] Name or service not known")):
             with self.subTest(lost=lost):
                 world, status, out, err = self._run(lost)
                 self.assertEqual(1, status, out + err)
@@ -1089,7 +1100,7 @@ class DocstringTest(unittest.TestCase):
         for words in ("DRE-9550", "DRE-8696", "HTTP 500", "connection refused",
                       "TLS handshake timeout", "bare status number",
                       "the next pass raises it again", "minting failed:",
-                      "id-token: write"):
+                      "id-token: write", "`bad-host`", "`bad-tls`", "no JSON"):
             with self.subTest(words=words):
                 self.assertIn(words, failures)
         note = doc[doc.index("## The note"):doc.index("## A pass inside its time")]

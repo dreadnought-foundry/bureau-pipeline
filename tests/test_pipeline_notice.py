@@ -535,7 +535,8 @@ def test_last_lost_names_the_reason_and_detail_of_a_lost_raise(
         assert _raise(fallback=None) == "lost"
     reason, detail = pipeline_notice.last_lost()
     assert reason == "http-503"
-    assert isinstance(detail, str)
+    # The door's own 503 body, as `FakeNoticeDoor` answered it.
+    assert detail == '{"detail": "refused 503"}'
 
 
 def test_last_lost_carries_a_failed_mint_and_its_detail(monkeypatch, capsys, issuer, board):
@@ -564,6 +565,132 @@ def test_last_lost_says_a_job_with_no_id_token_permission(monkeypatch, capsys, i
     assert reason == "no-token"
     assert "id-token: write" in detail
     assert not detail.startswith("minting failed:")
+
+
+# A door that is wrong rather than briefly away is told apart from one that is
+# (DRE-9550): a host that does not resolve and a certificate that does not
+# verify are configuration faults the next try would only repeat.
+
+
+def _no_such_host(monkeypatch, errno, message):
+    """`socket.getaddrinfo` failing for `no-such-host.invalid` alone, so the
+    issuer on 127.0.0.1 still mints."""
+    import socket
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *a, **k):
+        if host == "no-such-host.invalid":
+            raise socket.gaierror(errno, message)
+        return real(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+def test_last_lost_says_bad_host_for_a_door_host_that_does_not_resolve(
+        monkeypatch, capsys, issuer, board):
+    import socket
+    _no_such_host(monkeypatch, socket.EAI_NONAME, "Name or service not known")
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        monkeypatch.setenv("BUREAU_READ_URL", "https://no-such-host.invalid")
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "bad-host"
+    assert detail.startswith("gaierror:") and "Name or service not known" in detail
+    assert _lines(capsys.readouterr().out) == [
+        "pipeline-notice: lost bad-host kind=pipeline_notice:medic:atlas:agent-task.yml"]
+
+
+def test_a_door_host_whose_lookup_failed_for_now_is_still_unreachable(
+        monkeypatch, capsys, issuer, board):
+    import socket
+    _no_such_host(monkeypatch, socket.EAI_AGAIN, "Temporary failure in name resolution")
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        monkeypatch.setenv("BUREAU_READ_URL", "https://no-such-host.invalid")
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "unreachable"
+    assert "Temporary failure in name resolution" in detail
+
+
+def test_last_lost_says_bad_tls_for_a_door_certificate_that_does_not_verify(
+        monkeypatch, capsys, issuer, board):
+    import ssl
+
+    def expired(*a, **k):
+        raise ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+               "certificate has expired (_ssl.c:1081)")
+
+    monkeypatch.setattr(pipeline_notice, "_http_post", expired)
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "bad-tls"
+    assert detail.startswith("SSLCertVerificationError:")
+    assert "certificate has expired" in detail
+
+
+def test_a_connection_refused_is_still_unreachable(monkeypatch, capsys, issuer, board):
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        # Nothing listens on port 1.
+        monkeypatch.setenv("BUREAU_READ_URL", "http://127.0.0.1:1")
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "unreachable"
+    assert detail.startswith("ConnectionRefusedError:")
+
+
+class _NotJsonHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # quiet
+        pass
+
+    def do_GET(self):  # noqa: N802
+        data = b"<html>a sign-in page, not a token</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_a_mint_answered_200_with_no_json_is_not_a_failed_mint(
+        monkeypatch, capsys, issuer, board):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _NotJsonHandler)
+    thread = threading.Thread(target=httpd.serve_forever,
+                              kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        with FakeNoticeDoor() as door:
+            _point(monkeypatch, door, issuer)
+            host, port = httpd.server_address[:2]
+            monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"http://{host}:{port}/token")
+            assert _raise(fallback=None) == "lost"
+            assert door.requests == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "no-token"
+    assert not detail.startswith("minting failed:")
+    assert detail.startswith("the runner's OIDC endpoint answered no JSON:")
+
+
+def test_a_mint_whose_endpoint_host_does_not_resolve_is_not_a_failed_mint(
+        monkeypatch, capsys, issuer, board):
+    import socket
+    _no_such_host(monkeypatch, socket.EAI_NONAME, "Name or service not known")
+    with FakeNoticeDoor() as door:
+        _point(monkeypatch, door, issuer)
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://no-such-host.invalid/token")
+        assert _raise(fallback=None) == "lost"
+    reason, detail = pipeline_notice.last_lost()
+    assert reason == "no-token"
+    assert not detail.startswith("minting failed:")
+    assert "does not resolve" in detail and "gaierror" in detail
 
 
 def test_last_lost_is_none_after_a_raise_that_was_not_lost(
