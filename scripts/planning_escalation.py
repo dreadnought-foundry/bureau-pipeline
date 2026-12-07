@@ -1075,7 +1075,8 @@ def read_choices(path: str | None) -> dict | None:
 # `--choices-file`, whether or not the file exists — and never on a
 # `--transport` or `--rewrite` call. Every other caller of `escalate` passes
 # no path and is unchanged. The judgment the code cannot make — is this a real
-# business choice — is the planner's, in its brief and the five prompt copies.
+# business choice — is the planner's, in its brief and the three prompt copies
+# that carry the choices paragraph.
 
 #: How many choices a screened question offers. The screen's own limit, inside
 #: the console's `MIN_CHOICES` to `MAX_CHOICES`, which stays the contract

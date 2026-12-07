@@ -2351,8 +2351,9 @@ jobs:
                    "${{ github.event.client_payload.identifier }}" "<title>" <desc-file>
                What `subissue` inherits and what each description carries are
                in the brief's `## Creating each sub-issue — write the file's CONTENTS, never its path`
-               and in `standards/card-quality.md`. A sub-issue that must wait
-               for a sibling ends with a line in EXACTLY this form (the
+               and in `standards/card-quality.md` in your assembled context.
+               A sub-issue that must wait for a sibling ends with a line in
+               EXACTLY this form (the
                dependency gate parses it), and `standards/engineering.md`,
                under "Blockers & heartbeats", says which ids it may name:
                  **Blocked by:** DRE-N, DRE-M
@@ -2368,7 +2369,8 @@ jobs:
                    --label agent:<role> --label initiative:<x>
                Use `subissue`, NOT `oneoff`, for anything that belongs to THIS
                epic's decomposition — a parentless card never promotes with
-               the epic.
+               the epic. Where it lands is in the brief's
+               `## Where what you create lands`.
             3c. EVERY epic's LAST child is a `PROOF: <…>` card. The brief's
                `## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)`
                holds its conditions and their reasons. Create it with
@@ -2385,7 +2387,8 @@ jobs:
             4. Write the PLAN ARTIFACT — the thing the CEO green-lights —
                with `Write`, to EXACTLY this path:
                  ${{ runner.temp }}/plan-artifact.md
-               Its contract is `standards/plan-artifact.md`, and the brief's
+               Its contract is `standards/plan-artifact.md` in your assembled
+               context, and the brief's
                `## The plan artifact (what the CEO green-lights) — and the roll-up split`
                says how to write it. The run checks this file and FAILS if it
                is incomplete, so check your own work first:
