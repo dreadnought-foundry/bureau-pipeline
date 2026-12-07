@@ -207,58 +207,57 @@ class Board:
     unread: str = ""
 
 
-_BOARD_QUERY = """query({params}) {{
-  card: issue(id: $card) {{
-    inverseRelations(first: 250) {{ nodes {{ type issue {{ identifier }} }} }}
-  }}
-{named}
-}}"""
+def _cards(lops, ids: list[str], relations: bool) -> dict:
+    """`door_reads.cards` keyed by identifier: off the read door when the step
+    opts in, else its Linear copy — a listed read site, so this module adds no
+    direct Linear read (`check_linear_reads.py`). One comment, the smallest
+    window the read takes; nothing here reads it."""
+    import door_reads
+
+    nodes = door_reads.cards(ids, max_age=None, comments=1, relations=relations,
+                             lops=lops)
+    return {str((n or {}).get("identifier") or "").upper(): n or {} for n in nodes or []}
+
+
+def _state(node: dict | None):
+    return ((node or {}).get("state") or {}).get("name") or None
 
 
 def read_board(lops, identifier: str, named: list[str]) -> Board:
-    """ONE read through `lops.gql`: each named card's state and `identifier`'s
-    `blockedBy` relations (its `blocks` inverse relations, the source the
-    sweep's gate honors). Never raises: a failed read leaves every named card
-    unread, and an unread replacement is refused."""
-    named = list(named)
-    params = ", ".join(["$card: String!"] + [f"$n{i}: String!" for i in range(len(named))])
-    body = "\n".join(f"  n{i}: issue(id: $n{i}) {{ identifier state {{ name }} }}"
-                     for i in range(len(named)))
-    variables = {"card": identifier, **{f"n{i}": n for i, n in enumerate(named)}}
+    """ONE read, through `door_reads.cards`: each named card's state and
+    `identifier`'s `blockedBy` relations (its `blocks` inverse relations, the
+    source the sweep's gate honors). Never raises: a failed read leaves every
+    named card unread, and an unread replacement is refused. A card the read
+    does not return is unread too."""
+    named = [n.upper() for n in named]
     try:
-        data = lops.gql(_BOARD_QUERY.format(params=params, named=body), variables) or {}
+        found = _cards(lops, [identifier] + [n for n in named if n != identifier.upper()],
+                       relations=True)
     except Exception as exc:  # noqa: BLE001 — an unread card is refused, never a crash
         return Board(states={n: None for n in named}, unread=_collapse(exc))
-    rels = (((data.get("card") or {}).get("inverseRelations") or {}).get("nodes")) or []
+    card = found.get(str(identifier).upper())
+    rels = ((card or {}).get("inverseRelations") or {}).get("nodes") or []
     blocked_by = frozenset(
         ((r or {}).get("issue") or {}).get("identifier")
         for r in rels
         if (r or {}).get("type") == "blocks"
         and ((r or {}).get("issue") or {}).get("identifier"))
-    states = {}
-    for i, n in enumerate(named):
-        node = data.get(f"n{i}") or {}
-        name = (node.get("state") or {}).get("name")
-        states[n] = name or None
-    return Board(states=states, blocked_by=blocked_by,
-                 unread="" if data.get("card") else "the card's relations were not returned")
+    return Board(states={n: _state(found.get(n)) for n in named},
+                 blocked_by=blocked_by,
+                 unread="" if card else "the read did not return it")
 
 
 def read_states(lops, named: list[str]) -> dict:
-    """Each named card's state off one read, or None where it was not read."""
-    named = list(named)
+    """Each named card's state off one `door_reads.cards` read, or None where
+    it was not read."""
+    named = [n.upper() for n in named]
     if not named:
         return {}
-    params = ", ".join(f"$n{i}: String!" for i in range(len(named)))
-    body = "\n".join(f"  n{i}: issue(id: $n{i}) {{ identifier state {{ name }} }}"
-                     for i in range(len(named)))
     try:
-        data = lops.gql(f"query({params}) {{\n{body}\n}}",
-                        {f"n{i}": n for i, n in enumerate(named)}) or {}
+        found = _cards(lops, named, relations=False)
     except Exception:  # noqa: BLE001 — an unread card is refused, never a crash
         return {n: None for n in named}
-    return {n: ((data.get(f"n{i}") or {}).get("state") or {}).get("name") or None
-            for i, n in enumerate(named)}
+    return {n: _state(found.get(n)) for n in named}
 
 
 # --- The check ----------------------------------------------------------------------
