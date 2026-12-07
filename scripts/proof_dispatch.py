@@ -1342,7 +1342,7 @@ class LinearReads:
         parent = issue.get("parent")
         if parent:
             issue["parent"] = {**parent, "children": {"nodes": door_reads.linear_children(
-                _epic_of(identifier, parent))}}
+                _epic_identifier(identifier, parent))}}
         return issue
 
     def thread(self, identifier: str):
@@ -1390,9 +1390,11 @@ class LinearReads:
                 for node in nodes if node.get("identifier")}
 
 
-def _epic_of(identifier: str, parent: dict) -> str:
+def _epic_identifier(identifier: str, parent: dict) -> str:
     """The identifier of `identifier`'s epic, off its card's `parent`; a
-    parent named by none raises, so the card is read as unread."""
+    parent named by none raises, so the card is read as unread — unlike
+    `_Pass._epic_of`, which reads the epic itself and answers None.
+    `proof_overdue` reads its epics through this one too."""
     epic = str((parent or {}).get("identifier") or "").strip()
     if not epic:
         raise LookupError(f"the epic of {identifier} names no identifier")
@@ -1485,8 +1487,8 @@ class DoorReads(LinearReads):
         issue = dict(read.nodes[0])
         parent = issue.get("parent")
         if parent:
-            issue["parent"] = {**parent,
-                               "children": self._epic_children(_epic_of(identifier, parent))}
+            epic = _epic_identifier(identifier, parent)
+            issue["parent"] = {**parent, "children": self._epic_children(epic)}
         if prose_blockers.relations_unknown(issue):
             reconcile.complete_inverse_relations([issue])
         return issue

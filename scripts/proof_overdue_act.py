@@ -194,11 +194,10 @@ class LinearReads(proof_overdue.LinearReads):
     """`proof_overdue`'s reads, the card read carrying what the fire sends."""
 
     def card(self, identifier: str) -> dict:
-        """The card, with its `id` for the fire and its epic's children for
-        the release read (`proof_overdue._release`), through `door_reads`'
-        Linear copies (DRE-9556): `linear_cards` without relations and
-        `linear_children` of its epic — no history, which this step never
-        reads."""
+        """The card, with its `id` for the fire, through `door_reads`'
+        Linear copy `linear_cards` without relations (DRE-9556) — its epic's
+        children are read only for the release reading, through
+        `proof_overdue.with_children` and the inherited `_epic_children`."""
         return proof_overdue._linear_card(identifier, relations=False)
 
 

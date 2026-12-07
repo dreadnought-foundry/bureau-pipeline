@@ -148,10 +148,18 @@ Linear's, exactly as before.
   line; a `linear-hold` reads nothing, and the card is skipped this pass —
   named, never red, as a card GitHub refused for its rate limit is.
 - A card read from Linear — every card in `off` and `shadow`, and every card
-  the door did not serve — reads the card, its lane moves and its epic's
-  children through the door's Linear copies (`door_reads.linear_cards`,
-  `linear_lane_history`, `linear_children`), so neither step sends Linear a
-  read of its own.
+  the door did not serve — reads the card through the door's Linear copy
+  (`door_reads.linear_cards`), and its lane moves and its epic's children
+  through the other two (`linear_lane_history`, `linear_children`) only where
+  the decision needs them, as above, so neither step sends Linear a read of
+  its own. A card the door did not serve is never named to the door for its
+  lane moves either. The bound, beside the dispatcher's 11 for five
+  candidates: a card with a `🔬 proof-run` receipt or an open record pull
+  request costs ONE Linear request for the card, and an overdue card that
+  never ran and has no record at most three — the card, its lane moves and
+  its epic's children, one more per hundred children past the first — its
+  thread and the named cards' lanes aside. Before DRE-9556 it was one, the
+  card's single query carrying both.
 - The once-a-day check looks for today's comment in the thread it already
   holds. Without it, the thread is read again — from the door at a one-minute
   max-age, else from Linear — so nothing is posted on an older thread.
