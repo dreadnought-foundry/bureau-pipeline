@@ -1051,6 +1051,28 @@ Validation refuses a level the CLI does not accept (`low`, `medium`, `high`,
 names — the likeliest cause of the second being a typo in the id the fleet is
 meant to be running at that level.
 
+### The level per group (DRE-9756)
+
+Since DRE-9756 the level a run asks for comes from its group. `effort:` keeps
+its shape and its meaning — which models take an `--effort` argument at all,
+and the fallback level — and three code-side facts sit beside it:
+`effort_groups` (group → level), `effort_agents` (an agent whose level differs
+from its group's: the medic and the verifier) and `effort_held` (the planner,
+the critic and the two plan critics, always `high`). `effort_for(model, role)`
+stops at the first that answers: a model `effort:` does not name gets no level;
+a held role gets `high`; then the agent's own entry; then its group's
+(`kind_for`); then `effort[model]`. With no role it answers as before, so the
+`effort <model>` command is unchanged. Every level starts at `high`, so no
+run's level moved when it landed.
+
+`select <agent> --effort-file <path>` writes that agent's level and prints one
+line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
+source being `held`, `agent`, `group`, `model` or `none`. Validation refuses a
+level outside the CLI's set, a group or an agent the defaults in the code do
+not name, an `effort_held` missing any of the four held roles, and a held role
+in `effort_agents`. A file that declares none of the three still validates:
+it reads as declaring nothing, with the four held roles held.
+
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;
 version 2.1.280 or newer is required`, because the pinned installer predated it.

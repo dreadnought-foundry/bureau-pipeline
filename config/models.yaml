@@ -11,7 +11,8 @@
 # docs/model-choice-levers.md has the run lines that show it (DRE-7195).
 #
 # THIS FILE HOLDS ONLY CODE-SIDE FACTS: `session_agents`, `about`, `rules`,
-# `review_separation`, `effort`, `discovery`, `retired` and `excluded`. Each
+# `review_separation`, `effort`, `effort_groups`, `effort_agents`,
+# `effort_held`, `discovery`, `retired` and `excluded`. Each
 # is a fact the code relies on rather than a choice a person makes on the
 # page. `CODE_DEFAULTS` carries the same facts for a checkout that cannot read
 # this file, and tests/test_model_fallback.py fails, naming the key, when the
@@ -108,8 +109,9 @@
 #                  sends the reviewer back to the build model, a
 #                  `reviewers_use` that is not on the Reviewers' list, and a
 #                  STALE rule describing an overlap that no longer exists.
-#   effort         model id → the effort level every run on that model asks
-#                  for, passed to the CLI as `--effort`. A model that is NOT
+#   effort         model id → the effort level a run on that model asks
+#                  for when nothing below names one, passed to the CLI as
+#                  `--effort`. A model that is NOT
 #                  named here is run with no `--effort` argument at all, which
 #                  is how adopting one model's level leaves every other model's
 #                  spend where it was. Levels are the CLI's own set (low,
@@ -117,6 +119,15 @@
 #                  unknown level and an entry for an id no group of the
 #                  defaults in the code runs — the likeliest cause of the
 #                  second being a typo in the id.
+#   effort_groups  group (kind) → the level a run in that group asks for, on
+#                  a model `effort` names (DRE-9756). A key must be a group of
+#                  the defaults in the code.
+#   effort_agents  agent → its own level, for an agent whose level may differ
+#                  from its group's. A key must be an agent the defaults in
+#                  the code name, and never a held role.
+#   effort_held    the roles that always run at `high`, whatever their group
+#                  says: the planner, the critic and the two plan critics,
+#                  every one of them, always.
 #   discovery      what happens to a model id the system SEES but does not
 #                  run. `on_new_model` may be `advisory` (a NEW FAMILY may be
 #                  proposed for the Reviewers at most, and only after the CEO
@@ -274,6 +285,35 @@ review_separation:
 effort:
   claude-opus-5-5: high
   claude-sonnet-5-5: high
+
+# THE EFFORT LEVEL PER GROUP (DRE-9756, epic DRE-9621)
+# ----------------------------------------------------
+# The level a run asks for comes from its group, and `effort` above still says
+# which models take an `--effort` argument at all. `model_fallback.effort_for`
+# resolves, stopping at the first that answers: a model `effort` does not name
+# gets no level; a role in `effort_held` gets `high`; a role in
+# `effort_agents` gets its own level; a role whose group is in
+# `effort_groups` gets the group's; anything else gets `effort[model]`. Every
+# level starts where it was, `high`, so no run's level moved when this landed.
+#
+# The medic and the verifier carry their own entries because they share the
+# Reviewers group with the critic, which stays at `high`. The two plan critics
+# share it too; they are critics, so they are held beside the planner and the
+# critic. Each `select --effort-file` prints one `effort-level:` line saying
+# which of these answered.
+effort_groups:
+  workhorse: high
+  advisory: high
+  judgement: high
+  proof: high
+effort_agents:
+  medic: high
+  verifier: high
+effort_held:
+  - planner
+  - critic
+  - plan-critic-pre
+  - plan-critic-post
 
 discovery:
   # A NEW FAMILY we SEE but do not run may, at most, be proposed for the
