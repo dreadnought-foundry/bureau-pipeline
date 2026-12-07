@@ -7,7 +7,9 @@ the verifier's twice. The copies were byte-identical and only tests held them
 so. Now the first step of each group carries `prompt: &<name> |` and every
 retry carries `prompt: *<name>` — GitHub Actions has accepted YAML anchors and
 aliases since 2025-09-18, though not merge keys, so only the `prompt:` scalar
-is aliased and never the `with:` mapping.
+is aliased and never the `with:` mapping. DRE-9619 added the build's two
+early-stop continuations, `Implement card (continue 1)` and `(continue 2)`,
+which alias the same anchor — ten prompt steps across the three workflows.
 
 The proof is DRE-9628's `scripts/prompt_copies.py`: `copies(...)` names every
 prompt written out whose text repeats one written out earlier, and must name
@@ -35,7 +37,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 #: retries that alias it).
 GROUPS = {
     "agent-task.yml": ("build_prompt", "Implement card",
-                       ["Implement card (retry 1)", "Implement card (retry 2)"]),
+                       ["Implement card (retry 1)", "Implement card (retry 2)",
+                        "Implement card (continue 1)", "Implement card (continue 2)"]),
     "proof-task.yml": ("proof_prompt", "Implement proof card",
                        ["Implement proof card (retry 1)",
                         "Implement proof card (retry 2)"]),
@@ -50,13 +53,13 @@ def test_no_prompt_is_written_out_twice_across_the_three_workflows():
     assert found == [], "\n".join(str(c) for c in found)
 
 
-def test_check_prints_zero_copies_across_eight_prompt_steps():
+def test_check_prints_zero_copies_across_ten_prompt_steps():
     args = [sys.executable, str(ROOT / "scripts" / "prompt_copies.py"), "check"]
     for path in PATHS:
         args += ["--workflow", str(path.relative_to(ROOT))]
     out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "prompt-copies: 0 copies across 8 prompt steps" in out.stdout
+    assert "prompt-copies: 0 copies across 10 prompt steps" in out.stdout
 
 
 @pytest.mark.parametrize("workflow", sorted(GROUPS))

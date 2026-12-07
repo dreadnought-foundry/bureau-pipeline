@@ -488,12 +488,23 @@ class TheScriptAsTheWorkflowRunsIt(unittest.TestCase):
 VENDOR = "anthropics/claude-code-action"
 ATTEMPT_IDS = ("claude", "claude_retry1", "claude_retry2")
 DECISION_IDS = ("retry1", "retry2")
+# DRE-9619: two continuations of a build that ended its turn with no exit,
+# each gated on its own early-stop decision, and a third decision after the
+# last that can only say the continuations ran out.
+CONTINUATION_IDS = ("claude_continue1", "claude_continue2")
+EARLY_STOP_IDS = ("early_stop1", "early_stop2", "early_stop3")
+AGENT_IDS = ATTEMPT_IDS + CONTINUATION_IDS
 
 
 class WorkflowWiring(unittest.TestCase):
     def test_there_are_three_bounded_attempts(self):
+        """Five vendor steps, in this order: the three rate-limit attempts,
+        then the two early-stop continuations (DRE-9619). The first three are
+        still the rate-limit bound."""
         ids = [s.get("id") for s in _steps() if str(s.get("uses", "")).startswith(VENDOR)]
-        self.assertEqual(ids, list(ATTEMPT_IDS))
+        self.assertEqual(ids, ["claude", "claude_retry1", "claude_retry2",
+                               "claude_continue1", "claude_continue2"])
+        self.assertEqual(ids[:crl.MAX_ATTEMPTS], list(ATTEMPT_IDS))
         self.assertEqual(len(ATTEMPT_IDS), crl.MAX_ATTEMPTS)
 
     def test_the_workflow_and_the_classifier_agree_on_the_bound(self):
@@ -516,7 +527,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_the_vendor_pin_is_unchanged_at_every_attempt(self):
         """The card's criterion in one assertion: the retry is ours, the
         action is theirs, and its commit does not move."""
-        pins = {_step(i)["uses"] for i in ATTEMPT_IDS}
+        pins = {_step(i)["uses"] for i in AGENT_IDS}
         self.assertEqual(len(pins), 1, f"the attempts pin different commits: {pins}")
         pin = pins.pop()
         self.assertIn("@9eb012b6d0900c2b9eede65ee1758cec4d2973e9", pin)  # v1.0.270 (DRE-5121)
@@ -528,12 +539,12 @@ class WorkflowWiring(unittest.TestCase):
         warns about; there is NO intended difference here, because the thing
         being retried never reached the model."""
         first = _step("claude")["with"]
-        for retry_id in ATTEMPT_IDS[1:]:
+        for retry_id in AGENT_IDS[1:]:
             with self.subTest(step=retry_id):
                 self.assertEqual(_step(retry_id)["with"], first)
 
     def test_every_attempt_runs_the_proved_binary(self):
-        for step_id in ATTEMPT_IDS:
+        for step_id in AGENT_IDS:
             with self.subTest(step=step_id):
                 self.assertEqual(
                     _step(step_id)["with"]["path_to_claude_code_executable"],
@@ -545,7 +556,7 @@ class WorkflowWiring(unittest.TestCase):
         run. The job's red light is the terminal gate below, which reads the
         RESOLVED outcome — so attempt 1 failing and attempt 2 succeeding ends
         green and the medic files nothing."""
-        for step_id in ATTEMPT_IDS:
+        for step_id in AGENT_IDS:
             with self.subTest(step=step_id):
                 self.assertIs(_step(step_id).get("continue-on-error"), True)
 
@@ -603,7 +614,9 @@ class WorkflowWiring(unittest.TestCase):
         whose whole job is to look at one: the resolver, and the retry
         decision and backoff that follow attempt 1.
         """
-        allowed = {"claude_result", "retry1", "backoff1"}
+        # DRE-9619: `early_stop1` reads the last attempt that ran among the
+        # three rate-limit attempts, through the same resolver.
+        allowed = {"claude_result", "retry1", "backoff1", "early_stop1"}
         for step in _steps():
             if step.get("id") in allowed:
                 continue
@@ -630,6 +643,87 @@ class WorkflowWiring(unittest.TestCase):
                     f"${{{{ steps.{attempt_id}.outputs.execution_file }}}}",
                 )
 
+    def test_each_continuation_is_gated_on_its_own_decision(self):
+        for decision_id, attempt_id in zip(EARLY_STOP_IDS, CONTINUATION_IDS):
+            with self.subTest(step=attempt_id):
+                condition = _step(attempt_id)["if"]
+                self.assertIn(f"steps.{decision_id}.outputs.continue == 'true'", condition)
+                self.assertIn("steps.gate.outputs.bounced != 'true'", condition)
+                self.assertIn("steps.dedupe.outputs.skip != 'true'", condition)
+                self.assertIn("steps.install_claude.outcome == 'success'", condition)
+                self.assertNotIn(".outputs.retry", condition)
+
+    def test_the_decisions_and_continuations_alternate_after_the_last_retry(self):
+        ids = [s.get("id") for s in _steps()]
+        order = ["claude_retry2", "early_stop1", "claude_continue1", "early_stop2",
+                 "claude_continue2", "early_stop3"]
+        at = [ids.index(i) for i in order]
+        self.assertEqual(at, sorted(at), order)
+        broker_stop = next(n for n, s in enumerate(_steps()) if str(s.get("name", ""))
+                           .startswith("Read token broker — print"))
+        self.assertLess(ids.index("early_stop3"), broker_stop)
+        self.assertLess(ids.index("claude_continue2"), ids.index("claude_result"))
+
+    def test_no_rate_limit_decision_or_backoff_follows_a_continuation(self):
+        """A continuation that hits a rate limit is not retried: it fails rule
+        1, its `failure` is the resolved outcome, and the run goes red."""
+        steps = _steps()
+        first = next(n for n, s in enumerate(steps) if s.get("id") == CONTINUATION_IDS[0])
+        for step in steps[first:]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("claude_rate_limit_retry.py decide", str(step.get("run", "")))
+                self.assertNotIn("sleep", str(step.get("run", "")))
+                self.assertFalse(str(step.get("id", "")).startswith(("retry", "backoff")))
+
+    def test_the_early_stop_decisions_are_fail_soft_and_guarded(self):
+        for decision_id in EARLY_STOP_IDS:
+            with self.subTest(step=decision_id):
+                step = _step(decision_id)
+                self.assertIs(step.get("continue-on-error"), True)
+                self.assertIn("steps.gate.outputs.bounced != 'true'", step["if"])
+                self.assertIn("steps.dedupe.outputs.skip != 'true'", step["if"])
+                self.assertIn("early_stop_continue.py decide", step["run"])
+                self.assertIn("card_pr.py find", step["run"])
+
+    def test_each_early_stop_decision_reads_the_attempt_it_follows(self):
+        first = _step("early_stop1")
+        for n, attempt_id in enumerate(ATTEMPT_IDS, start=1):
+            self.assertEqual(first["env"][f"ATTEMPT_{n}_OUTCOME"],
+                             f"${{{{ steps.{attempt_id}.outcome }}}}")
+            self.assertEqual(first["env"][f"ATTEMPT_{n}_FILE"],
+                             f"${{{{ steps.{attempt_id}.outputs.execution_file }}}}")
+        for decision_id, attempt_id in zip(EARLY_STOP_IDS[1:], CONTINUATION_IDS):
+            with self.subTest(step=decision_id):
+                env = _step(decision_id)["env"]
+                self.assertEqual(env["CLAUDE_OUTCOME"], f"${{{{ steps.{attempt_id}.outcome }}}}")
+                self.assertEqual(env["CLAUDE_EXECUTION_FILE"],
+                                 f"${{{{ steps.{attempt_id}.outputs.execution_file }}}}")
+
+    def test_only_the_last_decision_is_final_and_the_others_keep_the_record(self):
+        for decision_id in EARLY_STOP_IDS[:-1]:
+            with self.subTest(step=decision_id):
+                run = _step(decision_id)["run"]
+                self.assertIn("--keep-as", run)
+                self.assertNotIn("--final", run)
+        self.assertIn("--final", _step("early_stop3")["run"])
+
+    def test_the_result_gate_reads_the_last_decisions_exhausted_output(self):
+        gate = next(s for s in _steps() if s.get("name") == "Gate on agent result")
+        rendered = yaml.safe_dump(gate)
+        self.assertIn("steps.early_stop3.outputs.exhausted", rendered)
+        self.assertIn("--early-stop-exhausted", gate["run"])
+
+    def test_the_resolver_lists_all_five_attempts_in_file_order(self):
+        step = _step("claude_result")
+        self.assertEqual(step["run"].count("--attempt "), len(AGENT_IDS))
+        for n, attempt_id in enumerate(AGENT_IDS, start=1):
+            with self.subTest(step=attempt_id):
+                self.assertEqual(step["env"][f"ATTEMPT_{n}_OUTCOME"],
+                                 f"${{{{ steps.{attempt_id}.outcome }}}}")
+                self.assertEqual(step["env"][f"ATTEMPT_{n}_FILE"],
+                                 f"${{{{ steps.{attempt_id}.outputs.execution_file }}}}")
+                self.assertIn(f'"${{ATTEMPT_{n}_OUTCOME}}=${{ATTEMPT_{n}_FILE}}"', step["run"])
+
     def test_the_resolver_runs_before_anything_reads_it(self):
         ids = [s.get("id") for s in _steps()]
         self.assertLess(ids.index("claude_result"), ids.index("rescue"))
@@ -643,7 +737,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_the_retry_steps_are_bounded_by_the_same_gate_as_the_agent(self):
         """A bounced card and a duplicate dispatch skip the agent; they must
         skip its retries too, or a card the gate refused gets three of them."""
-        for step_id in ATTEMPT_IDS[1:] + DECISION_IDS:
+        for step_id in AGENT_IDS[1:] + DECISION_IDS + EARLY_STOP_IDS:
             with self.subTest(step=step_id):
                 condition = _step(step_id)["if"]
                 self.assertIn("steps.gate.outputs.bounced != 'true'", condition)
@@ -698,7 +792,7 @@ class TheResolveStepAsWired(unittest.TestCase):
             for n, (outcome, exec_file) in enumerate(attempts, start=1):
                 env[f"ATTEMPT_{n}_OUTCOME"] = outcome
                 env[f"ATTEMPT_{n}_FILE"] = exec_file
-            for n in range(len(attempts) + 1, crl.MAX_ATTEMPTS + 1):
+            for n in range(len(attempts) + 1, len(AGENT_IDS) + 1):
                 env[f"ATTEMPT_{n}_OUTCOME"] = ""
                 env[f"ATTEMPT_{n}_FILE"] = ""
             proc = _run_shell(_step("claude_result")["run"], env)
@@ -718,6 +812,20 @@ class TheResolveStepAsWired(unittest.TestCase):
     def test_three_refusals_report_a_failure(self):
         got = self._resolve([("failure", ""), ("failure", ""), ("failure", "")])
         self.assertEqual(got["outcome"], "failure")
+        self.assertEqual(got["attempts"], "3")
+
+    def test_the_last_continuation_that_ran_is_what_the_job_reports(self):
+        """Five pairs (DRE-9619): attempt 1 stopped early, continuation 1 ran
+        and failed — its `failure` is the run's outcome."""
+        got = self._resolve([("success", "/tmp/r.json"), ("skipped", ""), ("skipped", ""),
+                             ("failure", "/tmp/r.json"), ("skipped", "")])
+        self.assertEqual(got["outcome"], "failure")
+        self.assertEqual(got["attempts"], "2")
+
+    def test_a_second_continuation_that_finished_is_green(self):
+        got = self._resolve([("success", "/tmp/r.json"), ("skipped", ""), ("skipped", ""),
+                             ("success", "/tmp/r.json"), ("success", "/tmp/r.json")])
+        self.assertEqual(got["outcome"], "success")
         self.assertEqual(got["attempts"], "3")
 
 

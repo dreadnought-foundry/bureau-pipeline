@@ -35,7 +35,8 @@ import step_shell  # noqa: E402
 
 WF = ROOT / ".github" / "workflows" / "agent-task.yml"
 VOCABULARY = ROOT / "config" / "blocker-classes.json"
-STEP_NAMES = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)")
+STEP_NAMES = ("Implement card", "Implement card (retry 1)", "Implement card (retry 2)",
+               "Implement card (continue 1)", "Implement card (continue 2)")
 ROLE_BRIEFS = ("engineer", "devops", "frontend", "database-architect")
 MECHANICAL = ("nothing-to-change", "wrong-repo", "branch-without-pr")
 

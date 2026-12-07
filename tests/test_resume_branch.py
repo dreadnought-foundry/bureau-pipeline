@@ -526,7 +526,8 @@ def _index(step_id: str) -> int:
     raise AssertionError(f"agent-task.yml has no step with id {step_id!r}")
 
 
-PROMPT_IDS = ("claude", "claude_retry1", "claude_retry2")
+PROMPT_IDS = ("claude", "claude_retry1", "claude_retry2", "claude_continue1",
+               "claude_continue2")
 # The four branch-as-proof reads the card names: both retry decisions, the
 # result gate and the Report step.
 PROOF_STEPS = ("retry1", "retry2", "Gate on agent result", "Report result to Linear")

@@ -55,7 +55,8 @@ BROKER = "python3 .bureau-pipeline/scripts/read_token_broker.py"
 BUILDS = {
     "agent-task": {"file": "agent-task.yml", "job": "execute", "stub": "self-agent-task.yml",
                    "workflow": "Agent Task",
-                   "named": ("claude", "claude_retry1", "claude_retry2")},
+                   "named": ("claude", "claude_retry1", "claude_retry2",
+                             "claude_continue1", "claude_continue2")},
     "agent-fix": {"file": "agent-fix.yml", "job": "fix", "stub": "self-agent-fix.yml",
                   "workflow": "Agent Fix", "named": ("claude",)},
 }

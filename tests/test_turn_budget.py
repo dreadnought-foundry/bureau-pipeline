@@ -538,7 +538,8 @@ class WiringTest(unittest.TestCase):
                          "install_claude runs `always()`, so it survives a "
                          "failed Select model step — and the retry steps it "
                          "gates would then run with `turns` unset")
-        for step_id in ("claude_retry1", "claude_retry2"):
+        for step_id in ("claude_retry1", "claude_retry2", "claude_continue1",
+                        "claude_continue2"):
             with self.subTest(step=step_id):
                 condition = _step("agent-task.yml", "execute", step_id)["if"]
                 self.assertIn("steps.install_claude.outcome == 'success'",

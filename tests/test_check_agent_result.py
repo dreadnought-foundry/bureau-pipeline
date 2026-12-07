@@ -167,5 +167,62 @@ class CliTest(unittest.TestCase):
             os.unlink(esc)
 
 
+class EarlyStopExhaustedTest(unittest.TestCase):
+    """DRE-9619: a build that ended its turn with no exit is continued at most
+    twice; when the second continuation also stopped early, `early_stop3`
+    says `exhausted=true` and the gate fails the run so the medic picks it up
+    — unless the card has a pull request after all (pushed by the agent
+    through another door, or by `Push rescue`), or the read is unreadable."""
+
+    _run = CliTest._run
+
+    def test_exhausted_with_no_pull_request_fails_naming_the_early_stop(self):
+        reason = check_agent_result.failure_reason(
+            {"is_error": False}, branch_exists=True, pr_exists=False,
+            early_stop_exhausted=True)
+        self.assertEqual(reason, check_agent_result.EARLY_STOP_EXHAUSTED)
+        self.assertIn("early", reason)
+        self.assertIn("2 continuations", reason)
+
+    def test_exhausted_with_a_pull_request_does_not_fail(self):
+        self.assertIsNone(check_agent_result.failure_reason(
+            {"is_error": False}, branch_exists=True, pr_exists=True,
+            early_stop_exhausted=True))
+
+    def test_cli_exhausted_with_no_pull_request_exits_1(self):
+        p = self._run({"is_error": False}, branch="agent/DRE-1-x",
+                      extra=("--ignore-is-error", "--claude-outcome", "success",
+                             "--early-stop-exhausted", "true"))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("2 continuations", p.stdout)
+        self.assertIn("early", p.stdout)
+
+    def test_cli_exhausted_with_a_pull_request_exits_0(self):
+        for pr in ("https://github.com/o/r/pull/1", "unreadable"):
+            with self.subTest(pr=pr):
+                p = self._run({"is_error": False}, branch="agent/DRE-1-x", pr=pr,
+                              extra=("--early-stop-exhausted", "true"))
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_false_leaves_every_existing_outcome_unchanged(self):
+        cases = [
+            ({"is_error": True}, "agent/DRE-1", "http://pr", ()),
+            ({"is_error": True}, "agent/DRE-1", "", ("--ignore-is-error",)),
+            ({"is_error": False}, "agent/DRE-1", "http://pr", ()),
+            ({"is_error": False}, "agent/DRE-1", "", ()),
+            ({"is_error": False}, "", "", ()),
+            ({"is_error": False}, "", "", ("--claude-outcome", "cancelled")),
+            ({"is_error": False}, "", "", ("--claude-outcome", "skipped")),
+            (None, "", "", ()),
+        ]
+        for payload, branch, pr, extra in cases:
+            with self.subTest(payload=payload, branch=branch, pr=pr, extra=extra):
+                without = self._run(payload, branch=branch, pr=pr, extra=extra)
+                with_false = self._run(payload, branch=branch, pr=pr,
+                                       extra=extra + ("--early-stop-exhausted", "false"))
+                self.assertEqual(with_false.returncode, without.returncode)
+                self.assertEqual(with_false.stdout, without.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
