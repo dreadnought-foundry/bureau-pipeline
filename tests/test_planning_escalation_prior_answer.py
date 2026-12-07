@@ -633,13 +633,17 @@ class TestTheCompletedQuestionNamesTheFinding:
         assert console_escalation.problems(one) == []
         assert console_escalation.problems(two) == []
 
-    def test_a_long_finding_is_cut_at_160_characters(self):
-        long_finding = "The card asks for " + "a great many things " * 20 + "."
+    def test_a_long_finding_is_named_whole(self):
+        """DRE-9715: the question names the whole Finding — no cut at 160
+        characters, and no `…` added."""
+        long_finding = ("The card asks for " + "one more report and " * 12
+                        + "a last summary.")
+        assert len(long_finding) > 160
         question = planning_escalation.fallback_question(long_finding)
         named = question.split("yourself — ", 1)[1].split(
             " — or should we put", 1)[0]
-        assert len(named) == 160
-        assert named.endswith("…")
+        assert named == long_finding[:-1]
+        assert "…" not in question
 
     def test_a_reason_that_ends_in_a_question_is_asked_as_written(self):
         """The classifier's refusal carries its own question in its prose; it
@@ -654,11 +658,36 @@ class TestTheCompletedQuestionNamesTheFinding:
         assert _finding(note) != _question(note)
         assert console_escalation.problems(note) == []
 
-    def test_a_long_question_is_cut_at_the_one_line_limit(self):
+    def test_a_long_question_is_asked_whole(self):
+        """DRE-9715: the reason's own question is asked as written, however
+        long — the part past 300 characters is the part that asks."""
         asked = "Should we " + "keep going and " * 40 + "stop?"
+        assert len(asked) > console_escalation.ONE_LINE_LIMIT
         question = planning_escalation.fallback_question(f"We were stuck. {asked}")
-        assert len(question) == console_escalation.ONE_LINE_LIMIT
-        assert question.startswith("Should we keep going")
+        assert question == asked
+        assert "…" not in question
+
+    def test_a_long_question_is_still_one_line(self):
+        asked = "Should we keep going\n\n💡 Recommendation: stop — " + (
+            "and keep going " * 30) + "or stop?"
+        question = planning_escalation.fallback_question(f"We were stuck. {asked}")
+        assert question == " ".join(asked.split())
+        assert "\n" not in question
+
+    def test_a_long_first_sentence_is_the_whole_finding(self):
+        """DRE-9715: the Finding a reason's first sentence becomes is that
+        whole sentence, and the Question naming it names all of it."""
+        first = ("The card asks us to " + "change one more page and " * 14
+                 + "nothing else.")
+        assert len(first) > console_escalation.ONE_LINE_LIMIT
+        reason = f"{first}\nOnly you can say which page comes first."
+        note = planning_escalation.escalation_comment(CARD, reason)
+        assert _finding(note) == first
+        assert _question(note) == (
+            f"Do you want to settle this yourself — {first[:-1]} — or should "
+            "we put the card back in the queue as it stands?")
+        assert "…" not in _finding(note) + _question(note)
+        assert console_escalation.problems(note) == []
 
     def test_the_rewrite_question_is_unchanged(self):
         note = planning_escalation.escalation_comment(CARD, REASON, rewrite=True)
