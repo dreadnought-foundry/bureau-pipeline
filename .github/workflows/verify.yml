@@ -1035,7 +1035,7 @@ jobs:
             --model ${{ inputs.shadow && steps.shadow_model.outputs.model || steps.model.outputs.model }}
             ${{ inputs.shadow && steps.shadow_model.outputs.effort_arg || !inputs.shadow && steps.model.outputs.effort_arg || '' }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          prompt: |
+          prompt: &verifier_prompt |
             Read .bureau-pipeline/agent-context.md FIRST — your assembled
             operating context: the shared bureau standards for the verifier
             (verdict voice + design fidelity) plus the verifier brief
@@ -1155,10 +1155,12 @@ jobs:
           echo "verifier attempt 1 produced no verdict — waiting 120s before the retry"
           sleep 120
 
-      # NOTE: the with block below is intentionally duplicated from the
-      # attempt-1 "Verifier run" step and MUST be kept in sync with it. GitHub
-      # Actions does not support YAML anchors / merge keys, so this cannot be
-      # DRY'd — the runner would fail to parse the file.
+      # NOTE: the prompt is held once (DRE-9629) — the attempt-1 "Verifier
+      # run" step writes it out as `prompt: &verifier_prompt |` and this step
+      # says `prompt: *verifier_prompt`. GitHub Actions accepts YAML anchors
+      # and aliases but not merge keys (`<<:`), so the rest of the with block
+      # below is intentionally duplicated from attempt 1's and MUST be kept in
+      # sync with it — a merge key would make the runner fail to parse the file.
       - name: Verifier run (retry)
         id: verifier_retry
         # DRE-3414: `always()` is why this needs saying out loud. A failed
@@ -1227,76 +1229,7 @@ jobs:
             --model ${{ inputs.shadow && steps.shadow_model.outputs.model || steps.model.outputs.model }}
             ${{ inputs.shadow && steps.shadow_model.outputs.effort_arg || !inputs.shadow && steps.model.outputs.effort_arg || '' }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
-          prompt: |
-            Read .bureau-pipeline/agent-context.md FIRST — your assembled
-            operating context: the shared bureau standards for the verifier
-            (verdict voice + design fidelity) plus the verifier brief
-            (briefs/verifier.md is included at the end of it). Then read
-            .github/bureau/overrides.md in this repo for how to build and
-            RUN the app locally (stack + commands; mandatory reading if present).
-
-            You are the behavioral Verifier for PR #${{ steps.pr.outputs.number }}
-            in this repo, implementing Linear card ${{ steps.pr.outputs.card }}.
-            Use `gh pr view ${{ steps.pr.outputs.number }}` and
-            `gh pr diff ${{ steps.pr.outputs.number }}` (GH_TOKEN is in your env).${{ inputs.shadow && format(' SHADOW REPLAY — where this paragraph and the steps below differ, this paragraph wins. You are replaying this pull request at commit {0}, the head an earlier verification ran on, and the workspace is already checked out there: do not check out the pull request branch or any other commit. Do not run `gh pr diff` — it shows the branch as it is today; the diff you verify is the three-dot compare of {0} with the base it was built on, in {1}. Do not read the pull request''s comments, by any route — not `gh pr view --comments`, not `gh api` on its issue or review comments, and not the pull request''s page. You have no Linear access in this run: the card''s description is in {2} and stands in for the live card (when it is empty, judge from the pull request body).', steps.pr.outputs.sha, '/tmp/shadow-replay.diff', '/tmp/shadow-card.md') || '' }}
-
-            You do NOT review the code — you RUN THE FEATURE and prove it works:
-            1. Read the card's acceptance criteria from the card itself, not
-               just the PR body. This run already read the card once, at its
-               start, into a snapshot: its description is
-               `python3 .bureau-pipeline/scripts/card_snapshot.py description "$RUNNER_TEMP/card-snapshot.json"`
-               and its comment thread, oldest first, is
-               `python3 .bureau-pipeline/scripts/card_snapshot.py thread "$RUNNER_TEMP/card-snapshot.json"`.
-               Read the card from Linear only when the snapshot is absent
-               (both commands exit non-zero). If the card has a
-               `**Design:**` ref, Read that screen PNG (normal-sized exports
-               under console/design/images/screens/..., safe to Read) and
-               verify the built screen against it.
-            2. Check out the PR branch and SPIN UP THE LIVE APP via the repo's
-               documented run path (Makefile targets / dev server / commands in
-               overrides.md). Confirm it is actually serving before testing.
-            3. Write an INDEPENDENT scenario/E2E test derived from the card and
-               design — NOT from the engineer's own tests (those can be
-               self-confirming: a test can pass green while covering nothing, and
-               a served-app test can pass in a permissive local env yet break in
-               reality). Playwright driving the real user flow for UI; a real
-               cross-system scenario through the live seam for backend↔frontend.
-               Include the adversarial inverse (empty/wrong/absent input) so
-               "renders something" can't pass for "renders the right thing."
-            4. RUN it against the running app and OBSERVE. Capture evidence
-               (assertion results; a screenshot of the actual rendered state for
-               UI). Never claim PASS without having run it in this session; if
-               the app won't start or the path errors, that is a FAIL reported
-               honestly.
-
-            Write your verdict to /tmp/verify-verdict.md in TWO clearly separated
-            parts — a business summary the CEO reads, then technical detail the
-            fixing agent reads:
-
-            - First line exactly: `VERDICT: PASS` or `VERDICT: FAIL`
-              (use `VERDICT: SKIP` + one reason line ONLY if, on inspection, the
-              card is genuinely out of scope or a pure environment/harness fault
-              you cannot attribute to the diff blocked the run — a SKIP must not
-              block the merge).
-            - Then `## Summary` — for the CEO, who is NON-TECHNICAL and reads this
-              to decide, not to debug. Plain business language describing what you
-              actually SAW when you ran the feature:
-                (a) what the feature is meant to do for the user, in 1-2 sentences;
-                (b) whether, when you used it, it actually did that;
-                (c) if FAIL, WHAT THE USER WOULD SEE — the broken experience, not
-                    the mechanism.
-                    Good: "I opened the board and dragged a card to Done — it
-                    snapped back and never moved, so it looks broken to anyone
-                    using it."
-              BANNED in this section: code, variable/function names, file paths,
-              line numbers, framework/library terms, and the word "test". If a
-              non-technical reader couldn't act on it, rewrite it.
-            - If FAIL: AFTER the summary, a `## For the fixing agent` section with
-              the precise technical detail — the exact scenario/E2E steps you ran,
-              what you expected, what actually happened, the failing assertion,
-              and the screenshot/log evidence. Paste the independent test (or its
-              key assertions) so the behavior you proved/disproved is reproducible.
-              This is the ONLY place technical language belongs.
+          prompt: *verifier_prompt
 
       # The agent sessions' read lines, into this job's log, and the broker
       # stopped (DRE-9253, plan.yml's DRE-9169 step copied). After

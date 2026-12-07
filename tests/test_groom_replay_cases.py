@@ -17,7 +17,8 @@ The failures this file holds shut: a removal with no reason becoming a case;
 a Cancel-list `cancel` (the person agreed) becoming one; an older removal
 lost because a later decision replaced it; a case's `main` block rewritten
 by a rebuild; a stored set `groom_replay.base` refuses, or one whose window is
-not exactly the case cards.
+not exactly the case cards; a build that replaces a non-empty gate set with
+an empty one (DRE-9690, bureau-pipeline #1610 emptied it from 13 cards to 0).
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_groom_replay_cases.py -q
 """
@@ -545,6 +546,71 @@ def test_an_empty_gate_set_says_zero_cards_so_a_workflow_can_skip_it(tmp_path, c
                             "--out", str(tmp_path / "p.json")], root=tmp_path)
     assert rc == 0
     assert "— 0 cards in the verify window" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# a build never empties a gate set (DRE-9690)
+# --------------------------------------------------------------------------
+STEADY_TWO = [case("DRE-701", at="2026-10-01T00:00:00Z", passes=True, in_a_row=2),
+              case("DRE-702", at="2026-10-02T00:00:00Z", passes=True, in_a_row=3)]
+
+
+def _unjudged(cases):
+    """The same cases, every `main` block turned `not judged` — what
+    bureau-pipeline #1610's record-main wrote."""
+    return [dict(c, main={"ended": None, "at": "2026-12-06T10:11:40Z",
+                          "passes": None, "passes_in_a_row": 0}) for c in cases]
+
+
+def test_a_build_that_would_empty_the_gate_set_writes_nothing_and_says_both_counts(
+        tmp_path, capsys):
+    files = Files(tmp_path, cases={"schema": grc.SCHEMA, "built_at": None,
+                                   "cases": [SEED] + STEADY_TWO})
+    rc, _ = files.build(inputs({}), capsys)
+    assert rc == 0
+    assert len(json.loads(files.gate.read_text())["outcomes"]["now"]) == 2
+    files.cases.write_text(json.dumps({"schema": grc.SCHEMA, "built_at": None,
+                                       "cases": [SEED] + _unjudged(STEADY_TWO)}))
+    before = {path: path.read_bytes() for path in (files.cases, files.set, files.gate)}
+
+    source = tmp_path / "from.json"
+    source.write_text(json.dumps(inputs({})))
+    rc = grc.main(["build", "--from", str(source), "--cases", str(files.cases),
+                   "--set", str(files.set), "--gate-set", str(files.gate)])
+    said = capsys.readouterr()
+    assert rc == 1
+    assert said.out == ""
+    assert said.err.splitlines() == [
+        "groom-replay-cases: refused — this build would empty gate-set.json: "
+        "2 cards on file, 0 after the build; nothing written"]
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_a_build_that_shrinks_the_gate_set_but_leaves_a_card_writes(tmp_path, capsys):
+    files = Files(tmp_path, cases={"schema": grc.SCHEMA, "built_at": None,
+                                   "cases": [SEED] + STEADY_TWO})
+    assert files.build(inputs({}), capsys)[0] == 0
+    files.cases.write_text(json.dumps({"schema": grc.SCHEMA, "built_at": None,
+                                       "cases": [SEED, STEADY_TWO[0]]
+                                       + _unjudged(STEADY_TWO[1:])}))
+    rc, out = files.build(inputs({}), capsys)
+    assert rc == 0, out
+    assert " — gate 1 cards (0 over the ceiling) — " in out
+    assert [r["identifier"] for r in json.loads(files.gate.read_text())
+            ["outcomes"]["now"]] == ["DRE-701"]
+
+
+@pytest.mark.parametrize("on_file", ["missing", "empty", "unreadable"])
+def test_a_build_may_write_an_empty_gate_set_over_none_or_an_empty_one(
+        on_file, tmp_path, capsys):
+    files = Files(tmp_path)
+    if on_file == "empty":
+        files.gate.write_text(json.dumps(grc.gate_set([SEED])))
+    elif on_file == "unreadable":
+        files.gate.write_text("{not json")
+    rc, out = files.build(inputs({}), capsys)
+    assert rc == 0, out
+    assert json.loads(files.gate.read_text())["outcomes"]["now"] == []
 
 
 # --------------------------------------------------------------------------

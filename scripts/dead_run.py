@@ -188,8 +188,8 @@ import credential_rotation  # noqa: E402 — after the path insert, by design
 # of the line it writes. Stdlib-only at module level, so no import cycle.
 import stream_watchdog  # noqa: E402 — after the path insert, by design
 
-# The two waits a build death can be (DRE-7795): `KINDS` is the contract a
-# `--wait-kind` is checked against (DRE-7800). Stdlib-only at module level —
+# The waits a build death can be (DRE-7795, DRE-9347): `KINDS` is the contract
+# a `--wait-kind` is checked against (DRE-7800). Stdlib-only at module level —
 # it imports its own readers inside the functions that need them — so no cycle.
 import vendor_wait  # noqa: E402, RUF100 — after the path insert, by design
 
@@ -211,7 +211,9 @@ LIMIT_DEATH_CLOCK_MINUTES = int(os.environ.get("LIMIT_DEATH_CLOCK_MINUTES", "360
 # A vendor wait's reset (DRE-7800): a `vendor-transient` marker comes back this
 # many minutes after the run ended, because a 529 clears in seconds and five
 # minutes is one sweep pass. A `rotation` marker's reset is the run's end
-# itself — the renewed token is already in place.
+# itself — the renewed token is already in place — and so is a `sign-in`
+# marker's (DRE-9347): the sweep's sign-in hold, not the clock, keeps the card
+# in Queued until the sign-in works.
 VENDOR_WAIT_MINUTES = 5
 # A wait is bounded (DRE-7801). A wait spends no strike, so without a cap a card
 # that meets the same refusal run after run would wait forever. The bound
@@ -681,13 +683,16 @@ def limit_marker(kind: str, stage: str, reset: datetime | None, run_id: str,
         first += f" account={account}"
     if assumed:
         first += " assumed=yes"
-    # The two vendor waits (DRE-7800) are named in plain words too: a build
-    # death the reader called a wait is a wall the card never put up.
+    # The vendor waits (DRE-7800, DRE-9347) are named in plain words too: a
+    # build death the reader called a wait is a wall the card never put up.
     wall = {
         "claude": "the Claude account's usage limit",
         vendor_wait.ROTATION: "the access token our own renewal replaced",
         vendor_wait.VENDOR_TRANSIENT: (
             "the model service refusing for a moment (a 529 or 5xx)"
+        ),
+        vendor_wait.SIGN_IN: (
+            "the fleet's Claude sign-in, expired or refused (a 401 or 403)"
         ),
     }.get(kind, "Linear's request budget (the workspace's hourly quota)")
     if assumed:
@@ -787,8 +792,9 @@ class LimitDeath:
 def wait_death(kind: str, run_id: str, end: datetime) -> LimitDeath | None:
     """A build death `vendor_wait` called a wait, as the `LimitDeath` that
     fills `decide`'s `limit` (DRE-7800), or None for a kind outside
-    `vendor_wait.KINDS`. `end` is the run's end; a `rotation` comes back at
-    it and a `vendor-transient` VENDOR_WAIT_MINUTES after it."""
+    `vendor_wait.KINDS`. `end` is the run's end; a `rotation` and a
+    `sign-in` come back at it and a `vendor-transient` VENDOR_WAIT_MINUTES
+    after it."""
     if kind not in vendor_wait.KINDS:
         return None
     reset = end.astimezone(UTC)
@@ -1303,7 +1309,7 @@ def death_lines(comment_bodies) -> list[str]:
 
 def waits_in_a_row(comment_bodies) -> int:
     """How many build waits (DRE-7800's `rotation` and `vendor-transient`
-    markers) this budget holds since its newest `dead-run-requeue` strike
+    markers, DRE-9347's `sign-in`) this budget holds since its newest `dead-run-requeue` strike
     (DRE-7801). A Claude or Linear wall, and a marker from any other stage, is
     not a wait this cap bounds. Pure, the shape of `split_tried`."""
     bodies = _since_reset(comment_bodies)
@@ -1664,7 +1670,7 @@ def main(argv: list[str]) -> int:
              "[--failed-step NAME] [--rate-limited] [--credential-expiry] "
              "[--push-status N] [--artifact NAME] [--run-url U] "
              "[--limit-log PATH --workflow NAME --run-id ID [--account L] "
-             "[--now ISO]] [--wait-kind rotation|vendor-transient --run-id ID "
+             "[--now ISO]] [--wait-kind rotation|vendor-transient|sign-in --run-id ID "
              "[--now ISO]] | "
              "park <CARD> --reason <code> | park-unlanded [--run-url U] [--turn-exhaustion] | "
              "turn-noted [--exit NAME] [--execution-file PATH] [--run-url U]")

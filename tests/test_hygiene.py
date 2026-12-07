@@ -1707,3 +1707,128 @@ class TestTheLaneContract:
         report = lane_contract.check(vocabulary=lane_contract.pipeline_vocabulary())
         found = [f for f in report.findings if f.clause_id == f"{lane}.writers"]
         assert [f.status for f in found] == ["pass"], found
+
+
+# --------------------------------------------------------------------------- #
+# every copy read is named, in mode `on` (DRE-9565)                            #
+# --------------------------------------------------------------------------- #
+#
+# A `read-fallback:` line is one per READ, and a `linear-read:` count is one
+# per REQUEST. The summary's skip read the copy under no line at all — a
+# silent copy read; the keep step's whole-thread read of a long card is one
+# named read the comment pager sends more than one request for.
+
+sys.path.insert(0, str(ROOT / "tests"))
+
+import contextlib  # noqa: E402
+
+import bureau_read  # noqa: E402
+import hygiene_holds  # noqa: E402
+from bureau_read_fakes import FakeDoor, FakeIssuer, door_env
+from bureau_read_fakes import card as door_card  # noqa: E402
+
+_DOOR_ENVS = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE", "BUREAU_PIPELINE_REF",
+              "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+              "BUREAU_READ_TOKEN_BROKER", "BUREAU_READ_TOKEN_BROKER_SECRET",
+              "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_HEAD_REF",
+              "BUREAU_READ_CARD_MAX_AGE", "BUREAU_READ_CARD_SEEN_AFTER",
+              "BUREAU_READ_LINES_FILE")
+#: What the Linear stub prints to stderr on every copy request, so a test can
+#: tell a line said before the request from one said after it.
+_REQUEST = "fake-linear: request"
+_LONG = "DRE-5"
+
+
+@contextlib.contextmanager
+def _door_on(monkeypatch, *cards):
+    for name in _DOOR_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    bureau_read.reset_for_tests()
+    linear_ops._reset_budget_state()
+    world = {c["identifier"]: c for c in cards}
+    try:
+        with FakeIssuer() as issuer, FakeDoor(world) as door:
+            for key, value in door_env(door_url=door.url, issuer=issuer).items():
+                monkeypatch.setenv(key, value)
+            monkeypatch.setenv(linear_ops.CARD_MAX_AGE_ENV, "300")
+            yield door
+    finally:
+        bureau_read.reset_for_tests()
+
+
+class _Copy:
+    """Linear as the door's copy sees it: `DRE-900` with the summary's
+    window, and `_LONG` with a 130-comment thread, newest first, the first
+    hundred on the card's page and the rest on one older page."""
+
+    def __init__(self, monkeypatch):
+        self.sent: list = []
+        self.thread = [{"body": f"c{i}", "createdAt": "2026-09-30T20:00:00Z",
+                        "user": {"id": "fleet"}} for i in range(129, -1, -1)]
+        monkeypatch.setattr(linear_ops, "gql", self.gql)
+
+    def gql(self, query, variables=None, **_kw):
+        variables = dict(variables or {})
+        if "viewer" in query and "issue" not in query:
+            return {"viewer": {"id": "fleet"}}
+        self.sent.append(variables)
+        print(_REQUEST, file=sys.stderr, flush=True)
+        if "numbers" in variables:
+            nodes = []
+            for n in variables["numbers"]:
+                ident = f"DRE-{int(n)}"
+                window = self.thread[:100] if ident == _LONG else [
+                    {"body": summary_with("abcdefabcdef"), "createdAt": "x", "user": None}]
+                nodes.append({"identifier": ident, "comments": {
+                    "pageInfo": {"hasNextPage": ident == _LONG, "endCursor": "c100"},
+                    "nodes": window}})
+            return {"issues": {"nodes": nodes}}
+        assert variables.get("after") == "c100", variables
+        return {"issue": {"comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                       "nodes": self.thread[100:]}}}
+
+
+def _fallbacks(err: str) -> list:
+    return [ln for ln in err.splitlines() if ln.startswith(bureau_read.FALLBACK_TAG)]
+
+
+class TestEveryCopyReadIsNamed:
+    def test_a_summary_read_the_door_skips_is_named_before_the_copy(
+            self, monkeypatch, capsys):
+        copy_ = _Copy(monkeypatch)
+        with _door_on(monkeypatch, door_card(SUMMARY_CARD, "Todo")) as door:
+            door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+            assert hygiene.newest_summary_digest(SUMMARY_CARD) == "abcdefabcdef"
+        err = capsys.readouterr().err
+        assert len(copy_.sent) == 1
+        [line] = _fallbacks(err)
+        assert line.endswith(" read=cards reason=linear-hold")
+        assert err.index(line) < err.index(_REQUEST)
+
+    def test_a_summary_the_door_answers_reads_no_copy_and_names_nothing(
+            self, monkeypatch, capsys):
+        copy_ = _Copy(monkeypatch)
+        with _door_on(monkeypatch, door_card(SUMMARY_CARD, "Todo",
+                                        comments=[summary_with("123456123456")])):
+            assert hygiene.newest_summary_digest(SUMMARY_CARD) == "123456123456"
+        assert copy_.sent == []
+        assert _fallbacks(capsys.readouterr().err) == []
+
+    def test_a_long_threads_whole_read_is_one_line_for_two_requests(
+            self, monkeypatch, capsys):
+        """The keep step's `hygiene_holds._thread` (and `_receipts_on`) read a
+        thread past its window whole, through `comment_records`: one named
+        read, which the comment pager in `door_reads.linear_cards` sends as
+        two requests. It is left as it is."""
+        copy_ = _Copy(monkeypatch)
+        partial = {"identifier": _LONG, "comments": {
+            "pageInfo": {"hasNextPage": True, "endCursor": "c50"}, "nodes": []}}
+        with _door_on(monkeypatch, door_card(_LONG, "Todo")) as door:
+            door.routes["/cards"] = door.unknown("reread-pending")
+            got = hygiene_holds._thread(partial)
+        err = capsys.readouterr().err
+        assert len(got) == 130
+        assert len(copy_.sent) == 2
+        [line] = _fallbacks(err)
+        assert line.endswith(" read=cards reason=reread-pending")
+        assert err.index(line) < err.index(_REQUEST)

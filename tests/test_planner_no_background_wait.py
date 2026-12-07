@@ -55,6 +55,9 @@ WF = ROOT / ".github" / "workflows" / "plan.yml"
 
 DISABLE_BACKGROUND = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 DOCS_SOURCE = "code.claude.com/docs/en/env-vars"
+# A step's own `prompt:` key, whether it writes the prompt out (`prompt: |`),
+# anchors it (`prompt: &plan_prompt |`) or aliases it (DRE-9630).
+_PROMPT_KEY = re.compile(r"^ {10}prompt:", re.M)
 
 CARD = "DRE-5490"
 
@@ -152,11 +155,22 @@ class TestBackgroundTasksAreOffInEveryPlanStep:
     def test_the_comment_records_the_incident_and_the_source(self):
         raw = WF.read_text(encoding="utf-8")
         start = raw.index("      - name: Plan epic\n")
-        block = raw[start:raw.index("          prompt: |", start)]
+        # The step's own `prompt:` key, written out or anchored
+        # (`prompt: &plan_prompt |`, DRE-9630), so the block never runs on
+        # into a later step.
+        block = raw[start:_PROMPT_KEY.search(raw, start).start()]
         assert DISABLE_BACKGROUND in block
         assert DOCS_SOURCE in block
         assert "DRE-5564" in block
         assert "36955032837" in block
+
+    def test_the_comment_block_holds_only_its_own_step(self):
+        raw = WF.read_text(encoding="utf-8")
+        start = raw.index("      - name: Plan epic\n")
+        block = raw[start:_PROMPT_KEY.search(raw, start).start()]
+        names = [line for line in block.splitlines()
+                 if line.lstrip(" ").startswith("- name:")]
+        assert names == ["      - name: Plan epic"], names
 
 
 class TestThePlanningPromptsSayWhy:

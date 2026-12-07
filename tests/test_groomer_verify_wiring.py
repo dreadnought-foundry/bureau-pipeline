@@ -71,8 +71,10 @@ GROOMER_DOOR = tuple(DOOR)
 #: Re-taken once for DRE-8857, whose only change to the job is its token
 #: mint's pin moving from create-github-app-token v3.2.0 to v3.3.0, and
 #: re-taken again for DRE-9561, whose only change to the job is the same
-#: mint's pin moving from create-github-app-token v3.3.0 to v3.4.0.
-LOOKUP_SHA256 = "e5462e2f0775b51fd858d86c6775b09f7bd8ca0fc58e7e115384650ac0f5c2ab"
+#: mint's pin moving from create-github-app-token v3.3.0 to v3.4.0, and
+#: re-taken again for DRE-9689, whose only change to the job is its proposal
+#: download's name gaining the per-call `-sandbox` suffix the upload carries.
+LOOKUP_SHA256 = "9deb6f4153fe4175a509263353735d22e087500f57c7eb7430523cebe8fa8f21"
 
 GROOM_STEP = "Groom"
 CHECK_REF_STEP = "Refuse a pipeline_ref the stub did not call"

@@ -34,10 +34,14 @@ proposal a replay leaves behind.
 
   * `record-main --proposal <proposal-verified.json> --at <ISO> [--cases …]`
     — the same lines, and each case's `main` block rewritten from a replay of
-    `main`; never exits 1. It is the only writer of `main`. A card the replay
-    did not judge gets `passes: null` and of its earlier block only the count
-    is kept, as the card says: its ratchet waits for the next replay that
-    judges it.
+    `main`. It is the only writer of `main`. A card the replay did not judge
+    gets `passes: null` and of its earlier block only the count is kept, as
+    the card says: its ratchet waits for the next replay that judges it.
+    Under GitHub Actions it writes the count line to `$GITHUB_OUTPUT` as
+    `count=`, which the week's pull request body carries. A regression never
+    fails it, but a replay that judged no case does, when a case passes on
+    `main` (below): it writes nothing, prints the `no case was checked` line
+    after the count line, and exits 1.
 
 ## The ratchet
 
@@ -83,6 +87,15 @@ fails. A run that judged no case at all fails too, whatever `main` says.
 Gate run 41370789518 is why: its one verify leg crashed on startup, the
 record said `unverified (agent step failed)`, and the judge read the card's
 `not-verified` as off Planning, a pass.
+
+`record-main` fails closed on the same reading (DRE-9690). A replay of
+`main` that judged no case, over cases of which at least one has
+`passes: true` on `main`, would turn every one of them `not judged` and let
+`build` empty the gate set — so it writes nothing and exits 1, and the
+Sunday job stops before `build`. bureau-pipeline #1610 is why: a stale
+artifact judged none of 20 cases, `record-main` wrote all 20 `not judged`
+and exited 0, and the gate set went from 13 cards to 0. With no case passing
+on `main` there is nothing to lose, and the `not judged` blocks are written.
 
 ## A rate-limited lookup (DRE-8859)
 
@@ -429,10 +442,14 @@ def failed_closed(doc: dict) -> list[str]:
                         else "cases are steady on main and were")
                      + f" not checked: {said}")
     if not doc["checked"]:
-        n = len(doc["cases"])
-        lines.append(f"{TAG} {FAILED_CLOSED} — no case was checked: the replay "
-                     f"judged none of the {n} case{'' if n == 1 else 's'}")
+        lines.append(no_case_checked(len(doc["cases"])))
     return lines
+
+
+def no_case_checked(n: int) -> str:
+    """The `failed closed` line for a run that judged none of its `n` cases."""
+    return (f"{TAG} {FAILED_CLOSED} — no case was checked: the replay "
+            f"judged none of the {n} case{'' if n == 1 else 's'}")
 
 
 # --------------------------------------------------------------------------- #
@@ -465,18 +482,28 @@ def in_a_row(earlier: int, passes: bool | None, *, same_reading: bool = False) -
     return {True: earlier + 1, False: 0}.get(passes, earlier)
 
 
-def record_main(cases: list[dict], proposal: dict, at: str) -> list[str]:
-    """Rewrite each case's `main` block, in place, from a replay of `main`,
-    and return the same lines `judge` prints — judged against the block it
-    replaces."""
+def refuses_to_record(cases: list[dict], doc: dict) -> bool:
+    """Would recording this replay of `main` throw away an answer? True when
+    it judged no case and at least one case passes on `main` (DRE-9690)."""
+    return not doc["checked"] and any(
+        (case.get("main") or {}).get("passes") is True for case in cases)
+
+
+def record_main(cases: list[dict], proposal: dict, at: str) -> tuple[list[str], list[str]]:
+    """`(lines, refused)`. Rewrite each case's `main` block, in place, from a
+    replay of `main`, and return the same lines `judge` prints — judged
+    against the block it replaces. When `refuses_to_record`, nothing is
+    rewritten and `refused` holds the `no case was checked` line."""
     lines, doc = judge(cases, proposal)
+    if refuses_to_record(cases, doc):
+        return lines, [no_case_checked(len(doc["cases"]))]
     for case, judged_case in zip(cases, doc["cases"]):
         passes = {PASS: True, FAIL: False}.get(judged_case["result"])
         again = same_reading((case.get("main") or {}).get("at"), at)
         case["main"] = {"ended": judged_case["head"], "at": at, "passes": passes,
                         "passes_in_a_row": in_a_row(judged_case["passes_in_a_row"],
                                                     passes, same_reading=again)}
-    return lines
+    return lines, []
 
 
 # --------------------------------------------------------------------------- #
@@ -536,9 +563,12 @@ def main(argv=None) -> int:
         proposal = _proposal(args.proposal)
         doc = _cases(args.cases)
         if args.command == "record-main":
-            lines = record_main(doc["cases"], proposal, args.at)
+            lines, refused = record_main(doc["cases"], proposal, args.at)
+            print("\n".join(lines + refused))
+            if refused:
+                return 1
             groom_replay_cases._write(Path(args.cases), doc)
-            print("\n".join(lines))
+            _github_output({"count": lines[-1]})
             return 0
         search = {}
         if args.targets:

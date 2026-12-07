@@ -55,6 +55,21 @@ DRE-3701, whose verdict flips between Cancel and Planning on one model and
 one brief, because a single Sunday's Cancel put it in the gate set. A block
 with no count reads as one pass when `passes` is true and none otherwise.
 
+## A build never empties a gate set (DRE-9690)
+
+`build` refuses to replace a `gate-set.json` that holds a card with one that
+holds none. It writes none of the three files, prints one line on stderr
+naming both counts, and exits 1:
+
+  groom-replay-cases: refused — this build would empty gate-set.json: <n>
+      cards on file, 0 after the build; nothing written
+
+bureau-pipeline #1610 is why: a replay of `main` that judged nothing was
+recorded, and the build that followed took the gate set from 13 cards to 0,
+which would have stopped the replay gate without a word. A gate set that is
+missing, empty or cannot be read may be written empty. Emptying a gate set
+on purpose is a person's edit to the file, never a build's.
+
 `--from` reads the door's answer and the threads from a JSON file instead of
 the door and Linear, for tests: `{"removals": {"reasons", "decisions"}` or
 `"door_problem": "<why>"`, `"threads": {<standing card>: [<comment records>]}}`.
@@ -138,6 +153,10 @@ _UNJUDGED_ENDS = (None, groom_replay.EXCLUDED, groom_replay.UNPLACED,
 
 class CasesError(Exception):
     """An input `build` cannot act on — said, and exit 2."""
+
+
+class GateEmptied(CasesError):
+    """A build that would empty a non-empty gate set — said, and exit 1."""
 
 
 # --------------------------------------------------------------------------- #
@@ -415,10 +434,23 @@ def _newest(stamps) -> str | None:
     return max(stamps, key=groom_memory._instant) if stamps else None
 
 
+def gate_cards(path: Path) -> int:
+    """The distinct cards the gate set on file holds — 0 when it is missing
+    or cannot be read as one, so a build may write it."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        rows = doc["outcomes"]["now"]
+        return len({row["identifier"] for row in rows
+                    if isinstance(row, dict) and row.get("identifier")})
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def build(read: dict, *, cases_path: Path, set_path: Path,
           gate_path: Path) -> str:
     """Merge the cases `read` gives into `cases_path`, write all three files,
-    and return the one line."""
+    and return the one line — or GateEmptied, writing nothing, when the gate
+    set on file holds a card and this build's holds none."""
     decisions = groom_memory.all_decisions(
         read["rows"], read["markers"], reasons=read["reasons"],
         door_problem=read["door_problem"])
@@ -427,10 +459,15 @@ def build(read: dict, *, cases_path: Path, set_path: Path,
     cases, new = merge(doc["cases"], made)
     built_at = _newest([doc.get("built_at")]
                        + [d["recorded_at"] for d in decisions])
-    _write(cases_path, {"schema": SCHEMA, "built_at": built_at, "cases": cases})
-    _write(set_path, replay_set(cases))
     limit = GATE_MAX_CARDS
     gate = gate_set(cases, limit=limit)
+    on_file = gate_cards(gate_path)
+    if on_file and not gate["outcomes"]["now"]:
+        raise GateEmptied(f"refused — this build would empty {Path(gate_path).name}: "
+                          f"{on_file} card{'' if on_file == 1 else 's'} on file, "
+                          "0 after the build; nothing written")
+    _write(cases_path, {"schema": SCHEMA, "built_at": built_at, "cases": cases})
+    _write(set_path, replay_set(cases))
     _write(gate_path, gate)
     over = len(_steady_newest_first(cases)) - len(gate["outcomes"]["now"])
     source = "fallback" if read["door_problem"] else "record"
@@ -468,6 +505,9 @@ def main(argv=None, *, lops=None) -> int:
                     set_path=Path(args.replay_set),
                     gate_path=Path(args.gate_set)))
         return 0
+    except GateEmptied as e:
+        print(f"{BUILD_TAG} {e}", file=sys.stderr)
+        return 1
     except CasesError as e:
         print(f"{BUILD_TAG} {e}", file=sys.stderr)
         return 2

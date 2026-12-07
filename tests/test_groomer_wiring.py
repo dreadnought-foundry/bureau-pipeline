@@ -86,6 +86,15 @@ import groomer  # noqa: E402
 
 PIPELINE = "dreadnought-foundry/bureau-pipeline"
 
+# The proposal's two artifact names, one per CALL of the reusable (DRE-9689).
+# `self-groomer.yml` calls `groomer.yml` twice in one morning run — the real
+# proposal, then the sandbox's — and an `overwrite: true` upload deletes any
+# artifact of its name in the whole RUN. Without the suffix the sandbox pass
+# would delete the real proposal's record and leave its own under that name.
+PER_CALL = "${{ inputs.sandbox == 'true' && '-sandbox' || '' }}"
+PROPOSAL = "groom-proposal" + PER_CALL
+PROPOSAL_VERIFIED = "groom-proposal-verified" + PER_CALL
+
 #: The two credentials a model call needs, and which auth mode each belongs to.
 MODEL_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 
@@ -1088,7 +1097,7 @@ class ComputeVerifyPostTest(unittest.TestCase):
 
     def test_the_targets_file_joins_the_proposal_artifact(self):
         keep = _step(self.doc, "Keep the proposal")
-        self.assertEqual((keep.get("with") or {}).get("name"), "groom-proposal")
+        self.assertEqual((keep.get("with") or {}).get("name"), PROPOSAL)
         self.assertIn("verify-targets.json", (keep.get("with") or {}).get("path"))
 
     def test_the_verify_job_fans_out_over_the_groom_output(self):
@@ -1407,7 +1416,7 @@ class PostJobTest(unittest.TestCase):
 
     def test_it_downloads_the_proposal_and_every_verdict(self):
         downloads = self._downloads()
-        self.assertIn("groom-proposal", [d.get("name") for d in downloads])
+        self.assertIn(PROPOSAL, [d.get("name") for d in downloads])
         verdicts = [d for d in downloads if d.get("pattern") == "groom-verdict-*"]
         self.assertEqual(len(verdicts), 1)
         self.assertEqual(verdicts[0].get("path"), "verdicts")
@@ -1428,7 +1437,7 @@ class PostJobTest(unittest.TestCase):
     def test_it_keeps_the_verified_record(self):
         uploads = [s.get("with") or {} for s in self.steps
                    if str(s.get("uses") or "").startswith("actions/upload-artifact@")]
-        kept = [u for u in uploads if u.get("name") == "groom-proposal-verified"]
+        kept = [u for u in uploads if u.get("name") == PROPOSAL_VERIFIED]
         self.assertEqual(len(kept), 1)
         self.assertIn("proposal-verified.json", kept[0].get("path"))
 
@@ -1658,7 +1667,7 @@ class LookupJobTest(unittest.TestCase):
         self.assertEqual((checkout.get("with") or {}).get("repository"), PIPELINE)
         downloads = _uses(self.job, "actions/download-artifact@")
         self.assertEqual([(d.get("with") or {}).get("name") for d in downloads],
-                         ["groom-proposal"])
+                         [PROPOSAL])
         upload = _uses(self.job, "actions/upload-artifact@")
         self.assertEqual(len(upload), 1)
         order = [checkout, downloads[0], self._mint(), self.script, upload[0]]
@@ -2239,6 +2248,176 @@ class WeeklyReplayRecordTest(unittest.TestCase):
             cadence, r"fails if any other scheduled job calls `groomer\.yml`"
                      r" — but the weekly replay, `groom-week\.yml`'s "
                      r"`replay-main`")
+
+
+RUN_ATTEMPT = "${{ github.run_attempt }}"
+
+
+def _upload_steps(doc: dict) -> list:
+    return [s for s in _steps(doc)
+            if str(s.get("uses") or "").startswith("actions/upload-artifact@")]
+
+
+def _artifact_name(step: dict) -> str:
+    return str((step.get("with") or {}).get("name") or "")
+
+
+def upload_overwrite_gaps(doc: dict) -> tuple:
+    """Every `actions/upload-artifact` step in `doc`, read for `overwrite`.
+
+    Returns `(checked, gaps)`: the `with.name` of every upload this rule
+    covers, and the names among them that lack `overwrite: true`. A step whose
+    name holds the literal `${{ github.run_attempt }}` is exempt — its name
+    differs on every ATTEMPT, so a re-run never reuses it. That says nothing
+    about a second CALL in the same run: `cross_call_names` covers that. Any
+    other name, a `${{ matrix.* }}` suffix included, is reused by "Re-run
+    failed jobs", and without `overwrite` the re-run adds a second artifact of
+    that name beside the first (DRE-9689).
+    """
+    checked, gaps = [], []
+    for step in _upload_steps(doc):
+        name = _artifact_name(step)
+        if RUN_ATTEMPT in name:
+            continue
+        checked.append(name)
+        if (step.get("with") or {}).get("overwrite") is not True:
+            gaps.append(name)
+    return checked, gaps
+
+
+def cross_call_names(doc: dict) -> list:
+    """The upload names a SECOND call of the reusable in the same run reuses.
+
+    `self-groomer.yml` calls `groomer.yml` twice in one run — `schedule`, then
+    `sandbox` — with the same `github.job` and the same `github.run_attempt`,
+    so the only thing that can tell the two calls' artifacts apart is an
+    input. A name with no `${{ inputs.* }}` expression in it is the same name
+    in both calls; with `overwrite: true` the second call deletes the first's,
+    and without it a by-name download gets either one (DRE-9689).
+    """
+    return [n for n in (_artifact_name(s) for s in _upload_steps(doc))
+            if "inputs." not in n]
+
+
+# The uploads deliberately left with ONE name across both calls, each with
+# the reason losing or mixing the sibling's copy is not losing a record. A
+# new upload that is neither named per call nor listed here goes red.
+SHARED_ACROSS_CALLS = {
+    # Per-leg scratch for the same call's `verify` and `post`. `sandbox` needs
+    # `schedule`, so on a first attempt the real call has read its own copies
+    # before the sandbox call uploads; no record cites them by name.
+    "groom-lookups-${{ matrix.owner }}":
+        "scratch, read inside its own call before the sibling starts",
+    "groom-routing-${{ matrix.owner }}":
+        "scratch, read inside its own call before the sibling starts",
+    "groom-verdict-${{ matrix.card }}":
+        "scratch, read inside its own call before the sibling starts",
+    # Never overwritten, so the sibling call's receipt sits beside this one
+    # rather than replacing it; receipts are read by listing, not by name.
+    "death-receipt-${{ github.job }}-attempt${{ github.run_attempt }}":
+        "kept beside the sibling's, never replaced",
+    "death-receipt-verify-${{ matrix.card }}-attempt${{ github.run_attempt }}":
+        "kept beside the sibling's, never replaced",
+}
+
+
+class ARerunReplacesTheArtifactTest(unittest.TestCase):
+    """DRE-9689: Groom Week run 47637369903 ran twice. Both attempts' `post`
+    jobs uploaded `groom-proposal-verified`, and the `week` job downloaded the
+    failed first attempt's — every case "not judged", `gate-set.json` emptied.
+    Every upload in `groomer.yml` whose name a re-run reuses sets
+    `overwrite: true`, so a re-run of failed jobs replaces the earlier
+    attempt's artifact instead of adding a second one with the same name."""
+
+    def setUp(self):
+        self.doc = _load("groomer.yml")
+
+    def test_every_reused_name_is_overwritten(self):
+        checked, gaps = upload_overwrite_gaps(self.doc)
+        self.assertEqual(gaps, [], "these uploads add a second artifact of "
+                                   "the same name on a re-run")
+        # Not vacuous: the two uploads the card fixed are among those read.
+        self.assertIn(PROPOSAL, checked)
+        self.assertIn(PROPOSAL_VERIFIED, checked)
+
+    def test_the_per_attempt_receipts_are_exempt_and_still_present(self):
+        exempt = [n for n in (_artifact_name(s) for s in _upload_steps(self.doc))
+                  if RUN_ATTEMPT in n]
+        self.assertEqual(len(exempt), 2, exempt)
+        checked, _ = upload_overwrite_gaps(self.doc)
+        for name in exempt:
+            self.assertNotIn(name, checked)
+
+    def test_dropping_overwrite_from_either_proposal_upload_is_caught(self):
+        for target in (PROPOSAL, PROPOSAL_VERIFIED):
+            doc = yaml.safe_load((WORKFLOWS / "groomer.yml").read_text())
+            for step in _upload_steps(doc):
+                if _artifact_name(step) == target:
+                    step["with"].pop("overwrite", None)
+            _, gaps = upload_overwrite_gaps(doc)
+            self.assertEqual(gaps, [target])
+
+    def test_a_matrix_suffix_does_not_exempt(self):
+        doc = {"jobs": {"leg": {"steps": [{
+            "uses": "actions/upload-artifact@x",
+            "with": {"name": "groom-verdict-${{ matrix.card }}"}}]}}}
+        self.assertEqual(upload_overwrite_gaps(doc),
+                         (["groom-verdict-${{ matrix.card }}"],
+                          ["groom-verdict-${{ matrix.card }}"]))
+
+
+class TheTwoCallsKeepTheirOwnProposalTest(unittest.TestCase):
+    """DRE-9689, the run-wide half. `overwrite` deletes every artifact of the
+    name in the whole RUN, and `self-groomer.yml` calls `groomer.yml` twice in
+    one morning — the real proposal, then the sandbox's. Morning run
+    47528842351 kept one `groom-lookups-DeltaSolv`, the sandbox call's: the
+    real call's copy was deleted. So the proposal records are named per call,
+    and every other upload a second call reuses is listed as shared on
+    purpose."""
+
+    def setUp(self):
+        self.doc = _load("groomer.yml")
+
+    def test_the_proposal_uploads_carry_the_per_call_suffix(self):
+        for step_name, artifact in (("Keep the proposal", PROPOSAL),
+                                    ("Keep the verified proposal",
+                                     PROPOSAL_VERIFIED)):
+            self.assertEqual(_artifact_name(_step(self.doc, step_name)),
+                             artifact)
+
+    def test_every_proposal_download_uses_the_same_per_call_name(self):
+        names = [str((s.get("with") or {}).get("name") or "")
+                 for s in _steps(self.doc)
+                 if str(s.get("uses") or "").startswith("actions/download-artifact@")
+                 and (s.get("with") or {}).get("name")]
+        # `lookup`, `verify` and `post` each read the groom job's proposal.
+        self.assertEqual(names, [PROPOSAL] * 3)
+
+    def test_every_name_a_second_call_reuses_is_shared_on_purpose(self):
+        self.assertEqual(sorted(cross_call_names(self.doc)),
+                         sorted(SHARED_ACROSS_CALLS))
+        self.assertNotIn(PROPOSAL, cross_call_names(self.doc))
+        self.assertNotIn(PROPOSAL_VERIFIED, cross_call_names(self.doc))
+
+    def test_dropping_the_suffix_from_either_proposal_is_caught(self):
+        for target, bare in ((PROPOSAL, "groom-proposal"),
+                             (PROPOSAL_VERIFIED, "groom-proposal-verified")):
+            doc = yaml.safe_load((WORKFLOWS / "groomer.yml").read_text())
+            for step in _upload_steps(doc):
+                if _artifact_name(step) == target:
+                    step["with"]["name"] = bare
+            unlisted = [n for n in cross_call_names(doc)
+                        if n not in SHARED_ACROSS_CALLS]
+            self.assertEqual(unlisted, [bare])
+
+    def test_the_suffix_is_empty_for_the_real_call_and_set_for_the_sandbox(self):
+        # The real proposal keeps the bare names `groom-week.yml` and
+        # `groom-replay-gate.yml` download; only the sandbox call is renamed.
+        jobs = _load("self-groomer.yml")["jobs"]
+        self.assertNotIn("sandbox", jobs["schedule"].get("with") or {})
+        self.assertEqual(str(jobs["sandbox"]["with"]["sandbox"]), "true")
+        self.assertEqual(PER_CALL,
+                         "${{ inputs.sandbox == 'true' && '-sandbox' || '' }}")
 
 
 if __name__ == "__main__":                      # pragma: no cover

@@ -31,12 +31,12 @@ EXPECTED_PROMPT_FILES = {
     "agent-fix.yml": 1,
     # DRE-8634: the repair agent's one decision on an alert open 2 hours.
     "alarm-repair.yml": 1,
-    # Three since DRE-4108: the agent step plus two retries for a GitHub
-    # rate-limit refusal that arrives before the model starts. The three
-    # prompts are byte-identical — tests/test_presubmit_gate_prompt.py
-    # asserts that — so this is one prompt shipped three times, and each
-    # copy is checked for live lane names here like any other.
-    "agent-task.yml": 3,
+    # One since DRE-9629: the agent step and its two retries for a GitHub
+    # rate-limit refusal (DRE-4108) send the same prompt, but only
+    # `Implement card` writes it out (`prompt: &build_prompt |`). The retries
+    # alias it (`prompt: *build_prompt`), and an alias line carries no prose
+    # for the lane check to read.
+    "agent-task.yml": 1,
     # DRE-4972: the groom verify agent, one per proposed card.
     "groomer.yml": 1,
     "medic.yml": 1,
@@ -50,15 +50,19 @@ EXPECTED_PROMPT_FILES = {
     # 6 → 7 with DRE-3041: the pre-approval critic reads the one-off exit.
     # 8 → 12 with DRE-3970: the four planner steps' re-runs on the next rung.
     # 12 → 13 with DRE-5376: the planner's revision of a sent-back one-off.
-    "plan.yml": 13,
-    # DRE-5924: the proof run's agent step and its two rate-limit retries,
-    # copied from agent-task.yml's three.
-    "proof-task.yml": 3,
+    # 13 → 9 with DRE-9630: the four next-rung twins became aliases of their first step's prompt.
+    "plan.yml": 9,
+    # DRE-5924: the proof run's agent step and its two rate-limit retries.
+    # One since DRE-9629: the retries alias the first step's prompt
+    # (`prompt: *proof_prompt`), so it is written out once.
+    "proof-task.yml": 1,
     "qa-review.yml": 2,
     "red-main-repair.yml": 1,
     # DRE-7179: the planner's rewrite of a card the plan critic parked.
     "triage-repair.yml": 1,
-    "verify.yml": 2,
+    # One since DRE-9629: the verifier's retry aliases the first step's
+    # prompt (`prompt: *verifier_prompt`), so it is written out once.
+    "verify.yml": 1,
 }
 
 # Same convention as tests/test_lane_contract.py: spelled out here because the
@@ -77,6 +81,52 @@ class TestTheEnumeration:
         for prompt in cwp.prompts(WORKFLOWS):
             assert prompt.line > 0
             assert prompt.body.strip(), f"{prompt.workflow}:{prompt.line} is empty"
+
+
+class TestAnchoredAndAliasedPrompts:
+    """DRE-9628: sibling cards hold a repeated prompt once — the first step
+    writes `prompt: &build_prompt |` and every repeat says `prompt:
+    *build_prompt`. The anchored prompt is still prose an agent reads, so the
+    lane check must keep reading it; the alias line carries no prose of its
+    own, so it is read nowhere (its text is checked where it is written)."""
+
+    ANCHORED = (
+        "jobs:\n"
+        "  build:\n"
+        "    steps:\n"
+        "      - name: Implement card\n"
+        "        with:\n"
+        "          prompt: &build_prompt |\n"
+        "            Move the card to {lane} when the review starts.\n"
+        "      - name: Implement card (retry 1)\n"
+        "        with:\n"
+        "          prompt: *build_prompt\n"
+        "      - name: After\n"
+        "        run: echo done\n"
+    )
+
+    def _dir(self, tmp_path, lane: str):
+        directory = tmp_path / "workflows"
+        directory.mkdir()
+        (directory / "agent-task.yml").write_text(
+            self.ANCHORED.format(lane=lane), encoding="utf-8")
+        return directory
+
+    def test_an_anchored_prompt_is_read(self, tmp_path):
+        found = cwp.prompts(self._dir(tmp_path, "Green Light"))
+        assert len(found) == 1
+        assert found[0].line == 6
+        assert found[0].body.strip() == "Move the card to Green Light when the review starts."
+
+    def test_an_anchored_prompt_naming_a_retired_lane_is_still_reported(self, tmp_path):
+        directory = self._dir(tmp_path, RETIRED_LANES[0])
+        found = cwp.findings(directory, extra=RETIRED_LANES)
+        assert [(f.prompt.line, f.lane) for f in found] == [(6, RETIRED_LANES[0])]
+
+    def test_an_alias_line_contributes_no_prompt(self, tmp_path):
+        found = cwp.prompts(self._dir(tmp_path, "Green Light"))
+        assert all(p.line != 10 for p in found)
+        assert not any("echo done" in p.body for p in found)
 
 
 class TestNoPromptNamesALaneThatDoesNotExist:
@@ -248,7 +298,7 @@ class TestTheWorkflowsSayQueued:
 
     def test_each_build_prompt_parks_a_mechanical_blocker_in_queued(self):
         bodies = [p.body for p in cwp.prompts(WORKFLOWS) if p.workflow == "agent-task.yml"]
-        assert len(bodies) == 3
+        assert len(bodies) == 1
         for body in bodies:
             assert "A mechanical class (the first three) parks the card in Queued," in body
             assert self.OLD not in body

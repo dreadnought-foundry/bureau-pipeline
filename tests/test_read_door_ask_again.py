@@ -22,6 +22,9 @@ Nothing here reaches Linear or the console: the door and its token issuer are
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 import sys
 import urllib.request
 from datetime import timedelta
@@ -165,8 +168,14 @@ def test_the_constants_live_in_bureau_read():
     assert bureau_read.ASK_AGAIN_SLACK_SECONDS == 2
     assert bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS == 10
     assert bureau_read.ASK_AGAIN_LIMIT == 3
-    for name in ("ASK_AGAIN_SLACK_SECONDS", "ASK_AGAIN_MAX_WAIT_SECONDS", "ASK_AGAIN_LIMIT"):
+    assert bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS == 90
+    assert bureau_read.ASK_AGAIN_WAITS_FILE == "read-door-waits.jsonl"
+    for name in ("ASK_AGAIN_SLACK_SECONDS", "ASK_AGAIN_MAX_WAIT_SECONDS", "ASK_AGAIN_LIMIT",
+                 "ASK_AGAIN_JOB_MAX_WAIT_SECONDS", "ASK_AGAIN_WAITS_FILE"):
         assert name not in vars(linear_ops), f"linear_ops restates {name}"
+    source = (ROOT / "scripts" / "linear_ops.py").read_text()
+    assert '"read-door-waits.jsonl"' not in source
+    assert "= 90" not in source.replace("== 90", "")
 
 
 # ── older-than-needed: `card_via_door` ──────────────────────────────────────
@@ -194,12 +203,19 @@ def test_an_answer_3s_older_than_the_floor_is_asked_again_and_served(card_door, 
     assert "served 1 " in bureau_read.exit_line()
 
 
+def never_reaches(door: FakeDoor, gap: float) -> None:
+    """`/cards` answers `gap` seconds before the floor, however long the
+    client waits: a door that never catches up."""
+    answers(door, "/cards", *[as_of(_iso(-gap))] * 200)
+
+
 def test_a_second_answer_still_older_falls_back_once(card_door, linear, waits, capsys):
-    _two_card_answers(card_door, _iso(-3), _iso(-1))
+    never_reaches(card_door, 3)
     assert linear_ops.card_via_door("DRE-1") is None
+    assert sum(waits) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
     err = capsys.readouterr().err
     assert lines(err, LINE) == [
-        "read-door: asked again read=cards reason=older-than-needed trailing 3s after 5s"
+        "read-door: asked again read=cards reason=older-than-needed trailing 3s after 90s"
         " — fell back"]
     (fallback,) = lines(err, bureau_read.FALLBACK_TAG)
     assert fallback.endswith(" read=cards reason=older-than-needed")
@@ -207,10 +223,10 @@ def test_a_second_answer_still_older_falls_back_once(card_door, linear, waits, c
 
 
 def test_the_caller_then_reads_linear_as_today(card_door, linear, waits, capsys):
-    _two_card_answers(card_door, _iso(-3), _iso(-1))
+    never_reaches(card_door, 3)
     assert linear_ops.comment_bodies("DRE-1") == [c["body"] for c in THREADS["DRE-1"]]
     assert linear.thread_reads() == [THREAD_QUERY]
-    assert len(card_door.asked("/cards")) == 2
+    assert len(card_door.asked("/cards")) == 1 + len(waits)
     assert len(lines(capsys.readouterr().err, bureau_read.FALLBACK_TAG)) == 1
 
 
@@ -224,8 +240,11 @@ def test_a_second_answer_that_is_unknown_falls_back_once_as_older(card_door, wai
     assert fallback.endswith(" read=cards reason=older-than-needed")
 
 
-def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_no_fallback(
+def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_one_fallback(
         card_door, waits, capsys):
+    """The caller reads the copy, so the read is named once, with the first
+    answer's reason, as `ask_again` names every other (DRE-9565: until then
+    this copy read was silent)."""
     answers(card_door, "/cards", as_of(_iso(-3)),
             card_door.unknown(bureau_read.LINEAR_HOLD))
     assert linear_ops.card_via_door("DRE-1") is None
@@ -233,7 +252,8 @@ def test_a_second_answer_that_is_a_linear_hold_says_so_and_names_no_fallback(
     assert lines(err, LINE)[0].endswith(" — fell back")
     assert lines(err, "read-door: unknown (linear-hold) on the second ask — read from "
                       "Linear: a card read has no phase to skip") != []
-    assert lines(err, bureau_read.FALLBACK_TAG) == []
+    (fallback,) = lines(err, bureau_read.FALLBACK_TAG)
+    assert fallback.endswith(" read=cards reason=older-than-needed")
 
 
 def test_the_wait_is_the_gap_plus_the_slack_capped(card_door, waits, capsys):
@@ -250,6 +270,222 @@ def test_an_as_of_that_cannot_be_read_is_not_asked_again(card_door, waits, capsy
     assert linear_ops.card_via_door("DRE-1") is None
     assert waits == [] and len(card_door.asked("/cards")) == 1
     assert lines(capsys.readouterr().err, LINE) == []
+
+
+# ── the floor wait and the job's budget (DRE-9448) ─────────────────────────
+#
+# The door's `as_of` was often further behind the floor than one 10-second
+# wait: Triage Repair's four runs in the hour of DRE-9257's record trailed by
+# 21 to 79 seconds and every one fell back. A read older than its floor is now
+# re-asked, each wait the newest gap plus the slack and at most 10 s, until it
+# is served or the JOB's budget of 90 s is spent.
+
+#: The gaps on record (DRE-9448): the four Triage Repair runs' first and second
+#: reads, Agent Plan 46557456740's, and the planning runs' on 2026-12-05.
+GAPS_ON_RECORD = (21, 25, 27, 30, 38, 39, 45, 79)
+ASKED_AGAIN = re.compile(
+    r"^read-door: asked again read=cards reason=older-than-needed "
+    r"trailing (?P<s>[0-9]+)s after (?P<w>[0-9]+)s — (?P<end>served|fell back)$")
+
+
+def catching_up(door: FakeDoor, waits: list, gap: float, *, hold: float = 0) -> None:
+    """`/cards` answers `gap` seconds before the floor, then catches up as the
+    fake clock — the waits recorded from now on — moves. For `hold` seconds
+    of it the door's `as_of` does not move at all, as in run 46515882296,
+    where the gap was 30 s on both reads, 11 seconds apart."""
+    start = len(waits)
+
+    def answer(endpoint, query, _headers):
+        route = door.routes.pop("/cards")
+        try:
+            status, body = door.answer(endpoint, query)
+        finally:
+            door.routes["/cards"] = route
+        moved = max(0, sum(waits[start:]) - hold)
+        body["freshness"]["as_of"] = _iso(-gap + moved)
+        return status, body
+
+    door.routes["/cards"] = answer
+
+
+def _record(tmp_dir) -> list[dict]:
+    path = Path(tmp_dir) / bureau_read.ASK_AGAIN_WAITS_FILE
+    return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
+
+@pytest.mark.parametrize("gap", GAPS_ON_RECORD)
+def test_a_gap_on_record_is_waited_out_and_served(gap, card_door, linear, waits, capsys):
+    catching_up(card_door, waits, gap, hold=10 if gap == 30 else 0)
+    assert linear_ops.comment_bodies("DRE-1") == [c["body"] for c in THREADS["DRE-1"]]
+    assert linear.thread_reads() == [] and linear.sent == []
+    err = capsys.readouterr().err
+    assert lines(err, bureau_read.FALLBACK_TAG) == []
+    (said,) = lines(err, LINE)
+    got = ASKED_AGAIN.match(said)
+    assert got and got["end"] == "served" and int(got["s"]) == gap, said
+    assert sum(waits) == int(got["w"]) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    assert all(0 < w <= bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS for w in waits)
+    assert sum(waits) >= gap + (10 if gap == 30 else 0)
+    assert len(card_door.asked("/cards")) == 1 + len(waits)
+    assert bureau_read.served() == 1
+    assert bureau_read.exit_line().startswith("read-door: served 1 ")
+
+
+def test_the_held_30s_gap_is_asked_more_than_twice(card_door, linear, waits, capsys):
+    catching_up(card_door, waits, 30, hold=10)
+    assert linear_ops.card_via_door("DRE-1") is not None
+    assert waits[0] == 10 and len(waits) > 1
+    assert lines(capsys.readouterr().err, LINE)[0].endswith(" — served")
+
+
+def test_a_door_that_never_reaches_the_floor_falls_back_within_the_budget(
+        card_door, linear, waits, capsys):
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert sum(waits) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    assert waits and all(w <= bureau_read.ASK_AGAIN_MAX_WAIT_SECONDS for w in waits)
+    err = capsys.readouterr().err
+    (said,) = lines(err, LINE)
+    assert said == (f"read-door: asked again read=cards reason=older-than-needed trailing "
+                    f"30s after {sum(waits)}s — fell back")
+    (fallback,) = lines(err, bureau_read.FALLBACK_TAG)
+    assert fallback.endswith(" read=cards reason=older-than-needed")
+    assert bureau_read.served() == 1
+
+
+def test_one_process_three_floor_reads_share_the_budget(card_door, linear, waits, capsys):
+    catching_up(card_door, waits, 79)
+    assert linear_ops.card_via_door("DRE-1") is not None
+    assert sum(waits) == 80
+    first = len(waits)
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert 0 < sum(waits[first:]) <= 10
+    second = len(waits)
+    asked = len(card_door.asked("/cards"))
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert len(waits) == second and len(card_door.asked("/cards")) == asked + 1
+    assert sum(waits) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    said = lines(capsys.readouterr().err, LINE)
+    assert [ASKED_AGAIN.match(s)["end"] for s in said] == ["served", "fell back"]
+    assert said[1].endswith(f"after {sum(waits[first:])}s — fell back")
+    assert sum(r["seconds"] for r in _record(os.environ["RUNNER_TEMP"])) == sum(waits)
+
+
+def test_the_budget_is_the_jobs_across_two_processes(card_door, linear, waits, capsys):
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert sum(waits) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    assert sum(r["seconds"] for r in _record(os.environ["RUNNER_TEMP"])) == 90
+    capsys.readouterr()
+    bureau_read.reset_for_tests()  # the next step of the job: a new process
+    spent = len(waits)
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    answers(card_door, "/board", card_door.unknown("stale"))
+    with pytest.raises(bureau_read.ReadUnknown):
+        bureau_read.board(["Todo"], max_age=120)
+    assert len(waits) == spent
+    err = capsys.readouterr().err
+    assert lines(err, LINE) == []
+    assert [f.split(" read=")[1] for f in lines(err, bureau_read.FALLBACK_TAG)] == [
+        "cards reason=older-than-needed", "board reason=stale"]
+
+
+def test_a_record_that_cannot_be_written_is_named_once_and_waits_nothing(
+        card_door, linear, waits, capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "gone"))
+    for _ in range(2):
+        never_reaches(card_door, 30)
+        assert linear_ops.card_via_door("DRE-1") is None
+    assert waits == []
+    err = capsys.readouterr().err
+    assert len([ln for ln in err.splitlines() if bureau_read.ASK_AGAIN_WAITS_FILE in ln]) == 1
+    assert lines(err, LINE) == []
+    assert len(lines(err, bureau_read.FALLBACK_TAG)) == 2
+
+
+def test_a_record_that_cannot_be_read_is_named_once_and_waits_nothing(
+        card_door, linear, waits, capsys):
+    path = Path(os.environ["RUNNER_TEMP"]) / bureau_read.ASK_AGAIN_WAITS_FILE
+    path.write_text("not a line of the record\n")
+    for _ in range(2):
+        never_reaches(card_door, 30)
+        assert linear_ops.card_via_door("DRE-1") is None
+    assert waits == []
+    err = capsys.readouterr().err
+    assert len([ln for ln in err.splitlines() if bureau_read.ASK_AGAIN_WAITS_FILE in ln]) == 1
+    assert lines(err, LINE) == []
+
+
+def test_a_refused_read_is_asked_again_with_the_budget_spent(card_door, linear, waits,
+                                                             capsys):
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    spent = len(waits)
+    answers(card_door, "/board", (401, b"no"))
+    assert bureau_read.board(["Todo"], max_age=120).nodes
+    assert len(waits) == spent
+    assert lines(capsys.readouterr().err, LINE)[-1].startswith(
+        "read-door: asked again read=board reason=refused trailing 0s after 0s — served")
+
+
+def test_off_a_runner_the_budget_is_kept_in_memory(card_door, linear, waits, capsys,
+                                                    monkeypatch):
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    monkeypatch.delenv("RUNNER_TEMP")
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert sum(waits) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    spent = len(waits)
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert len(waits) == spent
+    assert not (runner_temp / bureau_read.ASK_AGAIN_WAITS_FILE).exists()
+    assert len(lines(capsys.readouterr().err, LINE)) == 1
+    bureau_read.reset_for_tests()  # a new process off a runner has its own
+    never_reaches(card_door, 30)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert len(waits) > spent
+
+
+def test_the_limit_counts_a_read_once_however_often_it_is_asked(card_door, linear, waits,
+                                                                capsys):
+    for _ in range(bureau_read.ASK_AGAIN_LIMIT):
+        catching_up(card_door, waits, 25)
+        before = len(card_door.asked("/cards"))
+        assert linear_ops.card_via_door("DRE-1") is not None
+        assert len(card_door.asked("/cards")) - before > 2  # asked several times
+    assert sum(waits) < bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS  # budget left
+    spent = len(waits)
+    catching_up(card_door, waits, 25)
+    assert linear_ops.card_via_door("DRE-1") is None
+    assert len(waits) == spent
+    err = capsys.readouterr().err
+    assert [ASKED_AGAIN.match(s)["end"] for s in lines(err, LINE)] == ["served"] * 3
+    assert len(lines(err, bureau_read.FALLBACK_TAG)) == 1
+
+
+def test_a_stale_answer_40s_over_still_waits_10s(door, waits, capsys):
+    answers(door, "/board", aged(160))
+    assert bureau_read.board(["Todo"], max_age=120).nodes
+    assert waits == [10]
+    assert lines(capsys.readouterr().err, LINE) == [
+        "read-door: asked again read=board reason=stale trailing 40s after 10s — served"]
+    assert sum(r["seconds"] for r in _record(os.environ["RUNNER_TEMP"])) == 10
+
+
+def test_the_job_budget_fits_every_job_timeout():
+    minutes = []
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for line in path.read_text().splitlines():
+            got = re.match(r"^\s*timeout-minutes:\s*(\S+)", line)
+            if got:
+                assert got[1].isdigit(), f"{path.name}: {line.strip()}"
+                minutes.append(int(got[1]))
+    assert minutes
+    assert bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS <= min(minutes) * 60 / 2
 
 
 # ── stale: the four reads with a Linear copy ────────────────────────────────
@@ -511,5 +747,13 @@ def test_the_doc_describes_the_second_ask():
     for needle in ("read-door: asked again read=<read> reason=<reason> trailing <s>s "
                    "after <w>s", 'first="HTTP 401 <body>"', "ASK_AGAIN_SLACK_SECONDS",
                    "ASK_AGAIN_MAX_WAIT_SECONDS", "ASK_AGAIN_LIMIT", "older-than-needed",
-                   "plain retry"):
+                   "plain retry", "ASK_AGAIN_JOB_MAX_WAIT_SECONDS", "read-door-waits.jsonl",
+                   "no single wait is longer"):
         assert needle in doc, needle
+    assert "three minutes of waiting" not in doc
+
+
+def test_the_code_describes_the_floor_wait():
+    for text in (bureau_read.__doc__, bureau_read.ask_again.__doc__,
+                 linear_ops._card_asked_again.__doc__):
+        assert "ASK_AGAIN_JOB_MAX_WAIT_SECONDS" in text

@@ -1,0 +1,7 @@
+[
+  {
+    "rule": "A card never races a sibling for one path.",
+    "now_in": "standards/card-quality.md",
+    "phrase": "two sibling cards never race each other"
+  }
+]

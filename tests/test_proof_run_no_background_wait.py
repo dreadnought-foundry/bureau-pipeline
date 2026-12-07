@@ -109,7 +109,7 @@ def step_comment_block(name: str, raw: str | None = None) -> str:
     """The raw text of one proof step up to its prompt — the step's own comments."""
     raw = PROOF.read_text(encoding="utf-8") if raw is None else raw
     start = raw.index(f"      - name: {name}\n")
-    end = raw.index("          prompt: |", start)
+    end = re.compile(r"^ {10}prompt:", re.M).search(raw, start).start()
     return raw[start:end]
 
 
@@ -158,6 +158,17 @@ class BackgroundTasksAreOffInEveryProofStep(unittest.TestCase):
         # comment on one step would vouch for another.
         block = step_comment_block("Implement proof card")
         self.assertNotIn("Implement proof card (retry 1)", block)
+
+    def test_each_steps_comment_block_holds_only_its_own_name_line(self):
+        # DRE-9629: the retries' prompts are aliases (`prompt: *proof_prompt`), so
+        # the block must stop at the step's own `prompt:` key whatever follows
+        # it — never run on into the next step looking for a `prompt: |`.
+        for name in MODEL_STEPS:
+            with self.subTest(step=name):
+                block = step_comment_block(name)
+                names = [line for line in block.splitlines()
+                         if line.lstrip(" ").startswith("- name:")]
+                self.assertEqual(names, [f"      - name: {name}"])
 
     def test_the_check_goes_red_when_one_step_loses_the_key(self):
         raw = PROOF.read_text(encoding="utf-8")

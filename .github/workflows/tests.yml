@@ -515,6 +515,15 @@ jobs:
       # every failure. Nothing else in the repo reaches that class.
       - name: Workflow prompts name only live lanes
         run: python3 scripts/check_workflow_prompts.py
+      # One copy of each prompt (DRE-9631). The build, proof, verifier and
+      # planner retries used to carry a pasted copy of their first step's
+      # prompt — nine on 2026-12-05 — so an edit that missed a copy silently
+      # gave a retry a different prompt. DRE-9629 and DRE-9630 hold each one
+      # once, as a YAML anchor and its aliases; this keeps it that way. It
+      # reads every workflow file (no `--workflow` filter), prints one
+      # `prompt-copy:` line per pasted copy and exits 1 on any.
+      - name: Fleet prompts are held once
+        run: python3 scripts/prompt_copies.py check
       # The act registry, and the emission that makes it real (DRE-2825/2826).
       # The first binds the registry to the code — every declared act is
       # emitted, every emitted tag is declared. The second binds the code to

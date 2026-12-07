@@ -752,7 +752,12 @@ def test_hygiene_keep_finds_the_prior_pass_receipt_the_door_has_not_caught(
     assert proc.returncode == 0, proc.stderr
     assert board.comments_posted() == []
     assert [a["outcome"] for a in ledger["actions"]] == ["suppressed"]
-    assert asked == ["DRE-7", "DRE-7"]  # asked once more past the floor (DRE-9250)
+    # Asked again past the floor (DRE-9250) after each wait the job booked,
+    # until its budget was spent (DRE-9448): the door's record never catches up.
+    record = runner_temp / bureau_read.ASK_AGAIN_WAITS_FILE
+    booked = [json.loads(ln)["seconds"] for ln in record.read_text().splitlines()]
+    assert asked == ["DRE-7"] * (1 + len(booked)) and len(asked) > 2
+    assert sum(booked) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
     assert callers(proc.stderr).get("door_reads.linear_cards") == 1
     (line,) = fallback_lines(proc.stderr)
     assert "read=cards reason=older-than-needed" in line
