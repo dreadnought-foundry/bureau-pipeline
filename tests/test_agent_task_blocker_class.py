@@ -110,9 +110,10 @@ def test_the_vocabulary_is_the_one_the_contract_names():
     assert sorted(_class_names()) == sorted(MECHANICAL + ("question",))
 
 
-def test_the_three_copies_of_item_7_are_byte_identical():
+def test_the_five_copies_of_item_7_are_byte_identical():
+    # Three rate-limit attempts and two early-stop continuations (DRE-9619).
     items = _items()
-    assert len(items) == 3
+    assert len(items) == 5
     assert len(set(items)) == 1, "item 7 differs between the Implement card steps"
 
 
