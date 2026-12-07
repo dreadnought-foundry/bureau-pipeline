@@ -13255,7 +13255,10 @@ def fix_approved_but_red() -> None:
     halt at `fix_convergence.HALT_AFTER`: the sweep's reading decides who gets
     the pass's one dispatch, and a run that will halt still spends it.
     A run the critic overtook — its quiet line marked `approved`, DRE-8785 —
-    had nothing to fix, so it never passes the head over.
+    had nothing to fix, so it never passes the head over. Nor does a
+    `nothing-to-fix` round that looked before the head's newest failed check
+    finished (DRE-9750): its line is weighed against `_red_since` and passes
+    the head over only once that check had finished red.
 
     A proof record is the proof run's, except when it is red on a check
     (DRE-6571): `proof_dispatch.record_red_checks` is the one rule, and the
@@ -13324,7 +13327,7 @@ def fix_approved_but_red() -> None:
         ))
         if not failed:
             continue
-        if _no_commit_fix_runs(pr):
+        if _no_commit_fix_runs(pr, _red_since(split.red)):
             print(
                 f"approved-but-red: PR #{pr['number']} @{sha[:8]} is red on "
                 f"{', '.join(failed)} — the last fix run at this head pushed no "
@@ -14380,7 +14383,7 @@ def _worker_receipt_count(pr: dict, tag: str, by=is_worker_bot_comment) -> int:
     )
 
 
-def _no_commit_fix_runs(pr: dict) -> int:
+def _no_commit_fix_runs(pr: dict, red_since: datetime | None = None) -> int:
     """How many fix runs at the PR's current head ended without pushing a
     commit (DRE-6583) — `fix_convergence.is_no_progress`'s three conditions,
     read over the sweep's GraphQL comment shape (`author.login`, no `[bot]`)
@@ -14393,7 +14396,19 @@ def _no_commit_fix_runs(pr: dict) -> int:
     DRE-8785: a quiet line whose round the critic overtook — the head was
     approved after the round was sent, so it had nothing to fix — is not a
     fix that failed, and is not counted. Read off the marker its writer owns
-    (`fix_exit.overtaken_by_approval`); every other no-commit line counts."""
+    (`fix_exit.overtaken_by_approval`); every other no-commit line counts.
+
+    DRE-9750: nor is a `nothing-to-fix` quiet line posted before the head's
+    newest failed check finished — `red_since`, `_red_since(split.red)`. That
+    round looked before the failure it is held to answer for: on
+    bureau-pipeline #1617 (2026-12-07) the fix agent looked at 9:05 AM PT,
+    mid re-run, found no failed check, and its line passed the head over
+    after the re-run failed at 9:25. Read off the marker its writer owns
+    (`fix_exit.outcome_marker(fix_exit.NOTHING)`, first line only) and the
+    comment's `createdAt`. A line posted after, every escalation line, and
+    any line whose time or `red_since` cannot be read count as before, so one
+    head gets at most one extra round; the fix run's own halt
+    (`fix_convergence.HALT_AFTER`) is unchanged."""
     sha8 = (pr.get("headRefOid") or "")[:8]
     if not sha8:
         return 0
@@ -14404,7 +14419,25 @@ def _no_commit_fix_runs(pr: dict) -> int:
         and fix_convergence.NO_PROGRESS in (c.get("body") or "")
         and sha8 in (c.get("body") or "")
         and not fix_exit.overtaken_by_approval(c.get("body"))
+        and not _nothing_to_fix_before_red(c, red_since)
     )
+
+
+def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> bool:
+    """Is `comment` a `nothing-to-fix` quiet line posted strictly before
+    `red_since` (DRE-9750)? False whenever either time cannot be read, so an
+    unreadable time never admits a round."""
+    if red_since is None or red_since.tzinfo is None:
+        return False
+    marker = fix_exit.outcome_marker(fix_exit.NOTHING)
+    if marker not in merge_gate.first_line(comment.get("body")):
+        return False
+    try:
+        posted = datetime.fromisoformat(
+            str(comment.get("createdAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return posted.tzinfo is not None and posted < red_since
 
 
 def dependabot_receipt_count(pr: dict) -> int:
