@@ -19,10 +19,14 @@ WHAT THIS PINS, one section per acceptance criterion:
      one or one that is not JSON names no decision, and the card is parked in
      Triage for the operator rather than put to the CEO as prose alone
      (`tests/test_escalation_screen.py` pins the screen itself).
-  3. All five planner prompt copies in plan.yml and the planner brief's
-     escalation section ask for the route's choices file, name the five
-     top-level fields, ask for 2 or 3 choices and carry the housekeeping test
-     — in the same words, so no copy is left asking for prose only.
+  3. The three planner prompt copies in plan.yml that carry the choices
+     paragraph (the roll-up route, its next-rung twin and the one-off
+     revision) and the planner brief's escalation section ask for the route's
+     choices file, name the five top-level fields, ask for 2 or 3 choices and
+     carry the housekeeping test — in the same words, so no copy is left
+     asking for prose only. The two `Plan epic` prompts carry the choices
+     file's path alone and cite the brief's `## When NOT to plan` section for
+     the rules (DRE-9683).
   4. The schema is documented, and its example is DRE-5260's real question.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_escalation_choices.py -v
@@ -364,14 +368,12 @@ class TestAnInvalidAnswerGoesToTheOperator:
 
 
 # ===========================================================================
-# 3. The prompts: six copies, one paragraph, each naming its route's file
+# 3. The prompts: four copies, one paragraph, each naming its route's file
 # ===========================================================================
 EPIC_FILE = "planner-escalation-choices.json"
 ONE_OFF_FILE = "one-off-question-choices.json"
 
 PROMPT_STEPS = {
-    "Plan epic": EPIC_FILE,
-    "Plan epic — on the next rung": EPIC_FILE,
     "Roll-up route — split into child epics": EPIC_FILE,
     "Roll-up route — split into child epics — on the next rung": EPIC_FILE,
     "One-off revision — the planner answers the critic": ONE_OFF_FILE,
@@ -401,7 +403,7 @@ def _brief_section() -> str:
 
 def _choices_paragraph(text: str) -> str:
     """The choices instruction, path replaced and whitespace collapsed, so the
-    six copies can be compared word for word."""
+    four copies can be compared word for word."""
     flat = " ".join(_PATH.sub("PATH", text).split())
     last = "is parked for the operator, not put to the CEO."
     start = flat.index("Then write the choices as JSON")
@@ -453,6 +455,14 @@ class TestEveryPromptAsksForTheChoices:
         for field in TOP_LEVEL + ("id", "label", "effect", "preview", "outcome"):
             assert f"`{field}`" in paragraph, (name, field)
 
+    @pytest.mark.parametrize("name", ["Plan epic", "Plan epic — on the next rung"])
+    def test_the_plan_epic_prompt_names_its_routes_file(self, name):
+        """The `Plan epic` prompt points to the brief for the choices rules
+        (DRE-9683) and keeps only the path its run reads."""
+        prompt = _named(name)["with"]["prompt"]
+        assert "${{ runner.temp }}/" + EPIC_FILE in prompt
+        assert ONE_OFF_FILE not in prompt
+
     def test_the_brief_names_the_file_and_fields(self):
         section = _brief_section()
         assert f"$RUNNER_TEMP/{EPIC_FILE}" in section
@@ -460,10 +470,10 @@ class TestEveryPromptAsksForTheChoices:
         for field in TOP_LEVEL:
             assert f"`{field}`" in paragraph, field
 
-    def test_all_six_copies_say_the_same_words(self):
+    def test_all_four_copies_say_the_same_words(self):
         paragraphs = {name: _choices_paragraph(text)
                       for name, text in _copies().items()}
-        assert len(paragraphs) == 6
+        assert len(paragraphs) == 4
         assert len(set(paragraphs.values())) == 1, paragraphs
 
     def test_the_reason_paragraph_is_kept_not_replaced(self):
