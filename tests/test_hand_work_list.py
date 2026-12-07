@@ -11,9 +11,16 @@ held here, against the committed file.
 
 The file goes into a PUBLIC repository. The real board's text was committed
 here once and had to be taken back out (DRE-3918, `scripts/board_snapshot.py`),
-so the file must also carry no email address, no 12-digit AWS account id and
-nothing shaped like a token. The email pattern is `board_snapshot.EMAIL_RE`, the
-same one `board_snapshot.redact_emails` replaces with `<redacted-email>`.
+so the file must also carry no email address, no 12-digit AWS account id, no
+phone number and nothing shaped like a token. The email pattern is
+`board_snapshot.EMAIL_RE`, the same one `board_snapshot.redact_emails` replaces
+with `<redacted-email>`. A person's name has no pattern a test can hold, so it
+has no marker here either: keeping one out is a hand check, and the file says so.
+
+A card that names one of the six `ceo_acts` is `kept`, whatever else it does —
+its id in the `Why` cell, or one of the act's own `phrases` from
+`config/operator-agent.json` anywhere in its row (DRE-8835 was once classed
+`production` while it changed what may update `main`).
 
 Every rule is shown twice: once against the committed file, and once against a
 small broken copy, so a rule that stops failing is caught rather than trusted.
@@ -39,7 +46,7 @@ CLASSES = ("kept", "business-decision", "production", "sandbox-staging",
 LABELS = ("hand-step:machine", "hand-step:person", "none")
 COLUMNS = ["Card", "Epic", "Title", "Label", "Class", "Why", "Deciding sentence"]
 MARKERS = ("<redacted-email>", "<redacted-aws-account>", "<redacted-secret>",
-           "<redacted-phone>", "<redacted-contact>")
+           "<redacted-phone>")
 QUESTION_HEADING = "## The question for the CEO"
 
 HEADER_RE = re.compile(
@@ -53,19 +60,53 @@ AWS_ACCOUNT_RE = re.compile(r"(?<!\d)\d{12}(?!\d)")
 TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:ghp_|gho_|ghs_|github_pat_|lin_api_|sk-|xox)"
     r"|AKIA[A-Z0-9]{16}")
+# A North American number in any of its usual spellings — 512-555-0199,
+# (512) 555-0199, 512.555.0199, +1 512 555 0199 — or any number written with
+# a leading `+` and at least eight more digits.
+PHONE_RE = re.compile(
+    r"(?<![\w.-])(?:\+1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\w-])"
+    r"|\+\d[\d ().-]{7,}\d")
+
+
+#: Words a card uses for a `ceo_acts` act that the act's own `phrases` do not
+#: carry. A GitHub ruleset is how branch protection is set today.
+MORE_PHRASES = {"github-branch-protection": ["ruleset"]}
+
+
+def ceo_acts() -> dict[str, list[str]]:
+    """Each of the six `ceo_acts` ids, with the phrases that name it."""
+    config = json.loads((ROOT / "config" / "operator-agent.json").read_text())
+    return {act["id"]: act["phrases"] + MORE_PHRASES.get(act["id"], [])
+            for act in config["ceo_acts"]}
 
 
 def ceo_act_ids() -> set[str]:
-    config = json.loads((ROOT / "config" / "operator-agent.json").read_text())
-    return {act["id"] for act in config["ceo_acts"]}
+    return set(ceo_acts())
+
+
+def _acts_named(why: str, title: str, sentence: str) -> list[str]:
+    """The `ceo_acts` a row names: an id in its `Why` cell, or one of an act's
+    phrases in its title, `Why` or deciding sentence."""
+    row = f"{title} {why} {sentence}".lower()
+    named = []
+    for act, phrases in sorted(ceo_acts().items()):
+        if re.search(rf"(?<![\w-]){re.escape(act)}(?![\w-])", why) or any(
+                phrase.lower() in row for phrase in phrases):
+            named.append(act)
+    if re.search(r"(?<![\w-])ceo-sign-in(?![\w-])", why):
+        named.append("ceo-sign-in")
+    return named
 
 
 def sandbox_presses() -> set[str]:
     """The mutations on "The sandbox presses, the one list" in
     `standards/card-quality.md`, read from the standard itself."""
     lines = (ROOT / "standards" / "card-quality.md").read_text().splitlines()
-    start = next(i for i, line in enumerate(lines)
-                 if line.startswith("The sandbox presses, the one list"))
+    start = next((i for i, line in enumerate(lines)
+                  if line.startswith("The sandbox presses, the one list")), None)
+    assert start is not None, (
+        "standards/card-quality.md no longer has a line starting "
+        "\"The sandbox presses, the one list\" — the proof-run rule reads it")
     presses = set()
     for line in lines[start + 1:]:
         match = re.match(r"^- `(\w+)` — ", line)
@@ -83,7 +124,7 @@ def _disagrees(label: str, cls: str) -> bool:
     if label == "hand-step:machine":
         return cls in ("kept", "business-decision", "production")
     if label == "hand-step:person":
-        return cls in ("machine-step", "sandbox-staging")
+        return cls in ("machine-step", "sandbox-staging", "proof-run")
     return False
 
 
@@ -139,6 +180,11 @@ def problems(text: str) -> list[str]:
             found.append(f"{name}: {label} disagrees with {cls} and the Why "
                          f"cell does not say so")
 
+        named = _acts_named(why, title, sentence)
+        if cls != "kept" and named:
+            found.append(f"{name}: names {', '.join(named)} and is classed {cls}, "
+                         f"not kept — a ceo_acts act decides the class")
+
         if cls == "kept" and core not in acts | {"ceo-sign-in"}:
             found.append(f"{name}: a kept row names no ceo_acts id or ceo-sign-in")
         elif cls == "production" and core in ("", "—", "-"):
@@ -172,11 +218,12 @@ def problems(text: str) -> list[str]:
 
     for pattern, what in ((board_snapshot.EMAIL_RE, "an email address"),
                           (AWS_ACCOUNT_RE, "a 12-digit AWS account id"),
+                          (PHONE_RE, "a phone number"),
                           (TOKEN_RE, "a token-shaped string")):
         if pattern.search(text):
             found.append(f"private: the file holds {what}")
     for marker in set(re.findall(r"<redacted-[a-z-]+>", text)) - set(MARKERS):
-        found.append(f"private: {marker} is not one of the five markers")
+        found.append(f"private: {marker} is not one of the four markers")
     return found
 
 
@@ -200,7 +247,6 @@ def test_the_committed_list_has_rows_and_classes_them_all():
 def test_the_sandbox_press_list_is_read_from_the_standard():
     presses = sandbox_presses()
     assert "sendToPlanning" in presses and "askKpiWhy" in presses
-    assert "approveInitiativeDraft" not in presses
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +279,10 @@ def test_the_good_copy_passes():
     assert problems(GOOD) == []
 
 
-def test_a_copy_carrying_the_five_markers_passes():
+def test_a_copy_carrying_the_four_markers_passes():
     text = _swap("The password is his.",
                  "Mail <redacted-email> on <redacted-aws-account> with "
-                 "<redacted-secret>, call <redacted-phone>, ask <redacted-contact>.")
+                 "<redacted-secret>, call <redacted-phone>.")
     assert problems(text) == []
 
 
@@ -297,7 +343,7 @@ def test_a_proof_run_row_outside_its_words_fails():
 
 
 def test_a_proof_run_press_off_the_list_fails():
-    _fails(_swap("| sandbox press sendToPlanning |", "| sandbox press approveInitiativeDraft |"),
+    _fails(_swap("| sandbox press sendToPlanning |", "| sandbox press notAPress |"),
            "proof-run row's Why")
 
 
@@ -333,6 +379,72 @@ def test_a_missing_epic_cell_fails():
     _fails(_swap("| DRE-2 | none |", "| DRE-2 | the epic |"), "Epic cell")
 
 
+def test_a_renamed_column_fails():
+    _fails(_swap("| Why | Deciding sentence |", "| Why | Sentence |"), "the column row")
+
+
+def test_a_row_short_of_a_cell_fails():
+    _fails(_swap("| machine-step | — | File one fixture card. |", "| machine-step | — |"),
+           "6 cells, not 7")
+
+
+def test_a_card_cell_that_is_not_a_dre_id_fails():
+    _fails(_swap("| DRE-6 |", "| D-6 |"), "the Card cell is not a DRE id")
+
+
+def test_an_empty_title_fails():
+    _fails(_swap("| File a fixture |", "|  |"), "no title")
+
+
+def test_a_label_outside_the_three_fails():
+    _fails(_swap("| DRE-3 | none | Deploy | none |", "| DRE-3 | none | Deploy | hand-step |"),
+           "is not one of")
+
+
+def test_a_machine_step_row_with_a_reason_fails():
+    _fails(_swap("| machine-step | — |", "| machine-step | files a card |"),
+           "a machine-step row's Why is 'files a card'")
+
+
+def test_a_business_decision_row_with_a_reason_fails():
+    _fails(_swap("| DRE-6 | none | File a fixture | none | machine-step | — |",
+                 "| DRE-6 | none | File a fixture | none | business-decision | spends |"),
+           "a business-decision row's Why is 'spends'")
+
+
+def test_a_person_label_classed_proof_run_must_say_so():
+    _fails(_swap("| DRE-5 | DRE-10 | PROOF: it works | none |",
+                 "| DRE-5 | DRE-10 | PROOF: it works | hand-step:person |"),
+           "does not say so")
+
+
+def test_a_production_row_naming_a_ceo_act_id_fails():
+    _fails(_swap("| deploys the live console |",
+                 "| deploys the live console and github-branch-protection |"),
+           "names github-branch-protection and is classed production")
+
+
+def test_a_production_row_carrying_a_ceo_act_phrase_fails():
+    _fails(_swap("It deploys the live console.",
+                 "It deploys the live console and sets branch protection on main."),
+           "names github-branch-protection and is classed production")
+
+
+def test_a_production_row_setting_a_ruleset_fails():
+    _fails(_swap("It deploys the live console.",
+                 "It deploys the live console and sets a ruleset on main."),
+           "names github-branch-protection and is classed production")
+
+
+def test_a_production_row_naming_a_ceo_sign_in_fails():
+    _fails(_swap("| deploys the live console |", "| ceo-sign-in, then deploys |"),
+           "names ceo-sign-in and is classed production")
+
+
+def test_a_kept_row_naming_its_act_passes():
+    assert problems(_swap("Its own AWS account.", "Its own AWS account and a paid seat.")) == []
+
+
 @pytest.mark.parametrize("value", [
     "sid@example.com",
     "account 123456789012 here",
@@ -344,6 +456,11 @@ def test_a_missing_epic_cell_fails():
     "lin_api_abcdef",
     "sk-ant-abcdef",
     "xoxb-1234-5678",
+    "512-555-0199",
+    "(512) 555-0199",
+    "512.555.0199",
+    "+1 512 555 0199",
+    "+44 20 7946 0958",
 ])
 def test_a_private_value_fails(value):
     _fails(_swap("The password is his.", f"The password is {value}."), "private:")
@@ -353,6 +470,16 @@ def test_a_longer_digit_run_is_not_an_account_id():
     assert problems(_swap("The password is his.", "Run 1234567890123 ended.")) == []
 
 
+def test_a_date_or_a_size_is_not_a_phone_number():
+    assert problems(_swap("The password is his.",
+                          "Read 2026-12-07 10:40, at 2880 x 1800, after 11 PM–3 AM.")) == []
+
+
 def test_an_unknown_marker_fails():
     _fails(_swap("The password is his.", "The password is <redacted-name>."),
-           "not one of the five markers")
+           "not one of the four markers")
+
+
+def test_the_contact_marker_is_not_offered_as_enforced():
+    _fails(_swap("The password is his.", "Ask <redacted-contact>."),
+           "not one of the four markers")
