@@ -76,6 +76,11 @@ Exactly one line per call on stdout, under `TAG`:
 word this module says — a refusal's detail, a cut text — goes to stderr, and
 so does whatever `linear_ops` prints while filing a fallback card.
 
+After a `lost` raise, `last_lost()` returns its `(reason, detail)` — the
+reason the line carries and the detail stderr does — and None after any raise
+that was not lost (DRE-9550). It is cleared at the start of every raise, and
+`raise_notice` returns what it always has.
+
 ## Usage
 
     python3 scripts/pipeline_notice.py raise --notice <key> --severity <WARN|CRITICAL> \\
@@ -449,7 +454,24 @@ def _file_card_quietly(fallback: Fallback, description: str) -> tuple[str | None
         return None, "comment-failed" if existing else "create-failed"
 
 
-def _lost(notice: str, reason: str) -> str:
+#: The last lost raise as `(reason, detail)`, None when the most recent
+#: `raise_notice` call was not lost; read through `last_lost` (DRE-9550).
+_LAST_LOST: tuple[str, str] | None = None
+
+
+def last_lost() -> tuple[str, str] | None:
+    """`(reason, detail)` of the most recent `raise_notice` call when it was
+    `lost`, else None. `reason` is the word its `lost` line carries; `detail`
+    is what the door's miss said (`DoorMissed.detail`), empty when a fallback
+    card could not be filed. Cleared at the start of every raise, so an
+    earlier raise's reason never carries over. A caller that weighs whether
+    a lost raise is worth a red step reads it here (DRE-9550)."""
+    return _LAST_LOST
+
+
+def _lost(notice: str, reason: str, detail: str = "") -> str:
+    global _LAST_LOST
+    _LAST_LOST = (reason, detail)
     _line(f"lost {reason} kind={_kind(notice)}")
     return "lost"
 
@@ -462,7 +484,10 @@ def raise_notice(notice: str, *, severity: str, title: str, body: str,
                  fallback: Fallback | Mapping | None = None) -> str:
     """Raise `notice`. Returns the door's outcome, or `fallback-card` when the
     writer's old card was filed instead, `fallback-unchanged` when its open
-    card already says it, or `lost` when nothing could be."""
+    card already says it, or `lost` when nothing could be — `last_lost` then
+    says why."""
+    global _LAST_LOST
+    _LAST_LOST = None
     _check_key(notice)
     if severity not in SEVERITIES:
         raise ValueError(f"severity {severity!r} is not one of {'/'.join(SEVERITIES)}")
@@ -485,7 +510,7 @@ def raise_notice(notice: str, *, severity: str, title: str, body: str,
         _say(f"notice-door: the raise of kind={_kind(notice)} was not taken — "
              f"{missed.reason}: {missed.detail}")
         if fallback is None:
-            return _lost(notice, missed.reason)
+            return _lost(notice, missed.reason, missed.detail)
         return _file_card(notice, fallback, body, missed)
     _line(f"{outcome} kind={_kind(notice)}")
     return outcome
