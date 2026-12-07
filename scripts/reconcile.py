@@ -2213,8 +2213,9 @@ def reset_sweep_cards() -> None:
     strict gate released (DRE-7831) and waiting epics (DRE-6653), the loops
     the promotion pass found (DRE-3539), its workflows listing
     (DRE-4378), its in-flight build runs (DRE-4830), its Queued read
-    (DRE-7965), what the watchdog judged in Hand-work (DRE-9727) and its plan
-    runs (DRE-8815). Called once at the top of main()."""
+    (DRE-7965), what the watchdog judged in Hand-work (DRE-9727), its plan
+    runs (DRE-8815) and the check runs it read at each open pull request's
+    head (DRE-9772). Called once at the top of main()."""
     global _swept_cards, _pr_listing, _workflows_listing, _queued_cards, _hand_work_judged
     global _build_runs, _build_runs_unreadable, _build_runs_listed, _linear_lane_cards
     global _plan_runs, _plan_runs_unreadable
@@ -2242,6 +2243,7 @@ def reset_sweep_cards() -> None:
     _plan_runs = None
     _plan_runs_unreadable = None
     _plan_job_names.clear()
+    _head_checks.clear()
     _epic_records.clear()
     _epic_record_gaps.clear()
     _blocker_epics.clear()
@@ -11412,6 +11414,66 @@ RETRIGGER_MESSAGE = "chore: retrigger CI + review (push event was lost)"
 RETRIGGER_CAP = int(os.environ.get("RETRIGGER_CAP", "3"))
 
 
+def head_never_ran(runs: list[dict] | None) -> bool:
+    """Has nothing run on this head? The one question the lost-event repair
+    (`retrigger_dead_heads`) and its alarm (`_flag_one_silent_pr`) both ask,
+    over the check runs `_head_check_runs(sha)` returns (DRE-9772).
+
+    A head never ran when it has no check run at all, or every check run on
+    it is finished and `skipped`. One check run queued, in progress, or
+    finished with any other conclusion means something ran or is running.
+    Unread (None) is never "never ran" (DRE-2034).
+
+    Origin (2026-12-07, a GitHub Actions incident): six `agent/*` heads were
+    left with one check run each — the `Proof` job, `skipped` — and nothing
+    else. The repair counted `.total_count` and the alarm counted statuses,
+    both read "one", and the pull requests sat until a person closed and
+    reopened them, 78 to 89 minutes later. A skipped check run is not proof
+    the pipeline saw the head. Over the last 95 merged `agent/*` pull
+    requests in the fleet, no healthy head carried only skipped check runs.
+    """
+    if runs is None:
+        return False
+    return all(
+        (r.get("status") or "") == "completed" and (r.get("conclusion") or "") == "skipped"
+        for r in runs
+    )
+
+
+#: Each open pull request's head check runs, read once per sweep and shared by
+#: `retrigger_dead_heads` and `_flag_one_silent_pr` (DRE-9772): head sha ->
+#: what `_head_check_runs` answered, None for unread. Cleared by
+#: `reset_sweep_cards()` with the sweep's other per-pass memos.
+_head_checks: dict[str, list[dict] | None] = {}
+
+
+def _checks_at_head(sha: str) -> list[dict] | None:
+    """The head's check runs, read the first time either pass asks this sweep.
+    An unread answer is stored too, so the second pass neither reads it again
+    nor counts it as never ran."""
+    if sha not in _head_checks:
+        _head_checks[sha] = _head_check_runs(sha)
+    return _head_checks[sha]
+
+
+def _startup_failures(sha: str) -> str:
+    """The receipt line's clause naming each workflow whose run at `sha` ended
+    `startup_failure` (DRE-9772) — one Actions read, made only for a head
+    about to be re-pushed. Evidence, never the decision: the check runs
+    decided it, so an unreadable listing is said and the re-push still goes."""
+    runs = _head_workflow_runs(sha)
+    if runs is None:
+        return "workflow runs unreadable"
+    names = sorted({
+        r.get("name") or r.get("path") or "?"
+        for r in runs
+        if isinstance(r, dict) and r.get("conclusion") == "startup_failure"
+    })
+    if not names:
+        return "no workflow run ended startup_failure"
+    return f"startup_failure: {', '.join(names)}"
+
+
 def merge_ref_built(number: int) -> bool | None:
     """Whether GitHub currently holds a test-merge commit for PR `number` —
     True (the ref exists), False (404: it could not build one), None (the
@@ -11524,12 +11586,15 @@ def _repush_depth(commit: dict) -> int:
 
 def retrigger_dead_heads() -> None:
     """Lost-event backstop: an open agent PR whose head commit is >15 min
-    old with ZERO check-runs means GitHub dropped the push event — CI and
-    review will never run on that commit, so no downstream trigger can ever
-    fire. Re-push the same tree as an empty commit via the git data API: a
-    real push event that restarts the whole chain. Signature-based, so it
-    acts within one 15-min sweep instead of waiting out a staleness timer.
-    (Origin: PR #25 — two pushes fired nothing.)
+    old and has NEVER RAN (`head_never_ran`: no check run at all, or every
+    one `skipped`) means GitHub dropped the push event or failed to start its
+    runs — CI and review will never run on that commit, so no downstream
+    trigger can ever fire. Re-push the same tree as an empty commit via the
+    git data API: a real push event that restarts the whole chain.
+    Signature-based, so it acts within one 15-min sweep instead of waiting out
+    a staleness timer. (Origin: PR #25 — two pushes fired nothing. Widened
+    from "zero check runs" by DRE-9772: on 2026-12-07 six heads carried one
+    skipped `Proof` check run and nothing else, and this pass left them all.)
 
     That signature has TWO causes and this backstop repairs only one of them.
     The other is a conflicted PR, which emits no events because GitHub cannot
@@ -11540,46 +11605,57 @@ def retrigger_dead_heads() -> None:
     is skipped free, and every remaining candidate must prove it is mergeable
     before a commit is written. A refused PR is left to `unstick_conflicts`
     and, at 30 minutes, reported by `flag_no_checks_prs` — surfacing the
-    stall instead of masking it with a commit that looks like progress.
+    stall instead of masking it with a commit that looks like progress. A
+    head at `RETRIGGER_CAP` is refused the same way, and gets that one notice.
 
-    The proof costs a request or two per candidate, and it is paid LAST, after
-    the check-run and commit reads have already established that the PR is a
+    The head's check runs are read once per sweep through `_checks_at_head`,
+    and `flag_no_checks_prs` takes the same answer two steps later. The proof
+    costs a request or two per candidate, and it is paid LAST, after the
+    check-run and commit reads have already established that the PR is a
     candidate at all — the common case (a PR with checks) spends nothing.
+    Only a head about to be re-pushed has its workflow runs read, to name
+    on its `dead head:` line each workflow that ended `startup_failure`. The
+    pass ends with one summary line on every sweep, a quiet one included.
     """
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,mergeStateStatus,headRefOid",
     ) or "[]")
+    read = repushed = refused = 0
     for pr in prs:
         if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
             continue
         sha = pr["headRefOid"]
-        total = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                              "--jq", ".total_count").strip()
-        if not total:
-            # Unread is never zero (DRE-2034): a pool installation that
-            # refuses `checks` answers empty, and this is the one read of the
-            # sweep that writes on what it sees (DRE-9510).
+        read += 1
+        runs = _checks_at_head(sha)
+        if runs is None:
+            # Unread is never "never ran" (DRE-2034): a pool installation
+            # that refuses `checks` answers empty, and this is the one read of
+            # the sweep that writes on what it sees (DRE-9510).
             print(f"dead head: PR #{pr['number']} {sha[:8]} check-runs "
                   "unreadable — not re-pushing this sweep")
             continue
-        if total != "0":
+        if not head_never_ran(runs):
             continue
         commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
         when = (commit.get("committer") or {}).get("date")
         if not when or age_minutes(when) < 15:
             continue  # fresh push — give GitHub a minute to spin up checks
+        skipped = len(runs)
         refusal = _repush_refusal(pr, commit)
         if refusal:
+            refused += 1
             print(
-                f"dead head: PR #{pr['number']} {sha[:8]} has no check-runs "
-                f"after {age_minutes(when):.0f}m, but NOT re-pushing — "
-                f"{refusal}"
+                f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on "
+                f"it after {age_minutes(when):.0f}m ({skipped} skipped check "
+                f"run(s)), but NOT re-pushing — {refusal}"
             )
             continue
         print(
-            f"dead head: PR #{pr['number']} {sha[:8]} has no check-runs after "
-            f"{age_minutes(when):.0f}m — re-pushing as empty commit"
+            f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on it "
+            f"after {age_minutes(when):.0f}m ({skipped} skipped check run(s); "
+            f"{_startup_failures(sha)}) — re-push "
+            f"{_repush_depth(commit) + 1} of {RETRIGGER_CAP} as empty commit"
         )
         new = gh(
             "api", "-X", "POST", f"repos/{REPO}/git/commits",
@@ -11591,6 +11667,11 @@ def retrigger_dead_heads() -> None:
         if new:
             gh("api", "-X", "PATCH", f"repos/{REPO}/git/refs/heads/{pr['headRefName']}",
                "-f", f"sha={new}")
+            repushed += 1
+    print(
+        f"dead heads: read {read} open agent/* pull request(s) — "
+        f"re-pushed {repushed}, refused {refused}"
+    )
 
 
 def resync_desynced_heads() -> None:
@@ -11966,7 +12047,9 @@ def flag_no_checks_prs() -> None:
     down unstick_conflicts and CREATE the very invisibility this alarms on.
 
     Checks merely queued/in progress mean the pipeline CAN see the PR — only
-    a head commit with zero check runs at all counts. Unreadable check-run /
+    a head commit nothing ran on counts: no check run at all, or every one
+    `skipped` (`head_never_ran`, DRE-9772 — the question retrigger_dead_heads
+    asks, answered once per head per sweep and shared). Unreadable check-run /
     commit reads skip the PR (DRE-2034: a 403 is not "zero checks"). A
     genuinely event-starved head normally never reaches the threshold —
     retrigger_dead_heads re-pushes it at 15 minutes, which resets the head
@@ -12005,20 +12088,19 @@ def flag_no_checks_prs() -> None:
 
 
 def _flag_one_silent_pr(pr: dict) -> None:
-    """Evaluate ONE open PR for flag_no_checks_prs and report if silent."""
+    """Evaluate ONE open PR for flag_no_checks_prs and report if nothing has
+    run on its head (`head_never_ran`), off the sweep's one check-run read."""
     if not card_branch(pr["headRefName"]) or pr.get("isDraft"):
         return
     sha = pr.get("headRefOid") or ""
     if not sha:
         return
-    statuses = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                             "--jq", "[.check_runs[].status]")
-    if not statuses:
-        return  # unreadable — never alarm on a fabricated empty (DRE-2034)
-    try:
-        if json.loads(statuses):
-            return  # check runs exist (completed or in flight) — visible
-    except ValueError:
+    # The answer retrigger_dead_heads read this sweep, or one read now for a
+    # head it skipped (DIRTY, say) — one read per head per sweep (DRE-9772).
+    # Unread is never "never ran": never alarm on a fabricated empty
+    # (DRE-2034). Something queued, running or finished other than skipped
+    # means the pipeline CAN see the head.
+    if not head_never_ran(_checks_at_head(sha)):
         return
     commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
     when = (commit.get("committer") or {}).get("date")
@@ -12048,8 +12130,8 @@ def _flag_one_silent_pr(pr: dict) -> None:
     linear_ops.cmd_comment(card, pipeline_act.receipt("pr-without-checks", (
         f"🚨 {marker} open PR #{pr['number']} "
         f"(branch {pr['headRefName']}, mergeStateStatus "
-        f"{pr.get('mergeStateStatus')}) has had ZERO completed check "
-        f"runs on its head commit for {silent:.0f} minutes — the "
+        f"{pr.get('mergeStateStatus')}): no check has run on its head "
+        f"commit in {silent:.0f} minutes — the "
         "pipeline cannot see it: no CI, no critic verdict, no merge "
         f"gate will ever fire on this commit. {park_note}"
     )))
