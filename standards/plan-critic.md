@@ -406,7 +406,11 @@ On a one-off, `plan_critic.one_off_precheck` reads it after the criteria rule
 and before the critic's word, and a missing line, a second line, a line in
 neither form, or a named card that is neither Done nor a `blockedBy` relation
 of this card — or is Canceled, Duplicate or unread — is decided as a
-`SEND_BACK` of that finding, with a note opening in its own words. The
+`SEND_BACK` of that finding, with a note opening in its own words. The line
+is read in every shape `scripts/blocker_prose.py` reads a `**Blocked by:**`
+line in, its ids off the line's text and never a link's slug; and when the
+card's relations were not read to the end, a named open card is unknown
+rather than refused, and the note says so. The
 `--read-card` mode makes one read of its own for the named cards' states and
 the card's relations; the offline `--card-file` mode checks the form only. On
 an epic the same check runs at both first-critic steps and appends one

@@ -379,51 +379,6 @@ naming the card and the step to the structural file the seam gate reads.
 carries a person's row, and a one-off card's own question: you list those in
 the question just the same, and nothing checks them.
 
-## A card that takes a mechanism away names its replacement (DRE-9725)
-
-A card that removes or switches off a working mechanism says what does its job
-afterwards, and it is not built ahead of that replacement. It carries one line
-opening `**Replaced by:**`, on its own line, outside fenced code, at most once,
-in one of two forms:
-
-```
-**Replaced by:** DRE-123, DRE-456
-**Replaced by:** nothing — <why nothing needs to>
-```
-
-**Why.** DRE-9417 removed the Operator Agent's hourly schedule on 2026-11-30.
-Its body named "the machine-steps design that replaces it", and no card for
-that design existed until 2026-12-07. In between nothing worked the Hand-work
-lane: on 2026-12-07 the fleet read 0 cards building with 38 of 67 Queued cards
-behind Hand-work steps. DRE-9417 was a one-off and passed its critic, because
-nothing asked.
-
-**What is checked.** The trigger is the card's TITLE, never its body: one of
-the whole phrases `scripts/plan_replacement.py` lists, read after the
-`<repo>: ` prefix — each phrase names the real card title it was read from. A
-`PROOF:` title and an epic are not read. For a card the trigger matches, the
-first critic refuses a missing line, a second line, or a line in neither form,
-quoting the title phrase and the two forms. Each card the line names must be
-Done, or a `blockedBy` relation of this card, so the sweep's promotion gate
-holds it in Queued until the replacement is Done; a named card that is neither
-is refused naming both fixes — add the relation, or wait — and one that is
-Canceled, Duplicate or cannot be read is refused, because an unread
-replacement is never a pass. A one-off is refused by
-`plan_critic.one_off_precheck` and goes to the planner's rewrite; an epic
-child is a `replacement:` line in the first critic's structural file, so the
-round is a `SEND_BACK`. In the offline `--card-file` mode only the line's form
-is checked, and the note says the states were not read.
-
-**What stays guidance.** `nothing — <reason>` with a reason passes the
-mechanical check, and the critic's charter asks whether the reason is true. A
-removal the title words differently, or that is a side effect of a card titled
-for something else, is the critic's to raise, and nothing mechanical catches
-it — so write the line whenever a card takes a mechanism away, whatever its
-title says. The rule holds a removal behind its replacement; it does not file
-the replacement. It over-reads too: a title such as "a stale label is removed
-from a closed card" matches and pays one line, `**Replaced by:** nothing —
-<reason>`.
-
 ## Epics
 Expressed by Linear **native parent/child** (not a label, not frontmatter).
 `[EPIC]` in the title OR having children ⇒ the gate infers `agent:planner`. The
@@ -1092,6 +1047,60 @@ already sanctions for a gap that is deliberate rather than forgotten.
 the merge event, so a criterion deferred in prose is owed by nobody the moment
 the PR lands. That is the propose-gate shape (DRE-1980), which ran dead for six
 weeks because it was everyone's assumption and nobody's card.
+
+## A card that takes a mechanism away names its replacement (DRE-9725)
+
+A card that removes or switches off a working mechanism says what does its job
+afterwards, and it is not built ahead of that replacement. It carries one line
+opening `**Replaced by:**`, on its own line, outside fenced code, at most once,
+in one of two forms:
+
+```
+**Replaced by:** DRE-123, DRE-456
+**Replaced by:** nothing — <why nothing needs to>
+```
+
+The line is read as a `**Blocked by:**` line is (`scripts/blocker_prose.py`):
+it may sit in a list item, a quote or a heading, bold or not, and a card may
+be named as a Linear mention link — its label counts, never its link's slug.
+Prose beside the ids is allowed, and an id in it is named too. A sentence that
+mentions a replacement mid-line is not the line.
+
+**Why.** DRE-9417 removed the Operator Agent's hourly schedule on 2026-11-30.
+Its body named "the machine-steps design that replaces it", and no card for
+that design existed until 2026-12-07. In between nothing worked the Hand-work
+lane: on 2026-12-07 the fleet read 0 cards building with 38 of 67 Queued cards
+behind Hand-work steps. DRE-9417 was a one-off and passed its critic, because
+nothing asked.
+
+**What is checked.** The trigger is the card's TITLE, never its body: one of
+the whole phrases `scripts/plan_replacement.py` lists, read after the
+`<repo>: ` prefix — each phrase names the real card title it was read from. A
+`PROOF:` title and an epic are not read. For a card the trigger matches, the
+first critic refuses a missing line, a second line, or a line in neither form,
+quoting the title phrase and the two forms. Each card the line names must be
+Done, or a `blockedBy` relation of this card, so the sweep's promotion gate
+holds it in Queued until the replacement is Done; a named card that is neither
+is refused naming both fixes — add the relation, or wait — and one that is
+Canceled, Duplicate or cannot be read is refused, because an unread
+replacement is never a pass. When the card's own relations were not read to
+the end, a named open card the page read does not show blocking it is unknown
+rather than absent: it passes, and the note says so — nothing is refused on
+half a page. A one-off is refused by
+`plan_critic.one_off_precheck` and goes to the planner's rewrite; an epic
+child is a `replacement:` line in the first critic's structural file, so the
+round is a `SEND_BACK`. In the offline `--card-file` mode only the line's form
+is checked, and the note says the states were not read.
+
+**What stays guidance.** `nothing — <reason>` with a reason passes the
+mechanical check, and the critic's charter asks whether the reason is true. A
+removal the title words differently, or that is a side effect of a card titled
+for something else, is the critic's to raise, and nothing mechanical catches
+it — so write the line whenever a card takes a mechanism away, whatever its
+title says. The rule holds a removal behind its replacement; it does not file
+the replacement. It over-reads too: a title such as "a stale label is removed
+from a closed card" matches and pays one line, `**Replaced by:** nothing —
+<reason>`.
 
 ## When a plan is two epics — the observation-gated seam (DRE-3244)
 

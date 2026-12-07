@@ -3504,7 +3504,8 @@ jobs:
               --structural-file "${{ runner.temp }}/plan-structural.txt" \
               --note-file "$NOTE" < "$CHILDREN"
           # The replacement check against the revision (DRE-9725), appended
-          # after the CEO-step check, on the same two board reads.
+          # after the CEO-step check, on the same two board reads — plus its
+          # own read of a named card outside the epic.
           python3 .bureau-pipeline/scripts/plan_replacement.py findings \
               --detail-file "$DETAIL" \
               --structural-file "${{ runner.temp }}/plan-structural.txt" \

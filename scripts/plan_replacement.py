@@ -28,12 +28,30 @@ outside fenced code, at most once, in one of the two `FORMS`:
     **Replaced by:** DRE-123, DRE-456
     **Replaced by:** nothing — <why nothing needs to>
 
+The line is read the way `blocker_prose` reads a `**Blocked by:**` line, and
+never by a narrower grammar of its own. The phrase opens its line after the
+markup `blocker_prose.BLOCKER_LINE` steps over (`LINE_PREFIX`: a list item, a
+numbered item, a quote, a heading, bold or none), so `- **Replaced by:**`,
+`Replaced by:` and `## **Replaced by:**` all count, and a sentence that merely
+mentions a replacement mid-line does not (DRE-2670). The ids are read off the
+line's TEXT, `blocker_prose.line_text`: a Linear mention contributes its label
+and never its link target, whose slug carries the linked card's title
+(DRE-3161). Prose around the ids is allowed — `DRE-9716 (the machine-steps
+design)` names DRE-9716 — and, as on a blocker line, an id in that prose is
+named too. A line that names no card and is not `nothing — <reason>` fits
+neither form.
+
 Every named card must be Done, or a `blockedBy` relation of this card — the
 sweep's promotion gate then holds this card in Queued until the replacement is
 Done. A named card that is Canceled or Duplicate, or that cannot be read, is
-refused: an unread replacement is never a pass. `nothing — <reason>` with a
-reason passes the mechanical check, and the critic's charter carries
-`CHARTER_SENTENCE` asking whether the reason is true.
+refused: an unread replacement is never a pass. When this card's relations
+were not read to the end (`prose_blockers.relations_unknown`, DRE-5379), a
+named open card that the page read does not show blocking it is UNKNOWN, not
+absent: it passes, and the note says the relations were not read to the end —
+nothing is refused on half a page, as `planning_route.epic_wait` holds nothing
+on one. `nothing — <reason>` with a reason passes the mechanical check, and
+the critic's charter carries `CHARTER_SENTENCE` asking whether the reason is
+true.
 
 ## Where it runs
 
@@ -109,12 +127,16 @@ CHARTER_SENTENCE = (
 DONE_STATES = ("done",)
 CLOSED_STATES = ("canceled", "cancelled", "duplicate")
 
+#: What may precede the phrase on its line: `blocker_prose.BLOCKER_LINE`'s
+#: own prefix, character for character — list, quote, heading and emphasis
+#: markup, and an ordered-list marker. A test holds the two equal.
+LINE_PREFIX = r"^[\s>*_`~+#-]*(?:\d+[.)][\s>*_`~+#-]*)?"
+
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_LINE = re.compile(r"^\s*\*\*Replaced by:\*\*(.*)$", re.IGNORECASE)
-_CARD = r"[A-Za-z][A-Za-z0-9]*-\d+"
-_CARDS = re.compile(rf"^\s*({_CARD}(?:\s*,\s*{_CARD})*)\s*\.?\s*$")
+#: The phrase, then a colon or the ids directly — `BLOCKER_LINE`'s shape.
+_LINE = re.compile(LINE_PREFIX + r"replaced by[\s*_`]*(?::|(?=\s*DRE-\d+))(.*)$",
+                   re.IGNORECASE)
 _NOTHING = re.compile(r"^\s*nothing\s*(?:—|–|--|-)\s*(.*?)\s*$", re.IGNORECASE)
-_PROOF = re.compile(r"^\s*proof:", re.IGNORECASE)
 _EPIC = re.compile(r"\[epic\]", re.IGNORECASE)
 _REPO_PREFIX = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*:\s+")
 
@@ -133,8 +155,10 @@ def _phrase_pattern(phrase: str) -> re.Pattern:
 def title_phrase(title: str, epic: bool = False) -> str | None:
     """The first listed phrase the title carries after its `<repo>: `
     prefix, or None. A `PROOF:` title and an epic are never read."""
+    import proof_and_demo
+
     title = title or ""
-    if epic or _PROOF.match(title) or _EPIC.search(title):
+    if epic or proof_and_demo.is_proof(title) or _EPIC.search(title):
         return None
     rest = _REPO_PREFIX.sub("", title, count=1)
     for phrase, _source in TRIGGERS:
@@ -146,8 +170,9 @@ def title_phrase(title: str, epic: bool = False) -> str | None:
 # --- The declared line ----------------------------------------------------------
 
 def declared_lines(body: str) -> list[str]:
-    """The text after `**Replaced by:**` on every line opening it, outside
-    fenced code. A fence closes only on the marker that opened it."""
+    """The text after the phrase on every line opening with it (after
+    `LINE_PREFIX`'s markup), outside fenced code, with the bold that closes
+    the opener stripped. A fence closes only on the marker that opened it."""
     out, fence = [], None
     for line in (body or "").splitlines():
         marker = _FENCE.match(line)
@@ -161,7 +186,7 @@ def declared_lines(body: str) -> list[str]:
             continue
         m = _LINE.match(line)
         if m:
-            out.append(m.group(1).strip())
+            out.append(m.group(1).lstrip(" \t*_`").strip())
     return out
 
 
@@ -177,22 +202,26 @@ class Declared:
 
 
 def declared(body: str) -> Declared:
+    """`nothing — <reason>` is read first, so a reason that mentions a card
+    is still a reason. Otherwise the ids are `blocker_prose.CARD_REF` matches
+    on the line's text (`blocker_prose.line_text`), never on a link target."""
+    import blocker_prose
+
     lines = declared_lines(body)
     if not lines:
         return Declared("missing")
     if len(lines) > 1:
         return Declared("twice", count=len(lines))
     text = lines[0]
-    m = _CARDS.match(text)
-    if m:
-        cards: list[str] = []
-        for ident in re.findall(_CARD, m.group(1)):
-            if ident.upper() not in cards:
-                cards.append(ident.upper())
-        return Declared("cards", cards=cards, text=text, count=1)
     m = _NOTHING.match(text)
     if m and re.search(r"\w", m.group(1)):
         return Declared("nothing", reason=_collapse(m.group(1)), text=text, count=1)
+    cards: list[str] = []
+    for ident in blocker_prose.CARD_REF.findall(blocker_prose.line_text(text)):
+        if ident.upper() not in cards:
+            cards.append(ident.upper())
+    if cards:
+        return Declared("cards", cards=cards, text=text, count=1)
     return Declared("bad", text=text, count=1)
 
 
@@ -201,17 +230,20 @@ def declared(body: str) -> Declared:
 @dataclass
 class Board:
     """The named cards' states (None: not read) and this card's `blockedBy`
-    relations, as one read found them. `unread` says why a read failed."""
+    relations, as one read found them. `unread` says why a read failed.
+    `relations_unknown`: the relation page was not read to the end, so a card
+    missing from `blocked_by` may still block this one (DRE-5379)."""
     states: dict = field(default_factory=dict)
     blocked_by: frozenset = frozenset()
     unread: str = ""
+    relations_unknown: bool = False
 
 
 def _cards(lops, ids: list[str], relations: bool) -> dict:
     """`door_reads.cards` keyed by identifier: off the read door when the step
     opts in, else its Linear copy — a listed read site, so this module adds no
-    direct Linear read (`check_linear_reads.py`). One comment, the smallest
-    window the read takes; nothing here reads it."""
+    direct Linear read (`check_linear_reads.py`). It asks one comment, and
+    nothing here reads it."""
     import door_reads
 
     nodes = door_reads.cards(ids, max_age=None, comments=1, relations=relations,
@@ -225,10 +257,14 @@ def _state(node: dict | None):
 
 def read_board(lops, identifier: str, named: list[str]) -> Board:
     """ONE read, through `door_reads.cards`: each named card's state and
-    `identifier`'s `blockedBy` relations (its `blocks` inverse relations, the
-    source the sweep's gate honors). Never raises: a failed read leaves every
+    `identifier`'s `blockedBy` relations, through `prose_blockers.relation_ids`
+    — the source the sweep's gate honors. A relation page not read to the end
+    (`prose_blockers.relations_unknown`) is carried as `relations_unknown`,
+    never as a complete answer. Never raises: a failed read leaves every
     named card unread, and an unread replacement is refused. A card the read
     does not return is unread too."""
+    import prose_blockers
+
     named = [n.upper() for n in named]
     try:
         found = _cards(lops, [identifier] + [n for n in named if n != identifier.upper()],
@@ -236,15 +272,10 @@ def read_board(lops, identifier: str, named: list[str]) -> Board:
     except Exception as exc:  # noqa: BLE001 — an unread card is refused, never a crash
         return Board(states={n: None for n in named}, unread=_collapse(exc))
     card = found.get(str(identifier).upper())
-    rels = ((card or {}).get("inverseRelations") or {}).get("nodes") or []
-    blocked_by = frozenset(
-        ((r or {}).get("issue") or {}).get("identifier")
-        for r in rels
-        if (r or {}).get("type") == "blocks"
-        and ((r or {}).get("issue") or {}).get("identifier"))
     return Board(states={n: _state(found.get(n)) for n in named},
-                 blocked_by=blocked_by,
-                 unread="" if card else "the read did not return it")
+                 blocked_by=frozenset(prose_blockers.relation_ids(card or {})),
+                 unread="" if card else "the read did not return it",
+                 relations_unknown=bool(card) and prose_blockers.relations_unknown(card))
 
 
 def read_states(lops, named: list[str]) -> dict:
@@ -275,8 +306,12 @@ def _forms() -> str:
     return f"`{FORMS[0]}` naming the cards that do its job afterwards, or `{FORMS[1]}`"
 
 
-def _state_problem(ident: str, card: str, state, blocked_by, unread: str) -> str | None:
+def _state_problem(ident: str, card: str, state, board: Board) -> str | None:
+    """Why `card` does not hold `ident` back, or None when it does. With
+    `board.relations_unknown`, an open card the page read does not show
+    blocking `ident` is not a problem — `_unknown` names it in the note."""
     if state is None:
+        unread = board.unread
         why = f" ({unread})" if unread else ""
         return (f"{card} could not be read{why}, and an unread replacement is "
                 "never a pass")
@@ -284,11 +319,27 @@ def _state_problem(ident: str, card: str, state, blocked_by, unread: str) -> str
     if low in CLOSED_STATES:
         return (f"{card} is {state}, so it replaces nothing — name the card that "
                 "does the job, or say why nothing needs to")
-    if low in DONE_STATES or card in blocked_by:
+    if low in DONE_STATES or card in board.blocked_by or board.relations_unknown:
         return None
     return (f"{card} is {state} and does not block {ident} — add the blockedBy "
             f"relation ({ident} blocked by {card}) so the sweep holds {ident} in "
             f"Queued until {card} is Done, or wait until {card} is Done")
+
+
+def _unknown(cards: list[str], board: Board) -> list[str]:
+    """`<card> is <state>` for each named open card whose blocking this card
+    is UNKNOWN — the relations were not read to the end and the page read
+    does not show it. Never rendered as "does not block"."""
+    if not board.relations_unknown:
+        return []
+    out = []
+    for c in cards:
+        state = board.states.get(c)
+        low = str(state or "").strip().lower()
+        if state is None or low in DONE_STATES + CLOSED_STATES or c in board.blocked_by:
+            continue
+        out.append(f"{c} is {state}")
+    return out
 
 
 def check(identifier: str, title: str, body: str, *, epic: bool = False,
@@ -321,14 +372,20 @@ def check(identifier: str, title: str, body: str, *, epic: bool = False,
             f"{ident}: “{phrase}” — replaced by {', '.join(d.cards)}; the named "
             "cards' states were not read (offline), so only the line's form was "
             "checked"))
-    problems = [p for p in (_state_problem(ident, c, board.states.get(c),
-                                           board.blocked_by, board.unread)
+    problems = [p for p in (_state_problem(ident, c, board.states.get(c), board)
                             for c in d.cards) if p]
     if problems:
         return Verdict(phrase, _collapse(
             f"{head}, and its {OPENER} line names a replacement that does not "
             f"hold it back: {'; '.join(problems)}."),
             f"{ident}: “{phrase}” — refused: {'; '.join(problems)}")
+    unknown = _unknown(d.cards, board)
+    if unknown:
+        return Verdict(phrase, None, _collapse(
+            f"{ident}: “{phrase}” — replaced by {', '.join(d.cards)}; "
+            f"{', '.join(unknown)}, and whether each blocks {ident} is UNKNOWN: "
+            f"{ident}'s relations were not read to the end, so nothing is "
+            "refused on half a page"))
     return Verdict(phrase, None, f"{ident}: “{phrase}” — replaced by "
                                  f"{', '.join(d.cards)}, each Done or blocking it")
 
