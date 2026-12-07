@@ -19,10 +19,14 @@ WHAT THIS PINS, one section per acceptance criterion:
      one or one that is not JSON names no decision, and the card is parked in
      Triage for the operator rather than put to the CEO as prose alone
      (`tests/test_escalation_screen.py` pins the screen itself).
-  3. All five planner prompt copies in plan.yml and the planner brief's
-     escalation section ask for the route's choices file, name the five
-     top-level fields, ask for 2 or 3 choices and carry the housekeeping test
-     — in the same words, so no copy is left asking for prose only.
+  3. The three planner prompt copies in plan.yml that carry the choices
+     paragraph (the roll-up route, its next-rung twin and the one-off
+     revision) and the planner brief's escalation section ask for the route's
+     choices file, name the five top-level fields, ask for 2 or 3 choices and
+     carry the housekeeping test — in the same words, so no copy is left
+     asking for prose only. The two `Plan epic` prompts carry the choices
+     file's path alone and cite the brief's `## When NOT to plan` section for
+     the rules (DRE-9683).
   4. The schema is documented, and its example is DRE-5260's real question.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_escalation_choices.py -v

@@ -53,6 +53,7 @@ PLAN_STEPS = ("Plan epic", "Plan epic — on the next rung")
 #: byte for byte (DRE-9683's "Contract").
 CITED = {
     "3": "## Creating each sub-issue — write the file's CONTENTS, never its path",
+    "3b": "## Where what you create lands",
     "3c": "## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)",
     "4": "## The plan artifact (what the CEO green-lights) — and the roll-up split",
     "5": "## The plan comment (for the CEO — non-technical)",
@@ -215,6 +216,17 @@ class TestCitedHeadings:
 
     def test_step_4_names_the_artifact_standard(self):
         assert "`standards/plan-artifact.md`" in _steps(_prompt())["4"]
+
+    def test_the_first_standard_cited_says_where_it_is(self):
+        """A product-repo checkout carries no `standards/` folder: the
+        standards reach the planner inlined in its assembled context, so the
+        first standard the steps cite says so."""
+        prompt = " ".join(_prompt().split())
+        at = prompt.index("`standards/")
+        start = prompt.rfind(". ", 0, at) + 2
+        end = prompt.index(". ", prompt.index("`", at + 1))
+        sentence = prompt[start:end + 1]
+        assert "in your assembled context" in sentence, sentence
 
 
 # ===========================================================================
