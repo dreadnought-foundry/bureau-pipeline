@@ -1376,6 +1376,30 @@ def board(lanes, *, scope: str = "repo", max_age: int, comments: int = 50,
     return read
 
 
+#: The widest comment window `/cards` serves besides `all`: the door's own
+#: `COMMENT_WINDOW` (agent-bureau `console/backend/pipeline_read.py`). Any
+#: other window is answered HTTP 400, and one 400 closes the door for the
+#: rest of the run — the sweep lost it every pass from 2026-12-02 to the epic
+#: record's 250 (DRE-9704).
+CARDS_COMMENTS_MAX = 50
+
+
+def check_cards_comments(value) -> None:
+    """Raise `ValueError` naming `value` unless the door's `/cards` serves it:
+    a whole number 0 to `CARDS_COMMENTS_MAX`, or `"all"`. The one rule,
+    checked before anything is asked by `cards`, `door_reads.cards` and
+    `linear_ops._cards_via_door` — outside the `try` that turns any door
+    error into a Linear fallback, so a caller's bug fails in a test rather
+    than closing the door in production (DRE-9704)."""
+    if value == "all" and isinstance(value, str):
+        return
+    if (isinstance(value, int) and not isinstance(value, bool)
+            and 0 <= value <= CARDS_COMMENTS_MAX):
+        return
+    raise ValueError(f"bureau_read.cards: comments must be 0 to {CARDS_COMMENTS_MAX} or 'all' "
+                     f"(the door answers anything else 400), got {value!r}")
+
+
 @_falls_back("cards")
 def cards(ids, *, max_age: int, comments: int | str = 50, relations: bool = True,
           relations_max_age: int | None = None) -> DoorRead:
@@ -1385,10 +1409,10 @@ def cards(ids, *, max_age: int, comments: int | str = 50, relations: bool = True
     is the answer: a node whose `comments.pageInfo.hasNextPage` is true (the
     door cannot prove it holds the whole thread) is half an answer, so the
     read is UNKNOWN `thread-incomplete`. The door stays in use: one card's
-    thread is not the door failing.
+    thread is not the door failing. Any other `comments` is a count the door
+    serves (`check_cards_comments`), refused before a request is sent.
     """
-    if comments != "all" and (not isinstance(comments, int) or isinstance(comments, bool)):
-        raise ValueError(f"bureau_read.cards: comments must be a count or 'all', got {comments!r}")
+    check_cards_comments(comments)
     wanted = [str(i).strip().upper() for i in ids if str(i).strip()]
     if not wanted:
         return DoorRead(nodes=[])

@@ -7514,9 +7514,17 @@ EPIC_RECORD_GQL = """
 EPIC_RECORD_PAGE = 8
 #: The epic's first comment page, the growth report's (DRE-3644), and its
 #: newest lane moves, its green light's (DRE-5034): `EPIC_RECORD_GQL`'s own
-#: `comments(first: 250)` and `history(first: 50)`.
+#: `comments(first: 250)` and `history(first: 50)`. Since DRE-9704 the 250 is
+#: the Linear copy's window alone (`copy_comments`): the door's `/cards`
+#: serves 0 to 50 or `all`, and answers 250 with a 400 that closed it for the
+#: rest of every sweep from 2026-12-02.
 EPIC_RECORD_COMMENTS = 250
 EPIC_RECORD_HISTORY = 50
+#: The door's window for the epic record: every comment. A door that cannot
+#: prove it holds a whole thread answers UNKNOWN `thread-incomplete`, which
+#: reads that one batch from the copy at `EPIC_RECORD_COMMENTS` and leaves
+#: the door open (DRE-9704).
+EPIC_RECORD_DOOR_COMMENTS = "all"
 #: How fresh the door's answer for an epic record must be: the children
 #: read's own bound, so the epic, its children and its lane moves are read
 #: to one bound.
@@ -7595,7 +7603,8 @@ def _read_epic_records(identifiers: list[str]) -> None:
             nodes += _epic_record_read(door_reads.cards,
                                        askable[start:start + EPIC_RECORD_PAGE],
                                        max_age=EPIC_RECORD_MAX_AGE,
-                                       comments=EPIC_RECORD_COMMENTS, relations=True,
+                                       comments=EPIC_RECORD_DOOR_COMMENTS,
+                                       copy_comments=EPIC_RECORD_COMMENTS, relations=True,
                                        lops=linear_ops)
         answered = {node.get("identifier"): node for node in nodes if node.get("identifier")}
         found = [ident for ident in askable if ident in answered]
@@ -7701,7 +7710,9 @@ def _read_one_epic_record(identifier: str) -> None:
     as the batch, for one epic; a `linear-hold` skips the phase."""
     try:
         found = _epic_record_read(door_reads.cards, [identifier],
-                                  max_age=EPIC_RECORD_MAX_AGE, comments=EPIC_RECORD_COMMENTS,
+                                  max_age=EPIC_RECORD_MAX_AGE,
+                                  comments=EPIC_RECORD_DOOR_COMMENTS,
+                                  copy_comments=EPIC_RECORD_COMMENTS,
                                   relations=True, lops=linear_ops)
         if not found:
             _epic_record_gaps[identifier] = "Linear returned no issue for it"
