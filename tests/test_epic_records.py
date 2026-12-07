@@ -48,9 +48,11 @@ os.environ.setdefault("GH_TOKEN", "x")
 
 import contextlib  # noqa: E402
 
+import bureau_read_fakes  # noqa: E402
 import door_reads  # noqa: E402
 import linear_ops  # noqa: E402
 import reconcile  # noqa: E402
+from epic_record_fakes import epic_records_off_the_door  # noqa: E402
 
 AT = "2026-09-12T08:00:00.000Z"
 
@@ -103,6 +105,8 @@ class FakeLinear:
         #: Every copy read, `(kind, ids)`: `batch` and `alone` are cards
         #: reads, `history` the lane moves, `children` one epic's children.
         self.queries: list[tuple[str, tuple]] = []
+        #: The `comments` window each cards copy read was asked for (DRE-9704).
+        self.windows: list = []
         self._alone = False
 
     @property
@@ -131,6 +135,7 @@ class FakeLinear:
     def linear_cards(self, ids, *, comments=50, relations=False, lops=None):
         kind = "alone" if self._alone else "batch"
         self.queries.append((kind, tuple(ids)))
+        self.windows.append(comments)
         if kind == "batch" and self.batch_error is not None:
             raise self.batch_error
         for ident in ids:
@@ -471,3 +476,61 @@ def test_a_rate_limited_batch_is_not_retried_at_all():
     assert records == {}
     assert fake.per_epic == 0
     assert "rate limited" in reconcile.epic_record_gap(NINE[0])
+
+
+# --------------------------------------------------------------------------
+# 5: the window each side is asked for (DRE-9704)
+# --------------------------------------------------------------------------
+def _door_epics(epics) -> tuple[list[dict], dict]:
+    """Each of `epics` and one child of it, in the door's node shape, and
+    each epic's lane moves, for `epic_records_off_the_door`."""
+    nodes, moves = [], {}
+    for n, ident in enumerate(epics):
+        nodes.append(bureau_read_fakes.card(
+            ident, "In Progress", description=f"epic {ident}",
+            comments=[f"comment {k} on {ident}" for k in range(60)]))
+        nodes.append(bureau_read_fakes.card(
+            f"DRE-{900 + n}", "Done", parent=ident, created=AT))
+        moves[ident] = [bureau_read_fakes.lane_move(AT, "In Progress", "Green Light")]
+    return nodes, moves
+
+
+def test_the_record_asks_the_door_for_a_window_it_serves(monkeypatch, capsys):
+    """From 2026-12-02 every sweep sent the door `comments=250`, the console
+    answered 400 (`comments must be 0-50 or all`), and the door was closed for
+    the rest of the run — the open-alerts read, which has no Linear copy,
+    with it. Through the real `door_reads.cards` → `linear_ops._cards_via_door`
+    → `bureau_read.cards` path, every `/cards` request carries `all`, the door
+    answers every epic whole, it stays open, and Linear is never asked."""
+    epics = NINE[:3]
+    nodes, moves = _door_epics(epics)
+
+    def no_linear(query, variables=None, **_kw):
+        raise AssertionError(f"Linear was asked: {query[:80]}")
+
+    monkeypatch.setattr(linear_ops, "gql", no_linear)
+    with epic_records_off_the_door(monkeypatch, nodes, lane_history=moves) as door:
+        records = reconcile.epic_records(epics)
+        still_open = door_reads.bureau_read.enabled()
+    asked = [r["query"].get("comments") for r in door.requests
+             if r["path"].endswith("/pipeline/cards")]
+    assert asked and set(asked) == {"all"}, asked
+    assert sorted(records) == sorted(epics), reconcile.epic_record_gap(epics[0])
+    assert still_open
+    record = records[epics[0]]
+    assert len(record["comments"]["nodes"]) == 60
+    assert record["comments"]["pageInfo"]["hasNextPage"] is False
+    assert [c["identifier"] for c in record["children"]["nodes"]] == ["DRE-900"]
+    assert "HTTP 400" not in capsys.readouterr().err
+
+
+def test_the_record_asks_the_linear_copy_for_its_250(monkeypatch):
+    """The copy keeps its window: with the door off, the epic record's cards
+    read asks Linear for the newest `EPIC_RECORD_COMMENTS` comments, the
+    window the growth report and the request-weight sizing are written to."""
+    monkeypatch.delenv("BUREAU_READ", raising=False)
+    fake = FakeLinear([_record(i) for i in NINE])
+    with fake.patched():
+        assert sorted(reconcile.epic_records(NINE)) == sorted(NINE)
+    assert reconcile.EPIC_RECORD_COMMENTS == 250
+    assert fake.windows == [250, 250], fake.windows

@@ -21,8 +21,12 @@ are `tests/bureau_read_fakes.py`, on 127.0.0.1.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -424,6 +428,76 @@ def test_cards_must_answer_every_card_asked_for(monkeypatch):
         _point(monkeypatch, door, issuer)
         with pytest.raises(bureau_read.ReadUnknown):
             bureau_read.cards(["DRE-1", "DRE-2"], max_age=120)
+
+
+# ── the `/cards` comment window (DRE-9704) ──────────────────────────────────
+
+
+def _raw_cards(door: FakeDoor, comments: str) -> tuple[int, dict]:
+    """`GET /cards?comments=<comments>` straight at the fake, no client."""
+    query = urllib.parse.urlencode({"ids": "DRE-1", "comments": comments, "relations": "0"})
+    try:
+        with urllib.request.urlopen(f"{door.url}/api/v1/pipeline/cards?{query}",
+                                    timeout=5) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as refused:
+        return refused.code, json.loads(refused.read())
+
+
+@pytest.mark.parametrize("comments", ["250", "51"])
+def test_the_fake_door_refuses_a_cards_window_the_door_refuses(comments):
+    """The console's own answer, 2026-12-02 onward: 0 to 50 or `all`, and
+    anything else is a 400 — the answer that closed the door every sweep."""
+    with FakeDoor(WORLD) as door:
+        status, body = _raw_cards(door, comments)
+    assert status == 400
+    assert json.dumps(body, separators=(",", ":")) == (
+        '{"error":{"code":"BAD_REQUEST","message":"comments must be 0-50 or all"}}')
+
+
+@pytest.mark.parametrize("comments", ["0", "50", "all"])
+def test_the_fake_door_serves_a_cards_window_the_door_serves(comments):
+    with FakeDoor(WORLD) as door:
+        status, body = _raw_cards(door, comments)
+    assert status == 200
+    assert [n["identifier"] for n in body["issues"]["nodes"]] == ["DRE-1"]
+
+
+@pytest.mark.parametrize("comments", [250, 51])
+def test_cards_refuses_a_window_the_door_refuses_before_any_request(monkeypatch, comments):
+    """A caller bug fails where it is made, never as a 400 that closes the
+    door for the rest of the run."""
+    with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
+        _point(monkeypatch, door, issuer)
+        with pytest.raises(ValueError) as refused:
+            bureau_read.cards(["DRE-1"], max_age=120, comments=comments)
+        assert door.requests == [] and issuer.requests == []
+    assert repr(comments) in str(refused.value)
+    assert "0 to 50 or 'all'" in str(refused.value)
+    assert bureau_read.enabled()
+
+
+@pytest.mark.parametrize("comments", [0, 50, "all"])
+def test_cards_sends_a_window_the_door_serves(monkeypatch, comments):
+    with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
+        _point(monkeypatch, door, issuer)
+        read = bureau_read.cards(["DRE-1"], max_age=120, comments=comments)
+    assert [n["identifier"] for n in read.nodes] == ["DRE-1"]
+    assert door.requests[0]["query"]["comments"] == str(comments)
+
+
+@pytest.mark.parametrize("value", [-1, 51, 250, True, "some", None, 2.0])
+def test_check_cards_comments_names_the_value_and_the_rule(value):
+    with pytest.raises(ValueError) as refused:
+        bureau_read.check_cards_comments(value)
+    assert repr(value) in str(refused.value)
+    assert "0 to 50 or 'all'" in str(refused.value)
+
+
+def test_the_cards_window_bound_is_the_doors():
+    assert bureau_read.CARDS_COMMENTS_MAX == 50
+    for value in (0, 1, 50, "all"):
+        bureau_read.check_cards_comments(value)
 
 
 def test_an_answer_for_another_repository_is_refused(monkeypatch):

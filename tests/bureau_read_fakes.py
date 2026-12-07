@@ -39,6 +39,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = "bureau-read/1"
 
+#: The widest comment window the door's `/cards` serves, besides `all`:
+#: agent-bureau's `console/backend/pipeline_read.py` `COMMENT_WINDOW`.
+#: Spelled here, not read off `bureau_read`, so the fake holds the client to
+#: the door's rule rather than to the client's own (DRE-9704).
+CARDS_COMMENTS_MAX = 50
+
+#: The door's own answer to a `/cards` window outside that rule, byte for
+#: byte the body the console sent every sweep from 2026-12-02 (DRE-9704).
+CARDS_COMMENTS_REFUSAL = {"error": {"code": "BAD_REQUEST",
+                                    "message": "comments must be 0-50 or all"}}
+
+
+def cards_comments_accepted(asked: str | None) -> bool:
+    """Does the door's `/cards` take `comments=<asked>`? Absent is its
+    default; otherwise `all`, or a whole number 0 to `CARDS_COMMENTS_MAX`."""
+    if asked is None or asked == "all":
+        return True
+    return asked.isdigit() and int(asked) <= CARDS_COMMENTS_MAX
+
 
 def _b64(obj) -> str:
     raw = obj if isinstance(obj, bytes) else json.dumps(obj, separators=(",", ":")).encode()
@@ -192,6 +211,11 @@ class FakeDoor(_Server):
     `alerts`, when set to a list, is the console's open alerts `GET /alerts`
     answers (DRE-9581), outside the lane envelope as the door serves them;
     left None, `/alerts` is not routed and answers 404.
+
+    `/cards` keeps the door's comment rule (DRE-9704): a `comments` that is
+    not 0 to `CARDS_COMMENTS_MAX` or `all` is answered HTTP 400 with the
+    door's own body, `CARDS_COMMENTS_REFUSAL`, as agent-bureau's
+    `pipeline_read.py` answers it. A route set in `routes` answers first.
     """
 
     def __init__(self, world: dict | None = None, *, as_of: str = "2026-10-02T20:00:00.000Z",
@@ -270,6 +294,8 @@ class FakeDoor(_Server):
                      if n["state"]["name"] in lanes]
             return 200, self.envelope(nodes, lanes=lanes)
         if endpoint == "/cards":
+            if not cards_comments_accepted(query.get("comments")):
+                return 400, dict(CARDS_COMMENTS_REFUSAL)
             ids = [x for x in query.get("ids", "").split(",") if x]
             if any(i not in self.world for i in ids):
                 return 404, {"error": {"code": "NOT_FOUND"}}
