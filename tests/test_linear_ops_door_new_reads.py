@@ -463,6 +463,38 @@ def test_every_children_read_after_the_creates_is_fresh():
         assert all(fresh for _cmd, fresh in calls), (name, calls)
 
 
+#: Where an agent is told what to run: the briefs and standards its assembled
+#: context carries. `briefs/planner.md` is in the planner's own context, and
+#: its self-checks run after it created the children — a reader no `plan.yml`
+#: step text shows.
+INSTRUCTED = ("briefs", "standards")
+#: A children read written as a command an agent runs: a line opening
+#: `python3 …linear_ops.py <children command>`, not prose naming the command.
+CHILDREN_COMMAND = re.compile(r"^[ \t]*python3[ \t]+\S*" + CHILDREN_CALL.pattern, re.MULTILINE)
+
+
+def _instructed_children_reads() -> list[tuple[str, str]]:
+    found = []
+    for folder in INSTRUCTED:
+        for path in sorted((ROOT / folder).rglob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            for match in CHILDREN_COMMAND.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                found.append((f"{path.relative_to(ROOT)}:{line}", match.group(2) or ""))
+    return found
+
+
+def test_every_children_read_a_brief_or_standard_instructs_is_fresh():
+    """The planner's self-checks (`briefs/planner.md`) read the children it
+    just created, and `standards/plan-critic.md` documents the `--fresh`
+    mechanical-findings step: none of them may read a door copy that trails
+    the creates."""
+    reads = _instructed_children_reads()
+    assert {site.split(":")[0] for site, _ in reads} >= {
+        "briefs/planner.md", "standards/plan-critic.md"}, reads
+    assert [site for site, fresh in reads if not fresh] == []
+
+
 def test_the_critics_ceilings_and_route_stay_on_the_door():
     fresh = {name for name, calls in _plan_steps() if any(f for _c, f in calls)}
     assert fresh == AFTER_THE_CREATES

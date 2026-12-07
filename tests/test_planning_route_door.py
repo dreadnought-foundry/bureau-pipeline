@@ -102,7 +102,14 @@ class LinearStub:
         payload = json.loads(req.data)
         query, variables = payload["query"], payload.get("variables") or {}
         self.sent.append(query)
-        if "$numbers" in query and "history(" not in query:
+        if "$numbers" in query and "history(" in query:
+            # The read door's Linear copy of its lane-history read (DRE-9555),
+            # keyed by number: no lane moves for any card asked.
+            wanted = {int(n) for n in variables.get("numbers") or ()}
+            return _Resp({"data": {"issues": {"nodes": [
+                {"identifier": ident, "history": {"nodes": []}}
+                for ident in WORLD if int(ident.split("-")[1]) in wanted]}}})
+        if "$numbers" in query:
             # The read door's Linear copy of its cards read (DRE-9308): the
             # sweep's read of a blocker not In Progress, keyed by number.
             wanted = {int(n) for n in variables.get("numbers") or ()}
@@ -236,8 +243,8 @@ def test_a_card_the_door_cannot_answer_reads_the_family_off_the_copy(door, linea
 
 def test_epic_wait_off_the_door_answers_what_linear_answers(linear, monkeypatch):
     """Two blockers in different lanes: the Done one releases nothing and the
-    Green Light one holds. The epic's own read goes to the door; what still
-    reaches Linear is its lane history, which the door does not carry."""
+    Green Light one holds. The epic's own read goes to the door, and so does
+    its lane history (DRE-9555): nothing reaches Linear."""
     baseline = planning_route._read_epic_wait(linear_ops, EPIC)
     assert len(linear.copy_reads(relations=True)) == 1, "the baseline is the copy's read"
     assert baseline.wait is True
@@ -248,7 +255,7 @@ def test_epic_wait_off_the_door_answers_what_linear_answers(linear, monkeypatch)
         served = planning_route._read_epic_wait(linear_ops, EPIC)
     assert served == baseline
     assert linear.copy_reads(relations=True) == []
-    assert [q for q in linear.sent if "history(" not in q] == []
+    assert linear.sent == []
     assert {"ids": EPIC, "comments": "1", "relations": "1"} in _asked_cards(door)
 
 
