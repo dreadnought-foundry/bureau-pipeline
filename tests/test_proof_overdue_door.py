@@ -15,8 +15,12 @@ nothing either decides. These pin `proof_overdue.DoorReads`:
 * only a door card is ever named to the door — a card from the Linear lanes,
   and every card once the board read is UNKNOWN, reads through
   `LinearReads`;
-* a `thread-incomplete` batch is asked again card by card, and only that
-  reason is;
+* a `thread-incomplete` cards batch is asked again card by card, and no
+  other reason on that batch is;
+* a `not-found` lane read of more than one card — a card the door does not
+  hold, such as one in another repo — is asked again card by card, and only
+  the cards the door does not hold go to Linear; a list longer than
+  `STATES_ONE_BY_ONE_MAX` reads whole from Linear instead (DRE-9769);
 * every door request sends `X-Bureau-Max-Age: 900` (`60` for the once-a-day
   re-check) and prints its `read-door: read decision=…` line;
 * the once-a-day check reads the thread it already holds first;
@@ -751,6 +755,8 @@ def _states(monkeypatch, capsys, held: dict, asked: list, *, route=None):
 def test_a_list_with_one_card_the_door_does_not_hold_reads_only_that_card_from_linear(
         monkeypatch, capsys, linear_states):
     asked = list(HELD) + [ELSEWHERE]
+    # The longest list still asked card by card: the cap's boundary.
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked)
     assert got == {**HELD, ELSEWHERE: "In Progress"}
     # Five from the door, one from Linear, in exactly one request.
@@ -824,3 +830,32 @@ def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear
     # DRE-203 is never asked on its own once DRE-202's ask stops.
     assert cards_asked(door) == [asked, ["DRE-201"], [ELSEWHERE], ["DRE-202"]]
     assert [f["reason"] for f in fallbacks] == ["not-found", "not-found", "missing-field"]
+
+
+def test_a_list_longer_than_the_cap_reads_the_whole_list_from_linear(
+        monkeypatch, capsys, linear_states):
+    """Past `STATES_ONE_BY_ONE_MAX` cards one Linear request is cheaper than a
+    door request per card, inside the sweep's 75 s of reading: the list is
+    read whole from Linear, as before DRE-9769, and no card is asked alone."""
+    held = {**HELD, "DRE-206": "Done", "DRE-207": "Queued"}
+    linear_states.lanes.update(held)
+    asked = list(held) + [ELSEWHERE]
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX + 2
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
+    assert got == {**held, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    assert cards_asked(door) == [asked]
+    assert "proof-overdue-state" not in [line["decision"] for line in lines]
+    assert fallbacks == [{"read": "cards", "reason": "not-found"}]
+
+
+def test_a_list_one_past_the_cap_is_not_asked_card_by_card(
+        monkeypatch, capsys, linear_states):
+    held = {**HELD, "DRE-206": "Done"}
+    linear_states.lanes.update(held)
+    asked = list(held) + [ELSEWHERE]
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX + 1
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
+    assert got == {**held, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    assert cards_asked(door) == [asked]
