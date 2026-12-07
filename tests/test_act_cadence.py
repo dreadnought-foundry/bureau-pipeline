@@ -151,8 +151,10 @@ class TestEveryActDeclaresItsCadence:
         added the receipt that ends a hold whose wait is over; seventy
         since DRE-9486 added the receipt of a restarted plan run; and
         seventy-one since DRE-9541 added the receipt of a takeover card filed
-        for a rejected Dependabot pull request."""
-        assert len(pipeline_act.acts()) == 71
+        for a rejected Dependabot pull request; and seventy-two since DRE-9721
+        added the receipt of a machine step applied after merge from a rows
+        file."""
+        assert len(pipeline_act.acts()) == 72
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
