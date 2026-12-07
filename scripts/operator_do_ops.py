@@ -2,18 +2,22 @@
 """The steps the Operator Agent may do itself (DRE-8922, epic DRE-8738).
 
 Part 1 of the agent decides that a card is `do` and names its step. This
-module says, once, which of those steps the agent may carry out: the four
-kinds, the one credential each kind's commands get, the exact command each op
-becomes, which ops write, and what a plan may never touch. The rule is data,
-`config/operator-do.json`; its `_readme` says what each field type means.
+module says, once, which of those steps the agent may carry out: the five
+kinds, the one credential each kind's commands get and the App grants they
+need, the exact command each op becomes, which ops write, and what a plan may
+never touch. The rule is data, `config/operator-do.json`; its `_readme` says
+what each field type means.
 
     load(path=None) -> dict
     render(op) -> list[str]           the argv, never a shell string
     command_line(op) -> str           the one line a claim, a receipt and a dry run print
     writes(op) -> bool
-    credential(kind) -> str           `GH_TOKEN` or `LINEAR_API_KEY`
-    plan_repo(plan) -> str | None     the plan's one owner/name, None for linear-admin
-    check(plan, card_text, repo_map, card_repo) -> (ok, refusals)
+    credential(kind) -> str           one of `CREDENTIALS`
+    plan_repos(plan) -> list[str]     every owner/name the ops name, first seen first
+    plan_repo(plan) -> str | None     the first of them, None when there is none
+    check(plan, card_text, repo_map, card_repo, row=False) -> (ok, refusals)
+    needs(plan) -> {repo: {permission: level}}
+    unmet(needs, held) -> list[str]   `<permission>=<held level> on <owner/name>, needs <level>`
     close_rule(title, description) -> one of CLOSE_RULES
 
 ## The plan
@@ -31,15 +35,40 @@ taken out — and refuses, naming the op (`op <n> <op>: <reason>`) or the plan
 * a missing or unknown field, or a value of the wrong type;
 * a `repo` that is not a value of `repo_map`, does not open the App's one
   organization, or is neither `repo_map[card_repo]` nor quoted in the text,
-  and a second repository in one plan;
-* a variable name, project name, branch name or workflow file the text does
-  not quote word for word — the model never invents a target — and the
-  default branch, quoted or not;
+  and a plan naming more than `max_repos` repositories;
+* a variable name, project name, branch name, workflow file or fixture title
+  the text does not quote word for word — the model never invents a target —
+  and the default branch, quoted or not;
+* a `workflow` off the file's `workflows`, or dispatched on a repository its
+  entry does not list or that is not `repo_map[card_repo]`;
+* a `fixture-title` that does not open `SANDBOX FIXTURE (`;
 * a path or branch with an empty, `.` or `..` part, or a `?`, `#`, `%` or
   control character — both land in a URL;
 * a script off the file's list, or one whose arguments break its one form;
 * the agent's own switches, in any letter case, wherever an op names them;
 * more than `max_ops` ops.
+
+## A row (DRE-9719)
+
+`check(..., row=True)` is the call every caller that checks a row makes — a
+typed row in a pull request, whose kind is declared rather than read off the
+card. It never calls `operator_step_kind.classify`, so it makes none of the
+three refusals that come from it (a person's step, a kind the agent never
+does, a plan kind other than the card's), and it compares each op's kind with
+the plan's declared `kind`: `a <op kind> op, and the plan's kind is <kind>`.
+The card's text is then read only for what is quoted in it. Every other rule
+holds, the plan's `kind` must still be one of the file's, and the `never`
+list still applies. `row=False` is today's check, exactly.
+
+## The grants
+
+Each kind names the bureau App permissions its commands need on each
+repository the plan names (`grants`). `needs(plan)` merges them per
+repository by each op's own kind, the stronger level winning; a kind that
+uses no App token needs nothing and names no repository. `unmet(needs,
+held)` reads `held` as `operator_do.grants` answers it — `{repo:
+{permission: level}}`, or a text for a repository it could not read, which
+holds nothing — and `write` satisfies `read`.
 
 ## The close
 
@@ -70,15 +99,22 @@ CONFIG_PATH = ROOT / "config" / "operator-do.json"
 CONFIG_NAME = "config/operator-do.json"
 MAP_NAME = "config/repo-map.json"
 
-DO_KINDS = ("variable", "bot-pr", "linear-admin", "script")
-CREDENTIALS = ("GH_TOKEN", "LINEAR_API_KEY")
+DO_KINDS = ("variable", "bot-pr", "linear-admin", "script", "workflow")
+#: `GH_DISPATCH_TOKEN` is the calling workflow's own token, which
+#: `operator_do.command_env` hands a `workflow` command as `GH_TOKEN`.
+CREDENTIALS = ("GH_TOKEN", "LINEAR_API_KEY", "GH_DISPATCH_TOKEN")
 FIELD_TYPES = ("repo", "variable", "project", "branch", "path", "sha", "text",
-               "number", "bool", "status", "script", "args")
+               "number", "bool", "status", "script", "args", "workflow", "fixture-title")
+#: A grant's levels, weakest first: `write` satisfies `read`.
+LEVELS = ("read", "write")
+NO_LEVEL = "none"
+#: What every sandbox fixture card's title opens with.
+FIXTURE_PREFIX = "SANDBOX FIXTURE ("
 CLOSE_RULES = ("record-outcome", "card-done", "own-pr-merge", "none")
 #: The kind part 1 sends to the studio, never to `do`.
 STUDIO_KIND = "deploy"
 
-_TOP = ("max_ops", "max_do_per_pass", "max_close_per_pass", "pr_wait_days")
+_TOP = ("max_ops", "max_repos", "max_do_per_pass", "max_close_per_pass", "pr_wait_days")
 _PLAN_KEYS = {"card", "kind", "step", "reason", "ops", "continues"}
 _SLOT = re.compile(r"\{(\w+)(\|base64|\*)?\}")
 _CARD = re.compile(r"DRE-\d+")
@@ -96,9 +132,11 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 def load(path: Path | str | None = None) -> dict:
     """The file, refused when it breaks its shape: a kind outside
-    `operator_step_kind.MACHINE_KINDS` or `deploy`, not exactly the four do
-    kinds, a credential outside `CREDENTIALS`, an op named twice, a field of
-    an unknown type, or a command naming a field its op does not declare."""
+    `operator_step_kind.MACHINE_KINDS` or `deploy`, not exactly the five do
+    kinds, a credential outside `CREDENTIALS`, a kind with no `grants` or a
+    level outside `LEVELS`, a `workflows` entry with no `repos`, an op named
+    twice, a field of an unknown type, or a command naming a field its op
+    does not declare."""
     with open(path or CONFIG_PATH, encoding="utf-8") as fh:
         doc = json.load(fh)
     for key in _TOP:
@@ -113,6 +151,16 @@ def load(path: Path | str | None = None) -> dict:
         if not script.endswith(".py") or not isinstance(spec.get("head"), list):
             raise ValueError(f"the script {script!r} is not a .py path with a head")
         re.compile(spec["value"])
+    workflows = doc.get("workflows")
+    if not isinstance(workflows, dict):
+        raise ValueError("workflows must be a table of workflow paths")
+    for workflow, entry in workflows.items():
+        if (not workflow.startswith(_WORKFLOWS) or not isinstance(entry, dict)
+                or not isinstance(entry.get("repos"), list) or not entry["repos"]
+                or not all(isinstance(r, str) for r in entry["repos"])
+                or not isinstance(entry.get("why"), str) or not entry["why"].strip()):
+            raise ValueError(f"the workflow {workflow!r} is not a {_WORKFLOWS} path with its "
+                             "repos and a why")
     seen = {}
     for kind, row in (doc.get("kinds") or {}).items():
         if kind == STUDIO_KIND:
@@ -123,6 +171,13 @@ def load(path: Path | str | None = None) -> dict:
         if row.get("credential") not in CREDENTIALS:
             raise ValueError(f"the {kind} kind's credential {row.get('credential')!r} is not "
                              f"one of {', '.join(CREDENTIALS)}")
+        grants = row.get("grants")
+        if not isinstance(grants, dict):
+            raise ValueError(f"the {kind} kind declares no grants")
+        for permission, level in grants.items():
+            if level not in LEVELS:
+                raise ValueError(f"the {kind} kind's grant {permission}={level!r} is not one of "
+                                 f"{', '.join(LEVELS)}")
         for name, op in (row.get("ops") or {}).items():
             if name in seen:
                 raise ValueError(f"the op {name!r} is under both {seen[name]} and {kind}")
@@ -220,10 +275,10 @@ def credential(kind: str, doc: dict | None = None) -> str:
     return doc["kinds"][kind]["credential"]
 
 
-def plan_repo(plan: dict) -> str | None:
-    """The plan's one `owner/name`, or None when no op names one. Two is a
-    `ValueError`: `check` refuses that plan. So is a repo that is not text,
-    or ops that are not a list."""
+def plan_repos(plan: dict) -> list:
+    """Every distinct `owner/name` the plan's ops name, in first-seen order;
+    `check` refuses more than `max_repos`. A repo that is not text, or ops
+    that are not a list, is a `ValueError`."""
     ops = plan.get("ops") if isinstance(plan, dict) else None
     if not isinstance(ops, list):
         raise ValueError("the plan's ops are not a list")
@@ -231,10 +286,18 @@ def plan_repo(plan: dict) -> str | None:
     for repo in named:
         if not isinstance(repo, str):
             raise ValueError(f"the plan's repo {repo!r} is not an owner/name")
-    repos = set(named)
-    if len(repos) > 1:
-        raise ValueError(f"the plan names {len(repos)} repositories: {', '.join(sorted(repos))}")
-    return next(iter(repos), None)
+    return list(dict.fromkeys(named))
+
+
+def plan_repo(plan: dict) -> str | None:
+    """The first repository `plan_repos` names, or None when no op names one."""
+    return next(iter(plan_repos(plan)), None)
+
+
+def _named_repos(ops) -> list:
+    """`plan_repos` for a plan `check` has not passed: the text repos only."""
+    return list(dict.fromkeys(op["repo"] for op in (ops if isinstance(ops, list) else [])
+                              if isinstance(op, dict) and isinstance(op.get("repo"), str)))
 
 
 # --- check ------------------------------------------------------------------
@@ -278,12 +341,12 @@ class _Reader:
         self.plan, self.text, self.doc = plan, text, doc
         self.repo_map, self.card_repo = repo_map, card_repo
         self.card = plan.get("card") if isinstance(plan.get("card"), str) else ""
-        self.first_repo = None
         #: Each field type's reader, but `status`, which also takes its choices.
         self.readers = {"repo": self.repo, "variable": self.variable, "project": self.project,
                         "branch": self.branch, "path": self.path, "sha": self.sha,
                         "text": self.text_, "number": self.number, "bool": self.bool_,
-                        "script": self.script, "args": self.args}
+                        "script": self.script, "args": self.args, "workflow": self.workflow,
+                        "fixture-title": self.fixture_title}
 
     def repo(self, value, op) -> list:
         if not isinstance(value, str):
@@ -296,16 +359,10 @@ class _Reader:
         org = self.doc["org"]
         if not value.startswith(org):
             return [f"`{value}` does not open {org} — the App reaches no other organization"]
-        why = []
         if value != self.repo_map.get(self.card_repo or "") and not _quoted(value, self.text):
-            why.append(f"`{value}` is neither the repo:{self.card_repo or '<none>'} label's "
-                       "repository nor quoted in the card's text")
-        if self.first_repo is None:
-            self.first_repo = value
-        elif value != self.first_repo:
-            why.append(f"`{value}` is a second repository — the plan already names "
-                       f"`{self.first_repo}`")
-        return why
+            return [f"`{value}` is neither the repo:{self.card_repo or '<none>'} label's "
+                    "repository nor quoted in the card's text"]
+        return []
 
     def target(self, value, what: str) -> list:
         if not isinstance(value, str) or not value.strip():
@@ -342,6 +399,34 @@ class _Reader:
                 _quoted(value, self.text) or _quoted(value.rsplit("/", 1)[-1], self.text)):
             return [f"`{value}` is not quoted in the card's text — a workflow file is only "
                     "ever one the card names"]
+        return []
+
+    def workflow(self, value, op) -> list:
+        """A workflow of the file's table, dispatched on a repository its
+        entry lists and that is the card's own — the run's own token reaches
+        no other — and quoted in the card's text."""
+        listed = self.doc["workflows"]
+        if not isinstance(value, str) or value not in listed:
+            return [f"`{value}` is not on the workflows list ({', '.join(listed)})"]
+        repo = op.get("repo")
+        why = []
+        if repo not in listed[value]["repos"]:
+            why.append(f"`{repo}` is not a repository `{value}` may be dispatched on "
+                       f"({', '.join(listed[value]['repos'])})")
+        elif repo != self.repo_map.get(self.card_repo or ""):
+            why.append(f"`{repo}` is not the repo:{self.card_repo or '<none>'} label's "
+                       "repository — the run's own token reaches no other")
+        if not _quoted(value, self.text):
+            why.append(f"`{value}` is not quoted in the card's text")
+        return why
+
+    def fixture_title(self, value, op) -> list:
+        if not isinstance(value, str) or not value.startswith(FIXTURE_PREFIX):
+            return [f"`{value}` does not open `{FIXTURE_PREFIX}`"]
+        if re.search(r"[\x00-\x1f\x7f]", value):
+            return [f"`{value}` is not one line"]
+        if not _quoted(value, self.text):
+            return [f"`{value}` is not quoted in the card's text"]
         return []
 
     def sha(self, value, op) -> list:
@@ -391,7 +476,9 @@ class _Reader:
         return []
 
 
-def _plan_refusals(plan, ops, doc: dict, card_kind: tuple) -> list:
+def _plan_refusals(plan, ops, doc: dict, card_kind: tuple | None) -> list:
+    """The plan's own refusals. `card_kind` is `classify`'s answer, or None
+    for a row, which makes none of the refusals that come from it."""
     refusals = []
     unknown = sorted(set(plan) - _PLAN_KEYS)
     if unknown:
@@ -407,11 +494,13 @@ def _plan_refusals(plan, ops, doc: dict, card_kind: tuple) -> list:
             and isinstance(continues["after"], str) and _AFTER.fullmatch(continues["after"])
             and isinstance(continues["remains"], str) and continues["remains"].strip()):
         refusals.append("plan: continues is neither null nor {after: YYYY-MM-DDTHH:MMZ, remains}")
-    cls, kind, evidence = card_kind
-    if cls != operator_step_kind.MACHINE:
-        refusals.append(f"plan: the card is a person's step ({evidence}), and the agent does none")
-    elif kind not in doc["kinds"]:
-        refusals.append(f"plan: the card's kind is {kind}, which the agent never does")
+    cls, kind, evidence = card_kind or (None, None, None)
+    if card_kind is not None:
+        if cls != operator_step_kind.MACHINE:
+            refusals.append(f"plan: the card is a person's step ({evidence}), and the agent "
+                            "does none")
+        elif kind not in doc["kinds"]:
+            refusals.append(f"plan: the card's kind is {kind}, which the agent never does")
     if not isinstance(plan.get("kind"), str) or plan["kind"] not in doc["kinds"]:
         refusals.append(f"plan: kind {plan.get('kind')!r} is not a kind the agent does")
     elif cls == operator_step_kind.MACHINE and plan["kind"] != kind:
@@ -422,10 +511,17 @@ def _plan_refusals(plan, ops, doc: dict, card_kind: tuple) -> list:
         refusals.append("plan: it names no op")
     elif len(ops) > doc["max_ops"]:
         refusals.append(f"plan: it names {len(ops)} ops, more than max_ops {doc['max_ops']}")
+    repos = _named_repos(ops)
+    if len(repos) > doc["max_repos"]:
+        refusals.append(f"plan: it names {len(repos)} repositories, more than max_repos "
+                        f"{doc['max_repos']}")
     return refusals
 
 
-def _op_refusals(op, reader: _Reader, doc: dict, card_kind: str) -> list:
+def _op_refusals(op, reader: _Reader, doc: dict, against: tuple) -> list:
+    """One op's refusals. `against` is `(kind, whose)`: the kind every op
+    must be, and whose kind it is — `card's` for the card's classified kind,
+    `plan's` for a row's declared kind, or a kind of None to compare none."""
     if not isinstance(op, dict):
         return ["not an object"]
     try:
@@ -433,8 +529,9 @@ def _op_refusals(op, reader: _Reader, doc: dict, card_kind: str) -> list:
     except ValueError:
         return [f"not an op in {CONFIG_NAME}"]
     why = []
-    if kind != card_kind:
-        why.append(f"a {kind} op, and the card's kind is {card_kind}")
+    want, whose = against
+    if want is not None and kind != want:
+        why.append(f"a {kind} op, and the {whose} kind is {want}")
     fields = row["fields"]
     why += [f"missing field `{f}`" for f in fields if f not in op]
     why += [f"unknown field `{f}`" for f in op if f != "op" and f not in fields]
@@ -455,25 +552,79 @@ def _op_refusals(op, reader: _Reader, doc: dict, card_kind: str) -> list:
 
 
 def check(plan: dict, card_text: str | None, repo_map: dict, card_repo: str | None,
-          doc: dict | None = None) -> tuple:
+          doc: dict | None = None, row: bool = False) -> tuple:
     """`(ok, refusals)` for one plan against its card — see the module
     docstring. `card_text` is the card's title and description as one text;
     fenced code in it is not read. `card_repo` is the slug of the card's
-    `repo:` label, or None. `ok` is True exactly when `refusals` is empty."""
+    `repo:` label, or None. `row` checks the plan as declared: `classify` is
+    never called, and each op is compared with the plan's own `kind`. `ok`
+    is True exactly when `refusals` is empty."""
     doc = doc or load()
     if not isinstance(plan, dict):
         return False, ["plan: not a JSON object"]
     text = _read(card_text)
-    card_kind = operator_step_kind.classify(text, "")
     ops = plan.get("ops")
+    if row:
+        card_kind = None
+        declared = plan.get("kind")
+        against = ((declared, "plan's")
+                   if isinstance(declared, str) and declared in doc["kinds"] else (None, ""))
+    else:
+        card_kind = operator_step_kind.classify(text, "")
+        against = (card_kind[1], "card's")
     refusals = _plan_refusals(plan, ops, doc, card_kind)
     reader = _Reader(plan, text, repo_map, card_repo, doc)
     for index, op in enumerate(ops if isinstance(ops, list) else [], start=1):
         name = op.get("op") if isinstance(op, dict) else None
         label = name if isinstance(name, str) and re.fullmatch(r"[a-z][a-z-]*", name) else "unnamed"
         refusals += [f"op {index} {label}: {why}"
-                     for why in _op_refusals(op, reader, doc, card_kind[1])]
+                     for why in _op_refusals(op, reader, doc, against)]
     return not refusals, refusals
+
+
+# --- the grants -------------------------------------------------------------
+
+
+def _stronger(a: str | None, b: str) -> str:
+    return b if a is None or LEVELS.index(b) > LEVELS.index(a) else a
+
+
+def needs(plan: dict, doc: dict | None = None) -> dict:
+    """`{repo: {permission: level}}`: the App grants the plan's ops need on
+    each repository they name, by each op's own kind, the stronger level
+    winning. An op off the file, or one naming no text repo, adds nothing;
+    `check` refuses it."""
+    doc = doc or load()
+    ops = plan.get("ops") if isinstance(plan, dict) else None
+    out: dict = {}
+    for op in ops if isinstance(ops, list) else []:
+        try:
+            kind, _row = _known(op, doc)
+        except ValueError:
+            continue
+        repo = op.get("repo")
+        grants = doc["kinds"][kind]["grants"]
+        if not isinstance(repo, str) or not grants:
+            continue
+        held = out.setdefault(repo, {})
+        for permission, level in grants.items():
+            held[permission] = _stronger(held.get(permission), level)
+    return out
+
+
+def unmet(needs: dict, held: dict) -> list:
+    """Each need `held` does not meet, as `<permission>=<held level or none>
+    on <owner/name>, needs <level>`. A repository `held` lacks, or answers
+    with a text (`unread <why>`), holds nothing."""
+    out = []
+    for repo, wanted in needs.items():
+        has = held.get(repo) if isinstance(held, dict) else None
+        has = has if isinstance(has, dict) else {}
+        for permission, level in wanted.items():
+            got = has.get(permission)
+            if got not in LEVELS or LEVELS.index(got) < LEVELS.index(level):
+                out.append(f"{permission}={got or NO_LEVEL} on {repo}, needs {level}")
+    return out
 
 
 # --- close_rule -------------------------------------------------------------

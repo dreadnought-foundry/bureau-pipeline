@@ -1,6 +1,7 @@
 {
-  "_readme": "The steps the Operator Agent may carry out itself (DRE-8922, epic DRE-8738): the four kinds, each kind's one credential, and each op's fields, the argv it becomes and whether it writes. Read only through scripts/operator_do_ops.py, whose load refuses a kind outside operator_step_kind.MACHINE_KINDS, the deploy kind (a deploy needs production access and is the studio's, never do), a credential other than GH_TOKEN or LINEAR_API_KEY, and a command naming a field its op does not declare. A command is an argv list: each `{field}` in an element is replaced by the op's value, `{field|base64}` by its base64, `{field*}` by its list spread as arguments, and a bool reads `true` or `false`. A field's type says how check reads it: `repo` is an owner/name value of config/repo-map.json that opens `org`, and a plan names at most one; `variable` and `project` must be quoted word for word in the card's title or description outside fenced code; `branch` must be quoted or be `agent/<the plan's card>-<slug>`, and is never one of `never_branches`; `path` under .github/workflows/ must be quoted; `sha` is a 40-hex commit sha (a branch-create starts at a commit, and GitHub's refs API takes no branch name); `status` is one of the op's `choices`; `script` is a key of `scripts`, and `args` must take that script's one form. file-put adds a file the branch does not yet hold: replacing one needs the old blob's sha, which no op reads. pr-open's base is main, the default branch of every dreadnought-foundry repository in the map (read 2026-11-03). No op runs or lists a workflow, sets a secret, or reaches an organization or an environment, and an Initiative is not an op: a step that needs any of them is refused by check and left for a person. `never` are the agent's own switches, refused wherever an op names them. max_ops caps one plan; max_do_per_pass is applied by the workflow, since the executor runs one card per call (DRE-8928, DRE-8924), and max_close_per_pass and pr_wait_days are read by the close (DRE-8925). Adding an op is a reviewed pull request; tests/test_operator_do_ops.py renders every one.",
+  "_readme": "The steps the Operator Agent may carry out itself (DRE-8922, epic DRE-8738; grown by DRE-9719, epic DRE-9716): the five kinds, each kind's one credential and the grants its commands need, and each op's fields, the argv it becomes and whether it writes. Read only through scripts/operator_do_ops.py, whose load refuses a kind outside operator_step_kind.MACHINE_KINDS, the deploy kind (a deploy needs production access and is the studio's, never do), a credential other than GH_TOKEN, LINEAR_API_KEY or GH_DISPATCH_TOKEN, a kind with no `grants` or a grant level other than read or write, a cap that is not a positive whole number, a `workflows` entry with no `repos`, and a command naming a field its op does not declare. A command is an argv list: each `{field}` in an element is replaced by the op's value, `{field|base64}` by its base64, `{field*}` by its list spread as arguments, and a bool reads `true` or `false`. A field's type says how check reads it: `repo` is an owner/name value of config/repo-map.json that opens `org`, each one either the repo: label's repository or quoted in the card's text, and a plan names at most `max_repos` repositories; `variable` and `project` must be quoted word for word in the card's title or description outside fenced code; `branch` must be quoted or be `agent/<the plan's card>-<slug>`, and is never one of `never_branches`; `path` under .github/workflows/ must be quoted; `sha` is a 40-hex commit sha (a branch-create starts at a commit, and GitHub's refs API takes no branch name); `status` is one of the op's `choices`; `script` is a key of `scripts`, and `args` must take that script's one form; `workflow` is a key of `workflows`, dispatched only on a repository its entry's `repos` lists that is also the repo: label's repository, the only one the run's own token reaches, and quoted word for word in the card's text outside fenced code; `fixture-title` is one line that opens exactly `SANDBOX FIXTURE (` and is quoted word for word in the card's text. file-put adds a file the branch does not yet hold: replacing one needs the old blob's sha, which no op reads. pr-open's base is main, the default branch of every dreadnought-foundry repository in the map (read 2026-11-03). The workflow kind's one op, workflow-dispatch, runs a workflow of `workflows` on main with the calling workflow's own token, GH_DISPATCH_TOKEN, which the executor hands to gh as GH_TOKEN; no op takes workflow inputs, and a workflow off the table is refused. sandbox-card-file files one Intake card with no parent, labeled repo:agent-bureau-demo and nothing else, and files none when an open card already carries the title; sandbox-card-cancel cancels the one open card that carries the title and names any other. Both find the card by its exact title through linear_ops.find_open, a read already in config/linear-direct-reads.json. `grants` names the bureau App permissions a kind's commands need on each repository the plan names (operator_do_ops.needs; write satisfies read), and operator_do.grants reads what the installation holds before a row relies on them; linear-admin and workflow use no App token and need none. No op sets a secret or reaches an organization or an environment, and an Initiative is not an op: a step that needs any of them is refused by check and left for a person. `never` are the agent's own switches, refused wherever an op names them. max_ops caps one plan and max_repos the repositories it names; max_do_per_pass is applied by the workflow, since the executor runs one card per call (DRE-8928, DRE-8924), and max_close_per_pass and pr_wait_days are read by the close (DRE-8925). Adding an op or a workflow is a reviewed pull request; tests/test_operator_do_ops.py renders every op.",
   "max_ops": 20,
+  "max_repos": 3,
   "max_do_per_pass": 3,
   "max_close_per_pass": 10,
   "pr_wait_days": 14,
@@ -21,10 +22,17 @@
       "min_repeat": 1
     }
   },
+  "workflows": {
+    ".github/workflows/self-reconcile.yml": {
+      "why": "a sweep pass, which runs every 15 minutes anyway",
+      "repos": ["dreadnought-foundry/bureau-pipeline"]
+    }
+  },
   "kinds": {
     "variable": {
       "credential": "GH_TOKEN",
-      "mint": "A bureau App installation token for the plan's one repository, minted with no permission-* subset: the pinned actions/create-github-app-token declares no input for repository variables and GitHub refuses the undeclared permission-variables (DRE-7230), so the token carries every permission the installation grants on that repository (DRE-8928). The grant it needs is actions_variables: write, which the probe reads for every fleet repository (DRE-8924).",
+      "mint": "A bureau App installation token for the plan's repositories, minted with no permission-* subset: the pinned actions/create-github-app-token declares no input for repository variables and GitHub refuses the undeclared permission-variables (DRE-7230), so the token carries every permission the installation grants on that repository (DRE-8928). The grant it needs is actions_variables: write, which the probe reads for every fleet repository (DRE-8924).",
+      "grants": {"actions_variables": "write"},
       "ops": {
         "variable-set": {
           "fields": {"repo": "repo", "name": "variable", "value": "text"},
@@ -45,7 +53,8 @@
     },
     "bot-pr": {
       "credential": "GH_TOKEN",
-      "mint": "A token for the plan's one repository minted with contents: write and pull_requests: write only (DRE-8928) — the two permissions the probe reads besides actions_variables. No op needs actions: read or write.",
+      "mint": "A token for the plan's repositories minted with contents: write and pull_requests: write only (DRE-8928) — the two permissions the probe reads besides actions_variables. No op of this kind needs actions: read or write.",
+      "grants": {"contents": "write", "pull_requests": "write"},
       "ops": {
         "branch-create": {
           "fields": {"repo": "repo", "branch": "branch", "from": "sha"},
@@ -89,7 +98,8 @@
     },
     "linear-admin": {
       "credential": "LINEAR_API_KEY",
-      "mint": "The fleet's Linear key, a member key and not an admin. A workspace member may change a team project's status; Linear refusing the projectUpdate all the same is a command that exits non-zero, and nothing is changed.",
+      "mint": "The fleet's Linear key, a member key and not an admin. A workspace member may change a team project's status; Linear refusing the projectUpdate all the same is a command that exits non-zero, and nothing is changed. The sandbox ops file and cancel a fixture card with the same key: a member files and cancels a card.",
+      "grants": {},
       "ops": {
         "project-status": {
           "fields": {"project": "project", "status": "status"},
@@ -97,17 +107,42 @@
           "writes": true,
           "command": ["python3", "scripts/operator_do.py", "linear", "project-status",
                       "{project}", "{status}"]
+        },
+        "sandbox-card-file": {
+          "fields": {"title": "fixture-title", "description": "text"},
+          "writes": true,
+          "command": ["python3", "scripts/operator_do.py", "linear", "sandbox-card-file",
+                      "{title}", "{description}"]
+        },
+        "sandbox-card-cancel": {
+          "fields": {"title": "fixture-title"},
+          "writes": true,
+          "command": ["python3", "scripts/operator_do.py", "linear", "sandbox-card-cancel",
+                      "{title}"]
         }
       }
     },
     "script": {
       "credential": "GH_TOKEN",
-      "mint": "A read-only token for the plan's one repository.",
+      "mint": "A read-only token for the plan's repositories.",
+      "grants": {"contents": "read"},
       "ops": {
         "script": {
           "fields": {"repo": "repo", "path": "script", "args": "args"},
           "writes": false,
           "command": ["python3", "{path}", "{args*}"]
+        }
+      }
+    },
+    "workflow": {
+      "credential": "GH_DISPATCH_TOKEN",
+      "mint": "The calling workflow's own token, which the calling stub grants actions: write, handed to gh as GH_TOKEN — never a bureau App token, which GitHub refused on the dispatch API (DRE-1254, the reason reconcile.yml dispatches with GH_DISPATCH_TOKEN). It reaches the calling repository alone, so a dispatch names the card's own repository.",
+      "grants": {},
+      "ops": {
+        "workflow-dispatch": {
+          "fields": {"repo": "repo", "workflow": "workflow"},
+          "writes": true,
+          "command": ["gh", "workflow", "run", "{workflow}", "--ref", "main", "-R", "{repo}"]
         }
       }
     }
