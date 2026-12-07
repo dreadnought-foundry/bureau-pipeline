@@ -566,6 +566,14 @@ def _before(step_id: str) -> dict:
     return steps[index - 1]
 
 
+def _bare(condition: str) -> str:
+    """A step's `if` without its optional `${{ }}` wrapper."""
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    return text
+
+
 class FreshCredentials(unittest.TestCase):
     """GitHub gives an App installation token 60 minutes (DRE-3043), and a
     continuation follows a whole agent session — the part of the job most
@@ -588,12 +596,27 @@ class FreshCredentials(unittest.TestCase):
                 self.assertTrue(str(mint.get("uses", "")).startswith(MINT))
                 self.assertEqual(mint["uses"], worker["uses"])
                 self.assertEqual(mint["with"], worker["with"])
-                # Gated identically, so a build that is not continued mints
-                # nothing, and a continuation never runs on a mint that did not.
-                self.assertEqual(mint["if"], continuation["if"])
+                # The continuation's condition is the mint's plus the mint's
+                # own outcome: a build that is not continued mints nothing,
+                # and a continuation never runs on a mint that failed.
+                self.assertEqual(
+                    _bare(continuation["if"]),
+                    f"{_bare(mint['if'])} && steps.{mint_id}.outcome == 'success'")
                 # The rule every model step's mint follows
                 # (tests/test_fix_worker_on_the_pool.py): it goes red AT the mint.
                 self.assertFalse(mint.get("continue-on-error"))
+
+    def test_a_continuation_never_starts_when_its_mint_failed(self):
+        """A continuation's `if` says `!cancelled()`, which drops the implicit
+        `success()` — so a failed mint before it does NOT skip it by itself.
+        Without its own mint's outcome in the condition, a refused mint would
+        start a whole session with an empty `github_token`, one that can
+        commit but never push or open the pull request."""
+        for continuation_id, mint_id in CONTINUATION_TOKENS.items():
+            with self.subTest(step=continuation_id):
+                condition = _step(continuation_id)["if"]
+                self.assertIn("!cancelled()", condition)
+                self.assertIn(f"steps.{mint_id}.outcome == 'success'", condition)
 
     def test_each_decision_reads_with_a_fresh_token_and_falls_back(self):
         worker = _step("worker")
