@@ -32,7 +32,7 @@
   {
     "rule": "`**Blocked by:** DRE-N — because <reason>`, and never name a card id in",
     "now_in": "briefs/planner.md",
-    "phrase": "never name a card id in the reason"
+    "phrase": "and never name a card id in the"
   },
   {
     "rule": "the card instead. NEVER fence a bare common name (`Alert`, `User`,",
