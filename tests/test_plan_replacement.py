@@ -84,12 +84,15 @@ class EveryPhraseNamesItsSourceCard(unittest.TestCase):
         self.assertIn(("is removed", "DRE-9417"), pr.TRIGGERS)
 
     def test_each_phrase_is_in_its_source_cards_title(self):
-        """DRE-9417's title is held as filed; any other source card's title
-        is the builder's word, checked here against the phrase it names."""
-        title = dre_9417()["title"].lower()
+        """Every source card's title is held as filed, in
+        `tests/fixtures/<id>-card.json`, and checked here against the phrase
+        it names — a phrase whose source card is not held fails."""
         for phrase, source in pr.TRIGGERS:
-            if source == "DRE-9417":
-                self.assertIn(phrase, title)
+            held = ROOT / "tests" / "fixtures" / f"{source.lower()}-card.json"
+            self.assertTrue(held.is_file(),
+                            f"{phrase!r} names {source}, whose card is not held at {held}")
+            title = json.loads(held.read_text(encoding="utf-8"))["title"].lower()
+            self.assertIn(phrase, title, source)
 
 
 # --- The trigger: the title only ------------------------------------------------
@@ -212,6 +215,77 @@ class Refusals(unittest.TestCase):
         text = body("It is not **Replaced by:** nothing — anything.")
         v = pr.check(CARD, TITLE, text, board=board())
         self.assertIsNotNone(v.refusal)
+
+    def test_a_sentence_that_merely_mentions_a_card_does_not_count(self):
+        for text in ("The old digest was replaced by: DRE-9716 last year.",
+                     "- the schedule, replaced by DRE-9716, is gone"):
+            self.assertEqual("missing", pr.declared(body(text)).kind, text)
+
+
+# --- The line reads the shapes the house grammar reads --------------------------
+
+class TheLineReadsTheHouseShapes(unittest.TestCase):
+    """The opener steps over the markup `blocker_prose.BLOCKER_LINE` steps
+    over, and the ids are read off `blocker_prose.line_text` — a mention's
+    label, never its link target (DRE-2670, DRE-3161)."""
+
+    MENTION = ("[DRE-9716](https://linear.app/dreadnoughtfoundry/issue/DRE-9716/"
+               "the-machine-steps-design-that-replaces-dre-9417)")
+
+    SHAPES = {
+        "a Linear mention link": f"**Replaced by:** {MENTION}",
+        "an id plus a parenthetical": "**Replaced by:** DRE-9716 (the machine-steps design)",
+        "a list item": "- **Replaced by:** DRE-9716",
+        "a numbered list item": "1. **Replaced by:** DRE-9716",
+        "not bold": "Replaced by: DRE-9716",
+        "bold, inside a heading": "## **Replaced by:** DRE-9716",
+        "a quote": "> **Replaced by:** DRE-9716",
+        "a bare issue url": ("**Replaced by:** https://linear.app/dreadnoughtfoundry/"
+                             "issue/DRE-9716/the-design-that-replaces-dre-9417"),
+        "the plain form": "**Replaced by:** DRE-9716",
+    }
+
+    def test_each_shape_names_the_one_card(self):
+        for name, line in self.SHAPES.items():
+            d = pr.declared(body(line))
+            self.assertEqual("cards", d.kind, name)
+            self.assertEqual(["DRE-9716"], d.cards, name)
+
+    def test_each_shape_passes_with_its_replacement_done(self):
+        for name, line in self.SHAPES.items():
+            v = pr.check(CARD, TITLE, body(line), board=board({"DRE-9716": "Done"}))
+            self.assertIsNone(v.refusal, name)
+
+    def test_the_house_parser_reads_the_same_ids(self):
+        import blocker_prose
+
+        for name, line in self.SHAPES.items():
+            self.assertEqual(
+                blocker_prose.blocker_ids(line.replace("Replaced by", "Blocked by")),
+                pr.declared(body(line)).cards, name)
+
+    def test_a_link_slug_names_no_card(self):
+        d = pr.declared(body(f"**Replaced by:** {self.MENTION}, DRE-9718"))
+        self.assertEqual(["DRE-9716", "DRE-9718"], d.cards)
+
+    def test_the_nothing_form_under_markup(self):
+        reason = "the digest was print-only and nobody reads it"
+        for line in (f"- **Replaced by:** nothing — {reason}",
+                     f"Replaced by: nothing — {reason}",
+                     f"## **Replaced by:** nothing — {reason}"):
+            d = pr.declared(body(line))
+            self.assertEqual("nothing", d.kind, line)
+            self.assertEqual(reason, d.reason, line)
+
+    def test_two_lines_in_different_shapes_are_two(self):
+        d = pr.declared(body("- **Replaced by:** DRE-9716", "Replaced by: DRE-9718"))
+        self.assertEqual("twice", d.kind)
+
+    def test_the_opener_prefix_is_the_house_grammars(self):
+        import blocker_prose
+
+        self.assertTrue(blocker_prose.BLOCKER_LINE.pattern.startswith(pr.LINE_PREFIX),
+                        pr.LINE_PREFIX)
 
 
 # --- Passes -----------------------------------------------------------------------
@@ -336,6 +410,59 @@ class TheBoardRead(unittest.TestCase):
         v = pr.check(CARD, TITLE, body(f"**Replaced by:** {NEW}"), board=b)
         self.assertIn("could not be read", v.refusal)
         self.assertIn("boom", v.refusal)
+
+    def _truncated(self, nodes):
+        """A board whose relation page for CARD is still full after the
+        top-up: `door_reads.linear_cards` leaves `hasNextPage: True`."""
+        page = {"pageInfo": {"hasNextPage": True, "endCursor": "c"}, "nodes": nodes}
+
+        def gql(query, variables=None, **_):
+            if "inverseRelations(" in query and "issue(" in query:  # the top-up
+                return {"issue": {"inverseRelations": dict(page)}}
+            return {"issues": {"nodes": [
+                {"identifier": CARD, "state": {"name": "Planning"},
+                 "inverseRelations": dict(page)},
+                {"identifier": NEW, "state": {"name": "Queued"}},
+                {"identifier": OTHER, "state": {"name": "Canceled"}}]}}
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            return pr.read_board(mock.Mock(gql=gql), CARD, [NEW, OTHER])
+
+    def test_a_page_not_read_to_the_end_leaves_the_relations_unknown(self):
+        b = self._truncated([{"type": "related", "issue": {"identifier": "DRE-1"}}])
+        self.assertTrue(b.relations_unknown)
+        self.assertEqual("", b.unread)
+
+    def test_unknown_relations_never_say_the_relation_is_absent(self):
+        b = self._truncated([{"type": "related", "issue": {"identifier": "DRE-1"}}])
+        v = pr.check(CARD, TITLE, body(f"**Replaced by:** {NEW}"), board=b)
+        self.assertIsNone(v.refusal)
+        self.assertNotIn("does not block", v.note)
+        self.assertIn("not read to the end", v.note)
+        self.assertIn(NEW, v.note)
+
+    def test_unknown_relations_still_refuse_a_canceled_replacement(self):
+        b = self._truncated([])
+        v = pr.check(CARD, TITLE, body(f"**Replaced by:** {OTHER}"), board=b)
+        self.assertIn("Canceled", v.refusal)
+
+    def test_a_blocks_relation_on_the_page_read_still_counts(self):
+        b = self._truncated([{"type": "blocks", "issue": {"identifier": NEW}}])
+        self.assertEqual(frozenset({NEW}), b.blocked_by)
+        v = pr.check(CARD, TITLE, body(f"**Replaced by:** {NEW}"), board=b)
+        self.assertIsNone(v.refusal)
+        self.assertIn("each Done or blocking it", v.note)
+
+    def test_the_relation_set_is_the_sweeps_own(self):
+        """`prose_blockers.relation_ids` — the source the sweep's gate
+        honors — is what `read_board` reads the relations through."""
+        import prose_blockers
+
+        with mock.patch.object(prose_blockers, "relation_ids",
+                               return_value={OTHER}) as ids:
+            b = self._truncated([])
+        ids.assert_called_once()
+        self.assertEqual(frozenset({OTHER}), b.blocked_by)
 
     def test_the_states_outside_an_epic_are_read_the_same_way(self):
         lops = mock.Mock(gql=lambda *a, **k: {"issues": {"nodes": [
