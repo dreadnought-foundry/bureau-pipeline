@@ -341,7 +341,9 @@ shape is the one `scripts/hygiene_done.py` reads, in this order:
    never UTC.
 4. **`## Identities`** — each identity above, what you used it for in this run,
    and the one refused write (the command and GitHub's answer). `aws: none`
-   when no role was provided. Beside the AWS identity, when you signed in: the
+   when no role was provided. When the card carries a `proof-stage` block, the
+   staging identity too, by the App slug `proof-stage.json` names, beside the
+   proof identity's App slug — the two quoted side by side. Beside the AWS identity, when you signed in: the
    ration counter's reservation, named as the run's one live write, and how
    many hosted sign-ins were spent and how many remained, by quoting the
    script's status line,
