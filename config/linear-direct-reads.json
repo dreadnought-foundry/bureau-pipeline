@@ -440,12 +440,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "proof_dispatch._epic_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_dispatch._with_relation_times",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
@@ -456,12 +450,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "proof_dispatch.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "proof_dispatch.fix_card",
@@ -476,40 +464,16 @@
       "card": "DRE-9551"
     },
     {
-      "caller": "proof_overdue._epic_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "proof_overdue._lane_entry",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `lane-history` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_overdue._linear_lane_proofs",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the Intake, Planning, Green Light and Triage lanes at repo scope, which DRE-9258 does not add.",
       "card": "DRE-9551"
     },
     {
-      "caller": "proof_overdue.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_overdue.proofs",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the board narrowed to the cards whose title opens with a given prefix, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "proof_overdue_act.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "proof_shadow.__call__",

@@ -167,15 +167,6 @@ _FIRST = re.compile(rf"^{re.escape(MARK)} (?P<day>\d{{4}}-\d{{2}}-\d{{2}}) · "
                     r"waits-on=(?P<waits_on>.*) · age=(?P<age>[\d.]+)d$")
 _CARD_ID = re.compile(r"DRE-\d+")
 
-#: The card, with its `id` for the fire and its epic's children for the
-#: release read (`proof_overdue._release`), in one read.
-CARD_QUERY = """query($id: String!) { issue(id: $id) {
-             id identifier title description state { name }
-             labels { nodes { name } }
-             parent { identifier children(first: 100) { nodes {
-               identifier title state { name } labels { nodes { name } } } } }
-           } }"""
-
 
 class Told(NamedTuple):
     """A `⏳ proof-overdue:` comment's first line, and when it was posted."""
@@ -203,10 +194,12 @@ class LinearReads(proof_overdue.LinearReads):
     """`proof_overdue`'s reads, the card read carrying what the fire sends."""
 
     def card(self, identifier: str) -> dict:
-        issue = (linear_ops.gql(CARD_QUERY, {"id": identifier}) or {}).get("issue")
-        if not issue:
-            raise LookupError(f"Linear answered no card for {identifier}")
-        return issue
+        """The card, with its `id` for the fire and its epic's children for
+        the release read (`proof_overdue._release`), through `door_reads`'
+        Linear copies (DRE-9556): `linear_cards` without relations and
+        `linear_children` of its epic — no history, which this step never
+        reads."""
+        return proof_overdue._linear_card(identifier, relations=False)
 
 
 class DoorReads(proof_overdue.DoorReads, LinearReads):

@@ -124,16 +124,27 @@ Linear's, exactly as before.
   card is named to the door.
 - Each door card's card and whole thread come from one door read for all of
   them. When that read cannot prove one thread whole, each card is asked again
-  on its own; any other UNKNOWN reads every card from Linear.
-- The two fields the door does not serve are read from Linear only when the
-  decision needs them: the lane history when a card has no `🔬 proof-run`
-  receipt and no open record pull request, and the epic's children only for the
-  release reading.
+  on its own; any other UNKNOWN reads every card from Linear, and a
+  `linear-hold` reads none: each door card is named as not read.
+- The two fields the card read does not carry come off the door's own reads
+  of them, at repo scope, only when the decision needs them (DRE-9556): the
+  card's newest 100 lane moves (`lane-history`) when it has no `🔬 proof-run`
+  receipt and no open record pull request, and the epic's children
+  (`children`, archived ones left out) only for the release reading. An
+  UNKNOWN reads Linear's copy of that one read under one `read-fallback:`
+  line; a `linear-hold` reads nothing, and the card is named as not read.
+- A card read from Linear — every card in `off` and `shadow`, and every card
+  the door did not serve — reads the card, its lane moves and its epic's
+  children through the door's Linear copies (`door_reads.linear_cards`,
+  `linear_lane_history`, `linear_children`), so neither step sends Linear a
+  read of its own.
 - The once-a-day check looks for today's comment in the thread it already
   holds. Without it, the thread is read again — from the door at a one-minute
   max-age, else from Linear — so nothing is posted on an older thread.
 
-Each door request prints one `read-door: read decision=proof-overdue-…` line.
+Each door request the steps make themselves prints one `read-door: read
+decision=proof-overdue-…` line; the lane-history and children reads name an
+UNKNOWN by their `read-fallback:` line instead.
 
 ## The replay
 

@@ -1602,12 +1602,15 @@ def test_a_live_pass_prints_no_switch_line(monkeypatch, capsys):
 # --------------------------------------------------------------------------- #
 
 
-def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
+def test_five_candidates_cost_at_most_eleven_linear_reads(monkeypatch, capsys):
     """The real readers — `reconcile.active_cards`, the card read, the thread
     read — over a faked transport that counts every request. `In Review`
     (DRE-5931) costs nothing more: the sweep's one board read serves it with
     `Hand-work`, and `Green Light` is the other read. The viewer, which the
-    thread read no longer names (DRE-9310), is one more request a process."""
+    thread read no longer names (DRE-9310), is one more request a process.
+    The card read is two requests in Linear's mode since DRE-9556 — the card
+    and its relations through `door_reads.linear_cards`, its epic's children
+    through `door_reads.linear_children`."""
     import reconcile
 
     monkeypatch.delenv("BUREAU_READ", raising=False)
@@ -1618,6 +1621,15 @@ def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
     def gql(query, variables=None):
         calls.append(query)
         variables = variables or {}
+        if _is_copy(query) and "inverseRelations" in query:
+            card = detail()
+            card["parent"].pop("children")
+            return {"issues": {"nodes": [{**card, "identifier": f"DRE-{n}"}
+                                         for n in variables["numbers"]]}}
+        if "children(first: 100, after:" in query:
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": detail()["parent"]["children"]["nodes"]}}}
         if _is_copy(query):
             return _copy_answer(variables, [promoted(600)])
         if query.strip() == VIEWER_QUERY:
@@ -1644,8 +1656,8 @@ def test_five_candidates_cost_at_most_eight_linear_reads(monkeypatch, capsys):
     # own request, read once for the whole process (`linear_ops.viewer_id`).
     assert calls.count(VIEWER_QUERY) == 1, calls
     reads = [q for q in calls if q != VIEWER_QUERY]
-    assert len(reads) <= 8, reads
-    assert len(reads) == 2 + 2 * proof_dispatch.PROOF_CANDIDATES_PER_PASS
+    assert len(reads) <= 11, reads
+    assert len(reads) == 2 + 3 * proof_dispatch.PROOF_CANDIDATES_PER_PASS
     assert len(calls) == len(reads) + 1
     deferred = [l for l in lines if "deferred — candidate cap, read on a later pass" in l]
     assert len(deferred) == 2 and tally.deferred == 2

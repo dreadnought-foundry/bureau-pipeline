@@ -104,7 +104,7 @@ alarms it for the operator, who gets his answer or re-sorts the hold.
      `unknown` both wait.
   8. The card's `Observe after:` line, when it carries one, names a time that
      has passed (DRE-8439). The line is read off the description the card
-     read already carries (`CARD_QUERY`), by `proof_and_demo.observe_after`,
+     read already carries (`LinearReads.card`), by `proof_and_demo.observe_after`,
      and `proof_and_demo.observable_at` turns it into the earliest time the
      proof may run from `released_at`: the newest `mergedAt` among the merged
      pull requests condition 7 read (`PR_FIELDS`). The absolute form names
@@ -732,11 +732,15 @@ first and re-runs after them, as one ring begun at the pass's turn — and at
 most `PROOF_CANDIDATES_PER_PASS` candidates read:
 two Linear reads for the three lanes (the sweep's board read serves
 `Hand-work` and `In Review` together, and one `Green Light` read serves the
-return and the re-run), then at most two per candidate (the
-card's epic and relations, and its thread; a re-run reads only its thread).
-Three candidates is 2 + 2 × 3 = 8 requests however many proofs wait — plus,
-for a card whose first relation page is full, up to
-`reconcile.INVERSE_TOPUP_PAGES` more to read the rest of it (DRE-6416). The
+return and the re-run), then at most three per candidate (the
+card and its relations, its epic's children — two reads through
+`door_reads`' copies since DRE-9556 — and its thread; a re-run reads only
+its thread). Three candidates is 2 + 3 × 3 = 11 requests however many
+proofs wait — plus, for a card whose first relation page is full, up to
+`reconcile.INVERSE_TOPUP_PAGES` more to read the rest of it (DRE-6416), and
+one more per hundred children past the first hundred. With the read door
+on, the card and its epic's children come off the door and Linear is asked
+for neither. The
 re-arm's reads (DRE-7740) happen only on a spent budget: one read of the
 proof's relations with their times (DRE-8156, more pages only past a
 hundred), then, when the record or those relations name fix cards and only
@@ -792,7 +796,9 @@ from the environment alone and costs no read; each named card's state is the
 
 In `BUREAU_READ=on` the pass reads through `DoorReads`, which asks the read
 door first with `X-Bureau-Max-Age: 300` (`DISPATCH_MAX_AGE`) and prints one
-`reconcile.door_read_line` per door request, decision `proof-dispatch-<read>`.
+`reconcile.door_read_line` per door request, decision `proof-dispatch-<read>`
+— all but the epic's children, read through `door_reads.children`, which
+names an UNKNOWN by its `read-fallback:` line (DRE-9556).
 A dispatch is the first or a timed re-run of a proof whose release has been
 live for minutes to days, and a duplicate is refused by the run's own receipt,
 so a five-minute-old answer is safe:
@@ -802,8 +808,10 @@ so a five-minute-old answer is safe:
     is read as `LinearReads.lane` reads it, with no door request;
   * `card` — `/cards` with relations, for the description, the inverse
     relations and the parent. The epic's children are not in the door's node,
-    so `DoorReads._epic_children` reads them from Linear in one small query,
-    and a relation page the door says is not whole is topped up from Linear;
+    so `DoorReads._epic_children` reads them off the door's `children` read
+    of the epic at repo scope, archived children left out — on UNKNOWN its
+    Linear copy, `door_reads.linear_children` (DRE-9556) — and a relation
+    page the door says is not whole is topped up from Linear;
   * `thread` — `/cards?comments=all`, with the viewer from
     `linear_ops.viewer_id()`;
   * `states` — `/cards` without relations. Its Linear read, `LinearReads.states`,
@@ -812,8 +820,12 @@ so a five-minute-old answer is safe:
 An UNKNOWN answer falls back to the `LinearReads` method it overrides. A
 `linear-hold` falls back to nothing, because Linear is the held bucket: the
 lane read holds the board (`reconcile.BoardHeld`, as the sweep's own read
-does), and a card, thread or states read raises, which the pass reads as
-unread. In `off` and `shadow` every read is `LinearReads`'s, unchanged.
+does), and a card (its epic's children included), thread or states read
+raises, which the pass reads as unread. In `off` and `shadow` every read is
+`LinearReads`'s. `LinearReads.card` sends Linear no read of its own
+(DRE-9556): it reads the card through `door_reads.linear_cards`, which reads
+a full relation page to the end, and its epic's children through
+`door_reads.linear_children`.
 `blocking` and `fix_card` read fields the door's node does not carry and stay
 on Linear.
 
@@ -1205,17 +1217,6 @@ PR_FIELDS = "number,url,headRefName,state,mergeCommit,mergedAt"
 RECORD_FIELDS = ("number,url,headRefName,baseRefName,state,headRefOid,createdAt,"
                  "comments,files,statusCheckRollup")
 
-#: The card's epic, its siblings and its blocking relations, in one read —
-#: and its description, which condition 8's `Observe after:` line is read off
-#: (DRE-8439).
-CARD_QUERY = """query($id: String!) { issue(id: $id) {
-             description
-             %s
-             parent { identifier state { name }
-               children(first: 100) { nodes {
-                 identifier title state { name } labels { nodes { name } } } } }
-           } }""" % reconcile.INVERSE_RELATIONS_GQL
-
 #: A fix card, read for a re-arm (DRE-7740): only what shipping is read off —
 #: and, in the same one request (DRE-8250), its children in the shape
 #: `epic_cap.buildable()` reads, the shape the sweep reads an epic blocker in
@@ -1262,13 +1263,6 @@ UNREAD_RELATIONS = {"pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes
 #: How old a read door answer the pass can take, in seconds (DRE-8910), sent
 #: as `X-Bureau-Max-Age` on every door request `DoorReads` makes.
 DISPATCH_MAX_AGE = 300
-#: The epic's children, the one part of `CARD_QUERY` the door's node does not
-#: carry (DRE-8910): the same selection, and nothing else.
-EPIC_CHILDREN_QUERY = """query($id: String!) { issue(id: $id) {
-             parent {
-               children(first: 100) { nodes {
-                 identifier title state { name } labels { nodes { name } } } } }
-           } }"""
 
 _DEAD = re.compile(r"^dead — (run \S+ ended .+? with no record)")
 #: The gate's hold note's first line (`evaluate_and_merge.sh`):
@@ -1331,14 +1325,24 @@ class LinearReads:
                 for card in cards]
 
     def card(self, identifier: str) -> dict:
-        issue = (linear_ops.gql(CARD_QUERY, {"id": identifier}) or {}).get("issue")
-        if not issue:
+        """The card's epic, its siblings and its blocking relations — and
+        its description, which condition 8's `Observe after:` line is read
+        off (DRE-8439). Read through `door_reads`' Linear copies (DRE-9556):
+        the card with its relations (`linear_cards`) and its epic's children
+        (`linear_children`), each child's identifier, title, lane and labels.
+
+        A proof is blocked by every other card in its epic, so a big epic's
+        fills the first relation page: `linear_cards` reads it to the end,
+        as the sweep does (DRE-6416). A failed read leaves it UNKNOWN, and
+        condition 3 refuses."""
+        nodes = door_reads.linear_cards([identifier], comments=1, relations=True)
+        if not nodes:
             raise LookupError(f"Linear answered no card for {identifier}")
-        # A proof is blocked by every other card in its epic, so a big epic's
-        # fills the first page: read it to the end, as the sweep does
-        # (DRE-6416). A failed read leaves it UNKNOWN, and condition 3 refuses.
-        issue.setdefault("identifier", identifier)
-        reconcile.complete_inverse_relations([issue])
+        issue = dict(nodes[0])
+        parent = issue.get("parent")
+        if parent:
+            issue["parent"] = {**parent, "children": {"nodes": door_reads.linear_children(
+                _epic_of(identifier, parent))}}
         return issue
 
     def thread(self, identifier: str):
@@ -1384,6 +1388,15 @@ class LinearReads:
         nodes = door_reads.linear_cards(identifiers[:LANE_RELATIONS_CARDS], comments=1)
         return {node.get("identifier"): (node.get("state") or {}).get("name")
                 for node in nodes if node.get("identifier")}
+
+
+def _epic_of(identifier: str, parent: dict) -> str:
+    """The identifier of `identifier`'s epic, off its card's `parent`; a
+    parent named by none raises, so the card is read as unread."""
+    epic = str((parent or {}).get("identifier") or "").strip()
+    if not epic:
+        raise LookupError(f"the epic of {identifier} names no identifier")
+    return epic
 
 
 def _door_asked(read_name: str, read, *args, **kwargs):
@@ -1470,22 +1483,22 @@ class DoorReads(LinearReads):
                 raise
             return super().card(identifier)
         issue = dict(read.nodes[0])
-        if issue.get("parent"):
-            issue["parent"] = {**issue["parent"],
-                               "children": self._epic_children(identifier)}
+        parent = issue.get("parent")
+        if parent:
+            issue["parent"] = {**parent,
+                               "children": self._epic_children(_epic_of(identifier, parent))}
         if prose_blockers.relations_unknown(issue):
             reconcile.complete_inverse_relations([issue])
         return issue
 
-    def _epic_children(self, identifier: str) -> dict:
-        """The children of `identifier`'s epic, with their titles, states and
-        labels — `CARD_QUERY`'s selection, in one Linear request. Raises when
-        Linear answers no card or no epic, so the card is read as unread."""
-        issue = (linear_ops.gql(EPIC_CHILDREN_QUERY, {"id": identifier}) or {}).get("issue")
-        parent = (issue or {}).get("parent")
-        if not parent:
-            raise LookupError(f"Linear answered no epic for {identifier}")
-        return parent.get("children") or {"nodes": []}
+    def _epic_children(self, epic: str) -> dict:
+        """The children of `epic`, with their titles, states and labels, off
+        the door's `children` read at repo scope, archived children left out
+        — on UNKNOWN its Linear copy, `door_reads.linear_children`, named by
+        its `read-fallback:` line (DRE-9556). A `linear-hold` is raised, and
+        so is a card neither answers, so the card is read as unread."""
+        return {"nodes": door_reads.children(epic, max_age=DISPATCH_MAX_AGE, scope="repo",
+                                             include_archived=False)}
 
     def thread(self, identifier: str):
         if bureau_read.mode() != "on":

@@ -131,6 +131,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bureau_read  # noqa: E402 — the read door (DRE-8909)
 import card_pr  # noqa: E402 — the record pull request, found as the dispatcher finds it
+import door_reads  # noqa: E402 — the card, its lane moves and its epic's children (DRE-9556)
 import linear_ops  # noqa: E402
 import plan_proof_reach  # noqa: E402 — the sandbox presses, the one copy of the list
 import proof_and_demo  # noqa: E402 — what a PROOF title is
@@ -500,15 +501,9 @@ def from_saved(saved: dict, now: datetime | None = None) -> Diagnosis | None:
 # the reads                                                                    #
 # --------------------------------------------------------------------------- #
 
-#: The card, its lane's history and its epic's children, in one read.
-CARD_QUERY = """query($id: String!) { issue(id: $id) {
-             identifier title createdAt description state { name }
-             labels { nodes { name } }
-             history(first: 100) { nodes { createdAt toState { name } } }
-             inverseRelations(first: 100) { nodes { type issue { identifier state { name } } } }
-             parent { identifier children(first: 100) { nodes {
-               identifier title state { name } labels { nodes { name } } } } }
-           } }"""
+#: How many of a card's newest lane moves its lane entry is read off — the
+#: `history(first: 100)` the card's one Linear read selected until DRE-9556.
+LANE_MOVES = 100
 #: A repo's open PROOF cards, in every open lane — paged, because
 #: `linear_ops.gql_paged` refuses a query that cannot be and a repo past 100
 #: would otherwise lose the rest without a word (DRE-2681).
@@ -528,16 +523,21 @@ RECORD_PR_FIELDS = f"url,{BRANCH_PR_FIELDS}"
 
 
 class LinearReads:
-    """The four Linear reads this module makes, and nothing else."""
+    """The four reads this module makes of Linear, and nothing else: the
+    PROOF cards, the card (through `door_reads`' copies), its thread and the
+    named cards' states."""
 
     def proofs(self, slug: str) -> list:
         nodes = linear_ops.gql_paged(PROOFS_QUERY, {"label": f"repo:{slug}"})
         return [n["identifier"] for n in nodes if n.get("identifier")]
 
     def card(self, identifier: str) -> dict:
-        issue = (linear_ops.gql(CARD_QUERY, {"id": identifier}) or {}).get("issue")
-        if not issue:
-            raise LookupError(f"Linear answered no card for {identifier}")
+        """The card, its blockers, its newest `LANE_MOVES` lane moves and its
+        epic's children, through `door_reads`' Linear copies (DRE-9556) —
+        this module sends Linear no read of its own for any of them."""
+        issue = _linear_card(identifier, relations=True)
+        (moves,) = door_reads.linear_lane_history([identifier], first=LANE_MOVES)
+        issue["history"] = moves.get("history") or {"nodes": []}
         return issue
 
     def thread(self, identifier: str):
@@ -552,6 +552,31 @@ class LinearReads:
         for start in range(0, len(identifiers), step):
             got.update(dispatch.LinearReads().states(identifiers[start:start + step]))
         return got
+
+
+def _linear_card(identifier: str, *, relations: bool) -> dict:
+    """The card off `door_reads.linear_cards`, its comments left out, and its
+    epic's children off `door_reads.linear_children` under its `parent`
+    (identifier, title, lane and labels each). Raises when Linear answers no
+    card, so the card is named as not read."""
+    nodes = door_reads.linear_cards([identifier], comments=1, relations=relations)
+    if not nodes:
+        raise LookupError(f"Linear answered no card for {identifier}")
+    issue = {key: value for key, value in nodes[0].items() if key != "comments"}
+    parent = issue.get("parent")
+    if parent:
+        issue["parent"] = {**parent, "children": {"nodes": door_reads.linear_children(
+            _epic_identifier(identifier, parent))}}
+    return issue
+
+
+def _epic_identifier(identifier: str, parent: dict) -> str:
+    """The identifier of `identifier`'s epic, off its card's `parent`; a
+    parent named by none raises, so the card is named as not read."""
+    epic = str((parent or {}).get("identifier") or "").strip()
+    if not epic:
+        raise LookupError(f"the epic of {identifier} names no identifier")
+    return epic
 
 
 #: The read door's max-age, in seconds, for every read the Proof overdue step
@@ -575,12 +600,6 @@ PROOF_LANES_QUERY = """query($label: String!, $states: [String!], $after: String
              filter: {team: {key: {eq: "DRE"}}, title: {startsWith: "PROOF:"},
              labels: {name: {eqIgnoreCase: $label}}, state: {name: {in: $states}}}) {
              pageInfo { hasNextPage endCursor } nodes { identifier } } }"""
-#: The two fields of `CARD_QUERY` the door does not serve, each read alone.
-LANE_ENTRY_QUERY = """query($id: String!) { issue(id: $id) {
-             history(first: 100) { nodes { createdAt toState { name } } } } }"""
-EPIC_CHILDREN_QUERY = """query($id: String!) { issue(id: $id) {
-             parent { identifier children(first: 100) { nodes {
-               identifier title state { name } labels { nodes { name } } } } } } }"""
 #: The one batch UNKNOWN that is asked again card by card.
 THREAD_INCOMPLETE = "thread-incomplete"
 
@@ -598,11 +617,17 @@ class DoorReads(LinearReads):
     Every other card, and every card a read could not serve, reads through
     `LinearReads` and is never named to the door: how the door answers an id
     it does not hold is not known, and an answer missing an id stops the door
-    for the run. The door does not serve the lane history or the epic's
-    children; `_lane_entry` and `_epic_children` read each from Linear, only
-    where the decision needs it (`gather`, `with_children`). Every door request
-    sends `OVERDUE_MAX_AGE` (the once-a-day re-read `TOLD_MAX_AGE`) and prints
-    one `reconcile.door_read_line`."""
+    for the run. A `linear-hold` on that batch reads no card through Linear:
+    it is raised for every door card, which is named as not read. The door's
+    node carries no lane history and no epic's children: `_lane_entry` reads
+    the card's lane moves off the door's `lane-history` read and
+    `_epic_children` the epic's children off its `children` read (DRE-9556),
+    each at repo scope, only where the decision needs it (`gather`,
+    `with_children`), and each falling back to Linear only through its
+    `door_reads.linear_*` copy, named by its `read-fallback:` line. Every
+    door request sends `OVERDUE_MAX_AGE` (the once-a-day re-read
+    `TOLD_MAX_AGE`); each `bureau_read` request this class makes itself
+    prints one `reconcile.door_read_line`."""
 
     def __init__(self):
         self.door_cards: list | None = None
@@ -611,6 +636,8 @@ class DoorReads(LinearReads):
         self._nodes: dict = {}
         self._held: dict = {}
         self._viewer: str | None = None
+        #: The `linear-hold` the batch read answered, raised for every door card.
+        self._batch_held: bureau_read.ReadUnknown | None = None
 
     @staticmethod
     def _on() -> bool:
@@ -674,8 +701,12 @@ class DoorReads(LinearReads):
                                    sorted(self.door_cards), comments="all", relations=True)
             except bureau_read.ReadUnknown as error:
                 self._batch_reason = error.reason
+                if error.skip:
+                    self._batch_held = error
             else:
                 self._batch = {n.get("identifier"): n for n in read.nodes}
+        if self._batch_held is not None:
+            raise self._batch_held
         node = self._batch.get(identifier)
         if node is None and self._batch_reason == THREAD_INCOMPLETE:
             try:
@@ -716,19 +747,24 @@ class DoorReads(LinearReads):
 
     def _lane_entry(self, identifier: str) -> dict:
         """The card's `history`, when it entered its lane — read only for a
-        card the clock is read off its lane entry for (`gather`)."""
-        issue = (linear_ops.gql(LANE_ENTRY_QUERY, {"id": identifier}) or {}).get("issue")
-        if not issue:
-            raise LookupError(f"Linear answered no card for {identifier}")
-        return issue.get("history") or {"nodes": []}
+        card the clock is read off its lane entry for (`gather`): its newest
+        `LANE_MOVES` lane moves, newest first, off the door's `lane-history`
+        read at repo scope, else its Linear copy (DRE-9556). The lane entry
+        is the NEWEST move into the lane, so an answer holding fewer moves
+        than the card made (`hasNextPage`) still holds it, as Linear's
+        newest 100 entries did. A `linear-hold` is raised."""
+        (moves,) = door_reads.lane_history([identifier], max_age=OVERDUE_MAX_AGE,
+                                           first=LANE_MOVES, scope="repo")
+        return moves.get("history") or {"nodes": []}
 
-    def _epic_children(self, identifier: str) -> dict | None:
-        """The card's `parent`, with its children — read only where the
-        release reading needs them (`with_children`)."""
-        issue = (linear_ops.gql(EPIC_CHILDREN_QUERY, {"id": identifier}) or {}).get("issue")
-        if not issue:
-            raise LookupError(f"Linear answered no card for {identifier}")
-        return issue.get("parent")
+    def _epic_children(self, epic: str) -> dict:
+        """The epic's children, each with its identifier, title, lane and
+        labels — read only where the release reading needs them
+        (`with_children`): off the door's `children` read at repo scope,
+        archived children left out, else its Linear copy (DRE-9556). A
+        `linear-hold` is raised."""
+        return {"nodes": door_reads.children(epic, max_age=OVERDUE_MAX_AGE, scope="repo",
+                                             include_archived=False)}
 
     def held(self, identifier: str):
         """The `(nodes, viewer)` this process served for the card's thread in
@@ -878,12 +914,16 @@ def _release(issue: dict, identifier: str, slug: str, full: str, gh) -> dict | N
 def with_children(issue: dict, linear) -> dict:
     """The issue with its epic's children, for the release reading: as read,
     or — on a card whose read did not carry them (the door's) — read through
-    `linear._epic_children`. A card in no epic reads nothing."""
+    `linear._epic_children` of the epic its `parent` names. A card in no
+    epic reads nothing."""
     parent = issue.get("parent")
     if not parent or "children" in parent:
         return issue
     read = getattr(linear, "_epic_children", None)
-    return {**issue, "parent": read(issue.get("identifier"))} if read else issue
+    if not read:
+        return issue
+    epic = _epic_identifier(issue.get("identifier") or "", parent)
+    return {**issue, "parent": {**parent, "children": read(epic)}}
 
 
 def gather(card: str, *, now: datetime, gh=None, linear=None) -> dict:
