@@ -1,5 +1,5 @@
 {
-  "about": "GitHub's side of the census fixture, answered by the stub `gh` on PATH. The one log is cut from the real Agent Plan run 47602810196 in dreadnought-foundry/bureau-pipeline (DRE-9619's plan, 2026-12-06), whose job is `call / bureau-card: DRE-9619`.",
+  "about": "GitHub's side of the census fixture, answered by the stub `gh` on PATH. The one log is cut from the real Agent Plan run 47602810196 in dreadnought-foundry/bureau-pipeline (DRE-9619's plan, 2026-12-06), whose job is `call / bureau-card: DRE-9619`. Runs 6006 (restarted: two attempts, each its own call), 7007 (canceled, no jobs) and 8008 (restarted, its first attempt's log refused) are made up to pin the attempt rules.",
   "cost_log": {
     "run_id": 47602810196,
     "repo": "dreadnought-foundry/bureau-pipeline",
@@ -29,7 +29,7 @@
         "--json",
         "databaseId,createdAt"
       ],
-      "stdout": "[{\"databaseId\": 47602810196, \"createdAt\": \"2026-12-06T03:21:13Z\"}, {\"databaseId\": 2002, \"createdAt\": \"2026-11-25T08:59:00Z\"}, {\"databaseId\": 3003, \"createdAt\": \"2026-11-28T09:00:00Z\"}, {\"databaseId\": 4004, \"createdAt\": \"2026-12-07T00:00:00Z\"}]"
+      "stdout": "[{\"databaseId\": 47602810196, \"createdAt\": \"2026-12-06T03:21:13Z\"}, {\"databaseId\": 2002, \"createdAt\": \"2026-11-25T08:59:00Z\"}, {\"databaseId\": 3003, \"createdAt\": \"2026-11-28T09:00:00Z\"}, {\"databaseId\": 4004, \"createdAt\": \"2026-12-07T00:00:00Z\"}, {\"databaseId\": 6006, \"createdAt\": \"2026-11-27T08:00:00Z\"}, {\"databaseId\": 7007, \"createdAt\": \"2026-11-27T09:00:00Z\"}, {\"databaseId\": 8008, \"createdAt\": \"2026-11-27T10:00:00Z\"}]"
     },
     {
       "argv": [
@@ -91,9 +91,9 @@
         "--repo",
         "dreadnought-foundry/bureau-pipeline",
         "--json",
-        "jobs"
+        "jobs,attempt"
       ],
-      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9619\"}, {\"name\": \"call / publish\"}]}"
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9619\"}, {\"name\": \"call / publish\"}], \"attempt\": 1}"
     },
     {
       "argv": [
@@ -103,9 +103,9 @@
         "--repo",
         "dreadnought-foundry/bureau-pipeline",
         "--json",
-        "jobs"
+        "jobs,attempt"
       ],
-      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9700\"}, {\"name\": \"call / publish\"}]}"
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9700\"}, {\"name\": \"call / publish\"}], \"attempt\": 1}"
     },
     {
       "argv": [
@@ -115,9 +115,9 @@
         "--repo",
         "dreadnought-foundry/bureau-pipeline",
         "--json",
-        "jobs"
+        "jobs,attempt"
       ],
-      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9999\"}, {\"name\": \"call / publish\"}]}"
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9999\"}, {\"name\": \"call / publish\"}], \"attempt\": 1}"
     },
     {
       "argv": [
@@ -127,7 +127,7 @@
         "--repo",
         "dreadnought-foundry/foundry",
         "--json",
-        "jobs"
+        "jobs,attempt"
       ],
       "rc": 1,
       "stderr": "HTTP 403: Resource not accessible by integration"
@@ -223,6 +223,91 @@
       ],
       "rc": 1,
       "stderr": "HTTP 403: Resource not accessible by integration"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "6006",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs,attempt"
+      ],
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9700\"}, {\"name\": \"call / publish\"}], \"attempt\": 2}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "6006",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--attempt",
+        "1",
+        "--log"
+      ],
+      "stdout": "call / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z {\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z   \"type\": \"result\",\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z   \"duration_ms\": 276028,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z   \"num_turns\": 61,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z   \"total_cost_usd\": 3.25,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:10:00.0000000Z }\n"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "6006",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--log"
+      ],
+      "stdout": "call / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z {\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z   \"type\": \"result\",\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z   \"duration_ms\": 377258,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z   \"num_turns\": 50,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z   \"total_cost_usd\": 2.5,\ncall / bureau-card: DRE-9700\tRun the planner\t2026-11-27T08:40:00.0000000Z }\n"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "7007",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs,attempt"
+      ],
+      "stdout": "{\"jobs\": [], \"attempt\": 1}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "8008",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs,attempt"
+      ],
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9619\"}], \"attempt\": 2}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "8008",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--attempt",
+        "1",
+        "--log"
+      ],
+      "rc": 1,
+      "stderr": "failed to get run log: log not found"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "8008",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--log"
+      ],
+      "stdout": "call / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z {\ncall / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z   \"type\": \"result\",\ncall / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z   \"duration_ms\": 100000,\ncall / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z   \"num_turns\": 10,\ncall / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z   \"total_cost_usd\": 1.0,\ncall / bureau-card: DRE-9619\tRun the planner\t2026-11-27T10:40:00.0000000Z }\n"
     }
   ]
 }

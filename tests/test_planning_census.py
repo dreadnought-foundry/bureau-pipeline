@@ -12,6 +12,9 @@ and what planning cost per epic. `scripts/planning_census.py count` reads them a
   F. Both summary lines are declared in `config/proof-reach.json` against their scripts' `TAG`.
   G. The runbook names every marker by the constant it is read from.
   H. Linear is read in exactly the two functions the direct-reads ledger names.
+  I. Only a comment the census's own Linear user wrote counts (DRE-9681 review, finding 2).
+  J. A restarted run is costed over every attempt or not at all, a run with no jobs is counted, and a
+     run list at the limit is named (DRE-9681 review, findings 1 and 4).
 
 `gh` is a stub executable on PATH and Linear a stubbed `linear_ops.gql`: nothing here reaches a network.
 
@@ -46,6 +49,9 @@ GH = json.loads((FIXTURES / "gh.json").read_text(encoding="utf-8"))
 SINCE, UNTIL = "2026-11-15T00:00:00Z", "2026-12-07T00:00:00Z"
 
 #: The line the fixtures were built to give, field by field:
+#: - authors: every comment is the viewer's (`fleet-user`) but four. Another user's SEND_BACK round on
+#:   DRE-9700, an authorless second-critic round on DRE-9700, another user's cycle line on DRE-9801 (whose
+#:   child DRE-9802 would otherwise be read) and another user's receipt naming `planner-model-z` are left out.
 #: - planned: DRE-9619 (twice, once re-planned) and DRE-9700; DRE-9999's cycle opens at the window's end.
 #: - first critic: DRE-9619 SEND_BACK then PASS, DRE-9700 PASS. The one-off round, the round quoted inside a
 #:   longer comment, the one quoted mid-sentence and the one before the window are left out.
@@ -55,17 +61,21 @@ SINCE, UNTIL = "2026-11-15T00:00:00Z", "2026-12-07T00:00:00Z"
 #:   DRE-9703's pull requests `gh` refuses (both unresolved); DRE-9624 (PROOF) and DRE-9701 (no-code) are out.
 #: - runs: 47602810196 names DRE-9619 and its log holds two calls, 2002 names DRE-9700 and `gh` refuses its
 #:   log, 5005's job names `gh` refuses, 3003 names an epic not planned, 4004 opens at the window's end, and
-#:   EveryBite/atlas cannot be listed at all.
-#: - github requests: four run lists, four job reads, two log reads, four pull-request reads.
+#:   EveryBite/atlas cannot be listed at all. 6006 names DRE-9700 on attempt 2: $3.25 in attempt 1 and $2.50
+#:   in attempt 2, both counted. 7007 has no jobs (canceled) and is counted, uncosted. 8008 names DRE-9619 on
+#:   attempt 2 and `gh` refuses attempt 1's log, so it is uncosted, never costed at its last attempt alone.
+#: - cost: $1.2435 on DRE-9619 and $5.75 on DRE-9700, two costed epics, $3.50 each.
+#: - linear requests: the viewer, three comment reads, one children read.
+#: - github requests: four run lists, seven job reads, five log reads, four pull-request reads.
 EXPECTED = (
     "planning-census: window 2026-11-15T00:00:00Z..2026-12-07T00:00:00Z · epics planned 2"
     " · first critic rounds 3 send-backs 1 rate 0.333"
     " · second critic rounds 4 send-backs 2 rate 0.500"
     " · child build PRs merged 2 with a fix round 1 rate 0.500"
     " · children not merged 1 · children unresolved 2"
-    " · plan runs 3 costed 1 · cost per planned epic $1.24"
+    " · plan runs 6 costed 2 · costed epics 2 · cost per planned epic $3.50"
     " · planner models planner-model-a,planner-model-b"
-    " · linear requests 4 · github requests 14"
+    " · linear requests 5 · github requests 20"
 )
 
 GH_STUB = r'''#!/usr/bin/env python3
@@ -93,13 +103,15 @@ class LinearStub:
     filter's `body.startsWith` and `body.contains` and its `createdAt` window, an issue filter's
     `parent.id.in`, and `first` and `after` as a page of that size after a cursor."""
 
-    def __init__(self, comments, issues):
-        self.comments, self.issues = comments, issues
+    def __init__(self, comments, issues, viewer=LINEAR["viewer"]):
+        self.comments, self.issues, self.viewer = comments, issues, viewer
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, query, variables=None, **_):
         variables = dict(variables or {})
         self.calls.append((query, variables))
+        if "viewer" in query and "comments(" not in query:
+            return {"viewer": {"id": self.viewer} if self.viewer else None}
         if "comments(" in query:
             body = variables["body"]
             found = [n for n in self.comments
@@ -144,10 +156,12 @@ def _gh_calls(path: Path) -> list[list[str]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _linear(monkeypatch, comments=None, issues=None) -> LinearStub:
+def _linear(monkeypatch, comments=None, issues=None, viewer=LINEAR["viewer"]) -> LinearStub:
     stub = LinearStub(LINEAR["comments"] if comments is None else comments,
-                      LINEAR["issues"] if issues is None else issues)
+                      LINEAR["issues"] if issues is None else issues, viewer)
     monkeypatch.setattr(linear_ops, "gql", stub)
+    # `viewer_id` keeps who a key is for the whole process; each stub is a fresh run.
+    monkeypatch.setitem(linear_ops._budget, "viewers", {})
     return stub
 
 
@@ -187,7 +201,7 @@ def test_a_log_is_read_only_for_a_run_that_names_a_planned_epic(gh_stub, monkeyp
     _linear(monkeypatch)
     _count(capsys)
     logs = [argv for argv in _gh_calls(gh_stub) if "--log" in argv]
-    assert sorted(argv[2] for argv in logs) == ["2002", "47602810196"]
+    assert sorted(argv[2] for argv in logs) == ["2002", "47602810196", "6006", "6006", "8008"]
     # A run created at the window's end is never read at all.
     assert not [argv for argv in _gh_calls(gh_stub) if "4004" in argv]
 
@@ -195,7 +209,7 @@ def test_a_log_is_read_only_for_a_run_that_names_a_planned_epic(gh_stub, monkeyp
 def test_every_unreadable_thing_is_named_on_stderr_and_never_dropped(gh_stub, monkeypatch, capsys):
     _linear(monkeypatch)
     _, _, err = _count(capsys)
-    for named in ("EveryBite/atlas", "DRE-9702", "DRE-9703", "2002", "5005"):
+    for named in ("EveryBite/atlas", "DRE-9702", "DRE-9703", "2002", "5005", "7007", "8008"):
         assert named in err, named
 
 
@@ -224,10 +238,11 @@ def _epics(n: int) -> tuple[list[dict], list[dict]]:
     for i in range(n):
         ident = f"DRE-{20000 + i}"
         on = {"id": f"uuid-{ident}", "identifier": ident}
+        me = {"id": LINEAR["viewer"]}
         comments.append({"body": plan_critic.cycle_marker(ident), "createdAt": "2026-11-20T00:00:00Z",
-                         "issue": on})
+                         "user": me, "issue": on})
         comments.append({"body": plan_critic.marker(plan_critic.STAGE_PRE, 1, plan_critic.PASS),
-                         "createdAt": "2026-11-20T01:00:00Z", "issue": on})
+                         "createdAt": "2026-11-20T01:00:00Z", "user": me, "issue": on})
         issues.append({"identifier": f"DRE-{30000 + i}", "title": "a build", "parent": on,
                        "labels": {"nodes": [{"name": "repo:unmapped"}]}})
     return comments, issues
@@ -254,7 +269,7 @@ def _receipts() -> list[dict]:
     for i in range(1000):
         role = model_fallback.PLANNER_ROLE if i % 25 == 0 else "engineer"
         out.append({"body": f"🧠 {model_fallback.MARKER_PREFIX} model-{i % 3} — {role} agent starting",
-                    "createdAt": "2026-11-20T00:00:00Z", "issue": on})
+                    "createdAt": "2026-11-20T00:00:00Z", "user": {"id": LINEAR["viewer"]}, "issue": on})
     return out
 
 
@@ -263,7 +278,7 @@ def test_the_model_read_sends_one_request_filtered_on_both_and_first_is_page_siz
     assert len(receipts) == 1000
     assert sum(f"{model_fallback.PLANNER_ROLE} agent starting" in r["body"] for r in receipts) == 40
     stub = _linear(monkeypatch, receipts, [])
-    got = planning_census.read_models(SINCE, UNTIL, {"DRE-9619"})
+    got = planning_census.read_models(SINCE, UNTIL, {"DRE-9619"}, LINEAR["viewer"])
     assert len(stub.calls) == 1
     _, variables = stub.calls[0]
     assert variables["body"] == {
@@ -295,7 +310,7 @@ def test_an_empty_window_prints_none_for_every_rate_and_cost_unknown(gh_stub, mo
     assert " · first critic rounds 0 send-backs 0 rate none · " in line
     assert " · second critic rounds 0 send-backs 0 rate none · " in line
     assert " · child build PRs merged 0 with a fix round 0 rate none · " in line
-    assert " · cost per planned epic $? · " in line
+    assert " · costed epics 0 · cost per planned epic $? · " in line
     assert " · planner models none · " in line
     assert " rate 0" not in line
 
@@ -405,3 +420,115 @@ def test_the_scan_finds_exactly_the_two_kept_sites():
     for name in ("read_comments", "read_children"):
         doc = getattr(planning_census, name).__doc__ or ""
         assert check_linear_reads.STAYS_MARK not in doc, name
+
+
+# ── I. only the census's own Linear user's comments count ───────────────────
+
+
+def test_the_comment_query_selects_each_comments_author():
+    assert "user { id }" in planning_census.COMMENTS_QUERY
+
+
+def test_a_marker_cycle_or_receipt_another_user_wrote_never_reaches_the_line(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch)
+    _, lines, err = _count(capsys)
+    line = lines[0]
+    # Counted, they would read: first critic 4 / 2, second critic 5 / 3, three epics, model z.
+    assert " · first critic rounds 3 send-backs 1 rate 0.333 · " in line
+    assert " · second critic rounds 4 send-backs 2 rate 0.500 · " in line
+    assert " · epics planned 2 · " in line
+    assert "planner-model-z" not in line
+    assert not [argv for argv in _gh_calls(gh_stub) if any("DRE-9802" in a for a in argv)]
+    # Nothing left out is silent: each read names how many comments it left out.
+    assert "2 critic round comment(s)" in err
+    assert "1 cycle comment(s)" in err
+    assert "1 model receipt comment(s)" in err
+
+
+def test_the_same_comments_written_by_another_key_count_nothing(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch, viewer="operator-tools")
+    code, lines, err = _count(capsys)
+    assert code == 0
+    assert " · epics planned 0 · first critic rounds 0 send-backs 0 rate none · " in lines[0]
+    assert "not written by this key's Linear user" in err
+
+
+def test_a_viewer_linear_does_not_name_prints_no_line_and_exits_1(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch, viewer=None)
+    code, lines, err = _count(capsys)
+    assert code == 1
+    assert lines == []
+    assert "viewer" in err
+    assert _gh_calls(gh_stub) == []
+
+
+def test_the_viewer_is_read_once_per_run(gh_stub, monkeypatch, capsys):
+    stub = _linear(monkeypatch)
+    _count(capsys)
+    viewer_reads = [q for q, _ in stub.calls if "viewer" in q and "comments(" not in q]
+    assert len(viewer_reads) == 1
+
+
+# ── J. attempts, jobless runs and the run limit ─────────────────────────────
+
+
+def test_a_restarted_run_sums_every_attempts_calls(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch)
+    _count(capsys)
+    reads = [argv for argv in _gh_calls(gh_stub) if argv[:3] == ["run", "view", "6006"] and "--log" in argv]
+    assert ["run", "view", "6006", "--repo", "dreadnought-foundry/bureau-pipeline", "--attempt", "1",
+            "--log"] in reads
+    assert ["run", "view", "6006", "--repo", "dreadnought-foundry/bureau-pipeline", "--log"] in reads
+    repos = {"bureau-pipeline": "dreadnought-foundry/bureau-pipeline"}
+    since = planning_census.classifier_cost._moment(SINCE)
+    until = planning_census.classifier_cost._moment(UNTIL)
+    runs, costed, cost = planning_census.plan_costs(repos, {"DRE-9700": ""}, SINCE, UNTIL, since, until)
+    assert cost == {"DRE-9700": pytest.approx(3.25 + 2.5)}
+    assert costed == 1
+
+
+def test_a_run_with_an_attempt_unread_is_uncosted_and_named(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch)
+    _, _, err = _count(capsys)
+    named = [line for line in err.splitlines() if "8008" in line]
+    assert named and "attempt 1 of 2" in named[0], err
+    repos = {"bureau-pipeline": "dreadnought-foundry/bureau-pipeline"}
+    since = planning_census.classifier_cost._moment(SINCE)
+    until = planning_census.classifier_cost._moment(UNTIL)
+    runs, costed, cost = planning_census.plan_costs(repos, {"DRE-9619": ""}, SINCE, UNTIL, since, until)
+    # 47602810196 and 8008 name DRE-9619; only the first is costed, and only at its own dollars.
+    assert costed == 1
+    assert cost == {"DRE-9619": pytest.approx(0.35500849999999995 + 0.8885115)}
+
+
+def test_a_run_whose_jobs_name_no_card_is_counted_and_named(gh_stub, monkeypatch, capsys):
+    _linear(monkeypatch)
+    _, _, err = _count(capsys)
+    named = [line for line in err.splitlines() if "run 7007" in line]
+    assert named and "no card" in named[0], err
+    repos = {"bureau-pipeline": "dreadnought-foundry/bureau-pipeline"}
+    since = planning_census.classifier_cost._moment(SINCE)
+    until = planning_census.classifier_cost._moment(UNTIL)
+    runs, costed, _ = planning_census.plan_costs(repos, {}, SINCE, UNTIL, since, until)
+    # Nothing is planned, so only the run whose card cannot be told (7007) is counted.
+    assert (runs, costed) == (1, 0)
+
+
+def test_a_run_list_at_the_limit_is_named(monkeypatch, capsys):
+    listed = [{"databaseId": i, "createdAt": "2026-11-20T00:00:00Z"} for i in range(3)]
+
+    def fake(args):
+        if args[:2] == ["run", "list"]:
+            return listed, ""
+        return {"jobs": [], "attempt": 1}, ""
+
+    monkeypatch.setattr(planning_census, "RUN_LIMIT", "3")
+    monkeypatch.setattr(planning_census, "_gh_json", fake)
+    since = planning_census.classifier_cost._moment(SINCE)
+    until = planning_census.classifier_cost._moment(UNTIL)
+    planning_census.plan_costs({"x": "o/x"}, {}, SINCE, UNTIL, since, until)
+    err = capsys.readouterr().err
+    assert "o/x" in err and "limit of 3" in err, err
+    monkeypatch.setattr(planning_census, "RUN_LIMIT", "4")
+    planning_census.plan_costs({"x": "o/x"}, {}, SINCE, UNTIL, since, until)
+    assert "limit" not in capsys.readouterr().err
