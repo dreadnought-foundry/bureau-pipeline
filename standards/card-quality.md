@@ -612,7 +612,8 @@ agent-bureau's `config/onboarding/` carries a `sandbox` block, and which
 projects are sandboxes is read from those declarations, never from a list
 written here (DRE-9835); `agent-bureau-demo` is agent-bureau's sandbox. A
 stalled card in a declared sandbox keeps the sweep green and raises no alarm:
-the sweep tells the card once and logs the stall, never as a defect (DRE-9922). The criterion names the sandbox project by its slug. The proof run makes the
+the sweep tells the card once and logs the stall, never as a defect (DRE-9922). The
+criterion names the sandbox project by its slug. The proof run makes the
 press itself, as the console proof-reader, through agent-bureau's
 `scripts/console_proof_reader.py press`, naming the project with
 `--project <slug>`, which reads the declared sandboxes from the declarations
