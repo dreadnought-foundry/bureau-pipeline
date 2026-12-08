@@ -202,9 +202,12 @@ def _opens(comment: str, reason: str, card: str = CARD) -> bool:
 
 
 class TestTheVocabulary:
-    def test_the_five_reasons(self):
+    def test_the_six_reasons(self):
+        # `observe-after` since DRE-9882: a card whose `Observe after:` time
+        # has not come waits in Queued, and says so.
         assert promotion_wait.REASONS == (
-            "wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued")
+            "wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued",
+            "observe-after")
 
     def test_the_opener(self):
         assert promotion_wait.OPENER == "🧾 promotion-wait"
