@@ -265,6 +265,8 @@ class ARowBlock(CliCase):
         sibling = child("DRE-9232", "bureau-pipeline: turn FOO on in agent-bureau",
                         _body(prose, [_row("dreadnought-foundry/agent-bureau")]),
                         ["agent:devops", "repo:bureau-pipeline"], blocked_by=["DRE-9231"])
+        # `blocked_by` draws the criterion's plan; the check does not read it —
+        # refusing an unblocked sibling is not among DRE-9728's criteria.
         run = self.run_cli([build, sibling])
         self.assertEqual([], run.lines(), run.structural_text())
 
@@ -276,11 +278,120 @@ class ARowBlock(CliCase):
         self.assertTrue(any("`dreadnought-foundry/agent-bureau` is neither" in line
                             for line in run.lines()), run.structural_text())
 
+    def test_a_block_on_a_card_outside_the_org_is_one_line(self):
+        prose = SET_FOO + " The switch lives on `DeltaSolv/deltasolv`."
+        rec = child("DRE-9241", "deltasolv: turn FOO on",
+                    _body(prose, [_row("DeltaSolv/deltasolv")]),
+                    ["agent:engineer", "repo:deltasolv"])
+        run = self.run_cli([rec])
+        lines = run.lines()
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertTrue(lines[0].startswith("machine-step: DRE-9241 — "), lines[0])
+        self.assertIn("is applied by nothing", lines[0])
+        self.assertIn("DeltaSolv/deltasolv", lines[0])
+        self.assertIn("dreadnought-foundry/", lines[0])
+        self.assertIn("1 outside the operation table's org (DRE-9241)", run.note_text())
+
+    def test_a_block_on_a_card_with_no_mapped_repo_is_one_line(self):
+        for labels in (["agent:devops"], ["agent:devops", "repo:nowhere-mapped"]):
+            with self.subTest(labels=labels):
+                rec = child("DRE-9251", "turn FOO on",
+                            _body(SET_FOO, [_row("dreadnought-foundry/bureau-pipeline")]),
+                            labels)
+                run = self.run_cli([rec])
+                lines = run.lines()
+                self.assertEqual(1, len(lines), run.structural_text())
+                self.assertIn("where the step acts is unread", lines[0])
+                self.assertNotIn("repo:bureau-pipeline sibling", lines[0])
+
     def test_one_line_per_refusal(self):
         row = _row("dreadnought-foundry/bureau-pipeline", name="BAR_LIVE")
         row["ops"].append({"op": "variable-rename"})
         run = self.run_cli([self.bp(SET_FOO, [row])])
         self.assertEqual(2, len(run.lines()), run.structural_text())
+
+
+# --- The fence reader: a block is never walked past -------------------------
+
+def _bad_row() -> dict:
+    row = _row("dreadnought-foundry/bureau-pipeline")
+    row["ops"][0]["op"] = "variable-rename"
+    return row
+
+
+#: How the brief and the standard NAME the block in prose: a four-backtick
+#: span opening a line, which CommonMark reads as a paragraph, not a fence.
+PROSE_SPAN = "```` ```machine-steps ```` blocks carry the step as rows."
+
+
+class TheFenceReader(CliCase):
+
+    def bp(self, body: str) -> dict:
+        return child("DRE-9261", "bureau-pipeline: turn FOO on", body,
+                     ["agent:devops", "repo:bureau-pipeline"])
+
+    def assert_refused_by_name(self, run):
+        self.assertTrue(any("not an op in config/operator-do.json" in line
+                            for line in run.lines()), run.structural_text())
+        self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9261)", run.note_text())
+
+    def test_a_prose_span_naming_the_block_leaves_the_block_read(self):
+        run = self.run_cli([self.bp(_body(PROSE_SPAN + "\n\n" + SET_FOO, [_bad_row()]))])
+        self.assert_refused_by_name(run)
+
+    def test_an_uppercase_info_string_is_read(self):
+        body = _body(SET_FOO, [_bad_row()]).replace("```machine-steps", "```MACHINE-STEPS")
+        self.assertIn("```MACHINE-STEPS", body)
+        self.assert_refused_by_name(self.run_cli([self.bp(body)]))
+
+    def test_a_tilde_fence_is_read(self):
+        raw = json.dumps([_bad_row()], indent=2)
+        body = f"## Problem\n\n{SET_FOO}\n\n~~~machine-steps\n{raw}\n~~~\n"
+        self.assert_refused_by_name(self.run_cli([self.bp(body)]))
+
+    def test_a_block_an_unclosed_fence_swallows_is_a_finding(self):
+        """A fence above that never closes takes the block in as its own text,
+        so no reader sees a block — and the check says so, never "nothing"."""
+        raw = json.dumps([_row("dreadnought-foundry/bureau-pipeline")], indent=2)
+        body = (f"## Problem\n\n{SET_FOO}\n\n```\nthe log, never closed\n\n"
+                f"```machine-steps\n{raw}\n```\n")
+        run = self.run_cli([self.bp(body)])
+        lines = run.lines()
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertTrue(lines[0].startswith("machine-step: DRE-9261 — "), lines[0])
+        self.assertIn("inside another fenced block", lines[0])
+        self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9261)", run.note_text())
+
+    def test_there_is_one_fence_reader(self):
+        """`plan_artifact.fenced_blocks` is the reader; this check keeps none."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("plan_artifact.fenced_blocks(", source)
+        self.assertNotIn("re.compile", source)
+
+
+class WhatTheCheckReadsOnce(unittest.TestCase):
+
+    def test_the_row_kinds_are_the_operation_tables_kinds_but_script(self):
+        import operator_do_ops
+        doc = operator_do_ops.load()
+        self.assertEqual(tuple(k for k in doc["kinds"] if k != "script"),
+                         plan_machine_steps.row_kinds(doc))
+        self.assertEqual(plan_machine_steps.row_kinds(doc),
+                         plan_machine_steps.load_rules()["row_kinds"])
+
+    def test_a_kind_added_to_the_table_is_a_row_kind(self):
+        doc = {"kinds": {"variable": {}, "script": {}, "dns": {}}}
+        self.assertEqual(("variable", "dns"), plan_machine_steps.row_kinds(doc))
+
+    def test_the_step_kinds_are_read_once_for_the_plan(self):
+        import operator_step_kind
+        from unittest import mock
+        records = [operator("DRE-9201"), operator("DRE-9202"), operator("DRE-9203")]
+        with mock.patch.object(operator_step_kind, "load",
+                               wraps=operator_step_kind.load) as load:
+            lines = plan_machine_steps.findings(*split(records))
+        self.assertEqual(3, len(lines), lines)
+        self.assertEqual(1, load.call_count)
 
 
 # --- The structural file and the note ---------------------------------------
@@ -307,6 +418,22 @@ class TheStructuralFile(CliCase):
         self.assertFalse(run.structural.exists())
         self.assertIn("DRE-9201", run.note_text())
         self.assertIn("1 refused", run.note_text())
+
+    def test_a_write_failure_names_this_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cards, details = split([operator()])
+            detail = os.path.join(tmp, "detail.json")
+            with open(detail, "w", encoding="utf-8") as fh:
+                json.dump(details, fh)
+            done = subprocess.run(  # nosec B603 — this repo's own script
+                [sys.executable, str(SCRIPT), "findings", "--detail-file", detail,
+                 "--structural-file", tmp],
+                input=json.dumps(cards), capture_output=True, text=True, timeout=60,
+                cwd=ROOT)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("plan machine steps: could not append to the structural file",
+                      done.stderr)
+        self.assertNotIn("plan ceo steps", done.stderr)
 
     def test_no_input_at_all_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
