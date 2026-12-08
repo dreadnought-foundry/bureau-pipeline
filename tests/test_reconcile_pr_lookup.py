@@ -194,6 +194,10 @@ def _sweep_mocks(extra=None):
         # branch and its CI runs on every full sweep; same treatment (its own
         # coverage lives in test_runner_lost_rerun.py).
         "rerun_runner_lost_ci": MagicMock(),
+        # DRE-9773 added the dead-fix-run alert, which reads the Actions run
+        # listing on every full sweep; same treatment (its own coverage lives
+        # in test_reconcile_dead_fix_run.py).
+        "report_dead_fix_runs": MagicMock(),
         "resync_desynced_heads": MagicMock(),
         "close_finished_epics": MagicMock(),
         "promote_ready": MagicMock(return_value=0),

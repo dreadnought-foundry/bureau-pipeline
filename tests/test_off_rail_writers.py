@@ -252,7 +252,7 @@ def _gh(*args):
 #: The GitHub-side backstops `_main_mocks` does not already stand down. They
 #: act on this repo's own pull requests and are not what this suite is about.
 _ALSO_STOOD_DOWN = (
-    "refresh_stale_merge_refs", "flag_stranded_fixes",
+    "refresh_stale_merge_refs", "flag_stranded_fixes", "report_dead_fix_runs",
     "redispatch_standing_verdicts", "settle_repair_cards",
     "move_hand_built_to_review",
 )

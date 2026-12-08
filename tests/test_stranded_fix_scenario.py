@@ -277,6 +277,26 @@ class TheLaneGathererRunsForReal(unittest.TestCase):
             "runs": [{"status": "completed", "databaseId": 1}], "jobs": {}})
         self.assertEqual(record, {"readable": True, "runs": []})
 
+    def test_a_run_github_never_started_is_recorded_old_and_job_less(self):
+        """DRE-9773: the incident run, through the shipped CLI. The record
+        carries its age and a job list that was READ and is empty, so the
+        gate passes over it once it is past the bound."""
+        from datetime import datetime, timezone
+
+        import stranded_fix as sf
+
+        record = self._lane({
+            "runs": [{"status": "queued", "databaseId": 47899844889,
+                      "displayTitle": "feat(DRE-9684): the planner brief, first half",
+                      "createdAt": "2026-12-07T19:16:00Z"}],
+            "jobs": {"47899844889": []},
+        })
+        self.assertEqual(record["runs"][0]["created_at"], "2026-12-07T19:16:00Z")
+        self.assertIs(record["runs"][0]["jobs_read"], True)
+        lane = sf.read_lane(record, now=datetime(2026, 12, 7, 19, 47, tzinfo=timezone.utc))
+        self.assertEqual(lane.passed_over, ((47899844889, 31),))
+        self.assertIsNone(sf.lane_refusal(lane, PR))
+
     def test_a_refused_listing_is_written_in_as_unreadable(self):
         """It must not fail the gate's step, and it must not read as idle."""
         import stranded_fix as sf

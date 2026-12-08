@@ -73,6 +73,16 @@
       "reason": "repointed by this epic — closed by the writer, with the all-clear copy"
     },
     {
+      "id": "dead-fix-run",
+      "repo": "bureau-pipeline",
+      "file": "scripts/reconcile.py",
+      "site": "report_dead_fix_runs",
+      "title": "Agent Fix run(s) GitHub never started — <repo>",
+      "disposition": "notice",
+      "notice_key": "dead_fix_run:<repo>",
+      "reason": "a console alert from the start (DRE-9773) — WARN while a queued Agent Fix run with no job stands past the merge gate's bound; its fallback is a Triage no-code card; closed by the writer, with the recovery copy, on a pass that reads every candidate and finds none"
+    },
+    {
       "id": "standards-sync",
       "repo": "agent-bureau",
       "file": ".github/workflows/standards-sync.yml",

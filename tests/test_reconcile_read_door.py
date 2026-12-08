@@ -398,6 +398,7 @@ def _nudge_stubs(stack, *, dead=0):
                  "report_evicted_fix_runs", "drain_retiring_lanes", "unstick_conflicts",
                  "refresh_stale_merge_refs", "retrigger_dead_heads", "flag_no_checks_prs",
                  "flag_unowned_prs", "flag_unlanded_work", "flag_stranded_fixes",
+                 "report_dead_fix_runs",
                  "fix_approved_but_red", "retry_dead_fix_runs",
                  "redispatch_standing_verdicts", "recover_limit_deaths",
                  "rerun_runner_lost_ci", "resync_desynced_heads", "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers",

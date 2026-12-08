@@ -319,6 +319,15 @@ F. FIX RUN IN FLIGHT (DRE-4486) — the Agent Fix lane's own record for this
    Unreadable waits too — a blip that read as "no fix run running" is
    precisely this failure.
 
+   One unattributed run is not waited on (DRE-9773): a run GitHub will
+   never start — `queued`, its job list read and empty, and created more
+   than `stranded_fix.DEAD_QUEUED_RUN_MINUTES` ago. GitHub's Actions
+   incident of 2026-12-07 left Agent Fix run 47899844889 exactly so, and
+   every gate in bureau-pipeline waited on it for two hours. Such a run is
+   passed over and named on stderr, one `fix-lane: passed over …` line per
+   run; `stranded_fix.dead_queued_minutes` is the one judgment, and the
+   sweep's `dead_fix_run:<repo>` alert asks it too.
+
    Evaluated after 1-3 and BEFORE condition 4, because condition 4's note
    claims "everything else is green, so marking it ready for review is all
    that is left", and with a fix run in flight that sentence is false.
@@ -479,7 +488,7 @@ from verdict_content import content_id, verdict_content_id  # noqa: F401
 # fix loop's own two halves live in ONE module, for the reason the import
 # above exists: the gate, the fix run and the sweep must never drift about
 # what "a fix run is in flight for this pull request" means.
-from stranded_fix import lane_refusal, read_lane  # noqa: E402
+from stranded_fix import lane_refusal, passed_over_line, read_lane  # noqa: E402
 
 # Condition S's record (DRE-4103). "Which open pull requests does this branch
 # carry" lives in ONE module, read by the gatherer that fetches their threads
@@ -2622,6 +2631,11 @@ def main(argv=None) -> int:
             lane_payload = {"readable": False,
                             "detail": f"cannot read the fix-lane record: {e}"}
         fix_lane = read_lane(lane_payload)
+        # DRE-9773: a run GitHub will never start is passed over, and the
+        # log says so — on stderr, so it reaches the run log on the first
+        # read and every recheck while the decision file stays as it was.
+        for run_id, age in fix_lane.passed_over:
+            print(passed_over_line(run_id, age), file=sys.stderr)
 
     # DRE-4103: an unreadable stack file is NOT an empty stack — it reads as
     # the fail-closed record and condition S holds on it. The branch's

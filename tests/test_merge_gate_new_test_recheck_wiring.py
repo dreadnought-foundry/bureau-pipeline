@@ -610,7 +610,7 @@ def todays_calls(*, base_advance):
         # Condition B's one read (DRE-8503).
         ["api", f"repos/{REPO}", "--jq", ".default_branch"],
         ["run", "list", "--repo", REPO, "--workflow", "self-agent-fix.yml",
-         "--limit", "20", "--json", "status,databaseId,displayTitle"],
+         "--limit", "20", "--json", "status,databaseId,displayTitle,createdAt"],
         ["api", "--paginate", f"repos/{REPO}/pulls?state=open&per_page=100",
          "--jq", ".[] | {number, head_sha: .head.sha}"],
         ["api", "--paginate", "--slurp", f"repos/{REPO}/rules/branches/main"],

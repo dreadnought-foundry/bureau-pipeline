@@ -274,7 +274,8 @@ def _slug(monkeypatch, slug):
 _STOOD_DOWN = (
     "drain_retiring_lanes", "unstick_conflicts", "refresh_stale_merge_refs",
     "retrigger_dead_heads", "flag_no_checks_prs", "flag_unowned_prs",
-    "flag_unlanded_work", "flag_stranded_fixes", "fix_approved_but_red",
+    "flag_unlanded_work", "flag_stranded_fixes", "report_dead_fix_runs",
+    "fix_approved_but_red",
     "retry_dead_fix_runs", "redispatch_standing_verdicts", "recover_limit_deaths",
     "rerun_runner_lost_ci", "resync_desynced_heads", "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "review_dependabot_prs",
     "recover_crashed_reviews", "report_fleet_reviewer_outage",
