@@ -12,7 +12,10 @@ set -e
 #    (repo, PR, head). When that fails the script prints an error, posts
 #    nothing and exits 1. `fix_handoff.py attribution` then gives the
 #    one line every comment it posts ends with, naming the card and the
-#    pull request the comment answers.
+#    pull request the comment answers. One exception (DRE-9862): when the
+#    Resolve step left a `fix-no-card:` line in fix-no-card.txt, an
+#    onboarding pull request that names no card, the `fix-attempt-landed`
+#    comment of a pushed round ends with that line, after this one.
 # 2. It handles a pull request that merged while the run was working.
 #    `stranded_fix.py local-compare` lists the local commits the base
 #    does not hold, and `stranded_fix.py route` decides whether any work
@@ -294,6 +297,13 @@ set -e
 #   carries one `proof-record-changed:` line after the trailer, so the
 #   critic's next review reads it. A run told no record says nothing of one.
 #
+# 2026-12-08, DRE-9862. The onboarding run's own pull request,
+#   bot/onboard-<slug>, gets the fix agent, and its card comes off the pull
+#   request's description. When that names none the run still goes with no
+#   card, and the Resolve step writes one `fix-no-card:` line to
+#   fix-no-card.txt; a pushed round's comment ends with it, after the
+#   answers line, so the pull request says why no card moved.
+#
 # 2026-10-09, DRE-6572, DRE-6556. A machine taken away is not a failed fix.
 #   Twelve minutes into run 38025638252 AWS reclaimed the Spot machine. The
 #   agent step ended `failure` with no result file, and the Report read "no
@@ -507,6 +517,12 @@ $CLASSIFICATION"
     printf '\n\n%s' "proof-record-changed: this fix commit changed the proof record $RECORD_TOLD, which the fix run was told is the proof run's file and not its own — the critic's next review should read that change." >> /tmp/act-fix-pushed.md
   fi
   printf '\n\n%s\n' "$ANSWERS" >> /tmp/act-fix-pushed.md
+  # An onboarding pull request whose description names no card went with an
+  # empty card (DRE-9862): the Resolve step's one line ends the comment.
+  NO_CARD=$(head -1 "$RUNNER_TEMP/fix-no-card.txt" 2>/dev/null || true)
+  case "$NO_CARD" in
+    fix-no-card:*) printf '\n%s\n' "$NO_CARD" >> /tmp/act-fix-pushed.md ;;
+  esac
   gh pr comment "$PR" --repo $REPO --body-file /tmp/act-fix-pushed.md
 }
 

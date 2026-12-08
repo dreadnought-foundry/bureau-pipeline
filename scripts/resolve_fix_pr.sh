@@ -16,7 +16,8 @@ set -e
 # stops here with go=false stops the whole job. In order:
 #
 #   1. Reads the pull request once with `gh pr view`: its state, head
-#      branch, head sha, merge state, base branch and draft flag. The head sha goes out
+#      branch, head sha, merge state, base branch, draft flag and
+#      description. The head sha goes out
 #      as `head_sha` first, because the Report step compares it with the head
 #      after the run to tell a fix that pushed nothing from one that did. The
 #      base branch goes out as `base_ref` for the inherited-failure step,
@@ -31,12 +32,22 @@ set -e
 #      thread.json (step 4 keeps that read, so the thread is still
 #      read once), writes the record's path to proof-record-fix.txt for the
 #      Report step, and carries the run's note in `escalation`.
-#   2. Refuses anything that is not an `agent/*` or `repair/*` branch, and
-#      any pull request that is not OPEN, with go=false.
-#   3. Derives the card from the branch name, the first DRE-<n> in any
-#      case, upper-cased; empty for a repair branch, and every card write
-#      downstream is guarded on it. It prints the card line the medic
-#      reads to the log (DRE-4407).
+#   2. Refuses anything that is not an `agent/*`, `repair/*` or
+#      `bot/onboard-<slug>` branch, and any pull request that is not OPEN,
+#      with go=false. The onboarding family's whole name must match
+#      ^bot/onboard-[a-z0-9][a-z0-9-]*$, the merge gate's own re-check in
+#      evaluate_and_merge.sh, character for character; the literal
+#      `bot/onboard` and every other `bot/*` branch stay out (DRE-9862).
+#      reconcile.FIX_BRANCH_PREFIXES is this case's Python copy, and
+#      tests/test_pipeline_ownership.py fails when the two differ.
+#   3. Derives the card, the first DRE-<n> in any case, upper-cased: from
+#      the branch name, or for a `bot/onboard-<slug>` head, whose name
+#      carries none, from the description. Empty for a repair branch, and
+#      every card write downstream is guarded on it. An onboarding head
+#      whose description names no card still goes, card empty, and leaves
+#      one `fix-no-card:` line in fix-no-card.txt, which the Report step
+#      appends to the comment it posts on a push. It prints the card line
+#      the medic reads to the log (DRE-4407).
 #   4. Reads the whole comment thread ONCE, every page, through
 #      gh_read_retry.py into $TMPD/thread.json. A refusal is retried; one
 #      that persists stops the step with its reason and writes no go=true.
@@ -104,7 +115,8 @@ set -e
 # Files it leaves in $TMPD: thread.json, halt.env, fix-budget.env,
 # fix-no-work-note.md, fix-classification.txt, and fix-no-work.txt, which
 # the job's no-work report step reads; on a proof record's admitted dispatch,
-# record-checks.json and proof-record-fix.txt too.
+# record-checks.json and proof-record-fix.txt too; on an onboarding head
+# whose description names no card, fix-no-card.txt.
 #
 # Incident history
 # ────────────────
@@ -311,8 +323,21 @@ set -e
 #   origin/<base_ref> from the same read, and for an ordinary pull request
 #   that is the default branch, as before.
 #
+# 2026-12-08 · DRE-9862. The onboarding run's own pull request gets the fix
+#   agent. At 11:13 PM PT on 2026-12-07 the onboarding run for proof-trial
+#   (agent-bureau run 48008802110, card DRE-9798) opened agent-bureau #4899
+#   on bot/onboard-proof-trial-sandbox; the critic asked for changes over
+#   three tests that pinned the roster's size, and Agent Fix run 48015588043
+#   ran 31 seconds and stopped here as "not an agent branch". The merge gate
+#   merges that family on APPROVE, so the two gates disagreed about one
+#   branch, and the onboarding run polling for the merge would have timed
+#   out; a person fixed the tests by hand. Step 2 now admits
+#   bot/onboard-<slug> by the merge gate's own slug regex, and step 3 reads
+#   its card off the description the step 1 read now carries. The literal
+#   bot/onboard and every other card-less branch the gate merges stay out.
+#
 PR=${PR_NUMBER}
-INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files)
+INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
 BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
 MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")
@@ -363,10 +388,25 @@ if [ "$IS_RECORD" = "true" ]; then
   fi
   echo "proof record #$PR is red on a check — the fix agent has it, for the check only (DRE-6571)"
 fi
-# agent/* and repair/* only (DRE-1927); a repair branch has no card.
-case "$BRANCH" in agent/*|repair/*) ;; *) echo "not an agent branch"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0;; esac
+# agent/* and repair/* (DRE-1927), and the onboarding run's own per-slug
+# branch (DRE-9862); a repair branch has no card.
+case "$BRANCH" in agent/*|repair/*|bot/onboard-*) ;; *) echo "not an agent branch"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0;; esac
+# The one family: the suffix must be a slug, by the merge gate's own regex.
+case "$BRANCH" in bot/onboard-*) [[ "$BRANCH" =~ ^bot/onboard-[a-z0-9][a-z0-9-]*$ ]] || { echo "not an agent branch"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; };; esac
 [ "$STATE" != "OPEN" ] && { echo "PR is $STATE"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 CARD=$(printf '%s' "$BRANCH" | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
+# An onboarding branch names no card: its description does, by the same
+# pattern. Only the matched DRE-<n> leaves the read, never the text around it.
+case "$BRANCH" in
+  bot/onboard-*)
+    CARD=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('body') or '')" \
+      | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
+    if [ -z "$CARD" ]; then
+      echo "fix-no-card: #$PR on $BRANCH names no card in its description — this fix run moves and comments on no card" \
+        | tee "$TMPD/fix-no-card.txt"
+    fi
+    ;;
+esac
 # The card in the log (DRE-4407).
 if [ -n "$CARD" ]; then echo "bureau-card: $CARD"; fi
 

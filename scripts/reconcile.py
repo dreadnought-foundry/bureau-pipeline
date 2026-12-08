@@ -5288,18 +5288,26 @@ def _titled(pairs: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
 #
 # `bot/onboard` joined on the same terms (DRE-7209): the onboarding process's
 # routing pull requests, here and in agent-bureau, which the merge gate merges
-# card-less. Broad tuple only — no card to work, no fix agent — and a literal
-# name, as that answer allows. Its per-slug branches, `bot/onboard-<slug>`
+# card-less. The literal is in the broad tuple only — no card to work, no fix
+# agent — as that answer allows. Its per-slug branches, `bot/onboard-<slug>`
 # (DRE-8658), are owned through this entry's prefix match: `_has_prefix` asks
-# `startswith`, so a separate `bot/onboard-` entry would change nothing. The
-# merge gate admits that family by name and re-checks the slug.
+# `startswith`, so a separate `bot/onboard-` entry there would change nothing.
+# The merge gate admits that family by name and re-checks the slug.
+#
+# The family alone is in the fix tuple too (DRE-9862): the onboarding run
+# waits on its own pull request's merge, so a REQUEST_CHANGES there is the fix
+# agent's, as on an `agent/` branch — agent-bureau #4899 sat with nobody's
+# work on it until a person fixed it. `scripts/resolve_fix_pr.sh` admits
+# `bot/onboard-*` and re-checks the slug with the merge gate's own regex, and
+# reads the card off the pull request's description. The literal `bot/onboard`
+# and every other card-less branch the gate merges stay out of it.
 #
 # `bot/test-durations` joined on the same terms (DRE-7577): the nightly
 # Pipeline Tests run re-measures config/unit-test-durations.json on it before
 # the record falls under its 90% floor, and the merge gate merges it
 # card-less. Broad tuple only, and a literal name.
 CARD_BRANCH_PREFIXES = ("agent/",)
-FIX_BRANCH_PREFIXES = ("agent/", "repair/")
+FIX_BRANCH_PREFIXES = ("agent/", "repair/", "bot/onboard-")
 PIPELINE_BRANCH_PREFIXES = (
     "agent/", "repair/", "dependabot/", "bot/standards-sync", "bot/onboard",
     "bot/test-durations",
@@ -5317,7 +5325,15 @@ def card_branch(head_ref: str | None) -> bool:
 
 
 def fix_eligible(head_ref: str | None) -> bool:
-    """A branch `agent-fix.yml` will act on: `agent/` or `repair/`."""
+    """A branch `agent-fix.yml` will act on: `agent/`, `repair/`, or the
+    onboarding run's own `bot/onboard-<slug>` (DRE-9862).
+
+    The fix lane re-checks that family's slug (`resolve_fix_pr.sh`), so a
+    name this answers yes for and the lane refuses is one whose suffix is
+    not a slug (empty, upper case, an underscore), a shape no onboarding run
+    opens. The literal `bot/onboard` is not the family and is not
+    fix-eligible.
+    """
     return _has_prefix(head_ref, FIX_BRANCH_PREFIXES)
 
 
