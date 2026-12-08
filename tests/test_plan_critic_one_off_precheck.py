@@ -187,11 +187,19 @@ class _Run:
 
 
 def _gql_returning(description, title=PLAIN_TITLE, labels=()):
-    return mock.patch.object(linear_ops, "gql", return_value={"issue": {
-        "identifier": CARD, "title": title, "description": description,
-        "labels": {"nodes": [{"name": n} for n in labels]},
-        "children": {"nodes": []},
-    }})
+    """Linear answering `critic_score.read_card` with one card, which reads
+    it through the read door's Linear copy (`door_reads.linear_cards`) since
+    DRE-9558."""
+    node = {"identifier": CARD, "title": title, "description": description,
+            "labels": {"nodes": [{"name": n} for n in labels]},
+            "children": {"nodes": []}}
+
+    def answer(query, variables=None, **_):
+        if "inverseRelations" in query:  # not `read_card`'s: answered as before
+            return {"issue": node}
+        return {"issues": {"nodes": [{**node, "identifier": f"DRE-{int(n)}"}
+                                     for n in (variables or {}).get("numbers", ())]}}
+    return mock.patch.object(linear_ops, "gql", side_effect=answer)
 
 
 # --- The precheck is the exit's own routing read -------------------------------
@@ -411,7 +419,8 @@ class TheLiveRead(unittest.TestCase):
         with _gql_returning(NO_CRITERIA) as gql:
             got = self.run(pass_text(), read_card=True)
         self.assertEqual(pc.REVISE, got["outputs"]["action"])
-        self.assertEqual(CARD, gql.call_args[0][1]["id"])
+        # The read door's Linear copy of a card read (DRE-9558) asks by number.
+        self.assertEqual([int(CARD.split("-")[1])], gql.call_args[0][1]["numbers"])
         self.assertEqual([expected_finding()], got["items"])
 
     def test_it_is_read_through_critic_scores_single_issue_read(self):
@@ -593,7 +602,7 @@ class ARemovalWithNoReplacementIsRevised(unittest.TestCase):
                                               "nodes": relations}},
                         {"identifier": "DRE-9716", "state": {"name": "Queued"}},
                     ]}}
-                return {"issue": card_node}
+                return {"issues": {"nodes": [card_node]}}  # `read_card`'s copy
             return answer
 
         blocks = [{"type": "blocks", "issue": {"identifier": "DRE-9716"}}]

@@ -141,17 +141,16 @@ class _Lops:
         self.labels: list[str] = []
         self.states: list[str] = []
 
-    # critic_score.read_card
+    # critic_score.read_card, through the read door's Linear copy of a card
+    # read (`door_reads.linear_cards`, DRE-9558)
     def gql(self, query, variables=None):
-        return {
-            "issue": {
-                "identifier": self.probe["card"],
-                "title": self.probe["title"],
-                "description": self.probe["body"],
-                "labels": {"nodes": [{"name": n} for n in self.probe["labels"]]},
-                "children": {"nodes": []},
-            }
-        }
+        return {"issues": {"nodes": [{
+            "identifier": self.probe["card"],
+            "title": self.probe["title"],
+            "description": self.probe["body"],
+            "labels": {"nodes": [{"name": n} for n in self.probe["labels"]]},
+            "children": {"nodes": []},
+        }]}}
 
     def comment_bodies(self, identifier, *, whole_thread=False):
         return list(self.bodies)

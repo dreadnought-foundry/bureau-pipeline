@@ -468,10 +468,11 @@ def test_a_finished_epic_outside_the_close_lanes_is_left_alone(board_pins, lane)
 
 
 class MergeBoard(budget.EpicBoard):
-    """An `EpicBoard` that also answers the merge gate's read of the merged
-    card (`merge_sweep_gate.QUERY`) — its parent, in `parent_state` — and the
-    pass's own read of it, through the read door's Linear copies (DRE-9308):
-    the card by number, and its forward relations, which block nothing."""
+    """An `EpicBoard` that also answers the pass's read of the merged card —
+    its parent, in `parent_state` — through the read door's Linear copies
+    (DRE-9308): the card by number, and its forward relations, which block
+    nothing. The merge gate itself reads through the same copies since
+    DRE-9558, and this pass never asks it."""
 
     def __init__(self, merged, parent_state, kids=FINISHED):
         super().__init__(kids={EPIC: kids})
@@ -490,20 +491,7 @@ class MergeBoard(budget.EpicBoard):
             self.queries.append(query)
             return {"issue": {"relations": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
-        if query != merge_sweep_gate.QUERY:
-            return super().gql(query, variables)
-        self.queries.append(query)
-        return {"issue": {
-            "identifier": self.merged, "state": {"name": "Done"},
-            "relations": {"pageInfo": {"hasNextPage": False}, "nodes": []},
-            "parent": {
-                "identifier": EPIC, "state": {"name": self.parent_state},
-                "children": {"pageInfo": {"hasNextPage": False}, "nodes": [
-                    {"identifier": f"{EPIC}-kid-{n}", "state": {"name": s}}
-                    for n, s in enumerate(self.parent_kids)
-                ]},
-            },
-        }}
+        return super().gql(query, variables)
 
 
 def _merge_close(monkeypatch, parent_state):

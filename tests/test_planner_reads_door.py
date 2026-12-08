@@ -11,9 +11,10 @@ bucket (DRE-8783). Now:
 * `planning_classify.roll_up_parent` reads the card's parent off
   `linear_ops.card_via_door` before the door's Linear copy,
   `door_reads.linear_cards` (DRE-9311);
-* `critic_score.read_card` reads the card off the door when the door's node
-  has no children, and Linear otherwise, because the door lists children by
-  internal id.
+* `critic_score.read_card` reads the card through `door_reads.cards`, and
+  a card whose node shows a child its children through
+  `door_reads.children` (DRE-9558), each off the door first and else its
+  Linear copy.
 
 No test reaches Linear or the console: Linear is a urlopen stand-in that
 records every request (the transport seam), and the door and its token issuer
@@ -63,12 +64,14 @@ ONE_OFF = json.dumps({"shape": "one-off", "why": "one file, one pull request",
                       "tells": [1, 2], "decision": False})
 
 #: The cards the door holds: DRE-7 with no parent and no children, DRE-8 a
-#: child of the roll-up DRE-5770, DRE-9 with a child.
+#: child of the roll-up DRE-5770, DRE-9 with a child, DRE-10.
 WORLD = {
     "DRE-7": card("DRE-7", "Planning", labels=("repo:bureau-pipeline",),
                   title="A small card", description="Change one line in one file."),
     "DRE-8": card("DRE-8", "Planning", parent=PARENT, title="A roll-up's child"),
     "DRE-9": card("DRE-9", "Planning", children=True, title="An epic"),
+    "DRE-10": card("DRE-10", "Planning", parent="DRE-9", parent_lane="Planning",
+                   title="The epic's child"),
     PARENT: card(PARENT, "In Progress", title="A roll-up",
                  comments=(planning_shape.shape_comment("roll-up", "the planner's reading"),)),
 }
@@ -126,7 +129,8 @@ def test_the_announce_step_posts_through_linear_ops_comment():
 
 def _parent_read(query: str) -> bool:
     """`roll_up_parent`'s Linear read (DRE-9311): the door's Linear copy of
-    the card, by number, at the one comment it asks the door for."""
+    the card, by number, at the one comment it asks the door for. Since
+    DRE-9558 `critic_score.read_card`'s card read is the same copy."""
     return "number: {in: $numbers}" in query and "comments(first: 1)" in query
 
 
@@ -139,21 +143,17 @@ class Linear(LinearStub):
         self.parents: dict[str, str | None] = {}
 
     def answer(self, query: str, variables: dict) -> dict:
-        ident = variables.get("id")
         if _parent_read(query):
             asked = [f"DRE-{n}" for n in variables["numbers"]]
-            return {"data": {"issues": {"nodes": [
-                {"id": f"uuid-{i}", "identifier": i,
-                 "parent": {"identifier": self.parents[i]} if self.parents.get(i) else None}
-                for i in asked]}}}
-        if query == critic_score.CARD_QUERY:
-            node = WORLD[ident]
-            kids = [{"identifier": f"{ident}-kid"}] if node["children"]["nodes"] else []
-            return {"data": {"issue": {
-                "identifier": ident, "title": node["title"],
-                "description": node["description"],
-                "labels": {"nodes": list(node["labels"]["nodes"])},
-                "children": {"nodes": kids}}}}
+            nodes = []
+            for i in asked:
+                node = {k: v for k, v in WORLD.get(i, {}).items() if k != "inverseRelations"}
+                node.update({"id": f"uuid-{i}", "identifier": i})
+                if i in self.parents or i not in WORLD:
+                    node["parent"] = ({"identifier": self.parents[i]}
+                                      if self.parents.get(i) else None)
+                nodes.append(node)
+            return {"data": {"issues": {"nodes": nodes}}}
         return super().answer(query, variables)
 
     def parent_reads(self) -> list[str]:
@@ -268,7 +268,8 @@ def test_roll_up_parent_without_the_door_reads_linear(linear):
 
 def test_read_card_off_the_door_is_what_linear_returns(linear, monkeypatch):
     from_linear = critic_score.read_card(linear_ops, "DRE-7")
-    assert linear.queries() == [critic_score.CARD_QUERY], "the baseline is a Linear read"
+    assert linear.queries() == linear.parent_reads() and len(linear.queries()) == 1, (
+        "the baseline is the read door's Linear copy")
     linear.sent.clear()
     with door_up(monkeypatch, _plan_env()) as door:
         from_door = critic_score.read_card(linear_ops, "DRE-7")
@@ -278,25 +279,30 @@ def test_read_card_off_the_door_is_what_linear_returns(linear, monkeypatch):
     assert asked["query"]["comments"] == "1"
 
 
-def test_read_card_with_a_child_on_the_door_reads_linear(linear, monkeypatch):
-    with door_up(monkeypatch, _plan_env()):
+def test_read_card_with_a_child_reads_its_children_off_the_door(linear, monkeypatch):
+    """The door lists a card's children by internal id; since DRE-9558 its
+    children read answers them by identifier, and Linear is not asked."""
+    with door_up(monkeypatch, _plan_env()) as door:
         got = critic_score.read_card(linear_ops, "DRE-9")
-    assert linear.queries() == [critic_score.CARD_QUERY]
+    assert linear.sent == []
     assert got["has_children"] is True
+    (asked,) = door.asked("/children")
+    assert asked["path"].split("/")[-2] == "DRE-9" and asked["query"]["scope"] == "repo"
 
 
 def test_read_card_door_unknown_reads_linear(linear, monkeypatch, capsys):
     with door_up(monkeypatch, _plan_env()) as door:
         door.routes["/cards"] = door.unknown("stale")
         got = critic_score.read_card(linear_ops, "DRE-7")
-    assert linear.queries() == [critic_score.CARD_QUERY]
+    assert linear.queries() == linear.parent_reads() and len(linear.queries()) == 1
     assert got["title"] == "A small card"
     assert len(fallback_lines(capsys.readouterr().err)) == 1
 
 
 def test_a_lops_without_the_door_seam_reads_linear():
-    """The suite's own `lops` fakes carry no `card_via_door`: both readers
-    then make the Linear read they always made."""
+    """The suite's own `lops` fakes carry no `card_via_door`: with the door
+    off, both readers read the door's Linear copy over the `lops` they were
+    handed (DRE-9311, DRE-9558)."""
     class Lops:
         def __init__(self):
             self.queries = []
@@ -314,7 +320,7 @@ def test_a_lops_without_the_door_seam_reads_linear():
     critic_score.read_card(lops, "DRE-7")
     assert len(lops.queries) == 2
     assert _parent_read(lops.queries[0])
-    assert lops.queries[1] == critic_score.CARD_QUERY
+    assert _parent_read(lops.queries[1])
 
 
 # ── the classify step, end to end ───────────────────────────────────────────

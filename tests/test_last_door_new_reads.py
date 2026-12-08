@@ -502,7 +502,7 @@ def test_mode_off_calls_the_door_reads_functions(monkeypatch, linear):
     assert called == ["cards", "children"]
     called.clear()
     _groom()
-    assert called == ["cards", "children"]
+    assert called == ["children", "cards"]
     called.clear()
     _check()
     assert called == ["children"]

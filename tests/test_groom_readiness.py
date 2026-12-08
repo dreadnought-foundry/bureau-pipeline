@@ -651,9 +651,13 @@ def test_nothing_on_the_line_holds_nothing():
 class Reads:
     """Answers the light read — the read door's Linear copy,
     `door_reads.linear_cards`, since DRE-9313 — and the epic read off
-    `records`, recording every request. `fail` raises for a light request
-    naming the id; `missing` returns no issue for it; `epic_fail` and
-    `epic_missing` do the same for the epic read."""
+    `records` and `epics`, recording every request. Since DRE-9558 the epic
+    read is two of the read door's copies: `door_reads.linear_children` (a
+    `heavy` request, recorded by the epic it asks for) and then
+    `door_reads.linear_cards` for the epic itself (an `epic_cards` request,
+    never a light one). `fail` raises for a light request naming the id;
+    `missing` returns no issue for it; `epic_fail` raises for the epic's
+    children read, and `epic_missing` returns no issue for the epic's own."""
 
     def __init__(self, records=None, epics=None, *, fail=(), missing=(),
                  epic_fail=(), epic_missing=()):
@@ -661,20 +665,33 @@ class Reads:
         self.epics = epics or {}
         self.fail, self.missing = set(fail), set(missing)
         self.epic_fail, self.epic_missing = set(epic_fail), set(epic_missing)
-        self.light, self.heavy = [], []
+        self.light, self.heavy, self.epic_cards = [], [], []
+        self._epic_next = None
 
     def gql(self, query, variables=None):
         variables = variables or {}
-        if epic_cap.IN_MOTION_NODE in query:
-            self.heavy.append((query, variables))
+        if re.search(r"children\(first:\s*\d+,\s*after:", query):
             identifier = variables["id"]
+            self.heavy.append((query, {"id": identifier}))
             if identifier in self.epic_fail:
                 raise RuntimeError("linear error: the epic read failed")
-            if identifier in self.epic_missing:
-                return {"issue": None}
-            return {"issue": self.epics.get(identifier)}
-        self.light.append((query, variables))
+            self._epic_next = identifier
+            kids = epic_cap._children(self.epics.get(identifier) or {})
+            return {"issue": {"children": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [dict(k) for k in kids]}}}
         asked = [f"DRE-{n}" for n in variables["numbers"]]
+        if self._epic_next is not None and asked == [self._epic_next]:
+            self._epic_next = None
+            identifier = asked[0]
+            self.epic_cards.append((query, variables))
+            if identifier in self.epic_missing:
+                return {"issues": {"nodes": []}}
+            epic = self.epics.get(identifier) or {}
+            return {"issues": {"nodes": [{
+                **self.records.get(identifier, _light(identifier, "In Progress")),
+                **{k: epic[k] for k in groom_readiness.EPIC_FIELDS if k in epic}}]}}
+        self.light.append((query, variables))
         if self.fail & set(asked):
             raise RuntimeError("linear error: the light read failed")
         return {"issues": {"nodes": [
@@ -717,10 +734,9 @@ def test_an_in_progress_epic_costs_one_epic_read_however_many_name_it():
                  {"DRE-60": _epic("DRE-60", [_child("DRE-61", "Todo")])})
     facts = groom_readiness.read(lops, cards, verdicts, lanes={})
     assert len(lops.light) == 1
-    assert len(lops.heavy) == 1
-    query, variables = lops.heavy[0]
+    assert len(lops.heavy) == 1 and len(lops.epic_cards) == 1
+    _query, variables = lops.heavy[0]
     assert variables == {"id": "DRE-60"}
-    assert "issue(id: $id)" in query and epic_cap.IN_MOTION_NODE in query
     board = groom_readiness.board(facts, population=cards, verdicts=verdicts)
     assert all(_rules(c, board) == ["read-waits-on-open-card"] for c in cards)
 
@@ -754,10 +770,34 @@ def test_the_light_read_is_the_read_doors_copy_one_page_a_request(monkeypatch):
     assert named["DRE-7"] == _light("DRE-7", "Done")
 
 
-def test_the_epic_read_carries_in_motion_node_as_the_sweep_does():
-    assert epic_cap.IN_MOTION_NODE in groom_readiness.EPIC_QUERY
-    assert "issue(id: $id)" in groom_readiness.EPIC_QUERY
-    assert groom_readiness.EPIC_QUERY.count("issue(") == 1
+def test_the_epic_read_carries_in_motion_node_as_the_sweep_does(monkeypatch):
+    """Since DRE-9558 the epic read is `door_reads.children` and
+    `door_reads.cards`, rebuilt into `epic_cap.IN_MOTION_NODE`'s fields: the
+    epic's own, and each child's identifier, title, lane, labels and
+    one-wide children probe."""
+    asked = []
+
+    def children(identifier, **kw):
+        asked.append(("children", identifier, kw.get("scope"), kw.get("include_archived")))
+        return [{**_child("DRE-61", "Todo", labels=("agent:engineer",)),
+                 "children": {"nodes": [{"id": "a"}, {"id": "b"}]}, "createdAt": _day(2),
+                 "description": "x", "parent": {"identifier": "DRE-60"}}]
+
+    def cards(ids, **kw):
+        asked.append(("cards", list(ids), kw.get("max_age")))
+        return [{**_epic("DRE-60", []), "description": "x", "labels": {"nodes": []}}]
+    monkeypatch.setattr(groom_readiness.door_reads, "children", children)
+    monkeypatch.setattr(groom_readiness.door_reads, "cards", cards)
+    got = groom_readiness.read_epics(None, {"DRE-60": _light("DRE-60", "In Progress",
+                                                             child=True)})
+    assert asked == [("children", "DRE-60", "repo", False),
+                     ("cards", ["DRE-60"], groom_readiness.bureau_read.BOARD_MAX_AGE)]
+    assert got == {"DRE-60": _epic("DRE-60", [{
+        **_child("DRE-61", "Todo", labels=("agent:engineer",)),
+        "children": {"nodes": [{"id": "a"}]}}])}
+    for field in ("identifier", "title", "priority", "createdAt", "state"):
+        assert field in epic_cap.IN_MOTION_NODE
+        assert field in groom_readiness.EPIC_FIELDS
 
 
 # --------------------------------------------------------------------------
