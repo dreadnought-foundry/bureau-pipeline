@@ -267,6 +267,14 @@ class Console:
             yield self
 
 
+@pytest.fixture(autouse=True)
+def _no_credentials(monkeypatch):
+    """No credential value set by an earlier suite reaches these tests: the
+    scrubber would read a one-letter value as a token in every line."""
+    for name in machine_steps.SECRETS:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def world(tmp_path):
     board, shell, console = Board(), Shell(), Console()

@@ -1128,6 +1128,52 @@ first line is read, so a receipt quoted mid-line or further down restarts
 nothing. The module imports no Linear and no GitHub code; the medic and sweep
 cards of the epic read the comments and post the body. The console learned the tag first (DRE-9485).
 
+## The row that records a machine step applied after merge — `🧾 machine-step` (DRE-9783)
+
+| Field | Value |
+| -- | -- |
+| tag | `machine-step` |
+| act name | `machine-step` |
+| kind · state · next actor | `recovery` · `unchanged` · `operator` |
+| discharges | nothing |
+| cadence | `null` — the receipt ends its file's work in the run that applied the rows; a file the run did not reach, or held, stays pending for the next run, and a close that waits is tried again off `pending`'s `closes` |
+| emitted by | `scripts/machine_steps.py`, at the `pipeline_act.receipt("machine-step", …)` call in `_post` |
+
+A machine step a card owes after its merge is written as a rows file,
+`.github/bureau/machine-steps/DRE-<n>-<slug>.json`, in the card's own pull
+request (epic DRE-9716; first built as DRE-9721). After merge
+`machine_steps.py apply` re-checks each row, runs its commands through
+`operator_do.run` with the `machine-step:` tag, and posts one receipt per
+file:
+
+    🧾 machine-step: <path> @ <commit sha>
+    step: <step>
+    command: `<command line>`
+    exit: <n>
+    output:
+    …
+    close: <rule> | close: none named — … | failed: … | continues: after <time> — <what stays>
+
+— the lines `operator_decide.do_receipt_text` composes below its head. A card
+closed before its rows were committed gets `skipped — the card was <state>
+before the rows were committed; nothing ran`. A `Done` card whose lane history
+still shows no move into Done 24 hours (`HISTORY_WAIT`) after its rows were
+committed gets `skipped — the card is Done and its lane history showed no move
+into Done by <T>; nothing ran, and the step is still owed: a new rows file in a
+new pull request runs it`. A row the check refuses gets its `refused: <reason>`
+lines. None of the three runs anything. A close the receipt names that can
+never land gets one more comment, `🧾 machine-step: <path> @ <sha> — close
+failed`.
+
+**The receipt key is live**: `pending` lists a rows file only while its card
+carries no pipeline-authored comment whose first line opens `🧾 machine-step:
+<path> `, so the receipt is what keeps a step from running twice, and a receipt
+ending `close: <rule>` with no close-failure comment or lane-guard return after
+it is a close still owed. The close itself is `operator_agent_apply.close_by_rule`,
+the same one `do-close` makes (DRE-9782).
+
+The console learned this act first (DRE-9781), as for every row.
+
 ## Why this exists
 
 The console has always checked this. Its
