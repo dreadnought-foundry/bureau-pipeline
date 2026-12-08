@@ -110,18 +110,6 @@
       "card": "DRE-9551"
     },
     {
-      "caller": "epic_cap.read_epic",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
-      "caller": "epic_todo_gate.lane_before_todo",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_context.read_closed_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, with when each card closed, which DRE-9258 does not add.",
@@ -344,12 +332,6 @@
       "card": null
     },
     {
-      "caller": "mid_epic.read_epic",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
       "caller": "name_roster._linear_users",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's users are not cards.",
@@ -558,12 +540,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token — no workflow step runs `rereview_watch.py check`, the one command that calls it.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "rereview_watch._state_history",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
-      "card": null
     },
     {
       "caller": "shadow_replay.linear_critic_comments",

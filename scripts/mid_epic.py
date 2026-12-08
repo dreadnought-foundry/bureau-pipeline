@@ -723,22 +723,21 @@ def unrecorded_additions(children, green_lit_at, recorded_ids) -> list[str]:
 
 # The comment count the 1,800 cap warning is computed from (DRE-3343) is read
 # by `linear_ops.comment_count()`, by the epic's identifier (DRE-9310): the
-# read door and its Linear copy match cards by identifier, so the UUID this
-# query selects is no longer what the count is read by. The count itself is
-# NOT a field on this query: Linear's `CommentConnection` has no `totalCount`
-# — proved against the live API, see `linear_ops`.
+# read door and its Linear copy match cards by identifier. The count itself is
+# NOT a field of `read_epic`'s record: Linear's `CommentConnection` has no
+# `totalCount` — proved against the live API, see `linear_ops`.
 #
-# `history(first: 50)` is the fifty NEWEST entries (DRE-5900): Linear's
-# `last: n` is the n OLDEST (DRE-5034, tests/fixtures/dre-5034-history-
+# The green light is read off the epic's NEWEST lane moves (DRE-5900): Linear's
+# `last: n` is the n OLDEST entries (DRE-5034, tests/fixtures/dre-5034-history-
 # 2026-09-29.json), and an epic past fifty entries — DRE-3624 — had its newest
 # green light outside that read, so every card planned between its first and
 # its latest green light read as added after it. `green_light_from` takes the
-# max of what it is given, so only coverage matters, never order.
-_EPIC_QUERY = """query($id: String!) { issue(id: $id) {
-     id identifier description state { name }
-     children(first: 250) { nodes { identifier createdAt state { name } } }
-     history(first: 50) { nodes { createdAt toState { name } } }
-   } }"""
+# max of what it is given, so only coverage matters, never order — and a door
+# answer that holds fewer moves than the epic made still holds its newest.
+
+#: How many of the epic's newest lane moves `read_epic` reads: the
+#: `history(first: 50)` its one Linear read selected until DRE-9557.
+EPIC_HISTORY = 50
 
 #: A child in one of these lanes has nothing left to build. The growth
 #: question counts the cards that are not (DRE-6501); `epic_cap` and
@@ -748,11 +747,39 @@ CLOSED_STATES = ("Done", "Canceled", "Duplicate")
 
 
 def read_epic(linear_ops, epic: str) -> dict:
-    """The epic as Linear has it: body, lane, children (with creation times
-    and lanes) and the state history the green light is read out of. One read
-    per epic."""
-    data = linear_ops.gql(_EPIC_QUERY, {"id": epic})
-    return (data or {}).get("issue") or {}
+    """The epic's id, identifier, body and lane, its children (identifiers,
+    creation times and lanes) and its newest `EPIC_HISTORY` lane moves, newest
+    first, which the green light is read out of — `{}` when no card answers.
+
+    Three reads through `door_reads` (DRE-9557), each falling back to Linear
+    only through its `door_reads.linear_*` copy, named by its `read-fallback:`
+    line, which reads through the `linear_ops` handed in: the epic's own
+    fields (`door_reads.cards`), its children (`door_reads.children`, at repo
+    scope, archived children left out as Linear's `children { … }` leaves
+    them) and its lane moves (`door_reads.lane_history`, at repo scope). A
+    `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear is not
+    asked: `last_green_light` abstains on it as on any unreadable history."""
+    # Imported here, not at the top: `linear_ops` imports this module, and
+    # `door_reads` imports `linear_ops`.
+    import bureau_read  # noqa: PLC0415
+    import door_reads  # noqa: PLC0415
+
+    max_age = bureau_read.CHILDREN_MAX_AGE
+    found = door_reads.cards([epic], max_age=max_age, comments=1, lops=linear_ops)
+    if not found:
+        return {}
+    card = found[0]
+    children = door_reads.children(epic, max_age=max_age, scope="repo",
+                                   include_archived=False, lops=linear_ops)
+    (moves,) = door_reads.lane_history([epic], max_age=max_age, first=EPIC_HISTORY,
+                                       scope="repo", lops=linear_ops)
+    return {
+        **{key: card.get(key) for key in ("id", "identifier", "description", "state")},
+        "children": {"nodes": [{key: child.get(key) for key in
+                                ("identifier", "createdAt", "state")} for child in children]},
+        "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
+                              for m in ((moves or {}).get("history") or {}).get("nodes") or []]},
+    }
 
 
 def green_light_from(history_nodes) -> str | None:
