@@ -477,7 +477,8 @@ mints (see `models.yaml` below).
   text sits between `<untrusted-text id="<ID>" source="<SOURCE>">` and
   `</untrusted-text id="<ID>">`, the ID one per job, and a card line opening
   with that shape is defanged. `python3 scripts/untrusted_tags.py check
-  [--log] FILE...` says whether every fence in a rendered prompt is tagged.
+  [--log] FILE...` says whether every fence in a rendered prompt is tagged,
+  and exits 2 when it read no prompt at all — nothing read is never a pass.
   It ships off: a later card of the epic sets the date, once the effort levels
   have settled, so the pass rate before and after the tags is read at one
   effort (agent-bureau's ADR `adr-prompting-opus-5-5-and-fable-5-2.md`, D5).

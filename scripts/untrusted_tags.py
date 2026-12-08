@@ -59,10 +59,13 @@ The check
 mismatched=<n> stray=<n> mixed=<n> ids=<comma-separated IDs, or none>
 
 and exits 0 when untagged, mismatched, stray and mixed are all 0, 1 otherwise,
-2 when a file cannot be read. Each FILE is one prompt; with `--log` each FILE
-is `gh run view --log` output and every Claude Code action prompt echo in it
-(`Context prompt:` up to `Running Claude with prompt from file:`, the echo
-`effort_sweep_census.py` describes) is one prompt. Stdlib only.
+2 when a file cannot be read or when no prompt was read at all — a check that
+read nothing never ran, so `prompts=0` is never a pass. A prompt with no fence
+in it does pass. Each FILE is one prompt, and a file that is empty or only
+whitespace is none; with `--log` each FILE is `gh run view --log` output and
+every Claude Code action prompt echo in it (`Context prompt:` up to `Running
+Claude with prompt from file:`, the echo `effort_sweep_census.py` describes)
+is one prompt. Stdlib only.
 """
 
 from __future__ import annotations
@@ -323,6 +326,9 @@ def _check_one(text: str, counts: Counts) -> None:
             i += 1
             continue
         j = i + 1
+        # A fence whose END line is missing runs to the end of the prompt and
+        # swallows any later BEGIN, so the counts understate — but it is
+        # untagged, so the exit is still 1, never a false pass.
         while j < len(lines) and lines[j] != end:
             j += 1
         fences.append((i, j if j < len(lines) else None))
@@ -509,9 +515,16 @@ def main(argv: list[str]) -> int:
             print(f"untrusted-tags: cannot read {name}: {exc}", file=sys.stderr)
             unreadable = True
             continue
-        prompts.extend(prompts_from_log(text) if log else [text])
+        if log:
+            prompts.extend(prompts_from_log(text))
+        elif text.strip():
+            prompts.append(text)
     counts = check_prompts(prompts)
     print(counts.line())
+    if not prompts:
+        # A check that read nothing never ran: unknown, never a pass.
+        print(f"untrusted-tags: no prompt was read from {' '.join(files)}", file=sys.stderr)
+        return 2
     if unreadable:
         return 2
     return 0 if counts.ok() else 1
