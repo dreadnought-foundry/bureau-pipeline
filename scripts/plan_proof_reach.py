@@ -27,16 +27,21 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
    `blocked_by` it — `FINDING_OPERATOR`.
 3. **Sandbox press sent to a person** (DRE-7779). A criterion on a person's row
    (`waiting for the operator's press:` or `needs the CEO's press:`) that names
-   a `SANDBOX_NAMES` project and a press on `SANDBOX_PRESSES`, on a PROOF whose
+   a declared sandbox and a press on `SANDBOX_PRESSES`, on a PROOF whose
    reach caller the `console-sandbox-press` reading is held for —
    `FINDING_SANDBOX_PRESS`. Since DRE-7772 that press is the proof run's own
    `Sandbox press:` step, made as the console proof-reader, and a proof left
    waiting on a person for it waits for nothing (DRE-7711 waited from
    2026-10-19). A sandbox press not on the list (a project's Builders, DRE-6638)
    and one on a PROOF for a repo that holds no proof-reader are not this rule's;
-   on the operator's row they are the next rule's. `SANDBOX_PRESSES` copies
-   `standards/card-quality.md`'s list, in order, and lives here because the
-   declaration refuses a reading field it does not know.
+   on the operator's row they are the next rule's. A declared sandbox is
+   named by one of `SANDBOX_NAMES` or by a slug `SANDBOX_SLUG` matches, one
+   ending `-sandbox` (DRE-9835); the declarations themselves are agent-bureau's
+   and this check reads none of them. A sandbox whose slug does not end
+   `-sandbox` is matched only by the phrases `the sandbox project` and `the
+   sandbox`. `SANDBOX_PRESSES` copies `standards/card-quality.md`'s list, in
+   order, and lives here because the declaration refuses a reading field it
+   does not know.
 4. **The operator's press** (DRE-7950). Any other criterion on the operator's
    row (`PERSON_ROWS[0]`, any case, any repo) — `FINDING_PERSON_PRESS`. A press
    only a person can make after merge, a machine update or a night-window
@@ -50,9 +55,10 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
    block (`proof_stage.block`, DRE-9733) is checked by
    `proof_stage.check_card` — imported, never copied — over the card's title
    and description, `config/repo-map.json` and the slug of its own `repo:`
-   label, with `main` read as `proof_stage.PLAN_TIME_SHA`, so the check makes
-   no network read — `FINDING_PROOF_STAGE`, once per refusal. A PROOF with no
-   block, and a card that is not a PROOF, adds nothing.
+   label, with `main` read as `proof_stage.PLAN_TIME_SHA` and no sandbox, so
+   the check makes no network read and every op names one and the same
+   repository of the map (DRE-9835) — `FINDING_PROOF_STAGE`, once per refusal.
+   A PROOF with no block, and a card that is not a PROOF, adds nothing.
 
 ## Whose reach a PROOF is read for
 
@@ -156,10 +162,19 @@ FINDING_PROOF_STAGE = "{proof}: proof-stage block — {refusal}"
 #: console proof-reader.
 SANDBOX_READING = "console-sandbox-press"
 
-#: The sandbox project, by every name a criterion writes it with. `Agent Bureau
-#: Sandbox` is its display name (DRE-7439).
+#: A declared sandbox (DRE-9835), by the names a criterion writes it with:
+#: agent-bureau's sandbox by its slug and its display name, `Agent Bureau
+#: Sandbox` (DRE-7439), and any declared sandbox by the phrases `the sandbox
+#: project` and `the sandbox`. A declared sandbox whose slug ends `-sandbox`
+#: is matched by its slug too, through `SANDBOX_SLUG`; one whose slug does not
+#: is matched only by those two phrases.
 SANDBOX_NAMES = ("agent-bureau-demo", "Agent Bureau Sandbox", "the sandbox project",
                  "the sandbox")
+
+#: A declared sandbox's slug: a whole word of letters, digits and hyphens
+#: ending `-sandbox`, with an optional `-<digits>` after it
+#: (`proof-trial-sandbox`, `onboard-sandbox-6`).
+SANDBOX_SLUG = r"(?<![\w-])[a-z0-9][a-z0-9-]*-sandbox(?:-\d+)?(?![\w-])"
 
 #: The sandbox presses, the copy of `standards/card-quality.md`'s one list
 #: (DRE-7772), in its order: each console operation, and the press in plain
@@ -340,8 +355,9 @@ def _operator_lines(proof: dict, criterion: str, operators: list[dict]) -> list[
 
 
 def _sandbox_name(criterion: str) -> bool:
-    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", criterion,
-                         re.IGNORECASE) for name in SANDBOX_NAMES)
+    return (any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", criterion,
+                          re.IGNORECASE) for name in SANDBOX_NAMES)
+            or re.search(SANDBOX_SLUG, criterion, re.IGNORECASE) is not None)
 
 
 def sandbox_presses(criterion: str) -> list[str]:
