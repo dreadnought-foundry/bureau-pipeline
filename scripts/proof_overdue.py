@@ -624,6 +624,35 @@ def _lanes(nodes) -> dict:
     return {n.get("identifier"): (n.get("state") or {}).get("name") for n in nodes}
 
 
+#: The named cards' lanes, by number, `%d` to a request: what
+#: `_linear_named_lanes` asks Linear itself for.
+NAMED_LANES_QUERY = """query($numbers: [Float!]) { issues(first: %d, filter: {
+             team: {key: {eq: "DRE"}}, number: {in: $numbers}}) {
+             nodes { identifier state { name } } } }"""
+_CARD_NUMBER = re.compile(r"^DRE-(\d+)$")
+
+
+def _linear_named_lanes(identifiers) -> dict:
+    """identifier → lane name for each named card, read from Linear by name,
+    a request per `proof_dispatch.LANE_RELATIONS_CARDS` cards as
+    `LinearReads.states` reads them. `DoorReads.states` reads here only the
+    cards the read door answered `not-found` — a card of another repository,
+    which the door answers only at this repo's scope (DRE-9916). A card
+    Linear does not answer is absent, and a failed read raises."""
+    numbers = {}
+    for identifier in identifiers:
+        match = _CARD_NUMBER.match(str(identifier).strip().upper())
+        if match:
+            numbers.setdefault(match.group(0), int(match.group(1)))
+    step, got = _dispatch().LANE_RELATIONS_CARDS, {}
+    asked = list(numbers.values())
+    for start in range(0, len(asked), step):
+        data = linear_ops.gql(NAMED_LANES_QUERY % step, {"numbers": asked[start:start + step]})
+        got.update(_lanes(n for n in ((data or {}).get("issues") or {}).get("nodes") or ()
+                          if n.get("identifier")))
+    return got
+
+
 class DoorReads(LinearReads):
     """`LinearReads`, asked of the read door first in `BUREAU_READ=on`
     (DRE-8909). In `off` and `shadow` every read is `LinearReads`' own.
@@ -643,7 +672,9 @@ class DoorReads(LinearReads):
     not read. The lanes `states` reads are the one read that names cards
     beyond the door cards: ONE list read (`proof-overdue-states`), asked again
     card by card on `not-found` when the list holds 2 to
-    `STATES_ONE_BY_ONE_MAX` cards (`proof-overdue-state`). The door's node
+    `STATES_ONE_BY_ONE_MAX` cards (`proof-overdue-state`), each card it
+    answers `not-found` read by name (`_linear_named_lanes`), and none the
+    proofs board read already holds named again. The door's node
     carries no lane history and no epic's children: `_lane_entry` reads the
     card's lane moves off the door's `lane-history` read and `_epic_children`
     the epic's children off its `children` read (DRE-9556), each at repo
@@ -661,6 +692,8 @@ class DoorReads(LinearReads):
         self._nodes: dict = {}
         self._held: dict = {}
         self._viewer: str | None = None
+        #: identifier → lane for every card the FRESH proofs board read held.
+        self._board_lanes: dict = {}
         #: The `linear-hold` the batch read answered, raised for every door card.
         self._batch_held: bureau_read.ReadUnknown | None = None
 
@@ -710,6 +743,7 @@ class DoorReads(LinearReads):
                 and (n.get("title") or "").startswith(PROOF_TITLE)
                 and label in (name.lower() for name in _labels(n))]
         self.door_cards = list(dict.fromkeys(door))
+        self._board_lanes = {i: lane for i, lane in _lanes(read.nodes).items() if i and lane}
         return list(dict.fromkeys(self.door_cards + self._linear_lane_proofs(slug)))
 
     def _linear_lane_proofs(self, slug: str) -> list:
@@ -767,29 +801,46 @@ class DoorReads(LinearReads):
 
     def states(self, identifiers: list) -> dict:
         """Each named card's lane, off ONE door read of the list
-        (`proof-overdue-states`). The door answers a whole list `not-found`
-        when it does not hold one id on it — a card in another repo it never
-        answers at `scope=repo` — and the door stays in use, so a list of 2
-        to `STATES_ONE_BY_ONE_MAX` cards is then asked again card by card
-        (`proof-overdue-state`, DRE-9769), and only the cards the door does not hold are read from
-        Linear, in one `LinearReads.states` call. A one-card ask with any
-        other reason stops the asking: that card and every card not yet
-        asked go to Linear. Any other reason on the list, a list of one card,
-        or a list longer than `STATES_ONE_BY_ONE_MAX` reads it all from
-        Linear in one request."""
+        (`proof-overdue-states`). A card whose lane the proofs board read
+        (`proofs`) already holds takes that lane and is not named again. The
+        door answers a whole list `not-found` when it does not hold one id
+        on it — a card in another repo it never answers at `scope=repo` —
+        and the door stays in use, so a list of 2 to `STATES_ONE_BY_ONE_MAX`
+        cards is then asked again card by card (`proof-overdue-state`,
+        DRE-9769). Each card the door answers `not-found` — a list of one
+        card included — is read by name, in one `_linear_named_lanes` call,
+        and never through the door's Linear copy (DRE-9916). A one-card ask
+        with any other reason stops the asking: that card and every card not
+        yet asked go to Linear through `LinearReads.states`. Any other reason
+        on the list, or a list longer than `STATES_ONE_BY_ONE_MAX` answered
+        `not-found`, reads it all through `LinearReads.states` in one
+        request."""
         if not self._on() or not identifiers:
             return super().states(identifiers)
+        got = {i: self._board_lanes[i] for i in identifiers if i in self._board_lanes}
+        asked = [i for i in identifiers if i not in got]
+        if not asked:
+            return got
         try:
-            read = self._asked("proof-overdue-states", bureau_read.cards, list(identifiers),
+            read = self._asked("proof-overdue-states", bureau_read.cards, asked,
                                relations=False)
         except bureau_read.ReadUnknown as error:
-            if error.reason != NOT_FOUND or not 2 <= len(identifiers) <= STATES_ONE_BY_ONE_MAX:
-                return super().states(identifiers)
-            return self._states_one_by_one(list(identifiers))
-        return _lanes(read.nodes)
+            reason = error.reason
+        else:
+            got.update(_lanes(read.nodes))
+            return got
+        # Read after the handler, as `_states_one_by_one` reads: a `not-found`
+        # is never a skip, and the client has named it already.
+        if reason != NOT_FOUND or len(asked) > STATES_ONE_BY_ONE_MAX:
+            got.update(super().states(asked))
+        elif len(asked) == 1:
+            got.update(_linear_named_lanes(asked))
+        else:
+            got.update(self._states_one_by_one(asked))
+        return got
 
     def _states_one_by_one(self, identifiers: list) -> dict:
-        got, linear = {}, []
+        got, named, linear = {}, [], []
         for at, identifier in enumerate(identifiers):
             try:
                 read = self._asked("proof-overdue-state", bureau_read.cards, [identifier],
@@ -798,9 +849,11 @@ class DoorReads(LinearReads):
                 if error.reason != NOT_FOUND:
                     linear.extend(identifiers[at:])
                     break
-                linear.append(identifier)
+                named.append(identifier)
             else:
                 got.update(_lanes(read.nodes))
+        if named:
+            got.update(_linear_named_lanes(named))
         if linear:
             got.update(super().states(linear))
         return got
