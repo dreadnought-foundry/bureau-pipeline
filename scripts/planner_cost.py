@@ -127,7 +127,14 @@ def _wrote(entry: dict, model: str) -> bool:
 
 
 def answered(entry: dict, given: str, fallback: str) -> list[str]:
-    """The models that answered one planner step, read off its result entry."""
+    """The models that answered one planner step, read off its result entry.
+
+    Only the two rungs the step was given are read directly, and only for
+    whether they wrote output. Anything else goes through the one seam that
+    knows which `modelUsage` entry answered — `planner_capacity.answered`,
+    which narrows to the entries that wrote and asks
+    `planning_classify.answered_model` (DRE-3083) — so the "first model billed"
+    is never re-derived here."""
     picked = []
     for model in (given, fallback):
         if model and model not in picked and _wrote(entry, model):
