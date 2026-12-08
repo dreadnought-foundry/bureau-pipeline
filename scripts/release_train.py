@@ -1831,8 +1831,9 @@ def fetch_sandbox(sandbox: str, token: str | None = None) -> Sandbox:
             f"repos/{sandbox}/actions/runs?head_sha={sha}&per_page=100",
             token).get("workflow_runs")
     except Exception as err:  # noqa: BLE001 — a report never fails a run
+        # `gh` may say several lines; the sandbox line is ONE.
         return Sandbox(sandbox, "unknown", sha,
-                       str(err) or type(err).__name__)
+                       " ".join(str(err).split()) or type(err).__name__)
     state, detail = read_sandbox(runs)
     return Sandbox(sandbox, state, sha, detail)
 
