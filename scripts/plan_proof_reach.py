@@ -18,7 +18,7 @@ So every reading is STRUCTURAL, in the seam's shape (`plan_seam.py`,
 appended to the structural file the gate forwards into the result, so the round
 is a `SEND_BACK` naming the criterion whatever the model wrote.
 
-## The four rules, each a fixed sentence
+## The five rules, each a fixed sentence
 
 1. **Reach.** `proof_reach.out_of_reach` names a reading the run cannot make —
    `FINDING_REACH`, once per reading named.
@@ -40,10 +40,19 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
 4. **The operator's press** (DRE-7950). Any other criterion on the operator's
    row (`PERSON_ROWS[0]`, any case, any repo) — `FINDING_PERSON_PRESS`. A press
    only a person can make after merge, a machine update or a night-window
-   apply, is its own OPERATOR card the PROOF is blocked by, and the criterion
-   reads that card's result (DRE-7917 for DRE-7919); a proof row left waiting
-   on the press parks the record on the operator. The CEO's row is a business
-   decision of his and is not this rule's.
+   apply, is written where `standards/card-quality.md` sends a step for a
+   person (DRE-9734) — a machine-step row, a `proof-stage` block on this PROOF,
+   or a card with a kept act's, the CEO's sign-in's or a production step's
+   declared line — and the criterion reads its result; a proof row left
+   waiting on the press parks the record on the operator. The CEO's row is a
+   business decision of his and is not this rule's.
+5. **The proof-stage block** (DRE-9734). A PROOF carrying a `proof-stage`
+   block (`proof_stage.block`, DRE-9733) is checked by
+   `proof_stage.check_card` — imported, never copied — over the card's title
+   and description, `config/repo-map.json` and the slug of its own `repo:`
+   label, with `main` read as `proof_stage.PLAN_TIME_SHA`, so the check makes
+   no network read — `FINDING_PROOF_STAGE`, once per refusal. A PROOF with no
+   block, and a card that is not a PROOF, adds nothing.
 
 ## Whose reach a PROOF is read for
 
@@ -63,7 +72,8 @@ the hold label or the `operator-step` mark, or routed `OPERATOR` by the routing
 vocabulary's own reads — `routing_verdict.label_verdict` on its labels,
 `routing_verdict.title_verdict` on its title. The PROOF exclusion is the point:
 every proof card wears the labels that route `OPERATOR`, so without it a proof
-card is its own operator card, and every other open proof is one too.
+card would count as an operator card of itself, and every other open proof as
+one too.
 
 The match reads the operator card's TITLE, never its body: a title names the
 one thing the step sets, and a body quotes half the pipeline's tags. A title
@@ -107,6 +117,7 @@ import plan_seam  # noqa: E402
 import proof_and_demo  # noqa: E402
 import proof_reach  # noqa: E402
 import proof_record  # noqa: E402
+import proof_stage  # noqa: E402
 import routing_verdict  # noqa: E402
 
 #: The reach finding, one per reading named. `tests/test_plan_proof_reach.py`
@@ -130,10 +141,16 @@ FINDING_SANDBOX_PRESS = ("{proof}: criterion “{criterion}” sends a press on 
 #: The operator's-press finding, one per criterion that waits on the
 #: operator's press and is not already a sandbox finding (DRE-7950).
 FINDING_PERSON_PRESS = ("{proof}: criterion “{criterion}” waits on the operator's "
-                        "press, a step only a person can make after merge — file "
-                        "that press as an OPERATOR card this PROOF is blocked by, "
-                        "and write the criterion as the reading of that card's "
-                        "result.")
+                        "press, a step only a person can make after merge — write "
+                        "that step where standards/card-quality.md sends it (a "
+                        "machine-step row, a proof-stage block on this PROOF, or a "
+                        "card with a kept act's, the CEO's sign-in's or a production "
+                        "step's declared line), and write the criterion as the "
+                        "reading of its result.")
+
+#: The proof-stage finding, one per refusal `proof_stage.check_card` gives a
+#: PROOF's `proof-stage` block (DRE-9734).
+FINDING_PROOF_STAGE = "{proof}: proof-stage block — {refusal}"
 
 #: The reading whose `held_for` names the repos whose proof run holds the
 #: console proof-reader.
@@ -393,6 +410,33 @@ def _person_press_lines(proof: dict, criterion: str) -> list[str]:
         proof=proof["identifier"], criterion=proof_record._cut(criterion, CUT)))]
 
 
+def _card_repo(proof: dict, repo_map: dict):
+    """The slug of the PROOF's one `repo:` label the map holds, or None."""
+    slugs = [l[len(plan_critic._REPO_LABEL):].strip() for l in _labels(proof)
+             if l.startswith(plan_critic._REPO_LABEL)]
+    held = [s for s in slugs if s in repo_map]
+    return held[0] if len(held) == 1 else None
+
+
+def _stage_lines(proof: dict, repo_map: dict) -> list[str]:
+    """One `FINDING_PROOF_STAGE` line per refusal of the PROOF's block."""
+    text = f"{proof.get('title') or ''}\n{proof.get('body') or ''}"
+    try:
+        if proof_stage.block(text) is None:
+            return []
+    except ValueError:
+        pass  # a malformed block: check_card gives the refusal
+    slugs = {k: v for k, v in repo_map.items()
+             if isinstance(v, str) and not str(k).startswith("_")}
+    try:
+        refusals = proof_stage.check_card(text, slugs, _card_repo(proof, slugs),
+                                          proof_stage.PLAN_TIME_SHA)
+    except Exception as exc:  # noqa: BLE001 — an unchecked block is never a pass
+        refusals = [f"the block could not be checked ({exc!r})"]
+    return [_one_line(FINDING_PROOF_STAGE.format(proof=proof["identifier"], refusal=r))
+            for r in refusals]
+
+
 def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
              caller_slug=None, local=None, acts=None, routing=None) -> Reading:
     """Every finding over the epic's PROOF children, in record order.
@@ -404,7 +448,8 @@ def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
     repo map does not carry cannot be read for reach, so the reach and sandbox
     rules are skipped for a PROOF read for it and the operator's-press and
     operator rules still run — the CLI says so on stderr. A criterion the
-    sandbox rule refuses is not refused again as the operator's press.
+    sandbox rule refuses is not refused again as the operator's press. Every
+    PROOF's `proof-stage` block is checked last, after its criteria.
     """
     records = plan_seam.join(cards, details)
     doc = proof_reach.load() if doc is None else doc
@@ -432,6 +477,7 @@ def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
             pressed = _sandbox_lines(proof, criterion) if sandbox else []
             lines += pressed or _person_press_lines(proof, criterion)
             lines += _operator_lines(proof, criterion, operators)
+        lines += _stage_lines(proof, repo_map)
     return Reading(lines, read, len(proofs))
 
 

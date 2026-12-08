@@ -25,11 +25,15 @@ criterion whose verb is *observed*, *watched* or *seen in production*, or that
 names a run id, a deploy, a live account or a tag move that does not exist yet,
 can only be met after the change is merged — and a criterion that requires the
 merge **cannot gate the merge**. That is a card defect readable here, so send it
-back to be written as two cards: the build card keeps what a reviewer can check
-against the diff, and the observation becomes a follow-up carrying `needs-human`
-and `no-code`, blocked by the build card
-(`standards/card-quality.md`). The same question applies on the one-off route
-below, which reads cards through this same standard.
+back with the build card keeping what a reviewer can check against the diff. On
+an epic, the send-back asks for the observation as a criterion on the epic's
+`PROOF:` card, which the proof run observes after the release: inside an epic
+it is never filed as a `needs-human` card, and the person-card check below
+refuses one. On the one-off route below, which reads cards through this same
+standard and has no PROOF card, the send-back asks for two cards, and for a
+one-off card only the observation becomes a follow-up carrying `needs-human`
+and `no-code`, blocked by the build card (`standards/card-quality.md`, the
+DRE-3075 section).
 
 DRE-3075 was filed with two such criteria and every agent downstream then
 behaved correctly: the build agent met the one provable criterion and said "not
@@ -82,7 +86,8 @@ sentence each:
     {proof}: criterion “{criterion}” asks for a reading the proof run cannot make — {what} ({why}); write it as what the run can observe, or drop it.
     {proof}: criterion “{criterion}” reads the result of operator step {operator} (“{title}”) and is not blocked by it — add the blockedBy relation, or reword the criterion.
     {proof}: criterion “{criterion}” sends a press on the sandbox project to a person — write it as a `Sandbox press:` step the proof run makes as the console proof-reader, or drop it.
-    {proof}: criterion “{criterion}” waits on the operator's press, a step only a person can make after merge — file that press as an OPERATOR card this PROOF is blocked by, and write the criterion as the reading of that card's result.
+    {proof}: criterion “{criterion}” waits on the operator's press, a step only a person can make after merge — write that step where standards/card-quality.md sends it (a machine-step row, a proof-stage block on this PROOF, or a card with a kept act's, the CEO's sign-in's or a production step's declared line), and write the criterion as the reading of its result.
+    {proof}: proof-stage block — {refusal}
 
 The re-plan answers the first by rewriting the criterion as what the run can
 observe, and the second with the formal `blockedBy` relation. The third
@@ -92,16 +97,46 @@ whose repo holds the console proof-reader: since DRE-7772 that press is the
 proof run's own `Sandbox press:` step, so the re-plan writes it as one. The
 fourth (DRE-7950) is every other `waiting for the operator's press:` row, on a
 PROOF for any repo. A press only a person can make after merge — a machine
-update, a night-window apply — is its own OPERATOR card the PROOF is blocked
-by, and the criterion reads that card's result (DRE-7917 is that card for
-DRE-7919); a proof row waiting on the press is how proof records came to park
-on the operator. A criterion the third refuses is not refused again by the
-fourth, and a `needs the CEO's press:` row — a business decision of his — is
-not the fourth's. Each
+update, a night-window apply — is a step the re-plan writes where the
+standard's rule sends it: a machine-step row, a `proof-stage` block on the
+PROOF, or a card carrying a kept act's, the CEO's sign-in's or a production
+step's declared line, and never as an operator card standing in front of the
+PROOF (DRE-9734); the criterion reads that step's result. A proof row waiting
+on the press is how proof records came to park on the operator. A criterion
+the third refuses is not refused again by the fourth, and a `needs the CEO's
+press:` row — a business decision of his — is not the fourth's. The fifth
+reading, `FINDING_PROOF_STAGE` (DRE-9734), is one line per refusal DRE-9733's
+`proof_stage.check_card` gives a PROOF's `proof-stage` block, checked with
+`main` read as `PLAN_TIME_SHA`, so a broken block goes back before anything is
+built. Each
 PROOF is read for the reach of its own `repo:` label when it carries exactly
 one the repo map holds, and otherwise for the plan's caller, because a proof
 run runs in the repo its card is labeled for. On the review route the same
 check appends to the mechanical note only, as input.
+
+**A card for a person is a send-back at this critic too, unless it is a kept
+act, the CEO's own sign-in or a step that acts on production** (DRE-9734). The
+CEO decided on 2026-11-14 that a plan writes no other card for a person, and
+`standards/card-quality.md` states the rule once, under "A plan writes no card
+for a person except a kept act, the CEO's own sign-in or a step that acts on
+production (DRE-9734)." The reader is `scripts/plan_ceo_steps.py`, which reads
+every open child of the epic in the same step as the `ceo-step:` check: a
+`needs-human` or operator card, a `PROOF:` card excepted, with none of the
+three declared lines, with a `**Kept act:**` id not in
+`config/operator-agent.json`'s `ceo_acts`, or naming a repository variable is
+one line in the structural file, and the epic's note carries a
+`Person cards:` line on every plan, `Person cards: none` when none is refused.
+The check has no exemption for the DRE-3075 observation card. The finding, and
+its three reasons:
+
+    person-card: {card} (“{title}”) is a card for a person — {why} — write the step where standards/card-quality.md sends it: a machine-step row, a proof-stage block on the PROOF, or a card with a kept act's, the CEO's sign-in's or a production step's declared line (`**Kept act:** <id>`, `**CEO sign-in:** <where>`, `**Acts on production:** <what and why>`); a business decision is a question to the CEO on the plan, never a card.
+    it carries none of the three declared lines
+    its `**Kept act:**` line names {act}, which is not one of the ceo_acts in config/operator-agent.json ({acts})
+    it sets or deletes a repository variable ({what}), and a repository variable is never a kept act — that step is a machine-step row
+
+An operator card whose step a machine could do gets this line and
+`scripts/plan_machine_steps.py`'s `machine-step:` line, on purpose: the first
+says why the card is refused, the second where the step goes.
 
 **The cost of leaving it to judgement was DRE-3164**: fifteen cards, two critics
 reading them across six rounds, and neither ever named the seam. What that

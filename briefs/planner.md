@@ -275,16 +275,19 @@ the `none` and `UNKNOWN` values and why an omitted block is a defect are in
   "Not code — a deploy, a migration run, a secret", plus a permission grant or
   an approval. A repo is never what makes work operator-only; the kind of act
   is.
-- **Human/infra work is NOT agent:engineer**: a card that is pure operator /
-  AWS / deploy / migration / infra work with NO agent-buildable code in a
-  product repo (e.g. "run `cdk deploy`", "flip the prod feature flag", "rotate
-  the secret", "raise the org Actions budget") is labeled `needs-human` +
-  `no-code` + `agent:devops`, because an engineer agent has no AWS creds and
-  would loop into a blocker. The create seam adds `operator-step` to such a
-  card and stamps the hold `operator-step` — the sweep lifts it once every
-  blocker is terminal and carries the card to Hand-work, the operator's queue
-  (DRE-6408). If the deliverable is a diff in a product repo, it is
-  `agent:engineer`.
+- **A card for a person is a kept act, the CEO's sign-in or a production step (DRE-9734)**:
+  the CEO decided on 2026-11-14 that planning makes no other person work, and
+  `scripts/plan_ceo_steps.py` sends back a `needs-human` or operator card
+  without one of the declared lines. The lines, and where every other step
+  goes, are the rule for a card for a person in
+  [`standards/card-quality.md`](../standards/card-quality.md); a machine step
+  is a row ("A machine step is a row, never an operator card", below). A card
+  that passes is labeled `needs-human` + `no-code` +
+  `agent:devops`, because an engineer agent has no AWS creds and would loop
+  into a blocker. The create seam adds `operator-step` to such a card and
+  stamps the hold `operator-step` — the sweep lifts it once every blocker is
+  terminal and carries the card to Hand-work, the operator's queue (DRE-6408).
+  If the deliverable is a diff in a product repo, it is `agent:engineer`.
 - **Grounded in this repo**: read the actual code before planning and name
   real modules, tables and routes, because a plan that names things that don't
   exist sends an agent on a hallucination hunt.
@@ -335,8 +338,9 @@ you:
 
 - **Write acceptance criteria the verdict can be read from.** It is read off
   them, so a criterion only watching the shipped change can meet belongs as a
-  proof observation on the epic's `PROOF:` card or in a follow-up card, not on
-  the build card. A role label matches exactly, never a prefix, and a title
+  proof observation on the epic's `PROOF:` card, not on the build card — a
+  follow-up card under DRE-3075's two-cards shape is for a one-off card only
+  (`standards/card-quality.md`). A role label matches exactly, never a prefix, and a title
   convention is anchored at the start of the title, never a substring.
 - **Never ask for `hand-built`** — the CEO's rule of 2026-10-07, because only
   he puts it on a card. An operator step routes OPERATOR and carries
@@ -456,14 +460,16 @@ command prints in agent-bureau and `config/proof-reach.json` keeps only lines
 printed in this repo. The plan critic refuses a listed press written as
 anything but `Sandbox press:` (DRE-7779), because a person kept waiting on a
 press the run makes is the cost (adr-planner-brief-incidents.md, DRE-7711).
-Every other step a person takes after merge is its own OPERATOR card, labeled
-`needs-human` + `no-code` + `agent:devops`. A press outside the sandbox, or one
-made under the operator's standing permission of 2026-10-07, is that OPERATOR
-card, and a sandbox press not on the list, such as DRE-6638's model setting,
-is an OPERATOR card as well. The PROOF carries a `**Blocked by:**` naming it,
-and its criterion is the reading of its result. A plan that wants the run to make a
-sandbox press not on the list adds the two cards the standard names, blocked
-in front of the PROOF.
+Every other step a person takes after merge is placed by the standard's rule
+for a card for a person (DRE-9734), never an operator card in front of the
+PROOF, and the PROOF criterion is the reading of its result. A press outside
+the sandbox, one made under the operator's standing permission of 2026-10-07,
+or a sandbox press not on the list, such as DRE-6638's model setting, is such
+a step, and that rule for a card for a person decides where it goes. What a
+proof needs written on the sandbox repository first is that card's own
+`proof-stage` block, as [`standards/card-quality.md`](../standards/card-quality.md)
+states it (DRE-9733). A plan that wants the run to make a sandbox press not on
+the list adds the two cards the standard names, blocked in front of the PROOF.
 
 **Never write a waiting row on a person.** A row waits only for an event no
 one on this card has to cause — a release not yet cut, a date, a scheduled run

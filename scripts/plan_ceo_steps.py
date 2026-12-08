@@ -33,32 +33,116 @@ When a paragraph opening `plan_held_repo.OPENER`, as `plan_held_repo.paragraphs`
 reads them, names the child's identifier as a whole token — `DRE-1234`, never
 the `DRE-1234` inside `DRE-12345`.
 
+## A card for a person (DRE-9734)
+
+The CEO decided on 2026-11-14 that a plan writes no card for a person except a
+kept act or his own sign-in (agent-bureau's
+`architecture/decisions/adr-no-person-work-from-planning.md`, DRE-9315). A
+**person-marked** child — open, not a PROOF title
+(`proof_and_demo.is_proof`), and either an operator card by
+`plan_proof_reach.is_operator_card` or labeled `needs-human` — is refused
+unless its description carries, on a line of its own outside fenced code, one
+of the three `DECLARED` lines:
+
+* `**Kept act:** <id>`, the id one of `config/operator-agent.json`'s
+  `ceo_acts`, read through `operator_rules.load_rules` (`kept_act_ids`) —
+  another id is refused, naming it (`UNKNOWN_ACT`);
+* `**CEO sign-in:** <where>`;
+* `**Acts on production:** <what, and why the sandbox cannot stage it>`.
+
+A person-marked card whose title or description, outside fenced code, sets,
+deletes, turns on or turns off a named repository variable (or runs `gh
+variable set` / `gh variable delete`) is refused whatever line it carries
+(`VARIABLE`): a variable is never a kept act. The check reads no reason the
+card was filed, so the DRE-3075 observation follow-up card has no exemption.
+
+Each refused card is one `person-card:` line (`PERSON_FINDING`) in the same
+structural file, so it is a send-back at the first critic, and the note gets
+one `Person cards:` line on every plan — `Person cards: none` when no card is
+refused. It is independent of the `ceo-step:` rule: a kept-act card that
+passes here is still named in a `Step that needs the CEO:` paragraph, and an
+operator card that is a machine step gets this line beside
+`plan_machine_steps`' `machine-step:` line, on purpose.
+
 CLI:
   findings --artifact F --detail-file D [--structural-file S] [--note-file N]
       `children-json` records on stdin, `children-detail` records in D — the
       two reads `plan_proof_reach.py findings` takes. Appends one `ceo-step:`
-      line per unnamed child to S (never truncates it), and one `CEO steps:`
-      line, with the findings under it, to N. Always exits 0.
+      line per unnamed child and one `person-card:` line per refused
+      person-marked child to S (never truncates it), and one `CEO steps:` line
+      and one `Person cards:` line, each with its findings under it, to N.
+      Always exits 0.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import dead_run  # noqa: E402
+import operator_rules  # noqa: E402
 import plan_critic  # noqa: E402
 import plan_held_repo  # noqa: E402
 import plan_proof_reach  # noqa: E402
 import plan_seam  # noqa: E402
+import proof_and_demo  # noqa: E402
 
 #: What each structural line opens with, so the epic's note says which check.
 FINDING_PREFIX = "ceo-step:"
 
 #: What the note line opens with.
 NOTE_PREFIX = "CEO steps:"
+
+#: What each person-card structural line opens with (DRE-9734).
+PERSON_PREFIX = "person-card:"
+
+#: What the person-card note line opens with.
+PERSON_NOTE_PREFIX = "Person cards:"
+
+#: The three declared lines, by their bold label.
+KEPT_ACT = "**Kept act:**"
+SIGN_IN = "**CEO sign-in:**"
+PRODUCTION = "**Acts on production:**"
+DECLARED = (KEPT_ACT, SIGN_IN, PRODUCTION)
+
+#: The finding, one per refused person-marked card. `standards/plan-critic.md`
+#: quotes it and each reason word for word.
+PERSON_FINDING = ("person-card: {card} (“{title}”) is a card for a person — {why} — "
+                  "write the step where standards/card-quality.md sends it: a "
+                  "machine-step row, a proof-stage block on the PROOF, or a card with a "
+                  "kept act's, the CEO's sign-in's or a production step's declared line "
+                  "(`**Kept act:** <id>`, `**CEO sign-in:** <where>`, `**Acts on "
+                  "production:** <what and why>`); a business decision is a question to "
+                  "the CEO on the plan, never a card.")
+NO_LINE = "it carries none of the three declared lines"
+UNKNOWN_ACT = ("its `**Kept act:**` line names {act}, which is not one of the ceo_acts "
+               "in config/operator-agent.json ({acts})")
+VARIABLE = ("it sets or deletes a repository variable ({what}), and a repository "
+            "variable is never a kept act — that step is a machine-step row")
+
+_LIST_MARK = r"(?:[-*+]\s+)?"
+_DECLARED_LINE = {
+    label: re.compile(rf"^\s*{_LIST_MARK}{re.escape(label)}[ \t]*(\S.*?)\s*$")
+    for label in DECLARED}
+_NAME = r"(?:`[A-Za-z_][\w-]*`|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b)"
+_VERB = (r"\b(?:set|sets|setting|unset|unsets|unsetting|delete|deletes|deleted|deleting|"
+         r"(?:turn|turns|turned|turning|switch|switches|switched|switching|flip|flips|"
+         r"flipped|flipping)\s+(?:on|off))\b")
+_REPO_VARIABLE = r"(?:repository|repo)\s+variable"
+#: A repository variable set, deleted or switched, by `gh` or in words, with
+#: its name: verb … `repository variable` NAME, or verb … NAME `repository
+#: variable`, a few words apart at most.
+_VARIABLE_STEP = (
+    re.compile(r"\bgh\s+variable\s+(?:set|delete)\b", re.IGNORECASE),
+    re.compile(rf"{_VERB}(?:\s+(?:the|a|an|its|this))?\s+{_REPO_VARIABLE}\s+{_NAME}",
+               re.IGNORECASE),
+    re.compile(rf"{_VERB}(?:\s+(?:the|a|an|its|this))?\s+{_NAME}\s+{_REPO_VARIABLE}",
+               re.IGNORECASE),
+)
 
 
 def _collapse(text: str) -> str:
@@ -134,6 +218,97 @@ def note_line(cards, details, lines: list[str], doc: dict | None = None) -> str:
             f"paragraph: {', '.join(unnamed)}")
 
 
+# --- A card for a person (DRE-9734) -----------------------------------------
+
+def kept_act_ids(rules: dict | None = None) -> tuple:
+    """The `ceo_acts` ids, read off `config/operator-agent.json` in its order."""
+    rules = rules if rules is not None else operator_rules.load_rules()
+    return tuple(act["id"] for act in rules["ceo_acts"])
+
+
+def person_marked(record: dict, doc: dict | None = None) -> bool:
+    """Open, not a PROOF, and an operator card or labeled `needs-human`."""
+    if not record.get("identifier") or not plan_critic.shipped_work_is_a_finding(record):
+        return False
+    if proof_and_demo.is_proof(record.get("title") or ""):
+        return False
+    return (dead_run.HOLD_LABEL in plan_proof_reach._labels(record)
+            or plan_proof_reach.is_operator_card(record, doc=doc))
+
+
+def declared(body: str) -> dict:
+    """`{label: text}` for each declared line on a line of its own, outside
+    fenced code, with text after the label — the first of each label."""
+    out = {}
+    for line in operator_rules._outside_fences(body or "").splitlines():
+        for label, pattern in _DECLARED_LINE.items():
+            found = pattern.match(line)
+            if found and label not in out:
+                out[label] = found.group(1)
+    return out
+
+
+def variable_step(title: str, body: str) -> str | None:
+    """The words that set, delete or switch a named repository variable, or None."""
+    text = " ".join(f"{title or ''}\n{operator_rules._outside_fences(body or '')}".split())
+    for pattern in _VARIABLE_STEP:
+        found = pattern.search(text)
+        if found:
+            return found.group(0)
+    return None
+
+
+def _act_id(text: str) -> str:
+    """The id a `**Kept act:**` line names: its first word, backticks and
+    trailing punctuation dropped."""
+    word = (text.split() or [""])[0]
+    return word.strip("`*_").rstrip(".,;:—-").strip("`")
+
+
+def person_refusal(record: dict, acts, doc: dict | None = None) -> str | None:
+    """Why `record` is refused as a card for a person, or None."""
+    if not person_marked(record, doc):
+        return None
+    title, body = record.get("title") or "", record.get("body") or ""
+    what = variable_step(title, body)
+    if what:
+        return VARIABLE.format(what=f"“{what}”")
+    lines = declared(body)
+    if KEPT_ACT in lines:
+        act = _act_id(lines[KEPT_ACT])
+        if act in acts:
+            return None
+        if SIGN_IN not in lines and PRODUCTION not in lines:
+            return UNKNOWN_ACT.format(act=f"`{act}`" if act else "nothing",
+                                      acts=", ".join(acts))
+    if SIGN_IN in lines or PRODUCTION in lines:
+        return None
+    return NO_LINE
+
+
+def person_findings(cards, details, doc: dict | None = None,
+                    acts=None) -> list[str]:
+    """One `person-card:` line per refused person-marked child, in order."""
+    acts = tuple(acts) if acts is not None else kept_act_ids()
+    out = []
+    for rec in plan_seam.join(cards, details):
+        why = person_refusal(rec, acts, doc)
+        if why:
+            out.append(_collapse(PERSON_FINDING.format(
+                card=rec["identifier"], title=_collapse(rec.get("title") or ""), why=why)))
+    return out
+
+
+def person_note_line(lines: list[str]) -> str:
+    """The one `Person cards:` line the epic's note carries, on every plan."""
+    if not lines:
+        return f"{PERSON_NOTE_PREFIX} none"
+    idents = [line[len(PERSON_PREFIX):].split()[0] for line in lines]
+    return (f"{PERSON_NOTE_PREFIX} {len(lines)} refused ({', '.join(idents)}) — a plan "
+            "writes no card for a person but a kept act, the CEO's sign-in or a "
+            "production step")
+
+
 # --- CLI --------------------------------------------------------------------
 
 def _append(path: str | None, lines: list[str], what: str) -> None:
@@ -177,11 +352,22 @@ def _cmd_findings(args) -> int:
         print(f"plan ceo steps: could not read the plan ({exc!r}) — no finding "
               "is written", file=sys.stderr)
         lines, note = [], f"{NOTE_PREFIX} UNKNOWN — the check could not read the plan ({exc!r})"
-    _append(args.structural_file, lines, "structural file")
+    try:
+        persons = person_findings(cards, details)
+        person_note = person_note_line(persons)
+    except Exception as exc:  # noqa: BLE001 — input to a critic, never a crash
+        print(f"plan ceo steps: could not read the person cards ({exc!r}) — no "
+              "finding is written", file=sys.stderr)
+        persons = []
+        person_note = (f"{PERSON_NOTE_PREFIX} UNKNOWN — the check could not read the "
+                       f"plan ({exc!r})")
+    _append(args.structural_file, lines + persons, "structural file")
     _append_note(args.note_file, note, lines)
-    print(note)
-    for line in lines:
-        print(line)
+    _append_note(args.note_file, person_note, persons)
+    for said, found in ((note, lines), (person_note, persons)):
+        print(said)
+        for line in found:
+            print(line)
     return 0
 
 
@@ -189,15 +375,17 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    f = sub.add_parser("findings", help="ceo-step: lines for every unnamed child; "
-                                        "children-json on stdin")
+    f = sub.add_parser("findings", help="ceo-step: lines for every unnamed child and "
+                                        "person-card: lines for every refused card "
+                                        "for a person; children-json on stdin")
     f.add_argument("--artifact", required=True, help="the plan artifact to read")
     f.add_argument("--detail-file", required=True,
                    help="children-detail records, for titles and bodies")
     f.add_argument("--structural-file", default=None,
                    help="the first critic's structural file, appended to")
     f.add_argument("--note-file", default=None,
-                   help="the mechanical note, appended one CEO steps: line")
+                   help="the mechanical note, appended one CEO steps: line and "
+                        "one Person cards: line")
     f.set_defaults(fn=_cmd_findings)
 
     args = ap.parse_args(argv)

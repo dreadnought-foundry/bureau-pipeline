@@ -136,6 +136,9 @@ BANNED_IN = (PLANNER, STANDARD, PLAN_CRITIC, PROOF, REACH)
 RULE_OPENING = ("A plan writes no card for a person except a kept act, the CEO's own "
                 "sign-in or a step that acts on production (DRE-9734).")
 
+#: How every other text names the rule when it sends a step to it.
+RULE_NAME = "rule for a card for a person"
+
 #: The rule's sentence on the three declared lines, pinned.
 RULE_SENTENCE = ("A person-marked card in a plan carries, on a line of its own outside "
                  "fenced code, one of three declared lines:")
@@ -253,7 +256,8 @@ class TestTheProofStageParagraph:
 
     def test_the_planner_links_it_and_restates_no_key(self):
         brief = _read(PLANNER)
-        assert STAGE_OPENING.strip("*") in _flat(brief)
+        assert _says_together(brief, "`proof-stage` block", "DRE-9733",
+                              "[`standards/card-quality.md`](../standards/card-quality.md)")
         assert '"stage"' not in brief and '"cleanup"' not in brief
 
 
@@ -346,7 +350,7 @@ class TestTheStandard:
 
     def test_an_after_merge_press_is_never_a_row(self):
         proof = _section(STANDARD, PROOF_CARD_HEADING)
-        assert _says_together(proof, "never a row", "DRE-7950", RULE_OPENING), (
+        assert _says_together(proof, "never a row", "DRE-7950", RULE_NAME), (
             "the standard does not say a press only a person can make after merge is "
             "never a row and goes where the rule for a card for a person sends it")
         assert _says_together(proof, "`FINDING_PERSON_PRESS`", "refuses"), (
@@ -377,11 +381,12 @@ class TestThePlannerBrief:
         self.proof = _section(PLANNER, PROOF_CARD_HEADING)
 
     def test_an_after_merge_step_goes_where_the_standard_sends_it(self):
-        assert _says_together(self.proof, "`standards/card-quality.md`", RULE_OPENING,
+        assert _says_together(self.proof, RULE_NAME, "DRE-9734",
                               "reading of its result"), (
             "the planner brief does not send an after-merge person-step to the "
             "standard's rule and read its result")
-        assert _says_together(self.proof, STAGE_OPENING, "`standards/card-quality.md`"), (
+        assert _says_together(self.proof, "`proof-stage` block", "DRE-9733",
+                              "[`standards/card-quality.md`](../standards/card-quality.md)"), (
             "the planner brief does not point to the standard's proof-stage paragraph")
 
     def test_never_a_waiting_row_on_a_person(self):

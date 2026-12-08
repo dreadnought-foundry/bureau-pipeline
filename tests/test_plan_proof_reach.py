@@ -1246,8 +1246,10 @@ class TheProofStageRule(_Cli):
     def test_a_variable_op_is_one_line_naming_the_proof_and_the_op(self):
         block = {"stage": [{"op": "variable-set", "repo": SANDBOX_REPO,
                             "name": "PROOF_STAGE_FLAG", "value": "1"}],
-                 "cleanup": []}
-        prose = f"Sets `PROOF_STAGE_FLAG` on `{SANDBOX_REPO}`."
+                 "cleanup": [{"op": "branch-delete", "repo": SANDBOX_REPO,
+                              "branch": "proof-stage-x"}]}
+        prose = (f"Sets `PROOF_STAGE_FLAG` on `{SANDBOX_REPO}` and deletes the branch "
+                 "`proof-stage-x`.")
         lines = self.structural([staged_proof("DRE-9801", block, prose=prose)])
         staged = stage_lines(lines)
         self.assertTrue(staged, lines)

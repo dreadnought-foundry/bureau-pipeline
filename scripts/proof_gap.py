@@ -23,7 +23,10 @@ kind, the record's cell and the kind of fix (`FIXES`):
   * `out-of-reach` — a missing reach;
   * `misdescribed` — a reworded criterion or a defect in the build;
   * `state-gone` and `history` — a reworded criterion;
-  * `operator-step-unblocked` — an OPERATOR card the proof is blocked by.
+  * `operator-step-unblocked` — a step written for a person, written where
+    `standards/card-quality.md` sends it (DRE-9734): a machine-step row, a
+    `proof-stage` block on the PROOF, or a card with a kept act's, the CEO's
+    sign-in's or a production step's declared line.
 
 `kind="defect"` is the same filer for a spent re-run budget on a build that
 fails its rows (the proof dispatcher's card, DRE-7953): the title and every
@@ -78,8 +81,12 @@ FIXES = {
     "state-gone": "a reworded criterion — word the row on state the proof can still read",
     proof_record.HISTORY_KIND: ("a reworded criterion — word the row on a window or a run "
                                 "the proof can still observe"),
-    "operator-step-unblocked": ("an OPERATOR card the proof is blocked by — file the step "
-                                "as an OPERATOR card and block the proof on it"),
+    "operator-step-unblocked": ("a step written for a person — write it where "
+                                "standards/card-quality.md sends it (a machine-step row, "
+                                "a proof-stage block on the PROOF, or a card with a kept "
+                                "act's, the CEO's sign-in's or a production step's "
+                                "declared line), then reword the row as the reading of "
+                                "its result"),
 }
 #: The fix every row of a `DEFECT` card names.
 DEFECT_FIX = "a defect in the build — fix the build so the row reads met"
