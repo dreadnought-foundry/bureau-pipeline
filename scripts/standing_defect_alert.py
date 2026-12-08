@@ -29,6 +29,12 @@ name a card write it there, two behind one tag word, which is read past:
 An entry that names no card that way — the idle board's — raises nothing and
 is counted on one line.
 
+A declared sandbox's stall never reaches the ledger (DRE-9922): on a repo
+whose declaration in agent-bureau carries a `sandbox` block, the sweep says
+its `promotion-stalled` and idle-board entries with `sandbox: ` in front and
+files neither. So the first pass under that rule resolves the sandbox's open
+standing-defect alerts here, as for any card that left the ledger.
+
 ## The alert
 
 Notice key `standing-defect:<repo>:<card>` (console kind
