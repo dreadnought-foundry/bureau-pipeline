@@ -380,6 +380,18 @@
       "when": "every Reconcile run, on stderr in the `Select dispatch-pool app` step's log, and in each other workflow that runs `dispatch_pool.py select`: `dispatch-pool: slot1=<…> slot2=<…> … → selected slot <n> (<reason>)`, or `dispatch-pool: selector error (…) — using the original worker app (slot 1)`, or `dispatch-pool: no additional pool apps configured — using the original worker app only`, and, before the selection line when no repo is set to probe, `dispatch-pool: no repo to probe (GITHUB_REPOSITORY and BUREAU_POOL_PROBE_REPO unset) — no meter read this run`. It names the App the run's read token, and its sibling reader, were minted from: slot 1 is the main App"
     },
     {
+      "tag": "planning-census:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "TAG",
+      "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planning_census.py count --since <ISO time> --until <ISO time>` whose Linear reads succeed, which the proof run runs itself at the released commit, once for each window it compares; a failed Linear read prints no line and exits 1"
+    },
+    {
+      "tag": "planner-instructions:",
+      "printed_by": "scripts/planner_rules_once.py",
+      "constant": "TAG",
+      "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planner_rules_once.py report`, which the proof run runs itself at the released commit, before and after the change it compares"
+    },
+    {
       "tag": "operator-agent:",
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
