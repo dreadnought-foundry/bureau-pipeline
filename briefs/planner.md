@@ -386,6 +386,17 @@ do not leave a half-created or skipped card.
 **Blocked by:** DRE-N   <- only if it must wait for a sibling; omit otherwise
 ```
 
+## Removing a mechanism: the Replaced by line (DRE-9725)
+
+When a card you write deletes or switches off a schedule, a trigger, a
+workflow or a switch, it says what takes over its job, on one line of its own:
+`**Replaced by:** DRE-N, DRE-M` for the cards that take over, or
+`**Replaced by:** nothing — <reason>` when nothing has to. File the card
+blocked by every card it names that is not yet Done. The title phrases that
+make the first critic check the line live in `scripts/plan_replacement.py`;
+`standards/card-quality.md`, `A card that takes a mechanism away names its
+replacement`, states the rule.
+
 ## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)
 Each epic's last child is a `PROOF: …` card, and you file one closing card,
 never two. What proof is, why there is no demo card, the five conditions the
