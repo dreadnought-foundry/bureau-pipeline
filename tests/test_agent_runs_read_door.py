@@ -1,8 +1,8 @@
 """Agent Task, the Medic and Agent Fix read their card through the door (DRE-8900).
 
 Every job of the three that reads Linear carries the door's four variables and
-a `BUREAU_READ_CARD_MAX_AGE`: 60 on Agent Task, 300 on the Medic and Agent
-Fix. A card read in those jobs then asks the read door first, through
+a `BUREAU_READ_CARD_MAX_AGE`: 120 on Agent Task (60 until DRE-9824), 300 on
+the Medic and Agent Fix. A card read in those jobs then asks the read door first, through
 `linear_ops.card_via_door` (DRE-8898), and takes its answer only when the
 door's `as_of` is at or after the card's floor:
 
@@ -65,7 +65,7 @@ WORKFLOW_RUN_END = "${{ github.event.workflow_run.updated_at }}"
 #: The jobs that read Linear, and the max-age each carries.
 MEDIC_JOBS = ("classify", "retry_declined", "stall_record", "backoff",
               "environment_hold", "diagnose")
-JOBS = {("agent-task.yml", "execute"): "60", ("agent-fix.yml", "fix"): "300",
+JOBS = {("agent-task.yml", "execute"): "120", ("agent-fix.yml", "fix"): "300",
         **{("medic.yml", job): "300" for job in MEDIC_JOBS}}
 #: The jobs whose floor is their own start, and the step that writes it.
 START_STEP = "Note the job's start for the read door"

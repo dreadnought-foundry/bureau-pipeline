@@ -75,10 +75,10 @@
       "id": "console-sandbox-press",
       "held": "optional",
       "held_for": ["agent-bureau"],
-      "what": "a console write made as the console proof-reader through agent-bureau's `scripts/console_proof_reader.py press`, on the sandbox project `agent-bureau-demo` only",
+      "what": "a console write made as the console proof-reader through agent-bureau's `scripts/console_proof_reader.py press`, on a declared sandbox project only",
       "names": ["sandbox press:", "console_proof_reader\\.py (?:press|refusal-probe)"],
       "why": "DRE-7772, the CEO's decision of 2026-10-22: the proof-reader presses on the sandbox, and only an agent-bureau proof run holds it",
-      "brief": "On the sandbox project `agent-bureau-demo`, and only there, the run presses as the console proof-reader, through agent-bureau's `scripts/console_proof_reader.py press`.",
+      "brief": "On a declared sandbox project, and only there, the run presses as the console proof-reader, through agent-bureau's `scripts/console_proof_reader.py press --project <slug>`.",
       "queries_declared_by": {
         "agent-bureau": "scripts/console_proof_reader.py"
       }
@@ -402,6 +402,30 @@
       "printed_by": "scripts/planning_census.py",
       "constant": "TAG",
       "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planning_census.py count --since <ISO time> --until <ISO time>` whose Linear reads succeed, which the proof run runs itself at the released commit, once for each window it compares; a failed Linear read prints no line and exits 1"
+    },
+    {
+      "tag": "planner-sweep-census:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "ARM_TAG",
+      "when": "since DRE-9858, on stdout of every `python3 scripts/planning_census.py count --since <ISO time> --until <ISO time> --by-arm` run whose Linear reads succeed, which the proof run runs itself at the released commit: after the `planning-census:` summary line, one line per planner-sweep arm that has a planned epic, in the order `held`, `low`, `medium`, `high`, `xhigh`, `max`, then `unswept`, `planner-sweep-census: arm=<arm> sweep_model=<id or none> level=<level or none> · epics planned <n> · off model <n> · walks <walks joined by ` | `, or none> · ladder <comma list or none> · first critic rounds <n> send-backs <n> rate <r> · second critic rounds <n> send-backs <n> rate <r> · costed epics <n> · uncosted epics <n> · planner input tokens per planned epic <n> · planner output tokens per planned epic <n> · planner cost per planned epic $<d.dd> · critics cost per planned epic $<d.dd> · planning cost per planned epic $<d.dd>`. A run with no planned epic prints none; `count` without `--by-arm` prints none"
+    },
+    {
+      "tag": "planner-sweep-off-model:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "OFF_MODEL_TAG",
+      "when": "since DRE-9858, on stderr of every `python3 scripts/planning_census.py count … --by-arm` run whose Linear reads succeed, which the proof run runs itself at the released commit: one line per epic on an arm planned off that arm's model, `planner-sweep-off-model: epic=<DRE-N> arm=<arm> expected=<model id> got=<comma list of the other models, or none when only its two walks put it there>`. A run with no such epic prints none"
+    },
+    {
+      "tag": "planner-sweep-mixed:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "MIXED_TAG",
+      "when": "since DRE-9858, on stderr of every `python3 scripts/planning_census.py count … --by-arm` run whose Linear reads succeed, which the proof run runs itself at the released commit: one line per planned epic whose `planner-sweep:` lines name two arms, `planner-sweep-mixed: epic=<DRE-N> arms=<its arms in the order held, low, medium, high, xhigh, max, joined by commas>`. A run with no such epic prints none"
+    },
+    {
+      "tag": "planner-sweep-edge:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "EDGE_TAG",
+      "when": "since DRE-9858, on stderr of every `python3 scripts/planning_census.py count … --by-arm` run whose Linear reads succeed while bureau-pipeline's own `config/planner-sweep.json` holds a valid declaration: one line per card that is not a planned epic of the window and carries an in-window `💵 planner-cost:` receipt whose `planner_models` names the declared model, `planner-sweep-edge: epic=<DRE-N> receipts=<n> planner_models=<comma list> planner_cost_usd=<d.dddd> critics_cost_usd=<d.dddd>`, summed over its in-window cost receipts, and both costs `?` when any of those receipts cannot be read or carries `unread=` above 0. With no valid declaration, or no such card, it prints none"
     },
     {
       "tag": "planner-instructions:",

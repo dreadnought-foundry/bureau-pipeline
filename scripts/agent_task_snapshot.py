@@ -96,6 +96,7 @@ def _workflow_states() -> list[dict]:
     except bureau_read.ReadUnknown as held:
         print(f"read-door: workflow states unknown ({held.reason}) — read from Linear",
               file=sys.stderr)
+        bureau_read.note_fallback("workflow-states", held.reason)
         return door_reads.linear_workflow_states()
 
 

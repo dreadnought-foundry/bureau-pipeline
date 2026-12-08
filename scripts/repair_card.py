@@ -1223,6 +1223,7 @@ class _CloseOps:
         except bureau_read.ReadUnknown as held:
             print(f"read-door: {identifier} unknown ({held.reason}) — read from "
                   "Linear: the close has no phase to skip", file=sys.stderr)
+            bureau_read.note_fallback("cards", held.reason)
             found = door_reads.linear_cards([identifier], comments=1)
         issue = found[0] if found else {}
         return {

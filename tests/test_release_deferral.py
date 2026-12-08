@@ -1055,8 +1055,17 @@ def test_the_workflow_passes_the_linear_key_to_the_plan_step_and_nothing_else():
     decide = next(s for s in plan_job["steps"] if s.get("id") == "plan")
     assert "release_train.py" in decide["run"] and " plan " in decide["run"]
     assert decide["env"]["LINEAR_API_KEY"] == "${{ secrets.LINEAR_API_KEY }}"
-    named = set(re.findall(r"secrets\.([A-Z_]+)", yaml.dump(plan_job)))
+    named = set(re.findall(r"secrets\.([A-Z_]+)", yaml.dump(decide)))
     assert named == {"LINEAR_API_KEY"}
+    # The rest of the plan job names only the worker App pair, for the
+    # sandbox read token's mint (DRE-9832): the id as the job's presence
+    # mirror, the key in that mint's inputs and nowhere else.
+    others = [s for s in plan_job["steps"] if s is not decide]
+    named = set(re.findall(r"secrets\.([A-Z_]+)",
+                           yaml.dump([plan_job.get("env"), others])))
+    assert named == {"BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"}
+    (mint,) = [s for s in others if "BUREAU_APP_PRIVATE_KEY" in yaml.dump(s)]
+    assert mint["id"] == "sandbox_app"
 
 
 def test_the_card_and_the_document_say_a_hand_cut_tag_closes_it():

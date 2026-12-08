@@ -34,11 +34,19 @@ class EveryArmsItem4Test(unittest.TestCase):
             item = _between(prompt, ITEM_4, ITEM_5)
             with self.subTest(arm=i):
                 for phrase in ("A criterion the card writes opening `Sandbox press:` "
-                               "is your own step, on the sandbox project `agent-bureau-demo`",
-                               "`scripts/console_proof_reader.py press`",
+                               "is your own step, on the sandbox project the criterion "
+                               "names, a declared sandbox: make it through agent-bureau's "
+                               "`scripts/console_proof_reader.py press --project <slug>`",
                                "list the ids you made in the record, and close or list "
                                "them as briefs/proof.md says"):
                     self.assertIn(phrase, item)
+
+    def test_no_arm_names_one_sandbox_project(self):
+        """DRE-9836: the sandbox is the one the criterion names, a declared
+        sandbox — no arm's prompt names a single sandbox project."""
+        for i, prompt in enumerate(_prompts()):
+            with self.subTest(arm=i):
+                self.assertNotIn("agent-bureau-demo", prompt)
 
     def test_no_arm_gives_a_press_on_the_sandbox_project_to_the_operator(self):
         for i, prompt in enumerate(_prompts()):
@@ -50,11 +58,13 @@ class EveryArmsItem4Test(unittest.TestCase):
         for i, prompt in enumerate(_prompts()):
             item = _between(prompt, ITEM_4, ITEM_5)
             with self.subTest(arm=i):
-                self.assertIn("A run whose checkout holds no "
-                              "`scripts/console_proof_reader.py`", item)
-                self.assertIn("console proof-reader bullet under Identities in "
-                              "briefs/proof.md says, `Not observed. cause: out-of-reach — …`",
-                              item)
+                # DRE-9836: a press on a project no declaration marks as a
+                # sandbox is the same row a run with no press command writes.
+                self.assertIn("A press on a project no declaration marks as a sandbox "
+                              "(the command answers `outcome` `refused`), and a run whose "
+                              "checkout holds no `scripts/console_proof_reader.py`, read "
+                              "`Not observed. cause: out-of-reach — …`, the row such a run "
+                              "writes today.", item)
                 self.assertIn("A press the live console refuses is the same cause row "
                               "with the console's reason, as briefs/proof.md's "
                               "\"When the console is not ready\" says", item)

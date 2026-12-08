@@ -63,6 +63,10 @@ BEGIN = "===== BEGIN UNTRUSTED CARD TEXT ====="
 END = "===== END UNTRUSTED CARD TEXT ====="
 DESC_EXPR = "${{ steps.card.outputs.description }}"
 BLOCK_EXPR = "${{ steps.asked.outputs.block }}"
+# The job's untrusted tags round the card and the block it carries (DRE-9849);
+# both outputs are empty while the switch is off.
+TAG_OPEN_EXPR = "${{ steps.card.outputs.tag_open }}"
+TAG_CLOSE_EXPR = "${{ steps.card.outputs.tag_close }}"
 BLOCK_REF = re.compile(r"\$\{\{[^}]*steps\.asked\.outputs\.block")
 
 #: The four planner prompts this card hands the block to, by step name.
@@ -446,9 +450,11 @@ def test_each_planner_prompt_carries_the_block_on_the_description_line():
         prompt = lines(step["with"]["prompt"])
         begin, end = prompt.index(BEGIN), prompt.index(END)
         fenced = prompt[begin + 1:end]
-        assert fenced == [DESC_EXPR + BLOCK_EXPR], (name, fenced)
+        assert fenced == [TAG_OPEN_EXPR + DESC_EXPR + BLOCK_EXPR + TAG_CLOSE_EXPR], \
+            (name, fenced)
         # Removed, the line is exactly today's.
-        assert fenced[0].replace(BLOCK_EXPR, "") == DESC_EXPR
+        assert fenced[0].replace(BLOCK_EXPR, "").replace(TAG_OPEN_EXPR, "").replace(
+            TAG_CLOSE_EXPR, "") == DESC_EXPR
         assert sum(BLOCK_EXPR in ln for ln in prompt) == 1, name
 
 
@@ -481,7 +487,8 @@ def test_the_block_once_interpolated_sits_inside_the_fence(console_key):
                    node(signed("Keep it on for now."))])
     _, step = _named(_steps(), "Plan epic")
     rendered = lines(step["with"]["prompt"].replace(DESC_EXPR, "Do the thing.")
-                     .replace(BLOCK_EXPR, value))
+                     .replace(BLOCK_EXPR, value).replace(TAG_OPEN_EXPR, "")
+                     .replace(TAG_CLOSE_EXPR, ""))
     begin, end = rendered.index(BEGIN), rendered.index(END)
     inside = "\n".join(rendered[begin + 1:end])
     assert inside.startswith("Do the thing.\n")

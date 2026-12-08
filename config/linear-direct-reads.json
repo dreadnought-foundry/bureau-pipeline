@@ -58,43 +58,43 @@
     {
       "caller": "door_reads.linear_board",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `board` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `board` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_cards",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `cards` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `cards` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_children",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `children` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `children` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_dependents",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `dependents` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `dependents` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_lane_history",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `lane-history` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `lane-history` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_search",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `search` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `search` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
       "caller": "door_reads.linear_workflow_states",
       "class": "kept",
-      "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `workflow-states` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
+      "reason": "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `workflow-states` read. A reader moved onto the door reads it when the door cannot answer, and its run names that in a read-fallback: line. A reader may also read it on purpose, where it needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and names each read made on purpose before the copy goes.",
       "card": "DRE-9551"
     },
     {
@@ -434,6 +434,12 @@
       "card": "DRE-9551"
     },
     {
+      "caller": "proof_overdue._linear_named_lanes",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the read door answers `not-found` for a card of another repository, because it answers a card only at this repo's scope. In Reconcile run 47926682788 on 2026-12-07, proof card DRE-8357's states read named four cards and the door answered three of them not-found (DRE-8336 is portico's). A hold or a row needs Linear's own lane for those cards, so they are read by name, and only the cards the door answered not-found are read here.",
+      "card": "DRE-9915"
+    },
+    {
       "caller": "proof_overdue.proofs",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the board narrowed to the cards whose title opens with a given prefix, which DRE-9258 does not add.",
@@ -458,6 +464,18 @@
       "card": "DRE-9306"
     },
     {
+      "caller": "reconcile._busy_threads",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the read door answers `thread-incomplete` for the sweep's look-ahead read of busy threads (`_door_busy_threads`, the `comments=\"all\"` read), which needs whole threads. The door serves a thread whole only after the console has marked it so, and some threads the console can never mark, by its own design. A smaller window would not serve the readers in a sweep pass. This is the console's to fix.",
+      "card": "DRE-9915"
+    },
+    {
+      "caller": "reconcile._epic_lane_moves",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the read door answers `history-unproved` for these epics' lane moves, because the console's store has never proved their lane history whole (DRE-9768's alarm shows the console's standing proof refusing every card it tried on 2026-12-06 and 2026-12-07). The store proves a card's history all at once or not at all, so asking for fewer moves would not help. This is the console's to fix.",
+      "card": "DRE-9915"
+    },
+    {
       "caller": "reconcile._fetch_active_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the Green Light and Triage lanes, the whole team's, to every repo, which DRE-9258 does not add.",
@@ -468,6 +486,12 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it is the live re-check of one Queued card before a promotion, a prose-claim refusal and an agent-blocker resolve, the read `backlog_children` made for one card before DRE-9308 gave it this name.",
       "card": "DRE-9306"
+    },
+    {
+      "caller": "reconcile._pull_request_card",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the read door answers `pull-request` for a conflicted pull request's card. `reconcile.py --conflicts-only` runs in `.github/workflows/linear-sync.yml`'s `conflict-sweep` job on the merged pull request's own `pull_request` event, and on that event the door serves only the card the head branch names (`bureau_read`'s `CARD_BRANCH`), so every other conflicted pull request's card falls back. The job has to stay on that event.",
+      "card": "DRE-9915"
     },
     {
       "caller": "reconcile._recent_urgent_moves",

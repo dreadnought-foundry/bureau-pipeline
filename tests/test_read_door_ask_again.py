@@ -486,6 +486,10 @@ def test_the_job_budget_fits_every_job_timeout():
                 minutes.append(int(got[1]))
     assert minutes
     assert bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS <= min(minutes) * 60 / 2
+    # A job's floor waits spend at most one `FLOOR_LAG_SECONDS` uncharged to
+    # the budget (DRE-9824), so the job's whole wait is the two together.
+    assert (bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS + bureau_read.FLOOR_LAG_SECONDS
+            <= min(minutes) * 60 / 2)
 
 
 # ── stale: the four reads with a Linear copy ────────────────────────────────
