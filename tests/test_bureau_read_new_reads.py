@@ -636,13 +636,16 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
 
 #: The readers DRE-9554 and DRE-9555 (`linear_ops`' four children commands
 #: and its `lane_history`) moved onto the door's children and lane-history
-#: reads, through the door-first wrapper, and DRE-9556 the proof dispatcher's
-#: and proof-overdue's epic-children and lane-history reads. A new reader is a
-#: card of its own, and it names itself here — the guard below fails on any
-#: file not listed.
+#: reads, through the door-first wrapper, DRE-9556 the proof dispatcher's
+#: and proof-overdue's epic-children and lane-history reads, and DRE-9557 the
+#: epic cap's, mid-epic's, the Todo gate's and the re-review watch's. A new
+#: reader is a card of its own, and it names itself here — the guard below
+#: fails on any file not listed.
 WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py",
                    "scripts/linear_ops.py", "scripts/proof_dispatch.py",
-                   "scripts/proof_overdue.py"}
+                   "scripts/proof_overdue.py", "scripts/epic_cap.py",
+                   "scripts/mid_epic.py", "scripts/epic_todo_gate.py",
+                   "scripts/rereview_watch.py"}
 
 
 def _callers(call: re.Pattern) -> list[str]:
@@ -673,8 +676,9 @@ def test_no_reader_calls_comment_search_yet():
 
 def test_only_the_moved_readers_call_children_and_lane_history():
     """DRE-9554 moved `reconcile.py` and `repo_held_epics.py` onto the wrapper's
-    `children` / `lane_history`, DRE-9555 `linear_ops.py`, and DRE-9556
-    `proof_dispatch.py` and `proof_overdue.py`; any other reader is a new move and must be
+    `children` / `lane_history`, DRE-9555 `linear_ops.py`, DRE-9556
+    `proof_dispatch.py` and `proof_overdue.py`, and DRE-9557 `epic_cap.py`,
+    `mid_epic.py`, `epic_todo_gate.py` and `rereview_watch.py`; any other reader is a new move and must be
     declared in `WRAPPER_CALLERS` by the card that makes it."""
     call = re.compile(r"\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
                       r"|from door_reads import [^\n]*\b(children|lane_history)\b")
