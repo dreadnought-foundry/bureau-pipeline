@@ -118,7 +118,8 @@ class _Board:
 
     def __init__(self, *cards, merges=None):
         self.cards = list(cards)
-        self.merges = dict(MERGES if merges is None else merges)
+        self.merges = (merges if isinstance(merges, Exception)
+                       else dict(MERGES if merges is None else merges))
         self.posted: list[tuple[str, str]] = []
         self.moved: list[tuple[str, str]] = []
         self.asked_merges: list[str] = []
