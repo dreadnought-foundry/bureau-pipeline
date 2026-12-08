@@ -203,6 +203,26 @@ THE FLEET DEFAULT IS ROUND THE CLOCK (DRE-5266, the CEO, 2026-09-29: "They
 should all default to the round-the-clock"). `FLEET_WINDOW` is `always`. A
 surface that declares a window equal to the default is not overriding
 anything, and its lines say it is the fleet default.
+
+A PROJECT'S SANDBOX IS A CHECK BESIDE PRODUCTION (DRE-9831, the plan the
+CEO's approval of epic DRE-9793 adopted). A caller's `release.json` may name
+its sandbox in one top-level key, `"sandbox": "<roster slug>"` — a key of
+`config/repo-map.json` in the caller's own organization (DRE-9795), never
+the caller itself; `check_schema` refuses anything else, naming `sandbox`.
+Once per `plan` run of such a project the train reads the sandbox's
+default-branch head and the `push` runs GitHub records on it — three reads
+at most, each under `SANDBOX_GH_TOKEN` and never the caller's token — and
+prints ONE `release-train: sandbox` line after every surface line: `green`,
+`red`, `pending`, `absent`, or `unknown` when there is no read token or a
+read failed, which also raises a `Sandbox not read` warning and is never
+printed as green. It is printed under the brake and on a dispatch naming one
+surface too. It is a report and nothing else: it changes no surface's
+decision, no matrix entry, no re-arm and no exit code, and it is never
+recorded as a deployment. A required stage before production — a surface
+that waits for the sandbox to read green — is the reading the CEO did not
+choose, and there is no switch for it. A CI run that did not conclude
+`success` is the workflow's own early exit in the `Decide every surface`
+step's shell, before this script runs, so that run prints no sandbox line.
 """
 
 from __future__ import annotations
@@ -286,6 +306,17 @@ LACKS_ACTIONS_WRITE = "caller stub lacks actions: write"
 
 #: Where a caller declares its surfaces, and where this repo declares its own.
 DATA_PATH = ".github/bureau/release.json"
+
+#: The sandbox (DRE-9831): the top-level `release.json` key naming the
+#: project's sandbox by roster slug, the token its reads run under, and the
+#: clause that closes its line — a check beside production, never a stage.
+SANDBOX_KEY = "sandbox"
+SANDBOX_TOKEN_ENV = "SANDBOX_GH_TOKEN"
+SANDBOX_BESIDE = "beside production, never a hold"
+SANDBOX_NOT_READ = "Sandbox not read"
+SANDBOX_NO_TOKEN = ("no sandbox read token — the caller stub passes no "
+                    "BUREAU_APP_ID, or it did not mint")
+SANDBOX_STATES = ("green", "red", "pending", "absent", "unknown")
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_PATH = ROOT / "docs" / "release-train.md"
@@ -646,13 +677,15 @@ def surfaces(data: dict) -> dict:
             for name, entry in (data.get("surfaces") or {}).items()}
 
 
-def check_schema(data, repo_root=None) -> list:
+def check_schema(data, repo_root=None, repo: str = "") -> list:
     """Every problem with a `release.json`, each NAMING the field.
 
     A refusal that says "malformed" and stops is a refusal nobody can act on,
     so every message carries the surface and the field. `repo_root`, when
     given, also asks the caller whether the script each surface names is
     actually there — the commonest way this file goes wrong is a rename.
+    `repo`, the caller's `owner/name`, is what a declared `sandbox` is held
+    against (DRE-9831): the same organization, and not the caller itself.
     """
     problems: list[str] = []
     if not isinstance(data, dict) or not isinstance(data.get("surfaces"), dict):
@@ -666,7 +699,54 @@ def check_schema(data, repo_root=None) -> list:
     # The top-level `linear_pipelines` key: which surfaces write a Linear
     # release, and to which pipeline (release_linear.py). Absent is fine.
     problems.extend(release_linear.check(data))
+    # The top-level `sandbox` key: the project's sandbox, read beside
+    # production and never before it (DRE-9831). Absent is fine.
+    if SANDBOX_KEY in data:
+        problems.extend(f"{SANDBOX_KEY}: {said}" for said in
+                        _sandbox_problems(data[SANDBOX_KEY], repo))
     return problems
+
+
+def _sandbox_problems(slug, repo: str = "") -> list:
+    """What is wrong with a declared `sandbox` (DRE-9831), unprefixed.
+
+    A roster slug — a key of `config/repo-map.json`, read through
+    `fleet_roster()` — whose repository is in the caller's own organization
+    (DRE-9795) and is not the caller. With no `repo` the two checks against
+    the caller cannot be asked, and are not: `plan` and the `schema` step
+    always pass `--repo`.
+    """
+    if not isinstance(slug, str) or not slug:
+        return ["must be a non-empty string naming the sandbox's roster slug, "
+                "a key of config/repo-map.json"]
+    try:
+        roster = fleet_roster()
+    except (OSError, ValueError) as err:
+        return [f"names {slug}, but the roster could not be read — {err}"]
+    full = roster.get(slug)
+    if not isinstance(full, str) or "/" not in full:
+        return [f"names {slug!r}, which config/repo-map.json does not "
+                f"carry — a sandbox is named by its roster slug"]
+    if repo:
+        owner = repo.split("/")[0]
+        if full.split("/")[0].casefold() != owner.casefold():
+            return [f"names {slug} ({full}), outside the caller's organization "
+                    f"{owner} — a sandbox lives in its project's own "
+                    f"organization"]
+        if full.casefold() == repo.casefold():
+            return [f"names {slug}, which is the caller {repo} itself — a "
+                    f"sandbox is a repository of its own"]
+    return []
+
+
+def sandbox_repo(data, repo: str = "") -> str:
+    """The declared sandbox as `owner/name`, or `""` when the file declares
+    none or declares one `check_schema` refuses."""
+    if not isinstance(data, dict) or SANDBOX_KEY not in data:
+        return ""
+    if _sandbox_problems(data[SANDBOX_KEY], repo):
+        return ""
+    return fleet_roster()[data[SANDBOX_KEY]]
 
 
 def _check_surface(name: str, entry: dict, repo_root=None) -> list:
@@ -1677,6 +1757,87 @@ def fleet_owners(roster: dict) -> list:
 
 
 # ---------------------------------------------------------------------------
+# The sandbox — a check beside production, never a stage before it (DRE-9831)
+# ---------------------------------------------------------------------------
+
+class Sandbox(NamedTuple):
+    """Where a project's sandbox stands: one of `SANDBOX_STATES`, the head
+    it was read at (`None` when that was never read) and one clause why."""
+
+    repo: str
+    state: str
+    sha: str | None
+    detail: str
+
+    def line(self, caller: str) -> str:
+        """The ONE line a plan prints for the sandbox, after every surface."""
+        return (f"{TAG}: sandbox {caller} {self.repo} — {self.state} at "
+                f"{_short(self.sha)}: {self.detail}; {SANDBOX_BESIDE}")
+
+
+def read_sandbox(workflow_runs) -> tuple:
+    """`(state, detail)` from the `actions/runs?head_sha=` record of the
+    sandbox's head. Only runs the push triggered count, and a run of a
+    workflow in `IGNORED_WORKFLOWS` (the critic, the train's own stub) is
+    skipped — the same exclusions green-at-SHA makes for a surface."""
+    counted = [run for run in workflow_runs or []
+               if isinstance(run, dict) and run.get("event") == "push"
+               and run.get("path") not in IGNORED_WORKFLOWS]
+    if not counted:
+        return "absent", "no push run has reported on the head"
+
+    def named(run):
+        return run.get("name") or run.get("path") or "?"
+
+    red = [run for run in counted
+           if run.get("status") == "completed"
+           and (run.get("conclusion") or "") not in GREEN_CONCLUSIONS]
+    if red:
+        return "red", ", ".join(
+            f"`{named(run)}` concluded {run.get('conclusion') or 'nothing'}"
+            for run in red)
+    pending = [run for run in counted if run.get("status") != "completed"]
+    if pending:
+        return "pending", ", ".join(
+            f"`{named(run)}` is still {run.get('status') or 'unreported'}"
+            for run in pending)
+    return "green", f"{len(counted)} push runs green at the head"
+
+
+def _sandbox_gh(path: str, token: str):
+    """One `gh api` read of the sandbox, as JSON, with `token` as its
+    `GH_TOKEN` — never the caller's, which reaches only the caller."""
+    out = subprocess.run(["gh", "api", path], capture_output=True, text=True,
+                         env={**os.environ, "GH_TOKEN": token})
+    if out.returncode != 0:
+        raise RuntimeError(f"gh could not read {path}: {out.stderr.strip()}")
+    return json.loads(out.stdout)
+
+
+def fetch_sandbox(sandbox: str, token: str | None = None) -> Sandbox:
+    """The sandbox's stage, from three reads at most: the repository (for
+    `default_branch`), that branch's head commit, and the workflow runs on
+    it. Never raises: no token, or any read that fails, is `unknown` with
+    the reason — never a green."""
+    if token is None:
+        token = os.environ.get(SANDBOX_TOKEN_ENV, "")
+    if not token.strip():
+        return Sandbox(sandbox, "unknown", None, SANDBOX_NO_TOKEN)
+    sha = None
+    try:
+        branch = _sandbox_gh(f"repos/{sandbox}", token)["default_branch"]
+        sha = _sandbox_gh(f"repos/{sandbox}/commits/{branch}", token)["sha"]
+        runs = _sandbox_gh(
+            f"repos/{sandbox}/actions/runs?head_sha={sha}&per_page=100",
+            token).get("workflow_runs")
+    except Exception as err:  # noqa: BLE001 — a report never fails a run
+        return Sandbox(sandbox, "unknown", sha,
+                       str(err) or type(err).__name__)
+    state, detail = read_sandbox(runs)
+    return Sandbox(sandbox, state, sha, detail)
+
+
+# ---------------------------------------------------------------------------
 # The caller's git — the newest tag, and what has changed since it
 # ---------------------------------------------------------------------------
 
@@ -2253,6 +2414,73 @@ def render_markdown() -> str:
         "the one `WARNING the after-release step failed` line."
     )
     w("")
+    w("## A sandbox, beside production")
+    w("")
+    w(
+        "**DRE-9831.** A project with a sandbox names it in one top-level key, "
+        f"`{SANDBOX_KEY}`, beside `{release_linear.DATA_KEY}`: the sandbox's "
+        "roster slug, a key of bureau-pipeline's fleet roster — the map its "
+        "relay routes on. Absent "
+        "means the project has no sandbox, and the train behaves exactly as it "
+        "does without one. The schema check refuses, naming "
+        f"`{SANDBOX_KEY}`, a value that is not a non-empty string, a slug the "
+        "roster does not carry, a slug in another organization than the "
+        "caller's (a sandbox lives in its project's own organization, "
+        "DRE-9795), and a slug that is the caller itself. agent-bureau's is "
+        "`\"sandbox\": \"agent-bureau-demo\"`."
+    )
+    w("")
+    w("```json")
+    w(json.dumps({"surfaces": {"<name>": {"...": "..."}},
+                  SANDBOX_KEY: "<roster slug>"}, indent=2))
+    w("```")
+    w("")
+    w(
+        "Once per `plan` run the train reads the sandbox's default-branch head "
+        "and the workflow runs GitHub records on it — three reads at most, the "
+        "repository, the branch's head commit and `actions/runs?head_sha=`, "
+        f"each through `gh api` with `{SANDBOX_TOKEN_ENV}` as its `GH_TOKEN`, "
+        "never the caller's token. Only runs whose `event` is `push` count, "
+        "and a run of the critic's workflow or the train's own stub is "
+        "skipped. It then prints ONE line, after every surface line:"
+    )
+    w("")
+    w("```")
+    w(f"{TAG}: sandbox <caller> <sandbox> — <state> at <short sha or none>: "
+      f"<detail>; {SANDBOX_BESIDE}")
+    w("```")
+    w("")
+    w("| State | When | The detail |")
+    w("| --- | --- | --- |")
+    w("| `red` | any counted run completed with a conclusion that is not "
+      f"green (`{'`, `'.join(sorted(GREEN_CONCLUSIONS))}`) | each such "
+      "workflow and its conclusion |")
+    w("| `pending` | none red, and a counted run is not completed yet | each "
+      "such workflow and its status |")
+    w("| `green` | every counted run completed green | how many |")
+    w("| `absent` | no counted run on the head | that none has reported |")
+    w(f"| `unknown` | `{SANDBOX_TOKEN_ENV}` is empty, or a read failed | "
+      f"`{SANDBOX_NO_TOKEN}`, or the `gh` error — and the run raises one "
+      f"`::warning title={SANDBOX_NOT_READ}::` annotation. Never printed as "
+      "green |")
+    w("")
+    w(
+        "It is a check BESIDE production, never a stage before it. The line "
+        "changes no surface's decision, no matrix entry, no re-arm and no exit "
+        "code, and it is never recorded as a deployment. It is printed under "
+        "the brake and on a dispatch naming one surface too. A run whose "
+        "triggering CI run did not conclude `success` no-ops in the plan job's "
+        "own shell before the script runs, so it prints no sandbox line."
+    )
+    w("")
+    w(
+        "The workflow learns which repository to mint the read token for from "
+        f"`release_train.py --repo <owner/name> sandbox-repo`: it writes "
+        "`repo=<owner/name>` and `name=<name>` to `$GITHUB_OUTPUT` — both "
+        "empty when the file declares no sandbox or declares one the schema "
+        "refuses — prints one `release-train: sandbox-repo` line, and exits 0."
+    )
+    w("")
     w("## What the train decides, in order")
     w("")
     w(
@@ -2634,6 +2862,19 @@ def _announce_channel(decision: Decision, out=print) -> None:
     _step_summary(heading, [decision.reason, "", f"`{channel.receipt()}`"])
 
 
+def _announce_sandbox(repo: str, data, out=print) -> None:
+    """The sandbox's one line (DRE-9831), after every surface line, when the
+    file declares one — and, when it could not be read, one `Sandbox not
+    read` warning. It is handed nothing a surface decided and returns
+    nothing, so it cannot change a decision, the matrix or the exit code."""
+    if SANDBOX_KEY not in data:
+        return
+    sandbox = fetch_sandbox(sandbox_repo(data, repo))
+    out(sandbox.line(repo))
+    if sandbox.state == "unknown":
+        _warning(SANDBOX_NOT_READ, f"{sandbox.repo}: {sandbox.detail}", out=out)
+
+
 def _record_decision(decision: Decision, *, entry, repo: str, phase: str,
                      sha: str, head: str, deployed, now: datetime,
                      out=print) -> str:
@@ -2724,7 +2965,8 @@ def _cmd_wait(args) -> int:
 
 
 def _cmd_schema(args) -> int:
-    problems = check_schema(load(args.file), repo_root=args.repo_root)
+    problems = check_schema(load(args.file), repo_root=args.repo_root,
+                            repo=args.repo)
     if problems:
         print(f"{TAG}: {args.file} is malformed —")
         for problem in problems:
@@ -2732,6 +2974,33 @@ def _cmd_schema(args) -> int:
         return 1
     declared = ", ".join(surfaces(load(args.file))) or "no surfaces"
     print(f"{TAG}: {args.file} is well formed ({declared})")
+    return 0
+
+
+def _cmd_sandbox_repo(args) -> int:
+    """The declared sandbox, for the workflow that mints its read token
+    (DRE-9831): `repo=<owner/name>` and `name=<name>` in `$GITHUB_OUTPUT`,
+    both empty when the file declares no sandbox, declares one the schema
+    refuses, or cannot be read, and one `sandbox-repo` line saying which.
+    Exit 0 always — a malformed key is the `schema` step's refusal."""
+    try:
+        data = load(args.file)
+    except (OSError, ValueError) as err:
+        data, said = {}, f"{args.file} could not be read ({err})"
+    else:
+        said = f"{args.file} declares no sandbox"
+    full = ""
+    if isinstance(data, dict) and SANDBOX_KEY in data:
+        problems = _sandbox_problems(data[SANDBOX_KEY], args.repo)
+        if problems:
+            said = (f"the `{SANDBOX_KEY}` key is malformed — {problems[0]}; "
+                    f"the schema step refuses it")
+        else:
+            full = sandbox_repo(data, args.repo)
+            said = f"reads {full} (roster slug {data[SANDBOX_KEY]})"
+    _emit_output("repo", full)
+    _emit_output("name", full.split("/", 1)[1] if full else "")
+    print(f"{TAG}: sandbox-repo {args.repo or '?'} — {' '.join(said.split())}")
     return 0
 
 
@@ -2775,7 +3044,7 @@ def _cmd_plan(args) -> int:
         print(woken.line)
         head = woken.head
     data = load(args.file)
-    problems = check_schema(data, repo_root=args.repo_root)
+    problems = check_schema(data, repo_root=args.repo_root, repo=args.repo)
     if problems:
         print(f"{TAG}: refusing to run — {args.file} is malformed:")
         for problem in problems:
@@ -2814,6 +3083,7 @@ def _cmd_plan(args) -> int:
                 warning=_warning)
         print(shown.receipt(args.repo, entry.name, decision.sha))
         _announce_channel(decision)
+    _announce_sandbox(args.repo, data)
     _emit_output("matrix", json.dumps(matrix(planned)))
     _emit_output("head", head)
     if args.re_arm:
@@ -3011,6 +3281,10 @@ def main(argv=None) -> int:
                          "empty when it declares none (DRE-8463)")
     node.add_argument("--surface", required=True)
 
+    sub.add_parser(
+        "sandbox-repo", help="the declared sandbox as `repo=` and `name=` "
+                             "outputs, both empty when none (DRE-9831)")
+
     sub.add_parser("render", help="rewrite docs/release-train.md")
 
     owners = sub.add_parser(
@@ -3040,6 +3314,7 @@ def main(argv=None) -> int:
         "plan": _cmd_plan,
         "release": _cmd_release,
         "node-dir": _cmd_node_dir,
+        "sandbox-repo": _cmd_sandbox_repo,
         "render": _cmd_render,
         "channel": _cmd_channel,
         "wait": _cmd_wait,

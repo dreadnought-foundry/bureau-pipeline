@@ -176,6 +176,12 @@
       "when": "every run of groom-replay-gate.yml's reach and judge jobs, and of groom-week.yml's week job, since this card"
     },
     {
+      "tag": "release-train:",
+      "printed_by": "scripts/release_train.py",
+      "constant": "TAG",
+      "when": "every run of `release-train.yml`'s plan job, in its `Decide every surface` step's log: one receipt line per surface the run decided, and since DRE-9831, when the caller's `release.json` declares a `sandbox`, one `release-train: sandbox <caller> <sandbox> — <state> at <short sha or none>: <detail>; beside production, never a hold` line after every surface line, `<state>` one of green, red, pending, absent or unknown, under the brake and on a dispatch naming one surface too; a run whose triggering CI run did not conclude success prints only the step's own no-op line, and no sandbox line"
+    },
+    {
       "tag": "release-deferred:",
       "printed_by": "scripts/release_deferral.py",
       "constant": "TAG",
