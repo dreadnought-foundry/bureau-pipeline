@@ -976,10 +976,12 @@ def test_check_takes_the_sandbox(tmp_path, capsys):
 
 
 def test_sandbox_on_a_block_naming_no_repository_is_refused(tmp_path, monkeypatch):
+    # Two empty lists name no repository: the plan-time check refuses them
+    # before any declaration is read.
     runner = _Declarations()
     code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner,
                                       text=_card(stage=[], cleanup=[]))
     assert code == 1
     assert runner.calls == []
     assert outputs == {"sandbox": ""}
-    assert "names no repository" in handoff["why"]
+    assert handoff["why"] == "stage: plan: it names no op; cleanup: plan: it names no op"
