@@ -41,6 +41,9 @@ set -e
 #      by itself, the account's usage limit and its reset, or a refused
 #      credential, which alone keeps the stale-credential wording. When it
 #      read none, the comment says the cause could not be read and what was.
+#      A review whose Claude token was renewed while it ran (DRE-9865) is
+#      told that instead, and that a re-run is the remedy, with what each
+#      attempt did and a class line of its own that the outage alert reads.
 #  10. Crashed — nothing above explains it, and no attempt left a record.
 #      The critic could not run, and whatever the attempts spent is appended.
 #
@@ -123,6 +126,12 @@ set -e
 #   A1_WALL_RESET, A2_WALL_RESET
 #                     when a capped attempt's limit resets, as the record
 #                     states it (`YYYY-MM-DD HH:MM UTC`); empty otherwise
+#   A1_ROTATION, A2_ROTATION
+#                     `true` when credential_rotation.py read a crashed
+#                     attempt as a token revoked under the run; empty
+#                     otherwise. With A1_TURNS/A2_TURNS it decides the
+#                     renewed-mid-review class, through
+#                     check_critic_result.py --renewed-mid-review
 #   A1_API_STATUS, A2_API_STATUS
 #                     the three-digit API error status a crashed attempt's
 #                     record carried; empty when it carried none
@@ -262,6 +271,21 @@ set -e
 #   explains says the cause could not be read and names no credential. The
 #   job's red line says the same word. Branch 9 sits after branch 8, so an
 #   attempt stopped mid-review is still told it was stopped.
+#
+# 2026-12-08 · DRE-9865. Two reviews on 2026-12-07 — DeltaSolv #57 (run
+#   47993838531) and bureau-pipeline #1643 — were cut off because the
+#   console renewed the Claude token chain under them. DeltaSolv's attempt 1
+#   had written a verdict the evidence gate held, after 60 turns; attempt 2
+#   was cut off after 56 turns on a revoked token. The notice said the
+#   reviewer "crashed twice (startup/auth failure, no inference)" and that a
+#   new credential was the only remedy, and the outage alert counted both.
+#   A run in the renewed-mid-review class — a token credential_rotation.py
+#   reads as revoked under the run, proven to have worked by an attempt of
+#   more than one turn — now says the sign-in was renewed and a re-run is
+#   the remedy, describes each attempt as what it did, and ends with
+#   reviewer_down.RENEWED_MID_REVIEW_LINE on a line of its own, so the
+#   alert does not count it. The first line is unchanged. A token that fails
+#   both attempts on their first call keeps the stale-credential wording.
 #
 # 2026-11-05 · DRE-9230. Portico #1107's review was held by the evidence
 #   gate twice in run 42016908858, and the sweep logged both as a crashed
@@ -407,7 +431,55 @@ elif [ "${A1_OUTCOME:-}" = "crash" ] || [ "${A2_OUTCOME:-}" = "crash" ]; then
   else
     WALL="${A1_WALL:-}"; RESET="${A1_WALL_RESET:-}"
   fi
+  # DRE-9865: a token renewed mid-review is asked of the one class test,
+  # which the red-line step asks too, and it wins over every wall.
+  RENEWED=""
+  if python3 "$PIPELINE_DIR"/scripts/check_critic_result.py --renewed-mid-review \
+       "${A1_ROTATION:-}" "${A1_TURNS:-}" "${A2_ROTATION:-}" "${A2_TURNS:-}"; then
+    RENEWED=true
+  fi
+  # One attempt, described as what it did: label, outcome, turns, the
+  # evidence gate's word, the gate's rotation word.
+  _did() {
+    [ -n "$2" ] || return 0
+    case "$3" in ''|*[!0-9]*) _n="" ;; *) _n=$((10#$3)) ;; esac
+    case "$2" in
+      ok)
+        if [ "$4" = "defective" ]; then
+          printf '%s wrote a verdict the evidence gate held' "$1"
+        else
+          printf '%s wrote a verdict' "$1"
+        fi
+        [ -z "$_n" ] || printf ', after %s turns' "$_n" ;;
+      crash)
+        if [ "$5" = "true" ] && [ -n "$_n" ] && [ "$_n" -le 1 ]; then
+          printf '%s was refused on its first call by the revoked sign-in' "$1"
+        elif [ "$5" = "true" ]; then
+          printf '%s was cut off' "$1"
+          [ -z "$_n" ] || printf ' after %s turns' "$_n"
+          printf ' when its sign-in was revoked'
+        else
+          printf '%s stopped' "$1"
+          [ -z "$_n" ] || printf ' after %s turns' "$_n"
+        fi ;;
+      completed_no_verdict)
+        printf '%s finished' "$1"
+        [ -z "$_n" ] || printf ' after %s turns' "$_n"
+        printf ' and wrote no verdict' ;;
+      turn_exhaustion)
+        printf '%s ran out of turns' "$1"
+        [ -z "$_n" ] || printf ' after %s turns' "$_n" ;;
+      *)
+        printf '%s left no execution record' "$1" ;;
+    esac
+  }
+  if [ -n "$RENEWED" ]; then WALL=renewed; fi
   case "$WALL" in
+    renewed)
+      DID=$(_did "the first attempt" "${A1_OUTCOME:-}" "${A1_TURNS:-}" "${A1_EVIDENCE:-}" "${A1_ROTATION:-}")
+      DID2=$(_did "the retry" "${A2_OUTCOME:-}" "${A2_TURNS:-}" "${A2_EVIDENCE:-}" "${A2_ROTATION:-}")
+      if [ -n "$DID2" ]; then DID="${DID:+$DID; }$DID2"; fi
+      WHY="The review's Claude sign-in was renewed while it ran: the console renews the token chain and revokes the token before it, and this review was still using that token. Nothing is wrong with the reviewer or the credential, and a re-run on the renewed sign-in is the remedy. What each attempt did: $DID." ;;
     throttled)
       WHY="The adversarial reviewer hit a rate limit before it could review — death_cause.py read the execution records as \`throttled\`. A rate limit clears by itself, usually within minutes, and the review will be retried. No credential action is needed on the strength of this message.${SPENT:+ What the execution records report: $SPENT.}" ;;
     capped)
@@ -443,6 +515,11 @@ elif [ "${A1_OUTCOME:-}" = "crash" ] || [ "${A2_OUTCOME:-}" = "crash" ]; then
     "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT a code rejection." \
     "$WHY No findings were produced. Merge is held until a critic actually reviews this PR; this is not a request for changes." \
     > /tmp/qa-comment.md
+  # The class line, on a line of its own: reviewer_down.RENEWED_MID_REVIEW_LINE,
+  # byte for byte, so the outage alert does not count this review.
+  if [ -n "$RENEWED" ]; then
+    printf '\n%s\n' "review-ended: token-renewed-mid-review" >> /tmp/qa-comment.md
+  fi
 else
   # Branch 10, crashed with no record: the last resort.
   printf '%s\n\n%s\n' \

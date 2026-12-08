@@ -86,24 +86,38 @@ death_cause.py (DRE-4129) already reads that record and answers `throttled`,
 death no wall explains can still say what was read. All three only on
 `crash`, all three a fixed word, a time built from digits, or digits.
 
+DRE-9865: and a crash that our own token renewal caused says so. On
+2026-12-07 DeltaSolv's review run 47993838531 was cut off after 56 turns on a
+401 that said the OAuth token was revoked: the console had renewed the token
+chain under it. death_cause reads that `revoked`, which is the stale-credential
+wording, and the pull request was told a new credential was the only remedy.
+`rotation=true` carries credential_rotation.py's narrower reading of the same
+record (DRE-5856) — one fixed word, like `wall=`. Whether the RUN is in the
+renewed-mid-review class also needs the turns, of this attempt or the other,
+so it is decided by `renewed_mid_review` below, which both the comment step and
+the red-line step ask through `--renewed-mid-review`.
+
 Exit 0 when a real verdict exists (post it). Exit 1 on crash/no-verdict
 (retry, then neutral + loud fail). With --github-output, appends
 `outcome=ok|turn_exhaustion|crash|completed_no_verdict|unknown`, `cause=` /
 `cause_text=` (only when the verdict FILE is why there is nothing), `wall=` /
 `wall_reset=` / `api_status=` (only on a crash, and only what the record
-carries) plus `turns=` and `cost=` (numbers only, whenever the execution
+carries), `rotation=true` (only for a death credential_rotation reads as a
+token revoked under the run), plus `turns=` and `cost=` (numbers only, whenever the execution
 record carries them) to that file. The flag is optional: verify.yml calls
 this gate without it.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import credential_rotation  # noqa: E402 — a token renewed under the run (DRE-9865)
 import death_cause  # noqa: E402 — which wall a crash hit (DRE-6701)
 from execution_result import (  # noqa: E402
     load_execution as _load_execution,
@@ -453,8 +467,58 @@ def wall_outputs(execution: dict | None, now: datetime) -> list[str]:
     return lines
 
 
+def rotation_outputs(record, real: bool) -> list[str]:
+    """`rotation=true` when the attempt died because its Claude token was
+    revoked under it, as credential_rotation.in_execution reads the record.
+
+    DRE-9865. `record` is the execution output as the action wrote it — the
+    whole message list where there is one, because the CLI's own retry on a
+    401 is a message before the result. Nothing at all otherwise: the word is
+    fixed, so a hostile record cannot write a second step output through it.
+    """
+    if real or record is None:
+        return []
+    return ["rotation=true"] if credential_rotation.in_execution(record) else []
+
+
+#: The fixed word `rotation=` carries, and the one the class test reads.
+_ROTATION_WORD = "true"
+
+
+def _turn_count(value: str) -> int:
+    """A gate's `turns=` value as a number; 0 for anything that is not digits."""
+    value = (value or "").strip()
+    return int(value) if value.isdigit() else 0
+
+
+def renewed_mid_review(a1_rotation: str, a1_turns: str,
+                       a2_rotation: str, a2_turns: str) -> bool:
+    """Was this review cut off because its Claude token was renewed under it?
+
+    DRE-9865, the ONE test of the class, asked by both the comment step and
+    the red-line step so the two can never disagree. An attempt is in the
+    class only when BOTH hold:
+
+    * its gate wrote `rotation=true` — credential_rotation read its record as
+      a token revoked under the run; and
+    * the token is proven to have worked earlier in this run: that attempt,
+      or the other one, did more than one turn. More than one turn is the
+      line `_crash_may_keep_its_verdict` already draws — a one-turn run
+      reviewed nothing.
+
+    A run is in the class when either attempt is. A token that fails both
+    attempts on their first call is not: it never worked, so it keeps the
+    stale-credential wording and is counted toward the outage alert.
+    """
+    turns = (_turn_count(a1_turns), _turn_count(a2_turns))
+    rotated = ((a1_rotation or "").strip() == _ROTATION_WORD,
+               (a2_rotation or "").strip() == _ROTATION_WORD)
+    return any(rotated[i] and (turns[i] > 1 or turns[1 - i] > 1) for i in (0, 1))
+
+
 def write_step_outputs(
-    path: str, execution: dict | None, real: bool, verdict_path: str = ""
+    path: str, execution: dict | None, real: bool, verdict_path: str = "",
+    record=None,
 ) -> None:
     """Append `outcome`/`cause`/`cause_text`/`turns`/`cost` to $GITHUB_OUTPUT.
 
@@ -475,6 +539,10 @@ def write_step_outputs(
     own bytes — and the newline strip below is belt and braces over that: a
     constant cannot carry one, and a table someone later edits carelessly
     still cannot write a second step output.
+
+    DRE-9865: and `rotation=true` for a death credential_rotation reads as a
+    token revoked under the run, off `record` — the whole execution output —
+    or off the result record when the caller has nothing more.
     """
     lines = [f"outcome={outcome(execution, real)}"]
     cause = no_verdict_cause(execution, verdict_path) if not real else ""
@@ -483,6 +551,7 @@ def write_step_outputs(
         lines.append(f"cause_text={cause_text(cause).replace(chr(10), ' ')}")
     if not real:
         lines.extend(wall_outputs(execution, datetime.now(UTC)))
+        lines.extend(rotation_outputs(execution if record is None else record, real))
     scalars = spend_scalars(execution)
     turns = scalars.get("num_turns")
     cost = scalars.get("total_cost_usd")
@@ -500,7 +569,24 @@ def write_step_outputs(
         print(f"critic result gate: could not write step outputs: {exc}")
 
 
+def _load_record(path: str):
+    """The execution output as the action wrote it, or None when unreadable."""
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+#: `check_critic_result.py --renewed-mid-review <a1 rotation> <a1 turns>
+#: <a2 rotation> <a2 turns>` exits 0 for a run in the class, 1 otherwise.
+RENEWED_FLAG = "--renewed-mid-review"
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == [RENEWED_FLAG]:
+        values = (list(argv[1:]) + ["", "", "", ""])[:4]
+        return 0 if renewed_mid_review(*values) else 1
     args, output_path = [], None
     rest = list(argv)
     while rest:
@@ -514,7 +600,8 @@ def main(argv: list[str]) -> int:
     crashed = execution is not None and execution.get("is_error") is True
     real = verdict_is_real(execution, verdict_path)
     if output_path:
-        write_step_outputs(output_path, execution, real, verdict_path)
+        write_step_outputs(output_path, execution, real, verdict_path,
+                           record=_load_record(exec_path))
     if real:
         if crashed:
             # Say so out loud: the run is red in the Actions UI but its
