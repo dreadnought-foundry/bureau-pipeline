@@ -410,7 +410,9 @@ def test_every_door_request_sends_its_max_age_and_prints_its_line(
                    "2026-10-02T00:00:00.000Z")
     world = (proof("DRE-101", comments=[comment(RECEIPT, "2026-10-01T15:00:00.000Z"), hold]),
              ran("DRE-102", "Hand-work"),
-             proof("DRE-7001", "In Progress", title="the fix"))
+             # Off the board's lanes, so its lane is asked of the door: a card
+             # the proofs board read holds is not asked again (DRE-9916).
+             proof("DRE-7001", "Done", title="the fix"))
     with door_at(monkeypatch, *world) as door:
         _, out = run_sweep()
     lines = door_lines(out)
