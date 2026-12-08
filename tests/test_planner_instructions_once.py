@@ -63,10 +63,16 @@ CONTRACT_HEADINGS = (
     INITIATIVE_HEADING,
 )
 
-#: Everything above the proof-card heading at the merge base (22abac25), by
-#: length and sha256: DRE-9685 rewrites only the second half.
-FIRST_HALF_LEN = 24382
-FIRST_HALF_SHA256 = "441d1e6a624756ab4fb22a2642aa78fc8d35d874f6bf8ea2c69346182a14d2bd"
+#: Everything above the proof-card heading, by length and sha256: DRE-9685
+#: rewrites only the second half. First pinned at DRE-9685's merge base
+#: (22abac25, 24382 bytes, sha256 441d1e6a…), which held DRE-9684's rewrite.
+#: Re-pinned deliberately by DRE-9725, which adds the section
+#: `## Removing a mechanism: the Replaced by line (DRE-9725)` to the first
+#: half beside the acceptance-criteria guidance it belongs with. A card that
+#: legitimately edits the first half re-pins here and names itself, so a
+#: deliberate re-pin stays distinguishable from a silenced guard.
+FIRST_HALF_LEN = 24987
+FIRST_HALF_SHA256 = "ceced55b91a86b1182ed0f27cbffef4bdd6ff25000ee5bb4c0732c0e430e0693"
 
 #: The escalation-choices paragraph, by length and sha256 — identical at
 #: 74ee2b8 and at the merge base. `tests/test_escalation_choices.py` holds it
