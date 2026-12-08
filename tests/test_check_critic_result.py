@@ -303,5 +303,157 @@ class CliTest(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
 
 
+# DRE-9865. DeltaSolv QA review run 47993838531, attempt 2: cut off after 56
+# turns on a 401 whose result says the OAuth token was revoked.
+RENEWED_DEATH = {
+    "type": "result",
+    "subtype": "error_during_execution",
+    "is_error": True,
+    "num_turns": 56,
+    "api_error_status": 401,
+    "result": "Failed to authenticate: OAuth token revoked.",
+}
+
+
+def _outputs(payload, verdict_text=None) -> dict:
+    """The gate's step outputs for one execution file, run as the CLI."""
+    with tempfile.TemporaryDirectory() as td:
+        exec_path = os.path.join(td, "out.json")
+        verdict_path = os.path.join(td, "qa-verdict.md")
+        out_path = os.path.join(td, "github_output")
+        if payload is not None:
+            with open(exec_path, "w") as f:
+                json.dump(payload, f)
+        if verdict_text is not None:
+            with open(verdict_path, "w") as f:
+                f.write(verdict_text)
+        open(out_path, "w").close()
+        subprocess.run(
+            [sys.executable,
+             os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "check_critic_result.py"),
+             exec_path, verdict_path, "--github-output", out_path],
+            capture_output=True, text=True,
+        )
+        with open(out_path) as f:
+            return dict(line.split("=", 1) for line in f.read().splitlines()
+                        if "=" in line)
+
+
+class RotationOutputTest(unittest.TestCase):
+    """DRE-9865: the gate says, in one fixed word, when an attempt died
+    because its Claude token was revoked under it — credential_rotation's
+    reading of the record, never a second copy of it."""
+
+    def test_a_revoked_401_writes_rotation_true(self):
+        self.assertEqual(_outputs(RENEWED_DEATH).get("rotation"), "true")
+
+    def test_the_retry_shape_reads_the_whole_message_list(self):
+        # The CLI retried a call on a 401 and then died on a 401 that does
+        # not say expired: only the full message list carries the retry.
+        died = dict(RENEWED_DEATH, result="API Error: 401 unauthorized")
+        retried = [{"type": "system", "subtype": "api_retry",
+                    "error_status": 401}, died]
+        self.assertEqual(_outputs(retried).get("rotation"), "true")
+        self.assertNotIn("rotation", _outputs(died))
+
+    def test_an_expired_401_writes_no_rotation(self):
+        expired = dict(RENEWED_DEATH,
+                       result="API Error: 401 OAuth access token has expired.")
+        self.assertNotIn("rotation", _outputs(expired))
+
+    def test_a_rate_limit_writes_no_rotation(self):
+        throttled = dict(RENEWED_DEATH, api_error_status=429,
+                         result="API Error: 429 rate limited")
+        self.assertNotIn("rotation", _outputs(throttled))
+
+    def test_a_real_verdict_writes_no_rotation(self):
+        out = _outputs({"is_error": False, "num_turns": 30},
+                       "VERDICT: APPROVE\nok")
+        self.assertEqual(out.get("outcome"), "ok")
+        self.assertNotIn("rotation", out)
+
+
+class RenewedMidReviewTest(unittest.TestCase):
+    """DRE-9865: the ONE test of the renewed-mid-review class, which the
+    comment step and the red-line step both call."""
+
+    def renewed(self, *args):
+        return check_critic_result.renewed_mid_review(*args)
+
+    def test_a_rotated_attempt_that_did_real_work_is_in_the_class(self):
+        self.assertTrue(self.renewed("", "60", "true", "56"))
+
+    def test_the_other_attempts_turns_prove_the_token_worked(self):
+        # Attempt 1 cut off at 40 turns, the retry refused on its first call
+        # by the same revoked token: the retry is in the class.
+        self.assertTrue(self.renewed("", "40", "true", "1"))
+        self.assertTrue(self.renewed("true", "1", "", "40"))
+
+    def test_a_token_that_never_worked_is_not_in_the_class(self):
+        self.assertFalse(self.renewed("true", "1", "true", "1"))
+        self.assertFalse(self.renewed("true", "", "true", ""))
+
+    def test_no_rotation_is_not_in_the_class(self):
+        self.assertFalse(self.renewed("", "60", "", "56"))
+
+    def test_only_the_fixed_word_counts(self):
+        self.assertFalse(self.renewed("TRUE", "60", "yes", "56"))
+
+    def test_a_turn_count_that_is_not_digits_proves_nothing(self):
+        self.assertFalse(self.renewed("true", "1", "", "4O"))
+
+    def test_each_attempt_is_described_as_what_it_did(self):
+        # DRE-9865: one describer, which the comment and the red line both
+        # print, so the two count the attempts the same way.
+        clause = check_critic_result.attempt_clause
+        self.assertEqual(
+            clause("attempt 1", "ok", "60", "defective", ""),
+            "attempt 1 wrote a verdict the evidence gate held, after 60 turns")
+        self.assertEqual(
+            clause("the retry", "crash", "56", "", "true"),
+            "the retry was cut off after 56 turns when its sign-in was revoked")
+        self.assertEqual(
+            clause("the retry", "crash", "1", "", "true"),
+            "the retry was refused on its first call by the revoked sign-in")
+        self.assertEqual(clause("attempt 2", "crash", "12", "", ""),
+                         "attempt 2 stopped after 12 turns")
+        self.assertEqual(
+            clause("attempt 1", "completed_no_verdict", "25", "", ""),
+            "attempt 1 finished after 25 turns and wrote no verdict")
+        self.assertEqual(clause("attempt 1", "turn_exhaustion", "80", "", ""),
+                         "attempt 1 ran out of turns after 80 turns")
+        self.assertEqual(clause("attempt 2", "unknown", "", "", ""),
+                         "attempt 2 left no execution record")
+        self.assertEqual(clause("attempt 2", "", "", "", ""), "")
+
+    def test_a_turn_count_that_is_not_digits_is_left_out(self):
+        self.assertEqual(
+            check_critic_result.attempt_clause("attempt 1", "crash", "5;x", "", "true"),
+            "attempt 1 was cut off when its sign-in was revoked")
+
+    def test_the_clause_cli_prints_the_clause(self):
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                              "check_critic_result.py")
+        out = subprocess.run(
+            [sys.executable, script, "--attempt-clause", "attempt 2", "crash",
+             "56", "", "true"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout,
+                         "attempt 2 was cut off after 56 turns when its sign-in was revoked")
+
+    def test_the_cli_exits_0_only_for_the_class(self):
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                              "check_critic_result.py")
+        inside = subprocess.run(
+            [sys.executable, script, "--renewed-mid-review", "", "60", "true", "56"],
+            capture_output=True, text=True)
+        outside = subprocess.run(
+            [sys.executable, script, "--renewed-mid-review", "true", "1", "true", "1"],
+            capture_output=True, text=True)
+        self.assertEqual(inside.returncode, 0, inside.stderr)
+        self.assertEqual(outside.returncode, 1, outside.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
