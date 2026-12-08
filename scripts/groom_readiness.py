@@ -324,10 +324,10 @@ def read_epics(lops, named: dict) -> dict:
 
     Two reads through `door_reads` per epic (DRE-9558), each falling back to
     Linear only through its `door_reads.linear_*` copy over `lops`, named by
-    its `read-fallback:` line: the epic's own fields (`door_reads.cards`, at
-    the board's bound) and its children (`door_reads.children`, at repo
+    its `read-fallback:` line: its children (`door_reads.children`, at repo
     scope, archived children left out as Linear's `children { … }` left
-    them), rebuilt by `_epic_record`. A read the door says Linear's bucket is
+    them) and the epic's own fields (`door_reads.cards`, at the board's
+    bound), rebuilt by `_epic_record`. A read the door says Linear's bucket is
     held for (`linear-hold`) leaves the epic unread and asks Linear nothing,
     as the light read leaves a named card; one that raises, or an epic
     neither the door nor Linear returns, leaves it unread too."""
@@ -337,13 +337,13 @@ def read_epics(lops, named: dict) -> dict:
                 or not _is_epic(record):
             continue
         try:
+            children = door_reads.children(identifier, scope="repo", include_archived=False,
+                                           lops=lops)
             found = door_reads.cards([identifier], max_age=bureau_read.BOARD_MAX_AGE,
                                      comments=1, lops=lops)
             if not found:
                 out[identifier] = {"unread": NO_ISSUE}
                 continue
-            children = door_reads.children(identifier, scope="repo", include_archived=False,
-                                           lops=lops)
         except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
             bureau_read.note_skip(f"the groom's readiness read of epic {identifier}",
                                   held.reason)

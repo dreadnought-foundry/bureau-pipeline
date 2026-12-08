@@ -307,7 +307,11 @@ def read_card(lops, identifier: str) -> dict:
     labels (`door_reads.cards`, at the step's `BUREAU_READ_CARD_MAX_AGE`),
     and — only when its node shows a child — its children
     (`door_reads.children`, at repo scope, archived children left out as
-    Linear's `children { … }` left them), which answer `has_children`.
+    Linear's `children { … }` left them), which answer `has_children`. The
+    card copy reads by number through Linear's `issues`, and its description
+    is whole there: on 2026-12-08 DRE-9558's 8,114 characters came back the
+    same off `issues(filter: {number: …})` as off `issue(id:)`. The 500
+    characters above are the cut of the list tool the 2026-08-22 sweeps used.
 
     A card read has no phase of its own to skip, so a `linear-hold` is named
     (`reason=linear-hold`) and the copy is read, as `linear_ops.card_via_door`
