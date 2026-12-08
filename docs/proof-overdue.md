@@ -129,16 +129,22 @@ Linear's, exactly as before.
   on its own; any other UNKNOWN reads every card from Linear, and a
   `linear-hold` reads none: each door card is skipped this pass.
 - The lanes of the cards a proof's holds and unmet rows name come from one
-  door read of the list. When the door answers that list `not-found` — it does
-  not hold one card on it, such as a card in another repo — each card is asked
-  again on its own, and only the cards the door does not hold are read from
-  Linear, in one request (DRE-9769). A card's own ask that comes back with any
-  other UNKNOWN stops the asking: the cards the door already answered are
-  kept, and that card and the ones not yet asked are read from Linear in that
-  one request. Any other UNKNOWN on the list, a list of one card, or a list
-  longer than `STATES_ONE_BY_ONE_MAX` (6) reads the whole list from Linear in
-  one request: each card-by-card ask is a door round trip inside the sweep's
-  read deadline, so the asking is capped at 1 + 6 door requests per card.
+  door read of the list. A card the proofs board read already holds takes the
+  lane that read gave it and is not asked again (DRE-9916). When the door
+  answers that list `not-found` — it does not hold one card on it, such as a
+  card in another repo — each card is asked again on its own (DRE-9769), and
+  only the cards the door answers `not-found` are read from Linear, by name, in
+  one request of the step's own (`_linear_named_lanes`, a `kept` row of
+  `config/linear-direct-reads.json`), never through the door's Linear copy
+  (DRE-9916); a list of one card answered `not-found` is read the same way. A
+  card's own ask that comes back with any other UNKNOWN stops the asking: the
+  cards the door already answered are kept, and that card and the ones not yet
+  asked are read through the door's Linear copy in one request. Any other
+  UNKNOWN on the list, or a list longer than `STATES_ONE_BY_ONE_MAX` (6), reads
+  the whole list through that copy in one request: each card-by-card ask is a
+  door round trip inside the sweep's read deadline, so the asking is capped at
+  1 + 6 door requests per card. The client still names each `not-found`
+  answer the door gives in a `read-fallback:` line of its own.
 - The two fields the card read does not carry come off the door's own reads
   of them, at repo scope, only when the decision needs them (DRE-9556): the
   card's newest 100 lane moves (`lane-history`) when it has no `🔬 proof-run`
@@ -152,7 +158,7 @@ Linear's, exactly as before.
   (`door_reads.linear_cards`), and its lane moves and its epic's children
   through the other two (`linear_lane_history`, `linear_children`) only where
   the decision needs them, as above, so neither step sends Linear a read of
-  its own. A card the door did not serve is never named to the door for its
+  its own but the named cards' lanes above. A card the door did not serve is never named to the door for its
   lane moves either. The bound, beside the dispatcher's 11 for five
   candidates: a card with a `🔬 proof-run` receipt or an open record pull
   request costs ONE Linear request for the card, and an overdue card that
