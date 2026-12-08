@@ -16910,7 +16910,7 @@ def _fleet_outage_failed(what: str, exc: BaseException) -> None:
 FLEET_OUTAGE_CLOSED_LIMIT = 30
 
 
-def _fleet_outage_closed_outcomes(seen, now: str, window_s: int) -> list:
+def _fleet_outage_closed_outcomes(seen) -> list:
     """Outcomes on pull requests closed or merged since the last crash (DRE-9867).
 
     The open listing loses a verdict the moment its pull request merges. On
@@ -16923,19 +16923,17 @@ def _fleet_outage_closed_outcomes(seen, now: str, window_s: int) -> list:
 
     Bounded: only pull requests UPDATED at or after the newest crash in
     `seen` (local and witnessed), the moment a verdict that counts could
-    first have been written; with no crash visible, the window's start. An
-    unreadable answer is no outcomes — today's "nothing is cleared", the
-    direction that never sends a false all-clear.
+    first have been written. With no crash visible there is no such moment,
+    so nothing is read — the quiet sweep, idle passes included, spends
+    nothing here. An unreadable answer is no outcomes — today's "nothing is
+    cleared", the direction that never sends a false all-clear.
     """
     crashes = [reviewer_down._dt(o.at) for o in seen
                if o.kind == reviewer_down.COULD_NOT_RUN]
     crashes = [when for when in crashes if when is not None]
-    if crashes:
-        since = max(crashes)
-    else:
-        edge = reviewer_down._dt(now) or datetime.now(UTC)
-        since = edge - timedelta(seconds=window_s)
-    stamp = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not crashes:
+        return []  # no last crash to bound the read by: nothing is read
+    stamp = max(crashes).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "closed",
@@ -17044,8 +17042,7 @@ def report_fleet_reviewer_outage() -> None:
         back = reviewer_down.back_after(local, witness)
         if back is None:
             # The verdict may sit on a pull request merged since (DRE-9867).
-            closed = _fleet_outage_closed_outcomes(
-                local + witness, now, threshold.window_s)
+            closed = _fleet_outage_closed_outcomes(local + witness)
             if not any(
                 o.kind == reviewer_down.COULD_NOT_RUN
                 for o in reviewer_down._window(closed, now, threshold.window_s)
