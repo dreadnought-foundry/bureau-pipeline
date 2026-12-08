@@ -43,8 +43,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
-os.environ.setdefault("REPO", "dreadnought-foundry/portico")
-os.environ.setdefault("REPO_SLUG", "portico")
+# The suite-wide defaults `tests/test_epic_records.py` sets too: `reconcile`
+# reads them once, at import, for every suite in the process. These tests point
+# the repo at portico, the fake door's caller, through `_fresh` alone.
+os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
+os.environ.setdefault("REPO_SLUG", "agent-bureau")
+os.environ.setdefault("GH_TOKEN", "x")
 
 import bureau_read  # noqa: E402
 import door_reads  # noqa: E402
@@ -65,6 +69,7 @@ COPIES = ("linear_cards", "linear_board", "linear_dependents", "linear_search",
 def _fresh(monkeypatch):
     for name in (*DOOR_ENVS, "MERGED_CARD"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(reconcile, "REPO", "dreadnought-foundry/portico")
     monkeypatch.setattr(reconcile, "REPO_SLUG", "portico")
     monkeypatch.setattr(reconcile, "MAX_WIP", 5)
     bureau_read.reset_for_tests()
