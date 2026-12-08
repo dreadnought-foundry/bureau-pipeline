@@ -20,6 +20,14 @@ WHAT IS READ, AND WHERE.
 * Planned epics. An epic was planned in the window when a cycle line,
   `plan_critic.cycle_marker`, alone in its comment, was created on it in the
   window.
+* Who wrote it. A round, a cycle line or a model receipt counts only when
+  this process's own Linear user wrote it: the comment's `user { id }` is the
+  key's `linear_ops.viewer_id`, the half of the credential
+  `plan_critic.trusted_bodies` holds. A stray marker, even one copied from
+  `standards/plan-critic.md`, moves no number. The author rides on the
+  comment query already sent, and the viewer is one request a run. A viewer
+  Linear does not name prints no line and exits 1, and the comments left out
+  are counted on stderr, so a run under another key is never silent zeros.
 * Fix rounds. A child's build pull request is the newest merged one whose
   head branch opens `agent/<child id>-`, in the repo `config/repo-map.json`
   maps the child's `repo:` label to. It had a fix round when one of its
@@ -34,7 +42,10 @@ WHAT IS READ, AND WHERE.
   duration, turns and cost: the real run 47602810196 prints two lines, which
   are two calls (the first critic's and the planner's), and an envelope
   printed twice is still one call. Cost is in dollars; no token count is
-  printed.
+  printed. A restarted run spent in every attempt, and `gh run view --log`
+  reads only the latest, so a run on attempt n reads attempts 1 to n-1 with
+  `--attempt` as well and sums every call across them. A run with any attempt
+  unread is uncosted, never costed at its latest attempt alone.
 * Planner models. The `🧠 ` + `model_fallback.MARKER_PREFIX` receipts saying
   `model_fallback.PLANNER_ROLE` + ` agent starting`, kept on the planned
   epics. Every role in the fleet posts such a receipt, so both filters go to
@@ -47,11 +58,12 @@ comment read is one filtered, paginated query, and the children are one
 paginated query for every planned epic at once, so the request count does not
 grow with the number of epics.
 
-NOTHING UNREAD IS A ZERO. A repo `gh` cannot list, a run whose job names or
-log it cannot read, and a child whose pull requests it cannot read or whose
-slug is not in the map are each named on stderr. A child is `unresolved`; a
-run that may be a plan run and is not costed is counted in `plan runs` and
-not in `costed`. A rate with nothing to divide is `none`, never `0`.
+NOTHING UNREAD IS A ZERO. A repo `gh` cannot list, a run list that reaches
+`RUN_LIMIT`, a run whose job names, any attempt's log, or card it cannot
+read, and a child whose pull requests it cannot read or whose slug is not in
+the map are each named on stderr. A child is `unresolved`; a run that may be
+a plan run and is not costed is counted in `plan runs` and not in `costed`. A
+rate with nothing to divide is `none`, never `0`.
 
 One line on stdout, on every run whose Linear reads succeed:
 
@@ -119,7 +131,7 @@ COMMENTS_QUERY = """query($since: DateTimeOrDuration!, $until: DateTimeOrDuratio
                           $body: StringComparator!, $first: Int!, $after: String) {
   comments(first: $first, after: $after,
            filter: {createdAt: {gte: $since, lt: $until}, body: $body}) {
-    nodes { body createdAt issue { id identifier } }
+    nodes { body createdAt user { id } issue { id identifier } }
     pageInfo { hasNextPage endCursor } } }"""
 
 CHILDREN_QUERY = """query($ids: [ID!], $first: Int!, $after: String) {
@@ -139,7 +151,7 @@ def read_comments(prefix: str, since: str, until: str, contains: str | None = No
     and, when `contains` is given, also contains it — both on Linear's one
     `body` comparator, so Linear returns only what matches both. One query,
     `PAGE_SIZE` comments a page, followed to the last page. Each node is
-    `{body, createdAt, issue: {id, identifier}}`."""
+    `{body, createdAt, user: {id}, issue: {id, identifier}}`."""
     body = {"startsWith": prefix}
     if contains is not None:
         body["contains"] = contains
@@ -191,9 +203,29 @@ def _on(node: dict) -> dict:
     return (node or {}).get("issue") or {}
 
 
-def critic_rounds(nodes: list[dict]) -> dict:
-    """`{stage: (rounds, send_backs)}` for the two plan critics."""
-    rows = plan_critic.parse_markers([(n or {}).get("body") or "" for n in nodes])
+def _by_me(node: dict, me: str | None) -> bool:
+    """The comment was written by `me`, this key's Linear user. An unknown
+    viewer or an authorless comment (an integration's) vouches for nobody."""
+    return bool(me) and ((node or {}).get("user") or {}).get("id") == me
+
+
+def _mine(nodes: list[dict], me: str | None, what: str) -> list[dict]:
+    """The `nodes` `me` wrote. Any other is left out, and how many is named on
+    stderr, so a run under a key that wrote none of them is never silent."""
+    kept = [n for n in nodes if _by_me(n, me)]
+    if len(kept) < len(nodes):
+        _note(f"{len(nodes) - len(kept)} {what} comment(s) left out — "
+              f"not written by this key's Linear user")
+    return kept
+
+
+def critic_rounds(nodes: list[dict], me: str | None) -> dict:
+    """`{stage: (rounds, send_backs)}` for the two plan critics, over the
+    rounds `me` wrote: `plan_critic.parse_markers` is handed records carrying
+    `authored_by_pipeline`, never bare strings it would take on trust."""
+    rows = plan_critic.parse_markers(
+        [{"body": (n or {}).get("body") or "", "authored_by_pipeline": _by_me(n, me)}
+         for n in nodes])
     out = {}
     for stage in (plan_critic.STAGE_PRE, plan_critic.STAGE_POST):
         mine = [r for r in rows if r["stage"] == stage]
@@ -201,22 +233,24 @@ def critic_rounds(nodes: list[dict]) -> dict:
     return out
 
 
-def planned_epics(nodes: list[dict]) -> dict[str, str]:
-    """`{identifier: Linear id}` of every epic a cycle line, alone in its
-    comment, was created on."""
+def planned_epics(nodes: list[dict], me: str | None) -> dict[str, str]:
+    """`{identifier: Linear id}` of every epic a cycle line `me` wrote, alone
+    in its comment, was created on."""
     out: dict[str, str] = {}
     for node in nodes:
         issue = _on(node)
-        if not issue.get("identifier"):
+        if not issue.get("identifier") or not _by_me(node, me):
             continue
         if plan_critic._sole_record(plan_critic._CYCLE, (node or {}).get("body") or ""):
             out.setdefault(issue["identifier"], issue.get("id") or "")
     return out
 
 
-def read_models(since: str, until: str, planned) -> list[str]:
-    """The models the planner's receipts on the `planned` epics name, sorted."""
-    nodes = read_comments(RECEIPT_OPENER, since, until, contains=PLANNER_SAYS)
+def read_models(since: str, until: str, planned, me: str | None) -> list[str]:
+    """The models the planner's receipts `me` wrote on the `planned` epics
+    name, sorted."""
+    nodes = _mine(read_comments(RECEIPT_OPENER, since, until, contains=PLANNER_SAYS),
+                  me, "model receipt")
     models = set()
     for node in nodes:
         if _on(node).get("identifier") not in planned:
@@ -285,11 +319,40 @@ def log_cost(text: str) -> float | None:
     return sum(cost for _, _, cost in calls) if calls else None
 
 
+def _attempt(view: dict) -> int:
+    """The run's latest attempt, 1 when `gh` names none it can be read as."""
+    try:
+        return max(int(view.get("attempt") or 1), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def run_cost(rid: str, repo: str, attempts: int) -> tuple[float | None, str]:
+    """`(dollars, why)` over every attempt of one run: `--attempt k` for each
+    earlier attempt, then the latest, every call counted once across them.
+    None, with why, when any attempt's log cannot be read or none prints a
+    cost — a run read in part is not costed at that part."""
+    texts = []
+    for k in range(1, attempts + 1):
+        which = [] if k == attempts else ["--attempt", str(k)]
+        ok, text, why = _gh(["run", "view", rid, "--repo", repo, *which, "--log"])
+        if not ok:
+            part = f"attempt {k} of {attempts}" if attempts > 1 else "its log"
+            return None, f"{part} could not be read: {why}"
+        texts.append(text)
+    dollars = log_cost("\n".join(texts))
+    if dollars is None:
+        return None, "its log prints no cost" if attempts == 1 else \
+            f"none of its {attempts} attempts' logs prints a cost"
+    return dollars, ""
+
+
 def plan_costs(repos: dict[str, str], planned, since_text: str, until_text: str,
                since: datetime, until: datetime) -> tuple[int, int, dict[str, float]]:
     """`(plan runs, costed, {epic: dollars})` over every repo's `Agent Plan`
     runs created in the window that name a planned epic. A run whose job
-    names cannot be read may be one, and is counted, uncosted."""
+    names cannot be read, or whose jobs name no card (a canceled run has
+    none), may be one, and is counted, uncosted."""
     runs = costed = 0
     cost: dict[str, float] = {}
     for repo in sorted(set(repos.values())):
@@ -300,11 +363,14 @@ def plan_costs(repos: dict[str, str], planned, since_text: str, until_text: str,
             _note(f"repo {repo} unresolved — its {PLAN_WORKFLOW} runs could not be listed: "
                   f"{why or 'not a list'}")
             continue
+        if len(listed) >= int(RUN_LIMIT):
+            _note(f"repo {repo} may be partly read — its {PLAN_WORKFLOW} run list reached the "
+                  f"limit of {RUN_LIMIT}, so runs past it are not in the line; use a shorter window")
         for run in listed:
             if not _within(run, since, until):
                 continue
             rid = str((run or {}).get("databaseId") or "")
-            view, why = _gh_json(["run", "view", rid, "--repo", repo, "--json", "jobs"])
+            view, why = _gh_json(["run", "view", rid, "--repo", repo, "--json", "jobs,attempt"])
             if not isinstance(view, dict):
                 runs += 1
                 _note(f"run {rid} in {repo} uncosted — its job names could not be read: "
@@ -312,15 +378,19 @@ def plan_costs(repos: dict[str, str], planned, since_text: str, until_text: str,
                 continue
             epics = {m.group(1) for job in view.get("jobs") or []
                      if (m := _PLAN_JOB.search((job or {}).get("name") or ""))}
+            if not epics:
+                runs += 1
+                _note(f"run {rid} in {repo} uncosted — its jobs name no card, so whose plan it "
+                      f"was cannot be told")
+                continue
             epic = next((e for e in sorted(epics) if e in planned), None)
             if epic is None:
                 continue
             runs += 1
-            ok, text, why = _gh(["run", "view", rid, "--repo", repo, "--log"])
-            dollars = log_cost(text) if ok else None
+            attempts = _attempt(view)
+            dollars, why = run_cost(rid, repo, attempts)
             if dollars is None:
-                _note(f"run {rid} in {repo} ({epic}) uncosted — "
-                      + (f"its log could not be read: {why}" if not ok else "its log prints no cost"))
+                _note(f"run {rid} in {repo} ({epic}) uncosted — {why}")
                 continue
             costed += 1
             cost[epic] = cost.get(epic, 0.0) + dollars
@@ -383,6 +453,8 @@ def summary_line(window: str, planned: int, critics: dict, children: dict, runs:
                  costed: int, cost: dict[str, float], models: list[str]) -> str:
     pre_rounds, pre_backs = critics[plan_critic.STAGE_PRE]
     post_rounds, post_backs = critics[plan_critic.STAGE_POST]
+    # The denominator is the epics with a costed run, and it is printed beside
+    # the figure: two windows with different coverage never share a label.
     per_epic = f"{sum(cost.values()) / len(cost):.2f}" if cost else "?"
     return (f"{TAG} window {window} · epics planned {planned}"
             f" · first critic rounds {pre_rounds} send-backs {pre_backs}"
@@ -394,7 +466,7 @@ def summary_line(window: str, planned: int, critics: dict, children: dict, runs:
             f" · children not merged {children['not_merged']}"
             f" · children unresolved {children['unresolved']}"
             f" · plan runs {runs} costed {costed}"
-            f" · cost per planned epic ${per_epic}"
+            f" · costed epics {len(cost)} · cost per planned epic ${per_epic}"
             f" · planner models {','.join(models) or 'none'}"
             f" · linear requests {REQUESTS['linear']} · github requests {REQUESTS['github']}")
 
@@ -408,18 +480,26 @@ def count(since: datetime, until: datetime) -> str:
     read; a failed `gh` call is named on stderr and never raises."""
     REQUESTS.update(linear=0, github=0)
     since_text, until_text = _utc(since), _utc(until)
-    rounds = [n for n in read_comments(plan_critic.MARKER_PREFIX, since_text, until_text)
-              if _within(n, since, until)]
-    cycles = [n for n in read_comments(plan_critic.CYCLE_PREFIX, since_text, until_text)
-              if _within(n, since, until)]
-    planned = planned_epics(cycles)
+    # Who this key is: one request a run, counted here (`viewer_id` keeps it
+    # for the process). Unknown, no comment can be the pipeline's, and a line
+    # of zeros would say nothing happened — so no line.
+    REQUESTS["linear"] += 1
+    me = linear_ops.viewer_id()
+    if not me:
+        raise RuntimeError("Linear named no viewer for this key, so no comment can be "
+                           "told to be the pipeline's")
+    rounds = _mine([n for n in read_comments(plan_critic.MARKER_PREFIX, since_text, until_text)
+                    if _within(n, since, until)], me, "critic round")
+    cycles = _mine([n for n in read_comments(plan_critic.CYCLE_PREFIX, since_text, until_text)
+                    if _within(n, since, until)], me, "cycle")
+    planned = planned_epics(cycles, me)
     children = [c for c in read_children([i for i in planned.values() if i])
                 if ((c or {}).get("parent") or {}).get("identifier") in planned]
-    models = read_models(since_text, until_text, planned)
+    models = read_models(since_text, until_text, planned, me)
     repos = json.loads(Path(REPO_MAP).read_text(encoding="utf-8"))
     kids = child_rounds(children, repos)
     runs, costed, cost = plan_costs(repos, planned, since_text, until_text, since, until)
-    return summary_line(f"{since_text}..{until_text}", len(planned), critic_rounds(rounds), kids,
+    return summary_line(f"{since_text}..{until_text}", len(planned), critic_rounds(rounds, me), kids,
                         runs, costed, cost, models)
 
 
