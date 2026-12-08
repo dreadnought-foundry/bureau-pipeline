@@ -546,9 +546,9 @@ Observe after: <event>
 
 The plan check (`scripts/proof_and_demo.py`) refuses a PROOF card whose line
 fits none of the forms, or that carries two, naming the card and quoting the
-line. The plan check reads only a PROOF card's line. A card with no `Observe
-after:` line is promoted and dispatched as before, as soon as its blockers
-close and its release is live.
+line. The plan check reads only a PROOF card's line.
+A card with no `Observe after:` line is promoted and dispatched as before, as
+soon as its blockers close and its release is live.
 
 **Promotion waits for the line too (DRE-9882).** A card with an `Observe
 after:` line enters Hand-work only once that time has come. The sweep's

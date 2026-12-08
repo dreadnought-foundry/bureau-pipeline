@@ -9420,6 +9420,15 @@ def promote_ready(
     at all: every probe is a real call against the serving account's limit,
     so one is spent only where a build is about to be. Either way the pass
     says which in one `sign-in-hold:` line.
+
+    And a card bound for Hand-work enters it only on its own date (DRE-9882).
+    A card whose `Observe after:` line names a time still ahead of the pass —
+    read by `observe_after_reading`, with the proof dispatcher's parser — is
+    left in Queued, said once on the card as `🧾 promotion-wait:
+    observe-after` and in the log, and never recorded as refused or held: it
+    is a declared wait for a time, and the first pass at or after that time
+    promotes it. A line that does not parse, or a release that cannot be
+    read, promotes as before.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
