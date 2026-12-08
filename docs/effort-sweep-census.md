@@ -112,8 +112,11 @@ effort-sweep-callers: <owner>/<repo> agent-task.yml=<caller files or none> agent
   no cohort and no figure.
 * `first open line` is the Pacific date of the earliest run carrying a `window=open` line. When it
   is later than `from`, the sweep started late in practice, and the reading should say so.
+  `first open line none` with `cards 0` means no run printed a sweep line at all, so the figures
+  are not "the sweep found nothing": nothing was swept, or no stub passes `--card` to
+  `model_fallback.py select` yet.
 * `unresolved` counts each thing that could not be read: a repository, a workflow file, a run log,
-  a repository where no file calls any of the six, or a day for which GitHub answered 1,000 runs,
+  a run's creation time (its log is then never fetched), a repository where no file calls any of the six, or a day for which GitHub answered 1,000 runs,
   the most a date-filtered run list gives. Each one is named on stderr. Any `unresolved` above 0
   means the figures are incomplete.
 
@@ -125,9 +128,17 @@ bureau-pipeline's build stub is not named like a product repository's, for examp
 holds no stub name. It reads each repository's `.github/workflows/` and takes as a caller every
 file with a job whose `uses:` names one of the six as
 `dreadnought-foundry/bureau-pipeline/.github/workflows/<reusable>@<ref>`, at any ref. The callers
-lines show what it found. On bureau-pipeline today they read `proof-task.yml=self-proof-task.yml`,
-`qa-review.yml=pr-review.yml`, `verify.yml=none` and
-`shadow=self-proof-shadow.yml,shadow-replay.yml`.
+lines show what it found. On bureau-pipeline today the line reads, after the repository name:
+
+```
+agent-task.yml=self-agent-task.yml agent-fix.yml=self-agent-fix.yml medic.yml=self-medic.yml verify.yml=none proof-task.yml=self-proof-task.yml qa-review.yml=pr-review.yml shadow=self-proof-shadow.yml,shadow-replay.yml
+```
+
+Which of the six a run ran is read off its caller file, not off the job that ran. A run of a file
+whose jobs call two of the six counts as a run of both: a run of a file calling `agent-fix.yml` and
+another reusable counts in `fix_runs_per_finished`, and an id whose open lines come from a file
+calling `medic.yml` and another reusable is not `medic only`. Such a file is named under each
+reusable it calls on the callers line, so look there for a file named twice.
 
 A shadow replay is never counted. A job calling one of the six whose `with:` sets `shadow` to
 anything but a literal `false` makes its file a shadow caller, and a shadow caller's runs are
@@ -136,10 +147,21 @@ name proof-task gives its job in shadow mode) is skipped, its lines and its cost
 
 ## Which log lines are read
 
-`gh run view --log` prints each line as `<job>`, `<step>` and `<timestamp> <text>`, separated by tabs. Only lines that carry their
-timestamp are read. The continuation lines of a multi-line value, such as a card description
-printed in a step's `env:`, carry none, so a card that quotes a sweep line or a cost is never
-counted.
+`gh run view --log` prints each line as `<job>`, `<step>` and `<timestamp> <text>`, separated by
+tabs. A card's text reaches a job log in two places, and neither is read:
+
+* **A step's `env:` echo.** The continuation lines of a multi-line value, such as a card
+  description, carry no timestamp, and only lines that carry their timestamp are read.
+* **The Claude Code action's prompt echo.** The action prints its whole prompt, the card's text
+  inside it, as `Context prompt: …`, with a timestamp on every line and the text at column 0. So in
+  each job every line from a `Context prompt:` line up to the action's
+  `Running Claude with prompt from file:` line is skipped, or up to the runner's next `##[` line
+  when the action failed before handing the prompt over. Nothing the run printed is lost: the
+  sweep line is printed by the earlier `Select model` step, and the action's records come after
+  that line.
+
+The one quote that could still be read is a card that itself quotes the action's
+`Running Claude with prompt from file:` line at column 0: it would end the skip early.
 
 * **The sweep line**, `effort-sweep: card=<DRE-N> cohort=<…> arm=<…> level=<…> model=<…>
   window=<open|closed>`, matched whole. The prefix is imported as `effort_sweep.SWEEP_TAG`.

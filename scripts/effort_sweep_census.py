@@ -45,10 +45,18 @@ job takes in shadow mode) is skipped, its lines and its cost with it. A shadow
 is told by those two marks, never by a file or workflow name.
 
 WHAT A LOG LINE IS. `gh run view --log` prints `<job>\\t<step>\\t<timestamp>
-<text>`. Only a line carrying its timestamp is read: the continuation lines of
-a multi-line value (a card's description in a step's `env:`) carry none, so a
-card that quotes a sweep line or a cost is never read as one. Two kinds of line
-are read:
+<text>`. A card's text reaches a job log two ways, and neither is read. A
+step's `env:` echo prints a multi-line value (a card's description) with its
+continuation lines carrying no timestamp, and only a line carrying its
+timestamp is read. The Claude Code action prints its whole prompt, the card's
+text inside it, as `Context prompt: …` with a timestamp on every line and the
+text at column 0; so in each job every line from a `Context prompt:` line up to
+the action's `Running Claude with prompt from file:` line, or the runner's next
+`##[` line when the action failed first, is skipped. The sweep line is printed
+by the earlier `Select model` step and the action's records after that line, so
+nothing the run printed is lost. A card that itself quotes the action's
+`Running Claude with prompt from file:` line at column 0 would end that skip
+early; no other quote can. Two kinds of line are read:
   * the sweep line, `SWEEP_TAG` imported from `effort_sweep`, matched whole:
     card, cohort, arm, level, model and window;
   * the Claude Code action's own records, which it prints to the job log as
@@ -74,6 +82,13 @@ a run of one of the other five reusables. An id whose `window=open` lines all
 come from medic runs is in no cohort and no figure, and is counted in
 `medic only`. A card's state comes from `linear_ops.py state-of`; `Done` is
 finished, every other state is not.
+
+Which of the six a run ran is read off its caller FILE, not the job that ran:
+a run of a file whose jobs call two of the six counts as a run of both. So a
+run of a file calling `agent-fix.yml` and another reusable counts in
+`fix_runs_per_finished`, and an id whose open lines come from a file calling
+`medic.yml` and another reusable is not `medic only`. The callers lines name
+every file under each reusable it calls, so such a file shows there twice.
 
 OUTPUT. A summary line, the eight cohort lines in `COHORTS` x `ARMS` order,
 then one callers line per repo:
@@ -157,6 +172,12 @@ _TYPE = re.compile(r'^  "type": "(?P<type>[^"]*)",?$')
 _INIT = re.compile(r'^  "subtype": "init",?$')
 _COST = re.compile(r'^  "total_cost_usd": (?P<cost>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?),?$')
 _CENT = Decimal("0.01")
+# The Claude Code action's echo of its whole prompt, card text included: it
+# starts at the action's `Context prompt:` line and ends at the line the action
+# prints when it hands the prompt to Claude, or at the runner's next `##[` line
+# when the action failed before that.
+PROMPT_ECHO = "Context prompt:"
+PROMPT_ECHO_ENDS = ("Running Claude with prompt from file:", "##[")
 
 
 class CensusError(Exception):
@@ -210,6 +231,7 @@ def read_log(text: str) -> LogReading:
     """The sweep lines and Claude sessions in one `gh run view --log` text."""
     reading = LogReading()
     open_records: dict[str, list[str]] = {}
+    in_prompt: set[str] = set()
     for raw in text.splitlines():
         parts = raw.split("\t", 2)
         if len(parts) != 3 or SHADOW_JOB in parts[0]:
@@ -219,6 +241,13 @@ def read_log(text: str) -> LogReading:
         if not stamp:
             continue
         content = rest[stamp.end():].rstrip()
+        if job in in_prompt:
+            if content.startswith(PROMPT_ECHO_ENDS):
+                in_prompt.discard(job)
+            continue
+        if content.startswith(PROMPT_ECHO):
+            in_prompt.add(job)
+            continue
         line = _SWEEP.match(content)
         if line:
             reading.lines.append(SweepLine(line["card"], line["cohort"], line["arm"],
@@ -514,8 +543,12 @@ def count(start: str, until: str, *, gh: str = "gh", repos: list[str] | None = N
                         continue
                     seen.add(rid)
                     created = _pacific_day(listed.get("created_at"))
+                    if created is None:
+                        result.unresolved.append(
+                            f"{repo} run {rid}: its creation time cannot be read")
+                        continue
                     reading = read_run(gh, repo, listed)
-                    if reading is None or created is None:
+                    if reading is None:
                         result.unresolved.append(f"{repo} run {rid}: its log cannot be read")
                         continue
                     result.runs_read += 1
