@@ -293,6 +293,344 @@ class TheFirstCriticGateSendsItBack(unittest.TestCase):
             self.assertEqual(plan_critic.SEND_BACK, result)
 
 
+# --- A card for a person: a kept act, the CEO's sign-in or production -------
+#
+# DRE-9734. The CEO decided on 2026-11-14 that a plan writes no card for a
+# person except a kept act or his own sign-in (agent-bureau's
+# `adr-no-person-work-from-planning.md`, DRE-9315). A person-marked child — an
+# operator card, or a card labeled `needs-human`, a PROOF excepted — carries
+# one of three declared lines, or the plan goes back at the first critic with
+# one `person-card:` line naming it.
+
+PERSON = "person-card:"
+PERSON_NOTE = "Person cards:"
+MACHINE_SCRIPT = SCRIPTS / "plan_machine_steps.py"
+
+NEEDS_HUMAN_ID = "DRE-9104"
+NEEDS_HUMAN_TITLE = "portico: confirm the portals document reads right after release"
+BUILD_ID = "DRE-9105"
+BUILD_TITLE = "portico: publish the portals document from the release job"
+
+
+def person_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith(PERSON)]
+
+
+def person(ident: str, title: str, prose: str, labels) -> dict:
+    return {"identifier": ident, "title": title,
+            "body": f"## Problem\n\n{prose}\n\n## Acceptance\n\n- [ ] The step is done.\n",
+            "labels": list(labels), "state": "Queued"}
+
+
+def operator_with(prose: str) -> dict:
+    return person(OPERATOR_ID, OPERATOR_TITLE, prose,
+                  ["operator-step", "no-code", "repo:portico"])
+
+
+def needs_human_with(prose: str) -> dict:
+    return person(NEEDS_HUMAN_ID, NEEDS_HUMAN_TITLE, prose,
+                  ["needs-human", "no-code", "agent:devops", "repo:portico"])
+
+
+def kept_acts() -> list[str]:
+    import operator_rules
+    return [act["id"] for act in operator_rules.load_rules()["ceo_acts"]]
+
+
+class APersonCardWithNoDeclaredLine(CliCase):
+    """None of the three declared lines: refused, one line naming the card."""
+
+    def test_an_operator_card_is_refused_by_identifier_and_title(self):
+        run = self.run_cli([operator_with("Republish the document."), FLEET],
+                           plan(OPERATOR_ID))
+        lines = person_lines(run.structural_text())
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertIn(OPERATOR_ID, lines[0])
+        self.assertIn(OPERATOR_TITLE, lines[0])
+
+    def test_a_needs_human_card_is_refused_the_same_way(self):
+        run = self.run_cli([needs_human_with("Read the document after release."), FLEET],
+                           plan(NEEDS_HUMAN_ID))
+        lines = person_lines(run.structural_text())
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertIn(NEEDS_HUMAN_ID, lines[0])
+        self.assertIn(NEEDS_HUMAN_TITLE, lines[0])
+
+    def test_the_line_says_where_the_step_goes_instead(self):
+        run = self.run_cli([operator_with("Republish the document.")], plan(OPERATOR_ID))
+        line = person_lines(run.structural_text())[0]
+        for needle in ("machine-step row", "proof-stage", "**Kept act:**",
+                       "**CEO sign-in:**", "**Acts on production:**"):
+            self.assertIn(needle, line)
+
+    def test_the_dre_3075_follow_up_card_has_no_exemption(self):
+        """The observation follow-up card — `needs-human` and `no-code`, blocked
+        by a build card of the same epic — is a person-marked card like any
+        other: inside an epic the observation is a criterion on the PROOF."""
+        build = person(BUILD_ID, BUILD_TITLE, "Publish it from the release job.",
+                       ["agent:engineer", "repo:portico"])
+        follow = needs_human_with(
+            "deferred: portals document — observed after the release job runs.\n\n"
+            f"**Blocked by:** {BUILD_ID}")
+        records = [build, follow]
+        cards, details = split(records)
+        details[1]["blocked_by"] = [BUILD_ID]
+        lines = [l for l in plan_ceo_steps.person_findings(cards, details)
+                 if l.startswith(PERSON)]
+        self.assertEqual(1, len(lines), lines)
+        self.assertIn(NEEDS_HUMAN_ID, lines[0])
+        run = self.run_cli(records, plan(NEEDS_HUMAN_ID))
+        self.assertEqual(1, len(person_lines(run.structural_text())),
+                         run.structural_text())
+
+    def test_a_declared_line_inside_fenced_code_does_not_count(self):
+        prose = "Example only:\n\n```\n**Kept act:** aws-access\n```\n"
+        run = self.run_cli([operator_with(prose)], plan(OPERATOR_ID))
+        self.assertEqual(1, len(person_lines(run.structural_text())), run.structural_text())
+
+    def test_a_declared_line_mid_sentence_does_not_count(self):
+        prose = "This card is not a **Kept act:** aws-access card, it is ours."
+        run = self.run_cli([operator_with(prose)], plan(OPERATOR_ID))
+        self.assertEqual(1, len(person_lines(run.structural_text())), run.structural_text())
+
+
+class APersonCardWithADeclaredLine(CliCase):
+
+    def test_the_kept_acts_are_read_off_the_operator_agent_table(self):
+        self.assertEqual(kept_acts(), list(plan_ceo_steps.kept_act_ids()))
+
+    def test_a_valid_kept_act_passes(self):
+        run = self.run_cli([operator_with("**Kept act:** aws-access\n\nGrant the role.")],
+                           plan(OPERATOR_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+    def test_every_kept_act_passes(self):
+        for act in kept_acts():
+            with self.subTest(act):
+                run = self.run_cli([operator_with(f"**Kept act:** `{act}`")],
+                                   plan(OPERATOR_ID))
+                self.assertEqual([], person_lines(run.structural_text()),
+                                 run.structural_text())
+
+    def test_an_id_not_in_ceo_acts_is_refused_naming_it(self):
+        run = self.run_cli([operator_with("**Kept act:** dns-delegation")],
+                           plan(OPERATOR_ID))
+        lines = person_lines(run.structural_text())
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertIn("dns-delegation", lines[0])
+        self.assertIn(OPERATOR_ID, lines[0])
+
+    def test_an_id_not_in_ceo_acts_is_refused_beside_another_declared_line(self):
+        """A second declared line does not cover a bad `**Kept act:**` id."""
+        for other in ("**CEO sign-in:** the AWS console",
+                      "**Acts on production:** runs the backfill on production — "
+                      "the sandbox holds no data"):
+            with self.subTest(other):
+                run = self.run_cli(
+                    [operator_with(f"**Kept act:** dns-delegation\n\n{other}")],
+                    plan(OPERATOR_ID))
+                lines = person_lines(run.structural_text())
+                self.assertEqual(1, len(lines), run.structural_text())
+                self.assertIn("dns-delegation", lines[0])
+
+    def test_the_ceos_sign_in_passes(self):
+        run = self.run_cli([needs_human_with("**CEO sign-in:** the AWS console, as root")],
+                           plan(NEEDS_HUMAN_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+    def test_a_production_step_passes(self):
+        prose = ("**Acts on production:** runs the portals backfill on the production "
+                 "database — the sandbox holds no portals data to stage it on")
+        run = self.run_cli([needs_human_with(prose)], plan(NEEDS_HUMAN_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+    def test_an_empty_sign_in_line_is_no_declaration(self):
+        run = self.run_cli([needs_human_with("**CEO sign-in:**")], plan(NEEDS_HUMAN_ID))
+        self.assertEqual(1, len(person_lines(run.structural_text())), run.structural_text())
+
+    def test_a_passing_kept_act_still_needs_its_ceo_step_paragraph(self):
+        """DRE-7523 is unchanged: the kept-act card is named in the question."""
+        run = self.run_cli([operator_with("**Kept act:** aws-access")], plan())
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+        self.assertEqual(1, len(run.lines()), run.structural_text())
+
+
+class ARepositoryVariableIsRefusedOutright(CliCase):
+
+    def assertRefused(self, record, ident):
+        run = self.run_cli([record], plan(ident))
+        lines = person_lines(run.structural_text())
+        self.assertEqual(1, len(lines), run.structural_text())
+        self.assertIn(ident, lines[0])
+        self.assertIn("repository variable", lines[0])
+
+    def test_with_a_kept_act_line(self):
+        self.assertRefused(operator_with(
+            "**Kept act:** github-secrets\n\nSet the repository variable `FOO_LIVE` to "
+            "`true`."), OPERATOR_ID)
+
+    def test_with_a_production_line(self):
+        self.assertRefused(needs_human_with(
+            "**Acts on production:** turns the live send on in production\n\n"
+            "Turn on the repository variable `SEND_LIVE`."), NEEDS_HUMAN_ID)
+
+    def test_with_a_sign_in_line(self):
+        self.assertRefused(needs_human_with(
+            "**CEO sign-in:** the GitHub console\n\nRun `gh variable set FOO_LIVE "
+            "--body true` on portico."), NEEDS_HUMAN_ID)
+
+    def test_gh_variable_delete_in_the_title(self):
+        rec = person(OPERATOR_ID, "OPERATOR: gh variable delete FOO_LIVE on portico",
+                     "**Kept act:** github-secrets", ["operator-step", "no-code"])
+        self.assertRefused(rec, OPERATOR_ID)
+
+    def test_turning_off_a_named_repo_variable(self):
+        self.assertRefused(operator_with(
+            "**Kept act:** github-branch-protection\n\nTurn off the `PROOF_DISPATCH_LIVE` "
+            "repository variable."), OPERATOR_ID)
+
+    def test_the_wordings_the_fleets_one_reader_calls_a_variable(self):
+        """The rule is `config/operator-step-kinds.json`'s `variable` kind, the
+        one every other reader uses — never a narrower pattern of its own."""
+        for prose in ("Set, after the release, the repository variable `FOO_LIVE`.",
+                      "Set on bureau-pipeline the repository variable `FOO_LIVE`.",
+                      "The operator must set that repository variable `FOO_LIVE`.",
+                      "Set the organization variable `FOO_LIVE`.",
+                      "Set the environment variable `FOO_LIVE` on the relay."):
+            with self.subTest(prose):
+                self.assertRefused(operator_with(
+                    f"**Kept act:** github-secrets\n\n{prose}"), OPERATOR_ID)
+
+    def test_the_check_and_the_classifier_agree(self):
+        import operator_step_kind
+        for text in ("Set, after the release, the repository variable `FOO_LIVE`.",
+                     "Set the organization variable `FOO_LIVE`.",
+                     "gh variable delete FOO_LIVE -R dreadnought-foundry/portico"):
+            with self.subTest(text):
+                self.assertEqual("variable", operator_step_kind.classify(text, "")[1])
+                self.assertIsNotNone(plan_ceo_steps.variable_step(text, ""))
+
+    def test_a_person_phrase_beside_it_does_not_hide_the_variable(self):
+        """`classify` puts a person phrase first; this check reads the
+        `variable` kind's phrases whatever else the card says."""
+        self.assertRefused(needs_human_with(
+            "**CEO sign-in:** the GitHub console\n\nThe CEO signs in and sets the "
+            "repository variable `FOO_LIVE`."), NEEDS_HUMAN_ID)
+
+    def test_a_secret_stays_kept(self):
+        run = self.run_cli([operator_with(
+            "**Kept act:** github-secrets\n\nSet the repository secret `RELAY_TOKEN`.")],
+            plan(OPERATOR_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+    def test_a_variable_named_only_inside_fenced_code_is_not_read(self):
+        prose = ("**Kept act:** github-secrets\n\nSet the secret `RELAY_TOKEN`.\n\n"
+                 "```\ngh variable set FOO_LIVE --body true\n```\n")
+        run = self.run_cli([operator_with(prose)], plan(OPERATOR_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+
+class WhatThePersonCheckNeverReads(CliCase):
+
+    def test_a_proof_card_is_never_refused(self):
+        proof = dict(PROOF, labels=["agent:ops", "no-code", "needs-human", "operator-step",
+                                    "repo:portico"])
+        run = self.run_cli([proof], plan(PROOF_ID))
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+    def test_a_plan_with_no_person_marked_card_appends_nothing(self):
+        run = self.run_cli([FLEET, PROOF], plan(PROOF_ID))
+        self.assertFalse(run.structural.exists(), run.structural_text())
+
+    def test_a_delivered_person_card_is_not_read(self):
+        done = dict(operator_with("Republish the document."), state="Done")
+        run = self.run_cli([done], plan())
+        self.assertEqual([], person_lines(run.structural_text()), run.structural_text())
+
+
+class ThePersonCardsNoteLine(CliCase):
+
+    def note_lines(self, run) -> list[str]:
+        return [l for l in run.note.read_text(encoding="utf-8").splitlines()
+                if l.startswith(PERSON_NOTE)]
+
+    def test_none_when_no_card_is_refused(self):
+        run = self.run_cli([FLEET], plan())
+        self.assertEqual([f"{PERSON_NOTE} none"], self.note_lines(run))
+
+    def test_none_when_every_person_card_declares(self):
+        run = self.run_cli([operator_with("**Kept act:** aws-access")], plan(OPERATOR_ID))
+        self.assertEqual([f"{PERSON_NOTE} none"], self.note_lines(run))
+
+    def test_one_finding_per_refused_card(self):
+        run = self.run_cli([operator_with("Republish."), needs_human_with("Read it."),
+                            FLEET], plan(OPERATOR_ID, NEEDS_HUMAN_ID))
+        note = run.note.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(1, len(self.note_lines(run)), note)
+        at = note.index(self.note_lines(run)[0])
+        self.assertNotEqual(f"{PERSON_NOTE} none", note[at])
+        under = [l for l in note[at + 1:] if l.startswith(f"- {PERSON}")]
+        self.assertEqual(2, len(under), note)
+        self.assertTrue(any(OPERATOR_ID in l for l in under), under)
+        self.assertTrue(any(NEEDS_HUMAN_ID in l for l in under), under)
+
+    def test_the_note_line_is_written_on_an_empty_plan(self):
+        run = self.run_cli([], plan())
+        self.assertEqual([f"{PERSON_NOTE} none"], self.note_lines(run))
+
+
+class APersonCardLineIsASendBack(unittest.TestCase):
+
+    def test_at_the_first_critic(self):
+        import plan_critic
+        import plan_seam_gate
+        cards, details = split([operator_with("Republish the document.")])
+        lines = plan_ceo_steps.person_findings(cards, details)
+        self.assertEqual(1, len(lines))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "structural.txt")
+            Path(path).write_text(lines[0] + "\n", encoding="utf-8")
+            found = plan_seam_gate.structural_lines(path)
+            self.assertEqual(1, len(found))
+            result, _ = plan_critic.read_result(plan_seam_gate.rewrite("", found))
+            self.assertEqual(plan_critic.SEND_BACK, result)
+
+
+class AnOperatorCardThatIsAMachineStepGetsTwoLines(unittest.TestCase):
+    """DRE-9728's check says where the step goes; this one says why the card
+    itself is refused. Both lines, on purpose, for the same card."""
+
+    def test_one_person_card_line_and_one_machine_step_line(self):
+        card = {"identifier": "DRE-9201", "title": "OPERATOR: turn the switch on",
+                "body": ("## Problem\n\nset the repository variable `FOO_LIVE` once this "
+                         "ships.\n\n## Acceptance criteria\n\n- [ ] The step is done.\n"),
+                "labels": ["operator-step", "no-code", "repo:bureau-pipeline"],
+                "state": "Queued"}
+        cards, details = split([card])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            detail = base / "detail.json"
+            detail.write_text(json.dumps(details), encoding="utf-8")
+            artifact = base / "plan.md"
+            artifact.write_text(plan("DRE-9201"), encoding="utf-8")
+            structural = base / "structural.txt"
+            for argv in ([str(SCRIPT), "findings", "--artifact", str(artifact)],
+                         [str(MACHINE_SCRIPT), "findings"]):
+                done = subprocess.run(  # nosec B603 — this repo's own scripts
+                    [sys.executable] + argv + ["--detail-file", str(detail),
+                                               "--structural-file", str(structural)],
+                    input=json.dumps(cards), capture_output=True, text=True,
+                    timeout=60, cwd=ROOT)
+                self.assertEqual(0, done.returncode, done.stderr)
+            lines = [l for l in structural.read_text(encoding="utf-8").splitlines() if l]
+            persons = [l for l in lines if l.startswith(PERSON)]
+            machines = [l for l in lines if l.startswith("machine-step:")]
+            self.assertEqual(1, len(persons), lines)
+            self.assertEqual(1, len(machines), lines)
+            self.assertIn("DRE-9201", persons[0])
+            self.assertIn("DRE-9201", machines[0])
+
+
 # --- Wiring: plan.yml runs it wherever it runs the held-repo check ----------
 
 def _steps() -> list[dict]:

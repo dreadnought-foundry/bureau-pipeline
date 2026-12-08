@@ -21,8 +21,9 @@ read-only identities, and the run pushes the record to
 `agent/DRE-<n>-proof-record`, whose pull request opens only when the record
 can merge (DRE-8441). The card closes on the approved merge of that record. A press that is a business decision of the CEO's is written
 `needs the CEO's press: <the press>`, so the run can name it back. Every other
-press a person makes after merge is its own OPERATOR card the PROOF is blocked
-by, never a row (DRE-7950, written into the two documents by DRE-7955).
+press a person makes after merge is never a row (DRE-7950, written into the two
+documents by DRE-7955), and goes where the standard's rule for a card for a
+person sends it (DRE-9734).
 
 DRE-7955 also took the operator out of the 2026-09-30 sentence: the pipeline
 dispatches the proof as soon as its build cards finish (DRE-5920), so no

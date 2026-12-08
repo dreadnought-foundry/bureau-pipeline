@@ -263,7 +263,8 @@ class TestTheRegistryNamesTheSite:
 class TestThePlannerBriefSaysSo:
     def _bullet(self) -> str:
         text = (ROOT / "briefs" / "planner.md").read_text(encoding="utf-8")
-        match = re.search(r"- \*\*Human/infra work is NOT agent:engineer\*\*"
+        match = re.search(r"- \*\*A card for a person is a kept act, the CEO's sign-in "
+                          r"or a production step \(DRE-9734\)\*\*"
                           r"[^\n]*(?:\n  [^\n]*)*", text)
         assert match, "the brief's operator-step bullet is gone"
         return " ".join(match.group(0).split())

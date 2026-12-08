@@ -22,7 +22,8 @@
         "repository variable",
         "repo variable",
         "organization variable",
-        "gh variable set"
+        "gh variable set",
+        "gh variable delete"
       ]
     },
     {

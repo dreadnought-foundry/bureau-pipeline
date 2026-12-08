@@ -262,8 +262,9 @@ and hands the critic both the design PNG and the render. No criterion phrase
 routes a card WORKBENCH any more: "sign in", "by hand" and "in production" once
 did, and in one week they sent six cards of buildable code to a lane where
 nobody builds them. A criterion that can only be met by watching the change run
-after it ships is a proof observation, or a follow-up card under DRE-3075's
-two-cards shape (below) — never a hold on the build. The signal reads the phrases
+after it ships is a proof observation on the epic's `PROOF:` card or, for a
+one-off card only, a follow-up card under DRE-3075's two-cards shape (below) —
+never a hold on the build. The signal reads the phrases
 real cards write — `renders`, `rendered`, `design tokens`, each one naming the
 cards it was read from — after DRE-2831 found the shipped list matching phrases
 nobody writes and sending real UI cards to a model. It still does not decide
@@ -383,6 +384,9 @@ off `plan_proof_reach.PERSON_ROWS`. The plan names each such child by its
 identifier, as a whole token, in a `Step that needs the CEO:` paragraph, or the
 plan is sent back at the first critic: the check appends a `ceo-step:` line
 naming the card and the step to the structural file the seam gate reads.
+Whether a plan may hold a card for a person at all is the rule for a card for
+a person (DRE-9734), under the proof card's heading below; a kept-act card
+that passes it is still named here.
 **What stays guidance.** A step on a card that is neither an operator card nor
 carries a person's row, and a one-off card's own question: you list those in
 the question just the same, and nothing checks them.
@@ -598,8 +602,8 @@ is approved, whether a real card is removed from a proposal — and it is writte
 on the card in the words `needs the CEO's press: <the press>`; a run that meets
 one records everything else, parks the card once in Green Light naming the
 press, and nobody chases it. Every other press a person makes after merge is
-never his and never a row: it is an OPERATOR card the PROOF is blocked by,
-below.
+never his and never a row: it goes where the rule for a card for a person,
+below, sends it.
 
 The third kind is a **sandbox press**: a press on the sandbox project
 `agent-bureau-demo`, inside the Demo tenant, that is on the list below. The
@@ -689,21 +693,110 @@ list, on a PROOF card labeled `repo:agent-bureau`, the one repo whose proof run
 holds the console proof-reader. `needs the CEO's press:` stays only for a
 business decision of his. Those are the only two rows a press gets.
 
-**A press only a person can make after merge is an OPERATOR card the PROOF is
-blocked by, never a row (DRE-7950).** Every other press — a press outside the
-sandbox (production, a real customer's project, a fleet-wide setting, or a
-console press under the operator's standing permission of 2026-10-07 on a real
-project), a press on the sandbox that is not on the list, such as setting a
-project's Builders to a model (DRE-6638), a press on the sandbox on a PROOF
-labeled for any other repo, or the recording of a removal or decision the CEO
-has already made — is its own OPERATOR card, labeled `needs-human`, `no-code`
-and `agent:devops`, and the PROOF is blocked by it. The PROOF criterion is the
-reading of that card's result: the value it set, the run that went green after
-it, what the system answers now. The plan critic refuses a PROOF criterion
-that waits on such a press, with `FINDING_PERSON_PRESS`
-(`scripts/plan_proof_reach.py`), naming the criterion and the OPERATOR card to
-file instead. A card filed before DRE-7944 that still words a person's press as
-a wait gets `Not observed. cause: operator-step-unblocked — …` in its record,
+**A proof's setup on the sandbox repository is a `proof-stage` block on the PROOF card (DRE-9733).**
+When a proof needs something written on the sandbox repository before it can
+observe — a branch, a file — the planner writes that write when the plan is
+written, as at most one fenced block with the info-string `proof-stage` on the
+PROOF card. The block holds one JSON object, `{"stage": [...], "cleanup":
+[...]}`. Every op in both lists is a `bot-pr` op of the operation table,
+[`config/operator-do.json`](../config/operator-do.json), with that op's
+fields. Every `repo` field is exactly `dreadnought-foundry/agent-bureau-demo`,
+no `branch` opens `agent/` (that prefix ties a branch to a card), and the
+branch, the path and the repository each op names are quoted in the card's
+prose, outside fenced code. A `branch-create` may write `from` as `main`: the
+staging identity reads the sandbox's `main` and puts its sha in place just
+before it applies the block. The staging identity — a write identity that is
+not the proof's — applies `stage` before the proof run starts and `cleanup`
+after it; the proof run observes the result with its read-only identity and
+copies `$RUNNER_TEMP/proof-stage.json` into the record. A Linear fixture card
+is a machine-step row and a console press is a `Sandbox press:` step, never a
+`proof-stage` op. The plan check refuses a block that fails, one
+`FINDING_PROOF_STAGE` line per refusal (`scripts/plan_proof_reach.py`), so the
+plan goes back at the first critic before anything is built. The worked
+example is the block DRE-9736 carries, whose prose quotes the branch
+`proof-stage-no-person-work`, the file `proof-stage/no-person-work.md` and the
+repository:
+
+```proof-stage
+{"stage": [
+  {"op": "branch-create", "repo": "dreadnought-foundry/agent-bureau-demo", "branch": "proof-stage-no-person-work", "from": "main"},
+  {"op": "file-put", "repo": "dreadnought-foundry/agent-bureau-demo", "branch": "proof-stage-no-person-work", "path": "proof-stage/no-person-work.md", "content": "SANDBOX FIXTURE (proof staging): written by the staging identity for the proof run to read.\n", "message": "SANDBOX FIXTURE (proof staging)"}
+],
+"cleanup": [
+  {"op": "branch-delete", "repo": "dreadnought-foundry/agent-bureau-demo", "branch": "proof-stage-no-person-work"}
+]}
+```
+
+**A plan writes no card for a person except a kept act, the CEO's own sign-in or a step that acts on production (DRE-9734).**
+The CEO decided this on 2026-11-14 (agent-bureau's
+`architecture/decisions/adr-no-person-work-from-planning.md`, DRE-9315): 16 of
+the 18 Hand-work cards holding Queued work on 2026-12-07 were written by the
+planner. This is the one full statement of the rule; the briefs point here. A
+card is person-marked when it is an operator card — the hold label, the
+`operator-step` mark, or routed `OPERATOR` by its labels or title — or is
+labeled `needs-human`; a `PROOF:` card never is. A person-marked card in a plan carries, on a line of its own outside fenced code, one of three declared lines:
+
+- `**Kept act:** <id>`, where `<id>` is one of the `ceo_acts` ids in
+  `config/operator-agent.json` — an id outside them is refused, naming it,
+  whatever other declared line the card carries — the acts that stay with a
+  person: AWS access
+  (`aws-access`); billing and account settings
+  (`billing-and-account-settings`); GitHub organization membership and App
+  permissions (`github-org-membership`); creating a GitHub organization
+  (`github-org-creation`); GitHub secrets (`github-secrets`); branch
+  protection (`github-branch-protection`).
+- `**CEO sign-in:** <the vendor console or the device of his>` — the CEO's
+  own sign-in, which stays with him.
+- `**Acts on production:** <what it does in production, and why it cannot be
+  staged on the sandbox>` — a deploy, a production data run or a live send
+  (DRE-7933 and DRE-8341 are the kind). A step that acts on production stays
+  out of the sandbox rule and with a person — unless it sets a variable, the
+  next paragraph — and the plan names it to the CEO as a choice he can veto.
+  The check reads that the line is there, not what it says: the line is the
+  planner's word, and the CEO's veto on the plan is what holds it honest.
+
+**A repository variable is never a kept act.** A person-marked card whose title
+or description, outside fenced code, names a variable — any phrase of the
+`variable` kind in `config/operator-step-kinds.json`, the one table every
+reader of a step's kind uses: a repository, organization or environment
+variable, `gh variable set` or `gh variable delete` — is refused whichever of
+the three declared lines it carries — `**Kept act:**`, `**CEO sign-in:**` or
+`**Acts on production:**` — a "set this switch" card is that card, and its
+step is a machine-step row. That holds on production too: pausing the fleet's
+`stable` channel with `CHANNEL_HOLD` is a machine-step row in a plan, and the
+call to pause stays a person's — the CEO makes it by approving the plan that
+carries the row (`standards/engineering.md`, Self-hosting convention). GitHub
+secrets stay kept. **Where every other step goes.** A step a machine can do after
+merge is a machine-step row — "A machine step is never an OPERATOR card
+(DRE-9728)", above. Setup a proof needs on the sandbox repository is a
+`proof-stage` block on the PROOF card, above. A business or spending decision
+is a question to the CEO on the plan, never a card. A kept-act card that
+passes is still named in a `Step that needs the CEO:` paragraph (DRE-7523).
+**The check.** `scripts/plan_ceo_steps.py` reads every open child of the
+epic: each person-marked card with none of the three lines, with a
+`**Kept act:**` id not in `ceo_acts`, or naming a variable is one
+`person-card:` line in the structural file the seam gate reads, so the plan
+goes back at the first critic, and the epic's note carries a `Person cards:`
+line on every plan — `Person cards: none` when no card is refused. It reads no
+reason a card was filed, so the DRE-3075 observation card (below) has no
+exemption inside an epic.
+
+**A press only a person can make after merge is never a row (DRE-7950).**
+Every other press — a press outside the sandbox (production, a real
+customer's project, a fleet-wide setting, or a console press under the
+operator's standing permission of 2026-10-07 on a real project), a press on
+the sandbox on a PROOF labeled for any other repo, or the recording of a
+removal or decision the CEO has already made — goes where the rule for a card
+for a person, above, sends it. A press on the sandbox that is not on the list,
+such as setting a project's Builders to a model (DRE-6638), is the exception
+the next paragraph handles, because the rule for a card for a person has no
+line for it: no card is filed for the press at all. The PROOF
+criterion is the reading of its result: the value it set, the run that went
+green after it, what the system answers now. The plan critic refuses a PROOF
+criterion that waits on such a press, with `FINDING_PERSON_PRESS`
+(`scripts/plan_proof_reach.py`), naming the criterion and where the step goes
+instead. A card filed before DRE-7944 that still words a person's press as a
+wait gets `Not observed. cause: operator-step-unblocked — …` in its record,
 and closes with a fix card, a gap (below).
 
 **A sandbox press a plan wants that is not on the list.** The plan adds two
@@ -711,7 +804,10 @@ cards: an agent-bureau card that adds the press to `SANDBOX_PRESS_MUTATIONS`
 (with the script's `SANDBOX_PRESSES`, which copies it), and a bureau-pipeline
 card that adds it to this list and to `scripts/plan_proof_reach.py`'s
 `SANDBOX_PRESSES`, the constant the epic's reach card, DRE-7779, adds. The
-PROOF is blocked by both. Until then the press is an OPERATOR card, as above.
+PROOF is blocked by both. Until both land, no card is filed for the press —
+the rule for a card for a person, above, has no line for a press on the
+sandbox that is not on the list — and once they land the press is the run's
+own `Sandbox press:` step.
 
 Five conditions. The first four are checked on the planner's OUTPUT rather than
 on any document that states the convention — a convention nothing checks is a
@@ -1045,11 +1141,20 @@ landed on the human, which is the opposite of what planning is for.
 a live account, a tag move that does not exist yet. If satisfying it requires the
 change to already be merged, **it cannot gate the merge**.
 
-**Write it as two cards from the start.** The build card keeps the criteria a
-reviewer can check against the diff. The observation goes to a follow-up card
-carrying `needs-human` and `no-code`, blocked by the build card and named from
-it, under `deferred: <surface> — <reason>` — the shape `standards/design-parity.md`
-already sanctions for a gap that is deliberate rather than forgotten.
+**Inside an epic, the observation goes on the epic's `PROOF:` card (DRE-9734).**
+The build card keeps the criteria a reviewer can check against the diff, and
+the observation is written as a criterion on the epic's `PROOF:` card, which
+the proof run observes after the release. Inside an epic it is never filed as
+a `needs-human` card: the rule for a card for a person, above, refuses one
+with none of the three declared lines, and it has no exemption for this card.
+
+**A one-off card is written as two cards from the start.** A one-off card has
+no PROOF card to carry the observation, so for a one-off card only the build
+card keeps the criteria a reviewer can check against the diff, and the
+observation goes to a follow-up card carrying `needs-human` and `no-code`,
+blocked by the build card and named from it, under `deferred: <surface> —
+<reason>` — the shape `standards/design-parity.md` already sanctions for a gap
+that is deliberate rather than forgotten.
 
 **Why a note in the PR is not enough.** `linear-sync` closes the build card on
 the merge event, so a criterion deferred in prose is owed by nobody the moment

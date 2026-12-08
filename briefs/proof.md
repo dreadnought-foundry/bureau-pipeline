@@ -381,8 +381,8 @@ reached, a scheduled run that has not fired — the Result reads
 and names the event. A capability the run lacks — no browser on a local run,
 `aws: none`, a spent sign-in ration, the Linear request cap, a repository the
 read token cannot reach — is written as above, never as `waiting for`. A
-person's press is never an event: it is the CEO's press or an OPERATOR card,
-below. The sweep reads this shape and nothing else: a record with a waiting
+person's press is never an event: it is the CEO's press, or a step written
+where `standards/card-quality.md` sends a step for a person, below. The sweep reads this shape and nothing else: a record with a waiting
 row is held with `🔬 proof-waiting` naming the event, whether the critic sent
 it back or the gate declined it (DRE-6814). The `🔬 proof-waiting` hold is the
 pipeline's own: it waits for a time and never a person, and the pipeline lifts
@@ -595,14 +595,19 @@ restated here.
 
 A press outside the sandbox is never a row in the record. A press only a
 person can make — a press outside the sandbox, a console press under the
-operator's standing permission of 2026-10-07, a press on the sandbox that is
-not on the list, or the recording of a removal or decision the CEO has already
-made — is its own OPERATOR card the proof is blocked by (DRE-7950), and the
-criterion reads that card's result: the value it set, the run that went green
-after it, what the system answers now. You read that result like any other
-row, and write no escalation file for it. DRE-6638's press (one project's
-Builders set to Sonnet 5.5, on the sandbox project) is such a card: a model
-setting is not on the list.
+operator's standing permission of 2026-10-07, or the recording of a removal
+or decision the CEO has already made — is never a row (DRE-7950): the plan
+wrote it where the rule for a card for a person in
+`standards/card-quality.md` sends it (DRE-9734), as a machine-step row, a
+`proof-stage` block on this card, or a card with a kept act's, the CEO's
+sign-in's or a production step's declared line, and the criterion reads its
+result: the value it set, the run that went green after it, what the system
+answers now. You read that result like any other row, and write no escalation
+file for it. DRE-6638's press (one project's Builders set to Sonnet 5.5, on
+the sandbox project) is a press on the sandbox that is not on the list, which
+the rule for a card for a person has no line for, so no card is filed for the
+press: this card is blocked by the two cards that add it to the list, and once
+they land it is a `Sandbox press:` row you make.
 
 **A card filed before DRE-7944.** An older card may still word a person's
 press as something its proof waits on — the operator's, or the CEO's where
@@ -611,7 +616,7 @@ the press is no business decision of his. Nothing waits on it. Its row reads
     Not observed. cause: operator-step-unblocked — <what the run saw instead>
 
 — what you saw instead is the press not made, or its result not there, with
-no OPERATOR card the proof is blocked by — so the record closes its card on
+no step written where the standard sends it — so the record closes its card on
 its approved merge with one fix card (DRE-7952). Write no escalation file for
 it.
 
