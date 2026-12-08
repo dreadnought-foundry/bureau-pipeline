@@ -1,0 +1,319 @@
+{
+  "about": "Linear's side of the census fixture: every comment the stub can answer and every child card. Built to give the summary line in tests/test_planning_census.py.",
+  "comments": [
+    {
+      "body": "plan-critic: stage=pre round=1 result=SEND_BACK collisions=0 — the cards share a file",
+      "createdAt": "2026-11-20T10:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-critic: stage=pre round=2 result=PASS collisions=0",
+      "createdAt": "2026-11-20T11:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-critic: stage=post round=1 result=SEND_BACK collisions=1 — a late collision",
+      "createdAt": "2026-11-20T12:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-critic: stage=post round=2 result=PASS collisions=0",
+      "createdAt": "2026-11-20T13:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-critic: stage=pre round=1 result=PASS collisions=0",
+      "createdAt": "2026-11-25T10:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "plan-critic: stage=post round=1 result=SEND_BACK collisions=0 — no proof card",
+      "createdAt": "2026-11-25T11:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "plan-critic: stage=post round=2 result=PASS collisions=0",
+      "createdAt": "2026-11-25T12:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "plan-critic: stage=one-off round=1 result=SEND_BACK collisions=0 — two files, one named",
+      "createdAt": "2026-11-26T10:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9800",
+        "identifier": "DRE-9800"
+      }
+    },
+    {
+      "body": "plan-critic: stage=pre round=1 result=SEND_BACK collisions=0\nThe critic's line above is quoted in the planner's write-up.",
+      "createdAt": "2026-11-21T10:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "The first critic wrote plan-critic: stage=pre round=1 result=SEND_BACK collisions=0 on this epic.",
+      "createdAt": "2026-11-21T11:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-critic: stage=pre round=1 result=SEND_BACK collisions=0",
+      "createdAt": "2026-11-01T10:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-cycle: start epic=DRE-9619",
+      "createdAt": "2026-11-20T09:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-cycle: start epic=DRE-9619",
+      "createdAt": "2026-11-22T09:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "plan-cycle: start epic=DRE-9700",
+      "createdAt": "2026-11-25T09:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "plan-cycle: start epic=DRE-9999",
+      "createdAt": "2026-12-07T00:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9999",
+        "identifier": "DRE-9999"
+      }
+    },
+    {
+      "body": "plan-cycle: start epic=DRE-9800\nRe-planning after the CEO's answer.",
+      "createdAt": "2026-11-26T09:00:00Z",
+      "issue": {
+        "id": "uuid-DRE-9800",
+        "identifier": "DRE-9800"
+      }
+    },
+    {
+      "body": "🧠 model-attempt: planner-model-a — planner agent starting",
+      "createdAt": "2026-11-20T09:01:00Z",
+      "issue": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      }
+    },
+    {
+      "body": "🧠 model-attempt: planner-model-b — planner agent starting",
+      "createdAt": "2026-11-25T09:01:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "🧠 model-attempt: planner-model-a — planner agent starting",
+      "createdAt": "2026-11-25T09:30:00Z",
+      "issue": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      }
+    },
+    {
+      "body": "🧠 model-attempt: planner-model-c — planner agent starting",
+      "createdAt": "2026-11-28T09:01:00Z",
+      "issue": {
+        "id": "uuid-DRE-9999",
+        "identifier": "DRE-9999"
+      }
+    },
+    {
+      "body": "🧠 model-attempt: builder-model-x — engineer agent starting",
+      "createdAt": "2026-11-27T09:01:00Z",
+      "issue": {
+        "id": "uuid-DRE-9621",
+        "identifier": "DRE-9621"
+      }
+    }
+  ],
+  "issues": [
+    {
+      "identifier": "DRE-9621",
+      "title": "bureau-pipeline: build one",
+      "parent": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:bureau-pipeline"
+          },
+          {
+            "name": "agent:engineer"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9622",
+      "title": "bureau-pipeline: build two",
+      "parent": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:bureau-pipeline"
+          },
+          {
+            "name": "agent:engineer"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9623",
+      "title": "portico: build three",
+      "parent": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:portico"
+          },
+          {
+            "name": "agent:frontend"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9624",
+      "title": "PROOF: the epic works",
+      "parent": {
+        "id": "uuid-DRE-9619",
+        "identifier": "DRE-9619"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:bureau-pipeline"
+          },
+          {
+            "name": "agent:ops"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9701",
+      "title": "bureau-pipeline: set a secret",
+      "parent": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:bureau-pipeline"
+          },
+          {
+            "name": "no-code"
+          },
+          {
+            "name": "agent:ops"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9702",
+      "title": "nowhere: a repo nobody maps",
+      "parent": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:nowhere"
+          },
+          {
+            "name": "agent:engineer"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9703",
+      "title": "foundry: build four",
+      "parent": {
+        "id": "uuid-DRE-9700",
+        "identifier": "DRE-9700"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:foundry"
+          },
+          {
+            "name": "agent:engineer"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "DRE-9998",
+      "title": "bureau-pipeline: elsewhere",
+      "parent": {
+        "id": "uuid-DRE-9999",
+        "identifier": "DRE-9999"
+      },
+      "labels": {
+        "nodes": [
+          {
+            "name": "repo:bureau-pipeline"
+          }
+        ]
+      }
+    }
+  ]
+}

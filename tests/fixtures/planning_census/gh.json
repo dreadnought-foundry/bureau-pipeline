@@ -1,0 +1,228 @@
+{
+  "about": "GitHub's side of the census fixture, answered by the stub `gh` on PATH. The one log is cut from the real Agent Plan run 47602810196 in dreadnought-foundry/bureau-pipeline (DRE-9619's plan, 2026-12-06), whose job is `call / bureau-card: DRE-9619`.",
+  "cost_log": {
+    "run_id": 47602810196,
+    "repo": "dreadnought-foundry/bureau-pipeline",
+    "card": "DRE-9619",
+    "file": "agent-plan-run-47602810196.log",
+    "calls": "two: the first critic's (8 turns, 58194 ms) and the planner's (20 turns, 107104 ms), each its own result envelope followed by its own session id"
+  },
+  "repo_map": {
+    "bureau-pipeline": "dreadnought-foundry/bureau-pipeline",
+    "portico": "dreadnought-foundry/portico",
+    "foundry": "dreadnought-foundry/foundry",
+    "atlas": "EveryBite/atlas"
+  },
+  "responses": [
+    {
+      "argv": [
+        "run",
+        "list",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--workflow",
+        "Agent Plan",
+        "--created",
+        "2026-11-15T00:00:00Z..2026-12-07T00:00:00Z",
+        "--limit",
+        "1000",
+        "--json",
+        "databaseId,createdAt"
+      ],
+      "stdout": "[{\"databaseId\": 47602810196, \"createdAt\": \"2026-12-06T03:21:13Z\"}, {\"databaseId\": 2002, \"createdAt\": \"2026-11-25T08:59:00Z\"}, {\"databaseId\": 3003, \"createdAt\": \"2026-11-28T09:00:00Z\"}, {\"databaseId\": 4004, \"createdAt\": \"2026-12-07T00:00:00Z\"}]"
+    },
+    {
+      "argv": [
+        "run",
+        "list",
+        "--repo",
+        "dreadnought-foundry/portico",
+        "--workflow",
+        "Agent Plan",
+        "--created",
+        "2026-11-15T00:00:00Z..2026-12-07T00:00:00Z",
+        "--limit",
+        "1000",
+        "--json",
+        "databaseId,createdAt"
+      ],
+      "stdout": "[]"
+    },
+    {
+      "argv": [
+        "run",
+        "list",
+        "--repo",
+        "dreadnought-foundry/foundry",
+        "--workflow",
+        "Agent Plan",
+        "--created",
+        "2026-11-15T00:00:00Z..2026-12-07T00:00:00Z",
+        "--limit",
+        "1000",
+        "--json",
+        "databaseId,createdAt"
+      ],
+      "stdout": "[{\"databaseId\": 5005, \"createdAt\": \"2026-11-26T08:00:00Z\"}]"
+    },
+    {
+      "argv": [
+        "run",
+        "list",
+        "--repo",
+        "EveryBite/atlas",
+        "--workflow",
+        "Agent Plan",
+        "--created",
+        "2026-11-15T00:00:00Z..2026-12-07T00:00:00Z",
+        "--limit",
+        "1000",
+        "--json",
+        "databaseId,createdAt"
+      ],
+      "rc": 1,
+      "stderr": "HTTP 404: Not Found (https://api.github.com/repos/EveryBite/atlas/actions/workflows)"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "47602810196",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs"
+      ],
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9619\"}, {\"name\": \"call / publish\"}]}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "2002",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs"
+      ],
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9700\"}, {\"name\": \"call / publish\"}]}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "3003",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--json",
+        "jobs"
+      ],
+      "stdout": "{\"jobs\": [{\"name\": \"call / bureau-card: DRE-9999\"}, {\"name\": \"call / publish\"}]}"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "5005",
+        "--repo",
+        "dreadnought-foundry/foundry",
+        "--json",
+        "jobs"
+      ],
+      "rc": 1,
+      "stderr": "HTTP 403: Resource not accessible by integration"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "47602810196",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--log"
+      ],
+      "file": "agent-plan-run-47602810196.log"
+    },
+    {
+      "argv": [
+        "run",
+        "view",
+        "2002",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--log"
+      ],
+      "rc": 1,
+      "stderr": "failed to get run log: log not found"
+    },
+    {
+      "argv": [
+        "pr",
+        "list",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--state",
+        "merged",
+        "--search",
+        "head:agent/DRE-9621",
+        "--limit",
+        "30",
+        "--json",
+        "number,headRefName,mergedAt,comments"
+      ],
+      "stdout": "[{\"number\": 1701, \"headRefName\": \"agent/DRE-9621-build-one\", \"mergedAt\": \"2026-11-23T10:00:00Z\", \"comments\": [{\"body\": \"The critic asked for a test.\"}, {\"body\": \"Fixed.\\n\\n\\ud83e\\uddf7 answers: dreadnought-foundry/bureau-pipeline#1701 \\u00b7 card DRE-9621 \\u00b7 verdict 0123abcd\"}]}]"
+    },
+    {
+      "argv": [
+        "pr",
+        "list",
+        "--repo",
+        "dreadnought-foundry/bureau-pipeline",
+        "--state",
+        "merged",
+        "--search",
+        "head:agent/DRE-9622",
+        "--limit",
+        "30",
+        "--json",
+        "number,headRefName,mergedAt,comments"
+      ],
+      "stdout": "[{\"number\": 1702, \"headRefName\": \"agent/DRE-9622-build-two\", \"mergedAt\": \"2026-11-23T11:00:00Z\", \"comments\": [{\"body\": \"Looks good.\"}]}, {\"number\": 1709, \"headRefName\": \"agent/DRE-96220-other-card\", \"mergedAt\": \"2026-11-23T12:00:00Z\", \"comments\": [{\"body\": \"\\ud83e\\uddf7 answers: dreadnought-foundry/bureau-pipeline#1709 \\u00b7 card DRE-96220 \\u00b7 verdict 0123abcd\"}]}]"
+    },
+    {
+      "argv": [
+        "pr",
+        "list",
+        "--repo",
+        "dreadnought-foundry/portico",
+        "--state",
+        "merged",
+        "--search",
+        "head:agent/DRE-9623",
+        "--limit",
+        "30",
+        "--json",
+        "number,headRefName,mergedAt,comments"
+      ],
+      "stdout": "[]"
+    },
+    {
+      "argv": [
+        "pr",
+        "list",
+        "--repo",
+        "dreadnought-foundry/foundry",
+        "--state",
+        "merged",
+        "--search",
+        "head:agent/DRE-9703",
+        "--limit",
+        "30",
+        "--json",
+        "number,headRefName,mergedAt,comments"
+      ],
+      "rc": 1,
+      "stderr": "HTTP 403: Resource not accessible by integration"
+    }
+  ]
+}
