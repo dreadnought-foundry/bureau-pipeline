@@ -336,11 +336,14 @@ def test_the_groom_rows_that_do_not_move_stand():
     sites = clr.scan(ROOT)
     rows = _rows()
     for caller in ("groom_context.read_closed_cards", "groom_context.read_initiatives",
-                   "groom_lookups._matched_work", "groom_readiness.read_epics",
+                   "groom_lookups._matched_work",
                    "groom_verify.read_card", "groomer.accepted_draft",
                    "groomer.read_population"):
         assert caller in sites, caller
         assert caller in rows, caller
+    # Moved onto the door's children read under DRE-9558, which removed it.
+    assert "groom_readiness.read_epics" not in sites
+    assert "groom_readiness.read_epics" not in rows
 
 
 def test_the_check_holds_the_scan_to_the_ledger():
