@@ -392,6 +392,12 @@
       "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planner_rules_once.py report`, which the proof run runs itself at the released commit, before and after the change it compares"
     },
     {
+      "tag": "switch-arm:",
+      "printed_by": "scripts/switch_reason.py",
+      "constant": "ARM_PREFIX",
+      "when": "since DRE-9720, on every full reconcile pass, in the `arm` job's `Arm the switches` step log (`switch_reason.py arm`): for each `config/switches.json` row carrying an `arm` block, exactly one line, and none for a row without one, so a pass with no `arm` row prints nothing. When the catalog itself is refused, the pass prints the one line `switch-arm: nothing armed \u2014 the catalog was refused: <why>` and reads no switch. Otherwise each line is one of `switch-arm: armed <SWITCH> in <repo-slug> after <n> clean shadow runs \u2014 runs <id>, \u2026` (the variable was set to `true`), `switch-arm: would arm \u2026` (a dry pass: `--dry-run`, or outside Actions), `switch-arm: <SWITCH> in <repo-slug> \u2014 <n> of <clean_runs> clean shadow runs`, `switch-arm: <SWITCH> in <repo-slug> \u2014 skipped: no runs_of workflow in this repository` (nothing read), `switch-arm: <SWITCH> in <repo-slug> \u2014 already on \u2014 nothing to arm`, or `switch-arm: <SWITCH> in <repo-slug> \u2014 not armed: <what failed or held it>` \u2014 among them a hard off, a companion naming a card not terminal, the companion's cards unread, the bureau App's `actions_variables` grant short of `write`, the runs of a file unread, or the variable write refused"
+    },
+    {
       "tag": "operator-agent:",
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",

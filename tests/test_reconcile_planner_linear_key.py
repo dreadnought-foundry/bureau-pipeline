@@ -60,6 +60,8 @@ HOME_EXPR = "${{ " + OPT_OUT + " && 'planner-oauth' || '' }}"
 EXPIRES_EXPR = "${{ vars.LINEAR_PLANNER_KEY_EXPIRES_AT }}"
 
 JOB = "sweep"
+#: DRE-9720: the `arm` job reads the companion's cards with the sweep's key.
+KEY_JOBS = (JOB, "arm")
 # Counted 2026-11-01: Sweep, Dispatch proof runs, Close proof records that
 # cannot merge, Proof overdue, Reply to the CEO's Green Light comments, Read
 # the switches. A floor, so a renamed key cannot make this pass by finding
@@ -171,12 +173,13 @@ def test_the_planner_key_is_declared_optional_and_the_fleet_key_stays_required()
 
 def test_the_sweep_job_names_its_home_its_expiry_and_its_callers_identity():
     doc = _doc()
-    assert {j for j, _s, _e in _key_steps(doc)} == {JOB}
-    env = doc["jobs"][JOB].get("env") or {}
-    assert env.get("LINEAR_KEY_HOME") == HOME_EXPR
-    assert env.get("LINEAR_PLANNER_KEY_EXPIRES_AT") == EXPIRES_EXPR
-    # DRE-3630: never a literal — the sandbox's stub passes its own word.
-    assert env.get("LINEAR_IDENTITY") == "${{ inputs.linear_identity }}"
+    assert {j for j, _s, _e in _key_steps(doc)} == set(KEY_JOBS)
+    for job in KEY_JOBS:
+        env = doc["jobs"][job].get("env") or {}
+        assert env.get("LINEAR_KEY_HOME") == HOME_EXPR, job
+        assert env.get("LINEAR_PLANNER_KEY_EXPIRES_AT") == EXPIRES_EXPR, job
+        # DRE-3630: never a literal — the sandbox's stub passes its own word.
+        assert env.get("LINEAR_IDENTITY") == "${{ inputs.linear_identity }}", job
 
 
 def test_the_planner_key_reaches_a_process_only_as_the_primary():
@@ -187,7 +190,8 @@ def test_the_planner_key_reaches_a_process_only_as_the_primary():
 
 def test_the_opt_out_is_read_only_by_the_key_lines_and_the_home():
     uses = sum(line.count("vars.LINEAR_SWEEP_BUCKET") for line in _code_lines())
-    assert uses == len(_key_steps(_doc())) + 1, uses
+    # One home per job that holds a key (DRE-9720: `sweep` and `arm`).
+    assert uses == len(_key_steps(_doc())) + len(KEY_JOBS), uses
 
 
 # ── what each repo gets ─────────────────────────────────────────────────────
