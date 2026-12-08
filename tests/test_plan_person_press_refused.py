@@ -2,8 +2,11 @@
 critic, for every press and every repo (DRE-7950).
 
 A press only a person can make after merge — a machine update, a night-window
-apply — belongs on its own OPERATOR card, and the PROOF is blocked by that
-card and reads its result. DRE-7917 is that card for DRE-7919. Until this card
+apply — is written where `standards/card-quality.md` sends a step for a person
+(DRE-9734): a machine-step row, a `proof-stage` block on the PROOF, or a card
+carrying a kept act's, the CEO's sign-in's or a production step's declared
+line; the PROOF reads its result. Until DRE-9734 that was an operator card in
+front of the PROOF — DRE-7917 for DRE-7919, the fixture below. Until this card
 the plan critic refused a person's row only for a listed sandbox press on an
 agent-bureau PROOF (DRE-7779), so every other press was still written as
 `waiting for the operator's press: <the press>`, and that is how proof records
@@ -65,9 +68,14 @@ class TheSentence(unittest.TestCase):
         self.assertEqual(
             ppr.FINDING_PERSON_PRESS,
             "{proof}: criterion “{criterion}” waits on the operator's press, a "
-            "step only a person can make after merge — file that press as an "
-            "OPERATOR card this PROOF is blocked by, and write the criterion as "
-            "the reading of that card's result.")
+            "step only a person can make after merge — write that step where "
+            "standards/card-quality.md sends it (a machine-step row, a proof-stage "
+            "block on this PROOF, or a card with a kept act's, the CEO's sign-in's "
+            "or a production step's declared line), and write the criterion as "
+            "the reading of its result.")
+
+    def test_it_files_no_operator_card(self):
+        self.assertNotIn("OPERATOR card", ppr.FINDING_PERSON_PRESS)
 
     def test_the_rows_are_kept_as_they_are(self):
         # `plan_ceo_steps` reads both rows; this card reads only the first.
@@ -80,6 +88,22 @@ class TheSentence(unittest.TestCase):
         self.assertIn(ppr.FINDING_PERSON_PRESS, text)
         here = text.index(ppr.FINDING_PERSON_PRESS)
         self.assertLess(abs(here - text.index(ppr.FINDING_SANDBOX_PRESS)), 1000)
+
+    def test_the_standard_quotes_the_proof_stage_sentence(self):
+        with open(STANDARD, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(ppr.FINDING_PROOF_STAGE, text)
+        here = text.index(ppr.FINDING_PROOF_STAGE)
+        self.assertLess(abs(here - text.index(ppr.FINDING_PERSON_PRESS)), 1000)
+
+    def test_the_standard_quotes_the_person_card_finding(self):
+        """DRE-9734: `plan_ceo_steps`' finding and each of its reasons."""
+        import plan_ceo_steps
+        with open(STANDARD, encoding="utf-8") as fh:
+            text = fh.read()
+        for sentence in (plan_ceo_steps.PERSON_FINDING, plan_ceo_steps.NO_LINE,
+                         plan_ceo_steps.UNKNOWN_ACT, plan_ceo_steps.VARIABLE):
+            self.assertIn(sentence, text)
 
 
 class TheDre7912Plan(unittest.TestCase):

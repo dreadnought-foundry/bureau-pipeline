@@ -25,9 +25,10 @@ Precedence:
 Pure: it reads the file and nothing else, and it writes nothing. Its
 callers: the hygiene lane `scripts/hygiene_hand_step.py`, which labels the
 card with the class; `scripts/hold_placement.py`, which reads its kinds; `scripts/operator_do_ops.py`,
-which checks a plan's ops against the card's kind; and the plan check
+which checks a plan's ops against the card's kind; the plan check
 `scripts/plan_machine_steps.py`, which refuses an operator card a row could
-carry. The class changes nobody's job.
+carry; and the plan check `scripts/plan_ceo_steps.py`, which reads the
+`variable` kind's phrases through `kind_evidence` (DRE-9734). The class changes nobody's job.
 
     python3 scripts/operator_step_kind.py "<title>" "<description>"
 """
@@ -101,6 +102,21 @@ def classify(title: str | None, description: str | None, rules: tuple | None = N
         if said is not None:
             return MACHINE, kind, said
     return PERSON, PERSON, NO_MATCH
+
+
+def kind_evidence(title: str | None, description: str | None, kind: str,
+                  rules: tuple | None = None) -> str | None:
+    """The text naming `kind`'s first phrase in the card, or None — read
+    whatever person phrase the card also carries, unlike `classify`'s
+    precedence. The plan check `scripts/plan_ceo_steps.py` uses it for the
+    `variable` kind: a card that sets a variable is refused even beside a
+    person's step (DRE-9734)."""
+    _, kinds = rules if rules is not None else load()
+    text = f"{title or ''}\n{description or ''}".translate(_APOSTROPHES)
+    for name, patterns in kinds:
+        if name == kind:
+            return _first(text, patterns)
+    return None
 
 
 def main(argv=None) -> int:

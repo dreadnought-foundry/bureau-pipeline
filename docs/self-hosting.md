@@ -26,7 +26,7 @@ agent-bureau repo; the third clause added by DRE-2103).
   entry below. Until 2026-08-23 the gate was a person: the operator cut or
   re-pointed the `vN` tag at the soaked sha, and agents authored while a
   human promoted. The proof `stable` waits for is that gate now. What stays
-  a human act is the `CHANNEL_HOLD` pause and the `vN` cut, which nothing
+  a human call is the `CHANNEL_HOLD` pause and the `vN` cut, which nothing
   rides.
 - **The harness proves every release (DRE-2103).** The operator cuts `vN`
   only after a green integration-harness run against the candidate sha —
@@ -71,7 +71,10 @@ agent-bureau repo; the third clause added by DRE-2103).
     counted here. This entry said the opposite until DRE-2709.
   - **What stays manual is the pause and the `vN` cut.** `CHANNEL_HOLD` is
     a person's call, and cutting or re-pointing a `vN` tag stays
-    operator-only, exactly as the README describes. No repo consumes a
+    operator-only, exactly as the README describes. When a plan wants the
+    channel paused, the act is a machine-step row setting `CHANNEL_HOLD`,
+    never a card for a person, and the call is the CEO's, made by approving
+    that plan (DRE-9734). No repo consumes a
     `vN` tag, so a cut re-points nothing — the gate between a merge here
     and anything the fleet runs is the proof `stable` waits for.
 

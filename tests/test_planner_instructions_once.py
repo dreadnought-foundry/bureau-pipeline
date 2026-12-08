@@ -70,9 +70,12 @@ CONTRACT_HEADINGS = (
 #: `## Removing a mechanism: the Replaced by line (DRE-9725)` to the first
 #: half beside the acceptance-criteria guidance it belongs with. A card that
 #: legitimately edits the first half re-pins here and names itself, so a
-#: deliberate re-pin stays distinguishable from a silenced guard.
-FIRST_HALF_LEN = 24987
-FIRST_HALF_SHA256 = "ceced55b91a86b1182ed0f27cbffef4bdd6ff25000ee5bb4c0732c0e430e0693"
+#: deliberate re-pin stays distinguishable from a silenced guard. Re-pinned by
+#: DRE-9734, which replaces the "Human/infra work is NOT agent:engineer"
+#: bullet with the rule for a card for a person and limits the DRE-3075
+#: follow-up card to a one-off card in the routing-verdict bullet.
+FIRST_HALF_LEN = 25333
+FIRST_HALF_SHA256 = "8120d6c37eb988a44e5f7509d3758ec58381226fec6aa5eacc1243043648de00"
 
 #: The escalation-choices paragraph, by length and sha256 — identical at
 #: 74ee2b8 and at the merge base. `tests/test_escalation_choices.py` holds it

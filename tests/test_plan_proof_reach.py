@@ -1179,6 +1179,169 @@ class TheSandboxPressRuleReadsTheDeclaration(unittest.TestCase):
         self.assertEqual([], sandbox_lines(read([proof("DRE-7901", text)]).lines))
 
 
+# --- The fifth rule: a PROOF's proof-stage block (DRE-9734) -----------------
+
+import proof_stage  # noqa: E402
+
+STAGE_FIXTURE = os.path.join(ROOT, "tests", "fixtures", "proof-stage-DRE-9736.md")
+SANDBOX_REPO = "dreadnought-foundry/agent-bureau-demo"
+
+
+def staged_proof(ident: str, block: dict | str | None, *, prose: str = "",
+                 labels=("repo:bureau-pipeline", "agent:ops", "no-code")) -> dict:
+    """A PROOF carrying `block` as its `proof-stage` block, with `prose`
+    quoting what the ops name, and one criterion the run can observe."""
+    preamble = prose or "What the proof run observes."
+    if block is not None:
+        raw = block if isinstance(block, str) else json.dumps(block, indent=1)
+        preamble += f"\n\n```proof-stage\n{raw}\n```\n"
+    rec = proof(ident, "The record names the staged branch.", preamble=preamble)
+    rec["labels"] = list(labels)
+    return rec
+
+
+def fixture_proof() -> dict:
+    with open(STAGE_FIXTURE, encoding="utf-8") as fh:
+        title, _, description = fh.read().partition("\n")
+    return {"identifier": "DRE-9736", "title": title, "body": description,
+            "labels": ["repo:bureau-pipeline", "agent:ops", "no-code"],
+            "blocked_by": ["DRE-9734"], "state": "Todo"}
+
+
+def stage_lines(lines):
+    return [l for l in lines if ": proof-stage block — " in l]
+
+
+class TheProofStageSentence(unittest.TestCase):
+
+    def test_the_sentence(self):
+        self.assertEqual(ppr.FINDING_PROOF_STAGE, "{proof}: proof-stage block — {refusal}")
+
+
+class TheProofStageRule(_Cli):
+    """Every PROOF's `proof-stage` block is checked when the plan is written,
+    through DRE-9733's own `check_card`, with no network read."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        def refuse(*args, **kwargs):
+            self.calls.append(args)
+            raise AssertionError(f"the plan check ran a command: {args!r}")
+
+        for target in ("subprocess.run", "subprocess.Popen", "subprocess.check_output",
+                       "proof_stage.run_command"):
+            patcher = mock.patch(target, side_effect=refuse)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def structural(self, records) -> list[str]:
+        path = self.write("structural.txt", "")
+        code, _out = self.run_findings(records, "--structural-file", path)
+        self.assertEqual(0, code)
+        self.assertEqual([], self.calls)
+        return [l for l in self.text("structural.txt").splitlines() if l]
+
+    def test_a_variable_op_is_one_line_naming_the_proof_and_the_op(self):
+        block = {"stage": [{"op": "variable-set", "repo": SANDBOX_REPO,
+                            "name": "PROOF_STAGE_FLAG", "value": "1"}],
+                 "cleanup": [{"op": "branch-delete", "repo": SANDBOX_REPO,
+                              "branch": "proof-stage-x"}]}
+        prose = (f"Sets `PROOF_STAGE_FLAG` on `{SANDBOX_REPO}` and deletes the branch "
+                 "`proof-stage-x`.")
+        lines = self.structural([staged_proof("DRE-9801", block, prose=prose)])
+        staged = stage_lines(lines)
+        self.assertTrue(staged, lines)
+        self.assertTrue(all(l.startswith("DRE-9801: proof-stage block — stage: op 1 "
+                                         "variable-set") for l in staged), staged)
+        kind = [l for l in staged
+                if "a variable op — a proof-stage block holds bot-pr ops only" in l]
+        self.assertEqual(1, len(kind), staged)
+
+    def test_a_repo_other_than_the_sandbox_is_one_line_naming_it(self):
+        other = "dreadnought-foundry/agent-bureau"
+        block = {"stage": [{"op": "branch-create", "repo": other,
+                            "branch": "proof-stage-x", "from": "main"}],
+                 "cleanup": [{"op": "branch-delete", "repo": SANDBOX_REPO,
+                              "branch": "proof-stage-x"}]}
+        prose = (f"Makes the branch `proof-stage-x` on `{other}` and deletes it from "
+                 f"`{SANDBOX_REPO}`.")
+        lines = self.structural([staged_proof("DRE-9802", block, prose=prose)])
+        named = [l for l in stage_lines(lines)
+                 if f"repo `{other}` is not {SANDBOX_REPO}" in l]
+        self.assertEqual(1, len(named), lines)
+        self.assertTrue(named[0].startswith("DRE-9802: proof-stage block — stage: op 1 "
+                                            "branch-create"), named[0])
+
+    def test_dre_9736s_block_appends_nothing(self):
+        lines = self.structural([fixture_proof()])
+        self.assertEqual([], stage_lines(lines), lines)
+
+    def test_a_proof_with_no_block_appends_nothing(self):
+        lines = self.structural([staged_proof("DRE-9803", None)])
+        self.assertEqual([], stage_lines(lines), lines)
+
+    def test_a_card_that_is_not_a_proof_is_not_read(self):
+        rec = staged_proof("DRE-9804", {"stage": [{"op": "variable-set"}], "cleanup": []})
+        rec["title"] = "bureau-pipeline: a build card that quotes a block"
+        lines = self.structural([rec])
+        self.assertEqual([], stage_lines(lines), lines)
+
+    def test_a_malformed_block_is_a_line(self):
+        lines = self.structural([staged_proof("DRE-9805", "[1, 2]")])
+        staged = stage_lines(lines)
+        self.assertEqual(1, len(staged), lines)
+        self.assertIn("DRE-9805: proof-stage block — proof-stage: ", staged[0])
+
+    def test_the_lines_reach_the_note(self):
+        block = {"stage": [{"op": "variable-set", "repo": SANDBOX_REPO,
+                            "name": "PROOF_STAGE_FLAG", "value": "1"}], "cleanup": []}
+        note = self.write("note.md", "Mechanical findings\n")
+        code, _ = self.run_findings([staged_proof("DRE-9806", block)], "--note-file", note)
+        self.assertEqual(0, code)
+        self.assertIn("- DRE-9806: proof-stage block — ", self.text("note.md"))
+
+    def test_it_calls_dre_9733s_check_card_with_the_plan_time_sha(self):
+        seen = []
+        real = proof_stage.check_card
+
+        def spy(card_text, repo_map, card_repo, main_sha, **kw):
+            seen.append((card_text, card_repo, main_sha))
+            return real(card_text, repo_map, card_repo, main_sha, **kw)
+
+        rec = fixture_proof()
+        with mock.patch.object(proof_stage, "check_card", side_effect=spy):
+            self.assertEqual([], stage_lines(read([rec]).lines))
+        self.assertEqual(1, len(seen))
+        text, card_repo, sha = seen[0]
+        self.assertEqual(proof_stage.PLAN_TIME_SHA, sha)
+        self.assertEqual("bureau-pipeline", card_repo)
+        self.assertTrue(text.startswith(rec["title"]), text[:80])
+        self.assertIn("```proof-stage", text)
+
+    def test_a_refusal_is_a_send_back(self):
+        block = {"stage": [{"op": "variable-set", "repo": SANDBOX_REPO,
+                            "name": "PROOF_STAGE_FLAG", "value": "1"}], "cleanup": []}
+        lines = stage_lines(read([staged_proof("DRE-9807", block)]).lines)
+        self.assertTrue(lines)
+        path = self.write("s.txt", "\n".join(lines) + "\n")
+        found = plan_seam_gate.structural_lines(path)
+        verdict, _ = plan_critic.read_result(plan_seam_gate.rewrite("", found))
+        self.assertEqual(plan_critic.SEND_BACK, verdict)
+
+
+class ItImportsTheStagingChecker(unittest.TestCase):
+
+    def test_the_rule_is_proof_stages_never_a_copy(self):
+        with open(os.path.join(SCRIPTS, "plan_proof_reach.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("import proof_stage", src)
+        self.assertIn("proof_stage.check_card(", src)
+        self.assertIn("proof_stage.PLAN_TIME_SHA", src)
+        self.assertNotIn(SANDBOX_REPO, src)
+
+
 class ItRestatesNothing(unittest.TestCase):
     """The contract: the declaration only through `proof_reach`, operator cards
     only through the routing vocabulary and `is_proof`."""
