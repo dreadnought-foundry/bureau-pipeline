@@ -343,8 +343,9 @@ TOKEN_JOBS = {
     # `apply` legs, on triage-repair.yml's job env; and DRE-8928's `do`,
     # `close` and `credentials` jobs, on the same env.
     "operator-agent.yml": ("decide", "apply", "do", "close", "credentials"),
-    # DRE-8716: the sweep's one job.
-    "reconcile.yml": ("sweep",),
+    # DRE-8716: the sweep's job; DRE-9720: the `arm` job, which reads the
+    # switch companion's cards with the sweep's key.
+    "reconcile.yml": ("sweep", "arm"),
 }
 
 

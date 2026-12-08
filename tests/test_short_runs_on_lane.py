@@ -88,7 +88,8 @@ SHORT_VAR = "BUREAU_SHORT_RUNS_ON"
 SHORT_JOBS = {
     "merge-gate.yml": {"resolve", "evaluate"},
     "linear-sync.yml": {"card-done", "conflict-sweep"},
-    "reconcile.yml": {"sweep"},
+    # DRE-9720: `arm` is `switch_reason.py arm` and nothing else.
+    "reconcile.yml": {"sweep", "arm"},
     "medic.yml": {
         "classify",
         "retry",
