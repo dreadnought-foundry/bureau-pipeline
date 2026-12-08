@@ -1,0 +1,24 @@
+{
+  "card": "DRE-9731",
+  "kind": "variable",
+  "step": "On dreadnought-foundry/agent-bureau-demo, set the repository variable MACHINE_STEPS_FIXTURE to staged, list the variables, then delete MACHINE_STEPS_FIXTURE.",
+  "reason": "The sandbox fixture of DRE-9731 (epic DRE-9716): it stages one step of this kind on the sandbox and takes it back, so the epic's proof can observe a receipt for each kind.",
+  "ops": [
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "name": "MACHINE_STEPS_FIXTURE",
+      "value": "staged"
+    },
+    {
+      "op": "variable-list",
+      "repo": "dreadnought-foundry/agent-bureau-demo"
+    },
+    {
+      "op": "variable-delete",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "name": "MACHINE_STEPS_FIXTURE"
+    }
+  ],
+  "continues": null
+}

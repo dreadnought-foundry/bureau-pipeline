@@ -1,0 +1,36 @@
+{
+  "card": "DRE-9731",
+  "kind": "bot-pr",
+  "step": "On dreadnought-foundry/agent-bureau-demo, create the branch agent/DRE-9731-machine-steps-fixture from main's commit, add machine-steps-fixture.md on it, open a draft pull request from it, then delete the branch, which closes the draft.",
+  "reason": "The sandbox fixture of DRE-9731 (epic DRE-9716): it stages one step of this kind on the sandbox and takes it back, so the epic's proof can observe a receipt for each kind.",
+  "ops": [
+    {
+      "op": "branch-create",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "branch": "agent/DRE-9731-machine-steps-fixture",
+      "from": "b6e39d8072b97e67564ac82afafd08d1650f7aa1"
+    },
+    {
+      "op": "file-put",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "branch": "agent/DRE-9731-machine-steps-fixture",
+      "path": "machine-steps-fixture.md",
+      "content": "# Machine-steps fixture\n\nStaged by a machine for DRE-9731's sandbox fixture. The branch that carries this file is deleted by the same rows file, which closes its draft pull request.\n",
+      "message": "chore(DRE-9731): the machine-steps sandbox fixture file"
+    },
+    {
+      "op": "pr-open",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "branch": "agent/DRE-9731-machine-steps-fixture",
+      "title": "SANDBOX FIXTURE (machine-step rows): a draft opened by a machine, for DRE-9731",
+      "body": "A draft pull request staged by DRE-9731's sandbox fixture rows. Its branch is deleted by the next row of the same file, which closes it. Nothing here is to be merged.",
+      "draft": true
+    },
+    {
+      "op": "branch-delete",
+      "repo": "dreadnought-foundry/agent-bureau-demo",
+      "branch": "agent/DRE-9731-machine-steps-fixture"
+    }
+  ],
+  "continues": null
+}

@@ -1,0 +1,14 @@
+{
+  "card": "DRE-9731",
+  "kind": "workflow",
+  "step": "Dispatch .github/workflows/self-reconcile.yml on dreadnought-foundry/bureau-pipeline, one sweep pass that runs every 15 minutes anyway.",
+  "reason": "The sandbox fixture of DRE-9731 (epic DRE-9716): it stages one step of this kind on the sandbox and takes it back, so the epic's proof can observe a receipt for each kind.",
+  "ops": [
+    {
+      "op": "workflow-dispatch",
+      "repo": "dreadnought-foundry/bureau-pipeline",
+      "workflow": ".github/workflows/self-reconcile.yml"
+    }
+  ],
+  "continues": null
+}
