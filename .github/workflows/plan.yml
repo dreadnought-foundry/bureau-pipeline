@@ -2373,7 +2373,9 @@ jobs:
                `## Where what you create lands`.
             3c. EVERY epic's LAST child is a `PROOF: <…>` card. The brief's
                `## Every epic ends with a proof card (DRE-2746, halved by DRE-3669)`
-               holds its conditions and their reasons. Create it with
+               says how to write it, and `standards/card-quality.md` under
+               the same heading holds its conditions and their reasons.
+               Create it with
                `--label agent:ops` and drop the role `subissue` inherits
                (`linear_ops.py remove-label <CARD> agent:engineer`). The run
                checks the cards you created and sends the epic back to
@@ -2978,6 +2980,15 @@ jobs:
               --detail-file "$DETAIL" \
               --structural-file "${{ runner.temp }}/plan-structural.txt" \
               --note-file "$NOTE" < "$CHILDREN"
+          # A child whose title takes a mechanism away and whose
+          # `**Replaced by:**` line is missing, malformed, or names a card
+          # that is neither Done nor a blockedBy relation of it (DRE-9725),
+          # APPENDED to the same structural file. A named card outside the
+          # epic is read. Its `Replacements:` line lands in the note either way.
+          python3 .bureau-pipeline/scripts/plan_replacement.py findings \
+              --detail-file "$DETAIL" \
+              --structural-file "${{ runner.temp }}/plan-structural.txt" \
+              --note-file "$NOTE" < "$CHILDREN"
           # A blocker between two sibling build cards whose footprints never
           # meet — no shared file, or only a declared ledger whose lines are
           # apart — and whose Blocked by line states no reason (DRE-8688),
@@ -3491,6 +3502,13 @@ jobs:
           # the held-repo check, on the same two board reads.
           python3 .bureau-pipeline/scripts/plan_ceo_steps.py findings \
               --artifact "${{ runner.temp }}/plan-artifact.md" \
+              --detail-file "$DETAIL" \
+              --structural-file "${{ runner.temp }}/plan-structural.txt" \
+              --note-file "$NOTE" < "$CHILDREN"
+          # The replacement check against the revision (DRE-9725), appended
+          # after the CEO-step check, on the same two board reads — plus its
+          # own read of a named card outside the epic.
+          python3 .bureau-pipeline/scripts/plan_replacement.py findings \
               --detail-file "$DETAIL" \
               --structural-file "${{ runner.temp }}/plan-structural.txt" \
               --note-file "$NOTE" < "$CHILDREN"

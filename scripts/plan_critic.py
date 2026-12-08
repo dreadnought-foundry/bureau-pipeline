@@ -764,6 +764,7 @@ WHAT YOU CHECK:
     two different ways?
   - Do two cards touch the same file? Siblings that edit one file conflict on
     every merge.
+  - {replacement}
 
 {child_state}
 
@@ -847,6 +848,7 @@ WHAT YOU CHECK:
   - Is what the card SAYS true? A test pointed at files the build agent cannot
     read, a criterion that describes the code wrongly, a file list that is
     missing or names files that do not exist.
+  - {replacement}
 
 READ THE SHAPE STAMP'S OWN REASON. The classifier wrote one sentence saying why
 it called this a one-off. You are checking that sentence as much as the card:
@@ -945,6 +947,15 @@ def agent(stage: str) -> str:
     return STAGES[stage]["agent"]
 
 
+def _replacement_sentence() -> str:
+    """The one sentence both first-critic charters carry (DRE-9725): is a
+    removal card's `nothing — <reason>` true, and does a removal worded
+    differently than the title list still owe the line?"""
+    import plan_replacement  # late: it reads us
+
+    return plan_replacement.CHARTER_SENTENCE
+
+
 def charter(stage: str, sight: str = "", prior: str = "") -> str:
     """The stage's prompt block, as the workflow interpolates it.
 
@@ -977,6 +988,7 @@ def charter(stage: str, sight: str = "", prior: str = "") -> str:
         return spec["template"].format(
             question=spec["question"],
             child_state=child_state_block(),
+            replacement=_replacement_sentence(),
             result_prefix=RESULT_PREFIX,
             finding_prefix=FINDING_LINE_PREFIX,
             recommendation_prefix=RECOMMENDATION_LINE_PREFIX,
@@ -988,7 +1000,8 @@ def charter(stage: str, sight: str = "", prior: str = "") -> str:
         )
     if stage != STAGE_POST:
         return spec["template"].format(question=spec["question"],
-                                       child_state=child_state_block())
+                                       child_state=child_state_block(),
+                                       replacement=_replacement_sentence())
     return spec["template"].format(
         question=spec["question"],
         child_state=child_state_block(),
@@ -2938,7 +2951,7 @@ def one_off_ran_out_request(ran_out) -> str:
     ])
 
 
-def one_off_precheck(card: dict) -> str | None:
+def one_off_precheck(card: dict, read=None, notes: list | None = None) -> str | None:
     """The reason a one-off is sent back on its own text, or None (DRE-6380).
 
     `card` is `critic_score.read_card`'s dict. This is the exit's own routing
@@ -2949,7 +2962,16 @@ def one_off_precheck(card: dict) -> str | None:
     judgement call and the epic branch all say None. DRE-4109 passed the
     critic and was refused three seconds later by that same rule, parked on
     the CEO with no judgement to ask — a card written wrong is a revision.
+
+    Then the replacement rule (DRE-9725): a card whose title takes a mechanism
+    away and whose `**Replaced by:**` line does not hold is refused with
+    `plan_replacement.check_card`'s reason, which opens with its
+    `FINDING_PREFIX`. `read(identifier, named)` is the one board read for the
+    named cards' states and this card's `blockedBy` relations; None is the
+    offline mode, which checks only the line's form. The check's note is
+    appended to `notes` when the title matched.
     """
+    import plan_replacement  # late: it reads us
     import planning_route  # late: it reads us
     import routing_verdict
 
@@ -2959,7 +2981,10 @@ def one_off_precheck(card: dict) -> str | None:
         shape=planning_route.ONE_OFF_SHAPE)
     if decision.source == "criteria" and decision.verdict == "NEEDS WORK":
         return decision.reason
-    return None
+    verdict = plan_replacement.check_card(card, read=read)
+    if verdict.phrase is not None and notes is not None:
+        notes.append(verdict.note)
+    return verdict.refusal
 
 
 #: What the one-off note opens with when the precheck decided (DRE-6380).
@@ -2967,6 +2992,24 @@ ONE_OFF_PRECHECK_OPENING = (
     "the card's own text decided before the critic's word was read: it "
     "states no acceptance criteria, and its labels and title do not route it"
 )
+
+#: What the one-off note opens with when the replacement rule decided
+#: (DRE-9725) — its own words, never the criteria rule's.
+REPLACEMENT_PRECHECK_OPENING = (
+    "the card's own text decided before the critic's word was read: its title "
+    "says it takes a mechanism away, and its Replaced by line does not show a "
+    "replacement that is Done or blocks it"
+)
+
+
+def _precheck_opening(precheck: str) -> str:
+    """The opening for this precheck's note: the replacement rule's finding
+    opens with its own prefix, and every other precheck is the criteria rule."""
+    import plan_replacement  # late: it reads us
+
+    if precheck.startswith(plan_replacement.FINDING_PREFIX):
+        return REPLACEMENT_PRECHECK_OPENING
+    return ONE_OFF_PRECHECK_OPENING
 
 
 def one_off_decide(result: str, reason: str = "",
@@ -3012,7 +3055,8 @@ def one_off_decide(result: str, reason: str = "",
     `precheck` is `one_off_precheck`'s finding, flattened (DRE-6380). When
     there is one the card's own text decides before the critic's word is
     read: the decision is the one a `SEND_BACK — <precheck>` gets, against the
-    same `prior_send_backs`, whatever the critic actually wrote.
+    same `prior_send_backs`, whatever the critic actually wrote. The note
+    opens with the rule that decided (`_precheck_opening`, DRE-9725).
 
     `rerun_spent` says whether this card's newest one-off round already
     decided nothing (DRE-7491). When it did not, a round the critic decided
@@ -3028,7 +3072,7 @@ def one_off_decide(result: str, reason: str = "",
     if precheck:
         action, note = one_off_decide(SEND_BACK, precheck,
                                       prior_send_backs, ran_out)
-        return action, f"{ONE_OFF_PRECHECK_OPENING} — {note}"
+        return action, f"{_precheck_opening(precheck)} — {note}"
     if result == PASS:
         return PROCEED, (
             "the critic read this card and found one pull request of work an "
@@ -4061,6 +4105,7 @@ def _precheck_card(args) -> tuple[dict | None, str]:
     """
     if args.card_file is not None:
         card = {
+            "identifier": args.epic or "",
             "title": args.card_title or "",
             "description": _read(args.card_file),
             "labels": [l.strip() for l in (args.card_labels or "").split(",")
@@ -4093,7 +4138,20 @@ def _one_off_precheck_finding(args) -> str | None:
         print(f"one-off precheck: the card was not read ({why}) — the "
               "critic's word stands")
         return None
-    return one_line(one_off_precheck(card) or "") or None
+    # The replacement rule's one board read (DRE-9725) runs only in the
+    # `--read-card` mode; the offline `--card-file` mode checks the line's
+    # form, and its note says the states were not read.
+    read = None
+    if args.card_file is None:
+        import linear_ops
+        import plan_replacement
+
+        read = lambda ident, named: plan_replacement.read_board(linear_ops, ident, named)  # noqa: E731
+    notes: list = []
+    finding = one_line(one_off_precheck(card, read=read, notes=notes) or "") or None
+    for note in notes:
+        print(f"one-off precheck: {one_line(note, limit=600)}")
+    return finding
 
 
 def _cmd_decide(args) -> int:

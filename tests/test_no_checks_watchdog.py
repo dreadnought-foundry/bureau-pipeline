@@ -9,8 +9,8 @@ verdict, no failed run, just a PR indistinguishable from a healthy one.
 DRE-2180 sat that way five hours; portico PR #21 thirteen days.
 
 FIX UNDER TEST — reconcile.flag_no_checks_prs(), run on every full sweep:
-any open, non-draft agent/* PR whose head commit has ZERO check runs after
-NO_CHECKS_MINUTES gets ONE plain-English comment on its linked card naming
+any open, non-draft agent/* PR whose head commit no check has run on (none
+at all, or every one skipped — DRE-9772) after NO_CHECKS_MINUTES gets ONE plain-English comment on its linked card naming
 the PR, branch, mergeStateStatus, silence duration, and the card's park
 state — REGARDLESS of needs-human / Triage, because parked IS the
 invisible case. Noticing is not dispatching: the watchdog never starts an
@@ -61,30 +61,41 @@ def _pr(number=21, branch="agent/DRE-2180-conflicted", mstate="DIRTY",
     }
 
 
-def _fake_gh(prs, statuses='[]', head_age_min=999.0, calls=None):
-    """Stub reconcile.gh: PR listing, per-sha check-run statuses (the jq'd
-    [.check_runs[].status] payload), and the head commit's committer date."""
+def _pages(*runs: tuple[str, str | None]) -> str:
+    """A head's check runs as `_head_check_runs` reads them (`--paginate
+    --slurp`, one array of pages), from (status, conclusion) pairs."""
+    check_runs = [{"name": f"check-{i}", "status": status, "conclusion": conclusion}
+                  for i, (status, conclusion) in enumerate(runs)]
+    return json.dumps([{"total_count": len(check_runs), "check_runs": check_runs}])
+
+
+def _fake_gh(prs, checks=None, head_age_min=999.0, calls=None):
+    """Stub reconcile.gh: PR listing, per-sha check runs (the paged
+    `_head_check_runs` payload; none by default), and the head commit's
+    committer date."""
+    checks = _pages() if checks is None else checks
+
     def gh(*args):
         if calls is not None:
             calls.append(args)
         if args[:2] == ("pr", "list"):
             return json.dumps(prs)
-        if args[0] == "api" and "/check-runs" in args[1]:
-            return statuses
+        if args[0] == "api" and "/check-runs" in args[-1]:
+            return checks
         if args[0] == "api" and "/git/commits/" in args[1]:
             return json.dumps({"committer": {"date": _iso(head_age_min)}})
         return ""
     return gh
 
 
-def sweep(prs, statuses='[]', head_age_min=999.0, bodies=(), parked=False):
+def sweep(prs, checks=None, head_age_min=999.0, bodies=(), parked=False):
     """Run flag_no_checks_prs once; returns (comments, dispatches, gh_calls,
     add_label mock). `bodies` are the linked card's existing comments;
     `parked` is the card's human-park state (Triage / needs-human)."""
     comments, dispatches, gh_calls = [], [], []
     with mock.patch.object(
         reconcile, "gh",
-        side_effect=_fake_gh(prs, statuses, head_age_min, gh_calls),
+        side_effect=_fake_gh(prs, checks, head_age_min, gh_calls),
     ), mock.patch.object(
         reconcile, "gh_dispatch", side_effect=lambda *a: dispatches.append(a),
     ), mock.patch.object(
@@ -176,12 +187,14 @@ class IdempotencyTest(unittest.TestCase):
 class ExclusionsTest(unittest.TestCase):
     def test_queued_or_in_progress_checks_not_reported(self):
         """Queued/running checks mean the pipeline CAN see the PR — only a
-        head commit with zero check runs at all is invisible."""
-        comments, _, _, _ = sweep([_pr()], statuses='["queued", "in_progress"]')
+        head commit nothing ran on is invisible: no check run at all, or
+        every one finished `skipped` (`head_never_ran`, DRE-9772)."""
+        comments, _, _, _ = sweep(
+            [_pr()], checks=_pages(("queued", None), ("in_progress", None)))
         self.assertEqual(comments, [])
 
     def test_completed_checks_not_reported(self):
-        comments, _, _, _ = sweep([_pr()], statuses='["completed"]')
+        comments, _, _, _ = sweep([_pr()], checks=_pages(("completed", "success")))
         self.assertEqual(comments, [])
 
     def test_draft_prs_excluded(self):
@@ -201,7 +214,7 @@ class ExclusionsTest(unittest.TestCase):
     def test_unreadable_check_runs_not_reported(self):
         """DRE-2034 read discipline: a 403 parsed as emptiness is NOT 'zero
         checks' — never alarm on fabricated data."""
-        comments, _, _, _ = sweep([_pr()], statuses="")
+        comments, _, _, _ = sweep([_pr()], checks="")
         self.assertEqual(comments, [])
 
     def test_agent_branch_without_card_ref_does_not_crash(self):

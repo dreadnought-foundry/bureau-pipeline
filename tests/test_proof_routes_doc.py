@@ -151,7 +151,11 @@ class PlannerBriefTest(unittest.TestCase):
                          f"the planner brief's proof section must say {phrase!r}")
 
     def test_it_says_proofs_never_wait_on_the_ceos_sign_in(self):
-        self.assertSays("Proofs never wait on the CEO's sign-in")
+        # DRE-9685: the rule is stated once, in the standard's section of the
+        # same heading, which the brief cites; the brief writes for it.
+        self.assertSays("stated in `standards/card-quality.md` under this same heading")
+        self.assertSays("no sign-in of the CEO's is ever waited for")
+        self.assertRegex(_proof_section(STANDARD), _loose("Proofs never wait on the CEO's sign-in"))
 
     def test_an_on_screen_step_is_written_as_two_observations(self):
         self.assertSays("Write every on-screen step as two observations")
@@ -162,7 +166,10 @@ class PlannerBriefTest(unittest.TestCase):
         self.assertSays("proof-reader identity")
 
     def test_it_says_the_pipeline_dispatches_the_proof_run(self):
-        self.assertSays("The pipeline dispatches the proof run itself")
+        # DRE-9685: stated once, in the standard; the brief cites it.
+        self.assertSays("how the pipeline dispatches its run")
+        self.assertRegex(_proof_section(STANDARD),
+                         _loose("The pipeline starts the proof run itself"))
 
     def test_the_record_path_is_where_the_run_writes(self):
         self.assertSays("where the proof run writes")
@@ -176,8 +183,8 @@ class PlannerBriefTest(unittest.TestCase):
         self.assertSays("a run with read access can observe")
 
     def test_the_card_closes_on_the_approved_merge_of_the_record(self):
-        self.assertSays("closes on the approved merge of the record")
-        self.assertSays("carries no criterion about merging, reading or closing the record")
+        self.assertSays("closes on its approved all-met record")
+        self.assertSays("write no criterion about merging, reading or closing the record")
 
 
 if __name__ == "__main__":

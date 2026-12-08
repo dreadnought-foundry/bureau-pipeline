@@ -647,8 +647,8 @@ MOVED_SILENT_READS = {
     "head_content_id_for": 1,
     "pr_commit_shas_for": 1,
     "_repush_depth": 1,
-    "retrigger_dead_heads": 3,
-    "_flag_one_silent_pr": 2,
+    "retrigger_dead_heads": 2,
+    "_flag_one_silent_pr": 1,
     "default_branch": 1,
     "_flag_one_unlanded_branch": 2,
     "_stranded_on": 1,
@@ -932,7 +932,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
                     "number": 7, "headRefName": "agent/DRE-1-x",
                     "mergeStateStatus": "CLEAN", "headRefOid": "deadbeef1234"}]), ""
             if "check-runs" in joined:
-                return 0, "0", ""
+                return 0, json.dumps([{"total_count": 0, "check_runs": []}]), ""
             if "-X" in argv and "POST" in argv:
                 return 0, "newsha", ""
             if "git/commits/deadbeef1234" in joined:
@@ -948,6 +948,12 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
         for argv, token, _ in writes:
             self.assertEqual(token, self.APP, argv)
         reads = [c for c in calls if "-X" not in c[0]]
+        # The re-push's workflow-run read (DRE-9772) is an Actions read, made
+        # through `_actions_read` and never the reader seam: named apart.
+        workflow_reads = [c for c in reads if "actions/runs" in " ".join(c[0])]
+        self.assertEqual(len(workflow_reads), 1)
+        self.assertIn("head_sha=deadbeef1234", " ".join(workflow_reads[0][0]))
+        reads = [c for c in reads if c not in workflow_reads]
         self.assertEqual(len(reads), 3)
         for argv, token, _ in reads:
             self.assertEqual(token, self.READER, argv)
@@ -1006,7 +1012,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
         for fn, count in MOVED_SILENT_READS.items():
             with self.subTest(function=fn):
                 self.assertEqual(found.get(fn, 0), count)
-        self.assertEqual(sum(MOVED_SILENT_READS.values()), 34)
+        self.assertEqual(sum(MOVED_SILENT_READS.values()), 32)
 
     def test_the_writes_named_by_the_card_are_still_gh(self):
         writes = {fn for fn, _, args in _calls_by_function("gh")

@@ -71,6 +71,14 @@ def _pr(number=191, mstate="UNKNOWN", branch=BRANCH, sha=HEAD):
     }
 
 
+def _check_pages(n: int) -> str:
+    """The head's check runs as `_head_check_runs` reads them (`--paginate
+    --slurp`, one array of pages): `n` check runs that ran and passed."""
+    runs = [{"name": f"check-{i}", "status": "completed", "conclusion": "success"}
+            for i in range(n)]
+    return json.dumps([{"total_count": n, "check_runs": runs}])
+
+
 def _commit(sha=HEAD, age_min=40.0, message="feat(DRE-2739): the work",
             parent="p" * 40):
     return {
@@ -93,12 +101,12 @@ class _Sweep:
     """
 
     def __init__(self, prs, commits=None, views=None, merge_ref=None,
-                 check_total="0"):
+                 check_pages=None):
         self.prs = prs
         self.commits = commits if commits is not None else {HEAD: _commit()}
         self.views = views or {}
         self.merge_ref = merge_ref if merge_ref is not None else {}
-        self.check_total = check_total
+        self.check_pages = _check_pages(0) if check_pages is None else check_pages
         self.reads = {}
         self.calls = []
         self.pushed = []      # bodies of the created commits
@@ -125,8 +133,8 @@ class _Sweep:
                 self.patched.append((args[3], args[-1].split("=", 1)[-1]))
                 return "{}"
             return ""
-        if args[0] == "api" and args[1].endswith("/check-runs"):
-            return self.check_total
+        if args[0] == "api" and args[-1].endswith("/check-runs?per_page=100"):
+            return self.check_pages
         if args[0] == "api" and "/git/commits/" in args[1]:
             return json.dumps(self.commits.get(args[1].rsplit("/", 1)[1], {}))
         return ""
@@ -237,7 +245,7 @@ class BackstopStillWorksTest(unittest.TestCase):
 
     def test_a_head_with_check_runs_is_left_alone(self):
         s = _Sweep([_pr(25, "CLEAN")], merge_ref={25: True},
-                   check_total="3").run()
+                   check_pages=_check_pages(3)).run()
         self.assertEqual(s.pushed, [])
 
     def test_an_unreadable_check_runs_answer_is_not_zero(self):
@@ -246,7 +254,7 @@ class BackstopStillWorksTest(unittest.TestCase):
         # head has no check runs" (DRE-2034) — no commit, no ref moved, and the
         # sweep says why it left the PR alone.
         s = _Sweep([_pr(25, "CLEAN")], merge_ref={25: True},
-                   check_total="").run()
+                   check_pages="").run()
         self.assertEqual(s.pushed, [], "an empty commit was pushed on an unread check-runs answer")
         self.assertEqual(s.patched, [])
         self.assertIn("dead head: PR #25", s.stdout)

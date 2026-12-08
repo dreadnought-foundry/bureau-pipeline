@@ -212,6 +212,38 @@ def test_a_missing_record_gets_no_retry(tmp_path):
     assert _outputs(out)["retry"] == "false"
 
 
+def test_the_retry_asks_for_the_held_level_not_the_models(tmp_path):
+    """The planner is held at `high` whatever its group or its model says
+    (DRE-9756), and the retry is a planner run like the first. So in a tree
+    whose levels are spread off `high` — the rung below declares `low`, every
+    group a level of its own — the retry still asks for `high`. Asked for the
+    model's level alone, it would ask for `low`."""
+    tree = _pipeline_tree(tmp_path / "tree")
+    path = tree / "config" / "models.yaml"
+    cfg = yaml.safe_load(path.read_text())
+    cfg["effort"] = {model: "low" for model in cfg["effort"]}
+    cfg["effort_groups"] = {"workhorse": "low", "advisory": "medium",
+                            "judgement": "xhigh", "proof": "max"}
+    cfg["effort_agents"] = {"medic": "low", "verifier": "xhigh"}
+    cfg["effort_held"] = ["planner", "critic", "plan-critic-pre", "plan-critic-post"]
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    # Guard: the rung below declares a level, and it is not the held one.
+    assert cfg["effort"][SECOND] == "low"
+
+    out = tmp_path / "out"
+    script = tree / "scripts" / "planner_capacity.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), "decide",
+         _write(tmp_path, "x.json", _refusal()), "--model", TOP,
+         "--github-output", str(out)],
+        capture_output=True, text=True, env=model_fixture.home_env(tree, HOME))
+    assert proc.returncode == 0, proc.stderr
+    assert "REFUSING" not in proc.stderr, proc.stderr
+    got = _outputs(out)
+    assert (got["retry"], got["model"]) == ("true", SECOND)
+    assert got["effort_arg"] == "--effort high"
+
+
 # --------------------------------------------------------------------------- #
 # the finish: which attempt counts, the receipt, and the exit                  #
 # --------------------------------------------------------------------------- #

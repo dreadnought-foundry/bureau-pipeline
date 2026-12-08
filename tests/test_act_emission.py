@@ -156,8 +156,8 @@ def _drive_stranded_no_run(mp):
 @site("pr-without-checks", "pr-without-checks")
 def _drive_no_checks(mp):
     def fake_gh(*args):
-        if args[1].endswith("/check-runs"):
-            return "[]"
+        if args[-1].endswith("/check-runs?per_page=100"):
+            return json.dumps([{"total_count": 0, "check_runs": []}])
         return json.dumps({"committer": {"date": "2026-01-01T00:00:00Z"}})
     mp.setattr(reconcile, "gh", fake_gh)
     mp.setattr(reconcile, "card_branch", lambda _r: True)
