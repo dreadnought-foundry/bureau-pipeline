@@ -219,10 +219,16 @@ def test_the_private_key_is_in_no_env_block_anywhere():
             assert "BUREAU_APP_PRIVATE_KEY" not in str(key), where
             assert "BUREAU_APP_PRIVATE_KEY" not in str(value), where
     # Belt and braces over the text: the key is named only where it is
-    # declared and where the mint reads it.
+    # declared and where a mint reads it — the release job's tag-push mint
+    # and the plan job's sandbox read mint (DRE-9832), each as its
+    # `private-key` input and nowhere else.
     text = WORKFLOW.read_text()
     body = text.split("\non:", 1)[1]
-    assert body.count("secrets.BUREAU_APP_PRIVATE_KEY") == 1
+    mints = [_steps(job)[i] for job in _jobs() for i in _mints(job)]
+    assert body.count("secrets.BUREAU_APP_PRIVATE_KEY") == len(mints) == 2
+    for step in mints:
+        assert step["with"]["private-key"] == (
+            "${{ secrets.BUREAU_APP_PRIVATE_KEY }}"), step["name"]
 
 
 # --------------------------------------------------------------------------
