@@ -1009,8 +1009,7 @@ def evaluate(readings: list, *, owner: str = "",
     if unknown:
         head = (
             f"Unknown: the watcher could not read {len(unknown)} of "
-            f"{len(readings)} subject(s), so it cannot say whether their "
-            f"nightly ran."
+            f"{len(readings)} subject(s), so it cannot say whether they ran."
         )
         if throttled:
             head += (f" {len(throttled)} more were not read this hour: GitHub's "
@@ -1033,8 +1032,7 @@ def evaluate(readings: list, *, owner: str = "",
         head = (
             f"Not read this hour: GitHub's hourly request budget for this "
             f"installation was spent, so {len(throttled)} of {len(readings)} "
-            f"subject(s) were not read and whether their nightly ran is "
-            f"unanswered."
+            f"subject(s) were not read and whether they ran is unanswered."
         )
         return Verdict(
             state=THROTTLED,
@@ -1059,6 +1057,9 @@ def evaluate(readings: list, *, owner: str = "",
                 f"watched workflow(s) across the roster.")
     elif waiting:
         head = "No nightly this watcher can see is overdue."
+    elif silent or swept or sweep_waiting:
+        head = (f"No workflow in the roster declares a nightly. "
+                f"{len(silent) + len(swept) + len(sweep_waiting)} sweep(s) watched.")
     else:
         head = ("No workflow in the roster declares a nightly, so there is "
                 "nothing to watch.")

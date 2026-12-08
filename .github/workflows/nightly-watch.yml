@@ -18,7 +18,8 @@
 # This file only gathers GitHub's records and acts on the verdict; the
 # decision, the thresholds and where they came from live in
 # scripts/nightly_watch.py, unit-tested in tests/test_nightly_watch.py. It
-# raises its alarm as ONE console alert per condition per owner (DRE-7456),
+# raises its nightly alarm as ONE console alert per condition per owner
+# (DRE-7456) — the sweep's is per repository, below —
 # through scripts/pipeline_notice.py: `nightly_watch:<owner>:did_not_run` for a
 # nightly that did not run and `nightly_watch:<owner>:cannot_read` for a repo
 # it could not read, both at WARN, each resolved by the hour that finds its
@@ -195,8 +196,9 @@ jobs:
             --sweep-dir "$RUNNER_TEMP/sweep" \
             >> "$GITHUB_STEP_SUMMARY"
 
-      # ONE console alert per condition per owner, and it keeps saying it
-      # (DRE-7456). The key is a constant, so next hour's identical finding is
+      # ONE console alert per nightly condition per owner, and one per silent
+      # sweep per repository, and each keeps saying it (DRE-7456). A key is a
+      # constant, so next hour's identical finding is
       # answered `repeat`: its text is refreshed in place and nothing is
       # delivered again. The daily re-confirm is a raise of the same key.
       #
@@ -231,10 +233,15 @@ jobs:
           REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           for RAISED in $RAISE; do
             case "$RAISED" in
+              # Each title is read bounded, by its file's own name (DRE-8819):
+              # 256 bytes is GitHub's own title limit, and `nightly_watch.py`
+              # writes a title far under it.
               did_not_run) NOTICE="nightly_watch:$OWNER:did_not_run"
-                 FROM="$RUNNER_TEMP/alarm-title.txt"; BODY="$RUNNER_TEMP/alarm-body.md" ;;
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/alarm-title.txt")"
+                 BODY="$RUNNER_TEMP/alarm-body.md" ;;
               cannot_read) NOTICE="nightly_watch:$OWNER:cannot_read"
-                 FROM="$RUNNER_TEMP/alarm-title.txt"; BODY="$RUNNER_TEMP/alarm-body.md" ;;
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/alarm-title.txt")"
+                 BODY="$RUNNER_TEMP/alarm-body.md" ;;
               sweep_silent:*)
                  SLUG="${RAISED#sweep_silent:}"
                  # The roster's slug names a key and two files: nothing but
@@ -244,13 +251,11 @@ jobs:
                    exit 1
                  fi
                  NOTICE="nightly_watch:$SLUG:sweep_silent"
-                 FROM="$RUNNER_TEMP/sweep/$SLUG.title"; BODY="$RUNNER_TEMP/sweep/$SLUG.md" ;;
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/sweep/$SLUG.title")"
+                 BODY="$RUNNER_TEMP/sweep/$SLUG.md" ;;
               *) echo "::error::the decision named a notice this step does not know: $RAISED"
                  exit 1 ;;
             esac
-            # Read bounded (DRE-8819): 256 bytes is GitHub's own title limit,
-            # and `nightly_watch.py` writes a title far under it.
-            TITLE="$(head -c 256 "$FROM")"
             if [ "$RECONFIRM" != "true" ]; then
               EXISTING="$(python3 scripts/linear_ops.py find-open "$TITLE" || true)"
               if [ -n "$EXISTING" ]; then

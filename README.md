@@ -1607,7 +1607,8 @@ and nobody knows.
 
 `nightly-watch.yml` runs **hourly in this repo, on a schedule of its own** — it
 must not depend on the repos it watches running anything — and raises one
-console alert per condition per owner through `scripts/pipeline_notice.py`
+console alert per nightly condition per owner (and one per repository whose
+sweep has stopped, DRE-9866) through `scripts/pipeline_notice.py`
 (DRE-7456): `nightly_watch:<owner>:did_not_run` for a nightly that did not
 run, `nightly_watch:<owner>:cannot_read` for a repo it could not read, both at
 WARN. An hour that finds the condition gone resolves its key. When the
