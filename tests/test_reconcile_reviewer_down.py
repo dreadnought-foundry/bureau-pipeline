@@ -1271,6 +1271,14 @@ def test_a_crash_on_a_merged_pull_request_inside_the_window_resolves_nothing():
                                       _merged_verdict(57, _iso(2))]}])
     assert written.resolves == [], out
     assert written.raises == []
+    # The line names the real reason — a crash still in the window — and
+    # never the two facts that are false here (standards/console-honesty.md
+    # rule 1): there IS a could-not-run in the window, and a verdict after it.
+    assert ("1 could-not-run in the last 30 min on a closed pull request"
+            in out), out
+    assert "nothing cleared while a crash is still in the window" in out, out
+    assert "0 could-not-run" not in out, out
+    assert "no verdict after the last crash" not in out, out
 
 
 @pytest.mark.parametrize("answer", ["", "not json", "{}"],
