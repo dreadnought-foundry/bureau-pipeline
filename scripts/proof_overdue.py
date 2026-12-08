@@ -83,8 +83,9 @@ record pull request that MODIFIES its one record file under `docs/` or
 (`record_path`); the gate's refusal of that shape is unchanged. The states of
 the cards the holds and rows name are read in one request — or, in
 `BUREAU_READ=on` when the door does not hold one of them, up to one door
-request per card and one Linear request for the rest (`DoorReads.states`) —
-and the card's `blocks` relations ride on the card's own read.
+request per card and one Linear request for the rest (`DoorReads.states`),
+the cards it answers `not-found` read by name (`_linear_named_lanes`,
+DRE-9916) — and the card's `blocks` relations ride on the card's own read.
 
 In `BUREAU_READ=on` those reads ask the read door first, at a 15-minute
 max-age (`DoorReads`, DRE-8909); `docs/proof-overdue.md` says which.
