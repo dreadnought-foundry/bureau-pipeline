@@ -108,12 +108,14 @@ import io
 import json
 import os
 import sys
+import types
 from datetime import UTC, datetime
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import dead_run  # noqa: E402
+import door_reads  # noqa: E402 — the card's lane moves (DRE-9557)
 import hold  # noqa: E402
 import limit_recovery  # noqa: E402
 import linear_ops  # noqa: E402
@@ -963,15 +965,10 @@ def _lane(identifier: str) -> str | None:
 # The decision itself is untouched — these two helpers hand `read` the past and
 # it applies exactly the reading the live sweep applies.
 
-#: One page of the epic's own history. Nested under `issue`, so
-#: `linear_ops.gql_paged` (which walks a TOP-LEVEL connection) cannot serve it
-#: and the cursor is followed here — unfollowed, the lane would be derived from
-#: the oldest hundred entries and nothing would say so (DRE-2681, nested).
-_HISTORY_QUERY = """query($id: String!, $after: String) { issue(id: $id) {
-     history(first: 100, after: $after) {
-       nodes { createdAt fromState { name } toState { name } }
-       pageInfo { hasNextPage endCursor }
-     } } }"""
+#: How many of the card's newest lane moves `_state_history` asks for: the
+#: most one lane-history read serves (`bureau_read.LANE_HISTORY_FIRST_MAX`).
+#: Until DRE-9557 the history was paged from Linear 100 entries at a time.
+STATE_HISTORY_FIRST = 250
 
 
 def _instant(iso: str | None) -> datetime | None:
@@ -988,42 +985,40 @@ def _instant(iso: str | None) -> datetime | None:
 
 
 def _state_history(identifier: str, gql=None) -> list[dict]:
-    """Every LANE MOVE on the card, as `{"at": iso, "from": name, "to": name}`.
+    """Every LANE MOVE on the card, newest first, as
+    `{"at": iso, "from": name, "to": name}`.
 
-    Linear's history carries every change — a label, an assignee, an estimate —
-    and records `fromState`/`toState` only on the ones that moved the lane, so
-    an entry naming no `toState` is dropped here rather than carried into the
-    derivation as a move to nowhere.
+    Read through `door_reads.lane_history` at repo scope (DRE-9557): the
+    card's newest `STATE_HISTORY_FIRST` lane moves, falling back to Linear
+    only through `door_reads.linear_lane_history`, named by its
+    `read-fallback:` line. `lane_at` reads the newest move before an instant,
+    so the newest end is the one wanted. An answer that says the card made
+    more moves than it holds (`hasNextPage`) is kept and said on stderr,
+    never assumed whole — and never read again through the copy, whose
+    `history(first: n)` is the n newest history ENTRIES, every field change
+    among them: the moves it holds are a subset of the door's newest n moves.
+    The copy keeps only the entries that moved the lane — Linear's history
+    carries every change, a label, an assignee, an estimate. A `linear-hold`
+    is raised (`bureau_read.ReadUnknown`), and Linear is not asked.
 
-    `gql` is the read to page through, `linear_ops.gql` when None — the
-    hygiene agent passes its own counted, read-only `ctx.linear` (DRE-8862).
+    `gql` is the transport the copy reads through, this module's
+    `linear_ops.gql` when None — the hygiene agent passes its own counted,
+    read-only `ctx.linear` (DRE-8862).
     """
-    gql = gql or linear_ops.gql
-    moves: list[dict] = []
-    after: str | None = None
-    seen: set[str] = set()
-    while True:
-        data = gql(_HISTORY_QUERY, {"id": identifier, "after": after}) or {}
-        history = ((data.get("issue") or {}).get("history")) or {}
-        for node in history.get("nodes") or []:
-            to = ((node.get("toState") or {}).get("name"))
-            if not to:
-                continue
-            moves.append({
-                "at": node.get("createdAt"),
-                "from": ((node.get("fromState") or {}).get("name")),
-                "to": to,
-            })
-        info = history.get("pageInfo") or {}
-        if not info.get("hasNextPage"):
-            return moves
-        after = info.get("endCursor")
-        if not after or after in seen:
-            print(f"rereview-missing: {identifier}'s history claims another "
-                  f"page with cursor {after!r} — stopping at {len(moves)} "
-                  "move(s)", file=sys.stderr)
-            return moves
-        seen.add(after)
+    lops = linear_ops if gql is None else types.SimpleNamespace(gql=gql)
+    nodes = door_reads.lane_history([identifier], first=STATE_HISTORY_FIRST, scope="repo",
+                                    lops=lops)
+    history = ((nodes[0] if nodes else {}).get("history") or {}).get("nodes") or []
+    moves = [{"at": move.get("createdAt"),
+              "from": ((move.get("fromState") or {}).get("name")),
+              "to": ((move.get("toState") or {}).get("name"))}
+             for move in history if ((move.get("toState") or {}).get("name"))]
+    if (((nodes[0] if nodes else {}).get("history") or {}).get("pageInfo")
+            or {}).get("hasNextPage"):
+        print(f"rereview-missing: {identifier} made more lane moves than the "
+              f"{len(moves)} read — the lane is read off those {len(moves)}, the newest",
+              file=sys.stderr)
+    return moves
 
 
 def lane_at(moves, now: str, current: str | None) -> str | None:

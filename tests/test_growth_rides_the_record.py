@@ -80,14 +80,33 @@ def _norm(query: str) -> str:
 
 
 def _is_single_epic_read(query: str) -> bool:
-    """`mid_epic._EPIC_QUERY` — the epic read alone, the read this card cuts.
-    Told apart from the record's own per-epic fallback by the relations that
-    only the record selects."""
+    """`mid_epic.read_epic`'s card — the epic read alone, the read this card
+    cuts. Since DRE-9557 it reads the card through `door_reads`' copy with a
+    one-comment window, which neither the record (250) nor the count's whole
+    thread (a page of 100) asks for; its children and lane moves are the
+    copies the record reads them through too."""
     q = _norm(query)
-    return (
-        "issue(id: $id)" in q and "history(first: 50)" in q
-        and "children(first: 250)" in q and "inverseRelations" not in q
-    )
+    return "$numbers" in q and "history(" not in q and "comments(first: 1)" in q
+
+
+#: The `mid_epic` functions that send `_is_single_epic_read`'s query: the
+#: epic read itself, and the write guard's live re-read of the description
+#: (DRE-6162), which reads the same card through the same copy.
+SINGLE_EPIC_SENDERS = frozenset({"read_epic", "_live_card"})
+
+
+def _sent_by_mid_epic() -> bool:
+    """Is a `SINGLE_EPIC_SENDERS` function of `mid_epic` on the call stack?
+    A one-comment window is the house default for any reader that wants no
+    thread, so `FakeLinear` refuses that query from anyone else rather than
+    count another reader's card read as the epic's."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if (frame.f_code.co_name in SINGLE_EPIC_SENDERS
+                and frame.f_globals.get("__name__") == "mid_epic"):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _record(identifier: str, *, comments: int = 3, uuid: bool = True,
@@ -144,7 +163,8 @@ class FakeLinear:
 
     @property
     def single_epic_reads(self) -> list[str]:
-        return [v.get("id") for q, v in self.queries if _is_single_epic_read(q)]
+        return [f"DRE-{int(n)}" for q, v in self.queries if _is_single_epic_read(q)
+                for n in v.get("numbers") or ()]
 
     @property
     def count_pages(self) -> int:
@@ -166,6 +186,14 @@ class FakeLinear:
         self.queries.append((query, v))
         q = _norm(query)
         wanted = {int(n) for n in v.get("numbers") or ()}
+        if _is_single_epic_read(q):
+            assert _sent_by_mid_epic(), (
+                "a one-comment card read from outside mid_epic's epic read: "
+                f"{q[:120]}")
+            # A single read of one epic still answers (`unanswered` is the
+            # batch's alone).
+            return {"issues": {"nodes": [
+                r for ident, r in self.records.items() if int(ident.split("-")[1]) in wanted]}}
         if _is_thread_copy(q):
             return {"issues": {"nodes": [
                 {"identifier": ident, "comments": self._thread(r, None)}
@@ -174,10 +202,13 @@ class FakeLinear:
             return {"issue": {"comments": self._thread(self.records[v["id"]], v["after"])}}
         if _is_record_cards(q) or _is_record_history(q):
             # The record's cards, or their lane moves (DRE-9554): each the
-            # epic's own node, which carries both.
+            # epic's own node, which carries both. `unanswered` is the batched
+            # cards read's; the lane moves are asked only for the epics it
+            # answered, or for one epic read alone (DRE-9557), which answers.
             nodes = [
                 r for ident, r in self.records.items()
-                if int(ident.split("-")[1]) in wanted and ident not in self.unanswered
+                if int(ident.split("-")[1]) in wanted
+                and (ident not in self.unanswered or _is_record_history(q))
             ]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
@@ -197,7 +228,8 @@ def _is_thread_copy(q: str) -> bool:
     cards by the record's 250-comment page, and from its lane moves by the
     history only those select."""
     q = _norm(q)
-    return "$numbers" in q and "history(" not in q and "comments(first: 250)" not in q
+    return ("$numbers" in q and "history(" not in q and "comments(first: 250)" not in q
+            and not _is_single_epic_read(q))
 
 
 def _is_record_cards(q: str) -> bool:

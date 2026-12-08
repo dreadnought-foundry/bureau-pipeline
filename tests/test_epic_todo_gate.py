@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import epic_todo_gate as gate  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import linear_ops  # noqa: E402
 import planning_shape  # noqa: E402
 import ready_lane_writers  # noqa: E402
@@ -213,7 +214,13 @@ class _History:
         self.answer = answer
         self.queries = []
 
-    def gql(self, query, variables=None, **_kw):
+    def gql(self, query, variables=None, **kw):
+        # The history is read through `door_reads`' Linear copy since
+        # DRE-9557: answered here as the old one-card read was.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.TODO_GATE)(query, variables, **kw)
+
+    def _legacy(self, query, variables=None, **_kw):
         q = " ".join(query.split())
         self.queries.append(q)
         if self.raises:

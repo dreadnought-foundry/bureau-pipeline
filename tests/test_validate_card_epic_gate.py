@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import door_reads  # noqa: E402,F401 — bound to the real linear_ops before a fake stands in (DRE-9311)
 import epic_todo_gate  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import planning_shape  # noqa: E402
 import validate_card  # noqa: E402
 
@@ -86,6 +87,13 @@ class FakeLinear:
         return {"id": "x", "identifier": identifier, "state": {"name": self._state}}
 
     def gql(self, query, variables=None):
+        # The lane before Todo is read through `door_reads`' copy since
+        # DRE-9557: answered here as the old one-card history read was.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.TODO_GATE,
+            kinds=("lane-history",))(query, variables)
+
+    def _legacy(self, query, variables=None):
         if "history" in query:
             if self._history is None:
                 raise RuntimeError("Linear answered 500")

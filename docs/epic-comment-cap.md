@@ -108,7 +108,8 @@ system working; the wave epics are simply first.
   `COMMENT_CAP_CONDITION`, `CommentCapReached`, `comment_cap_condition()`,
   `comment_cap_warning()`, `comment_count()`, and the degrade in `cmd_comment`.
 - `scripts/mid_epic.py` — the safe order in `_add`, `GROWTH_CAPPED_TAG`, and
-  the epic UUID on `_EPIC_QUERY` that the count is read by.
+  the epic's identifier on `read_epic`'s record that the count is read by
+  (DRE-9310; read off the read door's `cards` since DRE-9557).
 - `scripts/reconcile.py` — `report_epic_growth` and the sweep's summary line.
 - `tests/test_epic_comment_cap.py` — the whole of it, one section per
   acceptance criterion.

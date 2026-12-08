@@ -59,6 +59,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -340,9 +341,11 @@ class TestMidEpicDiscoveryDegrades:
         `read_epic` is what `mid_epic.discovery` files a card through, so the
         query would have broken the exact motion this card exists to repair.
         So the count is paged (`linear_ops.comment_count`) and what the epic
-        read must carry is the identifier it reads the card by (DRE-9310).
+        read must carry is the identifier it reads the card by (DRE-9310) —
+        since DRE-9557 off `door_reads.cards`, whose node always carries it.
         """
-        assert " id identifier" in mid_epic._EPIC_QUERY
+        ops = _FakeOps(children=[("DRE-2701", BEFORE)])
+        assert mid_epic.read_epic(ops, EPIC)["identifier"] == EPIC
         ops = _FakeOps(children=[("DRE-2701", BEFORE)], comment_total=1_850)
         assert mid_epic.refresh_epic_growth(ops, EPIC)["comments"] == 1_850
 
@@ -561,6 +564,11 @@ class _FakeOps:
         return self.comments_on(identifier)
 
     def gql(self, query, variables=None):
+        # The epic is read through `door_reads`' Linear copies since DRE-9557.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.MID_EPIC)(query, variables)
+
+    def _legacy(self, query, variables=None):
         history = (
             [{"createdAt": self.green_lit_at, "toState": {"name": "In Progress"}}]
             if self.green_lit_at

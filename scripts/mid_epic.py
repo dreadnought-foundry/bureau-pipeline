@@ -723,22 +723,21 @@ def unrecorded_additions(children, green_lit_at, recorded_ids) -> list[str]:
 
 # The comment count the 1,800 cap warning is computed from (DRE-3343) is read
 # by `linear_ops.comment_count()`, by the epic's identifier (DRE-9310): the
-# read door and its Linear copy match cards by identifier, so the UUID this
-# query selects is no longer what the count is read by. The count itself is
-# NOT a field on this query: Linear's `CommentConnection` has no `totalCount`
-# — proved against the live API, see `linear_ops`.
+# read door and its Linear copy match cards by identifier. The count itself is
+# NOT a field of `read_epic`'s record: Linear's `CommentConnection` has no
+# `totalCount` — proved against the live API, see `linear_ops`.
 #
-# `history(first: 50)` is the fifty NEWEST entries (DRE-5900): Linear's
-# `last: n` is the n OLDEST (DRE-5034, tests/fixtures/dre-5034-history-
+# The green light is read off the epic's NEWEST lane moves (DRE-5900): Linear's
+# `last: n` is the n OLDEST entries (DRE-5034, tests/fixtures/dre-5034-history-
 # 2026-09-29.json), and an epic past fifty entries — DRE-3624 — had its newest
 # green light outside that read, so every card planned between its first and
 # its latest green light read as added after it. `green_light_from` takes the
-# max of what it is given, so only coverage matters, never order.
-_EPIC_QUERY = """query($id: String!) { issue(id: $id) {
-     id identifier description state { name }
-     children(first: 250) { nodes { identifier createdAt state { name } } }
-     history(first: 50) { nodes { createdAt toState { name } } }
-   } }"""
+# max of what it is given, so only coverage matters, never order — and a door
+# answer that holds fewer moves than the epic made still holds its newest.
+
+#: How many of the epic's newest lane moves `read_epic` reads: the
+#: `history(first: 50)` its one Linear read selected until DRE-9557.
+EPIC_HISTORY = 50
 
 #: A child in one of these lanes has nothing left to build. The growth
 #: question counts the cards that are not (DRE-6501); `epic_cap` and
@@ -747,12 +746,47 @@ _EPIC_QUERY = """query($id: String!) { issue(id: $id) {
 CLOSED_STATES = ("Done", "Canceled", "Duplicate")
 
 
-def read_epic(linear_ops, epic: str) -> dict:
-    """The epic as Linear has it: body, lane, children (with creation times
-    and lanes) and the state history the green light is read out of. One read
-    per epic."""
-    data = linear_ops.gql(_EPIC_QUERY, {"id": epic})
-    return (data or {}).get("issue") or {}
+def read_epic(linear_ops, epic: str, *, card: dict | None = None) -> dict:
+    """The epic's id, identifier, body and lane, its children (identifiers,
+    creation times and lanes) and its newest `EPIC_HISTORY` lane moves, newest
+    first, which the green light is read out of — `{}` when no card answers.
+
+    Three reads through `door_reads` (DRE-9557), each falling back to Linear
+    only through its `door_reads.linear_*` copy, named by its `read-fallback:`
+    line, which reads through the `linear_ops` handed in: the epic's own
+    fields (`door_reads.cards`), its children (`door_reads.children`, at repo
+    scope, archived children left out as Linear's `children { … }` leaves
+    them) and its lane moves (`door_reads.lane_history`, at repo scope). A
+    `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear is not
+    asked: `last_green_light` abstains on it as on any unreadable history.
+
+    `card` is the epic's own card when the caller already holds one read
+    live — the write guard's (`_live_card`, DRE-6162) — and is not read
+    again; its children and lane moves still are."""
+    # Imported here, not at the top: `linear_ops` imports this module, and
+    # `door_reads` imports `linear_ops`.
+    import bureau_read  # noqa: PLC0415
+    import door_reads  # noqa: PLC0415
+
+    max_age = bureau_read.CHILDREN_MAX_AGE
+    if card is None:
+        found = door_reads.cards([epic], max_age=max_age, comments=1, lops=linear_ops)
+        if not found:
+            return {}
+        card = found[0]
+    children = door_reads.children(epic, max_age=max_age, scope="repo",
+                                   include_archived=False, lops=linear_ops)
+    # Exactly one node: the door's answer is refused unless it holds one per
+    # identifier asked, and the copy raises rather than return fewer.
+    (moves,) = door_reads.lane_history([epic], max_age=max_age, first=EPIC_HISTORY,
+                                       scope="repo", lops=linear_ops)
+    return {
+        **{key: card.get(key) for key in ("id", "identifier", "description", "state")},
+        "children": {"nodes": [{key: child.get(key) for key in
+                                ("identifier", "createdAt", "state")} for child in children]},
+        "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
+                              for m in ((moves or {}).get("history") or {}).get("nodes") or []]},
+    }
 
 
 def green_light_from(history_nodes) -> str | None:
@@ -1042,18 +1076,39 @@ def _build_growth(epic: str, issue: dict, add, amend, question=None) -> dict:
     }
 
 
-def _write_unless_moved(linear_ops, epic: str, built: dict) -> dict | None:
-    """The growth record's write, guarded (DRE-6162): read the epic again and
-    write `built` only if its description is still the one `built` came from.
+def _live_card(linear_ops, epic: str) -> dict:
+    """The epic's card as Linear holds it NOW — its description above all —
+    read through the read door's Linear copy (`door_reads.linear_cards`) and
+    the `linear_ops` handed in, never the door itself (DRE-9557). `{}` when
+    Linear returns no such card, as `read_epic`'s `{}` read before.
 
-    Returns None when it wrote, and the fresh read when the description moved,
-    so the caller can rebuild from it. The re-read and the write are one seam
-    because the read exists only for the write: an epic that owes no write
-    pays for neither.
+    Kept on Linear by name, as `answer_into_card._read_description` is: this
+    read decides a write and reads the description it then rewrites, and the
+    door's answer may trail Linear by up to `bureau_read.CHILDREN_MAX_AGE`
+    (two minutes), which is most of a sweep — the very window the guard
+    exists to close. It is no new Linear read site: the request is the copy's,
+    whose ledger row (`door_reads.linear_cards`) it rides."""
+    import door_reads  # noqa: PLC0415 — `linear_ops` imports this module
+
+    found = door_reads.linear_cards([epic], comments=1, lops=linear_ops)
+    return found[0] if found else {}
+
+
+def _write_unless_moved(linear_ops, epic: str, built: dict) -> dict | None:
+    """The growth record's write, guarded (DRE-6162): read the epic's card
+    again, LIVE (`_live_card`), and write `built` only if its description is
+    still the one `built` came from.
+
+    Returns None when it wrote, and when the description moved the epic read
+    again around that live card (`read_epic(..., card=…)`), so the caller
+    rebuilds from Linear's description: the record's lines live in it, so a
+    rebuild off it keeps every other writer's. The re-read and the write are
+    one seam because the read exists only for the write: an epic that owes no
+    write pays for neither.
     """
-    fresh = read_epic(linear_ops, epic)
-    if (fresh.get("description") or "") != built["description"]:
-        return fresh
+    live = _live_card(linear_ops, epic)
+    if (live.get("description") or "") != built["description"]:
+        return read_epic(linear_ops, epic, card=live) if live else {}
     linear_ops.set_description(epic, built["merged"])
     return None
 
@@ -1110,7 +1165,9 @@ def refresh_epic_growth(linear_ops, epic: str, *, add=None, amend=None,
     # writing, and the block is written only if the description is still the
     # one it was built from; if it moved, the block is rebuilt from that fresh
     # read. Linear offers no compare-and-set, so the window left is the one
-    # between this read and the mutation — not most of a sweep.
+    # between this read and the mutation — not most of a sweep. That re-read is
+    # Linear's own, never the read door's (DRE-9557): a door answer may be two
+    # minutes old, which would reopen the window this guard closes.
     contended: str | None = None
     for _attempt in range(GROWTH_WRITE_ATTEMPTS):
         built = _build_growth(epic, issue, add, amend, question)

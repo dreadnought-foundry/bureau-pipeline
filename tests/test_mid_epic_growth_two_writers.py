@@ -42,6 +42,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -70,7 +71,8 @@ def because(ident: str) -> str:
 class _Epic:
     """The `linear_ops` MODULE for one epic, with a SECOND WRITER.
 
-    `gql` answers `mid_epic._EPIC_QUERY`. `between` is the second writer: a
+    `gql` answers the epic's read (`linear_copy_adapter.MID_EPIC`, the
+    old `mid_epic._EPIC_QUERY`, through `door_reads`' copies). `between` is the second writer: a
     list of callables, and each read pops the next one and runs it AFTER the
     epic's record has been taken and BEFORE it is returned — so the reader
     holds a record that the second writer has already made stale, which is
@@ -102,6 +104,14 @@ class _Epic:
         }
 
     def gql(self, query, variables=None):
+        # The epic is read through `door_reads`' three Linear copies since
+        # DRE-9557: its card is the one read counted here, and its children
+        # and lane moves are answered off the same record, uncounted.
+        return linear_copy_adapter.through_copies(
+            self._read, linear_copy_adapter.MID_EPIC,
+            rest=lambda _q, _v=None: {"issue": self.record()})(query, variables)
+
+    def _read(self, query, variables=None):
         self.reads += 1
         taken = self.record()
         if self.between:
@@ -406,6 +416,12 @@ class TestTheSweepPath:
             if "comments(filter" in query:
                 return {"comments": {"nodes": [], "pageInfo": {
                     "hasNextPage": False, "endCursor": None}}}
+            if ("$numbers" in query and "inverseRelations" not in query
+                    and "history(" not in query):
+                # The guard's read of the epic before it writes
+                # (`mid_epic.read_epic`, its card through `door_reads`' copy
+                # since DRE-9557): Linear as it is now.
+                return {"issues": {"nodes": [epic.record()]}}
             if "$numbers" in query:
                 return {"issues": {"nodes": [stale], "pageInfo": {
                     "hasNextPage": False, "endCursor": None}}}

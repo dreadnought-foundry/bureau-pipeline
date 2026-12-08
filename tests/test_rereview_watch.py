@@ -74,6 +74,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import plan_critic as pc  # noqa: E402
 import planner_allowance  # noqa: E402
 import rereview_watch as rw  # noqa: E402
@@ -477,7 +478,10 @@ class TheCli(unittest.TestCase):
     def _check(self, records, lane=pc.APPROVAL_LANE, now=LATER):
         linear = mock.MagicMock()
         linear.comment_records.return_value = records
-        linear.gql.return_value = {"issue": {"state": {"name": lane}}}
+        # The lane moves are read through `door_reads`' copy since DRE-9557.
+        linear.gql.side_effect = linear_copy_adapter.through_copies(
+            lambda _q, _v=None: {"issue": {"state": {"name": lane}}},
+            linear_copy_adapter.STATE_HISTORY)
         buf = io.StringIO()
         with mock.patch.object(rw, "linear_ops", linear), redirect_stdout(buf):
             code = rw.main(["check", EPIC, "--now", now])
@@ -720,14 +724,20 @@ class TheThreadAtAnInstant(unittest.TestCase):
 
 
 class TheHistoryRead(unittest.TestCase):
-    """`_state_history` — what is kept out of Linear's history, and paging."""
+    """`_state_history` — what is kept out of Linear's history, and how much
+    of it is read: since DRE-9557 the card's newest 250 lane moves, off the
+    door's lane history, else `door_reads.linear_lane_history` — here, in mode
+    `off`, the copy, read through this module's `linear_ops`."""
 
-    def _history(self, pages):
+    def _history(self, nodes, *, more=False):
         linear = mock.MagicMock()
-        linear.gql.side_effect = list(pages)
-        with mock.patch.object(rw, "linear_ops", linear), \
-                redirect_stderr(io.StringIO()):
-            return rw._state_history(EPIC), linear
+        linear.gql.return_value = {"issues": {"nodes": [{
+            "identifier": EPIC,
+            "history": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}]}}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"BUREAU_READ": "off"}), \
+                mock.patch.object(rw, "linear_ops", linear), redirect_stderr(err):
+            return rw._state_history(EPIC), linear, err.getvalue()
 
     def test_an_entry_that_changed_no_state_is_not_a_lane_move(self):
         """Linear's history carries every change — a label, an assignee, an
@@ -737,40 +747,30 @@ class TheHistoryRead(unittest.TestCase):
             {"createdAt": "2026-09-15T17:22:00Z", "fromState": None,
              "toState": None},
         ]
-        rows, _ = self._history([
-            {"issue": {"history": {"nodes": nodes,
-                                   "pageInfo": {"hasNextPage": False}}}}])
+        rows, _, _ = self._history(nodes)
         self.assertEqual(rows, [{"at": "2026-09-15T17:20:31Z",
                                  "from": "Green Light",
                                  "to": pc.APPROVAL_LANE}])
 
-    def test_it_follows_the_pages_to_exhaustion(self):
-        """A nested connection read to page one only is the DRE-2681 failure
-        again: the lane would come off the OLDEST hundred entries."""
-        pages = [
-            {"issue": {"history": {
-                "nodes": [_move("2026-09-15T17:20:31Z", "Green Light",
-                                pc.APPROVAL_LANE)],
-                "pageInfo": {"hasNextPage": True, "endCursor": "c1"}}}},
-            {"issue": {"history": {
-                "nodes": [_move(MOVED_TO_DONE_AT, pc.APPROVAL_LANE, "Done")],
-                "pageInfo": {"hasNextPage": False}}}},
-        ]
-        rows, linear = self._history(pages)
-        self.assertEqual([r["to"] for r in rows], [pc.APPROVAL_LANE, "Done"])
-        self.assertEqual(
-            [c.args[1]["after"] for c in linear.gql.call_args_list],
-            [None, "c1"])
+    def test_it_reads_the_newest_250_moves_in_one_request(self):
+        """One read of the card's newest 250 entries, newest first — never
+        paged from the OLDEST end, the DRE-2681 failure."""
+        nodes = [_move(MOVED_TO_DONE_AT, pc.APPROVAL_LANE, "Done"),
+                 _move("2026-09-15T17:20:31Z", "Green Light", pc.APPROVAL_LANE)]
+        rows, linear, err = self._history(nodes)
+        self.assertEqual([r["to"] for r in rows], ["Done", pc.APPROVAL_LANE])
+        self.assertEqual(linear.gql.call_count, 1)
+        query, variables = linear.gql.call_args.args
+        self.assertIn("history(first: 250)", query)
+        self.assertEqual(variables, {"numbers": [4025]})
+        self.assertEqual(err, "")
 
-    def test_a_page_claiming_another_with_no_usable_cursor_stops(self):
-        """A server that keeps claiming another page must not hang the read."""
-        for cursor, calls in ((None, 1), ("c1", 2)):
-            page = {"issue": {"history": {
-                "nodes": [_move(MOVED_TO_DONE_AT, pc.APPROVAL_LANE, "Done")],
-                "pageInfo": {"hasNextPage": True, "endCursor": cursor}}}}
-            with self.subTest(cursor=cursor):
-                _, linear = self._history([page] * 5)
-                self.assertEqual(linear.gql.call_count, calls)
+    def test_a_history_longer_than_the_read_is_said_never_assumed_whole(self):
+        nodes = [_move(MOVED_TO_DONE_AT, pc.APPROVAL_LANE, "Done")]
+        rows, linear, err = self._history(nodes, more=True)
+        self.assertEqual([r["to"] for r in rows], ["Done"])
+        self.assertEqual(linear.gql.call_count, 1)
+        self.assertIn(f"{EPIC} made more lane moves than the 1 read", err)
 
 
 class TheReplay(unittest.TestCase):
@@ -793,7 +793,9 @@ class TheReplay(unittest.TestCase):
                     "pageInfo": {"hasNextPage": False}}}}
             return {"issue": {"state": {"name": lane}}}
 
-        linear.gql.side_effect = gql
+        # The lane moves are read through `door_reads`' copy since DRE-9557.
+        linear.gql.side_effect = linear_copy_adapter.through_copies(
+            gql, linear_copy_adapter.STATE_HISTORY)
         buf = io.StringIO()
         argv = ["check", EPIC] + (["--now", now] if now else [])
         with mock.patch.object(rw, "linear_ops", linear), redirect_stdout(buf):

@@ -71,6 +71,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import bureau_read  # noqa: E402 — the read door (DRE-9557)
+import door_reads  # noqa: E402 — the asked epic, its children and its lane moves (DRE-9557)
 import lane_contract  # noqa: E402 — the queue's names (DRE-6749)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402 — ONE rule for "a child is an epic"
@@ -177,6 +179,23 @@ WAITING_NODE = """
 # `history(last: n)` the n OLDEST, ascending (DRE-5034,
 # tests/fixtures/dre-5034-history-2026-09-29.json). The first approval is the
 # one wanted, so the oldest end is the one read.
+#
+# The ASKED epic is read through another window since DRE-9557: its newest
+# `EPIC_HISTORY` lane MOVES, off the read door (`read_epic`), which serves
+# the newest end only. `_line_with` ranks it against the waiting epics read
+# here, so the two windows meet in one `_order_key`. They are the same
+# history — the epic's whole — for any epic with no more than 250 history
+# entries, since a move is an entry and the door's 250 moves then hold every
+# one; this is every epic the line has held so far, DRE-3624 being the
+# longest on record at past fifty entries. Past 250 entries each window can
+# miss an approval, at opposite ends: a waiting epic re-planned after its
+# oldest 250 entries keeps its first approval here, and the asked epic
+# approved before its newest 250 moves with no re-plan inside them takes the
+# oldest In Progress entry among them. Each says so: `fleet_state` reads a
+# waiting epic's window whole, and `read_epic` prints a line when the door
+# says the epic made more moves than it served. The whole-team page stays on
+# Linear (DRE-7162 owns its filter), and moving it onto the newest end would
+# re-rank every waiting epic, which is not this card's change.
 
 IN_MOTION_QUERY = """query($after: String) {
            issues(first: %d, after: $after, filter: {
@@ -204,11 +223,11 @@ LABELED_QUERY = """query($after: String) {
              identifier state { name }
            } pageInfo { hasNextPage endCursor } } }""" % (LABELED_PAGE, QUEUED_LABEL)
 
-EPIC_QUERY = """query($id: String!) { issue(id: $id) {
-           identifier title priority createdAt state { name }
-           history(last: 250) { nodes { createdAt toState { name } } }
-           children(first: 250) { nodes { state { name } } }
-         } }"""
+#: The asked epic's read (DRE-9557): how many of its lane moves are asked
+#: for — the 250 `history(last: 250)` read until then — and how old a door
+#: answer it takes, the children read's own bound for all three reads.
+EPIC_HISTORY = 250
+EPIC_MAX_AGE = bureau_read.CHILDREN_MAX_AGE
 
 _FELL_BACK = (
     "(approval time: no In Progress entry among the 250 oldest history "
@@ -725,12 +744,48 @@ def labeled_elsewhere() -> list:
 
 
 def read_epic(identifier: str) -> dict:
-    """The asked epic, one single-issue read — its children's states answer
-    `activated_before`."""
-    issue = (linear_ops.gql(EPIC_QUERY, {"id": identifier}) or {}).get("issue")
-    if not issue:
+    """The asked epic — its identifier, title, priority, `createdAt` and lane,
+    its lane moves OLDEST first, which its approval time is read off, and its
+    children's lanes, which answer `activated_before`.
+
+    Three reads through `door_reads` (DRE-9557), each falling back to Linear
+    only through its `door_reads.linear_*` copy, named by its `read-fallback:`
+    line: the epic's own fields (`door_reads.cards`), its newest
+    `EPIC_HISTORY` lane moves (`door_reads.lane_history`, at repo scope) and
+    its children (`door_reads.children`, at repo scope, archived children
+    left out as Linear's `children { … }` leaves them).
+
+    The approval is read off the NEWEST end: `_approval_entry` anchors on the
+    newest entry into Planning. A door answer that says the epic made more
+    moves than it served (`hasNextPage`) is kept as it is and said on stderr —
+    never read again through the copy, whose `history(first: n)` is the n
+    newest history ENTRIES, every field change among them, so the moves it
+    holds are a subset of the door's newest n moves and can only reach less
+    far back. A `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear
+    is not asked; an epic neither the door nor Linear answers raises
+    `LinearError`."""
+    found = door_reads.cards([identifier], max_age=EPIC_MAX_AGE, comments=1)
+    if not found:
         raise linear_ops.LinearError(f"Linear returned no issue for {identifier}")
-    return {**issue, "identifier": issue.get("identifier") or identifier}
+    epic = found[0]
+    # Exactly one node: the door's answer is refused unless it holds one per
+    # identifier asked, and the copy raises rather than return fewer.
+    (moves,) = door_reads.lane_history([identifier], max_age=EPIC_MAX_AGE,
+                                       first=EPIC_HISTORY, scope="repo")
+    children = door_reads.children(identifier, max_age=EPIC_MAX_AGE, scope="repo",
+                                   include_archived=False)
+    history = ((moves or {}).get("history") or {}).get("nodes") or []
+    if (((moves or {}).get("history") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        print(f"epic-cap: {identifier} made more lane moves than the {len(history)} read — "
+              f"its approval time is read off those {len(history)}, the newest",
+              file=sys.stderr)
+    return {
+        **{key: epic.get(key) for key in ("title", "priority", "createdAt", "state")},
+        "identifier": epic.get("identifier") or identifier,
+        "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
+                              for m in reversed(history)]},
+        "children": {"nodes": [{"state": child.get("state")} for child in children]},
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -790,6 +845,18 @@ def _cmd_decide(args) -> int:
     try:
         fleet = fleet_state()
         epic = read_epic(identifier)
+    except bureau_read.ReadUnknown as e:
+        if not e.skip:
+            raise
+        # The door says Linear's bucket is held (DRE-9557): the approval is
+        # held as one Linear could not be read, and Linear is not asked.
+        bureau_read.note_skip(f"the epic cap's read of {identifier}", e.reason)
+        try:
+            _write(args.receipt_file, unread_receipt(f"the read door says {e.reason}"))
+        except OSError as w:
+            print(f"epic-cap: the unread receipt could not be written to "
+                  f"{args.receipt_file}: {w}", file=sys.stderr)
+        return 3
     except _READ_FAILURES as e:
         reason = _unreadable(e)
         if reason is None:
