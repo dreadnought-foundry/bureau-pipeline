@@ -404,6 +404,18 @@
       "card": "DRE-9306"
     },
     {
+      "caller": "planning_census.read_children",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the children of many cards in one read, nor the whole team's cards to every repo, not only to steward repos, which DRE-9258 does not add. The planning census reads the children of every epic planned in its window in one paginated query, and runs only in DRE-9620's proof run and by hand.",
+      "card": "DRE-9688"
+    },
+    {
+      "caller": "planning_census.read_comments",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole workspace's comment search to every repo, not only to steward repos, nor a comment search past 250 matches, which DRE-9258 does not add. The planning census reads its window's plan-critic:, plan-cycle: start and planner model-attempt: comments, 338 plan-critic: markers in the 30 days to 2026-12-06, and runs only in DRE-9620's proof run and by hand.",
+      "card": "DRE-9688"
+    },
+    {
       "caller": "proof_dispatch._with_relation_times",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve when a relation was made, which DRE-9258 does not add.",
