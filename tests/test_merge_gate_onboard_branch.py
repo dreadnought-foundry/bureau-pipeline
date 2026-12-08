@@ -25,10 +25,19 @@ Three places answer "does the gate take this branch?", and each is read LIVE:
      re-checks the branch, and its branch gate is executed here in bash for
      each name;
   3. reconcile.PIPELINE_BRANCH_PREFIXES — the sweep's broad ownership question,
-     so it does not tell the PR "nothing is coming"; the two narrow tuples stay
-     narrow, as they do for `bot/standards-sync` (no card, no fix agent). Its
-     `bot/onboard` entry already owns `bot/onboard-<slug>` by prefix, so the
-     test for it is a pin of behavior that held before DRE-8658.
+     so it does not tell the PR "nothing is coming"; the card tuple stays
+     narrow, as it does for `bot/standards-sync` (no card). Its `bot/onboard`
+     entry already owns `bot/onboard-<slug>` by prefix, so the test for it is
+     a pin of behavior that held before DRE-8658.
+
+DRE-9862 gives the per-slug family a fix agent: agent-bureau #4899 on
+`bot/onboard-proof-trial-sandbox` drew a REQUEST_CHANGES, the fix run skipped
+every step as "not an agent branch", and the onboarding run waiting on the
+merge would have timed out. `reconcile.FIX_BRANCH_PREFIXES` gains
+`bot/onboard-`, and the fix lane (`scripts/resolve_fix_pr.sh`) re-checks the
+slug with the merge gate's own regex. The literal `bot/onboard` stays out of
+the fix lane, and so does every other branch the gate merges card-less; the
+last class pins that the two gates agree on this family and only on it.
 
 The channel precondition (the onboarding epic's contract) reads the literal
 `bot/onboard` in merge-gate.yml, reconcile.py and check_tdd_commits.py at
@@ -52,6 +61,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "merge-gate.yml"
 EVALUATE = ROOT / "scripts" / "evaluate_and_merge.sh"
+FIX_LANE = ROOT / "scripts" / "resolve_fix_pr.sh"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
@@ -60,6 +70,11 @@ os.environ.setdefault("GH_TOKEN", "test")
 
 import fix_concurrency as fc  # noqa: E402
 import reconcile  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+from test_resolve_fix_pr import (  # noqa: E402
+    FIX_LANE_REFUSES, ONBOARD_HEAD, fix_lane_admits,
+)
 
 ONBOARD = "bot/onboard"
 #: DRE-8658: one branch per onboarding declaration, `bot/onboard-<slug>`.
@@ -207,7 +222,7 @@ class ReconcileOwnershipTest(unittest.TestCase):
         self.assertIn(ONBOARD, reconcile.PIPELINE_BRANCH_PREFIXES)
         self.assertTrue(reconcile.pipeline_owns(ONBOARD))
 
-    def test_the_narrow_tuples_do_not(self):
+    def test_the_narrow_tuples_do_not_carry_the_literal(self):
         self.assertNotIn(ONBOARD, reconcile.CARD_BRANCH_PREFIXES)
         self.assertNotIn(ONBOARD, reconcile.FIX_BRANCH_PREFIXES)
         self.assertFalse(reconcile.card_branch(ONBOARD))
@@ -219,11 +234,60 @@ class ReconcileOwnershipTest(unittest.TestCase):
         # It guards a later narrowing of the tuple from orphaning the family.
         self.assertTrue(reconcile.pipeline_owns("bot/onboard-acme"))
         self.assertFalse(reconcile.card_branch("bot/onboard-acme"))
-        self.assertFalse(reconcile.fix_eligible("bot/onboard-acme"))
+        # DRE-9862: the family is the fix agent's, the literal is not.
+        self.assertTrue(reconcile.fix_eligible("bot/onboard-acme"))
+
+    def test_the_fix_tuple_carries_the_family_and_nothing_else_new(self):
+        # DRE-9862. The family's one entry, never the literal, never `bot/`.
+        self.assertIn(SLUG_MARKER, reconcile.FIX_BRANCH_PREFIXES)
+        self.assertNotIn("bot/", reconcile.FIX_BRANCH_PREFIXES)
+        self.assertTrue(reconcile.fix_eligible("bot/onboard-proof-trial-sandbox"))
+        for branch in (ONBOARD, "bot/standards-sync", "bot/test-durations",
+                       "dependabot/npm/x", "bot/mulch-sync", "bot/onboardx"):
+            with self.subTest(branch=branch):
+                self.assertFalse(reconcile.fix_eligible(branch))
 
     def test_no_bot_prefix_is_owned(self):
         self.assertNotIn("bot/", reconcile.PIPELINE_BRANCH_PREFIXES)
         self.assertFalse(reconcile.pipeline_owns("bot/other"))
+
+
+_SLUG_RE = re.compile(r"\^bot/onboard-\S*?\$")
+
+
+def _slug_checks(path: Path) -> list[str]:
+    """Every `^bot/onboard-…$` regex a gate script's code lines hold."""
+    code = "\n".join(ln for ln in path.read_text().splitlines()
+                     if not ln.lstrip().startswith("#"))
+    return _SLUG_RE.findall(code)
+
+
+class TheTwoGatesAgreeOnTheFamilyOnlyTest(unittest.TestCase):
+    """(DRE-9862) The merge gate merged agent-bureau #4899 on its APPROVE
+    while the fix lane refused the same branch its REQUEST_CHANGES. They now
+    agree on `bot/onboard-<slug>`, by the same regex, and on nothing else the
+    gate merges card-less."""
+
+    def test_the_slug_re_check_is_the_same_string_in_both(self):
+        merge, fix = _slug_checks(EVALUATE), _slug_checks(FIX_LANE)
+        self.assertEqual(merge, ["^bot/onboard-[a-z0-9][a-z0-9-]*$"])
+        self.assertEqual(fix, merge)
+
+    def test_both_take_the_onboarding_runs_branch(self):
+        self.assertTrue(shell_admits(ONBOARD_HEAD))
+        self.assertTrue(fix_lane_admits(ONBOARD_HEAD))
+
+    def test_the_fix_lane_refuses_the_rest_of_what_the_gate_merges(self):
+        merged = [b for b in FIX_LANE_REFUSES if shell_admits(b)]
+        # The gate's card-less literals and dependabot: the list is not empty,
+        # or this test would prove nothing.
+        self.assertEqual(
+            set(merged),
+            {ONBOARD, "bot/standards-sync", "bot/test-durations",
+             "dependabot/npm/x"})
+        for branch in merged:
+            with self.subTest(branch=branch):
+                self.assertFalse(fix_lane_admits(branch))
 
 
 class ChannelPreconditionLiteralTest(unittest.TestCase):
