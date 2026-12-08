@@ -346,6 +346,7 @@ _FALLBACK_REPO_MAP = {
     "handover-sandbox": "dreadnought-foundry/handover-sandbox",
     "pause-sandbox": "dreadnought-foundry/pause-sandbox",
     "onboard-sandbox-6": "dreadnought-foundry/onboard-sandbox-6",
+    "proof-trial": "dreadnought-foundry/proof-trial",
 }
 # --- END generated repo mirror ---
 
