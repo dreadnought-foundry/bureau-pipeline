@@ -56,7 +56,7 @@ BASE = "1024bb33dfe3e9b94fa1355b03acf58adc63279a"
 FROM = "2026-11-16"
 BEFORE = ("2026-11-02", "2026-11-15")
 AFTER = ("2026-11-16", "2026-11-29")
-TODAY = date(2026, 12, 14)
+TODAY = date(2026, 12, 2)
 OPUS = "claude-opus-5-5"
 SONNET = "claude-sonnet-5-5"
 REPO = "acme/prod"
@@ -219,6 +219,11 @@ def effort(level="high", model=OPUS, agent="engineer") -> str:
 
 
 SHADOW_FILE = harness.caller("Verifier shadow", ("verify.yml", "main", "true"))
+# Only the callers the plant runs: each caller is listed one day at a time
+# from `from - 28` (Agent Task) or `from - 14` to the census day, a `gh` call
+# per day, and the stub is a process per call.
+FILES = {name: harness.PRODUCT_FILES[name]
+         for name in ("agent-task.yml", "agent-fix.yml", "qa-review.yml", "tests.yml")}
 
 
 class CensusCase(unittest.TestCase):
@@ -300,7 +305,7 @@ class CensusCase(unittest.TestCase):
 class PlantedCase(CensusCase):
     def plant(self):
         w = self.world
-        w.repo(REPO, {**harness.PRODUCT_FILES, "verify-shadow.yml": SHADOW_FILE})
+        w.repo(REPO, {**FILES, "verify-shadow.yml": SHADOW_FILE})
         # before (2026-11-02..15), switch off:
         # DRE-1 Done: build $2, fix $1, critic $0.50.
         self.run_one("agent-task.yml", "2026-11-03T18:00:00Z", "DRE-1", "off", cost=2.00)
@@ -353,8 +358,8 @@ class TheCountTest(PlantedCase):
             "cost_per_finished=$2.63 fix_runs_per_finished=0.00 cost_unknown=0",
             "untrusted-tags-effort: steady=yes pairs=1 moved=none",
             "untrusted-tags-callers: acme/prod agent-task.yml=agent-task.yml "
-            "agent-fix.yml=agent-fix.yml medic.yml=medic.yml verify.yml=verify.yml "
-            "proof-task.yml=proof.yml qa-review.yml=qa-review.yml "
+            "agent-fix.yml=agent-fix.yml medic.yml=none verify.yml=none "
+            "proof-task.yml=none qa-review.yml=qa-review.yml "
             "shadow=verify-shadow.yml",
         ])
 
@@ -491,7 +496,7 @@ class TheDateTest(CensusCase):
     def test_no_declared_date_and_no_from_exits_2(self):
         switch = self.tmp / "untrusted-tags.json"
         switch.write_text('{"from": null}')
-        self.world.repo(REPO, harness.PRODUCT_FILES)
+        self.world.repo(REPO, FILES)
         with mock.patch.object(census.untrusted_tags, "TAGS_PATH", switch):
             code, out, err = self.main()
         self.assertEqual(code, 2)
@@ -502,7 +507,7 @@ class TheDateTest(CensusCase):
     def test_the_declared_date_is_read_when_from_is_not_given(self):
         switch = self.tmp / "untrusted-tags.json"
         switch.write_text('{"from": "2026-11-16"}')
-        self.world.repo(REPO, harness.PRODUCT_FILES)
+        self.world.repo(REPO, FILES)
         with mock.patch.object(census.untrusted_tags, "TAGS_PATH", switch):
             code, out, _ = self.main()
         self.assertEqual(code, 0)
