@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""A plan's machine step is a checked row, and a plan whose machine step no
+operation covers goes back to the planner (DRE-9728, epic DRE-9716).
+
+A machine step — a repository variable set, a bot pull request opened, a
+workflow dispatched — is a typed row in the pull request of the card that
+owes it, applied after merge by fixed code with a receipt
+(`scripts/machine_steps.py`, DRE-9783). The planner writes it as a fenced
+```` ```machine-steps ```` block on that card: a JSON list of plans in
+`operator_do_ops`' shape, without `card`. An OPERATOR card for the same step
+waits in Hand-work, where nothing executes it, so this check refuses that
+shape at plan time.
+
+It is STRUCTURAL, in `plan_ceo_steps.py`'s shape: one line per finding,
+`machine-step: <CARD> — <finding>`, appended to the structural file the seam
+gate forwards into the first critic's result, so the round is a `SEND_BACK`
+whatever the model wrote. A plan with no finding appends nothing.
+
+## What is read, for every open child (`plan_critic.shipped_work_is_a_finding`)
+
+Where the step acts is the child's `repo:` label, read through
+`config/repo-map.json`, against `config/machine-steps.json`'s `applied_in`
+and `config/operator-do.json`'s `org`:
+
+* **in `applied_in`** — each block's rows are checked: `card` is set to the
+  child's identifier and `operator_do_ops.check(plan, text, repo_map, slug,
+  row=True)` runs, `text` the child's title and description with fenced code
+  taken out, so every name a row uses must be quoted in the card's prose.
+  Each refusal is a finding, and so is a block that is not a JSON list of
+  objects.
+* **a product repository inside `org`** — a block there is one finding,
+  `PRODUCT_SHAPE`, naming the child's own repository: nothing applies rows in
+  that repository, so the step rides on a `repo:bureau-pipeline` sibling.
+* **a repository outside `org`** — no operation reaches it. No operator-card
+  and no product-repo finding fires; the note counts the child as `outside
+  the operation table's org`, and the plan names the step in a `Step that
+  needs the CEO:` paragraph instead. A block on such a child is still a
+  finding (`OUTSIDE_BLOCK`), because nothing would ever apply it.
+
+An operator card (`plan_proof_reach.is_operator_card`, PROOF titles excluded)
+inside `org` whose title and description `operator_step_kind.classify` reads
+as one of `ROW_KINDS` is a finding (`OPERATOR_CARD`), followed by
+`PRODUCT_SHAPE` when its repository is not in `applied_in`. A `deploy`, a
+`script` or a person's step is not this check's.
+
+CLI:
+  findings --detail-file D [--structural-file S] [--note-file N]
+      `children-json` records on stdin, `children-detail` records in D — the
+      two reads `plan_ceo_steps.py findings` takes. Appends one
+      `machine-step:` line per finding to S (never truncates it), and one
+      `Machine steps:` line, with the findings under it, to N. Always exits 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import machine_steps  # noqa: E402
+import operator_do_ops  # noqa: E402
+import operator_step_kind  # noqa: E402
+import plan_ceo_steps  # noqa: E402
+import plan_critic  # noqa: E402
+import plan_proof_reach  # noqa: E402
+import plan_seam  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_MAP_PATH = os.path.join(ROOT, "config", "repo-map.json")
+
+#: The fenced block's info-string.
+INFO = "machine-steps"
+
+#: What each structural line opens with, so the epic's note says which check.
+FINDING_PREFIX = "machine-step:"
+
+#: What the note line opens with.
+NOTE_PREFIX = "Machine steps:"
+
+#: The operator-card kinds an operation covers, so the step is a row.
+ROW_KINDS = ("variable", "bot-pr", "linear-admin", "workflow")
+
+#: The legal shape for a product repository's step — the contract text,
+#: word for word, shared with DRE-9734's refusal of a person's card.
+PRODUCT_SHAPE = ("a machine-steps block rides on a repo:bureau-pipeline card, whose "
+                 "merge the Machine Steps workflow applies; move it to a "
+                 "repo:bureau-pipeline sibling blocked by this card, quoting {repo} "
+                 "in its prose")
+
+OPERATOR_CARD = ("a {kind} step is a row on the card whose pull request carries it, "
+                 "never an operator card")
+
+NOT_A_LIST = "a machine-steps block is not a JSON list of objects ({why})"
+
+OUTSIDE_BLOCK = ("a machine-steps block on a {repo} card is applied by nothing — no "
+                 "operation reaches a repository outside {org}; name the step in a "
+                 "\"Step that needs the CEO:\" paragraph of the plan instead")
+
+NO_REPO = ("a machine-steps block on a card with no repo: label config/repo-map.json "
+           "maps — where the step acts is unread")
+
+OUTSIDE = "outside the operation table's org"
+
+_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)")
+
+
+def _collapse(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+# --- the config -------------------------------------------------------------
+
+def load_repo_map(path: str | None = None) -> dict:
+    """`{slug: owner/name}` off `config/repo-map.json`, its `_` notes dropped."""
+    with open(path or REPO_MAP_PATH, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    return {k: v for k, v in doc.items()
+            if not k.startswith("_") and isinstance(v, str)}
+
+
+def load_rules() -> dict:
+    """The three files this check reads, once."""
+    return {"repo_map": load_repo_map(),
+            "applied_in": list(machine_steps.load_config()["applied_in"]),
+            "ops": operator_do_ops.load()}
+
+
+# --- one child --------------------------------------------------------------
+
+def blocks(body: str) -> list[str]:
+    """The raw text of every fenced block whose info-string is `machine-steps`.
+    An unclosed fence runs to the end, as Markdown draws it."""
+    out, fence, keep, lines = [], None, False, []
+    for line in (body or "").splitlines():
+        if fence is None:
+            opened = _OPEN.match(line)
+            if opened:
+                fence, keep, lines = opened.group(1), opened.group(2) == INFO, []
+            continue
+        stripped = line.strip()
+        if stripped.startswith(fence) and not stripped.strip(fence[0]):
+            if keep:
+                out.append("\n".join(lines))
+            fence = None
+            continue
+        lines.append(line)
+    if fence is not None and keep:
+        out.append("\n".join(lines))
+    return out
+
+
+def slug_of(record: dict, repo_map: dict) -> str | None:
+    """The first `repo:` label whose slug the map carries, or None."""
+    for label in plan_proof_reach._labels(record):
+        if label.startswith("repo:") and label[len("repo:"):].strip() in repo_map:
+            return label[len("repo:"):].strip()
+    return None
+
+
+def _rows(raw: str) -> tuple:
+    """`(rows, why)`: the block's plans, or None and why they are not."""
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        return None, f"it does not parse: {exc}"
+    if not isinstance(value, list):
+        return None, f"it is a JSON {type(value).__name__}"
+    if not value:
+        return None, "it is empty"
+    if not all(isinstance(v, dict) for v in value):
+        return None, "an item is not an object"
+    return value, ""
+
+
+def _block_findings(record: dict, slug: str, rules: dict) -> list[str]:
+    ident = record["identifier"]
+    text = f"{record.get('title') or ''}\n{record.get('body') or ''}"
+    out = []
+    for raw in blocks(record.get("body") or ""):
+        rows, why = _rows(raw)
+        if rows is None:
+            out.append(NOT_A_LIST.format(why=_collapse(why)))
+            continue
+        for row in rows:
+            plan = dict(row, card=ident)
+            _ok, refusals = operator_do_ops.check(plan, text, rules["repo_map"], slug,
+                                                  doc=rules["ops"], row=True)
+            out += refusals
+    return out
+
+
+def _operator_kind(record: dict, doc: dict | None = None) -> str | None:
+    """The row kind of an operator card a machine could do, or None."""
+    if not plan_proof_reach.is_operator_card(record, doc=doc):
+        return None
+    cls, kind, _evidence = operator_step_kind.classify(record.get("title") or "",
+                                                       record.get("body") or "")
+    return kind if cls == operator_step_kind.MACHINE and kind in ROW_KINDS else None
+
+
+def read_child(record: dict, rules: dict, doc: dict | None = None) -> tuple:
+    """`(status, findings)` for one child: status is None for a child this
+    check has nothing to read on, else `checked` or `outside`."""
+    if not record.get("identifier") or not plan_critic.shipped_work_is_a_finding(record):
+        return None, []
+    has_block = bool(blocks(record.get("body") or ""))
+    kind = _operator_kind(record, doc)
+    if not has_block and kind is None:
+        return None, []
+    repo_map, org = rules["repo_map"], rules["ops"]["org"]
+    slug = slug_of(record, repo_map)
+    repo = repo_map.get(slug or "")
+    if repo is not None and not repo.startswith(org):
+        found = [OUTSIDE_BLOCK.format(repo=repo, org=org)] if has_block else []
+        return "outside", found
+    applied = slug in rules["applied_in"]
+    shape = PRODUCT_SHAPE.format(repo=repo) if repo and not applied else None
+    found = []
+    if kind is not None:
+        found.append(OPERATOR_CARD.format(kind=kind) + (f" — {shape}" if shape else ""))
+    if has_block:
+        if repo is None:
+            found.append(NO_REPO)
+        elif shape:
+            found.append(shape)
+        else:
+            found += _block_findings(record, slug, rules)
+    return "checked", found
+
+
+# --- the plan ---------------------------------------------------------------
+
+def survey(cards, details, rules: dict | None = None, doc: dict | None = None) -> list:
+    """`(identifier, status, findings)` for every child the check read."""
+    rules = rules or load_rules()
+    out = []
+    for rec in plan_seam.join(cards, details):
+        status, found = read_child(rec, rules, doc)
+        if status is not None:
+            out.append((rec["identifier"], status, found))
+    return out
+
+
+def _lines(read: list) -> list[str]:
+    return [_collapse(f"{FINDING_PREFIX} {ident} — {finding}")
+            for ident, _status, found in read for finding in found]
+
+
+def findings(cards, details, rules: dict | None = None, doc: dict | None = None) -> list[str]:
+    """One `machine-step: <CARD> — <finding>` line per finding."""
+    return _lines(survey(cards, details, rules, doc))
+
+
+def note_line(read: list) -> str:
+    """The one `Machine steps:` line the epic's note carries."""
+    refused = [ident for ident, _status, found in read if found]
+    outside = [ident for ident, status, _found in read if status == "outside"]
+    line = f"{NOTE_PREFIX} {len(read)} checked, {len(refused)} refused"
+    if refused:
+        line += f" ({', '.join(refused)})"
+    if outside:
+        line += f"; {len(outside)} {OUTSIDE} ({', '.join(outside)})"
+    if not read:
+        line += (" — no open child carries a machine-steps block or is an operator "
+                 "card a machine could do")
+    return line
+
+
+# --- CLI --------------------------------------------------------------------
+
+def _cmd_findings(args) -> int:
+    cards = plan_proof_reach._records(plan_seam._stdin_json([]))
+    details = plan_proof_reach._records(
+        plan_proof_reach._json_file(args.detail_file, "the children detail"))
+    try:
+        read = survey(cards, details)
+        lines, note = _lines(read), note_line(read)
+    except Exception as exc:  # noqa: BLE001 — input to a critic, never a crash
+        print(f"plan machine steps: could not read the plan ({exc!r}) — no finding "
+              "is written", file=sys.stderr)
+        lines, note = [], f"{NOTE_PREFIX} UNKNOWN — the check could not read the plan ({exc!r})"
+    plan_ceo_steps._append(args.structural_file, lines, "structural file")
+    plan_ceo_steps._append_note(args.note_file, note, lines)
+    print(note)
+    for line in lines:
+        print(line)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    f = sub.add_parser("findings", help="machine-step: lines for every finding; "
+                                        "children-json on stdin")
+    f.add_argument("--detail-file", required=True,
+                   help="children-detail records, for titles and bodies")
+    f.add_argument("--structural-file", default=None,
+                   help="the first critic's structural file, appended to")
+    f.add_argument("--note-file", default=None,
+                   help="the mechanical note, appended one Machine steps: line")
+    f.set_defaults(fn=_cmd_findings)
+
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
