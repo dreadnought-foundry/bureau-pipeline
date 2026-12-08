@@ -34,7 +34,7 @@ prints both sections, empty or not.
 
 ## The two mechanical points nothing else records
 
-  * **The full read.** Linear's list API truncates every description at 500
+  * **The full read.** The list tool truncates every description at 500
     characters. Both 2026-08-22 sweeps read the population that way, and a
     retraction appended to the END of a long card would have been missed by
     both — 63 cards were edited after creation. So the critic, and only the
@@ -88,7 +88,8 @@ REFERENCE_PATH = os.path.join(ROOT, "config", "critic-audit-dre2649.json")
 #: The marker on a card body that says it was read in full, one card at a time.
 FULL_READ = "full"
 
-#: What Linear's list API silently cuts every description down to.
+#: What the list tool the 2026-08-22 sweeps read through silently cut every
+#: description down to (see `read_card`: Linear's `issues` query does not).
 LIST_API_CAP = 500
 
 #: The contaminated dimension, named after the CEO's mark — who builds the
@@ -124,6 +125,7 @@ OFF_AXIS_VALUES = ("deliberately-not-built",)
 OUTCOMES = ("agree", "disagree", "unclassified", "off-axis", "excluded", "unread")
 
 _CARD_ID = re.compile(r"^[A-Z]+-\d+$")
+
 
 class AuditError(RuntimeError):
     """The reference file is malformed. Raised rather than defaulted: a
@@ -296,7 +298,7 @@ def reference_problems(doc: dict | None = None) -> list:
 def read_card(lops, identifier: str) -> dict:
     """One card, read whole.
 
-    A single-card read on purpose. The list API returns the first
+    A single-card read on purpose. The list tool returns the first
     `LIST_API_CAP` characters of a description and says nothing about it, so
     every cheap reader in the pipeline has been routing on the top of the
     card. This is the one place that pays for the rest.
@@ -469,8 +471,8 @@ def score(cards, *, doc: dict | None = None, comments: dict | None = None) -> di
     for card in cards:
         if card.get("read") != FULL_READ:
             raise TruncatedRead(
-                f"{card.get('identifier')} was not read in full — Linear's list "
-                f"API truncates a description at {LIST_API_CAP} characters and "
+                f"{card.get('identifier')} was not read in full — the list tool "
+                f"truncates a description at {LIST_API_CAP} characters and "
                 "says nothing about it, so this body may be the top of the card. "
                 "Read it with read_card() before scoring it."
             )

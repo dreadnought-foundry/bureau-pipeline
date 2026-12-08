@@ -74,7 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answer_into_card  # noqa: E402 — the CEO's decisions block, one heading
 import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
 import door_reads  # noqa: E402 — the light read, off the door first (DRE-9313)
-import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), IN_MOTION_NODE
+import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), _children()
 import groomer  # noqa: E402 — file references, repo labels, the boilerplate rule
 import mid_epic  # noqa: E402 — the one reading of "is this card an epic"
 import proof_and_demo  # noqa: E402 — the one reading of "is this a PROOF card"

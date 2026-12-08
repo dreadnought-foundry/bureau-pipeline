@@ -133,7 +133,10 @@ PAGE = 100
 #: The sub-connection depths, each one the depth a sweep read asks for, so the
 #: snapshot cannot hold more of a card than the sweep can see:
 #:   children  — `mid_epic._EPIC_QUERY`, the epic's green-light read;
-#:   relations — `merge_sweep_gate.RELATION_PAGE`, the dependents read;
+#:   relations — the depth the merge-sweep gate's dependents read asked for
+#:               until DRE-9558; that read now goes to the end through
+#:               `door_reads.linear_dependents`, so this depth is no longer
+#:               paired with it;
 #:   inverse   — `reconcile.INVERSE_PAGE`, the first page of the dependency
 #:               gate's read, named once there (DRE-5379);
 #:   history   — `mid_epic._EPIC_QUERY`.

@@ -19054,18 +19054,14 @@ def _linear_merged_card(merged: str) -> dict | None:
     rebuilds the door's answer (DRE-9308) — or None when Linear returns no
     such card.
 
-    Two copy reads: `door_reads.linear_cards` for its own lane and its
+    The gate's own read, `merge_sweep_gate.linear_card`, so the merge path
+    has ONE (DRE-9558): `door_reads.linear_cards` for its own lane and its
     parent's identifier and lane, and `door_reads.linear_dependents`, with no
     lanes, for every card it blocks, in any lane, as its forward relations
-    gave them. The rebuild is the door's own (`merge_sweep_gate.rebuild`):
-    the copy reads every dependent, so the relations say `hasNextPage` false,
-    and a relation page it could not read to the end raises — the caller
-    runs the whole pass."""
-    found = door_reads.linear_cards([merged], relations=False, lops=linear_ops)
-    if not found:
-        return None
-    return merge_sweep_gate.rebuild(
-        found[0], door_reads.linear_dependents(merged, lops=linear_ops))
+    gave them. The copy reads every dependent, so the relations say
+    `hasNextPage` false, and a relation page it could not read to the end
+    raises — the caller runs the whole pass."""
+    return merge_sweep_gate.linear_card(merged)
 
 
 def merged_card_scope() -> MergeScope | None:
