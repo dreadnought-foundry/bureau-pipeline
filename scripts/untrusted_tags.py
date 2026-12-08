@@ -55,14 +55,17 @@ The check
 
 `check` prints one line,
 
-    untrusted-tags-check: prompts=<n> fences=<n> tagged=<n> untagged=<n> \
-mismatched=<n> stray=<n> mixed=<n> ids=<comma-separated IDs, or none>
+    untrusted-tags-check: files=<read>/<given> prompts=<n> fences=<n> \
+tagged=<n> untagged=<n> mismatched=<n> stray=<n> mixed=<n> \
+ids=<comma-separated IDs, or none>
 
 and exits 0 when untagged, mismatched, stray and mixed are all 0, 1 otherwise,
-2 when a file cannot be read or when no prompt was read at all — a check that
-read nothing never ran, so `prompts=0` is never a pass. A prompt with no fence
-in it does pass. Each FILE is one prompt, and a file that is empty or only
-whitespace is none; with `--log` each FILE is `gh run view --log` output and
+2 when any FILE cannot be read or yields no prompt, naming each such file on
+stderr. The refusal is per file, never per corpus: a file that yielded nothing
+is a job the check never saw, so a partial read is unknown, never a pass, and
+`files=` reads below its given count. A prompt with no fence in it does pass.
+Each FILE is one prompt, and a file that is empty or only whitespace yields
+none; with `--log` each FILE is `gh run view --log` output and
 every Claude Code action prompt echo in it (`Context prompt:` up to `Running
 Claude with prompt from file:`, the echo `effort_sweep_census.py` describes)
 is one prompt. Stdlib only.
@@ -309,8 +312,10 @@ class Counts:
     def ok(self) -> bool:
         return not (self.untagged or self.mismatched or self.stray or self.mixed)
 
-    def line(self) -> str:
-        return (f"{CHECK_TAG} prompts={self.prompts} fences={self.fences} "
+    def line(self, files: tuple[int, int] | None = None) -> str:
+        """The check line; `files` is (read, given) and the CLI always passes it."""
+        read = f"files={files[0]}/{files[1]} " if files else ""
+        return (f"{CHECK_TAG} {read}prompts={self.prompts} fences={self.fences} "
                 f"tagged={self.tagged} untagged={self.untagged} "
                 f"mismatched={self.mismatched} stray={self.stray} mixed={self.mixed} "
                 f"ids={','.join(self.ids) or 'none'}")
@@ -507,23 +512,25 @@ def main(argv: list[str]) -> int:
     if not files:
         print(_USAGE, file=sys.stderr)
         return 2
-    prompts, unreadable = [], False
+    # Accounted per file, never per corpus: a file that yielded no prompt is a
+    # job the check never saw, so one unknown file makes the whole check unknown.
+    prompts, unreadable, silent = [], [], []
     for name in files:
         try:
             text = Path(name).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             print(f"untrusted-tags: cannot read {name}: {exc}", file=sys.stderr)
-            unreadable = True
+            unreadable.append(name)
             continue
-        if log:
-            prompts.extend(prompts_from_log(text))
-        elif text.strip():
-            prompts.append(text)
+        got = prompts_from_log(text) if log else ([text] if text.strip() else [])
+        if not got:
+            silent.append(name)
+        prompts.extend(got)
     counts = check_prompts(prompts)
-    print(counts.line())
-    if not prompts:
-        # A check that read nothing never ran: unknown, never a pass.
-        print(f"untrusted-tags: no prompt was read from {' '.join(files)}", file=sys.stderr)
+    read = len(files) - len(unreadable) - len(silent)
+    print(counts.line(files=(read, len(files))))
+    if silent:
+        print(f"untrusted-tags: no prompt was read from {' '.join(silent)}", file=sys.stderr)
         return 2
     if unreadable:
         return 2
