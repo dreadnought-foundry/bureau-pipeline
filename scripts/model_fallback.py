@@ -223,6 +223,12 @@ EFFORT_HELD_LEVEL = "high"
 # config/proof-reach.json declares it.
 EFFORT_LEVEL_TAG = "effort-level:"
 
+# The tag of the stderr line `select … --card <DRE-N>` prints after the
+# `effort-level:` line (DRE-9851): `untrusted-tags: card=<DRE-N> state=<on|off>`,
+# whether the untrusted-text tags (DRE-9847) were on for this run. The
+# untrusted-tags census reads it; config/proof-reach.json declares it.
+UNTRUSTED_TAGS_TAG = "untrusted-tags:"
+
 # The canonical model config, bundled in this checkout (never a runtime lookup —
 # the workflows that read it hold no cloud credentials and no private-repo
 # token). config/README.md documents that constraint.
@@ -1577,6 +1583,26 @@ def _effort_sweep(role: str, model: str, card: str):
         return None
 
 
+def _untrusted_tags_line(card: str) -> str | None:
+    """`untrusted-tags: card=<card> state=<on|off>` for this run (DRE-9851),
+    `state` being `untrusted_tags.active()`, or None when it cannot be said:
+    no `untrusted_tags.py` beside this file (the console keeps a copy of this
+    file alone), or a switch the helper refuses. A refused one is named on
+    stderr as a `::warning::` and prints no line — never fails the selection,
+    which is on the dispatch path of every card."""
+    try:
+        import untrusted_tags
+    except ImportError:
+        return None
+    try:
+        state = "on" if untrusted_tags.active() else "off"
+    except Exception as exc:  # a bad switch must not kill a run
+        print(f"::warning::model_fallback: no untrusted-tags line — {exc}",
+              file=sys.stderr)
+        return None
+    return f"{UNTRUSTED_TAGS_TAG} card={card} state={state}"
+
+
 def _planner_sweep(epic: str, ladder_model: str, repo, passed_over):
     """What this planner run gets under the planner sweep (DRE-9856,
     `scripts/planner_sweep.py` — its `decide`), or None when there is no
@@ -2847,6 +2873,11 @@ def main(argv: list[str]) -> int:
                                    level=… model=… window=…` line goes to
                                    stderr after the `effort-level:` line, on
                                    any date (`scripts/effort_sweep.py`);
+                                   with --card, one `untrusted-tags:
+                                   card=… state=on|off` line follows on
+                                   stderr, whether the untrusted-text tags
+                                   were on for this run (DRE-9851,
+                                   `scripts/untrusted_tags.py`);
                                    --epic <DRE-N> names the epic a `planner`
                                    run is for (DRE-9856), and is read for no
                                    other agent: while bureau-pipeline's own
@@ -3058,6 +3089,11 @@ def main(argv: list[str]) -> int:
             print(effort_level_line(role, model, resolved), file=sys.stderr)
         if sweep:
             print(sweep[2], file=sys.stderr)
+        # Whether the untrusted-text tags were on (DRE-9851): only with
+        # --card, after the `effort-level:` and `effort-sweep:` lines.
+        tags_line = _untrusted_tags_line(card) if card else None
+        if tags_line:
+            print(tags_line, file=sys.stderr)
         if planner:
             print(planner["line"], file=sys.stderr)
         return 0
