@@ -20,8 +20,14 @@ WHAT IS UNDER TEST, and every one of these fails before the fix:
     release` line is held until 21 days after its epic's newest build merge;
   * a card with no line is promoted exactly as before;
   * a line that does not parse is promoted as before and gets the
-    dispatcher's own `MALFORMED_COMMENT` once; a build merge time that
-    cannot be read promotes and gets `RELEASE_UNREAD_COMMENT` once;
+    dispatcher's own `MALFORMED_COMMENT` once;
+  * a release the pass could not read leaves the card in Queued for the next
+    sweep, never promotes it: a read that failed (recorded on the run's
+    ledgers), a build merge time that cannot be read (told once with
+    `RELEASE_UNREAD_COMMENT`), and an epic with no build merge on this repo
+    yet, whose time therefore cannot have come;
+  * the release is read once per epic per pass, however many of its cards
+    wait on it;
   * a held card raises no stall, idle-board or proof-waiting alarm;
   * the release time is read the way the dispatcher reads it: the newest
     `mergedAt` among the epic's finished, merged, non-proof build cards on
@@ -148,7 +154,7 @@ class _Board:
         ), patch.object(
             reconcile.routing_verdict, "lane_moves", return_value=[]
         ), patch.object(
-            reconcile, "build_merges", side_effect=self._merges, create=True
+            reconcile, "build_merges", side_effect=self._merges
         ), patch.object(
             reconcile.linear_ops, "cmd_advance",
             side_effect=lambda i, to, frm: self.moved.append((i, to)),
@@ -177,11 +183,21 @@ class _Board:
 
 @pytest.fixture(autouse=True)
 def _clear():
-    for ledger in (reconcile._write_failures, reconcile._stale_defects):
+    ledgers = (reconcile._write_failures, reconcile._read_failures,
+               reconcile._degraded, reconcile._stale_defects)
+    for ledger in ledgers:
         ledger.clear()
     yield
-    for ledger in (reconcile._write_failures, reconcile._stale_defects):
+    for ledger in ledgers:
         ledger.clear()
+
+
+@pytest.fixture(autouse=True)
+def _door_off(monkeypatch):
+    """The read door off, whatever the runner's environment says: the epic's
+    children are then read through `door_reads.linear_children`, which the
+    tests serve."""
+    monkeypatch.delenv("BUREAU_READ", raising=False)
 
 
 def _log(capsys, ident=PROOF) -> list[str]:
@@ -293,6 +309,9 @@ def _operator_card():
                  labels=("repo:bureau-pipeline", "operator-step", "no-code"))
 
 
+WORKBENCH = routing_verdict.verdict_comment("WORKBENCH", "a person runs it at a desk")
+
+
 class TestAnOperatorCardWaitsTheSameWay:
     def test_held_until_21_days_after_the_newest_build_merge(self):
         board = _Board(_operator_card())
@@ -307,6 +326,40 @@ class TestAnOperatorCardWaitsTheSameWay:
         board = _Board(_operator_card())
         assert board.promote(RELEASED + timedelta(days=21)) == 1
         assert board.moved == [(OPERATOR_CARD, "Hand-work")]
+
+    def test_the_comment_quotes_the_line_in_parentheses(self):
+        """A relative line carries its own em-dashes, so the comment quotes it
+        the way the dispatcher's hold does — in parentheses — never wrapped
+        in more dashes."""
+        board = _Board(_operator_card())
+        board.promote(RELEASED + timedelta(days=20))
+        [said] = board.waits(OPERATOR_CARD)
+        assert f"(`{DAYS_LINE}`)" in said
+        assert "— Observe after" not in said
+
+    def test_a_workbench_card_waits_the_same_way(self):
+        card = _card(OPERATOR_CARD, title="bureau-pipeline: the operator reads the census",
+                     description=DAYS_LINE, verdict=WORKBENCH,
+                     labels=("repo:bureau-pipeline", "no-code"))
+        board = _Board(card)
+        due = RELEASED + timedelta(days=21)
+        assert board.promote(due - timedelta(hours=1)) == 0
+        assert board.moved == []
+        assert len(board.waits(OPERATOR_CARD)) == 1
+        assert board.promote(due) == 1
+        assert board.moved == [(OPERATOR_CARD, "Hand-work")]
+
+    def test_the_release_is_read_once_per_epic_per_pass(self):
+        """Two cards of one epic waiting on the same release: one read of
+        it this pass, and each card told its own time."""
+        sibling = _card("DRE-9761", title="bureau-pipeline: the operator reads it again",
+                        description=DAYS_LINE,
+                        labels=("repo:bureau-pipeline", "operator-step", "no-code"))
+        board = _Board(_operator_card(), sibling)
+        assert board.promote(RELEASED + timedelta(days=20)) == 0
+        assert len(board.asked_merges) == 1
+        assert len(board.waits(OPERATOR_CARD)) == 1
+        assert len(board.waits("DRE-9761")) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -364,23 +417,97 @@ class TestPromotedAsBefore:
         board.promote(ONE_DAY_AWAY)
         assert f"{first}\n\n{rest}" in board.on()
 
-    def test_a_merge_time_that_cannot_be_read_promotes_and_is_told_once(self):
-        board = _Board(_operator_card(), merges={"DRE-9002": None})
-        assert board.promote(RELEASED) == 1
+    def test_a_parentless_card_with_a_relative_line_is_promoted(self, capsys):
+        """No epic, so no release will ever name its time: a line nobody
+        can read, promoted as before rather than held for good."""
+        card = _operator_card()
+        card["parent"] = None
+        board = _Board(card)
+        with patch.object(reconcile.routing_verdict, "parentless_promotion_refusal",
+                          return_value=None):
+            assert board.promote(RELEASED + timedelta(days=1)) == 1
         assert board.moved == [(OPERATOR_CARD, "Hand-work")]
+        assert board.asked_merges == []
+        assert board.waits(OPERATOR_CARD) == []
+
+
+# --------------------------------------------------------------------------- #
+# 4b. a release the pass could not read: left in Queued for the next sweep    #
+# --------------------------------------------------------------------------- #
+
+
+class TestAnUnreadReleaseLeavesTheCardInQueued:
+    def test_a_merge_time_that_cannot_be_read_stays_and_is_told_once(self):
+        board = _Board(_operator_card(), merges={"DRE-9002": None})
+        assert board.promote(RELEASED + timedelta(days=30)) == 0
+        assert board.promote(RELEASED + timedelta(days=31)) == 0
+        assert board.moved == []
         first, _ = proof_dispatch.release_unread_told(["DRE-9002"])
         assert [b.splitlines()[0] for b in board.on(OPERATOR_CARD)].count(first) == 1
+        assert board.waits(OPERATOR_CARD) == []
 
-    def test_no_build_merge_promotes(self, capsys):
+    def test_no_build_merge_on_this_repo_stays(self, capsys):
+        """No release yet: the time the line names cannot have come."""
         board = _Board(_operator_card(), merges={})
-        assert board.promote(RELEASED) == 1
-        assert any("Observe after" in line for line in _log(capsys, OPERATOR_CARD))
+        assert board.promote(RELEASED + timedelta(days=30)) == 0
+        assert board.moved == []
+        assert any("Observe after" in line and "skipping" in line
+                   for line in _log(capsys, OPERATOR_CARD))
+        assert board.waits(OPERATOR_CARD) == []
+        assert reconcile._read_failures == [] and reconcile._degraded == []
 
-    def test_a_release_read_that_fails_promotes(self, capsys):
+    def test_a_cross_repo_epic_stays(self):
+        """Every build card of the epic labelled for another repo: the real
+        `build_merges` reads none of them as a release on this one, which is
+        the case the dispatcher's condition 8 refuses — so the card is not
+        carried into Hand-work to sit there."""
+        real = reconcile.build_merges
+        board = _Board(_operator_card())
+        board._merges = real
+        children = [_child("DRE-9001", repo="agent-bureau"),
+                    _child("DRE-9002", repo="agent-bureau")]
+        with patch.object(reconcile.door_reads, "linear_children",
+                          return_value=children), patch.object(
+                reconcile.card_pr, "find", side_effect=AssertionError("not this repo")):
+            assert board.promote(RELEASED + timedelta(days=60)) == 0
+        assert board.moved == []
+
+    def test_a_release_read_that_fails_stays_and_is_recorded(self, capsys):
         board = _Board(_operator_card(),
                        merges=reconcile.ReconcileReadError("gh: HTTP 502"))
-        assert board.promote(RELEASED) == 1
-        assert reconcile._write_failures == []
+        assert board.promote(RELEASED + timedelta(days=30)) == 0
+        assert board.moved == []
+        assert len(reconcile._read_failures) == 1
+        assert OPERATOR_CARD in reconcile._read_failures[0]
+        assert "HTTP 502" in reconcile._read_failures[0]
+        assert any("could not be read" in line and "skipping" in line
+                   for line in _log(capsys, OPERATOR_CARD))
+
+    def test_a_rate_limited_release_read_stays_and_is_degraded(self):
+        """A brief GitHub refusal is routine: the card waits for the next
+        sweep and the run says it read less, without going red."""
+        board = _Board(_operator_card(), merges=reconcile.ReconcileRateLimited(
+            "gh: HTTP 403: API rate limit exceeded for installation ID 123249480"))
+        assert board.promote(RELEASED + timedelta(days=1)) == 0
+        assert board.moved == []
+        assert reconcile._read_failures == []
+        assert len(reconcile._degraded) == 1
+        assert OPERATOR_CARD in reconcile._degraded[0]
+        assert "next sweep" in reconcile._degraded[0]
+
+    def test_a_linear_read_that_fails_stays_and_is_recorded(self):
+        board = _Board(_operator_card(),
+                       merges=reconcile.linear_ops.LinearError("DRE-3300: no card"))
+        assert board.promote(RELEASED + timedelta(days=30)) == 0
+        assert board.moved == []
+        assert len(reconcile._read_failures) == 1
+
+    def test_a_fault_in_the_reader_itself_is_not_swallowed(self):
+        """Only read faults mean unread: a reader that is broken raises,
+        rather than switching the wait off with no signal."""
+        board = _Board(_operator_card(), merges=TypeError("bad wiring"))
+        with pytest.raises(TypeError):
+            board.promote(RELEASED + timedelta(days=30))
 
 
 # --------------------------------------------------------------------------- #
@@ -419,8 +546,14 @@ class TestAHeldCardRaisesNoAlarm:
             card, now=ONE_DAY_AWAY + timedelta(days=30))
         assert clock is None and read is True
 
-    def test_the_wait_is_one_of_the_says_why_openers(self):
-        assert any(KEY.startswith(opener) for opener in promotion_wait.SAYS_WHY)
+    def test_the_verdict_is_read_guarded(self):
+        """The gate reads the verdict as `promotion_wait._verdict` reads it —
+        two verdicts are none, never a raise out of the pass — and a card
+        with none is not Hand-work-bound, so its line is not asked here."""
+        board = _Board(_card())
+        with patch.object(reconcile.promotion_wait, "_verdict", return_value=None):
+            assert board.promote(ONE_DAY_AWAY - timedelta(days=1)) == 1
+        assert board.waits() == []
 
 
 # --------------------------------------------------------------------------- #
@@ -468,6 +601,31 @@ class TestBuildMerges:
     def test_a_merged_pr_with_no_time_is_kept_unread(self):
         got, _ = self._read([_child("DRE-9001")], {"DRE-9001": {"state": "MERGED"}})
         assert got == {"DRE-9001": None}
+
+    def test_the_real_reads_are_wired(self, monkeypatch):
+        """Only Linear's `gql` and the `gh` seam stubbed: the children are
+        read through the door's reader and each pull request through
+        `card_pr.find` on `gh_read`, with the signatures they really take."""
+        node = {"identifier": "DRE-9001", "title": "bureau-pipeline: build it",
+                "createdAt": CREATED, "state": {"name": "Done"},
+                "labels": {"nodes": [{"name": "repo:bureau-pipeline"}]},
+                "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+        page = {"issue": {"children": {"nodes": [node],
+                                       "pageInfo": {"hasNextPage": False}}}}
+        asked = []
+
+        def gh(args, **kw):
+            asked.append(list(args))
+            return ('[{"number": 7, "url": "u", "headRefName": "agent/DRE-9001-x", '
+                    '"state": "MERGED", "mergedAt": "2026-12-07T20:00:00Z"}]')
+
+        with patch.object(reconcile, "REPO_SLUG", "bureau-pipeline"), patch.object(
+                reconcile.linear_ops, "gql", return_value=page), patch.object(
+                reconcile.gh_read_retry, "read", side_effect=gh):
+            got = reconcile.build_merges(_card(OPERATOR_CARD))
+        assert got == {"DRE-9001": "2026-12-07T20:00:00Z"}
+        assert asked and asked[0][:2] == ["pr", "list"]
+        assert "mergedAt" in asked[0][asked[0].index("--json") + 1]
 
     def test_a_parentless_card_has_no_build_merges(self):
         card = _card(OPERATOR_CARD)
