@@ -156,6 +156,19 @@ class DeclarationTest(unittest.TestCase):
         operator = tags["operator-agent:"]["when"]
         self.assertTrue(operator.startswith("printed by no run since DRE-9729"), operator)
         self.assertNotIn(".yml", operator)
+        # DRE-9819: the pre-push name guard never prints the roster's line,
+        # and `check` under the proof's read identity cannot read the members.
+        roster = tags["name-roster:"]
+        self.assertEqual(("scripts/name_roster.py", "TAG"),
+                         (roster["printed_by"], roster["constant"]))
+        self.assertIn("never printed by the pre-push name guard", roster["when"])
+        self.assertIn("name-roster: unreadable — github members", roster["when"])
+        # DRE-9819: the guard's pre-push lines, and what `self-test ok` means.
+        guard = tags["name-guard:"]
+        self.assertEqual(("scripts/name_redact.py", "TAG"),
+                         (guard["printed_by"], guard["constant"]))
+        self.assertIn("self-test ok — 1 form refused, redacted to <role>", guard["when"])
+        self.assertIn("a `self-test ok` line means the roster was read in full", guard["when"])
         for entry in tags.values():
             self.assertEqual(["tag", "printed_by", "constant", "when"], list(entry))
 
