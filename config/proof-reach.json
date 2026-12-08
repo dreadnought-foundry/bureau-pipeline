@@ -419,7 +419,7 @@
       "tag": "planner-sweep-edge:",
       "printed_by": "scripts/planning_census.py",
       "constant": "EDGE_TAG",
-      "when": "since DRE-9858, on stderr of every `python3 scripts/planning_census.py count … --by-arm` run whose Linear reads succeed while bureau-pipeline's own `config/planner-sweep.json` holds a valid declaration: one line per card that is not a planned epic of the window and carries an in-window `💵 planner-cost:` receipt whose `planner_models` names the declared model, `planner-sweep-edge: epic=<DRE-N> receipts=<n> planner_models=<comma list> planner_cost_usd=<d.dddd> critics_cost_usd=<d.dddd>`, summed over its in-window cost receipts. With no valid declaration, or no such card, it prints none"
+      "when": "since DRE-9858, on stderr of every `python3 scripts/planning_census.py count … --by-arm` run whose Linear reads succeed while bureau-pipeline's own `config/planner-sweep.json` holds a valid declaration: one line per card that is not a planned epic of the window and carries an in-window `💵 planner-cost:` receipt whose `planner_models` names the declared model, `planner-sweep-edge: epic=<DRE-N> receipts=<n> planner_models=<comma list> planner_cost_usd=<d.dddd> critics_cost_usd=<d.dddd>`, summed over its in-window cost receipts, and both costs `?` when any of those receipts cannot be read or carries `unread=` above 0. With no valid declaration, or no such card, it prints none"
     },
     {
       "tag": "planner-instructions:",

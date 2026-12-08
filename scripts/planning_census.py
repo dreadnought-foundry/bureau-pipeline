@@ -660,7 +660,8 @@ def by_arm(planned, rounds: list[dict], receipts: list[dict], costs: list[dict],
             continue
         if None in (reading["input"], reading["output"], reading["planner"],
                      reading["critics"], reading["unread"]):
-            _note(f"a cost receipt on {epic} could not be read — {epic} is uncosted")
+            _note(f"a cost receipt on {epic} could not be read"
+                  + (f" — {epic} is uncosted" if epic in planned else ""))
         cost_by.setdefault(epic, []).append(reading)
 
     arms: dict[str, dict[str, dict]] = {}
@@ -701,10 +702,15 @@ def by_arm(planned, rounds: list[dict], receipts: list[dict], costs: list[dict],
                 continue
             receipts_ = cost_by[epic]
             models = sorted({m for c in receipts_ for m in c["models"]})
+            # A receipt that cannot be read, or carries `unread=` above 0, would
+            # make any sum understate the card's spend, so the costs print `?`.
+            readable = all(map(_readable, receipts_))
+            planner, critics = (
+                (f"{sum(c['planner'] for c in receipts_):.4f}",
+                 f"{sum(c['critics'] for c in receipts_):.4f}") if readable else ("?", "?"))
             stderr.append(f"{EDGE_TAG} epic={epic} receipts={len(receipts_)}"
                           f" planner_models={','.join(models) or 'none'}"
-                          f" planner_cost_usd={sum(c['planner'] or 0.0 for c in receipts_):.4f}"
-                          f" critics_cost_usd={sum(c['critics'] or 0.0 for c in receipts_):.4f}")
+                          f" planner_cost_usd={planner} critics_cost_usd={critics}")
     return stdout, stderr
 
 
