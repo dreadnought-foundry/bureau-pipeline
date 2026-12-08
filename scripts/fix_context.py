@@ -568,9 +568,13 @@ def human_context(comments, worker_login: str) -> list:
 
 
 def _fenced(body: str) -> str:
+    """A pull-request comment between the sentinels, inside the per-job
+    tags while `untrusted_tags` is on (DRE-9848) — off, exactly as before."""
+    import untrusted_tags
     from sanitize_untrusted import sanitize_body
 
-    return f"{BEGIN}\n{sanitize_body(body or '')}\n{END}"
+    inner = untrusted_tags.wrap([sanitize_body(body or "")], "pull-request")
+    return "\n".join([BEGIN, *inner, END])
 
 
 def _heading(c: dict) -> str:

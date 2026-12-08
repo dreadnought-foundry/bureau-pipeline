@@ -86,6 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import console_receipt  # noqa: E402 — ONE reader of a console-signed receipt (DRE-3754)
 import dead_run  # noqa: E402 — ONE Pacific clock for a time a person reads
 import linear_ops  # noqa: E402 — ONE Linear client, and its one thread read
+import untrusted_tags  # noqa: E402 — ONE writer of the per-job tags (DRE-9847)
 
 CEO_VIA_CONSOLE = "ceo-via-console"
 PIPELINE = "pipeline"
@@ -273,9 +274,15 @@ def _quoted(body: str) -> list[str]:
     if len(text) > MAX_BODY_CHARS:
         text = (f"{text[:MAX_BODY_CHARS]}\n… [{len(text) - MAX_BODY_CHARS} more "
                 "characters are on the card]")
-    lines = [DEFANG + line if _FENCE_LIKE.search(line) else line
+    # While the tags are on (DRE-9848) the comment sits inside them, source
+    # `comment`, and a line of it opening with a tag shape is defanged the
+    # way `sanitize_untrusted` defangs one in card text. Off, nothing changes.
+    tags = untrusted_tags.active()
+    lines = [DEFANG + line
+             if _FENCE_LIKE.search(line) or (tags and untrusted_tags.DEFANG_RE.match(line))
+             else line
              for line in text.split("\n")]
-    return [FENCE_BEGIN, *lines, FENCE_END]
+    return [FENCE_BEGIN, *untrusted_tags.wrap(lines, "comment"), FENCE_END]
 
 
 def _heading(voice: Voice) -> str:
