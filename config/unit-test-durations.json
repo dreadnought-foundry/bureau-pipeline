@@ -1,7 +1,8 @@
 {
   "method": "CI run 47089642853 (the nightly on main, head 68a79b3), jobs 144194854516, 144194854547, 144194854706, 144194854801, 144194854811 and 144194854999: the suite in 6 parts, every part green, re-measured by tests.yml's durations refresh (DRE-7577); seconds per file from the runner's timestamps on each pytest -v result line",
   "provenance": {
-    "tests/test_hand_work_list.py": "a local pytest run on the fixing runner, 2026-12-07: 57 passed in 0.42s (DRE-9723)"
+    "tests/test_hand_work_list.py": "a local pytest run on the fixing runner, 2026-12-07: 57 passed in 0.42s (DRE-9723)",
+    "tests/test_no_model_plans_a_step.py": "a local pytest run on the fixing runner, 2026-12-08: 46 passed in 2.87s (DRE-9729)"
   },
   "seconds": {
     "tests/test_absent_workflow_is_not_unreadable.py": 0.06,
@@ -527,6 +528,7 @@
     "tests/test_no_choice_copies.py": 104.35,
     "tests/test_no_literal_turn_ceiling.py": 0.57,
     "tests/test_no_live_linear_key.py": 0.26,
+    "tests/test_no_model_plans_a_step.py": 2.87,
     "tests/test_no_person_a_proof_waits_on.py": 0.12,
     "tests/test_no_planner_cap.py": 0.91,
     "tests/test_no_real_board_in_repo.py": 0.1,

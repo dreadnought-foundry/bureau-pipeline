@@ -918,7 +918,6 @@ The console must learn this act before this row merges, as for every row.
 | act name | `operator-agent` |
 | kind · state · next actor | `recovery` · `unchanged` · `operator` |
 | discharges | nothing |
-| subscriber | `none` — no workflow runs `claim` or `apply` since DRE-9729 |
 | cadence | `null` — since DRE-9729 no run posts this receipt or applies after it, so nothing waits on its silence. Each receipt already on the board left its card with a person: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one |
 | emitted by | `scripts/operator_agent_apply.py`, at the `pipeline_act.receipt("operator-agent", …)` call in `_post` |
 
@@ -987,8 +986,9 @@ receipt names the cause, quotes the facts and says
 `operator_agent_apply.py` to make beside the hygiene agent's and the Triage
 Repair's, so the state stays `unchanged`. `keep` leaves a genuine decision
 where it is, under a receipt that says `stays: Green Light`, and moves
-nothing; the agent never approves. The sweep's `hand-work-overdue` alarm is
-also a trigger for the agent's next pass on the card. The receipt key has one
+nothing; the agent never approves. The sweep's `hand-work-overdue` alarm put
+the card first in the agent's order; since DRE-9729 nothing reads it, and the
+alarm starts no run. The receipt key has one
 exception here, the re-keep (DRE-9051): a `keep` that a comment came after
 (`operator_decide.keep_stands` is False) no longer spends the pass, so `claim`
 posts the next Green Light decision's receipt over the same fingerprint and
