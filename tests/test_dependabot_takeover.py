@@ -231,9 +231,6 @@ Updates `aws-actions/configure-aws-credentials` from 6.3.0 to 6.3.1
 <!-- /codesmith:footer -->'''
 
 
-#: The critic's verdict on #1551, as posted, but for one row of its awk table:
-#: DRE-9729 cut the row for the Operator Agent's workflow, a file it deleted,
-#: so the table counts 28 files and shows 27. Nothing here reads the table.
 PR_1551_VERDICT = r'''🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:defect @df923e755ddfa096c3004870dffa0e16faa529c0 content:aa78e0badd1f1c30f715ece2c15d5aee06fd77c391f9e617810ffdebb9d24533
 
 
@@ -294,6 +291,7 @@ $ awk '/^diff --git /{f=$4; sub("^b/","",f)} /^\+[^+]/{add[f]++} /^-[^-]/{del[f]
 .github/workflows/merge-gate.yml              +2    -2    unexpected=0
 .github/workflows/model-adoption.yml          +10   -10   unexpected=0
 .github/workflows/nightly-watch.yml           +1    -1    unexpected=0
+.github/workflows/operator-agent.yml          +6    -6    unexpected=0
 .github/workflows/parts-count.yml             +1    -1    unexpected=0
 .github/workflows/parts-roster.yml            +1    -1    unexpected=0
 .github/workflows/parts-sweep.yml             +5    -5    unexpected=0

@@ -87,7 +87,7 @@ RETIRED = ("OPERATOR_AGENT_LIVE", "OPERATOR_AGENT_DO_LIVE")
 RETIRED_VARIABLES = (*RETIRED, *(f"{name}_OFF_UNTIL" for name in RETIRED))
 
 #: The rows that carry an `arm` block (DRE-9720), and the block each carries.
-ARMED ={"MACHINE_STEPS_LIVE": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}}
+ARMED = {"MACHINE_STEPS_LIVE": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}}
 
 #: Reads that are not a row's: steps whose scripts read the switch from their
 #: own environment, beside the reader step that the row names.

@@ -42,7 +42,7 @@ READER_ENV = ("LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK", "BUREAU_READ",
 APPLY_ONLY = ("GH_TOKEN", "GH_TOKEN_VARIABLE", "GH_TOKEN_BOT_PR", "GH_DISPATCH_TOKEN",
               "BUREAU_NOTICE_AUDIENCE")
 #: The three mints, by step name: `(id, the repositories output, the
-#: permission subset)`, each the subset config/operator-do.json's `kinds`
+#: permission subset)`, each the subset config/operator-do.json's `mint`
 #: names for its kind (DRE-9722, the critic's finding 2). They were held to
 #: the Operator Agent's matching mints until DRE-9729 deleted that workflow.
 MINTS = {

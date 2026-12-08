@@ -177,10 +177,10 @@ class TestList:
         assert [s.step for s in pc.prompt_steps([path])] == ["Real one"]
 
     def test_the_repository_has_thirty_two_prompt_steps(self):
-        # 32, and DRE-9619's two build continuations, which alias the build
-        # prompt and so add no distinct text, less the Operator Agent's two
-        # (its reader and its `do` planner), deleted with its workflow by
-        # DRE-9729.
+        # 30 since DRE-9729 deleted the Operator Agent's two (its reader and
+        # its `do` planner) with its workflow, and DRE-9619's two build
+        # continuations, which alias the build prompt and so add no distinct
+        # text.
         steps = pc.prompt_steps(sorted(WORKFLOWS.glob("*.yml")))
         assert len(steps) == 32
         assert len({s.text for s in steps}) == 21
