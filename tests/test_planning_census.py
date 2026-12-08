@@ -532,3 +532,383 @@ def test_a_run_list_at_the_limit_is_named(monkeypatch, capsys):
     monkeypatch.setattr(planning_census, "RUN_LIMIT", "4")
     planning_census.plan_costs({"x": "o/x"}, {}, SINCE, UNTIL, since, until)
     assert "limit" not in capsys.readouterr().err
+
+
+# ── K. `count --by-arm`: the planner sweep's arms, one line each (DRE-9858) ─────
+#
+# The fixture below is built from the receipts' producers where they are on `main` (`planner_sweep.line`,
+# `plan_critic.marker`, `plan_critic.cycle_marker`) and from the cost-receipt card's contract (DRE-9857) for the
+# `💵 planner-cost:` line. Every epic is planned in the window unless its comment says otherwise.
+
+import planner_sweep  # noqa: E402
+
+FABLE, OPUS, FABLE51, SONNET = "claude-fable-5-2", "claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"
+WALK = [OPUS, FABLE51]
+AT = "2026-11-20T00:00:00Z"
+AFTER_UNTIL = "2026-12-07T06:00:00Z"
+VIEWER = LINEAR["viewer"]
+
+
+def _c(epic: str, body: str, at: str = AT, user: str | None = VIEWER) -> dict:
+    return {"body": body, "createdAt": at, "user": {"id": user} if user else None,
+            "issue": {"id": f"uuid-{epic}", "identifier": epic}}
+
+
+def _cycle(epic: str) -> dict:
+    return _c(epic, plan_critic.cycle_marker(epic))
+
+
+def _round(epic: str, stage: str, n: int, result: str) -> dict:
+    return _c(epic, plan_critic.marker(stage, n, result))
+
+
+def _sweep(epic: str, arm: str, model: str, *, walk=WALK, level=None, ladder=OPUS, at=AT,
+           user=VIEWER) -> dict:
+    """The plan route's `🧠 model-attempt:` receipt carrying the selection note and its `planner-sweep:` line,
+    the way `model_fallback.selection_note` writes it."""
+    level = level or ("high" if arm == planner_sweep.HELD else arm)
+    line = planner_sweep.line(epic, arm, FABLE, model, level, walk)
+    if arm == planner_sweep.HELD:
+        note = f"model-policy: {model} chosen for planner (frontier kind)"
+    else:
+        note = (f"model-policy: {model} chosen for planner (frontier kind) by the planner sweep — the ladder's "
+                f"own choice was {ladder}")
+    return _c(epic, f"🧠 {model_fallback.MARKER_PREFIX} {model} — planner agent starting. {note} · {line}"
+                    f" · model-home: read", at, user)
+
+
+def _unswept(epic: str, model: str = OPUS) -> dict:
+    return _c(epic, f"🧠 {model_fallback.MARKER_PREFIX} {model} — planner agent starting. model-policy: {model} "
+                    f"chosen for planner (frontier kind) · model-home: read")
+
+
+def _cost(epic: str, *, models: str, answered: str, inp: int = 0, out: int = 0, planner: float = 0.0,
+          critics: float = 0.0, unread: int = 0, at: str = AT, user: str | None = VIEWER, run: str = "1") -> dict:
+    return _c(epic, f"💵 planner-cost: epic={epic} run={run} attempt=1 planner_models={models} "
+                    f"planner_answered={answered} planner_input_tokens={inp} planner_output_tokens={out} "
+                    f"planner_cache_read_tokens=7 planner_cache_write_tokens=3 planner_cost_usd={planner:.4f} "
+                    f"critics_cost_usd={critics:.4f} unread={unread}", at, user)
+
+
+PRE, POST, PASS, BACK = plan_critic.STAGE_PRE, plan_critic.STAGE_POST, plan_critic.PASS, plan_critic.SEND_BACK
+
+#: The by-arm fixture, epic by epic:
+#: - held: DRE-10001 (two receipts on `claude-opus-5-5`, walk opening it; $1.50 + $0.50, 1000/200 tokens; first
+#:   critic SEND_BACK then PASS, second critic PASS) and DRE-10002 (the ladder chose `claude-fable-5-1`, so it is
+#:   off model; $0.90 + $0.30, 800/100 tokens; first critic PASS). Another user's receipt puts DRE-10001 on
+#:   `medium`; it is left out, so DRE-10001 is not mixed.
+#: - medium: DRE-10003 (all three readings `claude-fable-5-2`; $2.00 + $1.00, 3000/600 tokens; first critic PASS,
+#:   second SEND_BACK then PASS; a receipt after `--until` names Opus at $9 and another user's names Opus at $50,
+#:   and neither is read) and DRE-10004 (a capacity retry: `planner_models` lists Opus beside Fable, so off
+#:   model; `unread=1`, so uncosted).
+#: - xhigh: DRE-10005 (the in-step fall: `planner_answered=claude-opus-5-5`, off model; $3.00 + $0.60, 2000/400
+#:   tokens) and DRE-10006 (two walks, off model with nothing else to name; no cost receipt, uncosted).
+#: - unswept: DRE-10007 (no `planner-sweep:` line; $1.00 + $0.25, 500/50; first critic SEND_BACK then PASS).
+#: - mixed: DRE-10008 (one receipt on `held`, one on `medium`): in no line, named once on stderr.
+#: - the `from` edge: DRE-10009 has no cycle line in the window and two cost receipts naming Fable ($0.70 + $0.20,
+#:   $0.30 + $0.10): one edge line. DRE-10010, a one-off revised on the ladder (Opus only), prints none.
+BY_ARM_COMMENTS = [
+    *(_cycle(f"DRE-{n}") for n in range(10001, 10009)),
+    _sweep("DRE-10001", "held", OPUS), _sweep("DRE-10001", "held", OPUS),
+    _sweep("DRE-10001", "medium", FABLE, user="someone-else"),
+    _cost("DRE-10001", models=OPUS, answered=OPUS, inp=1000, out=200, planner=1.5, critics=0.5),
+    _round("DRE-10001", PRE, 1, BACK), _round("DRE-10001", PRE, 2, PASS), _round("DRE-10001", POST, 1, PASS),
+    _sweep("DRE-10002", "held", FABLE51),
+    _cost("DRE-10002", models=FABLE51, answered=FABLE51, inp=800, out=100, planner=0.9, critics=0.3),
+    _round("DRE-10002", PRE, 1, PASS),
+    _sweep("DRE-10003", "medium", FABLE),
+    _cost("DRE-10003", models=FABLE, answered=FABLE, inp=3000, out=600, planner=2.0, critics=1.0),
+    _cost("DRE-10003", models=OPUS, answered=OPUS, inp=9000, out=900, planner=9.0, critics=1.0, at=AFTER_UNTIL),
+    _cost("DRE-10003", models=OPUS, answered=OPUS, inp=50000, out=5000, planner=50.0, critics=5.0,
+          user="someone-else"),
+    _round("DRE-10003", PRE, 1, PASS), _round("DRE-10003", POST, 1, BACK), _round("DRE-10003", POST, 2, PASS),
+    _sweep("DRE-10004", "medium", FABLE),
+    _cost("DRE-10004", models=f"{FABLE},{OPUS}", answered=f"{FABLE},{OPUS}", inp=4000, out=400, planner=4.0,
+          critics=1.0, unread=1),
+    _sweep("DRE-10005", "xhigh", FABLE),
+    _cost("DRE-10005", models=FABLE, answered=OPUS, inp=2000, out=400, planner=3.0, critics=0.6),
+    _sweep("DRE-10006", "xhigh", FABLE), _sweep("DRE-10006", "xhigh", FABLE, walk=[OPUS, SONNET]),
+    _unswept("DRE-10007"),
+    _cost("DRE-10007", models=OPUS, answered=OPUS, inp=500, out=50, planner=1.0, critics=0.25),
+    _round("DRE-10007", PRE, 1, BACK), _round("DRE-10007", PRE, 2, PASS),
+    _sweep("DRE-10008", "held", OPUS), _sweep("DRE-10008", "medium", FABLE),
+    _cost("DRE-10008", models=f"{OPUS},{FABLE}", answered=f"{OPUS},{FABLE}", planner=5.0, critics=1.0),
+    _round("DRE-10008", PRE, 1, PASS),
+    _c("DRE-10009", plan_critic.cycle_marker("DRE-10009"), at="2026-11-10T00:00:00Z"),
+    _cost("DRE-10009", models=FABLE, answered=FABLE, planner=0.7, critics=0.2, run="91"),
+    _cost("DRE-10009", models=FABLE, answered=FABLE, planner=0.3, critics=0.1, run="92"),
+    _cost("DRE-10010", models=OPUS, answered=OPUS, planner=0.4, critics=0.1),
+]
+
+_WALK_TEXT = f"{OPUS},{FABLE51}"
+BY_ARM_EXPECTED = [
+    f"planner-sweep-census: arm=held sweep_model={FABLE} level=high · epics planned 2 · off model 1"
+    f" · walks {_WALK_TEXT} · ladder {FABLE51},{OPUS}"
+    " · first critic rounds 3 send-backs 1 rate 0.333 · second critic rounds 1 send-backs 0 rate 0.000"
+    " · costed epics 2 · uncosted epics 0 · planner input tokens per planned epic 900"
+    " · planner output tokens per planned epic 150 · planner cost per planned epic $1.20"
+    " · critics cost per planned epic $0.40 · planning cost per planned epic $1.60",
+    f"planner-sweep-census: arm=medium sweep_model={FABLE} level=medium · epics planned 2 · off model 1"
+    f" · walks {_WALK_TEXT} · ladder {OPUS}"
+    " · first critic rounds 1 send-backs 0 rate 0.000 · second critic rounds 2 send-backs 1 rate 0.500"
+    " · costed epics 1 · uncosted epics 1 · planner input tokens per planned epic 3000"
+    " · planner output tokens per planned epic 600 · planner cost per planned epic $2.00"
+    " · critics cost per planned epic $1.00 · planning cost per planned epic $3.00",
+    f"planner-sweep-census: arm=xhigh sweep_model={FABLE} level=xhigh · epics planned 2 · off model 2"
+    f" · walks {_WALK_TEXT} | {OPUS},{SONNET} · ladder {OPUS}"
+    " · first critic rounds 0 send-backs 0 rate none · second critic rounds 0 send-backs 0 rate none"
+    " · costed epics 1 · uncosted epics 1 · planner input tokens per planned epic 2000"
+    " · planner output tokens per planned epic 400 · planner cost per planned epic $3.00"
+    " · critics cost per planned epic $0.60 · planning cost per planned epic $3.60",
+    "planner-sweep-census: arm=unswept sweep_model=none level=none · epics planned 1 · off model 0"
+    f" · walks none · ladder {OPUS}"
+    " · first critic rounds 2 send-backs 1 rate 0.500 · second critic rounds 0 send-backs 0 rate none"
+    " · costed epics 1 · uncosted epics 0 · planner input tokens per planned epic 500"
+    " · planner output tokens per planned epic 50 · planner cost per planned epic $1.00"
+    " · critics cost per planned epic $0.25 · planning cost per planned epic $1.25",
+]
+
+BY_ARM_OFF_MODEL = [
+    f"planner-sweep-off-model: epic=DRE-10002 arm=held expected={OPUS} got={FABLE51}",
+    f"planner-sweep-off-model: epic=DRE-10004 arm=medium expected={FABLE} got={OPUS}",
+    f"planner-sweep-off-model: epic=DRE-10005 arm=xhigh expected={FABLE} got={OPUS}",
+    f"planner-sweep-off-model: epic=DRE-10006 arm=xhigh expected={FABLE} got=none",
+]
+BY_ARM_MIXED = ["planner-sweep-mixed: epic=DRE-10008 arms=held,medium"]
+BY_ARM_EDGE = [f"planner-sweep-edge: epic=DRE-10009 receipts=2 planner_models={FABLE}"
+               " planner_cost_usd=1.0000 critics_cost_usd=0.3000"]
+
+
+@pytest.fixture
+def declared(tmp_path, monkeypatch):
+    """bureau-pipeline's `config/planner-sweep.json`, declaring Fable 5.2 on three arms over the window."""
+    path = tmp_path / "planner-sweep.json"
+    path.write_text(json.dumps({"model": FABLE, "arms": ["held", "medium", "xhigh"],
+                                "from": "2026-11-15", "until": "2026-12-06"}), encoding="utf-8")
+    monkeypatch.setattr(planner_sweep, "SWEEP_PATH", path)
+    return path
+
+
+@pytest.fixture
+def undeclared(tmp_path, monkeypatch):
+    monkeypatch.setattr(planner_sweep, "SWEEP_PATH", tmp_path / "absent" / "planner-sweep.json")
+
+
+def _by_arm(capsys, flag=True) -> tuple[int, list[str], list[str]]:
+    argv = ["count", "--since", SINCE, "--until", UNTIL] + (["--by-arm"] if flag else [])
+    code = planning_census.main(argv)
+    out = capsys.readouterr()
+    return code, [line for line in out.out.splitlines() if line.strip()], out.err.splitlines()
+
+
+def _tagged(err: list[str], tag: str) -> list[str]:
+    return [line for line in err if line.startswith(tag + " ")]
+
+
+def test_the_by_arm_tags_are_the_contracts():
+    assert planning_census.ARM_TAG == "planner-sweep-census:"
+    assert planning_census.OFF_MODEL_TAG == "planner-sweep-off-model:"
+    assert planning_census.MIXED_TAG == "planner-sweep-mixed:"
+    assert planning_census.EDGE_TAG == "planner-sweep-edge:"
+
+
+def test_by_arm_prints_the_unchanged_summary_line_then_one_line_per_arm(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    code, plain, _ = _by_arm(capsys, flag=False)
+    assert code == 0 and len(plain) == 1
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    code, lines, _ = _by_arm(capsys)
+    assert code == 0
+    assert lines[0] == plain[0]
+    assert lines[1:] == BY_ARM_EXPECTED
+
+
+def test_each_off_model_epic_is_named_on_stderr_once(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _, _, err = _by_arm(capsys)
+    assert _tagged(err, planning_census.OFF_MODEL_TAG) == BY_ARM_OFF_MODEL
+    # The held epic on the Opus baseline and the level-arm epic on Fable in all three readings are not named.
+    assert not [line for line in err if "DRE-10001 " in line or "DRE-10003 " in line]
+
+
+def test_the_mixed_epic_is_named_once_in_the_contract_order_of_its_arms(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _, lines, err = _by_arm(capsys)
+    assert _tagged(err, planning_census.MIXED_TAG) == BY_ARM_MIXED
+    assert not [line for line in lines[1:] if "DRE-10008" in line]
+
+
+def test_the_from_edge_card_is_named_once_and_in_no_arm_line(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _, lines, err = _by_arm(capsys)
+    assert _tagged(err, planning_census.EDGE_TAG) == BY_ARM_EDGE
+    # The one-off revised on the ladder names no declared model, so it gets no edge line.
+    assert not [line for line in err if "DRE-10010" in line]
+    # Neither card is a planned epic of the window, so neither moves an arm line's epic count.
+    assert sum(int(line.split(" · epics planned ")[1].split(" ")[0]) for line in lines[1:]) == 7
+
+
+def test_with_no_declaration_no_edge_line_is_printed(gh_stub, undeclared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    code, lines, err = _by_arm(capsys)
+    assert code == 0
+    assert lines[1:] == BY_ARM_EXPECTED
+    assert _tagged(err, planning_census.EDGE_TAG) == []
+
+
+def test_a_declaration_that_fails_its_checks_prints_no_edge_line(gh_stub, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "planner-sweep.json"
+    path.write_text(json.dumps({"model": FABLE, "arms": ["held"], "from": "2026-11-15",
+                                "until": "2026-12-06"}), encoding="utf-8")
+    monkeypatch.setattr(planner_sweep, "SWEEP_PATH", path)
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    code, lines, err = _by_arm(capsys)
+    assert code == 0 and lines[1:] == BY_ARM_EXPECTED
+    assert _tagged(err, planning_census.EDGE_TAG) == []
+
+
+def _small(comments: list[dict]) -> list[dict]:
+    """Cycle lines for every epic the comments are on, then the comments."""
+    epics = sorted({c["issue"]["identifier"] for c in comments})
+    return [*(_cycle(e) for e in epics), *comments]
+
+
+def test_the_in_step_fall_and_an_unknown_answer_are_off_model(gh_stub, undeclared, monkeypatch, capsys):
+    comments = _small([
+        _sweep("DRE-11001", "medium", FABLE),
+        _cost("DRE-11001", models=FABLE, answered=OPUS, planner=1.0),
+        _sweep("DRE-11002", "held", OPUS),
+        _cost("DRE-11002", models=OPUS, answered=f"{OPUS},{FABLE51}", planner=1.0),
+        _sweep("DRE-11003", "medium", FABLE),
+        _cost("DRE-11003", models=FABLE, answered="unknown", planner=1.0),
+        _sweep("DRE-11004", "medium", FABLE),
+        _cost("DRE-11004", models=FABLE, answered=FABLE, planner=1.0),
+    ])
+    _linear(monkeypatch, comments, [])
+    _, lines, err = _by_arm(capsys)
+    assert _tagged(err, planning_census.OFF_MODEL_TAG) == [
+        f"planner-sweep-off-model: epic=DRE-11002 arm=held expected={OPUS} got={FABLE51}",
+        f"planner-sweep-off-model: epic=DRE-11001 arm=medium expected={FABLE} got={OPUS}",
+        f"planner-sweep-off-model: epic=DRE-11003 arm=medium expected={FABLE} got=unknown",
+    ]
+    assert " · epics planned 1 · off model 1 · " in lines[1] and "arm=held " in lines[1]
+    assert " · epics planned 3 · off model 2 · " in lines[2] and "arm=medium " in lines[2]
+
+
+def test_a_run_with_no_off_model_or_mixed_epic_prints_neither_line(gh_stub, undeclared, monkeypatch, capsys):
+    comments = _small([
+        _sweep("DRE-12001", "held", OPUS),
+        _cost("DRE-12001", models=OPUS, answered=OPUS, planner=1.0),
+        _sweep("DRE-12002", "medium", FABLE),
+        _cost("DRE-12002", models=FABLE, answered=FABLE, planner=1.0),
+    ])
+    _linear(monkeypatch, comments, [])
+    code, lines, err = _by_arm(capsys)
+    assert code == 0 and len(lines) == 3
+    assert _tagged(err, planning_census.OFF_MODEL_TAG) == []
+    assert _tagged(err, planning_census.MIXED_TAG) == []
+    assert " · off model 0 · " in lines[1] and " · off model 0 · " in lines[2]
+
+
+def test_the_walks_field_lists_each_distinct_walk_once(gh_stub, undeclared, monkeypatch, capsys):
+    comments = _small([_sweep("DRE-13001", "held", OPUS), _sweep("DRE-13001", "held", OPUS),
+                       _sweep("DRE-13002", "held", OPUS)])
+    _linear(monkeypatch, comments, [])
+    _, lines, err = _by_arm(capsys)
+    assert f" · off model 0 · walks {_WALK_TEXT} · ladder {OPUS} · " in lines[1]
+    assert _tagged(err, planning_census.OFF_MODEL_TAG) == []
+
+
+def test_an_arm_with_no_costed_epic_prints_unknown_costs(gh_stub, undeclared, monkeypatch, capsys):
+    comments = _small([
+        _sweep("DRE-14001", "medium", FABLE),
+        _sweep("DRE-14002", "medium", FABLE),
+        _cost("DRE-14002", models=FABLE, answered=FABLE, inp=100, out=10, planner=1.0, critics=1.0, unread=1),
+    ])
+    _linear(monkeypatch, comments, [])
+    _, lines, _ = _by_arm(capsys)
+    assert lines[1].endswith(
+        " · costed epics 0 · uncosted epics 2 · planner input tokens per planned epic none"
+        " · planner output tokens per planned epic none · planner cost per planned epic $?"
+        " · critics cost per planned epic $? · planning cost per planned epic $?")
+
+
+def test_the_until_edge_epic_keeps_its_arm_and_its_in_window_cost(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _, lines, err = _by_arm(capsys)
+    medium = next(line for line in lines if " arm=medium " in line)
+    # Read, the receipt after `--until` would make DRE-10003 off model and put $9 + $1 on the arm.
+    assert " · off model 1 · " in medium
+    assert " · planning cost per planned epic $3.00" in medium
+    assert not [line for line in err if "epic=DRE-10003 " in line]
+
+
+def test_another_users_receipts_move_no_figure(gh_stub, declared, monkeypatch, capsys):
+    mine = [c for c in BY_ARM_COMMENTS if (c["user"] or {}).get("id") == VIEWER]
+    assert len(mine) == len(BY_ARM_COMMENTS) - 2
+    _linear(monkeypatch, mine, [])
+    _, only_mine, err_mine = _by_arm(capsys)
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _, lines, err = _by_arm(capsys)
+    assert lines[1:] == only_mine[1:] == BY_ARM_EXPECTED
+    for tag in (planning_census.OFF_MODEL_TAG, planning_census.MIXED_TAG, planning_census.EDGE_TAG):
+        assert _tagged(err, tag) == _tagged(err_mine, tag)
+    assert any("cost receipt comment(s) left out" in line for line in err)
+
+
+def test_by_arm_makes_no_gh_call_beyond_count(gh_stub, declared, monkeypatch, capsys):
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _by_arm(capsys, flag=False)
+    without = _gh_calls(gh_stub)
+    gh_stub.write_text("", encoding="utf-8")
+    _linear(monkeypatch, BY_ARM_COMMENTS, [])
+    _by_arm(capsys)
+    assert _gh_calls(gh_stub) == without
+
+
+def _swept_epics(n: int) -> list[dict]:
+    out = []
+    for i in range(n):
+        epic = f"DRE-{40000 + i}"
+        out += [_cycle(epic), _sweep(epic, "held" if i % 2 else "medium", OPUS if i % 2 else FABLE),
+                _cost(epic, models=OPUS if i % 2 else FABLE, answered=OPUS if i % 2 else FABLE, planner=1.0),
+                _cost(f"DRE-{50000 + i}", models=FABLE, answered=FABLE, planner=1.0)]
+    return out
+
+
+def test_by_arm_linear_requests_do_not_grow_with_the_epics(gh_stub, declared, monkeypatch, capsys):
+    counts = {}
+    for n in (3, 60):
+        stub = _linear(monkeypatch, _swept_epics(n), [])
+        _, lines, err = _by_arm(capsys)
+        assert len(_tagged(err, planning_census.EDGE_TAG)) == n
+        assert sum(int(line.split(" · epics planned ")[1].split(" ")[0]) for line in lines[1:]) == n
+        counts[n] = len(stub.calls)
+    assert counts[3] == counts[60]
+
+
+def test_the_by_arm_lines_are_declared_in_proof_reach_against_their_constants():
+    doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
+    by_tag = {e["tag"]: e for e in doc["log_lines"]}
+    for constant in ("ARM_TAG", "OFF_MODEL_TAG", "MIXED_TAG", "EDGE_TAG"):
+        entry = by_tag[getattr(planning_census, constant)]
+        assert list(entry) == ["tag", "printed_by", "constant", "when"]
+        assert entry["printed_by"] == "scripts/planning_census.py"
+        assert entry["constant"] == constant
+        assert "--by-arm" in entry["when"]
+
+
+def test_the_runbook_describes_by_arm_by_its_constants():
+    doc = (ROOT / "docs" / "planning-census.md").read_text(encoding="utf-8")
+    assert "--by-arm" in doc
+    for name in ("planning_census.ARM_TAG", "planning_census.OFF_MODEL_TAG", "planning_census.MIXED_TAG",
+                 "planning_census.EDGE_TAG", "planner_sweep.TAG", "planner_sweep.load", "unswept", "mixed",
+                 "off model", "uncosted", "planner_answered", "planner_models", "unread"):
+        assert name in doc, name
+    for edge in ("`from`", "`until`"):
+        assert edge in doc, edge
+
+
+def test_the_census_reads_the_sweep_tag_off_its_module():
+    source = (ROOT / "scripts" / "planning_census.py").read_text(encoding="utf-8")
+    assert planner_sweep.TAG not in source
