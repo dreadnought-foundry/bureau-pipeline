@@ -150,20 +150,25 @@ class TheScriptFile(unittest.TestCase):
 # the file runs as a file                                                      #
 # --------------------------------------------------------------------------- #
 
-def run_pushed_round(td: str, command: list[str]):
+def run_pushed_round(td: str, command: list[str], *, blocked: bool = False,
+                     card: str | None = None):
     """Run `command` from a runner-shaped directory for a plain pushed fix
-    round; return `(proc, posted comments)`."""
+    round — or, `blocked`, a round whose agent wrote a blocker and pushed
+    nothing — with `card` in place of the harness's card when one is given;
+    return `(proc, posted comments)`."""
     _checkout(td)
     log = os.path.join(td, "comments.jsonl")
     binary = _gh_stub(td, log)
     for path in RECEIPTS:
         if os.path.exists(path):
             os.remove(path)
-    _open_handoff(td, blocked=False)
+    _open_handoff(td, blocked=blocked)
     env = {k: v for k, v in os.environ.items() if k not in ENV_KEYS}
     env.update(PATH=binary + os.pathsep + os.environ["PATH"],
                CLASSIFICATION="", DISPATCH_TOKEN="test",
                **_report_env(td, "fix"))
+    if card is not None:
+        env["CARD"] = card
     proc = subprocess.run(command, cwd=td, env=env,
                           capture_output=True, text=True)
     posted = [json.loads(line) for line in
@@ -245,6 +250,40 @@ class APushedRoundNamesAMissingCard(unittest.TestCase):
             self.assertEqual(1, len(posted), posted)
             self.assertNotIn("fix-no-card:", posted[0]["body"])
             self.assertTrue(posted[0]["body"].endswith(f"\n\n{answers(td)}\n"))
+
+
+class EveryCommentOfACardlessRoundNamesIt(unittest.TestCase):
+    """(DRE-9862, the critic's second finding on #1654) A card-less onboarding
+    round that stops — here the agent's blocker, which parks nobody because
+    there is no card to park — says so on the pull request too: the
+    `fix-no-card:` line rides the attribution line every Report comment ends
+    with, not the pushed round's comment alone."""
+
+    def tearDown(self):
+        for path in RECEIPTS:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_a_blocked_round_ends_with_the_no_card_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "fix-no-card.txt"), "w") as fh:
+                fh.write(NO_CARD + "\n")
+            proc, posted = run_pushed_round(td, ["bash", SCRIPT], blocked=True,
+                                            card="")
+            self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+            self.assertEqual(1, len(posted), posted)
+            self.assertTrue(posted[0]["body"].startswith("🛑 Fix attempt 2 blocked"),
+                            posted[0]["body"])
+            self.assertTrue(posted[0]["body"].endswith(f"\n\n{NO_CARD}\n"),
+                            posted[0]["body"])
+
+    def test_a_blocked_round_with_no_file_carries_no_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc, posted = run_pushed_round(td, ["bash", SCRIPT], blocked=True,
+                                            card="")
+            self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+            self.assertEqual(1, len(posted), posted)
+            self.assertNotIn("fix-no-card:", posted[0]["body"])
 
 
 # --------------------------------------------------------------------------- #

@@ -591,6 +591,61 @@ class TheOnboardingReplayTest(unittest.TestCase):
         self.assertRegex(header, r"# 2026-12-\d\d · DRE-9862\.")
 
 
+def _halted_thread():
+    """Two no-push runs on HEAD after the critic's one verdict: the
+    convergence halt refuses a third and posts its 🧯 once."""
+    no_push = f"🔧 Fix attempt 1 pushed no new commit — head still `{HEAD[:8]}`."
+    return [rest(QA, _verdict(1)), rest(WORKER, no_push), rest(WORKER, no_push)]
+
+
+class ACardlessOnboardingStopSaysWhereItReportsTest(unittest.TestCase):
+    """(DRE-9862, the critic's second finding on #1654) No onboarding pull
+    request's description has ever named a card, so an onboarding fix run
+    goes card-less, and a card-less run moves nothing on the board when its
+    loop stops. Every comment the Resolve step posts on that pull request —
+    the convergence halt and the budget hold, not only a pushed round's —
+    ends with the `fix-no-card:` line, which says this is the onboarding
+    run's own pull request and that this thread is the only place the fix
+    loop reports."""
+
+    NO_CARD_BODY = "Opened by the onboarding engine for `config/onboarding/x.json`."
+
+    def assert_ends_with_the_no_card_line(self, body, run):
+        line = body.rstrip("\n").rsplit("\n", 1)[-1]
+        self.assertEqual(line, run["no_card"].strip())
+        self.assertTrue(line.startswith("fix-no-card: #3481 on " + ONBOARD_HEAD), line)
+        self.assertIn("onboarding run's own pull request", line)
+        self.assertIn("only place", line)
+
+    def test_the_convergence_halt_ends_with_the_line(self):
+        run = _run(_halted_thread(), branch=ONBOARD_HEAD, body=self.NO_CARD_BODY)
+        self.assertEqual(run["outputs"]["go"], "false")
+        halts = [b for b in run["posted"] if b.startswith("🧯 fix-convergence-halt @")]
+        self.assertEqual(len(halts), 1, run["posted"])
+        self.assert_ends_with_the_no_card_line(halts[0], run)
+
+    def test_the_budget_hold_carries_the_line_before_its_commit_line(self):
+        run = _run(_thread(None, None, None, None), branch=ONBOARD_HEAD,
+                   body=self.NO_CARD_BODY)
+        holds = [b for b in run["posted"] if b.startswith("🛑 Fix budget exhausted")]
+        self.assertEqual(len(holds), 1, run["posted"])
+        rest_of_it, last = holds[0].rsplit("\n\n", 1)
+        # The commit line stays last: the standing-hold check reads it.
+        self.assertEqual(last, f"Held at commit {HEAD}.")
+        self.assert_ends_with_the_no_card_line(rest_of_it, run)
+
+    def test_a_carded_stop_carries_no_line(self):
+        for branch, body in ((ONBOARD_HEAD, "Onboarding for DRE-9798."),
+                             ("agent/DRE-6487-x", None)):
+            with self.subTest(branch=branch):
+                halted = _run(_halted_thread(), branch=branch, body=body)
+                held = _run(_thread(None, None, None, None), branch=branch, body=body)
+                for posted in halted["posted"] + held["posted"]:
+                    self.assertNotIn("fix-no-card:", posted)
+                self.assertEqual(len(halted["posted"]), 1, halted["posted"])
+                self.assertEqual(len(held["posted"]), 1, held["posted"])
+
+
 class TheIncidentIsInTheHeaderTest(unittest.TestCase):
     def test_the_header_carries_a_dated_dre_7506_note(self):
         text = SCRIPT.read_text()

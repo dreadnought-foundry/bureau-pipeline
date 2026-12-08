@@ -28,7 +28,9 @@ reads the card id anywhere in the ref. Both are covered; `EXTRACTION_SITES`
 below is what fails when a third appears with no class of its own.
 """
 
+import json
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -63,11 +65,14 @@ def card_extraction_lines(workflow: str) -> list:
 # (unanchored, off `$BRANCH`, for logging the card and fetching its context)
 # and the PR-side lane write's (anchored `^agent/DRE-<n>-`, off `$HEAD_REF`,
 # because that one MOVES a card and an unanchored match would move the wrong
-# one). Both are DRE-2003 sites; both are covered.
+# one). Both are DRE-2003 sites; both are covered. agent-fix.yml has TWO
+# since DRE-9862 — the branch name's (off `$BRANCH`) and, for an onboarding
+# run's `bot/onboard-<slug>` head whose name carries no card, the pull
+# request description's (off `$INFO`, the step's one `gh pr view` read).
 EXTRACTION_SITES = {
     "merge-gate.yml": 1,
     "linear-sync.yml": 1,
-    "agent-fix.yml": 1,
+    "agent-fix.yml": 2,
     "qa-review.yml": 2,
     "medic.yml": 1,
     "verify.yml": 1,
@@ -156,7 +161,7 @@ class AgentFixExtractionTest(unittest.TestCase):
     the fixing agent's context and Linear attempt comments."""
 
     def setUp(self):
-        self.line = card_extraction_line("agent-fix.yml")
+        self.line = card_extraction_line("agent-fix.yml", reads="BRANCH")
 
     def _card(self, branch: str) -> str:
         return run_extraction(self.line, f'BRANCH="{branch}"')
@@ -169,6 +174,34 @@ class AgentFixExtractionTest(unittest.TestCase):
 
     def test_no_card_ref_stays_empty(self):
         self.assertEqual(self._card("chore/deps"), "")
+
+
+class AgentFixDescriptionExtractionTest(unittest.TestCase):
+    """agent-fix.yml's second site (DRE-9862): an onboarding run's
+    `bot/onboard-<slug>` head names no card, so the Resolve step reads one off
+    the pull request's description in `$INFO`, the JSON of its one
+    `gh pr view` read. The same contract as the branch site: any case in,
+    upper case out, nothing when the description names none."""
+
+    def setUp(self):
+        self.line = card_extraction_line("agent-fix.yml", reads="INFO")
+
+    def _card(self, info: dict) -> str:
+        return run_extraction(self.line, f"INFO={shlex.quote(json.dumps(info))}")
+
+    def test_lowercase_description_extracts_uppercase_card(self):
+        self.assertEqual(self._card({"body": "onboarding for dre-123"}), "DRE-123")
+
+    def test_uppercase_description_still_extracts(self):
+        self.assertEqual(self._card({"body": "Card DRE-9, then DRE-10."}), "DRE-9")
+
+    def test_no_card_ref_stays_empty(self):
+        self.assertEqual(self._card({"body": "Adds a repo to the roster."}), "")
+
+    def test_an_empty_or_missing_description_stays_empty(self):
+        for info in ({"body": ""}, {"body": None}, {}):
+            with self.subTest(info=info):
+                self.assertEqual(self._card(info), "")
 
 
 class QaReviewExtractionTest(unittest.TestCase):
