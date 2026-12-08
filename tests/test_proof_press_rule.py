@@ -58,6 +58,9 @@ import plan_proof_reach  # noqa: E402 — the person rows the plan critic reads
 import proof_dispatch  # noqa: E402 — the operator's-press event the hold is written for
 import proof_record  # noqa: E402
 from test_american_english_standard import BRITISH  # noqa: E402
+# The phrases a text says while one project is the only sandbox — the same
+# list DRE-9835's test reads over the standard and the planner brief.
+from test_no_person_a_proof_waits_on import ONE_SANDBOX  # noqa: E402
 
 PLANNER = ROOT / "briefs" / "planner.md"
 PROOF = ROOT / "briefs" / "proof.md"
@@ -189,14 +192,28 @@ PLAIN_WORDS = {
     "askKpiWhy": "ask why a KPI moved",
 }
 
-#: The reach declaration will quote this sentence as its `brief` (the contract).
-#: No declaration in `config/` carries it yet: DRE-7779, the epic's reach card,
-#: adds the reading, and from then `proof_reach.py check` holds the two equal.
-#: Until it lands, this literal is the only copy the brief is held to.
+#: The reach declaration's `console-sandbox-press` reading quotes this sentence
+#: as its `brief` (DRE-7779), and `proof_reach.py check` holds the brief to it.
+#: DRE-9837 rewrote it for a declared sandbox (DRE-9835): which projects are
+#: sandboxes is read from their declarations in agent-bureau, never one name.
 REACH_SENTENCE = (
-    "On the sandbox project `agent-bureau-demo`, and only there, the run "
-    "presses as the console proof-reader, through agent-bureau's "
-    "`scripts/console_proof_reader.py press`.")
+    "On a declared sandbox project, and only there, the run presses as the "
+    "console proof-reader, through agent-bureau's "
+    "`scripts/console_proof_reader.py press --project <slug>`.")
+#: What `config/proof-reach.json` says the reading is (DRE-9837).
+REACH_WHAT = (
+    "a console write made as the console proof-reader through agent-bureau's "
+    "`scripts/console_proof_reader.py press`, on a declared sandbox project only")
+#: The proof identity's GitHub permissions as `main` held them when DRE-9837
+#: rewrote the reading's words: the rewrite gives the proof identity no write.
+MAIN_PERMISSIONS = {"contents": "read", "actions": "read", "pull-requests": "read",
+                    "metadata": "read"}
+MAIN_OPTIONAL_PERMISSIONS = {"variables": "read"}
+REACH = ROOT / "config" / "proof-reach.json"
+#: The row a press on a project no declaration marks as a sandbox gets, and the
+#: row a staged setup that did not stage gets (DRE-9837).
+COMMAND_ROW = "Not observed. cause: out-of-reach — <the command's reason>"
+FILE_ROW = "Not observed. cause: out-of-reach — <the file's why>"
 #: A listed press the live console refuses — a cause row, never a person's
 #: wait (DRE-7954): no person presses in the run's place.
 REFUSED_ROW = ("Not observed. cause: out-of-reach — the console refused the "
@@ -336,8 +353,9 @@ class EveryDocumentSaysWhosePressTest(unittest.TestCase):
                               f"{name} no longer writes a listed press as `{SANDBOX_OPENER}`")
                 self.assertIn("console proof-reader", text,
                               f"{name} no longer says the run presses as the console proof-reader")
-                self.assertIn("`agent-bureau-demo`", text,
-                              f"{name} no longer names the sandbox project `agent-bureau-demo`")
+                self.assertIn("declared sandbox", text,
+                              f"{name} does not say the press is made on a declared sandbox "
+                              "(DRE-9835)")
 
     def test_no_document_gives_a_listed_press_as_the_operators_row(self):
         for name, passage in PASSAGES.items():
@@ -819,6 +837,140 @@ class TheIdentitiesBulletKeepsItsParagraphsTest(unittest.TestCase):
         ids = _section(PROOF, IDENTITIES_HEADING)
         self.assertTrue("with that reason.\n\n  Every sign-in you hold was made" in ids,
                         "briefs/proof.md joined the sign-in paragraph to the one above it")
+
+
+def _kept(text: str) -> str:
+    """Backticks kept, any letter case, whitespace collapsed — how the
+    one-sandbox phrases are read (DRE-9835, DRE-9837)."""
+    return " ".join(text.split()).casefold()
+
+
+def _bullet(opening: str) -> str:
+    """The Identities bullet of `briefs/proof.md` that opens with `opening`,
+    to the next bullet."""
+    ids = _section(PROOF, IDENTITIES_HEADING)
+    start = ids.find(f"- {opening}")
+    assert start >= 0, f"briefs/proof.md has no Identities bullet opening {opening!r}"
+    end = ids.find("\n- **", start + 1)
+    return ids[start:end if end > 0 else len(ids)]
+
+
+def _paragraph(opening: str) -> str:
+    """The paragraph of `briefs/proof.md` that opens with `opening`."""
+    found = [p for p in PROOF.read_text(encoding="utf-8").split("\n\n")
+             if p.startswith(opening)]
+    assert len(found) == 1, f"briefs/proof.md: {len(found)} paragraphs open {opening!r}"
+    return found[0]
+
+
+STAGING_BULLET = "**The staging identity: not yours.**"
+READER_BULLET = "**The console proof-reader: the sandbox presses.**"
+THIRD_EXCEPTION = "The third exception is **sandbox presses**"
+OVERDUE = "**A run dispatched with a reason opening `sandbox press:`**"
+
+
+class TheProofRunNamesADeclaredSandboxTest(unittest.TestCase):
+    """DRE-9837: the proof brief, its prompt and the reach declaration say a
+    declared sandbox, read from its declaration in agent-bureau (DRE-9835),
+    and never `agent-bureau-demo` as the only one."""
+
+    def test_neither_the_brief_nor_the_prompt_names_one_sandbox(self):
+        texts = {"briefs/proof.md": PROOF.read_text(encoding="utf-8")}
+        for i, prompt in enumerate(_prompts()):
+            texts[f".github/workflows/proof-task.yml arm {i}"] = prompt
+        for name, text in texts.items():
+            for phrase in ONE_SANDBOX:
+                with self.subTest(name=name, phrase=phrase):
+                    self.assertNotIn(_kept(phrase), _kept(text),
+                                     f"{name} still says {phrase!r} — the sandbox is a "
+                                     "declared sandbox, read from its declaration (DRE-9835)")
+
+    def test_the_reading_catches_a_phrase_split_across_lines_in_any_case(self):
+        self.assertIn(_kept(ONE_SANDBOX[1]),
+                      _kept("on the sandbox project `Agent-Bureau-Demo`,\n  and only There"))
+        self.assertEqual(5, len(ONE_SANDBOX))
+
+    def test_the_staging_bullet_reads_the_sandbox_from_its_declaration(self):
+        bullet = _flat(_bullet(STAGING_BULLET))
+        for needle in ("declared sandbox", "declaration", "`proof_stage.py sandbox`",
+                       "before anything was minted", "DRE-9835", "DRE-9836",
+                       "`repo`", "`of`", FILE_ROW):
+            self.assertIn(needle, bullet,
+                          f"briefs/proof.md's staging-identity bullet lost {needle!r}")
+        self.assertTrue(_says_together(_bullet(STAGING_BULLET), "`proof-stage.json`",
+                                       "`repo`", "`of`"),
+                        "briefs/proof.md does not say `proof-stage.json` names the sandbox "
+                        "(`repo`) and its project (`of`)")
+        self.assertTrue(_says_together(_bullet(STAGING_BULLET), "not a declared sandbox",
+                                       FILE_ROW),
+                        "briefs/proof.md does not give a repository that is not a declared "
+                        f"sandbox the row `{FILE_ROW}`")
+
+    def test_the_press_text_names_the_project_flag_and_the_refused_row(self):
+        for opening, text in ((THIRD_EXCEPTION, _paragraph(THIRD_EXCEPTION)),
+                              (OVERDUE, _paragraph(OVERDUE)),
+                              (READER_BULLET, _bullet(READER_BULLET))):
+            with self.subTest(opening):
+                self.assertIn("declared sandbox", _flat(text),
+                              f"briefs/proof.md's {opening!r} does not say a declared sandbox")
+                self.assertIn("--project <slug>", _flat(text),
+                              f"briefs/proof.md's {opening!r} does not name `--project <slug>`")
+        bullet = _bullet(READER_BULLET)
+        self.assertTrue(_says_together(bullet, "no declaration marks as a sandbox",
+                                       "`refused`"),
+                        "briefs/proof.md does not say the command refuses a press on a "
+                        "project no declaration marks as a sandbox")
+        self.assertIn(COMMAND_ROW, _flat(bullet))
+        self.assertTrue(_flat(bullet).startswith(f"- {READER_BULLET} {_flat(REACH_SENTENCE)}"),
+                        "the console proof-reader bullet does not open with the reach "
+                        "declaration's `brief`")
+
+    def test_a_card_making_press_is_made_on_agent_bureau_demo_for_the_label(self):
+        third = _flat(_paragraph(THIRD_EXCEPTION))
+        self.assertTrue(_says_together(_paragraph(THIRD_EXCEPTION), "makes a card",
+                                       "`agent-bureau-demo`", "`repo:agent-bureau-demo`"),
+                        "briefs/proof.md does not say a press that makes a card is made on "
+                        "`agent-bureau-demo` because of the groomer's label")
+        self.assertIn("`SANDBOX FIXTURE (proof DRE-`", third)
+
+    def test_only_agent_bureau_holds_the_console_proof_reader(self):
+        bullet = _flat(_bullet(READER_BULLET))
+        self.assertIn("any repo but agent-bureau today", bullet,
+                      "briefs/proof.md no longer says only agent-bureau's run holds the "
+                      "console proof-reader")
+
+
+class TheReachDeclarationSaysADeclaredSandboxTest(unittest.TestCase):
+    """DRE-9837: `console-sandbox-press` changes its words only — the proof
+    identity gains no write, and the reading stays agent-bureau's."""
+
+    def setUp(self):
+        import json
+        doc = json.loads(REACH.read_text(encoding="utf-8"))
+        self.github = doc["github"]
+        self.reading = next(r for r in doc["readings"] if r["id"] == "console-sandbox-press")
+
+    def test_the_permissions_are_mains_and_hold_no_write(self):
+        self.assertEqual(MAIN_PERMISSIONS, self.github["permissions"])
+        self.assertEqual(MAIN_OPTIONAL_PERMISSIONS, self.github["optional_permissions"])
+        for grants in (self.github["permissions"], self.github["optional_permissions"]):
+            self.assertNotIn("write", grants.values())
+
+    def test_the_reading_is_still_agent_bureaus(self):
+        self.assertEqual(["agent-bureau"], self.reading["held_for"])
+        self.assertEqual("optional", self.reading["held"])
+        self.assertEqual({"agent-bureau": "scripts/console_proof_reader.py"},
+                         self.reading["queries_declared_by"])
+
+    def test_the_words_say_a_declared_sandbox(self):
+        self.assertEqual(REACH_WHAT, self.reading["what"])
+        self.assertEqual(REACH_SENTENCE, self.reading["brief"])
+        for field in ("what", "brief"):
+            for phrase in ONE_SANDBOX:
+                self.assertNotIn(_kept(phrase), _kept(self.reading[field]), field)
+
+    def test_the_brief_sits_word_for_word_in_the_proof_brief(self):
+        self.assertIn(_flat(self.reading["brief"]), _flat(PROOF.read_text(encoding="utf-8")))
 
 
 class ThePressSectionKeepsTheAnswerTest(unittest.TestCase):
