@@ -439,6 +439,18 @@ names the max-age:
 
 ## The fallback lines
 
+Three door answers in the sweep are no fallback and print no line
+(DRE-9917): each is read from Linear by name instead, through a function of
+its own that is a `kept` row on `config/linear-direct-reads.json`, never a
+`door_reads.linear_*` copy. Lane history the door answers `history-unproved`
+for the epic record is read by `reconcile._epic_lane_moves`; busy threads it
+answers `thread-incomplete` for are read whole by `reconcile._busy_threads`
+and cached for the pass; and on a `pull_request` run the conflict sweep's park
+check reads any card but the head branch's own through
+`reconcile._pull_request_card`, without asking the door. Each asks the door
+past the client's naming wrapper (`reconcile._door_or_kept`), so only that one
+answer goes unnamed; every other answer is named exactly as below.
+
 `bureau_read.cards` prints the `read-fallback:` line for a refusal or an
 UNKNOWN (`thread-incomplete`, `stale`, `not-found`, `no-token`,
 `pull-request`, …). A door that stopped earlier in the run is named by
