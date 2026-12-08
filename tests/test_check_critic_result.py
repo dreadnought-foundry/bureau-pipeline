@@ -403,6 +403,45 @@ class RenewedMidReviewTest(unittest.TestCase):
     def test_a_turn_count_that_is_not_digits_proves_nothing(self):
         self.assertFalse(self.renewed("true", "1", "", "4O"))
 
+    def test_each_attempt_is_described_as_what_it_did(self):
+        # DRE-9865: one describer, which the comment and the red line both
+        # print, so the two count the attempts the same way.
+        clause = check_critic_result.attempt_clause
+        self.assertEqual(
+            clause("attempt 1", "ok", "60", "defective", ""),
+            "attempt 1 wrote a verdict the evidence gate held, after 60 turns")
+        self.assertEqual(
+            clause("the retry", "crash", "56", "", "true"),
+            "the retry was cut off after 56 turns when its sign-in was revoked")
+        self.assertEqual(
+            clause("the retry", "crash", "1", "", "true"),
+            "the retry was refused on its first call by the revoked sign-in")
+        self.assertEqual(clause("attempt 2", "crash", "12", "", ""),
+                         "attempt 2 stopped after 12 turns")
+        self.assertEqual(
+            clause("attempt 1", "completed_no_verdict", "25", "", ""),
+            "attempt 1 finished after 25 turns and wrote no verdict")
+        self.assertEqual(clause("attempt 1", "turn_exhaustion", "80", "", ""),
+                         "attempt 1 ran out of turns after 80 turns")
+        self.assertEqual(clause("attempt 2", "unknown", "", "", ""),
+                         "attempt 2 left no execution record")
+        self.assertEqual(clause("attempt 2", "", "", "", ""), "")
+
+    def test_a_turn_count_that_is_not_digits_is_left_out(self):
+        self.assertEqual(
+            check_critic_result.attempt_clause("attempt 1", "crash", "5;x", "", "true"),
+            "attempt 1 was cut off when its sign-in was revoked")
+
+    def test_the_clause_cli_prints_the_clause(self):
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                              "check_critic_result.py")
+        out = subprocess.run(
+            [sys.executable, script, "--attempt-clause", "attempt 2", "crash",
+             "56", "", "true"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout,
+                         "attempt 2 was cut off after 56 turns when its sign-in was revoked")
+
     def test_the_cli_exits_0_only_for_the_class(self):
         script = os.path.join(os.path.dirname(__file__), "..", "scripts",
                               "check_critic_result.py")

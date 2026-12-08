@@ -535,6 +535,7 @@ class TheClassLineIsOneConstantTest(unittest.TestCase):
         for where, text in (("post_verdict.sh", post), ("fail step", fail)):
             with self.subTest(where=where):
                 self.assertIn("check_critic_result.py --renewed-mid-review", text)
+                self.assertIn("check_critic_result.py --attempt-clause", text)
 
     def test_both_steps_are_handed_the_rotation_and_the_turns(self):
         for name in ("Post verdict or neutral status", "Fail if critic never really ran"):
