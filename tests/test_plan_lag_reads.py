@@ -162,10 +162,18 @@ def earlier_steps_booked(tmp_path: Path, *seconds: int) -> None:
                                  "at": "2026-12-07T21:20:00Z"}) + "\n")
 
 
-def booked(tmp_path: Path) -> int:
+def record(tmp_path: Path) -> list[dict]:
+    """The job's wait record, one dict per line."""
     path = tmp_path / bureau_read.ASK_AGAIN_WAITS_FILE
-    return sum(json.loads(line)["seconds"]
-               for line in path.read_text(encoding="utf-8").splitlines())
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def booked(tmp_path: Path) -> int:
+    return sum(line["seconds"] for line in record(tmp_path))
+
+
+def free_spent(tmp_path: Path) -> int:
+    return sum(line.get("free", 0) for line in record(tmp_path))
 
 
 def wrote_the_card(ident: str = CARD) -> datetime:
@@ -256,11 +264,15 @@ def test_a_card_a_little_past_sixty_seconds_is_served_at_the_jobs_max_age(
 
 
 @pytest.mark.parametrize("workflow,job,step,name", STALE_READERS)
-def test_every_changed_max_age_says_why_the_store_can_serve_it(workflow, job, step, name):
+def test_every_stale_reader_asks_the_age_the_store_serves(workflow, job, step, name):
+    assert int(card_max_age(workflow, job, step)) == 120
+
+
+@pytest.mark.parametrize("workflow", sorted({p.values[0] for p in STALE_READERS}))
+def test_every_changed_max_age_says_why_the_store_can_serve_it(workflow):
     """The value is the store's, so the reason sits beside it: the door's
     thirty seconds of slack and the canary's pace, as the repairs' 300
     carries its own."""
-    assert int(card_max_age(workflow, job, step)) == 120
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(text):
         if line.strip() == f"{linear_ops.CARD_MAX_AGE_ENV}: 120" or (
@@ -307,6 +319,10 @@ def test_a_floor_wait_inside_the_writes_lag_leaves_a_later_steps_budget_whole(
     served_without_fallback(capsys)
     assert booked(tmp_path) == sum(BOOKED)
     assert bureau_read._wait_left() == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS - sum(BOOKED)
+    # The uncharged part is on the record, as `"free"`, line by line.
+    mine = record(tmp_path)[len(BOOKED):]
+    assert mine and all(line["seconds"] == 0 and line["free"] > 0 for line in mine)
+    assert free_spent(tmp_path) == sum(waits)
 
 
 def _session(monkeypatch, tmp_path) -> datetime:
@@ -471,6 +487,87 @@ def test_a_floor_long_past_has_no_lag_left_and_spends_the_budget_as_before(
     assert sum(waits) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS - sum(BOOKED)
     (fallback,) = lines(capsys.readouterr().err, bureau_read.FALLBACK_TAG)
     assert fallback.endswith(" read=cards reason=older-than-needed")
+
+
+# ── the lag is the job's, once: a per-job ceiling ──────────────────────────
+
+
+def test_a_jobs_floor_waits_stay_inside_the_job_ceiling_across_processes(
+        door, linear, waits, monkeypatch, tmp_path, capsys):
+    """One job, three processes — steps — each writing the card and reading
+    it back three times, against a store that never reaches the write. Each
+    read's floor is new, but the lag is the job's: what the job really waits
+    is at most `FLOOR_LAG_SECONDS` plus what was left of its budget, so the
+    sum stays inside the ceiling `test_the_job_budget_fits_every_job_timeout`
+    holds to half the shortest timeout."""
+    in_job(monkeypatch, "plan.yml", "plan", workflow_name="Agent Plan")
+    earlier_steps_booked(tmp_path, *BOOKED)
+    for _process in range(3):
+        bureau_read.reset_for_tests()
+        linear_ops._budget["own_writes"] = []
+        for _read in range(3):
+            floor = wrote_the_card()
+            store_trailing(door, floor, waits, moves=False)
+            assert linear_ops.card_via_door(CARD) is None
+    left = bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS - sum(BOOKED)
+    assert sum(waits) <= bureau_read.FLOOR_LAG_SECONDS + left
+    assert free_spent(tmp_path) <= bureau_read.FLOOR_LAG_SECONDS
+    assert booked(tmp_path) <= bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+    assert free_spent(tmp_path) + booked(tmp_path) <= (
+        bureau_read.FLOOR_LAG_SECONDS + bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS)
+
+
+def test_a_job_whose_lag_is_spent_waits_from_its_budget_alone(
+        door, linear, waits, monkeypatch, tmp_path, capsys):
+    """An earlier step already spent the job's lag: a fresh write and read
+    of the card waits only what is left of the budget, as before DRE-9824."""
+    in_job(monkeypatch, "plan.yml", "plan", workflow_name="Agent Plan")
+    earlier_steps_booked(tmp_path, *BOOKED)
+    with open(tmp_path / bureau_read.ASK_AGAIN_WAITS_FILE, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"seconds": 0, "free": bureau_read.FLOOR_LAG_SECONDS,
+                             "read": "cards", "reason": "older-than-needed",
+                             "at": "2026-12-07T21:20:00Z"}) + "\n")
+    floor = wrote_the_card()
+    store_trailing(door, floor, waits, moves=False)
+    assert linear_ops.card_via_door(CARD) is None
+    assert sum(waits) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS - sum(BOOKED)
+    assert free_spent(tmp_path) == bureau_read.FLOOR_LAG_SECONDS
+    assert booked(tmp_path) == bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+
+
+def test_a_job_with_its_lag_and_budget_spent_makes_no_floor_wait(
+        door, linear, waits, monkeypatch, tmp_path, capsys):
+    """Both spent: a read of a card the job just wrote falls back at once,
+    with no wait and no `asked again` line."""
+    in_job(monkeypatch, "plan.yml", "plan", workflow_name="Agent Plan")
+    with open(tmp_path / bureau_read.ASK_AGAIN_WAITS_FILE, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"seconds": bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS,
+                             "free": bureau_read.FLOOR_LAG_SECONDS, "read": "cards",
+                             "reason": "older-than-needed",
+                             "at": "2026-12-07T21:20:00Z"}) + "\n")
+    floor = wrote_the_card()
+    assert not bureau_read.may_ask_again(waits=True, free=bureau_read.floor_lag_left(floor))
+    store_trailing(door, floor, waits, moves=False)
+    assert linear_ops.card_via_door(CARD) is None
+    assert waits == []
+    err = capsys.readouterr().err
+    assert lines(err, LINE) == []
+    (fallback,) = lines(err, bureau_read.FALLBACK_TAG)
+    assert fallback.endswith(" read=cards reason=older-than-needed")
+
+
+@pytest.mark.parametrize("free", ['"10"', "-1", "true", "NaN"])
+def test_a_record_line_whose_free_cannot_be_read_breaks_the_record(
+        monkeypatch, tmp_path, capsys, free):
+    """`free` is read back like `seconds`: a line whose `free` is not a
+    non-negative number makes the record unreadable, and the process makes
+    no second ask that waits — not even inside a floor's lag."""
+    monkeypatch.setenv(bureau_read.MODE_ENV, "on")
+    (tmp_path / bureau_read.ASK_AGAIN_WAITS_FILE).write_text(
+        '{"seconds": 1, "free": %s, "read": "cards"}\n' % free, encoding="utf-8")
+    assert not bureau_read.may_ask_again(waits=True, free=bureau_read.FLOOR_LAG_SECONDS)
+    assert bureau_read._wait_left() == 0
+    assert "could not read" in capsys.readouterr().err
 
 
 def test_the_lag_is_one_constant_in_bureau_read():
