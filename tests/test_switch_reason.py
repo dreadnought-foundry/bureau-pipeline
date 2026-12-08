@@ -73,18 +73,21 @@ ON_MAIN = {
     "TRIAGE_REPAIR_LIVE": (".github/workflows/triage-repair.yml", "Decide dry run"),
     # DRE-8634: the Alarm Repair run, read the way triage-repair.yml reads its own.
     "ALARM_REPAIR_LIVE": (".github/workflows/alarm-repair.yml", "Decide dry run"),
-    # DRE-8747: the Operator Agent run, read the way triage-repair.yml reads its own.
-    "OPERATOR_AGENT_LIVE": (".github/workflows/operator-agent.yml", "Decide dry run"),
-    # DRE-8928: the Operator Agent's `do` step, read once beside part 1's mode.
-    "OPERATOR_AGENT_DO_LIVE": (".github/workflows/operator-agent.yml", "Decide do dry run"),
     # DRE-8168: the proof run's name guard, read where it installs the hook.
     "NAME_GUARD_LIVE": (".github/workflows/proof-task.yml", "Install the name guard"),
     # DRE-9722: the Machine Steps run, the first row armed by the sweep (DRE-9720).
     "MACHINE_STEPS_LIVE": (".github/workflows/machine-steps.yml", "Decide dry run"),
 }
 
+#: DRE-9729: the Operator Agent's two switches, retired with its workflow, and
+#: their companions. No row reads them and the sweep plumbs none of the four,
+#: and `config/operator-do.json`'s `never` list keeps all four, so no plan or
+#: row may ever set one.
+RETIRED = ("OPERATOR_AGENT_LIVE", "OPERATOR_AGENT_DO_LIVE")
+RETIRED_VARIABLES = (*RETIRED, *(f"{name}_OFF_UNTIL" for name in RETIRED))
+
 #: The rows that carry an `arm` block (DRE-9720), and the block each carries.
-ARMED = {"MACHINE_STEPS_LIVE": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}}
+ARMED ={"MACHINE_STEPS_LIVE": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}}
 
 #: Reads that are not a row's: steps whose scripts read the switch from their
 #: own environment, beside the reader step that the row names.
@@ -126,13 +129,27 @@ class TestCatalog:
     def test_it_declares_exactly_the_switches_on_main(self):
         rows = switch_reason.load()["switches"]
         assert {r["name"]: (r["reader"], r["step"]) for r in rows} == ON_MAIN
-        assert len(rows) == 9
+        assert len(rows) == 7
         for row in rows:
             keys = {"name", "reader", "step", "means"} | ({"arm"} if row["name"] in ARMED else set())
             assert set(row) == keys
             assert row["means"].strip().endswith(".")
             if row["name"] in ARMED:
                 assert row["arm"] == ARMED[row["name"]]
+
+    def test_the_retired_operator_agent_switches_have_no_row_and_stay_never(self):
+        """DRE-9729: the Operator Agent's workflow is deleted, so its two
+        switches have no row and no doc line, and the `never` list keeps all
+        four variables: no row may ever set them."""
+        rows = {r["name"] for r in switch_reason.load()["switches"]}
+        never = json.loads((ROOT / "config" / "operator-do.json").read_text())["never"]
+        doc = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        table = doc.split("## The switches", 1)[1].split("\n## ", 1)[0]
+        for name in RETIRED:
+            assert name not in rows, name
+            assert f"| `{name}` |" not in table, name
+        for name in RETIRED_VARIABLES:
+            assert name in never, name
 
     def test_the_armed_row_loads_under_the_arm_rules(self, tmp_path):
         # DRE-9720's `load` refuses a bad arm block; the committed one passes.
@@ -159,7 +176,7 @@ class TestCatalog:
             [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check"],
             capture_output=True, text=True, cwd=ROOT)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "25 switch read(s), 9 row(s), 0 problem(s)" in done.stdout
+        assert "21 switch read(s), 7 row(s), 0 problem(s)" in done.stdout
 
     def test_reads_are_discovered_from_the_workflows(self):
         # Each switch is read where it acts, and once more by the sweep's
@@ -622,10 +639,20 @@ class TestStep:
         assert _unplumbed(_read_step(), switch_reason.load()["switches"]) == []
         env = _read_step()["env"]
         for name in ("PROOF_DISPATCH_LIVE", "GREEN_LIGHT_REPLY_LIVE", "HYGIENE_LIVE",
-                     "TRIAGE_REPAIR_LIVE", "ALARM_REPAIR_LIVE", "OPERATOR_AGENT_LIVE",
-                     "OPERATOR_AGENT_DO_LIVE", "NAME_GUARD_LIVE"):
+                     "TRIAGE_REPAIR_LIVE", "ALARM_REPAIR_LIVE", "NAME_GUARD_LIVE"):
             assert env[name] == f"${{{{ vars.{name} }}}}"
             assert env[f"{name}_OFF_UNTIL"] == f"${{{{ vars.{name}_OFF_UNTIL }}}}"
+
+    def test_the_retired_operator_agent_switches_are_plumbed_nowhere(self):
+        """DRE-9729: the four variables leave the `Read the switches` step
+        with their rows, and no workflow reads any of them."""
+        env = _read_step()["env"]
+        for name in RETIRED_VARIABLES:
+            assert name not in env, name
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            for name in RETIRED_VARIABLES:
+                assert f"vars.{name}" not in text, (path.name, name)
 
     def test_a_row_with_no_plumbing_fails_by_name(self, tmp_path):
         path = tmp_path / "switches.json"

@@ -37,8 +37,11 @@ import operator_rules  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "operator-decide-green-light-cards.json"
 REPLAY = ROOT / "tests" / "fixtures" / "operator-agent-board-2026-11-01.json"
-WORKFLOW = ".github/workflows/operator-agent.yml"
-NAME_LINE = "name: Operator Agent"
+#: A real file and one line of it, quoted as file evidence. The Operator
+#: Agent's own workflow was deleted by DRE-9729, so the quote is a workflow
+#: that stays.
+WORKFLOW = ".github/workflows/machine-steps.yml"
+NAME_LINE = "name: Machine Steps (reusable)"
 RULES_TEST = ROOT / "tests" / "test_operator_rules.py"
 
 #: 2026-11-03 17:05 UTC is 09:05 PT.

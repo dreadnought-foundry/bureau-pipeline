@@ -577,10 +577,6 @@ def test_the_cards_output_never_carries_a_do_row(tmp_path, monkeypatch):
     rows = _by_card(_select(tmp_path, hour="2026-11-04T00:00:00Z"))
     assert rows["DRE-9001"]["action"] == "continue"
     assert rows["DRE-9002"]["action"] == "close-only"
-    workflow = (ROOT / ".github" / "workflows" / "operator-agent.yml").read_text(
-        encoding="utf-8")
-    handed = re.search(r'action == "apply-only" or \(\s*action == "decide"', workflow)
-    assert handed, "the cards output's filter moved; read it again"
 
 
 def test_the_two_new_action_words():
