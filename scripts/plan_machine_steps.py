@@ -27,9 +27,11 @@ and `config/operator-do.json`'s `org`:
   row=True)` runs, `text` the child's title and description with fenced code
   taken out, so every name a row uses must be quoted in the card's prose.
   Each refusal is a finding, and so is a block that is not a JSON list of
-  objects, and so is a ```` ```machine-steps ```` opener line an unclosed fence
-  above it swallowed (`SWALLOWED`): a block no reader sees is never "nothing
-  to check". The blocks are read by `plan_artifact.fenced_blocks`, the one
+  objects, and so is a ```` ```machine-steps ```` opener line another fence
+  holds as its text — `SWALLOWED` when a fence above was left open and took
+  it in, `EXAMPLE` when a closed fence shows the whole block as an example: a
+  block no reader sees is never "nothing to check", and the finding names
+  the fence it is in. The blocks are read by `plan_artifact.fenced_blocks`, the one
   fence reader the plan checks share.
 * **a product repository inside `org`** — a block there is one finding,
   `PRODUCT_SHAPE`, naming the child's own repository: nothing applies rows in
@@ -111,6 +113,11 @@ SWALLOWED = ("{n} ```machine-steps opener line(s) sit inside another fenced bloc
              "an unclosed fence above takes them in as its own text, so no row in "
              "them is read; close that fence")
 
+EXAMPLE = ("{n} ```machine-steps opener line(s) sit inside a closed fenced block "
+           "({where}) — that block's text, an example, so no row in them is read; "
+           "move a real block out of that fence, or give the example another info "
+           "string")
+
 OUTSIDE = "outside the operation table's org"
 
 
@@ -151,12 +158,35 @@ def blocks(body: str) -> list[str]:
     return plan_artifact.fenced_blocks(body or "", INFO)
 
 
-def swallowed(body: str, found: list[str]) -> int:
-    """How many `machine-steps` opener lines are not the opener of a block
-    `found` holds: each sits inside another fence, read as its text."""
-    openers = sum(1 for line in (body or "").splitlines()
-                  if (plan_artifact.fence_opener(line) or ("", ""))[1] == INFO)
-    return max(0, openers - len(found))
+def swallowed(body: str) -> list[str]:
+    """The findings for `machine-steps` opener lines another fence holds as
+    its own text, so no reader sees them as a block — read off the fence each
+    line sits in, never off a count of openers.
+
+    `EXAMPLE` for an opener whose own closer sits inside a fence that closes
+    after it: a whole block shown as an example, the outer fence closed.
+    `SWALLOWED` for every other: inside a fence that never closes, or one the
+    block's own closer closed — a fence above left open, which took the block
+    in as its text."""
+    lines = (body or "").split("\n")
+    unclosed, closed = 0, []
+    for fence in plan_artifact.fences(body or ""):
+        inner = lines[fence.first + 1:fence.last + (0 if fence.closed else 1)]
+        for at, line in enumerate(inner):
+            opened = plan_artifact.fence_opener(line)
+            if not opened or opened[1] != INFO:
+                continue
+            if fence.closed and any(plan_artifact.fence_closes(rest, opened[0])
+                                    for rest in inner[at + 1:]):
+                closed.append(fence.lang)
+            else:
+                unclosed += 1
+    out = [SWALLOWED.format(n=unclosed)] if unclosed else []
+    if closed:
+        where = ", ".join(dict.fromkeys(f"```{lang}" if lang else "no info string"
+                                        for lang in closed))
+        out.append(EXAMPLE.format(n=len(closed), where=where))
+    return out
 
 
 def slug_of(record: dict, repo_map: dict) -> str | None:
@@ -183,10 +213,10 @@ def _rows(raw: str) -> tuple:
 
 
 def _block_findings(record: dict, slug: str, rules: dict, found: list[str],
-                    lost: int) -> list[str]:
+                    lost: list[str]) -> list[str]:
     ident = record["identifier"]
     text = f"{record.get('title') or ''}\n{record.get('body') or ''}"
-    out = [SWALLOWED.format(n=lost)] if lost else []
+    out = list(lost)
     for raw in found:
         rows, why = _rows(raw)
         if rows is None:
@@ -218,8 +248,8 @@ def read_child(record: dict, rules: dict, doc: dict | None = None) -> tuple:
         return None, []
     body = record.get("body") or ""
     found_blocks = blocks(body)
-    lost = swallowed(body, found_blocks)
-    has_block = bool(found_blocks) or lost > 0
+    lost = swallowed(body)
+    has_block = bool(found_blocks) or bool(lost)
     kind = _operator_kind(record, rules, doc)
     if not has_block and kind is None:
         return None, []

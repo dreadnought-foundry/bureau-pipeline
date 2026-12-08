@@ -309,7 +309,7 @@ def fence_opener(line: str) -> tuple[str, str] | None:
     return opened.group("fence"), (words[0].lower() if words else "")
 
 
-def _closes(line: str, fence: str) -> bool:
+def fence_closes(line: str, fence: str) -> bool:
     """A closing fence: up to three spaces, at least as many of the opener's
     character, and nothing after but spaces."""
     if len(line) - len(line.lstrip(" ")) > 3:
@@ -320,12 +320,14 @@ def _closes(line: str, fence: str) -> bool:
 
 class Fence(NamedTuple):
     """One fenced block: its info word lowercased, its body (each line's
-    newline kept), and the lines of `md.split("\\n")` it spans, opener to
-    closer — the last line when the fence never closes."""
+    newline kept), the lines of `md.split("\\n")` it spans, opener to
+    closer — the last line when the fence never closes — and whether it
+    closed."""
     lang: str
     body: str
     first: int
     last: int
+    closed: bool
 
 
 def fences(md: str) -> list[Fence]:
@@ -345,13 +347,14 @@ def fences(md: str) -> list[Fence]:
             if opened:
                 (fence, lang), first, body = opened, at, []
             continue
-        if _closes(line, fence):
-            out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, at))
+        if fence_closes(line, fence):
+            out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, at, True))
             fence = None
             continue
         body.append(line)
     if fence is not None:
-        out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, len(lines) - 1))
+        out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, len(lines) - 1,
+                         False))
     return out
 
 
@@ -478,9 +481,12 @@ def children_ids(raw: str) -> list[str]:
 
 
 def mockup(md: str) -> str | None:
-    """The live mockup markup from the visual-model section, if any."""
+    """The live mockup markup from the visual-model section, if any. Only a
+    fence that closes is a mockup: this is the one block the page publishes as
+    markup, so an unclosed fence never turns the section's trailing prose into
+    markup — the artifact reads as carrying no mockup instead."""
     visual = sections(md).get("visual model", "")
-    blocks = fenced_blocks(visual, "mockup")
+    blocks = [f.body for f in fences(visual) if f.lang == "mockup" and f.closed]
     return blocks[0] if blocks else None
 
 
