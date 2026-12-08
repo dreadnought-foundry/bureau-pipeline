@@ -208,13 +208,17 @@ PRE_CHANGE_STEPS = [
 
 PRE_CHANGE_JOB_NAME = "bureau-card: ${{ github.event.client_payload.identifier }}"
 
-# The Select model step's `run:` on main at 16becdd2, byte for byte.
+# The Select model step's `run:` on main at 16becdd2, byte for byte. DRE-9758
+# moved it for its added `SWEEP_CARD` env entry and the `--card` argument
+# built from it (`SWEEP_ARG`); nothing else in the step changed
+# (tests/test_effort_sweep_wiring.py). Any other edit still fails here.
 PRE_CHANGE_SELECT_RUN = '''\
 WHY_FILE="$RUNNER_TEMP/model-why.txt"
 EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"
 MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select proof \\
   --repo "$GITHUB_REPOSITORY" \\
-  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $SWEEP_ARG)
 WHY=$(cat "$WHY_FILE")
 # DRE-4836: the effort level the CHOSEN model runs at, if it declares one.
 EFFORT=$(cat "$EFFORT_FILE" 2>/dev/null || true)
