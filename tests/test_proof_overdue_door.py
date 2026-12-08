@@ -11,7 +11,8 @@ nothing either decides. These pin `proof_overdue.DoorReads`:
   lanes the sweep already reads there, plus ONE Linear query for
   `PROOF_LINEAR_LANES`; each door card's card and thread come off ONE
   `comments=all` cards read, and the lane history and the epic's children
-  are read from Linear only when the decision needs them;
+  are read off the door's lane-history and children reads only when the
+  decision needs them (DRE-9556);
 * only a door card is ever named to the door — a card from the Linear lanes,
   and every card once the board read is UNKNOWN, reads through
   `LinearReads`;
@@ -162,17 +163,14 @@ class Linear:
         if query == proof_overdue.PROOFS_QUERY:
             self.reads.append(("all-proofs", variables))
             return self._nodes(self.all_proofs)
-        if query == getattr(proof_overdue, "LANE_ENTRY_QUERY", None):
-            self.reads.append(("lane-entry", variables))
-            return {"issue": {"history": {"nodes": [
-                {"createdAt": self.entered, "toState": {"name": "Hand-work"}}]}}}
-        if query == getattr(proof_overdue, "EPIC_CHILDREN_QUERY", None):
-            self.reads.append(("epic-children", variables))
-            return {"issue": {"parent": {"identifier": "DRE-1", "children": {"nodes": []}}}}
-        if query == proof_overdue.CARD_QUERY:
-            self.reads.append(("card-query", variables))
-        elif query == act.CARD_QUERY:
-            self.reads.append(("act-card-query", variables))
+        # `door_reads`' Linear copies (DRE-9556): a card, a lane history, an
+        # epic's children.
+        if "$numbers" in query and "history(" in query:
+            self.reads.append(("history-copy", variables))
+        elif "$numbers" in query:
+            self.reads.append(("card-copy", variables))
+        elif "children(first: 100, after:" in query:
+            self.reads.append(("children-copy", variables))
         else:
             self.reads.append(("other", {"query": " ".join(query.split())[:80], **variables}))
         return {}
@@ -292,6 +290,10 @@ def door_at(monkeypatch, *cards, mode="on"):
         # A whole, empty answer: no open alert, and no failed read to turn
         # the door off for the rest of the process (DRE-9581).
         door.alerts = []
+        # Each card entered its lane when `linear_issue` says it did, so the
+        # door's lane history (DRE-9556) and Linear's agree.
+        door.lane_history = {ident: [fakes.lane_move("2026-10-20T00:00:00Z", c["state"]["name"])]
+                             for ident, c in world.items()}
         for key, value in door_env(door_url=door.url, issuer=issuer, mode=mode,
                                    repository=REPOSITORY).items():
             monkeypatch.setenv(key, value)
@@ -374,8 +376,8 @@ def test_three_door_cards_are_diagnosed_with_only_the_linear_reads_the_decision_
     with door_at(monkeypatch, *world) as door:
         status, out = run_sweep(gh=GitHub(open_records=("DRE-103",)))
     assert status == 0, out
-    assert sorted(linear.kinds()) == ["lane-entry", "lane-proofs", "viewer"], linear.reads
-    assert [v["id"] for k, v in linear.reads if k == "lane-entry"] == ["DRE-102"]
+    assert sorted(linear.kinds()) == ["lane-proofs", "viewer"], linear.reads
+    assert [r["query"]["ids"] for r in door.asked("/lane-history")] == ["DRE-102"]
     for ident in ("DRE-101", "DRE-102", "DRE-103"):
         assert f"would: comment {ident} — ⏳ proof-overdue: {DAY} " in out, out
     assert "DRE-104" not in out and "DRE-105" not in out
@@ -423,15 +425,17 @@ def test_every_door_request_sends_its_max_age_and_prints_its_line(
 def test_the_epic_children_are_read_only_where_the_release_needs_them(monkeypatch, linear):
     """Both in an epic: DRE-102 never ran and has no record, so its release
     is read; DRE-101 ran, so its children are not."""
-    world = (ran("DRE-101", parent="DRE-1"), proof("DRE-102", "Hand-work", parent="DRE-1"))
-    with door_at(monkeypatch, *world):
+    world = (ran("DRE-101", parent="DRE-1"), proof("DRE-102", "Hand-work", parent="DRE-1"),
+             fakes.card("DRE-1", "In Progress", labels=(f"repo:{SLUG}",), children=True))
+    with door_at(monkeypatch, *world) as door:
         reads = proof_overdue.DoorReads()
         assert reads.proofs(SLUG) == ["DRE-101", "DRE-102"]
         for ident in ("DRE-101", "DRE-102"):
             proof_overdue.gather(ident, now=NOW, gh=GitHub(), linear=reads)
-    assert [v["id"] for k, v in linear.reads if k == "epic-children"] == ["DRE-102"]
-    assert [v["id"] for k, v in linear.reads if k == "lane-entry"] == ["DRE-102"]
-    assert "card-query" not in linear.kinds()
+    # DRE-102's epic's children, and DRE-102's lane entry, off the door.
+    assert [r["path"].split("/")[-2] for r in door.asked("/children")] == ["DRE-1"]
+    assert [r["query"]["ids"] for r in door.asked("/lane-history")] == ["DRE-102"]
+    assert not {"card-copy", "children-copy", "history-copy"} & set(linear.kinds())
 
 
 def test_a_card_and_its_thread_are_read_once_per_process(monkeypatch, linear):
@@ -635,7 +639,7 @@ def test_the_action_step_makes_todays_decision_off_the_door(monkeypatch, linear,
     with door_at(monkeypatch, card) as door:
         status, fired, out = run_act()
     assert status == 0, out
-    assert "card-query" not in linear.kinds() and "act-card-query" not in linear.kinds()
+    assert "card-copy" not in linear.kinds()
     assert fallback.calls == []
     assert sorted(set(decisions(out))) == ["proof-overdue-board", "proof-overdue-cards"]
     assert all(r["headers"]["x-bureau-max-age"] == "900" for r in door.requests)

@@ -178,6 +178,10 @@ bucket does not refill in the minute a retry waits, and the next pass is the
 retry. The note names it as not read, and on a day nothing read is overdue
 the newest open alert stays open — as it does for a card whose read failed
 for any other reason, which is named on its own line and turns the step red.
+A card whose read the read door answered `linear-hold` — the console's
+Linear key is rate-limited, and a fallback would spend the held bucket — is
+skipped the same way (DRE-9556): named on its own line and in the note, read
+on the next pass, and Linear is not asked.
 
 Nor is a read lost to a passing server or network fault (DRE-9550). In
 agent-bureau four Reconcile runs of 2026-12-03 to 2026-12-05 went red, and
@@ -665,14 +669,23 @@ def _told(lanes: _Lanes, cards, day: str, clock, deadline: float) -> set:
 
 def _read(card: str, now: datetime, reads, lanes: _Lanes):
     """One card's read as `(outcome, value)`: `("read", diagnosis or None)`,
-    `("skipped", None)` for the rate limit, `("transient", None)` for a
-    passing server or network fault (DRE-9550), or `("failed", why)`."""
+    `("skipped", None)` for the rate limit — GitHub's, or the console's Linear
+    key held (`linear-hold`, DRE-9556) — `("transient", None)` for a passing
+    server or network fault (DRE-9550), or `("failed", why)`."""
     # Named before it is read, so a sweep cut in the middle of this
     # card's read says which card it was (DRE-9470).
     print(f"{TAG} {card} · reading", flush=True)
     try:
         return "read", proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
     except Exception as error:  # noqa: BLE001 — named on its own line
+        if isinstance(error, bureau_read.ReadUnknown) and error.skip:
+            # The console's Linear key is held (DRE-9556): falling back would
+            # spend the held bucket, so the card is skipped as a refused
+            # GitHub read is, and read on the next pass.
+            bureau_read.note_skip(f"the proof-overdue read of {card}", error.reason)
+            print(f"{TAG} {card} · skipped — the console's Linear key is held "
+                  f"({error.reason}); it is read on the next pass")
+            return "skipped", None
         # The whole text, not `_why`'s first 300 characters (DRE-8696).
         if gh_read_retry.is_rate_limit_refusal(str(error)):
             print(f"{TAG} {card} · skipped — GitHub refused the read for its rate "

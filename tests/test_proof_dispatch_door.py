@@ -11,7 +11,9 @@ door first, with `X-Bureau-Max-Age: 300`, and prints one
   process (`proof-dispatch-lane`), filtered to the lane asked; Green Light
   is still `LinearReads.lane`, with no door request;
 * `card` — `/cards` with relations (`proof-dispatch-card`), and the epic's
-  children from Linear in one small query (`DoorReads._epic_children`);
+  children off the door's `children` read at repo scope
+  (`DoorReads._epic_children`, DRE-9556), which prints no decision line —
+  an UNKNOWN is named by its `read-fallback:` line;
 * `thread` — `/cards?comments=all` (`proof-dispatch-thread`), the viewer
   from `linear_ops.viewer_id()`;
 * `states` — `/cards` without relations (`proof-dispatch-states`).
@@ -91,13 +93,22 @@ def _green() -> dict:
                      state="Green Light")
 
 
+def _sibling(child: dict) -> dict:
+    """One of `SIBLINGS` as the door holds it: a child of the epic."""
+    return door_card(child["identifier"], child["state"]["name"], parent=EPIC,
+                     title=child["title"],
+                     labels=tuple(n["name"] for n in child["labels"]["nodes"]))
+
+
 WORLD = (
     _door_node(CANDIDATE, "Hand-work"),
     _door_node(REVIEWED, "In Review", title="bureau-pipeline: a build in review"),
     _door_node(WORKING, "In Progress", title="bureau-pipeline: a build in flight"),
-    door_card("DRE-5921", "Done"),
-    door_card("DRE-5922", "Done"),
+    door_card(EPIC, "In Progress", children=True),
+    *(_sibling(child) for child in SIBLINGS["nodes"]),
 )
+#: The epic's children as the door serves them, oldest first, then identifier.
+EPIC_CHILDREN = ["DRE-5921", "DRE-5922", CANDIDATE, REVIEWED, WORKING]
 
 
 class Door(FakeDoor):
@@ -126,8 +137,8 @@ class Door(FakeDoor):
 
 class Linear:
     """`linear_ops.gql`, answering the reads a door pass still makes and
-    recording every query: the Green Light lane, the epic's children, the
-    viewer, and a marked card's relation times."""
+    recording every query: the Green Light lane, the viewer, and a marked
+    card's relation times. The epic's children are the door's (DRE-9556)."""
 
     def __init__(self, green=(), relations=None):
         self.green = list(green)
@@ -145,8 +156,6 @@ class Linear:
             nodes = [c for c in self.green if c["state"]["name"] in variables["states"]]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if query == proof_dispatch.EPIC_CHILDREN_QUERY:
-            return {"issue": {"parent": {"children": SIBLINGS}}}
         if query == proof_dispatch.LANE_RELATIONS_QUERY:
             return {"issues": {"nodes": [
                 {"identifier": i, "inverseRelations": page}
@@ -163,8 +172,6 @@ class Linear:
                 out.append("viewer")
             elif "states" in variables:
                 out.append(f"lane:{','.join(variables['states'])}")
-            elif query == proof_dispatch.EPIC_CHILDREN_QUERY:
-                out.append(f"epic-children:{variables['id']}")
             elif query == proof_dispatch.LANE_RELATIONS_QUERY:
                 out.append("lane-relations")
             elif "inverseRelations(first: 100" in query:
@@ -270,15 +277,20 @@ def _today(monkeypatch) -> Harness:
 # ── a whole pass, every door answer FRESH ──────────────────────────────────
 
 
-def test_a_fresh_door_pass_reads_linear_only_for_the_viewer_green_light_and_the_epic(
+def _children_asked(door) -> list:
+    return [(r["path"].split("/")[-2], r["query"]["scope"], r["query"]["relations"])
+            for r in door.asked("/children")]
+
+
+def test_a_fresh_door_pass_reads_linear_only_for_the_viewer_and_green_light(
         monkeypatch, capsys, linear):
     today = _today(monkeypatch)
     capsys.readouterr()
     with door_at(monkeypatch) as door:
         h = Harness(monkeypatch, None)
         tally = _pass(h)
-    assert sorted(linear.kinds()) == sorted(
-        ["viewer", "lane:Green Light", f"epic-children:{CANDIDATE}"])
+    assert sorted(linear.kinds()) == sorted(["viewer", "lane:Green Light"])
+    assert _children_asked(door) == [(EPIC, "repo", "0")]
     # The same decision and the same receipt as today.
     assert h.fired == FIRST_RUN and tally.dispatched == 1
     assert h.posted == today.posted
@@ -304,7 +316,9 @@ def test_every_door_request_in_the_pass_sends_300_and_prints_its_line(
         ("proof-dispatch-card", "FRESH", "300"),
         ("proof-dispatch-thread", "FRESH", "300"),
     ]
-    assert len(lines) == len(door.requests)
+    # The epic's children (DRE-9556) are named by a `read-fallback:` line
+    # when the door cannot answer them, never by a decision line.
+    assert len(lines) == len(door.requests) - len(door.asked("/children")) == 3
     assert proof_dispatch.DISPATCH_MAX_AGE == 300
 
 
@@ -386,16 +400,22 @@ def test_a_held_work_lane_read_holds_the_board_and_reads_no_linear_lane(
 # ── card ────────────────────────────────────────────────────────────────────
 
 
-def test_the_card_read_is_the_door_node_with_its_epic_children_from_linear(
+def test_the_card_read_is_the_door_node_with_its_epic_children_off_the_door(
         monkeypatch, capsys, linear):
     with door_at(monkeypatch) as door:
         issue = proof_dispatch.DoorReads().card(CANDIDATE)
-    assert linear.kinds() == [f"epic-children:{CANDIDATE}"]
+        assert _children_asked(door) == [(EPIC, "repo", "0")]
+    assert linear.kinds() == []
     assert issue["identifier"] == CANDIDATE
     assert issue["description"] == WORLD[0]["description"]
     assert issue["parent"]["identifier"] == EPIC
     assert issue["parent"]["state"] == {"name": "In Progress"}
-    assert issue["parent"]["children"] == SIBLINGS
+    assert [c["identifier"] for c in issue["parent"]["children"]["nodes"]] == EPIC_CHILDREN
+    for child in issue["parent"]["children"]["nodes"]:
+        if child["identifier"] in ("DRE-5921", "DRE-5922"):
+            assert child["title"] == f"bureau-pipeline: build {child['identifier']}"
+            assert child["state"] == {"name": "Done"}
+            assert child["labels"] == {"nodes": [{"name": f"repo:{SLUG}"}]}
     assert [r["issue"]["identifier"] for r in issue["inverseRelations"]["nodes"]] == [
         "DRE-5921", "DRE-5922"]
     (asked,) = door.asked("/cards")
@@ -405,22 +425,27 @@ def test_the_card_read_is_the_door_node_with_its_epic_children_from_linear(
         "proof-dispatch-card"]
 
 
-def test_the_epic_children_query_selects_exactly_what_card_query_selects():
-    flat = " ".join(proof_dispatch.EPIC_CHILDREN_QUERY.split())
-    children = ("children(first: 100) { nodes { identifier title state { name } "
-                "labels { nodes { name } } } }")
-    assert children in flat
-    assert children in " ".join(proof_dispatch.CARD_QUERY.split())
-    # Only the children: the door's node carries the rest.
-    for field in ("description", "inverseRelations", "identifier state"):
-        assert field not in flat.replace("identifier title state", "")
+def test_the_epic_children_are_the_doors_children_read_of_the_epic(monkeypatch):
+    """`_epic_children` calls `door_reads.children` (DRE-9556): the epic, at
+    repo scope, archived children left out, at the pass's five minutes."""
+    asked = []
+
+    def children(identifier, **kwargs):
+        asked.append((identifier, kwargs))
+        return [{"identifier": "DRE-5921"}]
+
+    monkeypatch.setattr(proof_dispatch.door_reads, "children", children)
+    got = proof_dispatch.DoorReads()._epic_children(EPIC)
+    assert got == {"nodes": [{"identifier": "DRE-5921"}]}
+    assert asked == [(EPIC, {"max_age": proof_dispatch.DISPATCH_MAX_AGE, "scope": "repo",
+                             "include_archived": False})]
 
 
 def test_a_whole_door_relation_page_is_not_topped_up_and_a_partial_one_is(
         monkeypatch, linear):
     with door_at(monkeypatch):
         proof_dispatch.DoorReads().card(CANDIDATE)
-    assert linear.kinds() == [f"epic-children:{CANDIDATE}"]
+    assert linear.kinds() == []
     linear.reads.clear()
     bureau_read.reset_for_tests()
     partial = _door_node(CANDIDATE, "Hand-work")
@@ -428,10 +453,9 @@ def test_a_whole_door_relation_page_is_not_topped_up_and_a_partial_one_is(
     rest = [{"type": "blocks", "issue": {"identifier": f"DRE-59{n}", "state": {"name": "Done"}}}
             for n in (21, 22, 23)]
     linear.topup = {"pageInfo": {"hasNextPage": False, "endCursor": "c"}, "nodes": rest}
-    with door_at(monkeypatch, partial):
+    with door_at(monkeypatch, partial, *WORLD[1:]):
         issue = proof_dispatch.DoorReads().card(CANDIDATE)
-    assert sorted(linear.kinds()) == sorted(
-        [f"epic-children:{CANDIDATE}", f"relations-top-up:{CANDIDATE}"])
+    assert linear.kinds() == [f"relations-top-up:{CANDIDATE}"]
     # The door gave no cursor, so the set is read from its start, to the end.
     assert issue["inverseRelations"] == {
         "pageInfo": {"hasNextPage": False, "endCursor": "c"}, "nodes": rest}
@@ -445,7 +469,7 @@ def test_a_stale_card_read_falls_back_to_today_and_decides_the_same(
         h = Harness(monkeypatch, None)
         _pass(h)
     assert ("card", CANDIDATE) in today.calls
-    assert f"epic-children:{CANDIDATE}" not in linear.kinds()
+    assert door.asked("/children") == []
     assert h.fired == FIRST_RUN
     (card,) = [x for x in _lines(capsys.readouterr().out)
                if x["decision"] == "proof-dispatch-card"]
@@ -477,11 +501,11 @@ def test_a_door_card_with_no_parent_reads_no_epic_and_is_refused_at_condition_2(
     assert linear.kinds() == []
     bureau_read.reset_for_tests()
     linear.reads.clear()
-    with door_at(monkeypatch, orphan, *WORLD[1:]):
+    with door_at(monkeypatch, orphan, *WORLD[1:]) as door:
         h = Harness(monkeypatch, None)
         _pass(h)
+        assert door.asked("/children") == []
     assert h.fired == []
-    assert f"epic-children:{CANDIDATE}" not in linear.kinds()
     assert any("condition 2" in line and CANDIDATE in line
                and "the card has no parent epic" in line
                for line in capsys.readouterr().out.splitlines())
@@ -489,19 +513,36 @@ def test_a_door_card_with_no_parent_reads_no_epic_and_is_refused_at_condition_2(
 
 def test_linear_answering_no_epic_leaves_the_card_unread_and_refused_at_condition_2(
         monkeypatch, capsys, linear):
+    """The door does not hold the epic (404, UNKNOWN `not-found`), and its
+    Linear copy answers no card for it: the card is unread."""
     def no_epic(query, variables=None):
-        if query == proof_dispatch.EPIC_CHILDREN_QUERY:
+        if "children(first: 100, after:" in query:
             linear.reads.append((query, dict(variables or {})))
-            return {"issue": {"parent": None}}
+            return {"issue": None}
         return linear(query, variables)
 
     monkeypatch.setattr(linear_ops, "gql", no_epic)
-    with door_at(monkeypatch):
-        with pytest.raises(LookupError):
+    with door_at(monkeypatch, *[c for c in WORLD if c["identifier"] != EPIC]):
+        with pytest.raises(linear_ops.LinearError):
             proof_dispatch.DoorReads().card(CANDIDATE)
         h = Harness(monkeypatch, None)
         _pass(h)
     assert h.fired == []
+    assert any("condition 2" in line and CANDIDATE in line
+               and "could not be read" in line
+               for line in capsys.readouterr().out.splitlines())
+
+
+def test_held_epic_children_refuse_the_candidate_and_read_no_linear(
+        monkeypatch, capsys, linear):
+    """A `linear-hold` on the children read (DRE-9556) leaves the card unread
+    at condition 2, and Linear is not asked for the children."""
+    with door_at(monkeypatch) as door:
+        door.routes["children"] = door.unknown(bureau_read.LINEAR_HOLD)
+        h = Harness(monkeypatch, None)
+        _pass(h)
+    assert h.fired == []
+    assert not [k for k in linear.kinds() if "children" in k]
     assert any("condition 2" in line and CANDIDATE in line
                and "could not be read" in line
                for line in capsys.readouterr().out.splitlines())
