@@ -220,6 +220,8 @@ class Shell:
         self.added = dict(added or {})
         self.fails = set(fails)
         self.ran: list = []
+        #: The env each command was handed, in order.
+        self.envs: list = []
         self.git_calls: list = []
         self.grants = grants
         self.grant_calls: list = []
@@ -236,6 +238,7 @@ class Shell:
 
     def one(self, argv, env):
         self.ran.append(list(argv))
+        self.envs.append(dict(env))
         code = 1 if any(word in self.fails for word in argv) else 0
         return code, "", f"ran {argv[2] if len(argv) > 2 else argv}"
 
@@ -283,8 +286,16 @@ def _no_credentials(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+#: Each kind's token as the workflow hands it to `Apply` (DRE-9722): the
+#: read token as `GH_TOKEN`, and one write token per App-token kind.
+TOKENS = {"GH_TOKEN": "ghs_read_token_444", "GH_TOKEN_VARIABLE": "ghs_variable_token_555",
+          "GH_TOKEN_BOT_PR": "ghs_bot_pr_token_666"}
+
+
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
+    for name, value in TOKENS.items():
+        monkeypatch.setenv(name, value)
     board, shell, console = Board(), Shell(), Console()
     with board.patched(), shell.patched(), console.patched():
         yield tmp_path, board, shell, console
@@ -840,7 +851,8 @@ def test_a_receipt_linear_does_not_take_stops_the_run_and_the_next_runs_nothing(
     assert data["claimed"] == [{"path": path, "card": CARD}]
     assert f"machine-step: {CARD} claimed, no receipt — {path}: {CLAIM_LEFT}" \
         in capsys.readouterr().out.splitlines()
-    assert _apply(root) == 0
+    # The stranded claim keeps the run red (vendor-boundaries Q5, DRE-9722).
+    assert _apply(root) == 1
     assert len(shell.ran) == 2
     assert _receipts(board, CARD) == []
 
@@ -881,7 +893,7 @@ def test_a_run_that_dies_between_two_commands_runs_neither_again(world):
     code, data = _pending(root)
     assert code == 0
     assert data["files"] == [] and data["claimed"] == [{"path": path, "card": CARD}]
-    assert _apply(root) == 0
+    assert _apply(root) == 1
     assert len(shell.ran) == 1 and _receipts(board, CARD) == []
 
 
@@ -893,7 +905,7 @@ def test_a_claim_that_appeared_after_pending_runs_nothing(world, capsys):
     assert code == 0
     board.say(CARD, f"🧾 machine-step: {path} @ {SHA} — claimed\nstep: x")
     before = len(board.posted)
-    assert _apply(root) == 0
+    assert _apply(root) == 1
     assert shell.ran == [] and len(board.posted) == before
     assert f"machine-step: {CARD} claimed, no receipt — {path}: {CLAIM_LEFT}" \
         in capsys.readouterr().out.splitlines()
@@ -917,7 +929,7 @@ def test_a_claimed_file_with_no_receipt_leaves_its_sibling_not_done_and_no_close
     code, data = _pending(root)
     assert code == 0
     assert [f["path"] for f in data["files"]] == [second]
-    assert _apply(root) == 0
+    assert _apply(root) == 1
     (receipt,) = _receipts(board, CARD)
     assert _body(receipt)[0].startswith(f"🧾 machine-step: {second} @")
     assert re.fullmatch(rf"continues: after {_NOW_STAMP} — not done: {re.escape(first)} "
@@ -1179,7 +1191,8 @@ def test_a_dry_run_over_a_rows_directory_that_fails_check_ends_refused(world, ca
 def test_no_credential_value_reaches_a_line_or_a_receipt(world, capsys, monkeypatch):
     root, board, shell, _console = world
     secrets = {"GH_TOKEN": "ghs_secretvalue111", "GH_DISPATCH_TOKEN": "ghs_dispatch222",
-               "LINEAR_API_KEY": "lin_api_secret333"}
+               "LINEAR_API_KEY": "lin_api_secret333", "GH_TOKEN_VARIABLE": "ghs_variable777",
+               "GH_TOKEN_BOT_PR": "ghs_bot_pr888"}
     for name, value in secrets.items():
         monkeypatch.setenv(name, value)
     _write(root, "DRE-9001-a.json", _plan())
@@ -1198,6 +1211,184 @@ def test_no_credential_value_reaches_a_line_or_a_receipt(world, capsys, monkeypa
     assert board.posted
     for value in secrets.values():
         assert value not in text
+
+
+# --------------------------------------------------------------------------- #
+# each kind its own token (DRE-9722, the critic's finding 2)                   #
+# --------------------------------------------------------------------------- #
+
+BOT_PR_TEXT = f"{TEXT}\n\nView pull request 7 on dreadnought-foundry/bureau-pipeline."
+
+
+def test_the_kind_tokens_are_secrets_the_scrubber_reads():
+    for name in ("GH_TOKEN", "GH_TOKEN_VARIABLE", "GH_TOKEN_BOT_PR"):
+        assert name in machine_steps.SECRETS
+    assert machine_steps.KIND_TOKENS == {"variable": "GH_TOKEN_VARIABLE",
+                                         "bot-pr": "GH_TOKEN_BOT_PR", "script": "GH_TOKEN"}
+
+
+def test_pending_lists_each_kinds_repositories_by_name(world):
+    root, board, _shell, _console = world
+    _write(root, "DRE-9001-a-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG", repo=DEMO)]))
+    _write(root, "DRE-9002-b-view.json", _plan(card=SECOND, kind="bot-pr", ops=[
+        {"op": "pr-view", "repo": DEMO, "number": 7}]))
+    board.add(CARD)
+    board.add(SECOND)
+    code, data = _pending(root)
+    assert code == 0
+    assert data["kind_repo_names"] == {"variable": "bureau-pipeline,agent-bureau-demo",
+                                       "bot-pr": "agent-bureau-demo"}
+    assert data["repo_names"] == "bureau-pipeline,agent-bureau-demo"
+
+
+def test_pending_over_nothing_lists_no_kind(world):
+    root, _board, _shell, _console = world
+    code, data = _pending(root)
+    assert code == 0
+    assert data["kind_repo_names"] == {}
+
+
+def test_a_variable_command_holds_the_variable_token_and_never_the_read_one(world):
+    root, board, shell, _console = world
+    _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    assert _round(root) == 0
+    (env,) = shell.envs
+    assert env["GH_TOKEN"] == TOKENS["GH_TOKEN_VARIABLE"]
+    assert "GH_TOKEN_VARIABLE" not in env and "GH_TOKEN_BOT_PR" not in env
+    # The read token is back in the process once the plan has run.
+    assert os.environ["GH_TOKEN"] == TOKENS["GH_TOKEN"]
+
+
+def test_a_bot_pr_command_holds_the_bot_pr_token(world):
+    root, board, shell, _console = world
+    _write(root, "DRE-9001-view.json", _plan(kind="bot-pr", step="view the pull request", ops=[
+        {"op": "pr-view", "repo": BP, "number": 7}]))
+    board.add(CARD, description=BOT_PR_TEXT)
+    assert _round(root) == 0
+    (env,) = shell.envs
+    assert env["GH_TOKEN"] == TOKENS["GH_TOKEN_BOT_PR"]
+
+
+@pytest.mark.parametrize("kind,ops,name", [
+    ("variable", [_op()], "GH_TOKEN_VARIABLE"),
+    ("bot-pr", [{"op": "pr-view", "repo": BP, "number": 7}], "GH_TOKEN_BOT_PR"),
+])
+def test_a_live_file_whose_kinds_token_is_not_in_reach_is_held_and_claims_nothing(
+        world, capsys, monkeypatch, kind, ops, name):
+    root, board, shell, _console = world
+    monkeypatch.delenv(name)
+    path = _write(root, "DRE-9001-step.json", _plan(kind=kind, ops=ops))
+    board.add(CARD, description=BOT_PR_TEXT)
+    assert _round(root) == 0
+    assert shell.ran == [] and board.posted == []
+    assert f"machine-step: {CARD} held — {path}: no {name} in reach" \
+        in capsys.readouterr().out.splitlines()
+    code, data = _pending(root)
+    assert code == 0 and [f["path"] for f in data["files"]] == [path]
+
+
+def test_a_dry_run_needs_no_kind_token(world, capsys, monkeypatch):
+    root, board, _shell, _console = world
+    for name in TOKENS:
+        monkeypatch.delenv(name)
+    _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    assert _round(root, dry_run=True) == 0
+    assert _last(capsys.readouterr().out) == (
+        "shadow-run: MACHINE_STEPS_LIVE clean would-write=1 refused=0 skipped=0 held=0")
+
+
+# --------------------------------------------------------------------------- #
+# a stranded claim keeps the run red (DRE-9722, vendor-boundaries Q5)          #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_stranded_claim_runs_the_other_files_then_fails_the_run_naming_it(world, capsys):
+    root, board, shell, _console = world
+    stranded = _write(root, "DRE-9001-a-first.json", _plan())
+    other = _write(root, "DRE-9002-b-other.json", _plan(card=SECOND, ops=[_op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    board.add(SECOND)
+    board.say(CARD, f"🧾 machine-step: {stranded} @ {SHA} — claimed\nstep: x")
+    code, data = _pending(root)
+    assert code == 0 and data["claimed"] == [{"path": stranded, "card": CARD}]
+    capsys.readouterr()
+    assert _apply(root) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert len(shell.ran) == 1 and len(_receipts(board, SECOND)) == 1
+    assert f"machine-step: {CARD} claimed, no receipt — {stranded}: {CLAIM_LEFT}" in out
+    assert out[-1] == (f"machine-step: run failed — 1 file(s) claimed with no receipt: "
+                       f"{stranded}; {machine_steps.STRANDED}")
+    assert other not in out[-1]
+
+
+def test_a_dry_run_over_a_stranded_claim_ends_refused_and_is_never_counted_clean(world, capsys):
+    root, board, _shell, _console = world
+    stranded = _write(root, "DRE-9001-a-first.json", _plan())
+    board.add(CARD)
+    board.say(CARD, f"🧾 machine-step: {stranded} @ {SHA} — claimed\nstep: x")
+    assert _round(root, dry_run=True) == 1
+    assert board.posted == []
+    last = _last(capsys.readouterr().out)
+    assert last == (f"shadow-run: MACHINE_STEPS_LIVE refused — 1 file(s) claimed with no "
+                    f"receipt: {stranded}; {machine_steps.STRANDED}")
+
+
+def test_a_run_with_no_stranded_claim_exits_0(world):
+    root, board, _shell, _console = world
+    _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    assert _round(root) == 0
+
+
+# --------------------------------------------------------------------------- #
+# the time budget (DRE-9722, the critic's finding 3b)                          #
+# --------------------------------------------------------------------------- #
+
+
+def _apply_budget(root: Path, minutes: int) -> int:
+    return machine_steps.main(["apply", "--pending", str(root / "pending.json"),
+                               "--root", str(root), "--budget-minutes", str(minutes)])
+
+
+def test_a_file_whose_worst_case_fits_the_budget_runs(world):
+    root, board, shell, _console = world
+    _write(root, "DRE-9001-set-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    code, _data = _pending(root)
+    assert code == 0
+    worst = 2 * operator_do.COMMAND_SECONDS + machine_steps.POST_SECONDS
+    assert _apply_budget(root, -(-worst // 60)) == 0
+    assert len(shell.ran) == 2
+
+
+def test_a_file_whose_worst_case_would_pass_the_budget_is_held_and_claims_nothing(world, capsys):
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    code, _data = _pending(root)
+    assert code == 0
+    worst = 2 * operator_do.COMMAND_SECONDS + machine_steps.POST_SECONDS
+    assert _apply_budget(root, worst // 60 - 1) == 0
+    assert shell.ran == [] and board.posted == []
+    out = capsys.readouterr().out.splitlines()
+    assert (f"machine-step: {CARD} held — {path}: its 2 command(s) could take "
+            f"{-(-worst // 60)} minutes, past this run's budget; the next run applies it") in out
+    code, data = _pending(root)
+    assert [f["path"] for f in data["files"]] == [path]
+
+
+def test_the_largest_plan_fits_a_budget_of_its_own_worst_case():
+    """The workflow's budget is pinned against this in
+    tests/test_machine_steps_workflow.py."""
+    max_ops = operator_do_ops_load()["max_ops"]
+    assert machine_steps.worst_seconds(max_ops) == \
+        max_ops * operator_do.COMMAND_SECONDS + machine_steps.POST_SECONDS
+
+
+def operator_do_ops_load() -> dict:
+    return json.loads((ROOT / "config" / "operator-do.json").read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- #

@@ -40,7 +40,24 @@ SWITCH = "MACHINE_STEPS_LIVE"
 
 READER_ENV = ("LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK", "BUREAU_READ",
               "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE")
-APPLY_ONLY = ("GH_TOKEN", "GH_DISPATCH_TOKEN", "BUREAU_NOTICE_AUDIENCE")
+APPLY_ONLY = ("GH_TOKEN", "GH_TOKEN_VARIABLE", "GH_TOKEN_BOT_PR", "GH_DISPATCH_TOKEN",
+              "BUREAU_NOTICE_AUDIENCE")
+#: The three mints, by step name: `(id, the repositories output, the
+#: permission subset)`, each the subset config/operator-do.json's `mint`
+#: names for its kind and operator-agent.yml's matching mint asks for
+#: (DRE-9722, the critic's finding 2).
+MINTS = {
+    "Mint the read token": ("app", "repo_names",
+                            {"permission-contents": "read", "permission-pull-requests": "read"}),
+    "Mint the variable token": ("variable_token", "variable_repo_names", {}),
+    "Mint the bot-pr token": ("bot_pr_token", "bot_pr_repo_names",
+                              {"permission-contents": "write",
+                               "permission-pull-requests": "write"}),
+}
+#: The operator-agent.yml mint whose subset each of ours repeats.
+OPERATOR_MINTS = {"Mint the read token": "Mint the script token",
+                  "Mint the variable token": "Mint the variable token",
+                  "Mint the bot-pr token": "Mint the bot-pr token"}
 
 
 def _load(path: Path) -> dict:
@@ -232,7 +249,8 @@ class TestJob:
         names = [s.get("name") for s in _steps()]
         order = ["Check no AWS credential is in reach", "Check out the caller",
                  "Check out bureau-pipeline", "Decide dry run", "List pending rows",
-                 "Mint the bureau App token", "Apply"]
+                 "Mint the read token", "Mint the variable token", "Mint the bot-pr token",
+                 "Apply"]
         assert names == order
 
     def test_the_caller_is_checked_out_with_full_history(self):
@@ -298,6 +316,8 @@ class TestEnv:
     def test_apply_env(self):
         env = _step("Apply")["env"]
         assert env["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+        assert env["GH_TOKEN_VARIABLE"] == "${{ steps.variable_token.outputs.token }}"
+        assert env["GH_TOKEN_BOT_PR"] == "${{ steps.bot_pr_token.outputs.token }}"
         assert env["GH_DISPATCH_TOKEN"] == "${{ github.token }}"
         assert env["BUREAU_NOTICE_AUDIENCE"] == _close_step_env()["BUREAU_NOTICE_AUDIENCE"]
         assert env["BUREAU_APP_ID"] == "${{ secrets.BUREAU_APP_ID }}"
@@ -307,7 +327,7 @@ class TestEnv:
         for step in _steps():
             text = yaml.safe_dump(step)
             if "secrets.BUREAU_APP_PRIVATE_KEY" in text:
-                assert step.get("name") in ("Apply", "Mint the bureau App token"), step.get("name")
+                assert step.get("name") in ("Apply", *MINTS), step.get("name")
 
     def test_pending_holds_no_github_credential(self):
         step = _step("List pending rows")
@@ -326,9 +346,9 @@ class TestEnv:
 # --------------------------------------------------------------------------- #
 
 
-def _pending(tmp_path: Path, said: dict) -> dict:
+def _run_pending(tmp_path: Path, said: dict) -> tuple:
     """Run `List pending rows` with a stand-in `machine_steps.py` that writes
-    `said` to its `--out`, and return the step's outputs."""
+    `said` to its `--out`; answer the finished process and the outputs."""
     scripts = tmp_path / ".bureau-pipeline" / "scripts"
     scripts.mkdir(parents=True)
     (scripts / "machine_steps.py").write_text(
@@ -341,16 +361,33 @@ def _pending(tmp_path: Path, said: dict) -> dict:
     env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out)}
     done = subprocess.run(["bash", "-e", "-c", _step("List pending rows")["run"]],
                           env=env, capture_output=True, text=True, cwd=tmp_path)
-    assert done.returncode == 0, done.stdout + done.stderr
     outputs = {}
     for line in out.read_text().splitlines():
         key, _, value = line.partition("=")
         outputs[key] = value
+    return done, outputs
+
+
+def _pending(tmp_path: Path, said: dict) -> dict:
+    done, outputs = _run_pending(tmp_path, said)
+    assert done.returncode == 0, done.stdout + done.stderr
     return outputs
 
 
-def _said(repos: list[str], names: str) -> dict:
-    return {"files": [], "closes": [], "claimed": [], "repos": repos, "repo_names": names}
+def _refused(tmp_path: Path, said: dict) -> str:
+    """The step fails loudly, and writes no output the mints could read."""
+    done, outputs = _run_pending(tmp_path, said)
+    assert done.returncode != 0, outputs
+    assert outputs == {}
+    return done.stdout + done.stderr
+
+
+def _said(repos: list[str], names: str, kinds: dict | None = None) -> dict:
+    return {"files": [], "closes": [], "claimed": [], "repos": repos, "repo_names": names,
+            "kind_repo_names": kinds if kinds is not None else {}}
+
+
+OUTPUTS = {"repo_names", "variable_repo_names", "bot_pr_repo_names"}
 
 
 class TestPendingOutputs:
@@ -360,40 +397,120 @@ class TestPendingOutputs:
 
     def test_two_repositories_read_as_names_without_the_owner(self, tmp_path):
         repos = ["dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/agent-bureau-demo"]
-        outputs = _pending(tmp_path, _said(repos, "bureau-pipeline,agent-bureau-demo"))
-        assert outputs["repo_names"] == "bureau-pipeline,agent-bureau-demo"
-        assert json.loads(outputs["repos"]) == repos
+        outputs = _pending(tmp_path, _said(repos, "bureau-pipeline,agent-bureau-demo", {
+            "variable": "bureau-pipeline", "bot-pr": "agent-bureau-demo,bureau-pipeline",
+            "linear-admin": ""}))
+        assert outputs == {"repo_names": "bureau-pipeline,agent-bureau-demo",
+                           "variable_repo_names": "bureau-pipeline",
+                           "bot_pr_repo_names": "agent-bureau-demo,bureau-pipeline"}
 
-    def test_none_pending_writes_both_empty(self, tmp_path):
+    def test_none_pending_writes_every_output_empty(self, tmp_path):
         outputs = _pending(tmp_path, _said([], ""))
-        assert outputs["repo_names"] == ""
-        assert json.loads(outputs["repos"]) == []
+        assert outputs == {name: "" for name in OUTPUTS}
+
+    def test_a_kind_with_no_repository_writes_it_empty(self, tmp_path):
+        outputs = _pending(tmp_path, _said([], "", {"linear-admin": ""}))
+        assert outputs == {name: "" for name in OUTPUTS}
+
+    def test_no_repos_output_is_published(self, tmp_path):
+        # Nothing read it: Apply reads the list off pending.json (finding 5).
+        assert "repos" not in _pending(tmp_path, _said([], ""))
 
     @pytest.mark.parametrize("names", [
         "dreadnought-foundry/bureau-pipeline", "a,,b", ",a", "a,", "a b",
-        "a\nGITHUB_TOKEN=x", "a;rm -rf /", "a$(id)", 7])
-    def test_a_name_list_that_does_not_match_is_written_empty(self, tmp_path, names):
-        outputs = _pending(tmp_path, _said(["dreadnought-foundry/a"], names))
-        assert outputs["repo_names"] == ""
-        assert set(outputs) == {"repos", "repo_names"}
+        "a\nGITHUB_TOKEN=x", "a;rm -rf /", "a$(id)", 7, ""])
+    def test_a_name_list_that_does_not_match_fails_the_step(self, tmp_path, names):
+        # An empty list beside a repository counts: Apply would run with no
+        # GitHub credential after a claim (the critic's finding 6).
+        _refused(tmp_path, _said(["dreadnought-foundry/a"], names))
 
-    def test_the_mint(self):
-        step = _step("Mint the bureau App token")
-        assert step["id"] == "app"
+    @pytest.mark.parametrize("kinds", [
+        {"variable": "a;rm -rf /"}, {"bot-pr": "a$(id)"}, {"variable": 7},
+        {"variable": ""}, {"bot-pr": ""}, {"script": ""},
+        {"variable": "b"}, {"bot-pr": "a,b"}, ["variable"], "variable"])
+    def test_a_kind_list_that_does_not_match_fails_the_step(self, tmp_path, kinds):
+        _refused(tmp_path, _said(["dreadnought-foundry/a"], "a", kinds))
+
+    @pytest.mark.parametrize("name", sorted(MINTS))
+    def test_each_mint(self, name):
+        step = _step(name)
+        want_id, output, subset = MINTS[name]
+        assert step["id"] == want_id
         assert step["uses"].startswith("actions/create-github-app-token@")
         with_ = step["with"]
         assert with_["owner"] == "dreadnought-foundry"
-        assert with_["repositories"] == "${{ steps.pending.outputs.repo_names }}"
+        assert with_["repositories"] == f"${{{{ steps.pending.outputs.{output} }}}}"
         assert with_["app-id"] == "${{ secrets.BUREAU_APP_ID }}"
         assert with_["private-key"] == "${{ secrets.BUREAU_APP_PRIVATE_KEY }}"
-        assert not [k for k in with_ if k.startswith("permission-")]
-        assert step["if"] == "steps.pending.outputs.repo_names != ''"
+        assert {k: v for k, v in with_.items() if k.startswith("permission-")} == subset
+        assert f"steps.pending.outputs.{output} != ''" in step["if"]
 
-    def test_the_mint_uses_the_action_pin_operator_agent_uses(self):
+    @pytest.mark.parametrize("name", sorted(MINTS))
+    def test_each_mint_asks_the_subset_operator_agent_asks_for_its_kind(self, name):
+        ours = {k: v for k, v in _step(name)["with"].items() if k.startswith("permission-")}
+        theirs = next(s for s in _close_job_and_do_steps() if s.get("name") == OPERATOR_MINTS[name])
+        assert ours == {k: v for k, v in theirs["with"].items() if k.startswith("permission-")}
+
+    @pytest.mark.parametrize("name", ["Mint the variable token", "Mint the bot-pr token"])
+    def test_a_write_token_is_minted_only_for_a_live_run(self, name):
+        assert "steps.mode.outputs.dry_run == 'false'" in _step(name)["if"]
+
+    def test_the_write_mints_read_their_own_kinds_repositories_alone(self):
+        for name in ("Mint the variable token", "Mint the bot-pr token"):
+            assert "outputs.repo_names" not in yaml.safe_dump(_step(name)["with"])
+
+    @pytest.mark.parametrize("name", sorted(MINTS))
+    def test_the_mint_uses_the_action_pin_operator_agent_uses(self, name):
         theirs = {s["uses"] for job in _load(OPERATOR)["jobs"].values()
                   for s in job.get("steps") or []
                   if str(s.get("uses", "")).startswith("actions/create-github-app-token@")}
-        assert _step("Mint the bureau App token")["uses"] in theirs
+        assert _step(name)["uses"] in theirs
+
+
+def _close_job_and_do_steps() -> list[dict]:
+    return [s for job in _load(OPERATOR)["jobs"].values() for s in job.get("steps") or []]
+
+
+# --------------------------------------------------------------------------- #
+# the time budget (the critic's finding 3b)                                    #
+# --------------------------------------------------------------------------- #
+
+
+def _budget() -> int:
+    found = re.search(r"--budget-minutes (\d+)", _step("Apply")["run"])
+    assert found, "Apply passes no --budget-minutes"
+    return int(found.group(1))
+
+
+class TestBudget:
+    def test_the_largest_plan_the_config_permits_fits_the_budget(self):
+        max_ops = json.loads((ROOT / "config" / "operator-do.json").read_text())["max_ops"]
+        assert machine_steps.worst_seconds(max_ops) <= _budget() * 60
+
+    def test_the_job_timeout_leaves_room_past_the_budget(self):
+        # The steps before Apply, the grant read and the closes run outside
+        # the budget's plans; 20 minutes is their room.
+        assert _job()["timeout-minutes"] >= _budget() + 20
+
+    def test_the_job_timeout_is_within_a_hosted_runners_limit(self):
+        assert _job()["timeout-minutes"] <= 360
+
+    def test_apply_passes_the_budget_live_and_dry(self, tmp_path):
+        step = _step("Apply")
+        name = next(k for k, v in step["env"].items() if "steps.mode.outputs.dry_run" in str(v))
+        for value in ("true", "false"):
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir(exist_ok=True)
+            log = tmp_path / f"args-{value}"
+            fake = bin_dir / "python3"
+            fake.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {log}\n")
+            fake.chmod(0o755)
+            done = subprocess.run(["bash", "-e", "-c", step["run"]],
+                                  env={"PATH": f"{bin_dir}:{os.environ['PATH']}", name: value},
+                                  capture_output=True, text=True, cwd=tmp_path)
+            assert done.returncode == 0, done.stdout + done.stderr
+            args = log.read_text().split()
+            assert args[args.index("--budget-minutes") + 1] == str(_budget())
 
 
 # --------------------------------------------------------------------------- #
@@ -408,8 +525,33 @@ class TestStub:
         on = _on(doc)
         assert set(on) == {"push", "schedule", "workflow_dispatch"}
         assert on["push"] == {"branches": ["main"]}
-        assert on["schedule"] == [{"cron": "41 * * * *"}]
+        assert on["schedule"] == [{"cron": "47 * * * *"}]
         assert not (on["workflow_dispatch"] or {}).get("inputs")
+
+    def test_its_minute_is_held_by_no_other_cron(self):
+        # standards/engineering.md rule 2: crons stay apart (the critic's
+        # finding 4: `41` collided with the nightly full suite's 10:41).
+        def minutes(field: str) -> set[int]:
+            out = set()
+            for part in field.split(","):
+                spec, _, step = part.partition("/")
+                if spec == "*":
+                    lo, hi = 0, 59
+                elif "-" in spec:
+                    lo, hi = (int(x) for x in spec.split("-"))
+                else:
+                    lo = hi = int(spec)
+                    if step:
+                        hi = 59
+                out |= set(range(lo, hi + 1, int(step or 1)))
+            return out
+
+        (ours,) = [minutes(c["cron"].split()[0]) for c in _on(_load(STUB))["schedule"]]
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            if path == STUB:
+                continue
+            for entry in _on(_load(path)).get("schedule") or []:
+                assert not ours & minutes(entry["cron"].split()[0]), (path.name, entry["cron"])
 
     def test_it_calls_the_reusable_at_main(self):
         jobs = _load(STUB)["jobs"]
