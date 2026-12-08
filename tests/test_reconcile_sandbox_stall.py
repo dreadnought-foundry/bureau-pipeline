@@ -33,6 +33,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
@@ -57,20 +58,10 @@ FLEET_VERDICT = routing_verdict.verdict_comment(
     "FLEET", "the acceptance criteria are unit-testable")
 SIBLING_TOKEN = "sibling-read-token"
 
-#: Every backstop the full sweep runs that is not the gate under test
-#: (tests/test_standing_defect_alert.py's list).
-_STOOD_DOWN = (
-    "drain_retiring_lanes", "unstick_conflicts", "refresh_stale_merge_refs",
-    "retrigger_dead_heads", "flag_no_checks_prs", "flag_unowned_prs",
-    "fix_approved_but_red", "retry_dead_fix_runs", "redispatch_standing_verdicts",
-    "recover_limit_deaths", "restart_dead_plan_runs", "restart_answered_blockers",
-    "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers",
-    "review_dependabot_prs", "recover_crashed_reviews",
-    "report_fleet_reviewer_outage", "check_dependabot_capacity",
-    "report_intake_depth", "repair_frozen_planning_holds", "close_finished_epics",
-    "report_break_glass", "report_fix_concurrency", "report_evicted_fix_runs",
-    "rerun_runner_lost_ci", "resync_desynced_heads", "flag_unlanded_work",
-)
+#: Every backstop the full sweep runs that is not the gate under test, as
+#: tests/test_standing_defect_alert.py keeps it: one list, never a copy.
+from test_standing_defect_alert import _STOOD_DOWN  # noqa: E402
+
 _LEDGERS = ("_write_failures", "_read_failures", "_stale_defects", "_card_skips",
             "_degraded", "_ledger_unread")
 
@@ -185,8 +176,7 @@ class Sweep:
                         "title": k, "raised_at": "2026-12-01T17:00:00Z",
                         "card": k.rsplit(":", 1)[-1]} for k in self.open]})
         self.declarations = Declarations(declaration(slug))
-        monkeypatch.setattr(reconcile, "_declaration_runner", self.declarations,
-                            raising=False)
+        monkeypatch.setattr(reconcile, "_declaration_runner", self.declarations)
 
     def run(self, capsys) -> tuple[str | None, str, str]:
         """(the exit text or None for 0, stdout, stderr)."""
@@ -325,6 +315,18 @@ def test_three_stalled_cards_make_exactly_one_read(monkeypatch, capsys):
     assert len(_lines(out, "sandbox: agent-bureau-demo read as the sandbox of ")) == 1, out
 
 
+def test_each_pass_reads_the_declaration_afresh(monkeypatch, capsys):
+    """`_run_card_done` runs `main()` once per scoped pass in ONE process, so
+    the reading is cleared at the top of each pass, never carried over."""
+    sweep = Sweep(monkeypatch, "agent-bureau-demo")
+    sweep.run(capsys)
+    sweep.declarations.doc = declaration("agent-bureau-demo", sandbox=False)
+    code, out, _err = sweep.run(capsys)
+    assert len(sweep.declarations.calls) == 2
+    assert len(_lines(out, "sandbox: agent-bureau-demo not read as a sandbox — ")) == 1, out
+    assert code is not None and "unfixed card defect(s)" in code, code
+
+
 # ── the alarms the stall raised before resolve ──────────────────────────────
 
 
@@ -351,6 +353,38 @@ def test_a_write_failure_on_the_sandbox_board_exits_1(monkeypatch, capsys, slug)
     assert code is not None and code.startswith("reconcile: 1 write"), code
     assert reconcile._stale_defects == []
     assert _lines(out, f"sandbox: {promotion_stall.LEDGER_STALL_OPENER}") != []
+
+
+# ── a dead plan run is a breakage, on a sandbox too ─────────────────────────
+
+
+def _waiting_on_a_planning_epic(sweep, monkeypatch):
+    """The card waits on its epic in Planning, whose newest plan run is
+    absent: the stall `clock_planning_epics` exists to say (DRE-8815)."""
+    for card in sweep.cards:
+        card["parent"] = {"identifier": EPIC, "state": {"name": "Planning"}}
+    monkeypatch.setattr(reconcile, "_planning_read_card", lambda epic: None)
+    monkeypatch.setattr(reconcile.linear_ops, "get_issue", mock.MagicMock(
+        return_value={"identifier": EPIC, "state": {"name": "Planning"},
+                      "labels": {"nodes": [{"name": f"repo:{sweep.slug}"}]}}))
+    monkeypatch.setattr(reconcile, "newest_plan_run", mock.MagicMock(return_value=None))
+
+
+@pytest.mark.parametrize("slug", SANDBOXES)
+def test_a_planning_epic_on_a_dead_plan_run_still_reds_a_sandbox_and_raises(
+        monkeypatch, capsys, slug):
+    """The sandbox exception is the Queued card's by-design wait and the idle
+    board only. An epic whose plan run died is a breakage on any board: its
+    entry stays on the ledger, the run is red and the console alert is raised."""
+    sweep = Sweep(monkeypatch, slug)
+    _waiting_on_a_planning_epic(sweep, monkeypatch)
+    code, out, err = sweep.run(capsys)
+    assert code is not None and "unfixed card defect(s)" in code, (code, out, err)
+    assert f"ERROR: promotion-stalled {EPIC}:" in err, err
+    assert _lines(out, f"sandbox: promotion-stalled {EPIC}:") == [], out
+    assert [e for e in reconcile._stale_defects
+            if e.startswith(f"promotion-stalled {EPIC}:")] != [], reconcile._stale_defects
+    assert ("raise", f"standing-defect:{slug}:{EPIC}") in sweep.standing_sends()
 
 
 # ── no sandbox is named in the code ─────────────────────────────────────────
