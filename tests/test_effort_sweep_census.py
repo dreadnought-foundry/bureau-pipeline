@@ -815,24 +815,90 @@ class CostUnknownTest(CensusCase):
         self.assertEqual(self.field(self.cohort("workhorse", "held"),
                                     "card_cost_per_finished"), "$1.00")
 
-    def test_a_prompt_echo_whose_action_failed_ends_at_the_runners_next_line(self):
-        """A session that fails after printing its prompt never prints the
-        `Running Claude` line: the runner's own `##[` line ends the echo, so
-        the next step's sweep line and the next session are still read."""
+    # A card quoting a failing run carries GitHub's own `##[error]` marker at
+    # column 0 without anybody meaning anything by it.
+    PASTED_CI = ["Here is the failing run:", "##[error]Process completed with exit code 1.",
+                 "##[group]Run python3 select", *PLANTED]
+
+    def test_a_card_line_that_opens_like_a_runner_line_does_not_end_the_echo(self):
         w, r = self.world, "acme/prod"
         w.repo(r, PRODUCT_FILES)
         w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
-              ("j", [*self.prompt_echo(self.PLANTED, ran=False),
-                     "##[error]Action failed with error: API rate limit exceeded",
-                     "##[group]Run python3 select",
-                     sweep("DRE-68", "workhorse", "held", "high"),
-                     *self.prompt_echo(self.PLANTED)], [1.25]))
+              ("j", [sweep("DRE-68", "workhorse", "held", "high"),
+                     *self.prompt_echo(self.PASTED_CI)], [1.25]))
         self.states.update({"DRE-66": "Done", "DRE-68": "Done"})
         self.count([r])
         self.assertIn("· cards 1 ·", self.summary())
+        self.assertIn("· cost unknown 0 ·", self.summary())
         self.assertEqual(self.field(self.cohort("proof", "swept"), "cards"), "0")
         self.assertEqual(self.field(self.cohort("workhorse", "held"),
                                     "card_cost_per_finished"), "$1.25")
+
+    def test_a_card_quoting_the_actions_hand_over_line_does_not_end_the_echo(self):
+        """The fenced card text is skipped by its own sentinels, which a card
+        cannot print bare: `sanitize_untrusted.py` defangs any line naming
+        them, so a quoted `Running Claude` line inside the fence ends nothing."""
+        quoted = ["Running Claude with prompt from file: /tmp/x.txt", *self.PLANTED]
+        w, r = self.world, "acme/prod"
+        w.repo(r, PRODUCT_FILES)
+        w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
+              ("j", [sweep("DRE-68", "workhorse", "held", "high"),
+                     *self.prompt_echo(quoted)], [1.25]))
+        self.states.update({"DRE-66": "Done", "DRE-68": "Done"})
+        self.count([r])
+        self.assertIn("· cards 1 ·", self.summary())
+        self.assertIn("· cost unknown 0 ·", self.summary())
+        self.assertEqual(self.field(self.cohort("proof", "swept"), "cards"), "0")
+        self.assertEqual(self.field(self.cohort("workhorse", "held"),
+                                    "card_cost_per_finished"), "$1.25")
+
+    def test_a_prompt_echo_that_never_hands_over_leaves_the_run_cost_unknown(self):
+        """A session that fails after printing its prompt never prints the
+        `Running Claude` line. Nothing after the echo in that job is read —
+        not the runner's `##[` lines, not a retry, not a record — so the run
+        is cost unknown rather than a figure read from what might be card
+        text."""
+        w, r = self.world, "acme/prod"
+        w.repo(r, PRODUCT_FILES)
+        w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
+              ("j", [sweep("DRE-68", "workhorse", "held", "high"),
+                     *self.prompt_echo(self.PLANTED, ran=False),
+                     "##[error]Action failed with error: API rate limit exceeded",
+                     "##[group]Run python3 select", *self.PLANTED], [1.25]))
+        self.states.update({"DRE-66": "Done", "DRE-68": "Done"})
+        self.count([r])
+        self.assertIn("· cards 1 ·", self.summary())
+        self.assertIn("· cost unknown 1 ·", self.summary())
+        self.assertEqual(self.field(self.cohort("proof", "swept"), "cards"), "0")
+        self.assertEqual(self.field(self.cohort("workhorse", "held"),
+                                    "card_cost_per_finished"), "n/a")
+
+    def test_read_log_reads_nothing_after_an_echo_with_no_hand_over(self):
+        lines = [sweep("DRE-69", "workhorse", "held", "high"),
+                 *self.prompt_echo(self.PLANTED, ran=False)]
+        text = "\n".join(job_log("j", "2026-11-03T18:00:00Z", lines, [2.50])) + "\n"
+        reading = census.read_log(text)
+        self.assertEqual([l.card for l in reading.lines], ["DRE-69"])
+        self.assertEqual((reading.sessions, reading.costs), (0, []))
+        self.assertIsNone(reading.cost())
+
+    def test_read_log_skips_fenced_card_text_outside_a_prompt_echo_too(self):
+        lines = [sweep("DRE-69", "workhorse", "held", "high"),
+                 "===== BEGIN UNTRUSTED CARD TEXT =====", *self.PASTED_CI,
+                 "===== END UNTRUSTED CARD TEXT ====="]
+        text = "\n".join(job_log("j", "2026-11-03T18:00:00Z", lines, [2.50])) + "\n"
+        reading = census.read_log(text)
+        self.assertEqual([l.card for l in reading.lines], ["DRE-69"])
+        self.assertEqual(reading.sessions, 1)
+        self.assertEqual(reading.cost(), census.Decimal("2.50"))
+
+    def test_an_unclosed_fence_reads_nothing_after_it(self):
+        lines = [sweep("DRE-69", "workhorse", "held", "high"),
+                 "===== BEGIN UNTRUSTED CARD TEXT =====", *self.PLANTED]
+        text = "\n".join(job_log("j", "2026-11-03T18:00:00Z", lines, [2.50])) + "\n"
+        reading = census.read_log(text)
+        self.assertEqual([l.card for l in reading.lines], ["DRE-69"])
+        self.assertIsNone(reading.cost())
 
     def test_read_log_skips_the_prompt_echo_of_each_session(self):
         lines = [sweep("DRE-69", "workhorse", "held", "high"),
