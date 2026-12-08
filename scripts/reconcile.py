@@ -16905,8 +16905,8 @@ def _fleet_outage_failed(what: str, exc: BaseException) -> None:
     print(f"ERROR: {err}", file=sys.stderr)
 
 
-#: The most closed pull requests one all-clear read asks for — the same page
-#: the open listing reads (`_open_pr_listing`).
+#: The most closed pull requests one all-clear read asks for — the same size
+#: as the page `_open_pr_listing` reads, though nothing ties the two together.
 FLEET_OUTAGE_CLOSED_LIMIT = 30
 
 
@@ -17043,11 +17043,22 @@ def report_fleet_reviewer_outage() -> None:
         if back is None:
             # The verdict may sit on a pull request merged since (DRE-9867).
             closed = _fleet_outage_closed_outcomes(local + witness)
-            if not any(
-                o.kind == reviewer_down.COULD_NOT_RUN
-                for o in reviewer_down._window(closed, now, threshold.window_s)
-            ):
-                back = reviewer_down.back_after(local + closed, witness)
+            recent_closed = [
+                o for o in reviewer_down._window(closed, now, threshold.window_s)
+                if o.kind == reviewer_down.COULD_NOT_RUN
+            ]
+            if recent_closed:
+                # Its own line, never the fall-through below: that one says
+                # "0 could-not-run" and "no verdict after the last crash",
+                # both false here (standards/console-honesty.md rule 1).
+                print(
+                    f"reviewer-outage: {len(recent_closed)} could-not-run in "
+                    f"the last {threshold.window_s // 60} min on a closed pull "
+                    "request — nothing cleared while a crash is still in the "
+                    "window"
+                )
+                return
+            back = reviewer_down.back_after(local + closed, witness)
         if back is None:
             print(
                 "reviewer-outage: nothing to report — 0 could-not-run in "
