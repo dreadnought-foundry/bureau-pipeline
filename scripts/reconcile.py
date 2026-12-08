@@ -16905,6 +16905,54 @@ def _fleet_outage_failed(what: str, exc: BaseException) -> None:
     print(f"ERROR: {err}", file=sys.stderr)
 
 
+#: The most closed pull requests one all-clear read asks for — the same size
+#: as the page `_open_pr_listing` reads, though nothing ties the two together.
+FLEET_OUTAGE_CLOSED_LIMIT = 30
+
+
+def _fleet_outage_closed_outcomes(seen) -> list:
+    """Outcomes on pull requests closed or merged since the last crash (DRE-9867).
+
+    The open listing loses a verdict the moment its pull request merges. On
+    2026-12-08 DeltaSolv's 9:26 AM PT sweep cleared on a 09:18 verdict on #57;
+    #57 merged at 9:37, and the 10:00 sweep printed "no verdict after the last
+    crash" while reviews were running. So when no open pull request holds a
+    verdict after the last crash, this reads the closed ones too — verdicts
+    AND could-not-run receipts, so a merged crash raises the bar rather than
+    hiding from it.
+
+    Bounded: only pull requests UPDATED at or after the newest crash in
+    `seen` (local and witnessed), the moment a verdict that counts could
+    first have been written. With no crash visible there is no such moment,
+    so nothing is read — the quiet sweep, idle passes included, spends
+    nothing here. An unreadable answer is no outcomes — today's "nothing is
+    cleared", the direction that never sends a false all-clear.
+    """
+    crashes = [reviewer_down._dt(o.at) for o in seen
+               if o.kind == reviewer_down.COULD_NOT_RUN]
+    crashes = [when for when in crashes if when is not None]
+    if not crashes:
+        return []  # no last crash to bound the read by: nothing is read
+    stamp = max(crashes).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        prs = json.loads(_gh_as_reader(
+            "pr", "list", "--repo", REPO, "--state", "closed",
+            "--search", f"updated:>={stamp} sort:updated-desc",
+            "--limit", str(FLEET_OUTAGE_CLOSED_LIMIT),
+            "--json", "number,comments",
+        ) or "[]")
+    except ValueError:
+        return []
+    if not isinstance(prs, list):
+        return []
+    prs = [pr for pr in prs if isinstance(pr, dict)]
+    _read_whole_threads(prs)
+    out = []
+    for pr in prs:
+        out.extend(reviewer_down.outcomes_from_pr(pr, REPO_SLUG))
+    return out
+
+
 #: The all-clear's title, word for word as the notice contract gives it: the
 #: CEO was emailed when the outage was raised, and is emailed this when it
 #: clears, rather than the "Reviewer down since …" text again or nothing.
@@ -16942,7 +16990,12 @@ def report_fleet_reviewer_outage() -> None:
         and delivers nothing, so a quiet sweep — the common case, every
         fifteen minutes, in every repo — costs one POST and no Linear request.
         No verdict since the last crash is not proof the reviewer is back,
-        only that nobody asked it, so nothing is resolved then.
+        only that nobody asked it, so nothing is resolved then. A verdict
+        counts whether or not its pull request is still open (DRE-9867):
+        when the open listing holds none after the last crash, the pull
+        requests closed or merged since that crash are read too
+        (`_fleet_outage_closed_outcomes`), and a crash among them still
+        inside the window resolves nothing.
       * The threshold met: the alert is raised at CRITICAL with the title and
         body `reviewer_down` composes, the first crashed run's evidence and
         the run list included. A long run list is cut to fit by the client,
@@ -16987,6 +17040,25 @@ def report_fleet_reviewer_outage() -> None:
     ]
     if not fresh:
         back = reviewer_down.back_after(local, witness)
+        if back is None:
+            # The verdict may sit on a pull request merged since (DRE-9867).
+            closed = _fleet_outage_closed_outcomes(local + witness)
+            recent_closed = [
+                o for o in reviewer_down._window(closed, now, threshold.window_s)
+                if o.kind == reviewer_down.COULD_NOT_RUN
+            ]
+            if recent_closed:
+                # Its own line, never the fall-through below: that one says
+                # "0 could-not-run" and "no verdict after the last crash",
+                # both false here (standards/console-honesty.md rule 1).
+                print(
+                    f"reviewer-outage: {len(recent_closed)} could-not-run in "
+                    f"the last {threshold.window_s // 60} min on a closed pull "
+                    "request — nothing cleared while a crash is still in the "
+                    "window"
+                )
+                return
+            back = reviewer_down.back_after(local + closed, witness)
         if back is None:
             print(
                 "reviewer-outage: nothing to report — 0 could-not-run in "
