@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""The steps the Operator Agent may do itself (DRE-8922, epic DRE-8738).
+"""The steps fixed code may do itself (DRE-8922, epic DRE-8738).
 
-Part 1 of the agent decides that a card is `do` and names its step. This
-module says, once, which of those steps the agent may carry out: the five
-kinds, the one credential each kind's commands get and the App grants they
-need, the exact command each op becomes, which ops write, and what a plan may
-never touch. The rule is data, `config/operator-do.json`; its `_readme` says
+A step is a typed row in a card's own pull request, applied after its merge
+by `scripts/machine_steps.py` (DRE-9721); no model plans one since the CEO's
+decision of 2026-11-14 (DRE-9729, DRE-9730). This module says, once, which
+steps may be carried out: the five kinds, the one credential each kind's
+commands get and the App grants they need, the exact command each op
+becomes, which ops write, and what a plan may never touch. The rule is data, `config/operator-do.json`; its `_readme` says
 what each field type means.
 
     load(path=None) -> dict
@@ -22,7 +23,7 @@ what each field type means.
 
 ## The plan
 
-The model writes `<CARD>.plan.json`: `{"card", "kind", "step", "reason",
+A plan is `<CARD>.plan.json`: `{"card", "kind", "step", "reason",
 "ops": [{"op": <op>, ...its fields}], "continues": null | {"after":
 "<YYYY-MM-DDTHH:MMZ>", "remains": <sentence>}}`. `check` reads it against the
 card's own text — its title and description as one text, with fenced code
@@ -37,7 +38,7 @@ taken out — and refuses, naming the op (`op <n> <op>: <reason>`) or the plan
   organization, or is neither `repo_map[card_repo]` nor quoted in the text,
   and a plan naming more than `max_repos` repositories;
 * a variable name, project name, branch name, workflow file or fixture title
-  the text does not quote word for word — the model never invents a target —
+  the text does not quote word for word — a plan never invents a target —
   and the default branch, quoted or not;
 * a `workflow` off the file's `workflows`, or dispatched on a repository its
   entry does not list or that is not `repo_map[card_repo]`;

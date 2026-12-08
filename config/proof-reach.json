@@ -413,7 +413,7 @@
       "tag": "operator-agent:",
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
-      "when": "printed by no run since DRE-9729, which deleted the Operator Agent's workflow; the tag stays declared until its next card retires `scripts/operator_decide.py`. Before it, every Operator Agent run (DRE-8744) printed one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step, and from DRE-8928 its `do`, `close` and `credentials` jobs printed the `do` step's lines. The Machine Steps run prints its own lines under the `machine-step:` tag."
+      "when": "printed by no run since DRE-9729, which deleted the Operator Agent's workflow; the tag stays declared because DRE-9730, which removed the model path, kept `scripts/operator_decide.py`'s `LOG_TAG`, under which `operator_do.py`'s own commands and `operator_agent_apply.py do-close` print when an operator runs them by hand. Before it, every Operator Agent run (DRE-8744) printed one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step, and from DRE-8928 its `do`, `close` and `credentials` jobs printed the `do` step's lines. The Machine Steps run prints its own lines under the `machine-step:` tag."
     }
   ],
   "causes": [
