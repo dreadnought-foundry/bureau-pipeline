@@ -49,9 +49,24 @@ try:
 except ImportError:  # RED: the census does not exist yet
     census = None
 
-# The commit on `main` this card branched from: `select`'s output before the
-# line existed, read with `git show`.
-BASE = "1024bb33dfe3e9b94fa1355b03acf58adc63279a"
+def base_source(case: unittest.TestCase, rel: str) -> str:
+    """`rel` as it stands at this branch's merge base with `main`, resolved at
+    run time — never a pinned sha, so a later card changing `rel` on `main`
+    moves the base with it. On `main` after merge the base is HEAD and the
+    comparison is with itself, which is what "unchanged by THIS card" means
+    there. With no history to read: a failure where the job requires history
+    (`BUREAU_REQUIRE_GIT_HISTORY`), a skip otherwise."""
+    try:
+        base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT,
+                              capture_output=True, text=True, check=True,
+                              timeout=60).stdout.strip()
+        return subprocess.run(["git", "show", f"{base}:{rel}"], cwd=ROOT,
+                              capture_output=True, text=True, check=True,
+                              timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        if os.environ.get("BUREAU_REQUIRE_GIT_HISTORY"):
+            case.fail(f"no merge base with origin/main for {rel}, and this job requires it")
+        case.skipTest(f"no merge base with origin/main for {rel} (a shallow checkout)")
 
 FROM = "2026-11-16"
 BEFORE = ("2026-11-02", "2026-11-15")
@@ -172,14 +187,11 @@ class TheLineTest(unittest.TestCase):
             self.assertIn("::warning::", err)
 
     def test_every_other_byte_matches_main_before_this_card(self):
-        try:
-            before_source = subprocess.run(
-                ["git", "show", f"{BASE}:scripts/model_fallback.py"], cwd=ROOT,
-                capture_output=True, text=True, check=True).stdout
-        except (OSError, subprocess.CalledProcessError):
-            if os.environ.get("BUREAU_REQUIRE_GIT_HISTORY"):
-                self.fail(f"no git history for {BASE}, and this job requires it")
-            self.skipTest(f"no git history for {BASE} (a shallow checkout)")
+        """`select`'s output at the merge base, against now, with the
+        `untrusted-tags:` lines filtered out of now. That filter is the lines
+        THIS card adds: a later card that adds its own line to `select`
+        extends the filter for its own tag — it never deletes this test."""
+        before_source = base_source(self, "scripts/model_fallback.py")
         before = layout(self.tmp / "before", before_source)
         for extra, env in ((("--card", "DRE-1"), {}),
                            (("--card", "DRE-1"), {"UNTRUSTED_TAGS_FORCE": "on"}),
@@ -350,12 +362,16 @@ class TheCountTest(PlantedCase):
         self.assertEqual(lines, [
             self.SUMMARY,
             # before: DRE-1, 2, 3; one finished (DRE-1, 2+1+0.50 = $3.50,
-            # one fix run); DRE-3 open, DRE-2 canceled.
+            # one fix run); DRE-3 open, DRE-2 canceled. First builds 11-12,
+            # 11-10 and 11-03 against the census day 12-02: 20 to 29 days.
             "untrusted-tags-arm: arm=before cards=3 finished=1 open=1 pass_rate=33.3% "
-            "cost_per_finished=$3.50 fix_runs_per_finished=1.00 cost_unknown=0",
+            "cost_per_finished=$3.50 fix_runs_per_finished=1.00 cost_unknown=0 "
+            "days_to_census=20..29",
             # after: DRE-4 (3+0.25) and DRE-5 (2) -> 5.25 / 2 = 2.625 -> $2.63.
+            # First builds 11-18 and 11-17: 14 to 15 days.
             "untrusted-tags-arm: arm=after cards=2 finished=2 open=0 pass_rate=100.0% "
-            "cost_per_finished=$2.63 fix_runs_per_finished=0.00 cost_unknown=0",
+            "cost_per_finished=$2.63 fix_runs_per_finished=0.00 cost_unknown=0 "
+            "days_to_census=14..15",
             "untrusted-tags-effort: steady=yes pairs=1 moved=none",
             "untrusted-tags-callers: acme/prod agent-task.yml=agent-task.yml "
             "agent-fix.yml=agent-fix.yml medic.yml=none verify.yml=none "
@@ -402,6 +418,52 @@ class TheCountTest(PlantedCase):
         self.count()
         before = self.line("untrusted-tags-arm: arm=before")
         self.assertEqual(self.field(before, "cards"), "3")
+
+    def test_a_card_closed_as_duplicate_is_not_open(self):
+        """`Duplicate` is a terminal lane beside `Canceled`
+        (config/lane-contract.json, DRE-6501): never counted as in flight."""
+        for closed in ("Canceled", "Duplicate"):
+            with self.subTest(state=closed):
+                self.setUp()
+                self.plant()
+                self.states["DRE-2"] = closed  # the before arm's closed card
+                self.count()
+                before = self.line("untrusted-tags-arm: arm=before")
+                self.assertEqual(self.field(before, "open"), "1")
+                self.assertEqual(self.field(before, "finished"), "1")
+
+    def test_the_closed_lanes_are_the_epic_caps(self):
+        import epic_cap
+        self.assertEqual(census.CLOSED_STATES, epic_cap.CLOSED_STATES)
+
+
+class FollowUpTest(CensusCase):
+    """An arm's cards are compared at the age they reached by the census day:
+    a card built earlier has had longer to finish, so each arm line names the
+    span of its cards' follow-up days."""
+
+    def one_card(self, built: str) -> str:
+        self.world.repo(REPO, FILES)
+        self.run_one("agent-task.yml", built, "DRE-1", "off")
+        self.states["DRE-1"] = "In Progress"
+        self.count()
+        return self.field(self.line("untrusted-tags-arm: arm=before"), "days_to_census")
+
+    def test_two_plants_differing_only_in_the_first_build_day(self):
+        # TODAY is 2026-12-02 (Pacific); 18:00Z is the same Pacific day.
+        self.assertEqual(self.one_card("2026-11-02T18:00:00Z"), "30..30")
+        self.setUp()
+        self.assertEqual(self.one_card("2026-11-15T18:00:00Z"), "17..17")
+
+    def test_an_arm_with_no_cards_prints_n_a(self):
+        self.one_card("2026-11-02T18:00:00Z")
+        after = self.line("untrusted-tags-arm: arm=after")
+        self.assertEqual(self.field(after, "days_to_census"), "n/a")
+
+    def test_the_page_says_the_before_arm_has_had_longer(self):
+        text = re.sub(r"\s+", " ", DOC.read_text())
+        self.assertIn("`days_to_census", text)
+        self.assertRegex(text, r"before.{0,80}had longer")
 
 
 class EffortTest(PlantedCase):
@@ -504,6 +566,17 @@ class TheDateTest(CensusCase):
         self.assertIn("no date is declared", err)
         self.assertEqual(self.calls(), [], "nothing is read without a date")
 
+    def test_an_absent_switch_file_is_named_absent_not_null(self):
+        switch = self.tmp / "no-such-untrusted-tags.json"
+        self.world.repo(REPO, FILES)
+        with mock.patch.object(census.untrusted_tags, "TAGS_PATH", switch):
+            code, out, err = self.main()
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("is absent", err)
+        self.assertIn(str(switch), err)
+        self.assertNotIn("is null", err)
+
     def test_the_declared_date_is_read_when_from_is_not_given(self):
         switch = self.tmp / "untrusted-tags.json"
         switch.write_text('{"from": "2026-11-16"}')
@@ -542,15 +615,15 @@ class SourceTest(unittest.TestCase):
             self.assertNotIn(model_call, source.lower())
 
     def test_the_effort_census_is_unchanged_by_this_card(self):
-        try:
-            was = subprocess.run(["git", "show", f"{BASE}:scripts/effort_sweep_census.py"],
-                                 cwd=ROOT, capture_output=True, text=True,
-                                 check=True).stdout
-        except (OSError, subprocess.CalledProcessError):
-            if os.environ.get("BUREAU_REQUIRE_GIT_HISTORY"):
-                self.fail(f"no git history for {BASE}, and this job requires it")
-            self.skipTest(f"no git history for {BASE} (a shallow checkout)")
+        was = base_source(self, "scripts/effort_sweep_census.py")
         self.assertEqual(was, (SCRIPTS / "effort_sweep_census.py").read_text())
+
+    def test_no_test_pins_the_base_commit(self):
+        """The base is resolved at run time, so a later card changing either
+        compared file on `main` never turns this file red."""
+        source = Path(__file__).read_text()
+        self.assertNotRegex(source, r"\b[0-9a-f]{40}\b")
+        self.assertIn('"merge-base", "HEAD", "origin/main"', source)
 
 
 # --------------------------------------------------------------------------- #
