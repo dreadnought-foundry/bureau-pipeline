@@ -265,13 +265,21 @@ def _git(*args) -> str | None:
 
 
 def _at_base(path: str) -> str:
-    """`path` at the merge base with `origin/main`: what `main` held."""
+    """`path` at the merge base with `origin/main`: what `main` held before
+    this card. These guards hold this card's own diff to what it may touch:
+    once the card is on the base (`epic_cap.EPIC_QUERY` gone from it) there is
+    no diff of its left to guard, and a later card — DRE-7162 rewrites the
+    whole-team queries' team filter — changes those lines under its own card,
+    so the guard stands down rather than holding them still for ever."""
     base = (_git("merge-base", "HEAD", "origin/main") or "").strip()
     before = _git("show", f"{base}:{path}") if base else None
-    if before is None:
+    card_before = _git("show", f"{base}:scripts/epic_cap.py") if base else None
+    if before is None or card_before is None:
         if os.environ.get("BUREAU_REQUIRE_GIT_HISTORY"):
             pytest.fail(f"no git history for {path}, and this job requires it")
         pytest.skip(f"no git history for {path} (a shallow checkout)")
+    if "\nEPIC_QUERY = " not in card_before:
+        pytest.skip(f"{THIS_CARD} is on the base already: no diff of its own to guard")
     return before
 
 
