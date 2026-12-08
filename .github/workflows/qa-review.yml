@@ -1677,7 +1677,7 @@ jobs:
           # critic's cost to the card's. The critic is held at `high`, never
           # swept. Empty on a shadow run, whose agent runs at the shadow
           # model's own level and whose cost is no card's.
-          SWEEP_CARD: ${{ !inputs.shadow && steps.pr.outputs.card || '' }}
+          EFFORT_SWEEP_CARD: ${{ !inputs.shadow && steps.pr.outputs.card || '' }}
         run: |
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           BUILT_ON=""
@@ -1712,11 +1712,11 @@ jobs:
           fi
           # shellcheck disable=SC2086 # deliberate word split: one flag or two
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
-          SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 "$PIPELINE_DIR"/scripts/model_fallback.py select critic \
             --repo "$GITHUB_REPOSITORY" \
             $SEPARATION_ARG \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $SWEEP_ARG)
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the CHOSEN model's declared effort level, empty when it
           # declares none — see agent-task.yml's Select model step.

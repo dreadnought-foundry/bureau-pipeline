@@ -569,14 +569,14 @@ jobs:
           # docs/effort-sweep.md) decides this run's level on, passed as
           # `--card`. Empty on a shadow run: its agent runs at the shadow
           # model's own level, never the swept one, so it names no card.
-          SWEEP_CARD: ${{ !inputs.shadow && github.event.client_payload.identifier || '' }}
+          EFFORT_SWEEP_CARD: ${{ !inputs.shadow && github.event.client_payload.identifier || '' }}
         run: |
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
-          SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select proof \
             --repo "$GITHUB_REPOSITORY" \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $SWEEP_ARG)
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the effort level the CHOSEN model runs at, if it declares one.
           EFFORT=$(cat "$EFFORT_FILE" 2>/dev/null || true)

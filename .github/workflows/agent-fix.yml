@@ -1172,7 +1172,7 @@ jobs:
           # DRE-9758: the card the effort sweep (config/effort-sweep.json,
           # docs/effort-sweep.md) decides this run's level on, passed as
           # `--card`; empty on a `repair/*` branch, which passes none.
-          SWEEP_CARD: ${{ steps.pr.outputs.card }}
+          EFFORT_SWEEP_CARD: ${{ steps.pr.outputs.card }}
         run: |
           TURNS_FILE="$RUNNER_TEMP/turn-budget.txt"
           if [ -n "$CARD" ]; then
@@ -1198,10 +1198,10 @@ jobs:
           fi
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
-          SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select fixer \
             --repo "$GITHUB_REPOSITORY" \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $SWEEP_ARG)
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the CHOSEN model's declared effort level, empty when it
           # declares none — see agent-task.yml's Select model step.

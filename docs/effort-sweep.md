@@ -64,10 +64,11 @@ The four cohorts are:
 - `verifier` — the verifier in `verify.yml`.
 
 A run is swept only when its workflow passes a card. Six `Select model` steps
-do, each through a `SWEEP_CARD` env entry. The step adds `--card` only when
-that entry is set:
+do, each through an `EFFORT_SWEEP_CARD` env entry. The step adds `--card`
+only when that entry is set. The name is not reconcile.yml's `SWEEP_CARD`,
+which is the sweep-scope input reserved for the reconcile sweep:
 
-| Workflow | Role | `SWEEP_CARD` |
+| Workflow | Role | `EFFORT_SWEEP_CARD` |
 |---|---|---|
 | `agent-task.yml` | the build role | the dispatched card |
 | `agent-fix.yml` | `fixer` | the pull request's card (none on a `repair/*` branch) |
@@ -88,7 +89,7 @@ total.
 
 **A medic run is swept on whatever card its failed run names.** The medic wakes
 on failures of every watched workflow (`Agent Plan`, `Merge Gate`,
-`Reconcile`, `Groomer` and the rest). Its `SWEEP_CARD` is the card the
+`Reconcile`, `Groomer` and the rest). Its `EFFORT_SWEEP_CARD` is the card the
 `target` step resolves through `medic_retry.card_for_run`, and that can be an
 epic when a plan run failed. This is deliberate. The selector cannot tell an
 epic from a card, and the medic's level on a card must not depend on which
@@ -105,8 +106,8 @@ that case, but the shadow's agent runs at the shadow model's own level
 (`steps.shadow_model.outputs.effort_arg`), never at the swept one. A sweep line
 from a shadow run would name a real card and an arm the session never ran at,
 and the census would add a replay's cost to that card. So on a shadow run
-`SWEEP_CARD` is empty, no `--card` is passed and no `effort-sweep:` line is
-printed.
+`EFFORT_SWEEP_CARD` is empty, no `--card` is passed and no `effort-sweep:`
+line is printed.
 
 ## The line each run logs
 
