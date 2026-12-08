@@ -65,6 +65,13 @@ transcript, not the job log, so this file is how its read lines reach the
 log: the job prints it after the model step, and only ever through
 `read_token_broker.py print-lines`, which drops any line the session could
 have forged. A failure to write the file never fails or slows the process.
+A copy made while `BUREAU_READ_TEST_RUN` names, as a string, the very path
+written ends ` origin=test-run` (DRE-9821): `tests/conftest.py` sets it to
+the lines file a `pytest` session started with, so a build or fix session's
+own test run is marked where it is copied, and `check_linear_budget.py`
+counts it apart from the pipeline's readers. The line on stderr never
+carries the mark, and a test that points the file at a path of its own
+writes its lines unmarked.
 * A `pull_request` or `pull_request_target` run (`GITHUB_EVENT_NAME`): the door
   refuses those tokens by design (its check 7, review S7), so the client never
   mints one or asks (BP-8) — with three exceptions. A `pull_request` run whose
@@ -113,15 +120,23 @@ first request: a copy read with no line before it is a silent copy read.
 DRE-9565 named the ones in the three steps DRE-9314's hour found silent —
 `linear_ops._cards_via_door` (so `card_via_door`'s callers),
 `reconcile._door_card` (its four callers), `reconcile.advance_unblocked_epics`
-and `hygiene.newest_summary_digest`. That is not every such reader: an
-`except ReadUnknown` handler elsewhere that goes on to a `door_reads.linear_*`
-copy without a `note_fallback` is still a silent copy read on a hold
-(`validate_card._fetch_card`, `triage_repair._lineage`,
+and `hygiene.newest_summary_digest`. DRE-9823 named the eleven more that
+caught a skip and went on to the copy: the eight `door_reads.linear_*` copies
+`validate_card._fetch_card`, `triage_repair._lineage`,
 `review_rerun._cmd_dispatch`, `repair_card.read_card`, `proof_gap.epic_of`,
 `groomer._drafts_to_post`, `linear_ops._redispatch_in_place` and
-`agent_task_snapshot._workflow_states` when DRE-9565 merged), and so is a raw
-Linear read behind one (`operator_agent_apply._read_close`,
-`proof_overdue`'s `LinearReads.proofs`).
+`agent_task_snapshot._workflow_states`; the two raw Linear reads
+`operator_agent_apply._read_close` and `proof_overdue`'s
+`LinearReads.proofs`, behind `DoorReads.proofs`; and
+`linear_ops.children_of`'s `ReadUnknown` branch, `read=children` — its
+`fresh` branch reads the copy on purpose, never the door, and is no fallback.
+Each prints its one line before the copy's first request, `read=` the read
+it stands in for. `tests/test_silent_copy_reads.py` keeps a new one out: it
+walks every `scripts/*.py` with `ast`, and an `except ReadUnknown` handler
+that reads the copy — a `door_reads.linear_*` copy, `gql` or `gql_paged`, or
+a function of the same module that makes one — on a skip with no
+`note_fallback` call before it fails the test, with its file, function and
+line.
 
 ## Asked once more before the fallback (DRE-9250, DRE-9448)
 
@@ -399,6 +414,10 @@ BROKER_HOST = "127.0.0.1"
 LINES_FILE_ENV = "BUREAU_READ_LINES_FILE"
 LINES_FILE_TAGS = ("read-fallback:", "read-door:", "linear-budget:", "linear-calls:",
                    "linear-read:", "linear-door:")
+#: A `pytest` session's own lines-file path (DRE-9821), set by
+#: `tests/conftest.py` only; a copy to exactly that path ends `TEST_RUN_SUFFIX`.
+TEST_RUN_ENV = "BUREAU_READ_TEST_RUN"
+TEST_RUN_SUFFIX = " origin=test-run"
 
 # ── The node shape (design §3, byte-compatible with Linear's GraphQL) ───────
 # A nested dict of the field PATHS a node must carry: `None` is a leaf, a dict
@@ -520,12 +539,16 @@ def _say(line: str) -> None:
 
 def copy_to_lines_file(line: str) -> None:
     """Append `line` to `BUREAU_READ_LINES_FILE` when it is set and the line
-    opens with one of `LINES_FILE_TAGS`. Never raises and never waits: the
-    file is opened non-blocking, so a FIFO with no reader is a failure, not a
-    hang, and every failure is swallowed — the copy is telemetry."""
+    opens with one of `LINES_FILE_TAGS`, ending `TEST_RUN_SUFFIX` when
+    `BUREAU_READ_TEST_RUN` is that same path (DRE-9821). Never raises and
+    never waits: the file is opened non-blocking, so a FIFO with no reader is
+    a failure, not a hang, and every failure is swallowed — the copy is
+    telemetry."""
     path = os.environ.get(LINES_FILE_ENV)
     if not path or not line.startswith(LINES_FILE_TAGS):
         return
+    if os.environ.get(TEST_RUN_ENV) == path:
+        line += TEST_RUN_SUFFIX
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT
                      | getattr(os, "O_NONBLOCK", 0), 0o600)

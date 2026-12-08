@@ -1048,6 +1048,7 @@ def _lineage(card: str) -> dict:
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {card} unknown ({held.reason}) — read from Linear: "
               "the split has no phase to skip", file=sys.stderr)
+        bureau_read.note_fallback("cards", held.reason)
         found = door_reads.linear_cards([card], comments=1)
     issue = found[0] if found else {}
     parent = issue.get("parent") or {}

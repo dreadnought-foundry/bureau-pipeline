@@ -1,0 +1,10 @@
+{
+  "stdout": "release-train: release dreadnought-foundry/demo alpha \u2014 alpha releases <commit 0>, the newest green commit on the default branch (1 gating check runs green at the SHA; read 1 gating check runs: `ci`; ignored nothing)\nrelease-train: no-op dreadnought-foundry/demo bravo \u2014 bravo reads current: nothing under bravo/ has changed since its newest tag\nrelease-train: no-op dreadnought-foundry/demo charlie \u2014 charlie is `auto: false` \u2014 it releases only on a hand dispatch naming it\n",
+  "matrix": [
+    {
+      "surface": "alpha",
+      "sha": "<commit 0>"
+    }
+  ],
+  "exit": 0
+}

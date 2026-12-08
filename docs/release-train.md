@@ -72,6 +72,39 @@ A surface whose releases should appear in Linear names its release pipeline in t
 
 **What's new, before the Linear release** (DRE-5516). Every verified tag first publishes its `whats-new.json` (`scripts/whats_new_release.py`, `standards/whats-new.md`), then writes the Linear release. Its note gains a `## What's new` section above the card bullets, with one `* <Kind> — <title> <body>` bullet per published item. A release with nothing to say leaves the note exactly as before, and a surface with no `linear_pipelines` key gets the file but no note. When the file could not be published, the run says so in one `::warning title=What's new not published::` annotation and one `## What's new not published` block on its summary page. The usual cause is a caller stub that lacks `pull-requests: read`. The Linear release is still written, with no section. Like the Linear write, nothing the collector does can fail the release: if it raises, that is the one `WARNING the after-release step failed` line.
 
+## A sandbox, beside production
+
+**DRE-9831.** A project with a sandbox names it in one top-level key, `sandbox`, beside `linear_pipelines`: the sandbox's roster slug, a key of bureau-pipeline's fleet roster — the map its relay routes on. Absent means the project has no sandbox, and the train behaves exactly as it does without one. The schema check refuses, naming `sandbox`, a value that is not a non-empty string, a slug the roster does not carry, a slug in another organization than the caller's (a sandbox lives in its project's own organization, DRE-9795), and a slug that is the caller itself. agent-bureau's is `"sandbox": "agent-bureau-demo"`.
+
+```json
+{
+  "surfaces": {
+    "<name>": {
+      "...": "..."
+    }
+  },
+  "sandbox": "<roster slug>"
+}
+```
+
+Once per `plan` run the train reads the sandbox's default-branch head and the workflow runs GitHub records on it — three reads at most, the repository, the branch's head commit and `actions/runs?head_sha=`, each through `gh api` with `SANDBOX_GH_TOKEN` as its `GH_TOKEN`, never the caller's token. Only runs whose `event` is `push` count, and a run of the critic's workflow or the train's own stub is skipped. It then prints ONE line, after every surface line:
+
+```
+release-train: sandbox <caller> <sandbox> — <state> at <short sha or none>: <detail>; beside production, never a hold
+```
+
+| State | When | The detail |
+| --- | --- | --- |
+| `red` | any counted run completed with a conclusion that is not green (`neutral`, `skipped`, `success`) | each such workflow and its conclusion |
+| `pending` | none red, and a counted run is not completed yet | each such workflow and its status |
+| `green` | every counted run completed green | how many |
+| `absent` | no counted run on the head | that none has reported |
+| `unknown` | `SANDBOX_GH_TOKEN` is empty, or a read failed | `no sandbox read token — the caller stub passes no BUREAU_APP_ID, or it did not mint`, or the `gh` error — and the run raises one `::warning title=Sandbox not read::` annotation. Never printed as green |
+
+It is a check BESIDE production, never a stage before it. The line changes no surface's decision, no matrix entry, no re-arm and no exit code, and it is never recorded as a deployment. It is printed under the brake and on a dispatch naming one surface too. A run whose triggering CI run did not conclude `success` no-ops in the plan job's own shell before the script runs, so it prints no sandbox line.
+
+The workflow learns which repository to mint the read token for from `release_train.py --repo <owner/name> sandbox-repo`: it writes `repo=<owner/name>` and `name=<name>` to `$GITHUB_OUTPUT` — both empty when the file declares no sandbox or declares one the schema refuses — prints one `release-train: sandbox-repo` line, and exits 0.
+
 ## What the train decides, in order
 
 One rule set, asked twice: once to build the matrix, and once inside each surface's own concurrency lane. `no-op` and `held` conclude the job green — they are the train working; only `refuse` is red.

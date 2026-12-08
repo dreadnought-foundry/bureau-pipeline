@@ -2496,6 +2496,7 @@ def _redispatch_in_place(identifier: str) -> bool:
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
               "a card read has no phase to skip", file=sys.stderr)
+        bureau_read.note_fallback("cards", held.reason)
         found = door_reads.linear_cards([identifier], lops=sys.modules[__name__])
     card = found[0] if found else None
     if not card:
@@ -5216,7 +5217,9 @@ def children_of(identifier: str, *, relations: bool = False,
 
     The four children commands read through here. None of them has a phase
     to skip — each answers a workflow step — so a `linear-hold` reads the
-    copy under one `read-door:` line, as `card_via_door` reads a card."""
+    copy under one `read-door:` line, as `card_via_door` reads a card, and is
+    named in one `read-fallback:` line, `read=children`, before it (DRE-9823).
+    `fresh` is no fallback and prints none."""
     import door_reads
 
     lops = sys.modules[__name__]
@@ -5227,6 +5230,7 @@ def children_of(identifier: str, *, relations: bool = False,
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {identifier}'s children unknown ({held.reason}) — read from "
               "Linear: a children read has no phase to skip", file=sys.stderr)
+        bureau_read.note_fallback("children", held.reason)
         return door_reads.linear_children(identifier, relations=relations, lops=lops)
 
 

@@ -843,6 +843,9 @@ jobs:
       # stage list's needs. A card with no block writes `stage=false` and no
       # hand-off file, and the run goes on exactly as before. A refused block or
       # a hold writes `"staged": false` and its reason into the hand-off file.
+      # `proof_stage.py` takes the sandbox as `--sandbox` (DRE-9835): until
+      # DRE-9836 reads it from its declaration with `proof_stage.py sandbox`,
+      # these steps pass agent-bureau's sandbox, the one they mint for.
       # Every `${{ }}` in env:, none in the script. Never in a shadow.
       - name: Check the proof's staging block
         id: stage_gate
@@ -864,7 +867,7 @@ jobs:
           printf '%s\n%s\n' "$CARD_TITLE" "$CARD_DESCRIPTION" > "$CARD_FILE"
           set -- --card-file "$CARD_FILE" --card "$CARD" --repo "$REPO" \
             --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
-            --out "$RUNNER_TEMP/proof-stage.json"
+            --out "$RUNNER_TEMP/proof-stage.json" --sandbox dreadnought-foundry/agent-bureau-demo
           CHECKED=0
           python3 .bureau-pipeline/scripts/proof_stage.py check "$@" || CHECKED=$?
           if [ "$CHECKED" != 0 ]; then
@@ -924,6 +927,7 @@ jobs:
             --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
             --read-slot "$READ_SLOT" --identity "$STAGING_IDENTITY" \
             --read-identity "$READ_IDENTITY" --grants "$RUNNER_TEMP/proof-stage-grants.json" \
+            --sandbox dreadnought-foundry/agent-bureau-demo \
             --out "$RUNNER_TEMP/proof-stage.json" --github-output "$GITHUB_OUTPUT" || STAGED=$?
           if [ "$STAGED" != 0 ]; then
             echo "::warning::proof-stage: nothing was staged whole — the proof agent reads why from proof-stage.json"
@@ -1835,7 +1839,7 @@ jobs:
           python3 .bureau-pipeline/scripts/proof_stage.py cleanup \
             --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
             --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
-            --out "$RUNNER_TEMP/proof-stage.json" \
+            --sandbox dreadnought-foundry/agent-bureau-demo --out "$RUNNER_TEMP/proof-stage.json" \
             || echo "::warning::proof-stage: the cleanup did not finish — see the proof-stage: lines above"
 
       - name: Read token broker — print the sessions' read lines, and stop

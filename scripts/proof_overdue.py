@@ -698,7 +698,12 @@ class DoorReads(LinearReads):
         try:
             read = self._asked("proof-overdue-board", bureau_read.board,
                                reconcile.DOOR_WORK_LANES + reconcile.QUEUE_LANES, scope="repo")
-        except bureau_read.ReadUnknown:
+        except bureau_read.ReadUnknown as held:
+            # The client names every refusal but a skip; a `linear-hold`
+            # reads the Linear list too — the step has no phase to skip — so
+            # it is named here, before that read (DRE-9823).
+            if held.skip:
+                bureau_read.note_fallback("board", held.reason)
             return super().proofs(slug)
         label = f"repo:{slug}".lower()
         door = [n["identifier"] for n in read.nodes if n.get("identifier")

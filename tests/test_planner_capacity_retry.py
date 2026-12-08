@@ -41,6 +41,7 @@ named for its place on it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -534,3 +535,127 @@ def test_every_capacity_retry_step_carries_its_planner_steps_route(site):
         gate = str(_by_id(step_id).get("if") or "")
         assert f"({route})" in gate, (
             f"{step_id} is not gated on {orig}'s route `{route}`: `{gate}`")
+
+
+# --------------------------------------------------------------------------- #
+# the retry on a planner-sweep arm: --fallback-file (DRE-9856)                 #
+# --------------------------------------------------------------------------- #
+
+# The declared model of the planner sweep, on no rung of the planner's walk —
+# the test's own input, read off the frozen document like every other model
+# here and never spelled as a literal (test_model_fixture's seven-file scan),
+# and not HELPER, so the two roles never share a model. On a sweep arm the
+# `Select model` step's fallback file holds the ladder's own choice; SECOND
+# stands for it here (in the frozen document it is the rung the CEO's Opus
+# answer names).
+SWEEP_MODEL = next(m for group in HOME["groups"] for m in model_fixture.ladder(HOME, group)
+                   if m not in JUDGEMENT and m != HELPER)
+
+
+def _decide(tmp_path, record, model, fallback=None, name="fallback.txt"):
+    """`decide` on `record` for `model`, with `--fallback-file` when
+    `fallback` is not None — the file is written with `fallback` as its text,
+    or not written at all when `fallback` is the `_ABSENT` marker."""
+    out = tmp_path / "decide-out"
+    out.unlink(missing_ok=True)
+    args = ["decide", _write(tmp_path, "x.json", record), "--model", model,
+            "--github-output", out]
+    if fallback is not None:
+        path = tmp_path / name
+        path.unlink(missing_ok=True)
+        if fallback is not _ABSENT:
+            path.write_text(fallback)
+        args += ["--fallback-file", path]
+    proc = _cli(*args)
+    assert proc.returncode == 0, proc.stderr
+    return _outputs(out)
+
+
+_ABSENT = object()
+
+
+def test_a_sweep_model_refused_retries_on_the_fallback_files_model(tmp_path):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL, fallback=SECOND + "\n")
+    assert got["retry"] == "true"
+    assert got["model"] == SECOND
+    # A fresh session at the role's level on that model: `high`, the held
+    # planner's, never the arm's.
+    assert got["effort_arg"] == "--effort high"
+    assert got["because"] == "monthly spend limit"
+
+
+def test_a_sweep_model_refused_with_no_fallback_file_does_not_retry(tmp_path):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL)
+    assert got["retry"] == "false"
+    assert got["model"] == ""
+
+
+@pytest.mark.parametrize("fallback", [_ABSENT, "", "\n", SWEEP_MODEL + "\n"],
+                         ids=["missing", "empty", "blank-line", "the-refused-model"])
+def test_a_sweep_model_with_an_unusable_fallback_file_does_not_retry(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL, fallback=fallback)
+    assert got["retry"] == "false"
+    assert got["model"] == ""
+
+
+def _today(tmp_path, record, model):
+    return _decide(tmp_path, record, model)
+
+
+FILES = [None, _ABSENT, "", f"{TOP}\n", f"{SECOND}\n", f"{LAST}\n", f"{SWEEP_MODEL}\n"]
+FILE_IDS = ["no-flag", "missing", "empty", "names-top", "names-second",
+            "names-last", "names-the-sweep-model"]
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_a_model_on_the_walk_falls_to_its_own_next_rung(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(TOP), TOP, fallback=fallback)
+    assert got == _today(tmp_path, _refusal(TOP), TOP)
+    assert (got["retry"], got["model"]) == ("true", SECOND)
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_the_last_rung_still_has_nowhere_to_fall(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(LAST), LAST, fallback=fallback)
+    assert got == _today(tmp_path, _refusal(LAST), LAST)
+    assert got["retry"] == "false"
+
+
+@pytest.mark.parametrize("payload", [_long_failure(), _turn_cap()],
+                         ids=["long-genuine-failure", "turn-cap"])
+@pytest.mark.parametrize("model", [TOP, SWEEP_MODEL], ids=["on-the-walk", "sweep-model"])
+def test_a_genuine_failure_gets_no_retry_with_a_fallback_file(tmp_path, payload, model):
+    got = _decide(tmp_path, payload, model, fallback=f"{SECOND}\n")
+    assert got["retry"] == "false"
+    assert got["model"] == ""
+
+
+def _default_walk():
+    """The planner's walk under the defaults in the code — what a run with no
+    home selects from — read off them, never written as a literal."""
+    import model_fallback
+
+    defaults = model_fallback.code_defaults()
+    return list(defaults["ladders"][defaults["kinds"][defaults["agents"]["planner"]]])
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_on_the_defaults_in_the_code_the_top_rung_falls_to_the_second(tmp_path, fallback):
+    """With no home, the walk is the code's: its top rung (Claude Opus 5.5
+    today) falls to its second (Claude Fable 5.1), with or without the file."""
+    walk = _default_walk()
+    out = tmp_path / "decide-out"
+    args = [sys.executable, str(SCRIPT), "decide",
+            _write(tmp_path, "x.json", _refusal(walk[0])), "--model", walk[0],
+            "--github-output", str(out)]
+    if fallback is not None:
+        path = tmp_path / "fallback.txt"
+        if fallback is not _ABSENT:
+            path.write_text(fallback)
+        args += ["--fallback-file", str(path)]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("BUREAU_MODEL_HOME_TOKEN", "BUREAU_MODEL_HOME_FILE")}
+    proc = subprocess.run(args, capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stderr
+    got = _outputs(out)
+    assert (got["retry"], got["model"]) == ("true", walk[1])

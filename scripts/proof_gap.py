@@ -281,6 +281,7 @@ def epic_of(identifier: str) -> str | None:
         except bureau_read.ReadUnknown as held:
             print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
                   "a card read has no phase to skip", file=sys.stderr)
+            bureau_read.note_fallback("cards", held.reason)
             nodes = door_reads.linear_cards([identifier], comments=1)
     except linear_ops.LinearError as exc:
         print(f"proof-gap: {identifier}'s epic could not be read: {exc}", file=sys.stderr)

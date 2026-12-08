@@ -137,13 +137,19 @@
       "tag": "effort-level:",
       "printed_by": "scripts/model_fallback.py",
       "constant": "EFFORT_LEVEL_TAG",
-      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|sweep|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written, or `sweep` when the effort sweep set it (DRE-9757)"
+      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|sweep|planner-sweep|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written, `sweep` when the effort sweep set it (DRE-9757), or `planner-sweep` when the planner sweep set it (DRE-9622, DRE-9856)"
     },
     {
       "tag": "effort-sweep:",
       "printed_by": "scripts/model_fallback.py",
       "constant": null,
       "when": "every `model_fallback.py select … --card <DRE-N>` since DRE-9757 while bureau-pipeline's own `config/effort-sweep.json` declares a sweep, inside its window or not: one line on stderr after the `effort-level:` line, built from `effort_sweep.SWEEP_TAG` in `scripts/effort_sweep.py`, `effort-sweep: card=<DRE-N> cohort=<cohort or none> arm=<swept|held|none> level=<level or none> model=<model id> window=<open|closed>` — a card belongs to a cohort and an arm only through its `window=open` lines, and its `window=closed` lines tie the run's cost to the card and nothing else. No declaration, or no `--card`, prints none"
+    },
+    {
+      "tag": "planner-sweep:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": null,
+      "when": "every `model_fallback.py select planner --epic <DRE-N>` since DRE-9856 while bureau-pipeline's own `config/planner-sweep.json` declares a sweep whose window is open, in the `Select model` step of `Agent Plan` runs: one line on stderr after the `effort-level:` line, built from `planner_sweep.TAG` in `scripts/planner_sweep.py`, `planner-sweep: epic=<DRE-N> arm=<held|low|medium|high|xhigh|max> sweep_model=<declared model id> model=<model id chosen> level=<level or none> walk=<the planner walk, rungs joined by commas> window=open`, the same text appended to the selection note as ` · <line>` before the home clause, so it rides the plan route's `🧠 model-attempt: … — planner agent starting.` receipt. Every run on one epic prints the same arm. Outside the window, with no declaration, for any other agent, or with `--card` in place of `--epic`, nothing is printed"
     },
     {
       "tag": "shadow-verdict:",
@@ -176,6 +182,12 @@
       "when": "every run of groom-replay-gate.yml's reach and judge jobs, and of groom-week.yml's week job, since this card"
     },
     {
+      "tag": "release-train:",
+      "printed_by": "scripts/release_train.py",
+      "constant": "TAG",
+      "when": "every run of `release-train.yml`'s plan job, in its `Decide every surface` step's log: one receipt line per surface the run decided, and since DRE-9831, when the caller's `release.json` declares a `sandbox`, one `release-train: sandbox <caller> <sandbox> — <state> at <short sha or none>: <detail>; beside production, never a hold` line after every surface line, `<state>` one of green, red, pending, absent or unknown, under the brake and on a dispatch naming one surface too; a run whose triggering CI run did not conclude success prints only the step's own no-op line, and no sandbox line; and, from the `sandbox-repo` subcommand, one `release-train: sandbox-repo` line naming the sandbox read (or that none is) in the step of the same workflow that mints the sandbox's read token — not in `Decide every surface`"
+    },
+    {
       "tag": "release-deferred:",
       "printed_by": "scripts/release_deferral.py",
       "constant": "TAG",
@@ -203,13 +215,13 @@
       "tag": "name-roster:",
       "printed_by": "scripts/name_roster.py",
       "constant": "TAG",
-      "when": "every `check` run since DRE-8165, one line on stdout: the counts of people and forms when the live roster is read in full, or the read that failed — never a name"
+      "when": "every `check` run since DRE-8165, one line on stdout: the counts of people and forms when the live roster is read in full, or the read that failed — never a name; never printed by the pre-push name guard (DRE-9819), which reads the roster itself and prints only `name-guard:` lines; `check` needs a token that reads the organization's members, which the proof's read identity does not hold — under it, `check` prints `name-roster: unreadable — github members`"
     },
     {
       "tag": "name-guard:",
       "printed_by": "scripts/name_redact.py",
       "constant": "TAG",
-      "when": "every `guard`, `self-test` and `redact` run since DRE-8166: the file, line and kind of a form that remains, the read that failed, or the count of lines read — never a name; `dry` while NAME_GUARD_LIVE is not `true`"
+      "when": "every `guard`, `self-test` and `redact` run since DRE-8166: the file, line and kind of a form that remains, the read that failed, or the count of lines read — never a name; `dry` while NAME_GUARD_LIVE is not `true`; a pre-push guard (DRE-9819) prints `self-test ok — 1 form refused, redacted to <role>` and then one `ok`, `refused` or `dry` line, and a `self-test ok` line means the roster was read in full"
     },
     {
       "tag": "proof-record-pr:",
