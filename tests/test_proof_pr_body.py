@@ -313,10 +313,10 @@ import name_roster  # noqa: E402
 
 OWNER = "acme"
 SYNTH_CEO = {"name": "Synthora Synthbridge", "displayName": "Synthora",
-             "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True}
+             "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True, "app": False}
 SYNTH_CEO_LOGIN = "synthbridge-synth"
 SYNTH_PERSON = {"name": "Synthia Synthwood", "displayName": "synthia",
-                "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": True}
+                "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": True, "app": False}
 SYNTH_PERSON_LOGIN = "synthwood-synth"
 SYNTH_PROFILES = {SYNTH_CEO_LOGIN: SYNTH_CEO["name"], SYNTH_PERSON_LOGIN: SYNTH_PERSON["name"]}
 SYNTH_SECRETS = (SYNTH_CEO["name"], "Synthora", "Synthbridge", SYNTH_CEO["email"], SYNTH_CEO_LOGIN,

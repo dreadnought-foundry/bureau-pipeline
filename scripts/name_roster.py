@@ -9,11 +9,14 @@ nothing else runs it directly.
 THE READS. Linear's `users(includeDisabled: true)`, every page, through
 `linear_ops.gql` with the `LINEAR_API_KEY` the calling workflow holds; the
 non-human users `config/linear-identities.json` declares by `display_name` are
-dropped. Then the caller organization's members (`orgs/<owner>/members`, every
-page) and each member's profile name (`users/<login>`), through `gh api` as the
-`GH_TOKEN` in the environment, plus any extra logins the caller hands over (a
-workflow run's `GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR`). A login ending in
-`[bot]` is never read and never a person.
+dropped. Every account Linear serves with `app: true` (an installed application,
+its own built-in "Linear" account among them) is dropped too, and an `app` that
+is not a boolean makes the roster unreadable. Then the caller organization's
+members (`orgs/<owner>/members`, every page) and each member's profile name
+(`users/<login>`), through `gh api` as the `GH_TOKEN` in the environment, plus
+any extra logins the caller hands over (a workflow run's `GITHUB_ACTOR` and
+`GITHUB_TRIGGERING_ACTOR`). A login ending in `[bot]` is never read and never a
+person.
 
 The pages are walked here rather than by `linear_ops.gql_paged`: that walker
 returns what it has on a cursor that never advances, and a roster that cannot
@@ -88,7 +91,7 @@ GH_TIMEOUT = 60
 USERS_QUERY = """
 query Roster($after: String) {
   users(includeDisabled: true, first: 100, after: $after) {
-    nodes { name displayName email admin active }
+    nodes { name displayName email admin active app }
     pageInfo { hasNextPage endCursor }
   }
 }
@@ -180,6 +183,10 @@ def _linear_users(gql, identities_path) -> list[dict]:
             seen.add(after)
         people = []
         for n in nodes:
+            if not isinstance(n["app"], bool):
+                raise TypeError("app")
+            if n["app"]:
+                continue
             name = " ".join(_words(n["name"]))
             display = " ".join(_words(n.get("displayName")))
             if not name or name.casefold() in drop or display.casefold() in drop:

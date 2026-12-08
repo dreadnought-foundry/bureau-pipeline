@@ -5,7 +5,8 @@ users and the GitHub organization's members — and builds the forms the redacti
 
   A. Every kind of form is built for a synthetic person; the one admin's forms carry `[the CEO]` and everyone
      else's `[a person]`; the non-human Linear users `config/linear-identities.json` declares and a `[bot]` login
-     produce no form.
+     produce no form. Nor does an account Linear serves with `app: true` — its own built-in "Linear" account
+     among them — and an account whose `app` is not a boolean is an unreadable roster (DRE-9802).
   B. No name reaches stdout, stderr, a log record or disk: the roster's `repr` and `str`, the `check` CLI's output
      and every exception message carry counts and read names only, and the module opens no file for writing.
   C. A failed Linear read, a failed members read, a failed profile read, zero people, and zero or two admins each
@@ -45,13 +46,13 @@ OWNER = "synth-org"
 
 #: The admin, as Linear spells them, and their GitHub member.
 CEO = {"name": "Synthora Synthbridge", "displayName": "synthora",
-       "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True}
+       "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True, "app": False}
 CEO_LOGIN = "synthbridge-synth"
 CEO_PROFILE = "Synthora Q Synthbridge"
 
 #: A person who is not the admin, and their GitHub member.
 PERSON = {"name": "Synthia Synthwood", "displayName": "synthia",
-          "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": False}
+          "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": False, "app": False}
 PERSON_LOGIN = "synthwood-synth"
 PERSON_PROFILE = "Synthia Synthwood"
 
@@ -77,7 +78,8 @@ def _non_humans() -> list[dict]:
     """The declared non-human users, read off the config rather than restated."""
     doc = json.loads((ROOT / "config" / "linear-identities.json").read_text(encoding="utf-8"))
     return [{"name": i["display_name"], "displayName": i["display_name"],
-             "email": f"{i['name']}@synthetic.invalid", "admin": False, "active": True}
+             "email": f"{i['name']}@synthetic.invalid", "admin": False, "active": True,
+             "app": False}
             for i in doc["identities"]]
 
 
@@ -215,6 +217,64 @@ def test_non_humans_and_bots_produce_no_form():
         assert not _hits(roster, f"ran as {user['name']} via {user['email']}"), user["name"]
     for bot in (BOT_LOGIN, "synthbot2[bot]", "Synthbot"):
         assert not _hits(roster, f"pushed by {bot} today")
+
+
+#: Linear's built-in account, shaped as Linear served it on 2026-12-08 (DRE-9802): an installed
+#: application, active, neither guest nor admin, whose name is the product's own word.
+BUILTIN_APP = {"name": "Linear", "displayName": "Linear", "email": "synthbuiltin@synthetic.invalid",
+               "admin": False, "active": True, "guest": False, "app": True}
+
+#: A second installed application, inactive, which no identities entry names.
+SECOND_APP = {"name": "Synthapp Synthbuilder", "displayName": "synthapp",
+              "email": "synthapp.synthbuilder@synthetic.invalid", "admin": False, "active": False,
+              "guest": False, "app": True}
+
+
+def test_an_installed_application_is_never_a_person():
+    users = [CEO, BUILTIN_APP, PERSON, SECOND_APP, *_non_humans()]
+    roster = _read(*_world(users=users))
+    for app in (BUILTIN_APP, SECOND_APP):
+        for text in (app["name"], app["displayName"], app["email"], app["name"].split()[-1],
+                     f"{app['displayName']} {app['name'].split()[-1]}"):
+            assert not _hits(roster, f"filed by {text} today"), app["displayName"]
+    # The real people still contribute theirs, and only they are counted.
+    assert _hits(roster, f"filed by {PERSON['name']} today")
+    assert _hits(roster, f"filed by {CEO['name']} today")
+    assert roster.counts["linear"] == 2
+
+
+def test_a_guest_is_a_person():
+    guest = {**PERSON, "guest": True, "active": True}
+    roster = _read(*_world(users=[CEO, guest]))
+    assert _hits(roster, f"filed by {PERSON['name']} today")
+
+
+def test_the_users_query_asks_whether_each_account_is_an_application():
+    nodes = re.search(r"nodes\s*\{([^}]*)\}", name_roster.USERS_QUERY)
+    assert nodes and "app" in nodes.group(1).split()
+    gql, gh = _world()
+    _read(gql, gh)
+    assert all("app" in re.search(r"nodes\s*\{([^}]*)\}", q).group(1).split() for q, _ in gql.calls)
+
+
+@pytest.mark.parametrize("app", ["missing", None, "true", 1, 0, "false"])
+def test_an_account_whose_app_is_not_a_boolean_is_unreadable(app):
+    odd = {k: v for k, v in PERSON.items() if k != "app"}
+    if app != "missing":
+        odd["app"] = app
+    gql, gh = _world(users=[CEO, odd])
+    with pytest.raises(name_roster.RosterUnreadable) as exc:
+        _read(gql, gh)
+    assert str(exc.value) == "linear users"
+
+
+def test_the_products_word_and_its_links_pass_the_guard_unchanged():
+    import name_redact
+    roster = _read(*_world(users=[CEO, PERSON, BUILTIN_APP, *_non_humans()]))
+    text = ("Filed in Linear: https://linear.app/synth-org/issue/DRE-1 — "
+            "the LINEAR board, linear's own words.")
+    assert name_redact.redact(text, roster) == text
+    assert name_redact.findings([("record.md", 1, text)], roster) == []
 
 
 def test_bot_profiles_are_never_read():
