@@ -27,7 +27,10 @@ and `config/operator-do.json`'s `org`:
   row=True)` runs, `text` the child's title and description with fenced code
   taken out, so every name a row uses must be quoted in the card's prose.
   Each refusal is a finding, and so is a block that is not a JSON list of
-  objects.
+  objects, and so is a ```` ```machine-steps ```` opener line an unclosed fence
+  above it swallowed (`SWALLOWED`): a block no reader sees is never "nothing
+  to check". The blocks are read by `plan_artifact.fenced_blocks`, the one
+  fence reader the plan checks share.
 * **a product repository inside `org`** — a block there is one finding,
   `PRODUCT_SHAPE`, naming the child's own repository: nothing applies rows in
   that repository, so the step rides on a `repo:bureau-pipeline` sibling.
@@ -39,7 +42,8 @@ and `config/operator-do.json`'s `org`:
 
 An operator card (`plan_proof_reach.is_operator_card`, PROOF titles excluded)
 inside `org` whose title and description `operator_step_kind.classify` reads
-as one of `ROW_KINDS` is a finding (`OPERATOR_CARD`), followed by
+as one of `row_kinds` — `config/operator-do.json`'s kinds but `script` — is
+a finding (`OPERATOR_CARD`), followed by
 `PRODUCT_SHAPE` when its repository is not in `applied_in`. A `deploy`, a
 `script` or a person's step is not this check's.
 
@@ -56,7 +60,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,7 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import machine_steps  # noqa: E402
 import operator_do_ops  # noqa: E402
 import operator_step_kind  # noqa: E402
-import plan_ceo_steps  # noqa: E402
+import plan_artifact  # noqa: E402
 import plan_critic  # noqa: E402
 import plan_proof_reach  # noqa: E402
 import plan_seam  # noqa: E402
@@ -81,8 +84,9 @@ FINDING_PREFIX = "machine-step:"
 #: What the note line opens with.
 NOTE_PREFIX = "Machine steps:"
 
-#: The operator-card kinds an operation covers, so the step is a row.
-ROW_KINDS = ("variable", "bot-pr", "linear-admin", "workflow")
+#: The operation table's kinds that are never a row: a script reads, and its
+#: card is not this check's.
+NOT_A_ROW = ("script",)
 
 #: The legal shape for a product repository's step — the contract text,
 #: word for word, shared with DRE-9734's refusal of a person's card.
@@ -103,9 +107,11 @@ OUTSIDE_BLOCK = ("a machine-steps block on a {repo} card is applied by nothing �
 NO_REPO = ("a machine-steps block on a card with no repo: label config/repo-map.json "
            "maps — where the step acts is unread")
 
-OUTSIDE = "outside the operation table's org"
+SWALLOWED = ("{n} ```machine-steps opener line(s) sit inside another fenced block — "
+             "an unclosed fence above takes them in as its own text, so no row in "
+             "them is read; close that fence")
 
-_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)")
+OUTSIDE = "outside the operation table's org"
 
 
 def _collapse(text: str) -> str:
@@ -122,35 +128,35 @@ def load_repo_map(path: str | None = None) -> dict:
             if not k.startswith("_") and isinstance(v, str)}
 
 
+def row_kinds(ops: dict) -> tuple:
+    """The operator-card kinds an operation covers, so the step is a row:
+    every kind of the operation table but `NOT_A_ROW`, in its order."""
+    return tuple(k for k in ops["kinds"] if k not in NOT_A_ROW)
+
+
 def load_rules() -> dict:
-    """The three files this check reads, once."""
+    """The four files this check reads, once for the plan."""
+    ops = operator_do_ops.load()
     return {"repo_map": load_repo_map(),
             "applied_in": list(machine_steps.load_config()["applied_in"]),
-            "ops": operator_do_ops.load()}
+            "ops": ops,
+            "row_kinds": row_kinds(ops),
+            "step_kinds": operator_step_kind.load()}
 
 
 # --- one child --------------------------------------------------------------
 
 def blocks(body: str) -> list[str]:
-    """The raw text of every fenced block whose info-string is `machine-steps`.
-    An unclosed fence runs to the end, as Markdown draws it."""
-    out, fence, keep, lines = [], None, False, []
-    for line in (body or "").splitlines():
-        if fence is None:
-            opened = _OPEN.match(line)
-            if opened:
-                fence, keep, lines = opened.group(1), opened.group(2) == INFO, []
-            continue
-        stripped = line.strip()
-        if stripped.startswith(fence) and not stripped.strip(fence[0]):
-            if keep:
-                out.append("\n".join(lines))
-            fence = None
-            continue
-        lines.append(line)
-    if fence is not None and keep:
-        out.append("\n".join(lines))
-    return out
+    """The raw text of every fenced block whose info-string is `machine-steps`."""
+    return plan_artifact.fenced_blocks(body or "", INFO)
+
+
+def swallowed(body: str, found: list[str]) -> int:
+    """How many `machine-steps` opener lines are not the opener of a block
+    `found` holds: each sits inside another fence, read as its text."""
+    openers = sum(1 for line in (body or "").splitlines()
+                  if (plan_artifact.fence_opener(line) or ("", ""))[1] == INFO)
+    return max(0, openers - len(found))
 
 
 def slug_of(record: dict, repo_map: dict) -> str | None:
@@ -176,11 +182,12 @@ def _rows(raw: str) -> tuple:
     return value, ""
 
 
-def _block_findings(record: dict, slug: str, rules: dict) -> list[str]:
+def _block_findings(record: dict, slug: str, rules: dict, found: list[str],
+                    lost: int) -> list[str]:
     ident = record["identifier"]
     text = f"{record.get('title') or ''}\n{record.get('body') or ''}"
-    out = []
-    for raw in blocks(record.get("body") or ""):
+    out = [SWALLOWED.format(n=lost)] if lost else []
+    for raw in found:
         rows, why = _rows(raw)
         if rows is None:
             out.append(NOT_A_LIST.format(why=_collapse(why)))
@@ -193,13 +200,15 @@ def _block_findings(record: dict, slug: str, rules: dict) -> list[str]:
     return out
 
 
-def _operator_kind(record: dict, doc: dict | None = None) -> str | None:
+def _operator_kind(record: dict, rules: dict, doc: dict | None = None) -> str | None:
     """The row kind of an operator card a machine could do, or None."""
     if not plan_proof_reach.is_operator_card(record, doc=doc):
         return None
     cls, kind, _evidence = operator_step_kind.classify(record.get("title") or "",
-                                                       record.get("body") or "")
-    return kind if cls == operator_step_kind.MACHINE and kind in ROW_KINDS else None
+                                                       record.get("body") or "",
+                                                       rules["step_kinds"])
+    return (kind if cls == operator_step_kind.MACHINE and kind in rules["row_kinds"]
+            else None)
 
 
 def read_child(record: dict, rules: dict, doc: dict | None = None) -> tuple:
@@ -207,8 +216,11 @@ def read_child(record: dict, rules: dict, doc: dict | None = None) -> tuple:
     check has nothing to read on, else `checked` or `outside`."""
     if not record.get("identifier") or not plan_critic.shipped_work_is_a_finding(record):
         return None, []
-    has_block = bool(blocks(record.get("body") or ""))
-    kind = _operator_kind(record, doc)
+    body = record.get("body") or ""
+    found_blocks = blocks(body)
+    lost = swallowed(body, found_blocks)
+    has_block = bool(found_blocks) or lost > 0
+    kind = _operator_kind(record, rules, doc)
     if not has_block and kind is None:
         return None, []
     repo_map, org = rules["repo_map"], rules["ops"]["org"]
@@ -228,7 +240,7 @@ def read_child(record: dict, rules: dict, doc: dict | None = None) -> tuple:
         elif shape:
             found.append(shape)
         else:
-            found += _block_findings(record, slug, rules)
+            found += _block_findings(record, slug, rules, found_blocks, lost)
     return "checked", found
 
 
@@ -272,6 +284,31 @@ def note_line(read: list) -> str:
 
 # --- CLI --------------------------------------------------------------------
 
+def _append(path: str | None, lines: list[str], what: str) -> None:
+    """Appended, never written: the seam, the proof reach, the CEO-step and
+    the held-repo checks write the same structural file and the gate reads
+    them all."""
+    if not path or not lines:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            for line in lines:
+                fh.write(line + "\n")
+    except OSError as exc:
+        print(f"plan machine steps: could not append to the {what} {path}: {exc}",
+              file=sys.stderr)
+
+
+def _append_note(path: str | None, note: str, lines: list[str]) -> None:
+    if not path:
+        return
+    try:
+        lead = "\n" if os.path.isfile(path) and os.path.getsize(path) else ""
+    except OSError:
+        lead = ""
+    _append(path, [lead + note] + [f"- {line}" for line in lines], "note file")
+
+
 def _cmd_findings(args) -> int:
     cards = plan_proof_reach._records(plan_seam._stdin_json([]))
     details = plan_proof_reach._records(
@@ -283,8 +320,8 @@ def _cmd_findings(args) -> int:
         print(f"plan machine steps: could not read the plan ({exc!r}) — no finding "
               "is written", file=sys.stderr)
         lines, note = [], f"{NOTE_PREFIX} UNKNOWN — the check could not read the plan ({exc!r})"
-    plan_ceo_steps._append(args.structural_file, lines, "structural file")
-    plan_ceo_steps._append_note(args.note_file, note, lines)
+    _append(args.structural_file, lines, "structural file")
+    _append_note(args.note_file, note, lines)
     print(note)
     for line in lines:
         print(line)

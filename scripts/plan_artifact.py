@@ -45,6 +45,7 @@ import os
 import re
 import sys
 from html.parser import HTMLParser
+from typing import NamedTuple
 
 # --- The seven sections ------------------------------------------------------
 #
@@ -132,10 +133,11 @@ _TRAILING_CLAUSE = re.compile(r"\s+(?:—|–|--|:)\s.*$")
 
 # The fenced blocks the artifact is built from. `kpis` is the machine-readable
 # prediction; `mockup` is live markup rendered into the page.
-_FENCE = re.compile(
-    r"^```(?P<lang>[A-Za-z0-9_-]*)[^\n]*\n(?P<body>.*?)^```\s*$",
-    re.MULTILINE | re.DOTALL,
-)
+# A fence opener, as CommonMark draws one: up to three spaces, then three or
+# more backticks or tildes, then the info string. A backtick fence's info
+# string may not hold a backtick, so the ```` ```kpis ```` span prose uses to
+# NAME a block is a paragraph, never an opener that swallows the real block.
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}(?=[^`]*$)|~{3,})(?P<info>.*)$")
 
 # A markdown image — the screenshot the card says is not a visual model for a
 # screen that does not exist yet.
@@ -297,10 +299,67 @@ def missing_sections(md: str) -> list[str]:
     return [s for s in REQUIRED_SECTIONS if s not in have]
 
 
-def fenced_blocks(md: str, lang: str) -> list[str]:
-    """Every fenced block carrying this info-string, in document order."""
-    return [m.group("body") for m in _FENCE.finditer(md) if m.group("lang").lower() == lang]
+def fence_opener(line: str) -> tuple[str, str] | None:
+    """`(fence, info word lowercased)` when this line opens a fenced block,
+    else None. The info word is the info string's first word, or ""."""
+    opened = _FENCE_OPEN.match(line)
+    if not opened:
+        return None
+    words = opened.group("info").split()
+    return opened.group("fence"), (words[0].lower() if words else "")
 
+
+def _closes(line: str, fence: str) -> bool:
+    """A closing fence: up to three spaces, at least as many of the opener's
+    character, and nothing after but spaces."""
+    if len(line) - len(line.lstrip(" ")) > 3:
+        return False
+    rest = line.strip()
+    return rest.startswith(fence) and not rest.strip(fence[0])
+
+
+class Fence(NamedTuple):
+    """One fenced block: its info word lowercased, its body (each line's
+    newline kept), and the lines of `md.split("\\n")` it spans, opener to
+    closer — the last line when the fence never closes."""
+    lang: str
+    body: str
+    first: int
+    last: int
+
+
+def fences(md: str) -> list[Fence]:
+    """Every fenced block, in document order — the one fence reader the plan
+    checks share. Backtick and tilde fences, up to three spaces of indent, the
+    info string read case-blind, a fence closed only by one of its own
+    character at least as long, and an unclosed fence running to the end, as
+    Markdown draws it."""
+    lines = (md or "").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out: list[Fence] = []
+    fence, lang, first, body = None, "", 0, []
+    for at, line in enumerate(lines):
+        if fence is None:
+            opened = fence_opener(line)
+            if opened:
+                (fence, lang), first, body = opened, at, []
+            continue
+        if _closes(line, fence):
+            out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, at))
+            fence = None
+            continue
+        body.append(line)
+    if fence is not None:
+        out.append(Fence(lang, "".join(f"{b}\n" for b in body), first, len(lines) - 1))
+    return out
+
+
+def fenced_blocks(md: str, lang: str) -> list[str]:
+    """Every fenced block carrying this info-string, in document order, read
+    by `fences`."""
+    want = (lang or "").lower()
+    return [f.body for f in fences(md) if f.lang == want]
 
 
 def kpis(md: str) -> list[dict]:

@@ -235,21 +235,23 @@ def _recommendation(value: str,
 
 
 def _blocks(text: str) -> list:
-    """`[(match, accepted block or None, refusal or None)]` for every
-    `escalation-choices` block, in document order. The fence pattern is the
-    one `parse_choices` reads with, so a block `parse` reads is exactly the
-    block `split` lifts. Empty — and nothing imported — when the text carries
-    no fence at all."""
-    if "```" not in text:
+    """`[(fence, accepted block or None, refusal or None)]` for every
+    `escalation-choices` block, in document order. The fence reader is the
+    one `parse_choices` reads with (`plan_artifact.fences`), so a block
+    `parse` reads is exactly the block `split` lifts. Empty — and nothing
+    imported — when the text carries no fence at all."""
+    if "```" not in text and "~~~" not in text:
         return []
     import plan_artifact
     import planning_escalation
 
     found = []
-    for match in plan_artifact._FENCE.finditer(text):
-        if match.group("lang").lower() != planning_escalation.CHOICES_FENCE:
+    lines = text.split("\n")
+    for match in plan_artifact.fences(text):
+        if match.lang != planning_escalation.CHOICES_FENCE:
             continue
-        data = planning_escalation.parse_choices(match.group(0))
+        data = planning_escalation.parse_choices(
+            "\n".join(lines[match.first:match.last + 1]))
         problem = (planning_escalation.choices_problem(data) if data is not None
                    else "the block is not a JSON object")
         found.append((match, None if problem else data, problem))
@@ -315,9 +317,7 @@ def split(text: str) -> tuple[str, Escalation | None]:
     accepted = _accepted(_blocks(text))
     if accepted:
         match = accepted[0]
-        first = text.count("\n", 0, match.start())
-        last = text.count("\n", 0, match.end() - 1)
-        drop.update(range(first, last + 1))
+        drop.update(range(match.first, match.last + 1))
     kept: list[str] = []
     lifted = False
     for i, line in enumerate(lines):
