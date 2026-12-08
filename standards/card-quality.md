@@ -737,7 +737,9 @@ card is person-marked when it is an operator card — the hold label, the
 labeled `needs-human`; a `PROOF:` card never is. A person-marked card in a plan carries, on a line of its own outside fenced code, one of three declared lines:
 
 - `**Kept act:** <id>`, where `<id>` is one of the `ceo_acts` ids in
-  `config/operator-agent.json` — the acts that stay with a person: AWS access
+  `config/operator-agent.json` — an id outside them is refused, naming it,
+  whatever other declared line the card carries — the acts that stay with a
+  person: AWS access
   (`aws-access`); billing and account settings
   (`billing-and-account-settings`); GitHub organization membership and App
   permissions (`github-org-membership`); creating a GitHub organization
@@ -748,15 +750,23 @@ labeled `needs-human`; a `PROOF:` card never is. A person-marked card in a plan 
 - `**Acts on production:** <what it does in production, and why it cannot be
   staged on the sandbox>` — a deploy, a production data run or a live send
   (DRE-7933 and DRE-8341 are the kind). A step that acts on production stays
-  out of the sandbox rule and with a person, and the plan names it to the CEO
-  as a choice he can veto.
+  out of the sandbox rule and with a person — unless it sets a variable, the
+  next paragraph — and the plan names it to the CEO as a choice he can veto.
+  The check reads that the line is there, not what it says: the line is the
+  planner's word, and the CEO's veto on the plan is what holds it honest.
 
 **A repository variable is never a kept act.** A person-marked card whose title
-or description, outside fenced code, names `gh variable set`, `gh variable
-delete`, or setting, deleting, turning on or turning off a named repository
-variable is refused even when it carries a `**Kept act:**` line — a "set this
-switch" card is that card, and its step is a machine-step row. GitHub secrets
-stay kept. **Where every other step goes.** A step a machine can do after
+or description, outside fenced code, names a variable — any phrase of the
+`variable` kind in `config/operator-step-kinds.json`, the one table every
+reader of a step's kind uses: a repository, organization or environment
+variable, `gh variable set` or `gh variable delete` — is refused whichever of
+the three declared lines it carries — `**Kept act:**`, `**CEO sign-in:**` or
+`**Acts on production:**` — a "set this switch" card is that card, and its
+step is a machine-step row. That holds on production too: pausing the fleet's
+`stable` channel with `CHANNEL_HOLD` is a machine-step row in a plan, and the
+call to pause stays a person's — the CEO makes it by approving the plan that
+carries the row (`standards/engineering.md`, Self-hosting convention). GitHub
+secrets stay kept. **Where every other step goes.** A step a machine can do after
 merge is a machine-step row — "A machine step is never an OPERATOR card
 (DRE-9728)", above. Setup a proof needs on the sandbox repository is a
 `proof-stage` block on the PROOF card, above. A business or spending decision
@@ -764,7 +774,7 @@ is a question to the CEO on the plan, never a card. A kept-act card that
 passes is still named in a `Step that needs the CEO:` paragraph (DRE-7523).
 **The check.** `scripts/plan_ceo_steps.py` reads every open child of the
 epic: each person-marked card with none of the three lines, with a
-`**Kept act:**` id not in `ceo_acts`, or naming a repository variable is one
+`**Kept act:**` id not in `ceo_acts`, or naming a variable is one
 `person-card:` line in the structural file the seam gate reads, so the plan
 goes back at the first critic, and the epic's note carries a `Person cards:`
 line on every plan — `Person cards: none` when no card is refused. It reads no
@@ -775,10 +785,12 @@ exemption inside an epic.
 Every other press — a press outside the sandbox (production, a real
 customer's project, a fleet-wide setting, or a console press under the
 operator's standing permission of 2026-10-07 on a real project), a press on
-the sandbox that is not on the list, such as setting a project's Builders to
-a model (DRE-6638), a press on the sandbox on a PROOF labeled for any other
-repo, or the recording of a removal or decision the CEO has already made —
-goes where the rule for a card for a person, above, sends it. The PROOF
+the sandbox on a PROOF labeled for any other repo, or the recording of a
+removal or decision the CEO has already made — goes where the rule for a card
+for a person, above, sends it. A press on the sandbox that is not on the list,
+such as setting a project's Builders to a model (DRE-6638), is the exception
+the next paragraph handles, because the rule for a card for a person has no
+line for it: no card is filed for the press at all. The PROOF
 criterion is the reading of its result: the value it set, the run that went
 green after it, what the system answers now. The plan critic refuses a PROOF
 criterion that waits on such a press, with `FINDING_PERSON_PRESS`
@@ -792,8 +804,10 @@ cards: an agent-bureau card that adds the press to `SANDBOX_PRESS_MUTATIONS`
 (with the script's `SANDBOX_PRESSES`, which copies it), and a bureau-pipeline
 card that adds it to this list and to `scripts/plan_proof_reach.py`'s
 `SANDBOX_PRESSES`, the constant the epic's reach card, DRE-7779, adds. The
-PROOF is blocked by both. Until then the press goes where the rule for a card
-for a person, above, sends it.
+PROOF is blocked by both. Until both land, no card is filed for the press —
+the rule for a card for a person, above, has no line for a press on the
+sandbox that is not on the list — and once they land the press is the run's
+own `Sandbox press:` step.
 
 Five conditions. The first four are checked on the planner's OUTPUT rather than
 on any document that states the convention — a convention nothing checks is a

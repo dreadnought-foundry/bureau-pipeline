@@ -463,13 +463,15 @@ press the run makes is the cost (adr-planner-brief-incidents.md, DRE-7711).
 Every other step a person takes after merge is placed by the standard's rule
 for a card for a person (DRE-9734), never an operator card in front of the
 PROOF, and the PROOF criterion is the reading of its result. A press outside
-the sandbox, one made under the operator's standing permission of 2026-10-07,
-or a sandbox press not on the list, such as DRE-6638's model setting, is such
-a step, and that rule for a card for a person decides where it goes. What a
-proof needs written on the sandbox repository first is that card's own
-`proof-stage` block, as [`standards/card-quality.md`](../standards/card-quality.md)
-states it (DRE-9733). A plan that wants the run to make a sandbox press not on
-the list adds the two cards the standard names, blocked in front of the PROOF.
+the sandbox, or one made under the operator's standing permission of
+2026-10-07, is such a step, and that rule for a card for a person decides
+where it goes. What a proof needs written on the sandbox repository first is
+that card's own `proof-stage` block, as [`standards/card-quality.md`](../standards/card-quality.md)
+states it (DRE-9733). A sandbox press not on the list, such as DRE-6638's
+model setting, has no line in the rule for a card for a person, so no card is
+filed for the press: the plan adds the two cards the standard names, blocked
+in front of the PROOF, and once they land the press is the run's
+`Sandbox press:` step.
 
 **Never write a waiting row on a person.** A row waits only for an event no
 one on this card has to cause — a release not yet cut, a date, a scheduled run

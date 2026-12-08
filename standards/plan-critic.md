@@ -123,8 +123,10 @@ production (DRE-9734)." The reader is `scripts/plan_ceo_steps.py`, which reads
 every open child of the epic in the same step as the `ceo-step:` check: a
 `needs-human` or operator card, a `PROOF:` card excepted, with none of the
 three declared lines, with a `**Kept act:**` id not in
-`config/operator-agent.json`'s `ceo_acts`, or naming a repository variable is
-one line in the structural file, and the epic's note carries a
+`config/operator-agent.json`'s `ceo_acts` (whatever other declared line the
+card carries), or naming a variable — a phrase of the `variable` kind in
+`config/operator-step-kinds.json`, whichever declared line the card carries —
+is one line in the structural file, and the epic's note carries a
 `Person cards:` line on every plan, `Person cards: none` when none is refused.
 The check has no exemption for the DRE-3075 observation card. The finding, and
 its three reasons:
@@ -132,7 +134,7 @@ its three reasons:
     person-card: {card} (“{title}”) is a card for a person — {why} — write the step where standards/card-quality.md sends it: a machine-step row, a proof-stage block on the PROOF, or a card with a kept act's, the CEO's sign-in's or a production step's declared line (`**Kept act:** <id>`, `**CEO sign-in:** <where>`, `**Acts on production:** <what and why>`); a business decision is a question to the CEO on the plan, never a card.
     it carries none of the three declared lines
     its `**Kept act:**` line names {act}, which is not one of the ceo_acts in config/operator-agent.json ({acts})
-    it sets or deletes a repository variable ({what}), and a repository variable is never a kept act — that step is a machine-step row
+    it names a variable to set or delete ({what}), and a repository variable, like any variable, is never a kept act — that step is a machine-step row
 
 An operator card whose step a machine could do gets this line and
 `scripts/plan_machine_steps.py`'s `machine-step:` line, on purpose: the first

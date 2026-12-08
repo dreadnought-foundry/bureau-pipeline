@@ -46,14 +46,20 @@ of the three `DECLARED` lines:
 
 * `**Kept act:** <id>`, the id one of `config/operator-agent.json`'s
   `ceo_acts`, read through `operator_rules.load_rules` (`kept_act_ids`) —
-  another id is refused, naming it (`UNKNOWN_ACT`);
+  another id is refused, naming it (`UNKNOWN_ACT`), whatever other declared
+  line the card carries;
 * `**CEO sign-in:** <where>`;
-* `**Acts on production:** <what, and why the sandbox cannot stage it>`.
+* `**Acts on production:** <what, and why the sandbox cannot stage it>`. Its
+  text is not checked: it is the planner's word, which the CEO can veto on
+  the plan.
 
-A person-marked card whose title or description, outside fenced code, sets,
-deletes, turns on or turns off a named repository variable (or runs `gh
-variable set` / `gh variable delete`) is refused whatever line it carries
-(`VARIABLE`): a variable is never a kept act. The check reads no reason the
+A person-marked card whose title or description, outside fenced code, names
+a variable — a phrase of the `variable` kind in
+`config/operator-step-kinds.json`, the one table every reader of a step's
+kind uses (`operator_step_kind.kind_evidence`), `gh variable set` and `gh
+variable delete` among them — is refused whichever of the three declared
+lines it carries (`VARIABLE`): a variable is never a kept act, and its step is
+a machine-step row. The check reads no reason the
 card was filed, so the DRE-3075 observation follow-up card has no exemption.
 
 Each refused card is one `person-card:` line (`PERSON_FINDING`) in the same
@@ -83,8 +89,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import dead_run  # noqa: E402
 import operator_rules  # noqa: E402
+import operator_step_kind  # noqa: E402
 import plan_critic  # noqa: E402
 import plan_held_repo  # noqa: E402
 import plan_proof_reach  # noqa: E402
@@ -121,28 +127,17 @@ PERSON_FINDING = ("person-card: {card} (“{title}”) is a card for a person �
 NO_LINE = "it carries none of the three declared lines"
 UNKNOWN_ACT = ("its `**Kept act:**` line names {act}, which is not one of the ceo_acts "
                "in config/operator-agent.json ({acts})")
-VARIABLE = ("it sets or deletes a repository variable ({what}), and a repository "
-            "variable is never a kept act — that step is a machine-step row")
+VARIABLE = ("it names a variable to set or delete ({what}), and a repository "
+            "variable, like any variable, is never a kept act — that step is a "
+            "machine-step row")
+
+#: The kind in `config/operator-step-kinds.json` whose phrases name a variable.
+VARIABLE_KIND = "variable"
 
 _LIST_MARK = r"(?:[-*+]\s+)?"
 _DECLARED_LINE = {
     label: re.compile(rf"^\s*{_LIST_MARK}{re.escape(label)}[ \t]*(\S.*?)\s*$")
     for label in DECLARED}
-_NAME = r"(?:`[A-Za-z_][\w-]*`|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b)"
-_VERB = (r"\b(?:set|sets|setting|unset|unsets|unsetting|delete|deletes|deleted|deleting|"
-         r"(?:turn|turns|turned|turning|switch|switches|switched|switching|flip|flips|"
-         r"flipped|flipping)\s+(?:on|off))\b")
-_REPO_VARIABLE = r"(?:repository|repo)\s+variable"
-#: A repository variable set, deleted or switched, by `gh` or in words, with
-#: its name: verb … `repository variable` NAME, or verb … NAME `repository
-#: variable`, a few words apart at most.
-_VARIABLE_STEP = (
-    re.compile(r"\bgh\s+variable\s+(?:set|delete)\b", re.IGNORECASE),
-    re.compile(rf"{_VERB}(?:\s+(?:the|a|an|its|this))?\s+{_REPO_VARIABLE}\s+{_NAME}",
-               re.IGNORECASE),
-    re.compile(rf"{_VERB}(?:\s+(?:the|a|an|its|this))?\s+{_NAME}\s+{_REPO_VARIABLE}",
-               re.IGNORECASE),
-)
 
 
 def _collapse(text: str) -> str:
@@ -227,13 +222,14 @@ def kept_act_ids(rules: dict | None = None) -> tuple:
 
 
 def person_marked(record: dict, doc: dict | None = None) -> bool:
-    """Open, not a PROOF, and an operator card or labeled `needs-human`."""
+    """Open, not a PROOF, and an operator card or labeled `needs-human` —
+    one condition, since `plan_proof_reach.is_operator_card` already counts
+    the `needs-human` label (`dead_run.HOLD_LABEL`)."""
     if not record.get("identifier") or not plan_critic.shipped_work_is_a_finding(record):
         return False
     if proof_and_demo.is_proof(record.get("title") or ""):
         return False
-    return (dead_run.HOLD_LABEL in plan_proof_reach._labels(record)
-            or plan_proof_reach.is_operator_card(record, doc=doc))
+    return plan_proof_reach.is_operator_card(record, doc=doc)
 
 
 def declared(body: str) -> dict:
@@ -248,14 +244,12 @@ def declared(body: str) -> dict:
     return out
 
 
-def variable_step(title: str, body: str) -> str | None:
-    """The words that set, delete or switch a named repository variable, or None."""
-    text = " ".join(f"{title or ''}\n{operator_rules._outside_fences(body or '')}".split())
-    for pattern in _VARIABLE_STEP:
-        found = pattern.search(text)
-        if found:
-            return found.group(0)
-    return None
+def variable_step(title: str, body: str, rules: tuple | None = None) -> str | None:
+    """The words naming a variable in the title or the description outside
+    fenced code — a phrase of the `variable` kind in
+    `config/operator-step-kinds.json` — or None."""
+    return operator_step_kind.kind_evidence(
+        title, operator_rules._outside_fences(body or ""), VARIABLE_KIND, rules)
 
 
 def _act_id(text: str) -> str:
@@ -276,11 +270,10 @@ def person_refusal(record: dict, acts, doc: dict | None = None) -> str | None:
     lines = declared(body)
     if KEPT_ACT in lines:
         act = _act_id(lines[KEPT_ACT])
-        if act in acts:
-            return None
-        if SIGN_IN not in lines and PRODUCTION not in lines:
+        if act not in acts:
             return UNKNOWN_ACT.format(act=f"`{act}`" if act else "nothing",
                                       acts=", ".join(acts))
+        return None
     if SIGN_IN in lines or PRODUCTION in lines:
         return None
     return NO_LINE

@@ -595,17 +595,19 @@ restated here.
 
 A press outside the sandbox is never a row in the record. A press only a
 person can make — a press outside the sandbox, a console press under the
-operator's standing permission of 2026-10-07, a press on the sandbox that is
-not on the list, or the recording of a removal or decision the CEO has already
-made — is never a row (DRE-7950): the plan wrote it where the rule for a card
-for a person in `standards/card-quality.md` sends it (DRE-9734), as a
-machine-step row, a `proof-stage` block on this card, or a card with a kept
-act's, the CEO's sign-in's or a production step's declared line, and the
-criterion reads its result: the value it set, the run that went green after
-it, what the system answers now. You read that result like any other row, and
-write no escalation file for it. DRE-6638's press (one project's Builders set
-to Sonnet 5.5, on the sandbox project) is such a step: a model setting is not
-on the list.
+operator's standing permission of 2026-10-07, or the recording of a removal
+or decision the CEO has already made — is never a row (DRE-7950): the plan
+wrote it where the rule for a card for a person in
+`standards/card-quality.md` sends it (DRE-9734), as a machine-step row, a
+`proof-stage` block on this card, or a card with a kept act's, the CEO's
+sign-in's or a production step's declared line, and the criterion reads its
+result: the value it set, the run that went green after it, what the system
+answers now. You read that result like any other row, and write no escalation
+file for it. DRE-6638's press (one project's Builders set to Sonnet 5.5, on
+the sandbox project) is a press on the sandbox that is not on the list, which
+the rule for a card for a person has no line for, so no card is filed for the
+press: this card is blocked by the two cards that add it to the list, and once
+they land it is a `Sandbox press:` row you make.
 
 **A card filed before DRE-7944.** An older card may still word a person's
 press as something its proof waits on — the operator's, or the CEO's where

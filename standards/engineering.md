@@ -260,9 +260,11 @@ itself (DRE-2551), only to a commit on `main` carrying a green
 `integration-harness` stamp and only once agent-bureau's mirror tests accept
 it (DRE-6496), and `release-gate.yml` validates every move. The fleet has
 ridden it since DRE-2553 (2026-08-23), so a bad merge here reaches the fleet
-only by passing that proof. What stays a human act is `CHANNEL_HOLD`, the
+only by passing that proof. What stays a human call is `CHANNEL_HOLD`, the
 repository variable that pauses the channel, and the `vN` cut, which nothing
-rides. Which repo is on which ref is computed by agent-bureau's
+rides. When a plan wants the channel paused, the act is a machine-step row
+setting `CHANNEL_HOLD`, never a card for a person, and the call stays the
+CEO's, made by approving that plan (DRE-9734, `standards/card-quality.md`). Which repo is on which ref is computed by agent-bureau's
 `make check-channel-fleet`, never written here (`docs/self-hosting.md`).
 Until DRE-2553 this section named the hand-cut tag as the fleet's gate, and
 that held while the fleet rode it (DRE-2709).
