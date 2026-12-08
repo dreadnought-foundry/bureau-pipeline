@@ -218,6 +218,29 @@ def test_one_epic_alone_reads_its_lane_moves_by_name(monkeypatch, copies, capsys
     assert _fallbacks(capsys.readouterr().err, "lane-history") == []
 
 
+def test_an_epic_linear_returns_no_card_for_is_a_gap_never_an_empty_history(
+        monkeypatch, copies):
+    """`_epic_lane_moves` answers one node per epic asked or raises: an epic
+    Linear returns no card for is left out of the record, its gap named,
+    never given an empty history — which `mid_epic.green_light_from` would
+    read as "no green light" and the epic cap as approved at creation. The
+    other epic's lane moves still arrive, read by name on its own."""
+    linear = _wire(monkeypatch, Linear(*_epics()[:2], history={EPICS[0]: [LINEAR_MOVE]}))
+    named = _spy(monkeypatch, "_epic_lane_moves")
+    with door_at(monkeypatch, *_epics()) as door:
+        door.routes["/lane-history"] = door.unknown("history-unproved")
+        records = reconcile.epic_records(EPICS)
+    assert EPICS[1] not in records
+    gap = reconcile.epic_record_gap(EPICS[1])
+    assert gap != "this pass did not read it" and EPICS[1] in gap, gap
+    assert records[EPICS[0]]["history"]["nodes"] == [
+        {"createdAt": LINEAR_MOVE["createdAt"], "toState": {"name": "In Progress"}}]
+    # The batch asked for both and failed whole; then each epic alone.
+    assert [list(args[0]) for args in named] == [EPICS, [EPICS[0]], [EPICS[1]]]
+    assert set(linear.named()) == set(EPICS)
+    assert copies == []
+
+
 def test_an_epic_the_door_answers_is_read_through_the_door(monkeypatch, copies, capsys):
     linear = _wire(monkeypatch, Linear(*_epics(), history={e: [LINEAR_MOVE] for e in EPICS}))
     named = _spy(monkeypatch, "_epic_lane_moves")
