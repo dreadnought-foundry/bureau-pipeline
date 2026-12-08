@@ -25,7 +25,9 @@ exits 2. Runs are listed from `from − 14` to the census date, today in Pacific
 time, so a fix or critic run made after the after window on a card still in
 review is read too. Runs of a caller of `agent-task.yml` are listed from
 `LOOKBACK_DAYS` earlier still, `from − 28`, so a card first built just before
-the before window opened is seen to have been, and is in no arm.
+the before window opened is seen to have been, and is in no arm. That is the
+horizon: a card whose true first build predates `from − 28` and is rebuilt
+inside a window is placed in an arm as if it were new.
 
 WHAT IS REUSED. Everything about finding and reading runs is
 `effort_sweep_census.py`'s, imported and never restated: callers are found by
@@ -49,8 +51,16 @@ window with `state=off`, and in `after` when it was created in the after
 window with `state=on`. A first run in a window with the other state — a repo
 whose `stable` reached the switch late — is counted in `mismatched` and in no
 arm. A card with no Agent Task run, or whose first one falls outside both
-windows, is in nothing. Finished is `Done`; open is any state but `Done` or
-`Canceled`.
+windows, is in nothing. Finished is `Done`; open is any state but the closed
+lanes `CLOSED_STATES` — `Done`, `Canceled` or `Duplicate`, `epic_cap.py`'s own.
+
+FOLLOW-UP IS NOT EQUAL. Both arms are counted on one census day, so a before
+card has had up to 14 days longer to finish than an after card, and an
+unfinished card counts in `cards` but not in `finished`. The windows are the
+epic's, so the census does not cut finishes off; it names the gap instead:
+each arm line's `days_to_census=<min>..<max>` is the span, over the arm's
+cards, of Pacific days from its first Agent Task run to the census day (`n/a`
+for an empty arm).
 
 EFFORT HELD STEADY is read off the runs. Every counted run — a run of a card
 in either arm, created inside either window — logs an `effort-level:` line.
@@ -67,7 +77,7 @@ OUTPUT, each one line:
     model tokens spent by the census 0
     untrusted-tags-arm: arm=before cards=<n> finished=<n> open=<n>
     pass_rate=<pct> cost_per_finished=$<x.xx> fix_runs_per_finished=<x.xx>
-    cost_unknown=<n>
+    cost_unknown=<n> days_to_census=<min>..<max>
     untrusted-tags-arm: arm=after …
     untrusted-tags-effort: steady=<yes|no> pairs=<n>
     moved=<agent>/<model>:<level>|<level>,… or none
@@ -120,7 +130,10 @@ FIX_WORKFLOW = esc.FIX_WORKFLOW
 #: Each arm and the state its first Agent Task run must carry.
 ARMS = (("before", "off"), ("after", "on"))
 FINISHED = esc.FINISHED
-CANCELED = "Canceled"
+#: The lanes a card has nothing left to do in — `epic_cap.CLOSED_STATES`
+#: (DRE-5918), mirrored rather than imported so the census does not pull in
+#: the cap's Linear modules; a test holds the two equal.
+CLOSED_STATES = (FINISHED, "Canceled", "Duplicate")
 
 load_repos = esc.load_repos
 linear_state = esc.linear_state
@@ -253,6 +266,8 @@ class ArmFigures:
     known: int = 0
     fix_runs: int = 0
     cost_unknown: int = 0
+    #: each card's Pacific days from its first Agent Task run to the census day
+    ages: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -285,8 +300,11 @@ def switch_date(given: str | None) -> date:
             return date.fromisoformat(given)
         except ValueError as err:
             raise CensusError(f"--from {given} is not a YYYY-MM-DD date") from err
+    path = untrusted_tags.TAGS_PATH
+    if not path.is_file():
+        raise CensusError(f"the switch file {path} is absent — give --from YYYY-MM-DD")
     try:
-        declared = untrusted_tags.load()
+        declared = untrusted_tags.load(path)
     except ValueError as err:
         raise CensusError(str(err)) from err
     if declared is None:
@@ -341,7 +359,8 @@ def count(start: str | date, *, gh: str = "gh", repos: list[str] | None = None,
     start = start if isinstance(start, date) else date.fromisoformat(start)
     before, after = windows(start)
     result = Census(start, before, after)
-    runs = _read_runs(gh, repos, start, today_ or effort_sweep.today(), result)
+    census_day = today_ or effort_sweep.today()
+    runs = _read_runs(gh, repos, start, census_day, result)
 
     card_runs: dict[str, list[Run]] = {}
     for run in runs:
@@ -349,6 +368,7 @@ def count(start: str | date, *, gh: str = "gh", repos: list[str] | None = None,
             card_runs.setdefault(card, []).append(run)
 
     members: dict[str, list[str]] = {arm: [] for arm, _ in ARMS}
+    first_day: dict[str, date] = {}
     for card in sorted(card_runs):
         builds = [run for run in card_runs[card] if BUILD_WORKFLOW in run.reusables]
         if not builds:
@@ -359,6 +379,7 @@ def count(start: str | date, *, gh: str = "gh", repos: list[str] | None = None,
             if lo <= first.day <= hi:
                 if first.state_for(card) == want:
                     members[arm].append(card)
+                    first_day[card] = first.day
                 else:
                     result.mismatched += 1
     states = {card: state_of(card) for arm in members for card in members[arm]}
@@ -371,7 +392,8 @@ def count(start: str | date, *, gh: str = "gh", repos: list[str] | None = None,
         figures = ArmFigures(arm, cards=len(members[arm]))
         for card in members[arm]:
             state = states[card]
-            figures.open += state not in (FINISHED, CANCELED)
+            figures.ages.append((census_day - first_day[card]).days)
+            figures.open += state not in CLOSED_STATES
             if state != FINISHED:
                 continue
             figures.finished += 1
@@ -416,7 +438,8 @@ def arm_line(f: ArmFigures) -> str:
             f"pass_rate={esc._pct(f.finished, f.cards)} "
             f"cost_per_finished={esc._money(f.cost, f.known)} "
             f"fix_runs_per_finished={esc._ratio(f.fix_runs, f.finished)} "
-            f"cost_unknown={f.cost_unknown}")
+            f"cost_unknown={f.cost_unknown} "
+            f"days_to_census={f'{min(f.ages)}..{max(f.ages)}' if f.ages else 'n/a'}")
 
 
 def effort_line(c: Census) -> str:

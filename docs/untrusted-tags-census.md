@@ -75,11 +75,14 @@ python3 scripts/untrusted_tags_census.py count --from YYYY-MM-DD --gh /path/to/g
 ```
 
 With no `--from`, the date is read from `config/untrusted-tags.json`. While it is
-`{"from": null}` the census exits 2 and says no date is declared. The runs read are the ones
+`{"from": null}` the census exits 2 and says no date is declared; when the file is missing it exits
+2 and says the file is absent. The runs read are the ones
 created from the before window's first day up to today in Pacific time, so the fix, critic,
 medic, verifier and proof runs on a card still in review when the after window closed are counted
 too. Agent Task runs are read from 14 days earlier still, so a card first built just before the
-before window opened is seen to have been, and is in neither arm. Runs are listed one Pacific day
+before window opened is seen to have been, and is in neither arm. That lookback is the limit:
+Agent Task runs are listed from `from − 28` only, so a card whose true first build predates that
+and is rebuilt inside a window is placed in an arm as if it were new. Runs are listed one Pacific day
 at a time, so expect a few `gh` calls for each repository, caller and day, then one for each run.
 
 The script exits 2 and prints no summary when there is no date, when the switch file is
@@ -92,8 +95,8 @@ Each item is one line, in this order:
 
 ```
 untrusted-tags-census: from <date> · before <first>..<last> · after <first>..<last> · runs read <n> · unresolved <n> · cost unknown <n> · mismatched <n> · model tokens spent by the census 0
-untrusted-tags-arm: arm=before cards=<n> finished=<n> open=<n> pass_rate=<pct> cost_per_finished=$<x.xx> fix_runs_per_finished=<x.xx> cost_unknown=<n>
-untrusted-tags-arm: arm=after cards=<n> finished=<n> open=<n> pass_rate=<pct> cost_per_finished=$<x.xx> fix_runs_per_finished=<x.xx> cost_unknown=<n>
+untrusted-tags-arm: arm=before cards=<n> finished=<n> open=<n> pass_rate=<pct> cost_per_finished=$<x.xx> fix_runs_per_finished=<x.xx> cost_unknown=<n> days_to_census=<min>..<max>
+untrusted-tags-arm: arm=after cards=<n> finished=<n> open=<n> pass_rate=<pct> cost_per_finished=$<x.xx> fix_runs_per_finished=<x.xx> cost_unknown=<n> days_to_census=<min>..<max>
 untrusted-tags-effort: steady=<yes|no> pairs=<n> moved=<agent>/<model>:<level>|<level>,… or none
 untrusted-tags-callers: <owner>/<repo> agent-task.yml=<caller files or none> agent-fix.yml=<…> medic.yml=<…> verify.yml=<…> proof-task.yml=<…> qa-review.yml=<…> shadow=<shadow caller files or none>
 ```
@@ -127,7 +130,8 @@ cost.
 ### The two arm lines
 
 * `cards` is the cards in the arm. `finished` is the ones in `Done`. `open` is the ones in any state
-  other than `Done` or `Canceled`, so `cards − finished − open` is the canceled ones.
+  other than `Done`, `Canceled` or `Duplicate`, so `cards − finished − open` is the canceled and
+  duplicate ones.
 * `pass_rate` is `finished / cards`. That is the epic's build pass rate.
 * `cost_per_finished` is the dollars of every run, all six workflows, on the arm's finished cards
   whose cost is known, divided by those cards. That is the epic's token cost per finished card.
@@ -135,8 +139,16 @@ cost.
   divided by every finished card. It is the quality figure beside the cost.
 * `cost_unknown` counts the arm's finished cards left out of `cost_per_finished` because one of
   their runs' cost is unknown. A card left out is never counted at zero.
+* `days_to_census` is `<min>..<max>`: over the arm's cards, the Pacific days from each card's
+  first Agent Task run to the day you ran the census. It prints `n/a` for an arm with no cards.
 
 A figure with nothing to divide by prints `n/a`.
+
+Both arms are counted on the same day, so the before arm's cards have had longer to finish — at
+`from + 27`, 28 to 41 days against 14 to 27. An unfinished card counts in `cards` but not in
+`finished`, so that alone lifts the before arm's `pass_rate`. Compare the two `days_to_census`
+spans before you read a gap: a `pass_rate` gap no larger than what those extra days could buy is
+not evidence of the tags' effect. Say so beside the figures.
 
 ### The effort line
 
