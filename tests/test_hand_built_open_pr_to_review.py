@@ -357,6 +357,15 @@ def test_a_branch_that_is_not_a_cards_own_branch_moves_nothing(branch):
     s.cmd_comment.assert_not_called()
 
 
+def test_an_onboarding_head_moves_nothing_even_when_its_slug_spells_a_card():
+    """(DRE-9862) `bot/onboard-<slug>` is fix-eligible now, but it is the
+    onboarding run's branch, never a card's own: a slug that happens to read
+    `dre-<n>` must not move that card."""
+    s = _run([_pr(branch=f"bot/onboard-{CARD.lower()}-sandbox")], [_card()])
+    s.cmd_advance.assert_not_called()
+    s.cmd_comment.assert_not_called()
+
+
 # --------------------------------------------------------------------------
 # 7: an unreadable answer is UNKNOWN, never "no pull request" (DRE-2034)
 # --------------------------------------------------------------------------
