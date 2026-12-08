@@ -80,6 +80,10 @@ _OWN_RULES = (
     "The names are the `rules:` block the test writes into a frozen-fixture "
     "tree itself and reads back from that tree's module; no console save "
     "touches it.")
+_SWEEP_DECLARATION = (
+    "The names are the cohorts of config/effort-sweep.json, the effort "
+    "sweep's committed declaration (DRE-9758), which the console reads and "
+    "never writes; the test pins the declaration, not an agent's group.")
 _RECORDED_ON = (
     "The id is the model past reviews were recorded on, a contracted constant "
     "of the code under test (DRE-7304) that names history; a console save "
@@ -110,6 +114,8 @@ ALLOWED: dict[str, str] = {
         _ABSENT,
     "tests/test_dead_run_split_first.py::TestTheOtherClassesStillHold.test_an_api_death_holds_with_main_s_text":
         _OWN_INPUT,
+    "tests/test_effort_sweep_wiring.py::DeclarationTest.test_its_shape_is_the_contracts":
+        _SWEEP_DECLARATION,
     "tests/test_groom_verify_agent.py::test_cost_duration_and_model_come_from_the_execution_file":
         _OWN_INPUT,
     "tests/test_groomer_receipt.py::BudgetAndCutTest.test_both_keys_read_in_the_contracted_order":

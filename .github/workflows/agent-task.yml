@@ -659,13 +659,18 @@ jobs:
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           # Stage 2 #10: the card snapshot this step reads instead of Linear.
           BUREAU_CARD_SNAPSHOT: ${{ runner.temp }}/card-snapshot.json
+          # DRE-9758: the card the effort sweep (config/effort-sweep.json,
+          # docs/effort-sweep.md) decides this run's level on, passed as
+          # `--card`; `select` then prints its `effort-sweep:` line.
+          EFFORT_SWEEP_CARD: ${{ github.event.client_payload.identifier }}
         run: |
           ROLE="${{ steps.gate.outputs.role }}"; [ -n "$ROLE" ] || ROLE=engineer
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select "$ROLE" \
             --repo "$GITHUB_REPOSITORY" \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the effort level the CHOSEN model runs at, declared in
           # config/models.yaml. Empty for every model that declares none, and
