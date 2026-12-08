@@ -1003,11 +1003,11 @@ def _state_history(identifier: str, gql=None) -> list[dict]:
     label, an assignee, an estimate. A `linear-hold` is raised
     (`bureau_read.ReadUnknown`), and Linear is not asked.
 
-    `gql` is the transport the copy reads through, `linear_ops.gql` when None
-    — the hygiene agent passes its own counted, read-only `ctx.linear`
-    (DRE-8862).
+    `gql` is the transport the copy reads through, this module's
+    `linear_ops.gql` when None — the hygiene agent passes its own counted,
+    read-only `ctx.linear` (DRE-8862).
     """
-    lops = None if gql is None else types.SimpleNamespace(gql=gql)
+    lops = linear_ops if gql is None else types.SimpleNamespace(gql=gql)
     served = bureau_read.served()
     nodes = door_reads.lane_history([identifier], first=STATE_HISTORY_FIRST, scope="repo",
                                     lops=lops)
