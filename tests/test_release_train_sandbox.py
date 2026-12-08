@@ -189,13 +189,16 @@ def _run(name, conclusion, status="completed", *, event="push", path=None):
             "head_sha": SANDBOX_SHA}
 
 
-def _sandbox_table(runs, *, fail=None):
+def _sandbox_table(runs, *, fail=None, branch="main"):
     """The three reads GitHub answers for the sandbox: the repository, its
-    default branch's head, and the workflow runs on that head."""
+    default branch's head, and the workflow runs on that head. `branch` is
+    the default branch the repository read reports, and the only branch
+    whose head the table answers for."""
     table = {
-        REPO_PATH: {"full_name": SANDBOX, "default_branch": "main",
+        REPO_PATH: {"full_name": SANDBOX, "default_branch": branch,
                     "private": True},
-        HEAD_PATH: {"sha": SANDBOX_SHA, "commit": {"message": "the head"}},
+        f"repos/{SANDBOX}/commits/{branch}": {
+            "sha": SANDBOX_SHA, "commit": {"message": "the head"}},
         RUNS_PATH: {"total_count": len(runs), "workflow_runs": runs},
     }
     if fail:
@@ -420,6 +423,26 @@ def test_a_failed_read_is_unknown_never_green(
     assert len(warnings) == 1 and stderr in warnings[0]
 
 
+def test_a_multi_line_gh_error_is_still_one_line(tmp_path, monkeypatch, capsys):
+    """`gh` can say several lines on stderr; the sandbox line stays ONE."""
+    repo = _three_surface_repo(tmp_path)
+    sandboxed = _release_json(tmp_path, "sandboxed.json", sandbox=SLUG)
+    _env(monkeypatch, tmp_path)
+    stderr = "gh: Not Found (HTTP 404)\n  more detail\tthan one line"
+    _fake_gh(tmp_path, monkeypatch,
+             _sandbox_table(GREEN_RUNS, fail=(HEAD_PATH, stderr)))
+
+    code, out, _, _ = _plan(repo, sandboxed, monkeypatch, capsys)
+
+    assert code == 0
+    assert _sandbox_lines(out) == [_line(
+        "unknown", "none",
+        f"gh could not read {HEAD_PATH}: gh: Not Found (HTTP 404) more "
+        f"detail than one line")]
+    assert not [l for l in out.splitlines()
+                if l.startswith("  more detail") or l.startswith("more detail")]
+
+
 def test_no_gh_at_all_is_unknown(tmp_path, monkeypatch, capsys):
     """A runner without the CLI is a failed read like any other."""
     repo = _three_surface_repo(tmp_path)
@@ -563,6 +586,32 @@ def test_the_sandbox_reads_carry_the_sandbox_token_and_no_surface_read_does(
     assert _sandbox_lines(out) == [_line(*STATES["green"][1:])]
 
 
+def test_the_head_is_read_on_the_branch_the_sandbox_names(
+        tmp_path, monkeypatch, capsys):
+    """The head read follows the repository read's `default_branch`, never
+    an assumed `main`: a sandbox whose default branch is named otherwise
+    (as `EveryBite/atlas`'s is) is read at that branch's head, or it is a
+    confident line about a commit nobody checked."""
+    repo = _three_surface_repo(tmp_path)
+    sandboxed = _release_json(tmp_path, "sandboxed.json", sandbox=SLUG)
+    _env(monkeypatch, tmp_path)
+    branch = "release/main"
+    table = _sandbox_table(GREEN_RUNS, branch=branch)
+    # `main` answers too, with another head, so a read that assumed `main`
+    # would print a confident line about the wrong commit rather than fail.
+    table[HEAD_PATH] = {"sha": "0" * 40, "commit": {"message": "not the head"}}
+    log = _fake_gh(tmp_path, monkeypatch, table)
+
+    code, out, _, _ = _plan(repo, sandboxed, monkeypatch, capsys)
+
+    assert code == 0
+    sandbox_reads = [_api_path(c) for c in _calls(log)
+                     if _api_path(c).startswith(REPO_PATH)]
+    assert sandbox_reads == [
+        REPO_PATH, f"repos/{SANDBOX}/commits/{branch}", RUNS_PATH]
+    assert _sandbox_lines(out) == [_line(*STATES["green"][1:])]
+
+
 # --------------------------------------------------------------------------
 # 5. The schema: the key is a roster slug in the caller's own organization.
 # --------------------------------------------------------------------------
@@ -607,6 +656,24 @@ def test_a_sandbox_that_is_the_caller_itself_is_refused():
     [problem] = _schema("agent-bureau")
     assert problem.startswith("sandbox:")
     assert "dreadnought-foundry/agent-bureau" in problem and "itself" in problem
+
+
+@pytest.mark.parametrize("slug", ["atlas", "agent-bureau"])
+def test_with_no_repo_the_checks_against_the_caller_are_skipped(slug):
+    """A local `schema` run without `--repo` cannot ask whether the sandbox
+    shares the caller's organization or is the caller, and does not refuse
+    a file for either: `atlas` (another organization) and `agent-bureau`
+    (a caller naming itself) both pass when no caller is named."""
+    assert release_train.check_schema(
+        {"surfaces": _surfaces(), "sandbox": slug}) == []
+
+
+def test_with_no_repo_a_slug_the_roster_does_not_carry_is_still_refused():
+    """The skip is the two caller checks and nothing else."""
+    [problem] = release_train.check_schema(
+        {"surfaces": _surfaces(), "sandbox": "no-such-sandbox"})
+    assert problem.startswith("sandbox:")
+    assert "no-such-sandbox" in problem and "config/repo-map.json" in problem
 
 
 def test_the_roster_is_read_through_fleet_roster(tmp_path, monkeypatch):
@@ -716,7 +783,9 @@ def test_the_document_describes_the_key_the_line_and_the_states():
     assert '"sandbox": "<roster slug>"' in rendered
     assert "release-train: sandbox <caller> <sandbox>" in rendered
     assert release_train.SANDBOX_BESIDE in rendered
-    for state in ("green", "red", "pending", "absent", "unknown"):
+    assert set(release_train.SANDBOX_STATES) == {
+        "green", "red", "pending", "absent", "unknown"}
+    for state in release_train.SANDBOX_STATES:
         assert f"`{state}`" in rendered, state
     assert "SANDBOX_GH_TOKEN" in rendered
     assert "sandbox-repo" in rendered
