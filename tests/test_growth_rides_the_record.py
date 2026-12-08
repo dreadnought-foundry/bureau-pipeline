@@ -89,6 +89,26 @@ def _is_single_epic_read(query: str) -> bool:
     return "$numbers" in q and "history(" not in q and "comments(first: 1)" in q
 
 
+#: The `mid_epic` functions that send `_is_single_epic_read`'s query: the
+#: epic read itself, and the write guard's live re-read of the description
+#: (DRE-6162), which reads the same card through the same copy.
+SINGLE_EPIC_SENDERS = frozenset({"read_epic", "_live_card"})
+
+
+def _sent_by_mid_epic() -> bool:
+    """Is a `SINGLE_EPIC_SENDERS` function of `mid_epic` on the call stack?
+    A one-comment window is the house default for any reader that wants no
+    thread, so `FakeLinear` refuses that query from anyone else rather than
+    count another reader's card read as the epic's."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if (frame.f_code.co_name in SINGLE_EPIC_SENDERS
+                and frame.f_globals.get("__name__") == "mid_epic"):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _record(identifier: str, *, comments: int = 3, uuid: bool = True,
             children=(("DRE-2701", BEFORE),)) -> dict:
     """One epic in `EPIC_RECORD_GQL`'s shape, first comment page included.
@@ -167,6 +187,9 @@ class FakeLinear:
         q = _norm(query)
         wanted = {int(n) for n in v.get("numbers") or ()}
         if _is_single_epic_read(q):
+            assert _sent_by_mid_epic(), (
+                "a one-comment card read from outside mid_epic's epic read: "
+                f"{q[:120]}")
             # A single read of one epic still answers (`unanswered` is the
             # batch's alone).
             return {"issues": {"nodes": [

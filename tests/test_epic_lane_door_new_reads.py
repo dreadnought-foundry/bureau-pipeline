@@ -7,18 +7,21 @@ under DRE-9557`:
 
 * `epic_cap.read_epic` — the epic's own fields through `door_reads.cards`,
   its lane moves through `door_reads.lane_history([epic], first=250)` and its
-  children's lanes through `door_reads.children`. The approval time is the
-  OLDEST entry into In Progress after the newest into Planning, so a history
-  the door says is short (`hasNextPage`) is named `history-incomplete` and
-  read through `door_reads.linear_lane_history`;
+  children's lanes through `door_reads.children`. A history the door says
+  is longer than it served (`hasNextPage`) is kept and said on stderr: the
+  copy's `history(first: 250)` is the newest 250 ENTRIES, so its moves are a
+  subset of the door's and a second read could only lose the approval;
 * `mid_epic.read_epic` — the epic's id, description and lane through
   `door_reads.cards`, its children through `door_reads.children` and its
-  newest 50 lane moves through `door_reads.lane_history`;
+  newest 50 lane moves through `door_reads.lane_history`. The growth record's
+  write guard (DRE-6162) does NOT read through it: it re-reads the
+  description LIVE, through `door_reads.linear_cards`, since a door answer
+  may be two minutes old;
 * `epic_todo_gate.lane_before_todo` — `door_reads.lane_history([card],
   first=50)`, the newest move into the lane;
-* `rereview_watch._state_history` — every lane move, through
-  `door_reads.lane_history([card], first=250)`; a short answer is named
-  `history-incomplete` and read through the copy.
+* `rereview_watch._state_history` — the newest 250 lane moves, through
+  `door_reads.lane_history([card], first=250)`; a longer history is kept and
+  said on stderr, never read again through the copy.
 
 The epic cap's whole-team reads (`epic_cap._paged` and the three queries it
 pages) do not move and are not touched.
@@ -440,23 +443,76 @@ def test_an_unknown_door_read_reads_its_copy_named_once(monkeypatch, linear, cap
     assert f"read={read_name}" in line and f"reason={reason}" in line
 
 
-# ── 4. the short answer: named, and read through the copy ─────────────────
+# ── 4. the long history: the door's newest moves, kept ─────────────────────
 
 
-def test_the_cap_names_a_short_history_and_reads_the_copy(monkeypatch, linear, capsys):
-    """The approval is the OLDEST entry into In Progress after the newest
-    into Planning: a history the door says holds more moves than it served is
-    short of the oldest, so it is named and read through the copy."""
+#: 260 lane moves, newest first: green-lit and approved on 2026-10-06
+#: (`LONG_APPROVED`), after a re-plan on 2026-10-05, and shunted between In
+#: Review and Done 249 times since — the door serves the newest 250.
+LONG_APPROVED = "2026-10-06T00:00:00.000Z"
+LONG_MOVES = (
+    [lane_move(f"2026-11-{1 + i // 10:02d}T{i % 10:02d}:00:00.000Z",
+               "Done" if i % 2 else "In Review",
+               "In Review" if i % 2 else "Done")
+     for i in reversed(range(249))]
+    + [lane_move(LONG_APPROVED, "In Progress", "Green Light"),
+       lane_move("2026-10-05T00:00:00.000Z", "Green Light", "Planning"),
+       lane_move("2026-10-04T00:00:00.000Z", "Planning", "In Progress"),
+       lane_move("2026-10-03T00:00:00.000Z", "In Progress", "Green Light"),
+       lane_move("2026-10-02T00:00:00.000Z", "Green Light", "Planning"),
+       lane_move("2026-10-01T00:00:00.000Z", "Planning", "Intake")]
+)
+
+
+def _long_linear(monkeypatch) -> FamilyLinear:
+    """Linear holding `LONG_MOVES` with a label change between each move, so
+    its newest 250 entries hold only 125 of them."""
+    fake = _family()
+    fake.history[EPIC] = [e for m in LONG_MOVES for e in (
+        entry(m["createdAt"].replace("T0", "T1", 1)),
+        entry(m["createdAt"], m["toState"]["name"], (m["fromState"] or {}).get("name")))]
+    monkeypatch.setattr(linear_ops, "gql", fake.gql)
+    monkeypatch.setattr(linear_ops, "gql_paged", NoLinear().gql_paged)
+    return fake
+
+
+def test_no_history_incomplete_re_read_is_left():
+    """The copy cannot reach further back than the door, so there is no
+    second read to name (the critic's finding on PR #1640)."""
+    assert not hasattr(epic_cap, "HISTORY_INCOMPLETE")
+    assert not hasattr(rereview_watch, "HISTORY_INCOMPLETE")
+
+
+def test_the_cap_keeps_the_doors_newest_moves_of_a_long_history(monkeypatch, capsys):
+    """An epic that made 260 moves: the door serves the newest 250 and says
+    there are more. They hold the approval; the copy's newest 250 ENTRIES
+    hold 125 moves and not it. So the door's answer is kept, Linear is not
+    asked, and the approval is the real one, not the epic's `createdAt`."""
+    linear = _long_linear(monkeypatch)
     with door_at(monkeypatch) as door:
-        door.lane_history = {EPIC: [lane_move("2026-11-01T00:00:00.000Z", "In Progress",
-                                              "Green Light")] * 300}
+        door.lane_history = {EPIC: list(LONG_MOVES)}
         epic = epic_cap.read_epic(EPIC)
-    assert epic == WANT_CAP_EPIC
-    assert epic_cap.approval_time(epic) == APPROVED
-    assert len(linear.history_reads()) == len(linear.sent) == 1
-    assert "history(first: 250)" in linear.history_reads()[0][0]
-    (line,) = fallback_lines(capsys.readouterr().err)
-    assert "read=lane-history" in line and "reason=history-incomplete" in line
+    assert epic_cap.approval_time(epic) == LONG_APPROVED
+    assert not epic_cap.approval_fell_back(epic)
+    assert len(epic["history"]["nodes"]) == 250
+    assert linear.sent == []
+    err = capsys.readouterr().err
+    assert fallback_lines(err) == []
+    assert f"epic-cap: {EPIC} made more lane moves than the 250 read" in err
+
+
+def test_the_watch_keeps_the_doors_newest_moves_of_a_long_history(monkeypatch, capsys):
+    linear = _long_linear(monkeypatch)
+    with door_at(monkeypatch) as door:
+        door.lane_history = {EPIC: list(LONG_MOVES)}
+        moves = rereview_watch._state_history(EPIC)
+    assert moves == [{"at": m["createdAt"], "from": (m["fromState"] or {}).get("name"),
+                      "to": m["toState"]["name"]} for m in LONG_MOVES[:250]]
+    assert rereview_watch.lane_at(moves, "2026-10-06T12:00:00Z", "Done") == "In Progress"
+    assert linear.sent == []
+    err = capsys.readouterr().err
+    assert fallback_lines(err) == []
+    assert f"rereview-missing: {EPIC} made more lane moves than the 250 read" in err
 
 
 def test_the_cap_reads_the_green_light_off_the_door_alone_when_the_history_is_whole(
@@ -468,23 +524,13 @@ def test_the_cap_reads_the_green_light_off_the_door_alone_when_the_history_is_wh
     assert fallback_lines(capsys.readouterr().err) == []
 
 
-def test_the_watch_names_a_short_history_and_reads_the_copy(monkeypatch, linear, capsys):
-    with door_at(monkeypatch) as door:
-        door.lane_history = {EPIC: list(EPIC_MOVES) * 50}
-        moves = rereview_watch._state_history(EPIC)
-    assert moves == WANT_STATE_HISTORY
-    assert len(linear.history_reads()) == len(linear.sent) == 1
-    (line,) = fallback_lines(capsys.readouterr().err)
-    assert "read=lane-history" in line and "reason=history-incomplete" in line
-
-
 def test_a_copy_that_is_short_too_is_said_on_stderr(monkeypatch, linear, capsys):
     monkeypatch.setenv("BUREAU_READ", "off")
     linear.history[EPIC] = _linear_entries(EPIC_MOVES) * 30
     moves = rereview_watch._state_history(EPIC)
     assert len(moves) == 125  # 250 entries, half of them label changes
     err = capsys.readouterr().err
-    assert f"{EPIC}'s history holds more than" in err
+    assert f"{EPIC} made more lane moves than the 125 read" in err
     assert fallback_lines(err) == []
 
 
@@ -592,3 +638,62 @@ def test_the_watch_reads_the_copy_through_the_gql_it_is_handed(monkeypatch, no_l
     assert routing_verdict.lane_moves(EPIC, gql=handed.gql) == WANT_STATE_HISTORY
     assert len(handed.history_reads()) == 2
     assert no_linear.sent == []
+
+
+# ── 7. the growth record's write guard reads Linear live (DRE-6162) ────────
+
+
+GUARDED = "The epic's plan.\n<!-- growth -->\nDRE-100"
+#: The description another writer left in Linear after the door's answer was
+#: taken: one more record line.
+MOVED_ON = GUARDED + "\nDRE-101 (the other writer's)"
+
+
+def _guard_world(description: str) -> dict:
+    return {c["identifier"]: c for c in (
+        card(EPIC, "In Progress", labels=(MINE,), title="[EPIC] The epic", children=True,
+             priority=2, created="2026-09-01T00:00:00.000Z", description=description),
+    )}
+
+
+def _guarded_write(monkeypatch, *, door_has: str, linear_has: str):
+    """`mid_epic._write_unless_moved` for a record built from `door_has`, the
+    door answering `door_has` 119 seconds old — inside
+    `bureau_read.CHILDREN_MAX_AGE` — and Linear holding `linear_has`."""
+    assert 119.0 < bureau_read.CHILDREN_MAX_AGE
+    linear = FamilyLinear(_guard_world(linear_has))
+    linear.archived = {}
+    wrote: list = []
+    monkeypatch.setattr(linear_ops, "gql", linear.gql)
+    monkeypatch.setattr(linear_ops, "gql_paged", NoLinear().gql_paged)
+    monkeypatch.setattr(linear_ops, "set_description",
+                        lambda ident, body: wrote.append((ident, body)))
+    with FakeIssuer() as issuer, FakeDoor(_guard_world(door_has), age=119.0) as door:
+        door.lane_history = {EPIC: []}
+        for key, value in door_env(door_url=door.url, issuer=issuer).items():
+            monkeypatch.setenv(key, value)
+        built = {"description": mid_epic.read_epic(linear_ops, EPIC)["description"],
+                 "merged": "MY OWN BLOCK ONLY"}
+        moved = mid_epic._write_unless_moved(linear_ops, EPIC, built)
+    return moved, wrote, linear
+
+
+def test_the_guard_sees_a_description_the_door_has_not_caught_up_with(monkeypatch):
+    """The door's answer is 119 seconds old and another writer has added a
+    record line since: the guard must say the description moved, hand back
+    Linear's, and write nothing — the DRE-6162 erasure, exactly."""
+    moved, wrote, linear = _guarded_write(monkeypatch, door_has=GUARDED, linear_has=MOVED_ON)
+    assert wrote == []
+    assert moved is not None
+    assert moved["description"] == MOVED_ON
+    assert any("$numbers" in q and "history(" not in q for q, _ in linear.sent)
+
+
+def test_the_guard_writes_when_linear_still_holds_what_the_record_was_built_from(
+        monkeypatch):
+    moved, wrote, linear = _guarded_write(monkeypatch, door_has=GUARDED, linear_has=GUARDED)
+    assert moved is None
+    assert wrote == [(EPIC, "MY OWN BLOCK ONLY")]
+    # The guard's one read is Linear's own card read, live; the record itself
+    # came off the door.
+    assert len(linear.sent) == 1

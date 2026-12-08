@@ -174,14 +174,13 @@ class _Epic:
     # --- reads ------------------------------------------------------------
     def gql(self, query, variables=None):
         # The epic is read through `door_reads`' three Linear copies since
-        # DRE-9557: its card is the one read counted here, and its children
-        # and lane moves are answered off the same record, uncounted.
+        # DRE-9557 — its card, its children and its lane moves — and every
+        # one of them is a request Linear is sent, so every one is counted.
+        self.reads.append(query)
         return linear_copy_adapter.through_copies(
-            self._read, linear_copy_adapter.MID_EPIC,
-            rest=lambda _q, _v=None: {"issue": self.record()})(query, variables)
+            self._read, linear_copy_adapter.MID_EPIC)(query, variables)
 
     def _read(self, query, variables=None):
-        self.reads.append(query)
         return {"issue": self.record()}
 
     def comment_count(self, issue_id):
@@ -375,11 +374,17 @@ class TestTheRecordCanBeHandedIn:
         assert mid_epic.last_green_light(ops, EPIC, issue=ops.record()) == GREEN_LIGHT
         assert ops.reads == []
 
-    def test_without_a_record_both_read_as_they_always_have(self):
+    def test_without_a_record_each_reads_the_epic_once_three_requests_each(self):
+        """Handed no record, the refresh and the green light each read the
+        epic once — and since DRE-9557 one read of the epic is three Linear
+        requests in mode `off`: its card, its children and its lane moves
+        (`door_reads`' copies). Six in all, every one counted."""
         ops = _Epic(steady_description(), seven_then_two())
         mid_epic.refresh_epic_growth(ops, EPIC)
         assert mid_epic.last_green_light(ops, EPIC) == GREEN_LIGHT
-        assert len(ops.reads) == 2
+        kinds = [linear_copy_adapter.copy_kind(q) for q in ops.reads]
+        assert sorted(kinds) == sorted(["cards", "children", "lane-history"] * 2)
+        assert len(ops.reads) == 6
 
     def test_a_first_page_that_is_the_last_is_the_count(self):
         page = {"nodes": [{"id": f"c{n}"} for n in range(40)],

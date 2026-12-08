@@ -74,9 +74,9 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import plan_critic as pc  # noqa: E402
 import planner_allowance  # noqa: E402
-import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import rereview_watch as rw  # noqa: E402
 import review_rerun  # noqa: E402
 
@@ -770,7 +770,7 @@ class TheHistoryRead(unittest.TestCase):
         rows, linear, err = self._history(nodes, more=True)
         self.assertEqual([r["to"] for r in rows], ["Done"])
         self.assertEqual(linear.gql.call_count, 1)
-        self.assertIn(f"{EPIC}'s history holds more than 250 entries", err)
+        self.assertIn(f"{EPIC} made more lane moves than the 1 read", err)
 
 
 class TheReplay(unittest.TestCase):

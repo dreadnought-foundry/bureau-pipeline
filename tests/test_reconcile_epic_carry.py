@@ -38,8 +38,8 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 
 import epic_todo_gate as gate  # noqa: E402
-import ready_lane_writers  # noqa: E402
 import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
+import ready_lane_writers  # noqa: E402
 import reconcile  # noqa: E402
 
 RECONCILE = ROOT / "scripts" / "reconcile.py"

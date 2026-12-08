@@ -542,7 +542,7 @@ class TestOnlyTheCardsStillToBuildCross:
         sweep(board)
         assert board.creates == []
 
-    def test_the_epic_read_alone_carries_each_childs_lane(self, monkeypatch):
+    def test_the_epic_read_carries_each_childs_lane_off_the_children_read(self, monkeypatch):
         """`mid_epic.read_epic` hands each child's identifier, creation time and
         lane, read off `door_reads.children` (DRE-9557)."""
         monkeypatch.setenv("BUREAU_READ", "off")

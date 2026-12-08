@@ -28,8 +28,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import door_reads  # noqa: E402,F401 — bound to the real linear_ops before a fake stands in (DRE-9311)
 import epic_todo_gate  # noqa: E402
-import planning_shape  # noqa: E402
 import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
+import planning_shape  # noqa: E402
 import validate_card  # noqa: E402
 
 CARD = "DRE-999"
