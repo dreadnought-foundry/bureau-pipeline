@@ -531,3 +531,92 @@ def test_every_capacity_retry_step_carries_its_planner_steps_route(site):
         gate = str(_by_id(step_id).get("if") or "")
         assert f"({route})" in gate, (
             f"{step_id} is not gated on {orig}'s route `{route}`: `{gate}`")
+
+
+# --------------------------------------------------------------------------- #
+# the retry on a planner-sweep arm: --fallback-file (DRE-9856)                 #
+# --------------------------------------------------------------------------- #
+
+# The declared model of the planner sweep, on no rung of the planner's walk —
+# the test's own input. On a sweep arm the `Select model` step's fallback file
+# holds the ladder's own choice; SECOND stands for it here (in the frozen
+# document it is the rung the CEO's Opus answer names).
+SWEEP_MODEL = "claude-fable-5-2"
+
+
+def _decide(tmp_path, record, model, fallback=None, name="fallback.txt"):
+    """`decide` on `record` for `model`, with `--fallback-file` when
+    `fallback` is not None — the file is written with `fallback` as its text,
+    or not written at all when `fallback` is the `_ABSENT` marker."""
+    out = tmp_path / "decide-out"
+    out.unlink(missing_ok=True)
+    args = ["decide", _write(tmp_path, "x.json", record), "--model", model,
+            "--github-output", out]
+    if fallback is not None:
+        path = tmp_path / name
+        path.unlink(missing_ok=True)
+        if fallback is not _ABSENT:
+            path.write_text(fallback)
+        args += ["--fallback-file", path]
+    proc = _cli(*args)
+    assert proc.returncode == 0, proc.stderr
+    return _outputs(out)
+
+
+_ABSENT = object()
+
+
+def test_a_sweep_model_refused_retries_on_the_fallback_files_model(tmp_path):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL, fallback=SECOND + "\n")
+    assert got["retry"] == "true"
+    assert got["model"] == SECOND
+    # A fresh session at the role's level on that model: `high`, the held
+    # planner's, never the arm's.
+    assert got["effort_arg"] == "--effort high"
+    assert got["because"] == "monthly spend limit"
+
+
+def test_a_sweep_model_refused_with_no_fallback_file_does_not_retry(tmp_path):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL)
+    assert got["retry"] == "false"
+    assert got["model"] == ""
+
+
+@pytest.mark.parametrize("fallback", [_ABSENT, "", "\n", SWEEP_MODEL + "\n"],
+                         ids=["missing", "empty", "blank-line", "the-refused-model"])
+def test_a_sweep_model_with_an_unusable_fallback_file_does_not_retry(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(SWEEP_MODEL), SWEEP_MODEL, fallback=fallback)
+    assert got["retry"] == "false"
+    assert got["model"] == ""
+
+
+def _today(tmp_path, record, model):
+    return _decide(tmp_path, record, model)
+
+
+FILES = [None, _ABSENT, "", f"{TOP}\n", f"{SECOND}\n", f"{LAST}\n", f"{SWEEP_MODEL}\n"]
+FILE_IDS = ["no-flag", "missing", "empty", "names-top", "names-second",
+            "names-last", "names-the-sweep-model"]
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_a_model_on_the_walk_falls_to_its_own_next_rung(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(TOP), TOP, fallback=fallback)
+    assert got == _today(tmp_path, _refusal(TOP), TOP)
+    assert (got["retry"], got["model"]) == ("true", SECOND)
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_the_last_rung_still_has_nowhere_to_fall(tmp_path, fallback):
+    got = _decide(tmp_path, _refusal(LAST), LAST, fallback=fallback)
+    assert got == _today(tmp_path, _refusal(LAST), LAST)
+    assert got["retry"] == "false"
+
+
+@pytest.mark.parametrize("payload", [_long_failure(), _turn_cap()],
+                         ids=["long-genuine-failure", "turn-cap"])
+@pytest.mark.parametrize("model", [TOP, SWEEP_MODEL], ids=["on-the-walk", "sweep-model"])
+def test_a_genuine_failure_gets_no_retry_with_a_fallback_file(tmp_path, payload, model):
+    got = _decide(tmp_path, payload, model, fallback=f"{SECOND}\n")
+    assert got["retry"] == "false"
+    assert got["model"] == ""
