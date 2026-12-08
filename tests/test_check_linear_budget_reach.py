@@ -159,7 +159,13 @@ _HOUR = {
 
 # What `main` printed for `_HOUR` before DRE-9163, byte for byte — taken from
 # the script as it stood, in this file's first commit — with the two `runs
-# listed` lines DRE-9165 prints after the spend table's TOTAL.
+# listed` lines DRE-9165 prints after the spend table's TOTAL, and the test-run
+# table DRE-9821 prints last: `_HOUR` holds no marked line, so its sentence.
+_TEST_RUN_NONE = (
+    '\n'
+    "test-run reads, last 1h — a build or fix session's own test runs, counted apart from the pipeline's readers\n"
+    'no test-run read line in the window\n'
+)
 _PINNED = (
     'linear budget, last 1h\n'
     'repo                 workflow                          runs   spent  max/run\n'
@@ -203,6 +209,7 @@ _PINNED = (
     'bureau-pipeline      Reconcile / sweep / proof_overdue_sweep.py fleet        10                   1\n'
     'portico              Reconcile / sweep / reconcile.py           fleet         8                   1\n'
     '---------------------------------------------------------------------------------------------------\n'
+    + _TEST_RUN_NONE
 )
 _PINNED_BY_CALLER = (
     'linear budget, last 1h\n'
@@ -247,6 +254,7 @@ _PINNED_BY_CALLER = (
     'bureau-pipeline      Reconcile / sweep / proof_overdue_sweep.py fleet        10                   1\n'
     'portico              Reconcile / sweep / reconcile.py           fleet         8                   1\n'
     '---------------------------------------------------------------------------------------------------\n'
+    + _TEST_RUN_NONE
 )
 
 

@@ -122,8 +122,8 @@ call, and stderr names it and the valid ones. `--workflow <name>`,
 repeatable, fetches the log of only the runs whose `workflowName` is one of
 the names; the others are never fetched. `--deadline <seconds>` reads the
 time since the script started before each repo's listing and each `gh run
-view`; once it reaches the deadline nothing more is read, and the four
-tables print from the runs that were. The spend table's footer then carries
+view`; once it reaches the deadline nothing more is read, and the tables
+print from the runs that were. The spend table's footer then carries
 one more note, `stopped at the deadline (<seconds>s)`, naming per slug how
 many of its listed runs — of the named workflows, with `--workflow` — were
 not read, and the slugs never reached. A slug never reached prints the
@@ -186,6 +186,32 @@ the ones in progress included and before `--workflow` narrows which logs
 are read; a repo whose listing failed, passed the cap or that `--deadline`
 never reached reads `<slug> UNKNOWN`. The second line reads `none` when no
 run listed is in progress.
+
+A fifth table follows the door's (DRE-9821): a build or fix session's own
+test run, counted apart. The session's `BUREAU_READ_LINES_FILE` is still set
+when it runs `pytest`, and `tests/conftest.py` marks that test run, so every
+line it copies to the file ends ` origin=test-run` — one space, then exactly
+that, as the line's last field. A `read-fallback:`, `linear-read:` or
+`linear-door:` line ending ` origin=test-run` is read into
+
+    test-run reads, last <N>h — a build or fix session's own test runs, counted apart from the pipeline's readers
+
+and never into the fallback, direct-read or door-answer tables. Every other
+line ending ` origin=test-run` is dropped: a marked spend line adds nothing
+to the spend table. Above all, a marked `read-door: mode …` line never
+decides a run's door mode: it never makes a run count as read in mode on,
+off or shadow, never adds to the `<n> run(s) read in mode on` count, and
+never puts a repo on the `door off` line — so a test that drives mode `off`
+inside a build session cannot put that session's repo there. Every other
+table prints byte for byte what it prints for the same log with the marked
+lines removed. The table has one row per (repo, reader, tag, read or site,
+reason), sorted by count, then by name, and a TOTAL line: a fallback line
+counts one under its `read` and `reason`; a `linear-read:` line its `count`
+under its `site`, reason `-`; a `linear-door:` line each `<read>/<reason>`
+fallback it names, and its `served` under read `-`, reason `served`. A line
+repeated with the same process is counted once, as in the tables above. With
+no such line in the window it prints `no test-run read line in the window`.
+It names no UNKNOWN repo: the four tables above already name each.
 
 Never writes anything: its only calls are the `gh api` listing above — a
 GET, with no `--method`, no field and no `--input` — and `gh run view
@@ -258,6 +284,11 @@ _DOOR_RE = re.compile(
     _LINE_START + r'linear-door: reader="([^"\n]*)" served=(\d+) fallbacks=(\S+) '
     r"budget=(\S+) process=(\S+)"
 )
+# The mark a build or fix session's own test run ends each copied line with
+# (DRE-9821, `bureau_read.TEST_RUN_SUFFIX`). A marked line is never the
+# pipeline's: the line readers below skip it, and `aggregate_test_runs`
+# counts the read lines among them apart.
+TEST_RUN_SUFFIX = " origin=test-run"
 
 UNKNOWN = "UNKNOWN"
 
@@ -294,11 +325,27 @@ def load_repo_map() -> dict[str, str]:
     return json.loads(REPO_MAP_PATH.read_text())
 
 
+def _is_test_run(line: str) -> bool:
+    return line.rstrip().endswith(TEST_RUN_SUFFIX)
+
+
+def _pipeline_lines(log_text: str) -> list[str]:
+    """The log's lines, less every line a session's test run marked
+    (DRE-9821): what every table but the test-run table reads."""
+    return [line for line in (log_text or "").splitlines() if not _is_test_run(line)]
+
+
+def _test_run_text(log_text: str) -> str:
+    """The lines a session's test run marked, each without its mark."""
+    return "\n".join(line.rstrip()[:-len(TEST_RUN_SUFFIX)]
+                     for line in (log_text or "").splitlines() if _is_test_run(line))
+
+
 def spent_from_log(log_text: str) -> list[int | None]:
     """One entry per budget line in `log_text`: the spend as an int, or None
     for a line whose spend cannot be known (`window rolled`, `unknown`)."""
     out: list[int | None] = []
-    for line in (log_text or "").splitlines():
+    for line in _pipeline_lines(log_text):
         if not _SEEN_RE.match(line):
             continue
         m = _SPENT_RE.match(line)
@@ -334,7 +381,7 @@ def counted_entries(log_text: str) -> list[tuple[str, int | None]] | None:
       `spent N` or, for `window rolled` / `unknown`, an unknown entry.
     """
     markers: list[tuple[str, str]] = []
-    for line in (log_text or "").splitlines():
+    for line in _pipeline_lines(log_text):
         if _CALLS_RE.match(line):
             markers.append(("calls", line))
         elif _SEEN_RE.match(line):
@@ -370,7 +417,7 @@ def run_spend_by_bucket(log_text: str) -> dict[str, list[int | None]]:
         for bucket, spent in counted:
             out_counted.setdefault(bucket, []).append(spent)
         return out_counted
-    lines = (log_text or "").splitlines()
+    lines = _pipeline_lines(log_text)
     totals = [int(m.group(1)) for m in map(_SWEEP_TOTAL_RE.match, lines) if m]
     if totals:
         return {"": totals}
@@ -396,7 +443,7 @@ def run_spend_from_log(log_text: str) -> list[int | None]:
         return [spent for _bucket, spent in counted]
     totals = [
         int(m.group(1))
-        for m in map(_SWEEP_TOTAL_RE.match, (log_text or "").splitlines())
+        for m in map(_SWEEP_TOTAL_RE.match, _pipeline_lines(log_text))
         if m
     ]
     return totals or spent_from_log(log_text)
@@ -477,7 +524,7 @@ def fallbacks_from_log(log_text: str) -> list[tuple[str, str, str]]:
     """One `(reader, read, reason)` per `read-fallback:` line that opens its
     line — an echoed script that merely names the tag is not one (DRE-5201)."""
     out: list[tuple[str, str, str]] = []
-    for line in (log_text or "").splitlines():
+    for line in _pipeline_lines(log_text):
         m = _FALLBACK_RE.match(line.rstrip())
         if m:
             out.append((m.group(1), m.group(2), m.group(3)))
@@ -486,8 +533,9 @@ def fallbacks_from_log(log_text: str) -> list[tuple[str, str, str]]:
 
 def door_modes(log_text: str) -> set[str]:
     """The read-door modes a run's processes printed: none, when no process
-    asked whether the door was on."""
-    return {m.group(1) for m in map(_DOOR_MODE_RE.match, (log_text or "").splitlines())
+    asked whether the door was on. A line a session's test run marked is
+    never one (DRE-9821): it never decides a run's door mode."""
+    return {m.group(1) for m in map(_DOOR_MODE_RE.match, _pipeline_lines(log_text))
             if m}
 
 
@@ -564,7 +612,7 @@ def reads_from_log(log_text: str) -> list[dict]:
     `caller`, `budget`, `count`."""
     out: list[dict] = []
     seen: set[tuple[str, ...]] = set()
-    for line in (log_text or "").splitlines():
+    for line in _pipeline_lines(log_text):
         m = _READ_RE.match(line.rstrip())
         if not m:
             continue
@@ -642,7 +690,7 @@ def doors_from_log(log_text: str) -> list[dict]:
     `fallbacks` (`<read>/<reason>` → count) and `budget`."""
     out: list[dict] = []
     seen: set[str] = set()
-    for line in (log_text or "").splitlines():
+    for line in _pipeline_lines(log_text):
         m = _DOOR_RE.match(line.rstrip())
         if not m:
             continue
@@ -706,6 +754,71 @@ def render_doors(summary: dict, unknown_repos: list[str], *, hours: float = 1) -
     lines.append("-" * len(header))
     if not rows:
         lines.append("no linear-door line in the window")
+    return "\n".join(lines)
+
+
+def aggregate_test_runs(observations) -> dict:
+    """The test-run table (DRE-9821) from the same `(repo, workflow,
+    log_text)` triples the spend table reads: the marked `read-fallback:`,
+    `linear-read:` and `linear-door:` lines, read without their mark by the
+    readers above.
+
+    - `rows`: one per (repo, reader, tag, read or site, reason) with its
+      count, sorted by count, descending, then by name.
+    - `runs`: the runs with at least one such line.
+    """
+    counts: dict[tuple[str, str, str, str, str], int] = {}
+    runs = 0
+    for repo, _workflow, log_text in observations:
+        text = _test_run_text(log_text)
+        found: list[tuple[tuple[str, str, str, str, str], int]] = []
+        for reader, read, reason in fallbacks_from_log(text):
+            found.append(((repo, reader, "read-fallback", read, reason), 1))
+        for r in reads_from_log(text):
+            found.append(((repo, r["reader"], "linear-read", r["site"], "-"), r["count"]))
+        for d in doors_from_log(text):
+            if d["served"]:
+                found.append(((repo, d["reader"], "linear-door", "-", "served"),
+                              d["served"]))
+            for name, n in d["fallbacks"].items():
+                read, _, reason = name.partition("/")
+                found.append(((repo, d["reader"], "linear-door", read, reason or "-"), n))
+        if found:
+            runs += 1
+        for key, n in found:
+            counts[key] = counts.get(key, 0) + n
+    names = ("repo", "reader", "tag", "read", "reason")
+    rows = [dict(zip(names, key), count=n) for key, n in counts.items()]
+    rows.sort(key=lambda r: (-r["count"], *(r[name] for name in names)))
+    return {"rows": rows, "runs": runs}
+
+
+def render_test_runs(summary: dict, *, hours: float = 1) -> str:
+    """The test-run table, as text: one row per (repo, reader, tag, read or
+    site, reason) and a TOTAL line; with nothing to list, a line in words
+    instead of a header. No UNKNOWN rows: the four tables above name each
+    repo the token could not read."""
+    rows = summary["rows"]
+    lines = [f"test-run reads, last {hours:g}h — a build or fix session's own test "
+             "runs, counted apart from the pipeline's readers"]
+    if not rows:
+        lines.append("no test-run read line in the window")
+        return "\n".join(lines)
+    widths = {c: max([len(head)] + [len(r[c]) for r in rows])
+              for c, head in (("reader", "reader"), ("tag", "tag"),
+                              ("read", "read/site"), ("reason", "reason"))}
+
+    def row(repo, reader, tag, read, reason, count) -> str:
+        return (f"{repo:<20} {reader:<{widths['reader']}} {tag:<{widths['tag']}} "
+                f"{read:<{widths['read']}} {reason:<{widths['reason']}} {count:>6}")
+
+    header = row("repo", "reader", "tag", "read/site", "reason", "count")
+    lines += [header, "-" * len(header)]
+    lines += [row(r["repo"], r["reader"], r["tag"], r["read"], r["reason"], r["count"])
+              for r in rows]
+    lines.append("-" * len(header))
+    lines.append(f"{'TOTAL':<20} {sum(r['count'] for r in rows)} test-run read(s) "
+                 f"in {summary['runs']} run(s)")
     return "\n".join(lines)
 
 
@@ -830,10 +943,11 @@ def main(argv: list[str] | None = None) -> int:
     started = _monotonic()
     ap = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
-        epilog="Prints four tables: the spend per (repo, workflow), the reads that "
+        epilog="Prints five tables: the spend per (repo, workflow), the reads that "
                "fell back from the read door, the reads sent to Linear directly per "
-               "reader and site (`linear-read:` lines), and the door's answers per "
-               "reader and bucket (`linear-door:` lines).")
+               "reader and site (`linear-read:` lines), the door's answers per "
+               "reader and bucket (`linear-door:` lines), and a build or fix "
+               "session's own test-run reads (lines ending ` origin=test-run`).")
     ap.add_argument("--hours", type=float, default=1.0,
                     help="how far back to read runs (default 1)")
     ap.add_argument("--by-caller", action="store_true",
@@ -947,6 +1061,8 @@ def main(argv: list[str] | None = None) -> int:
                        unknown_repos, hours=args.hours))
     print()
     print(render_doors(aggregate_doors(observations), unknown_repos, hours=args.hours))
+    print()
+    print(render_test_runs(aggregate_test_runs(observations), hours=args.hours))
     return 0
 
 
