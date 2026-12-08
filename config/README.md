@@ -1178,6 +1178,19 @@ fewer than two arms, and dates that run backwards; a refused declaration
 sweeps nothing and says why in a `::warning::`. `scripts/planner_sweep.py`'s
 docstring says why an in-step fall on a level arm runs at the arm's level.
 
+### Whether the untrusted-text tags were on (DRE-9930)
+
+`select <agent> --card <DRE-N>` prints one more stderr line, always the LAST
+line `select` prints — after `effort-level:`, `effort-sweep:` and
+`planner-sweep:` when those print, and with or without `--effort-file`:
+`untrusted-tags: card=<DRE-N> state=<on|off>`. `state` is
+`untrusted_tags.active()` for the run (`config/untrusted-tags.json`, or
+`UNTRUSTED_TAGS_FORCE`), and the census of epic DRE-9851 reads the line out
+of the job logs. No `--card` prints none. A switch `active()` refuses prints
+one `::warning::model_fallback: no untrusted-tags line — <error>` instead,
+and a checkout with no `scripts/untrusted_tags.py` prints neither. Stdout, the
+files `select` writes and its exit code never depend on the switch.
+
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;
 version 2.1.280 or newer is required`, because the pinned installer predated it.
