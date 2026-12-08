@@ -60,6 +60,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -127,7 +128,8 @@ def seven_then_two():
 class _Epic:
     """The `linear_ops` MODULE for one epic, counting every request.
 
-    `gql` answers `mid_epic._EPIC_QUERY`; `set_description` stores the body the
+    `gql` answers the epic's read (`linear_copy_adapter.MID_EPIC`, the
+    old `mid_epic._EPIC_QUERY`, through `door_reads`' copies); `set_description` stores the body the
     way Linear does (`linear_renders`) so a second read sees what the live
     board would. Notices already posted are counted by `count_comments`, so a
     steady-state epic posts nothing twice.
@@ -171,6 +173,14 @@ class _Epic:
 
     # --- reads ------------------------------------------------------------
     def gql(self, query, variables=None):
+        # The epic is read through `door_reads`' three Linear copies since
+        # DRE-9557: its card is the one read counted here, and its children
+        # and lane moves are answered off the same record, uncounted.
+        return linear_copy_adapter.through_copies(
+            self._read, linear_copy_adapter.MID_EPIC,
+            rest=lambda _q, _v=None: {"issue": self.record()})(query, variables)
+
+    def _read(self, query, variables=None):
         self.reads.append(query)
         return {"issue": self.record()}
 

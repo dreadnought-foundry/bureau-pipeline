@@ -46,6 +46,7 @@ os.environ.setdefault("GH_TOKEN", "x")
 import console_escalation  # noqa: E402
 import epic_growth  # noqa: E402
 import green_light_reply  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -355,6 +356,11 @@ class Board:
         }
 
     def gql(self, query, variables=None):
+        # The epic is read through `door_reads`' Linear copies since DRE-9557.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.MID_EPIC)(query, variables)
+
+    def _legacy(self, query, variables=None):
         assert "children(first: 250)" in query, query
         return {"issue": self.epic_record()}
 
@@ -536,9 +542,16 @@ class TestOnlyTheCardsStillToBuildCross:
         sweep(board)
         assert board.creates == []
 
-    def test_the_epic_read_alone_carries_each_childs_lane(self):
-        query = " ".join(mid_epic._EPIC_QUERY.split())
-        assert "children(first: 250) { nodes { identifier createdAt state { name } } }" in query
+    def test_the_epic_read_alone_carries_each_childs_lane(self, monkeypatch):
+        """`mid_epic.read_epic` hands each child's identifier, creation time and
+        lane, read off `door_reads.children` (DRE-9557)."""
+        monkeypatch.setenv("BUREAU_READ", "off")
+        board = Board(2, 3)
+        board.finish(1)
+        children = mid_epic.read_epic(board, EPIC)["children"]["nodes"]
+        assert {c["identifier"]: (c["createdAt"], c["state"]["name"]) for c in children} == {
+            "DRE-100": (BEFORE, "Done"), "DRE-101": (BEFORE, "Todo"),
+            "DRE-902": (JOINED, "Todo")}
 
     def test_the_report_carries_the_open_count(self):
         board = Board(10, 40)

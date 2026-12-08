@@ -54,6 +54,7 @@ os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import lane_contract  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import reconcile  # noqa: E402
@@ -289,12 +290,24 @@ class TestTheGreenLightIsTheNewest:
     green light outside `history(last: 50)` — the OLDEST fifty — so the gate
     read an older one, and two planned children read as added after it."""
 
-    @pytest.mark.parametrize("query", [reconcile.EPIC_RECORD_GQL, mid_epic._EPIC_QUERY],
-                             ids=["EPIC_RECORD_GQL", "_EPIC_QUERY"])
-    def test_both_reads_select_the_newest_history(self, query):
-        q = " ".join(query.split())
+    def test_the_records_shape_selects_the_newest_history(self):
+        q = " ".join(reconcile.EPIC_RECORD_GQL.split())
         assert "history(first: 50)" in q
         assert "history(last: 50)" not in q
+
+    def test_the_epic_read_asks_for_its_newest_50_lane_moves(self, monkeypatch):
+        """`mid_epic.read_epic` reads its lane moves off `door_reads.lane_history`
+        (DRE-9557), which serves the NEWEST moves, newest first."""
+        import door_reads
+
+        asked = []
+        monkeypatch.setattr(door_reads, "cards", lambda ids, **kw: [{"identifier": ids[0]}])
+        monkeypatch.setattr(door_reads, "children", lambda ident, **kw: [])
+        monkeypatch.setattr(door_reads, "lane_history", lambda ids, **kw: asked.append(
+            (ids, kw["first"], kw["scope"])) or [{"identifier": ids[0], "history": {
+                "pageInfo": {"hasNextPage": True}, "nodes": []}}])
+        mid_epic.read_epic(linear_ops, "DRE-3624")
+        assert asked == [(["DRE-3624"], 50, "repo")]
 
     def test_green_light_from_returns_the_newest_entry_given_last(self):
         history = _dre_3624_history()
@@ -306,7 +319,13 @@ class TestTheGreenLightIsTheNewest:
 
         class _Ops:
             def gql(self, query, variables=None):
-                return {"issue": {"history": {"nodes": _linear_history(query, history)}}}
+                # The epic's card, children and lane moves, read through
+                # `door_reads`' copies since DRE-9557.
+                return linear_copy_adapter.through_copies(
+                    lambda q, v=None: {"issue": {
+                        "identifier": "DRE-3624",
+                        "history": {"nodes": _linear_history(q, history)}}},
+                    linear_copy_adapter.MID_EPIC)(query, variables)
 
         assert mid_epic.last_green_light(_Ops(), "DRE-3624") == newest
         record = {"history": {"nodes": _linear_history(reconcile.EPIC_RECORD_GQL, history)}}
@@ -1138,6 +1157,12 @@ class _FakeOps:
         return self.comments_on(identifier)
 
     def gql(self, query, variables=None):
+        """The epic, read through `door_reads`' Linear copies since DRE-9557,
+        each answered off the epic's one record (`_legacy`)."""
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.MID_EPIC)(query, variables)
+
+    def _legacy(self, query, variables=None):
         """The epic as Linear answers it: body, lane, children, and the history
         the green light is read out of. `green_lit_at=None` is an epic whose
         approval Linear cannot tell us about."""

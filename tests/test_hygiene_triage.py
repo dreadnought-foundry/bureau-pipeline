@@ -142,13 +142,18 @@ class FixtureLinear:
             self.calls.append(VIEWER)
             return {"viewer": {"id": self.viewer} if self.viewer else None}
         if "history" in query:
-            ident = (variables or {}).get("id")
-            self.history_reads.append(ident)
-            nodes = (self.histories or {}).get(ident)
-            if nodes is None:
-                raise AssertionError(f"the fixture holds no lane history for {ident}")
-            return {"issue": {"history": {"nodes": nodes,
-                                          "pageInfo": {"hasNextPage": False}}}}
+            # Read through `door_reads.linear_lane_history` since DRE-9557:
+            # the cards asked by number, each its own node.
+            found = []
+            for number in (variables or {}).get("numbers") or []:
+                ident = f"DRE-{number}"
+                self.history_reads.append(ident)
+                nodes = (self.histories or {}).get(ident)
+                if nodes is None:
+                    raise AssertionError(f"the fixture holds no lane history for {ident}")
+                found.append({"identifier": ident, "history": {
+                    "nodes": nodes, "pageInfo": {"hasNextPage": False}}})
+            return {"issues": {"nodes": found}}
         ident = (variables or {}).get("id")
         self.calls.append(ident)
         if ident not in self.issues:
@@ -535,7 +540,7 @@ class TestAStaleVerdictReturnsToPlanning:
         answers = FixtureLinear(histories=histories(doc))
 
         def failing(query, variables=None):
-            if "history" in query and (variables or {}).get("id") == "DRE-4401":
+            if "history" in query and 4401 in ((variables or {}).get("numbers") or []):
                 raise linear_ops.LinearError("linear error from https://api.linear.app/graphql: HTTP 502")
             return answers(query, variables)
 

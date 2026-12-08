@@ -34,6 +34,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 import epic_cap  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 
 #: The two reads as the module defines them, kept at import — before
 #: `tests/conftest.py` answers them with an empty queue for every test (DRE-5152).
@@ -660,12 +661,41 @@ def test_the_node_selections_are_the_ones_the_queries_carry():
     assert _norm(epic_cap.WAITING_NODE) in _norm(epic_cap.WAITING_QUERY)
 
 
-def test_the_single_issue_read_selects_the_childrens_states():
-    q = _norm(epic_cap.EPIC_QUERY)
-    assert "issue(id: $id)" in q
-    assert "priority createdAt" in q
-    assert "history(last: 250) { nodes { createdAt toState { name } } }" in q
-    assert "children(first: 250) { nodes { state { name } } }" in q
+def test_the_single_epic_read_asks_door_reads_for_the_card_its_moves_and_children(
+        monkeypatch):
+    """`read_epic` sends Linear nothing itself (DRE-9557): the epic through
+    `door_reads.cards`, its 250 newest lane moves through
+    `door_reads.lane_history` and its children through `door_reads.children`,
+    each at repo scope, archived children left out."""
+    import door_reads
+
+    asked = []
+    monkeypatch.setattr(door_reads, "cards", lambda ids, **kw: asked.append(
+        ("cards", ids, kw)) or [{"identifier": "DRE-7", "title": "t", "priority": 2,
+                                 "createdAt": "2026-09-01T00:00:00.000Z",
+                                 "state": {"name": "Green Light"}}])
+    monkeypatch.setattr(door_reads, "lane_history", lambda ids, **kw: asked.append(
+        ("lane_history", ids, kw)) or [{"identifier": "DRE-7", "history": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"createdAt": "2026-09-02T00:00:00.000Z",
+                       "fromState": {"name": "Green Light"},
+                       "toState": {"name": "In Progress"}}]}}])
+    monkeypatch.setattr(door_reads, "children", lambda ident, **kw: asked.append(
+        ("children", ident, kw)) or [{"identifier": "DRE-8", "state": {"name": "Done"}}])
+    epic = epic_cap.read_epic("DRE-7")
+    assert asked == [
+        ("cards", ["DRE-7"], {"max_age": epic_cap.EPIC_MAX_AGE, "comments": 1}),
+        ("lane_history", ["DRE-7"], {"max_age": epic_cap.EPIC_MAX_AGE, "first": 250,
+                                     "scope": "repo"}),
+        ("children", "DRE-7", {"max_age": epic_cap.EPIC_MAX_AGE, "scope": "repo",
+                               "include_archived": False}),
+    ]
+    assert epic == {"identifier": "DRE-7", "title": "t", "priority": 2,
+                    "createdAt": "2026-09-01T00:00:00.000Z",
+                    "state": {"name": "Green Light"},
+                    "history": {"nodes": [{"createdAt": "2026-09-02T00:00:00.000Z",
+                                           "toState": {"name": "In Progress"}}]},
+                    "children": {"nodes": [{"state": {"name": "Done"}}]}}
 
 
 # --------------------------------------------------------------------------
@@ -720,7 +750,10 @@ class FakeLinear:
 def board(monkeypatch):
     def install(**kw):
         fake = FakeLinear(**kw)
-        monkeypatch.setattr(linear_ops, "gql", fake.gql)
+        # The asked epic is read through `door_reads`' copies since DRE-9557.
+        monkeypatch.setattr(linear_ops, "gql",
+                            linear_copy_adapter.through_copies(fake.gql,
+                                                               linear_copy_adapter.EPIC_CAP))
         return fake
     return install
 
@@ -797,8 +830,10 @@ def test_decide_prints_start_and_exits_0(board, capsys):
     out, err = capsys.readouterr()
     assert out == "start\n"
     assert "rule 4" in err
+    # The asked epic alone: its card, its lane moves and its children, each a
+    # read of `door_reads`' Linear copy since DRE-9557.
     epic_reads = [v for q, v in fake.queries if fake.kind(q) == "epic"]
-    assert epic_reads == [{"id": "DRE-900"}]
+    assert epic_reads == [{"id": "DRE-900"}] * 3
 
 
 def test_decide_prints_queue_and_writes_the_receipt(board, capsys, tmp_path):
