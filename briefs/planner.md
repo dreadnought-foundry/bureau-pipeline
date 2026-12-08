@@ -575,6 +575,33 @@ from his own session`. Any other step he takes goes in the same question.
 Only the plan's own repo is read for holds, so when you file a card in another
 repo you know is held, name its hold the same way.
 
+## A machine step is a row, never an operator card (DRE-9728)
+
+When the work owes a step after merge that an operation in
+`config/operator-do.json` covers — a repository variable set, a bot pull
+request, a Linear admin act, a workflow dispatched — write it as a
+```` ```machine-steps ```` block in the description of the card whose pull
+request carries it. The block is a JSON list of plans in
+`scripts/operator_do_ops.py`'s shape, without `card`: read the operations
+there, never from this brief. Every variable, branch or repository a row
+names must also be quoted in the card's prose, outside the block. Where the
+block goes depends on the repository the step acts on:
+
+- **A repository in `applied_in`** (`config/machine-steps.json`): on the
+  card itself.
+- **Any other `dreadnought-foundry/` repository**: on a
+  `repo:bureau-pipeline` card blocked by the product card, whose prose
+  quotes the product repository's `owner/name`. Its pull request carries
+  only the rows file.
+- **A repository outside `dreadnought-foundry/`**: no operation reaches it.
+  File no card; name the repository and the step in a
+  `Step that needs the CEO:` paragraph of the plan.
+
+An OPERATOR card for a step a machine could do waits in Hand-work, where
+nothing runs it, and `scripts/plan_machine_steps.py` sends the plan back at
+the first critic, as it does a row no operation covers. A step no operation
+covers yet means a card that adds the operation, never a card for a person.
+
 ## The initiative's context and its approved designs (DRE-8304)
 The CEO describes an initiative in the console. The console writes his notes
 to the Linear initiative as one section headed exactly
