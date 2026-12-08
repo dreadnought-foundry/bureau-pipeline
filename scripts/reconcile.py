@@ -2552,7 +2552,10 @@ def _door_busy_threads(cards: list[dict]) -> None:
     Linear by name, through `_busy_threads`, and cached for the pass too
     (DRE-9917): the console cannot mark every thread whole, by its own
     design, and the readers in a pass need whole threads, so that answer is
-    no fallback and prints no `read-fallback:` line. Any other UNKNOWN
+    no fallback and prints no `read-fallback:` line. A `thread-incomplete`
+    whose detail names none of the cards asked (`bureau_read.cards` always
+    names them, so only a detail that cannot be parsed) reads every busy
+    card's thread that way. Any other UNKNOWN
     leaves every one to its reader, read as today when a reader asks. A
     `linear-hold` here skips nothing — the board read it completes already
     served — and the threads are Linear's, as they were; it is kept in
@@ -2564,7 +2567,7 @@ def _door_busy_threads(cards: list[dict]) -> None:
         if not ask or not bureau_read.enabled():
             return
         try:
-            read = _door_asked("busy-threads", _door_or_kept, "cards", bureau_read.cards,
+            read = _door_asked("busy-threads", door_reads._or_kept, "cards",
                                THREAD_INCOMPLETE, ask, comments="all", relations=False)
         except bureau_read.ReadUnknown as e:
             if e.skip:
@@ -7867,35 +7870,6 @@ HISTORY_UNPROVED = "history-unproved"
 THREAD_INCOMPLETE = "thread-incomplete"
 
 
-def _door_or_kept(read: str, ask, kept: str, *args, **kwargs):
-    """`ask(*args, **kwargs)` — one `bureau_read` read — where the door's
-    `kept` answer is read by name, so it is no fallback (DRE-9917).
-
-    The client names every UNKNOWN that is not a skip in one `read-fallback:`
-    line, in the wrapper round each read (`bureau_read._falls_back`). The read
-    is asked here past that wrapper (`ask.__wrapped__`), so a `kept` answer
-    is raised to the caller unnamed, and so is a skip, as the client raises
-    it. Every other UNKNOWN goes through that same wrapper, `read` its read,
-    exactly as if it had answered there: named once, and a `stale` answer to
-    a read the client asks again (`bureau_read.ASK_AGAIN_READS`) asked once
-    more first."""
-    try:
-        return ask.__wrapped__(*args, **kwargs)
-    except bureau_read.ReadUnknown as e:
-        if e.skip or e.reason == kept:
-            raise
-        first = e
-    answered: list[bool] = []
-
-    def again(*a, **kw):
-        if not answered:
-            answered.append(True)
-            raise first  # the answer in hand, named by the client's wrapper
-        return ask.__wrapped__(*a, **kw)
-
-    return bureau_read._falls_back(read)(again)(*args, **kwargs)
-
-
 def _epic_lane_history(identifiers: list[str]) -> list[dict]:
     """The epic record's lane moves for `identifiers`, one node per epic in
     the order asked (`bureau_read.LANE_HISTORY_FIELDS`), through the door
@@ -7918,9 +7892,9 @@ def _epic_lane_history(identifiers: list[str]) -> list[dict]:
                                  scope="repo", lops=linear_ops)
     wanted = door_reads._history_args(identifiers, EPIC_RECORD_HISTORY)
     try:
-        return _door_or_kept("lane-history", bureau_read.lane_history, HISTORY_UNPROVED,
-                             wanted, max_age=EPIC_RECORD_MAX_AGE,
-                             first=EPIC_RECORD_HISTORY, scope="repo").nodes
+        return door_reads._or_kept("lane-history", HISTORY_UNPROVED,
+                                   wanted, max_age=EPIC_RECORD_MAX_AGE,
+                                   first=EPIC_RECORD_HISTORY, scope="repo").nodes
     except bureau_read.ReadUnknown as e:
         if e.skip:
             _door_hold.append(e.reason)

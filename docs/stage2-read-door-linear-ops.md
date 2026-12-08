@@ -447,9 +447,10 @@ for the epic record is read by `reconcile._epic_lane_moves`; busy threads it
 answers `thread-incomplete` for are read whole by `reconcile._busy_threads`
 and cached for the pass; and on a `pull_request` run the conflict sweep's park
 check reads any card but the head branch's own through
-`reconcile._pull_request_card`, without asking the door. Each asks the door
-past the client's naming wrapper (`reconcile._door_or_kept`), so only that one
-answer goes unnamed; every other answer is named exactly as below.
+`reconcile._pull_request_card`, without asking the door. The first two ask
+the door past the client's naming wrapper (`door_reads._or_kept`), so only
+that one answer goes unnamed; the park check asks the door nothing for another
+card, so it has nothing to name. Every other answer is named exactly as below.
 
 `bureau_read.cards` prints the `read-fallback:` line for a refusal or an
 UNKNOWN (`thread-incomplete`, `stale`, `not-found`, `no-token`,
