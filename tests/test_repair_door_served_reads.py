@@ -16,10 +16,12 @@ Red-Main Repair's `Report` step hands `repair_card.py close-superseded`, and
 no other command, the door's settings under `DOOR_*` names, the way
 groomer.yml's `Groom` step hands `targets` its own.
 
-Four rows DRE-9306 sorted do not move: `operator_agent_apply.blockers`,
-`operator_do.read_card`, `operator_agent_apply._linear_card` and
-`repair_card.repair_cards`. A fifth, `merge_sweep_gate.decide`, moved onto
-the door's children read under DRE-9558, which removed its row.
+Two rows DRE-9306 sorted do not move: `operator_agent_apply._linear_card`
+and `repair_card.repair_cards`. A third, `merge_sweep_gate.decide`, moved
+onto the door's children read under DRE-9558, which removed its row, and
+two more, `operator_agent_apply.blockers` and `operator_do.read_card`, went
+with their functions under DRE-9730, whose only runner was the Operator
+Agent's deleted workflow.
 
 The door and the issuer are `tests/bureau_read_fakes.py`, on 127.0.0.1. The
 copies are a recorder answering from the same cards, and Linear's own
@@ -67,11 +69,11 @@ STEP_MAX_AGE = 300
 MOVED = ("alarm-repair.yml#repair/Assemble the alarm's context", "alarm_repair.read_card",
          "triage_repair._lineage", "hold._read_card", "medic_retry.card_facts",
          "repair_card.read_card")
-#: The rows DRE-9306 sorted as staying: four kept. A fifth,
+#: The rows DRE-9306 sorted as staying: two kept. A third,
 #: `merge_sweep_gate.decide`, moved onto the door's children read under
-#: DRE-9558, which removed it.
-STAYING = ("operator_agent_apply.blockers", "operator_do.read_card",
-           "operator_agent_apply._linear_card", "repair_card.repair_cards")
+#: DRE-9558, which removed it; `operator_agent_apply.blockers` and
+#: `operator_do.read_card` went with their functions under DRE-9730.
+STAYING = ("operator_agent_apply._linear_card", "repair_card.repair_cards")
 
 ALARM, PARENT = "DRE-41", "DRE-40"
 
@@ -313,15 +315,18 @@ def test_none_of_the_six_sends_linear_a_read_and_their_rows_are_gone():
     assert not [c for c, row in rows.items() if "under DRE-9312" in row["reason"]]
 
 
-def test_the_four_rows_that_do_not_move_here_stand_as_dre_9306_sorted_them():
+def test_the_two_rows_that_do_not_move_here_stand_as_dre_9306_sorted_them():
     sites = clr.scan(ROOT)
     rows = _rows()
     for caller in STAYING:
         assert caller in sites, caller
         assert caller in rows, caller
-    # Moved onto the door's children read under DRE-9558, which removed it.
-    assert "merge_sweep_gate.decide" not in sites
-    assert "merge_sweep_gate.decide" not in rows
+    # Moved onto the door's children read under DRE-9558, which removed it;
+    # the Operator Agent's two went with their functions under DRE-9730.
+    for gone in ("merge_sweep_gate.decide", "operator_agent_apply.blockers",
+                 "operator_do.read_card"):
+        assert gone not in sites, gone
+        assert gone not in rows, gone
     for caller in STAYING:
         assert rows[caller]["class"] == "kept", caller
         assert rows[caller]["card"] == "DRE-9306", caller

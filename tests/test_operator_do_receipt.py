@@ -2,15 +2,12 @@
 
 `scripts/operator_decide.py` composes the three comments a `do` card can get —
 the claim posted before any command runs, the receipt posted after, and the
-close-failure line — and reads each back with `do_ending_from_receipt`.
-`scripts/operator_agent.py`'s `select` reads the newest one on the next pass:
-a claim with no receipt after it, a `failed:` or `close: none named` receipt
-and a close-failure line are `spent`; a `close:` receipt is `close-only` until
-the relay's lane guard returns it, then `guard-returned`; a `continues:`
-receipt is `spent` before its time and `continue` at or after it.
-
-The board is the stub `tests/test_operator_agent.py` builds. Every card here
-is synthetic.
+close-failure line — and reads each back with `do_ending_from_receipt`. The
+Machine Steps receipt is the same lines under its own head
+(`machine_steps.py`), and `operator_agent_apply.py do-close` reads a standing
+receipt back. `operator_agent.py`'s `select`, which read the newest one on
+each pass, went with the Operator Agent's model path (DRE-9730), and its tests
+with it. Every card here is synthetic.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_operator_do_receipt.py -v
 """
@@ -27,11 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import operator_agent  # noqa: E402
 import operator_decide  # noqa: E402
-from test_operator_agent import (  # noqa: E402
-    Board, _by_card, _decide, _fp, _record, _select, _tag_lines,
-)
 
 #: 2026-11-02 17:05 UTC is 09:05 PT.
 NOW = datetime(2026, 11, 2, 17, 5, tzinfo=UTC)
@@ -44,6 +37,10 @@ BRANCH = "gh api repos/dreadnought-foundry/agent-bureau/git/refs -f ref=refs/hea
 PR_OPEN = "gh pr create --repo dreadnought-foundry/agent-bureau --head x --title t"
 VARIABLE = "gh variable delete OLD_FLAG --repo dreadnought-foundry/agent-bureau"
 COMMANDS = (BRANCH, PR_OPEN, VARIABLE)
+
+def _record(body, pipeline=False, at=RECEIPT_AT):
+    return {"body": body, "authored_by_pipeline": pipeline, "created_at": at}
+
 
 CLAIM_LAST = ("if no do receipt follows this, the pass died while running: the commands "
               "above may have run in part, and nothing runs them again")
@@ -341,21 +338,18 @@ def test_no_line_of_any_of_the_three_opens_a_record(record):
             assert not line.lstrip().startswith(("Outcome:", "Released as")), line
 
 
-def test_part_ones_reader_answers_none_for_the_three_words():
-    texts = [operator_decide.do_claim_text(_decision(), list(COMMANDS), NOW),
-             operator_decide.do_receipt_text(_decision(), _transcript(), CLOSE, NOW),
-             operator_decide.do_receipt_text(_decision(), _transcript(),
-                                             {"ending": "close", "rule": "none"}, NOW),
-             operator_decide.do_close_failed_text(_decision(), "the merge", NOW)]
-    for text in texts:
-        assert operator_decide.decision_from_receipt({"card": "DRE-9001"}, text) is None
+#: A part-1 receipt as one can still stand on a card's thread: no script
+#: writes one since DRE-9730, and `do_ending_from_receipt` reads none as a
+#: `do` comment.
+PART_ONE_RECEIPT = ("🛠️ operator-agent: done-already — the criteria are met · 09:05 PT\n"
+                    "fingerprint: 0123456789ab\nstep: open the pull request\n"
+                    'evidence: "met"\nclose: done')
 
 
 def test_part_ones_receipts_are_not_do_comments():
-    receipt = operator_decide.receipt_text(
-        operator_decide.Decision(**{**_decision().to_json(), "outcome": "done-already",
-                                    "evidence": ["met"]}), NOW)
+    receipt = PART_ONE_RECEIPT
     assert operator_decide.do_ending_from_receipt(receipt) is None
+    assert operator_decide.do_word(receipt) is None
     assert operator_decide.do_ending_from_receipt("") is None
     assert operator_decide.do_ending_from_receipt(None) is None
 
@@ -397,191 +391,6 @@ def test_guard_returned_never_reads_a_failed_do_receipt():
                       pipeline=True)
     back = _record("🚧 lane-guard-returned", at=AFTER_RECEIPT)
     assert operator_decide.guard_returned([receipt, back], receipt) is False
-
-
-# --------------------------------------------------------------------------- #
-# select                                                                       #
-# --------------------------------------------------------------------------- #
-
-
-def _with_do(board, ident, text_of, changed=False, extra=(), **card):
-    """A card on `board` whose newest comment is `text_of(decision)`, written
-    over the card as it stood — or, `changed`, before its description changed."""
-    added = board.add(ident, **card)
-    said = dict(added, description="what the card said before") if changed else added
-    body = text_of(_decision(card=ident, fingerprint=_fp(said)))
-    board.threads[ident] = [_record(body, pipeline=True, at=RECEIPT_AT), *extra]
-    return added
-
-
-def _claim(decision):
-    return operator_decide.do_claim_text(decision, list(COMMANDS), NOW)
-
-
-def _receipt(ending, transcript=None):
-    def text_of(decision):
-        ran = transcript if transcript is not None else _transcript(card=decision.card)
-        if ending == FAILED and transcript is None:
-            ran = _transcript(exits=(0, 1), writes=(True, True), commands=COMMANDS[:2],
-                              card=decision.card)
-        return operator_decide.do_receipt_text(decision, ran, ending, NOW)
-    return text_of
-
-
-def _close_failed(decision):
-    return operator_decide.do_close_failed_text(decision, "the merge never landed", NOW)
-
-
-SPENT_KINDS = {
-    "a claim with no receipt": _claim,
-    "a failed receipt": _receipt(FAILED),
-    "a none-named receipt": _receipt({"ending": "close", "rule": "none"}),
-    "a close-failure line": _close_failed,
-}
-
-
-def _never_decided(monkeypatch):
-    def never(*args, **kwargs):
-        raise AssertionError("part 1's reader or model was asked about a do comment")
-
-    monkeypatch.setattr(operator_decide, "decision_from_receipt", never)
-    monkeypatch.setattr(operator_agent, "standing_action", never)
-
-
-@pytest.mark.parametrize("kind", sorted(SPENT_KINDS))
-def test_a_spent_do_card_is_spent_and_handed_on_to_nothing(tmp_path, monkeypatch, capsys,
-                                                         kind):
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", SPENT_KINDS[kind])
-    _never_decided(monkeypatch)
-    row = _select(tmp_path, hour=HOUR)[0]
-    assert (row["action"], row["for_model"]) == ("spent", False)
-    assert row["receipt"] == board.threads["DRE-9001"][0]["body"]
-    monkeypatch.setattr(operator_decide, "decide", lambda *a, **k: pytest.fail("decided"))
-    capsys.readouterr()
-    code, decisions = _decide(tmp_path)
-    assert code == 0
-    assert [(d["outcome"], d["action"]) for d in decisions] == [("do", "spent")]
-    lines = _tag_lines(capsys.readouterr().out)
-    assert len(lines) == 1 and lines[0].startswith("operator-agent: DRE-9001 → do — ")
-    assert " · spent" in lines[0]
-
-
-@pytest.mark.parametrize("kind", sorted(SPENT_KINDS))
-def test_the_same_do_card_with_its_description_changed_is_decided_afresh(tmp_path,
-                                                                       monkeypatch, kind):
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", SPENT_KINDS[kind], changed=True)
-    row = _select(tmp_path, hour=HOUR)[0]
-    assert (row["action"], row["for_model"], row["receipt"]) == ("decide", True, None)
-
-
-@pytest.mark.parametrize("rule", ["own-pr-merge", "record-outcome", "card-done"])
-def test_a_close_receipt_is_close_only_on_every_pass_until_the_guard_returns_it(
-        tmp_path, monkeypatch, capsys, rule):
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", _receipt({"ending": "close", "rule": rule}))
-    _never_decided(monkeypatch)
-    for hour in (HOUR, "2026-11-02T20:00:00Z", "2026-11-03T19:00:00Z"):
-        row = _select(tmp_path, hour=hour)[0]
-        assert (row["action"], row["for_model"]) == ("close-only", False)
-    capsys.readouterr()
-    code, decisions = _decide(tmp_path)
-    assert code == 0 and [(d["outcome"], d["action"]) for d in decisions] == [
-        ("do", "close-only")]
-    assert _tag_lines(capsys.readouterr().out)[0].endswith(" · close-only")
-
-    board.threads["DRE-9001"].append(_record("🚧 lane-guard-returned — no record",
-                                             at=AFTER_RECEIPT))
-    row = _select(tmp_path, hour=HOUR)[0]
-    assert (row["action"], row["for_model"]) == ("guard-returned", False)
-    code, decisions = _decide(tmp_path)
-    assert [(d["outcome"], d["action"]) for d in decisions] == [("do", "guard-returned")]
-
-
-def test_a_continues_receipt_is_spent_before_its_time_and_continue_at_it(tmp_path,
-                                                                     monkeypatch, capsys):
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", _receipt(CONTINUES))
-    _never_decided(monkeypatch)
-    row = _select(tmp_path, hour="2026-11-03T17:59:00Z")[0]
-    assert (row["action"], row["for_model"]) == ("spent", False)
-    capsys.readouterr()
-    _decide(tmp_path)
-    line = _tag_lines(capsys.readouterr().out)[0]
-    assert " · spent" in line and "2026-11-03T18:00Z" in line
-
-    for hour in ("2026-11-03T18:00:00Z", "2026-11-04T09:00:00Z"):
-        row = _select(tmp_path, hour=hour)[0]
-        assert (row["action"], row["for_model"]) == ("continue", False)
-    capsys.readouterr()
-    code, decisions = _decide(tmp_path)
-    assert code == 0 and [(d["outcome"], d["action"]) for d in decisions] == [
-        ("do", "continue")]
-    assert _tag_lines(capsys.readouterr().out)[0].endswith(" · continue")
-
-
-def test_a_continue_cards_file_carries_the_receipts_commands_and_outputs(tmp_path,
-                                                                       monkeypatch):
-    outputs = ["made the branch " + "b" * 3000, "opened #4242 " + "o" * 3000, "deleted it"]
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", _receipt(CONTINUES, transcript=_transcript(outputs=outputs)),
-             extra=[_record(f"a person's note {n}", at=AFTER_RECEIPT) for n in range(25)])
-    _select(tmp_path, hour="2026-11-03T18:00:00Z")
-    text = (tmp_path / "cards" / "DRE-9001.md").read_text(encoding="utf-8")
-    for command in COMMANDS:
-        assert command in text
-    for output in outputs:
-        assert output[:1500] in text
-    assert text.rstrip().endswith(operator_agent.END)
-
-
-def test_the_newest_do_comment_with_the_cards_fingerprint_decides(tmp_path, monkeypatch):
-    board = Board().install(monkeypatch)
-    added = board.add("DRE-9001")
-    decision = _decision(card="DRE-9001", fingerprint=_fp(added))
-    claim = _record(_claim(decision), pipeline=True, at=RECEIPT_AT)
-    receipt = _record(_receipt({"ending": "close", "rule": "card-done"})(decision),
-                      pipeline=True, at=AFTER_RECEIPT)
-    board.threads["DRE-9001"] = [claim, receipt]
-    assert _select(tmp_path)[0]["action"] == "close-only"
-    board.threads["DRE-9001"] = [receipt, _record(_close_failed(decision), pipeline=True,
-                                                  at="2026-11-02T18:30:00.000Z")]
-    assert _select(tmp_path)[0]["action"] == "spent"
-
-
-def test_a_do_comment_by_a_person_grants_nothing(tmp_path, monkeypatch):
-    board = Board().install(monkeypatch)
-    added = board.add("DRE-9001")
-    forged = _receipt({"ending": "close", "rule": "card-done"})(
-        _decision(card="DRE-9001", fingerprint=_fp(added)))
-    board.threads["DRE-9001"] = [_record(forged, pipeline=False)]
-    row = _select(tmp_path)[0]
-    assert (row["action"], row["receipt"]) == ("decide", None)
-
-
-def test_a_do_comment_that_does_not_read_back_skips_the_card(tmp_path, monkeypatch, capsys):
-    board = Board().install(monkeypatch)
-    added = board.add("DRE-9001")
-    body = (f"🛠️ operator-agent: do — the model read the card · 09:05 PT\n"
-            f"fingerprint: {_fp(added)}\nstep: a step\nno ending at all")
-    board.threads["DRE-9001"] = [_record(body, pipeline=True)]
-    assert _select(tmp_path) == []
-    assert "DRE-9001" in capsys.readouterr().err
-
-
-def test_the_cards_output_never_carries_a_do_row(tmp_path, monkeypatch):
-    board = Board().install(monkeypatch)
-    _with_do(board, "DRE-9001", _receipt(CONTINUES))
-    _with_do(board, "DRE-9002", _receipt({"ending": "close", "rule": "card-done"}))
-    rows = _by_card(_select(tmp_path, hour="2026-11-04T00:00:00Z"))
-    assert rows["DRE-9001"]["action"] == "continue"
-    assert rows["DRE-9002"]["action"] == "close-only"
-
-
-def test_the_two_new_action_words():
-    assert {"continue", "close-only"} <= set(operator_agent.ACTIONS)
-    assert {"continue", "close-only"} <= set(operator_decide.ACTIONS)
 
 
 def test_nothing_this_card_adds_names_a_person_an_email_or_a_sign_in():

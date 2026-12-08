@@ -151,8 +151,11 @@ BOARD_ITSELF = ("it asserts what Linear itself holds — the lanes on Linear's o
                 "and the cards in each — so the console's copy of the board cannot answer "
                 "for it")
 
-#: The 41 rows kept on Linear by name on this card: what follows
-#: `Kept on Linear by name:` in each one's reason.
+#: The 39 rows kept on Linear by name on this card: what follows
+#: `Kept on Linear by name:` in each one's reason. The card kept 41; DRE-9730
+#: removed two with their functions, `operator_do.read_card` and
+#: `operator_agent_apply.blockers`, whose only runner was the Operator Agent's
+#: deleted workflow.
 KEPT_BY_NAME = {
     "backlog_cutover.read_population": TERMINAL,
     "check_prose_blockers.live_identifiers": TERMINAL,
@@ -184,13 +187,10 @@ KEPT_BY_NAME = {
         TERMINAL + (" — the one workflow step that runs `verify_scope.py`, Verify's `Decide "
                     "scope`, always passes `--snapshot`, which reads the job's card snapshot "
                     "instead"),
-    "operator_do.read_card":
-        ("it runs in the Operator Agent's `do` job, which is granted no `id-token: write` "
-         "because a model session runs there, and the door admits only a workflow's OIDC token"),
     "operator_agent_apply._linear_card":
-        ("one of its two callers, the receipt `do-post` posts, runs in the Operator Agent's "
-         "`do` job, which is granted no `id-token: write` because a model session runs there, "
-         "and the door admits only a workflow's OIDC token"),
+        ("its one caller, `_read_close`, reads Linear through it only when the read door is "
+         "off or answers UNKNOWN — the close reads its card through the door first, and this "
+         "is the read that stands in for it"),
     "harness.scenarios.lane_contract.board_states": BOARD_ITSELF,
     "lane_contract._live_board": BOARD_ITSELF,
     "groom_context.read_initiatives": HOLDS + "Linear's initiatives are not cards",
@@ -222,10 +222,6 @@ KEPT_BY_NAME = {
     "linear_ops.create_card": TRAILS + " — it reads the team id a create is sent with",
     "reconcile.card_state":
         TRAILS + " — it is the live re-check before a promotion or a lane move",
-    "operator_agent_apply.blockers":
-        TRAILS + (" — `_studio` reads whether the blockedBy relation is already there before "
-                  "it writes it, and reads it back after `_add_blocked_by` to confirm it "
-                  "landed"),
     "stacked_landing.card_state":
         ("it runs on a pull_request event, whose token the door refuses for any card but the "
          "one the branch names (review S7), and it reads other cards"),
@@ -675,11 +671,12 @@ def test_the_ledger_lists_every_site_the_scan_finds_and_nothing_else():
     assert set(PENDING_ROWS) <= set(rows)
 
 
-def test_the_sort_holds_the_134_move_rows_once_each():
+def test_the_sort_holds_the_132_move_rows_it_still_names_once_each():
     tables = (MOVING, KEPT_BY_NAME, WAITING)
-    assert [len(t) for t in tables] == [40, 41, 53]
+    assert [len(t) for t in tables] == [40, 39, 53]
     names = [caller for table in tables for caller in table]
-    assert len(set(names)) == 134
+    assert len(set(names)) == 132
+    assert not {"operator_do.read_card", "operator_agent_apply.blockers"} & set(names)
     assert not set(names) & (set(NEW_KEPT) | set(COPY_ROWS) | KEPT_BEFORE_THE_SORT)
     assert {read for read, _ in MOVING.values()} <= {
         "board", "cards", "dependents", "search", "workflow-states"}
@@ -720,23 +717,25 @@ def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
         assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
 
 
-def test_the_ledger_holds_116_rows_24_moving_and_92_kept_until_a_reader_removes_one(rows):
-    # The 112 rows at `76c935e` and the two new copy rows; each reader card of
-    # DRE-9299 removes the moving rows it moves, and no other row. The
-    # census's two kept rows (DRE-9688) are counted on top, a table of their own.
-    assert len(set(rows) | set(DOOR_MOVING)) == 114 + len(CENSUS_KEPT)
+def test_the_ledger_holds_114_rows_24_moving_and_90_kept_until_a_reader_removes_one(rows):
+    # The 112 rows at `76c935e` and the two new copy rows, less the two kept
+    # rows DRE-9730 removed with their functions; each reader card of DRE-9299
+    # removes the moving rows it moves, and no other row. The census's two
+    # kept rows (DRE-9688) are counted on top, a table of their own.
+    assert len(set(rows) | set(DOOR_MOVING)) == 112 + len(CENSUS_KEPT)
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
     assert moving == (set(DOOR_MOVING) - set(READER_KEPT)) & set(rows)
     kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
-    assert len(kept) == 90 + len(READER_KEPT) + len(CENSUS_KEPT)
+    assert len(kept) == 88 + len(READER_KEPT) + len(CENSUS_KEPT)
     assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
     assert {c for c in kept if rows[c]["card"] == CENSUS_CARD} == set(CENSUS_KEPT)
-    # The 54 kept at `76c935e`, which the last sort leaves as they were, the
-    # moving rows a reader card kept by name, and the census's two.
+    # The 54 kept at `76c935e` less DRE-9730's two, which the last sort leaves
+    # as they were, the moving rows a reader card kept by name, and the
+    # census's two.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
                                      *READER_KEPT, *CENSUS_KEPT}
-    assert len(kept - LAST_SORT_KEPT) == 54 + len(READER_KEPT) + len(CENSUS_KEPT)
+    assert len(kept - LAST_SORT_KEPT) == 52 + len(READER_KEPT) + len(CENSUS_KEPT)
 
 
 def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):

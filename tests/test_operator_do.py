@@ -1,9 +1,9 @@
-"""RED-first: the Operator Agent's executor for a `do` card (DRE-8924, epic DRE-8738).
+"""RED-first: the executor of a step's plan (DRE-8924, epic DRE-8738).
 
-`scripts/operator_do.py` carries out the step a `do` card names, or in a dry
-run prints it. Five commands:
+`scripts/operator_do.py` carries out a step's plan, or in a dry run prints
+it. Its `read`, which wrote the card file a model read, went with the
+Operator Agent's model path (DRE-9730). Four commands:
 
-    read <CARD> --out <dir>                    the card file the model reads
     check <CARD> --plan --card --out           operator_do_ops.check over the plan
     run <CARD> --plan --out [--dry-run]        each op, one credential, no shell
     probe                                      the credentials' grants, read only
@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import linear_ops  # noqa: E402
-import operator_agent  # noqa: E402
 import operator_decide  # noqa: E402
 import operator_do  # noqa: E402
 import operator_do_ops  # noqa: E402
@@ -419,8 +418,20 @@ def _fixture_row(card: str) -> dict:
     return next(r for r in json.loads(FIXTURE.read_text(encoding="utf-8")) if r["card"] == card)
 
 
+def _card_file(row: dict, records) -> str:
+    """A card file in the shape `check` reads: its `Card:`, `Title:`,
+    `Labels:` and `Description:` lines, then its comments under their head."""
+    lines = [f"Card: {row['card']}", f"Title: {row['title']}", f"Lane: {row['lane']}",
+             f"Labels: {', '.join(row['labels'])}", f"Repo: {row['repo']}", "",
+             "Description:", row["description"], "",
+             f"Comments — the {len(records)} newest, oldest first:"]
+    for n, record in enumerate(records, 1):
+        lines += ["", f"--- comment {n} · by a person", record["body"]]
+    return "\n".join(lines) + "\n"
+
+
 def _card_md(tmp_path, card: str, comments=(), description=None) -> Path:
-    """The card file `read` writes, through part 1's own writer."""
+    """A card file for `check`."""
     row = _fixture_row(card)
     labels = list(row["labels"])
     slug = next(l.split(":", 1)[1] for l in labels if l.startswith("repo:"))
@@ -432,7 +443,7 @@ def _card_md(tmp_path, card: str, comments=(), description=None) -> Path:
     records = [{"body": body, "authored_by_pipeline": False, "created_at": None}
                for body in comments]
     path = tmp_path / f"{card}.md"
-    path.write_text(operator_agent.card_file(file_row, records), encoding="utf-8")
+    path.write_text(_card_file(file_row, records), encoding="utf-8")
     return path
 
 
@@ -575,83 +586,6 @@ def test_check_still_writes_its_file_when_the_card_file_is_missing(tmp_path, cap
     assert checked["ok"] is False
     assert checked["repo"] is None and checked["repos"] == []
     assert _tag_lines(capsys.readouterr().out)[0].startswith(f"{TAG} DRE-8637 do refused — plan ·")
-
-
-# --------------------------------------------------------------------------- #
-# read                                                                       #
-# --------------------------------------------------------------------------- #
-
-
-ISSUE = {"identifier": CARD, "title": "agent-bureau: set the variable OLD_FLAG",
-         "description": "Delete `OLD_FLAG` from dreadnought-foundry/agent-bureau.",
-         "state": {"name": "Hand-work"},
-         "labels": {"nodes": [{"name": "repo:agent-bureau"}, {"name": "operator-step"}]}}
-
-
-def _linear_issue(monkeypatch, records, issue=ISSUE):
-    asked = []
-
-    def gql(query, variables=None, **kwargs):
-        asked.append(query)
-        assert "mutation" not in query
-        return {"issue": issue}
-
-    def comment_records(ident, *, whole_thread=False):
-        asked.append(("thread", ident, whole_thread))
-        return records
-    monkeypatch.setattr(linear_ops, "gql", gql)
-    monkeypatch.setattr(linear_ops, "comment_records", comment_records)
-    return asked
-
-
-def test_read_writes_the_card_file_with_part_1s_writer(tmp_path, monkeypatch):
-    records = [{"body": f"note {n}", "authored_by_pipeline": False, "created_at": None}
-               for n in range(30)]
-    asked = _linear_issue(monkeypatch, records)
-    out = tmp_path / "cards"
-    assert operator_do.main(["read", CARD, "--out", str(out)]) == 0
-    text = (out / f"{CARD}.md").read_text(encoding="utf-8")
-    assert text.startswith(operator_agent.BEGIN)
-    assert text.rstrip().endswith(operator_agent.END)
-    assert f"Title: {ISSUE['title']}" in text
-    assert "Labels: repo:agent-bureau, operator-step" in text
-    assert f"Repo: {REPO}" in text
-    assert "note 29" in text and "note 10" in text and "note 9\n" not in text
-    assert asked[-1] == ("thread", CARD, True)
-    assert len([a for a in asked if isinstance(a, str)]) == 1
-
-
-def test_read_keeps_a_continue_cards_newest_do_receipt_whole(tmp_path, monkeypatch):
-    row = {"title": ISSUE["title"], "description": ISSUE["description"]}
-    decision = operator_decide.Decision(
-        card=CARD, repo=REPO, lane="Hand-work", outcome="do", reason="the model read the card",
-        step="delete the variable", act="", deploy=False, evidence=[], host_cannot=[],
-        finding="", question="", recommendation="", choices=None, held="",
-        fingerprint=operator_decide.fingerprint(row))
-    transcript = {"card": CARD, "kind": "variable", "dry_run": False, "pull_request": None,
-                  "failed": False, "commands": [{"command": "gh variable list -R x",
-                                                 "writes": False, "exit": 0,
-                                                 "output": "THE-RECEIPT-OUTPUT"}]}
-    ending = {"ending": "continues", "after": datetime(2026, 1, 1, tzinfo=UTC),
-              "remains": "delete the old variable"}
-    receipt = operator_decide.do_receipt_text(decision, transcript, ending,
-                                              datetime(2025, 12, 31, tzinfo=UTC))
-    records = [{"body": receipt, "authored_by_pipeline": True,
-                "created_at": "2025-12-31T00:00:00.000Z"}]
-    records += [{"body": f"a person's note {n}", "authored_by_pipeline": False,
-                 "created_at": "2026-01-02T00:00:00.000Z"} for n in range(25)]
-    _linear_issue(monkeypatch, records)
-    out = tmp_path / "cards"
-    assert operator_do.main(["read", CARD, "--out", str(out)]) == 0
-    text = (out / f"{CARD}.md").read_text(encoding="utf-8")
-    assert "THE-RECEIPT-OUTPUT" in text
-    assert "a person's note 24" in text
-
-
-def test_read_refuses_a_directory_inside_this_repository(monkeypatch):
-    _linear_issue(monkeypatch, [])
-    assert operator_do.main(["read", CARD, "--out", str(ROOT / "tmp-cards")]) == 3
-    assert not (ROOT / "tmp-cards").exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -1135,12 +1069,26 @@ def test_the_sandbox_commands_add_no_linear_read_site():
 def test_the_docstring_names_every_linear_read_and_its_bound():
     doc = operator_do.__doc__
     assert "## The reads, named" in doc
-    for said in ("one card read", "one whole-thread read", "max_do_per_pass",
-                 "two reads per `project-status` op", "one read of the key's user",
-                 "linear-calls:", "linear-budget:", "DRE-8789", "DRE-8790", "DRE-8928",
-                 "id-token: write", "one find_open read per sandbox-card-file op",
+    for said in ("two reads per `project-status` op", "one read of the key's user",
+                 "linear-calls:", "linear-budget:", "DRE-8789", "DRE-8790",
+                 "one find_open read per sandbox-card-file op",
                  "two find_open reads per sandbox-card-cancel op"):
         assert said in doc, said
+    # `read` went with the Operator Agent's model path (DRE-9730), and its
+    # two reads with it.
+    for gone in ("## read", "one card read", "one whole-thread read"):
+        assert gone not in doc, gone
+
+
+def test_there_is_no_read_command_and_no_card_file_writer():
+    """The card file a model read was `read`'s to write; nothing kept runs it
+    (DRE-9730)."""
+    assert not hasattr(operator_do, "read_card")
+    assert not hasattr(operator_do, "_cmd_read")
+    assert not hasattr(operator_do, "_ISSUE_QUERY")
+    assert not hasattr(operator_do, "EXIT_INSIDE_REPO")
+    with pytest.raises(SystemExit):
+        operator_do.main(["read", CARD, "--out", "/tmp/never-written"])
 
 
 def test_the_module_names_no_email_and_no_sign_in_and_says_the_ceo():
