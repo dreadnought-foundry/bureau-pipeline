@@ -399,6 +399,27 @@ COPY_ROWS = {
 }
 NEW_COPY_ROWS = ("door_reads.linear_children", "door_reads.linear_lane_history")
 
+#: The planning census's two reads (DRE-9620), kept on Linear by name on
+#: DRE-9688 ahead of the census itself: each pending until DRE-9681 lands
+#: `scripts/planning_census.py` with the function its row names. Each reason,
+#: word for word.
+CENSUS_CARD = "DRE-9688"
+CENSUS_KEPT = {
+    "planning_census.read_comments": (
+        "Kept on Linear by name: the console does not serve the whole workspace's comment "
+        "search to every repo, not only to steward repos, nor a comment search past 250 "
+        "matches, which DRE-9258 does not add. The planning census reads its window's "
+        "plan-critic:, plan-cycle: start and planner model-attempt: comments, 338 "
+        "plan-critic: markers in the 30 days to 2026-12-06, and runs only in DRE-9620's "
+        "proof run and by hand."),
+    "planning_census.read_children": (
+        "Kept on Linear by name: the console does not serve the children of many cards in "
+        "one read, nor the whole team's cards to every repo, not only to steward repos, "
+        "which DRE-9258 does not add. The planning census reads the children of every epic "
+        "planned in its window in one paginated query, and runs only in DRE-9620's proof "
+        "run and by hand."),
+}
+
 #: Every row DRE-9551 names with its own identifier: 28 + 1 + 7.
 LAST_SORT_KEPT = frozenset({*DOOR_KEPT, SHADOW_ROW, *COPY_ROWS})
 #: The 53 rows DRE-9306 left waiting, which DRE-9551 sorted.
@@ -407,10 +428,11 @@ WAITING = frozenset({*DOOR_MOVING, *DOOR_KEPT, SHADOW_ROW})
 #: The rows with no site yet, each admitted by its row alone (rule 2,
 #: pending) until a later card lands its read: `_comment_look` reads through
 #: `_fetch_thread` today (DRE-9310), DRE-9308 named the sweep's two kept
-#: reads, DRE-9297's second card wrote the door's first five Linear copies, and
-#: DRE-9553 writes its last two. Each is asserted pending only while the scan
-#: finds no site of its name.
-PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS)
+#: reads, DRE-9297's second card wrote the door's first five Linear copies,
+#: DRE-9553 writes its last two, and DRE-9681 lands the planning census's two
+#: reads (DRE-9688). Each is asserted pending only while the scan finds no
+#: site of its name.
+PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS, *CENSUS_KEPT)
 #: The sentence `_comment_look`'s reason carries while it is pending, and the
 #: one DRE-9310 writes in its place when the look sends its own read.
 LOOK_PENDING_SENTENCE = (
@@ -688,7 +710,10 @@ def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
 
 def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
     sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
-    assert set(rows) - sorted_rows == KEPT_BEFORE_THE_SORT
+    # The census's two rows came after both sorts, a table of their own.
+    assert set(CENSUS_KEPT) <= set(rows)
+    assert not set(CENSUS_KEPT) & (sorted_rows | KEPT_BEFORE_THE_SORT)
+    assert set(rows) - sorted_rows - set(CENSUS_KEPT) == KEPT_BEFORE_THE_SORT
     assert len(KEPT_BEFORE_THE_SORT) == 11
     for caller in KEPT_BEFORE_THE_SORT:
         assert rows[caller]["class"] == "kept", caller
@@ -697,19 +722,21 @@ def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
 
 def test_the_ledger_holds_114_rows_24_moving_and_90_kept_until_a_reader_removes_one(rows):
     # The 112 rows at `76c935e` and the two new copy rows; each reader card of
-    # DRE-9299 removes the moving rows it moves, and no other row.
-    assert len(set(rows) | set(DOOR_MOVING)) == 114
+    # DRE-9299 removes the moving rows it moves, and no other row. The
+    # census's two kept rows (DRE-9688) are counted on top, a table of their own.
+    assert len(set(rows) | set(DOOR_MOVING)) == 114 + len(CENSUS_KEPT)
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
     assert moving == (set(DOOR_MOVING) - set(READER_KEPT)) & set(rows)
     kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
-    assert len(kept) == 90 + len(READER_KEPT)
+    assert len(kept) == 90 + len(READER_KEPT) + len(CENSUS_KEPT)
     assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
-    # The 54 kept at `76c935e`, which the last sort leaves as they were, and
-    # the moving rows a reader card kept by name.
+    assert {c for c in kept if rows[c]["card"] == CENSUS_CARD} == set(CENSUS_KEPT)
+    # The 54 kept at `76c935e`, which the last sort leaves as they were, the
+    # moving rows a reader card kept by name, and the census's two.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
-                                     *READER_KEPT}
-    assert len(kept - LAST_SORT_KEPT) == 54 + len(READER_KEPT)
+                                     *READER_KEPT, *CENSUS_KEPT}
+    assert len(kept - LAST_SORT_KEPT) == 54 + len(READER_KEPT) + len(CENSUS_KEPT)
 
 
 def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):
@@ -784,6 +811,24 @@ def test_the_door_copy_rows_are_kept_until_dre_9179_in_the_cards_words(rows):
         "run names that in a read-fallback: line. DRE-9179 removes it with the fallback.")
 
 
+def test_the_planning_censuss_two_reads_are_kept_by_name_word_for_word(rows):
+    # DRE-9688 lands the rows alone; DRE-9681 then lands the two functions they
+    # name and touches no row, so each reads pending until then.
+    assert list(CENSUS_KEPT) == ["planning_census.read_comments",
+                                 "planning_census.read_children"]
+    assert CENSUS_CARD == "DRE-9688"
+    for caller, reason in CENSUS_KEPT.items():
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": CENSUS_CARD,
+                                "reason": reason}, caller
+        assert reason.startswith("Kept on Linear by name: the console does not serve "), caller
+        assert reason.startswith(SORT_OPENINGS), caller
+        assert caller in PENDING_ROWS, caller
+    callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
+    assert callers == sorted(callers)
+    at = callers.index("planner_score.collect_month")
+    assert callers[at + 1:at + 3] == sorted(CENSUS_KEPT)
+
+
 def test_the_three_door_served_test_files_assert_no_waiting_reason():
     for name in ("test_repair_door_served_reads.py", "test_reconcile_door_served_reads.py",
                  "test_proof_sweep_door_served_reads.py"):
@@ -810,6 +855,8 @@ def test_every_row_carries_the_class_and_card_it_was_sorted_or_kept_with(rows):
             assert (row["class"], row["card"]) == ("kept", WRITE_READ_CARD), caller
         elif caller in VIEWER_ROWS:
             assert (row["class"], row["card"]) == ("kept", VIEWER_CARD), caller
+        elif caller in CENSUS_KEPT:
+            assert (row["class"], row["card"]) == ("kept", CENSUS_CARD), caller
         else:
             expected = _sorted_row(caller)
             assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller
