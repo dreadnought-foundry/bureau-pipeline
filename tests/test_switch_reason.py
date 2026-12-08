@@ -1199,3 +1199,534 @@ class TestActRow:
         text = (ROOT / "docs" / "pipeline-acts.md").read_text(encoding="utf-8")
         for expected in (ACT, f"`{TAG}`", "_OFF_UNTIL", "scripts/switch_reason.py"):
             assert expected in text, expected
+
+
+# --------------------------------------------------------------------------- #
+# the arm (DRE-9720)                                                           #
+# --------------------------------------------------------------------------- #
+
+ARM_SWITCH = "MACHINE_STEPS_LIVE"
+ARM_COMPANION = "MACHINE_STEPS_LIVE_OFF_UNTIL"
+ARM_FILE = "self-machine-steps.yml"
+ARM_REPO = "dreadnought-foundry/bureau-pipeline"
+ARM_SLUG = "bureau-pipeline"
+APP = "app-token"
+RUNS = "runs-token"
+ARM_ENV = {"REPO": ARM_REPO, "REPO_SLUG": ARM_SLUG, "GH_TOKEN": APP,
+           "GH_RUNS_TOKEN": RUNS, "GITHUB_ACTIONS": "true"}
+ARM_ROW = {"name": ARM_SWITCH, "reader": ".github/workflows/self-machine-steps.yml",
+           "step": "Decide shadow", "means": "Machine steps apply.",
+           "arm": {"clean_runs": 5, "runs_of": [ARM_FILE]}}
+FORBIDDEN = "HTTP 403: Resource not accessible by integration"
+
+
+def _arm_catalog(**arm) -> dict:
+    doc = {k: v for k, v in switch_reason.load().items() if k != "switches"}
+    row = dict(ARM_ROW)
+    row["arm"] = {**ARM_ROW["arm"], **arm}
+    return {**doc, "switches": [row]}
+
+
+def _clean(n=2, extra=""):
+    return (f"shadow\tApply the steps\t2026-12-01T00:00:00.0000000Z "
+            f"shadow-run: {ARM_SWITCH} clean would-write={n}{extra}\n")
+
+
+REFUSED_LOG = (f"shadow\tApply the steps\t2026-12-01T00:00:00Z "
+               f"shadow-run: {ARM_SWITCH} refused — the rows could not be read\n")
+NO_LINE_LOG = "shadow\tApply the steps\t2026-12-01T00:00:00Z nothing to say\n"
+
+
+class Done:
+    def __init__(self, code=0, out="", err=""):
+        self.returncode, self.stdout, self.stderr = code, out, err
+
+
+class FakeGh:
+    """A `gh` stand-in: variables, a run list and each run's log, every call
+    recorded with the token it ran on."""
+
+    def __init__(self, runs=(), variables=None, list_error=None, log_error=None,
+                 set_error=None):
+        # runs: (id, conclusion, log), newest first.
+        self.runs = list(runs)
+        self.variables = dict(variables or {})
+        self.list_error, self.log_error, self.set_error = list_error, log_error, set_error
+        self.calls = []
+
+    def __call__(self, args, token):
+        args = list(args)
+        self.calls.append((args, token))
+        if args[:2] == ["variable", "get"]:
+            if args[2] in self.variables:
+                return Done(out=self.variables[args[2]] + "\n")
+            return Done(1, err=f"variable {args[2]} was not found\n")
+        if args[:2] == ["variable", "set"]:
+            if self.set_error:
+                return Done(1, err=self.set_error + "\n")
+            self.variables[args[2]] = args[args.index("--body") + 1]
+            return Done()
+        if args[:1] == ["api"]:
+            return Done(out="main\n")
+        if args[:2] == ["run", "list"]:
+            if self.list_error:
+                return Done(1, err=self.list_error + "\n")
+            limit = int(args[args.index("--limit") + 1])
+            stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            return Done(out=json.dumps([
+                {"databaseId": rid, "conclusion": conclusion,
+                 "createdAt": (stamp - timedelta(hours=i)).isoformat()}
+                for i, (rid, conclusion, _log) in enumerate(self.runs[:limit])]))
+        if args[:2] == ["run", "view"]:
+            if self.log_error:
+                return Done(1, err=self.log_error + "\n")
+            rid = int(args[2])
+            return Done(out=next(log for r, _c, log in self.runs if r == rid))
+        raise AssertionError(f"unexpected gh call {args}")
+
+    def did(self, *head):
+        return [args for args, _token in self.calls if args[:len(head)] == list(head)]
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    root = tmp_path / "checkout"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / ARM_FILE).write_text("name: x\n")
+    return root
+
+
+@pytest.fixture
+def grants(monkeypatch):
+    import operator_do  # noqa: PLC0415
+
+    calls = []
+    answer = {"held": {"actions_variables": "write"}}
+
+    def fake(repos):
+        calls.append(list(repos))
+        return {repo: answer["held"] for repo in repos}
+
+    monkeypatch.setattr(operator_do, "grants", fake)
+    fake.calls, fake.answer = calls, answer
+    return fake
+
+
+@pytest.fixture
+def states(monkeypatch):
+    calls = []
+    answer = {"states": {}, "error": None}
+
+    def fake(cards, *, gql):
+        calls.append((tuple(cards), gql))
+        if answer["error"] is not None:
+            raise answer["error"]
+        return dict(answer["states"])
+
+    monkeypatch.setattr(switch_reason, "read_states", fake)
+    fake.calls, fake.answer = calls, answer
+    return fake
+
+
+def _arm(capsys, root, gh, *, catalog=None, env=None, argv=(), gql=None):
+    code = switch_reason.main(["arm", "--root", str(root), *argv],
+                              env=ARM_ENV if env is None else env, gh=gh,
+                              catalog=catalog or _arm_catalog(),
+                              gql=gql or FakeGql())
+    lines = [l for l in capsys.readouterr().out.splitlines()
+             if l.startswith("switch-arm:")]
+    return code, lines
+
+
+def _clean_runs(count, start=100):
+    return [(start + i, "success", _clean()) for i in range(count)]
+
+
+class TestArmCount:
+    def test_five_clean_runs_arm_the_switch(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert gh.did("variable", "set") == [
+            ["variable", "set", ARM_SWITCH, "--body", "true", "-R", ARM_REPO]]
+        assert lines == [f"switch-arm: armed {ARM_SWITCH} in {ARM_SLUG} after 5 clean "
+                         "shadow runs — runs 100, 101, 102, 103, 104"]
+
+    def test_fields_after_would_write_are_ignored(self, capsys, checkout, grants, states):
+        runs = [(100 + i, "success", _clean(2, " refused=1 held=1")) for i in range(5)]
+        gh = FakeGh(runs)
+        _, lines = _arm(capsys, checkout, gh)
+        assert len(gh.did("variable", "set")) == 1
+        assert lines[0].startswith(f"switch-arm: armed {ARM_SWITCH} in {ARM_SLUG} after 5")
+
+    @pytest.mark.parametrize("extra", [" note=skipped", " (dry)", " refused=1 held=1",
+                                       " items=3 — two held back"])
+    def test_any_text_after_would_write_is_ignored(self, capsys, checkout, grants, states,
+                                                   extra):
+        runs = [(100 + i, "success", _clean(2, extra)) for i in range(5)]
+        gh = FakeGh(runs)
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: armed {ARM_SWITCH} in {ARM_SLUG} after 5 clean "
+                         "shadow runs — runs 100, 101, 102, 103, 104"]
+        assert len(gh.did("variable", "set")) == 1
+
+    def test_the_tokens_are_split(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5))
+        _arm(capsys, checkout, gh)
+        for args, token in gh.calls:
+            want = APP if args[0] == "variable" else RUNS
+            assert token == want, args
+        assert gh.did("run", "list")[0][gh.did("run", "list")[0].index("--limit") + 1] == "15"
+
+    def test_a_zero_write_run_is_skipped(self, capsys, checkout, grants, states):
+        runs = _clean_runs(2) + [(50, "success", _clean(0))] + _clean_runs(2, 200)
+        gh = FakeGh(runs)
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 4 of 5 clean shadow runs"]
+        assert gh.did("variable", "set") == []
+
+    def test_a_cancelled_run_is_skipped(self, capsys, checkout, grants, states):
+        runs = _clean_runs(2) + [(50, "cancelled", "")] + _clean_runs(2, 200)
+        gh = FakeGh(runs)
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 4 of 5 clean shadow runs"]
+        assert ["run", "view", "50", "--log", "-R", ARM_REPO] not in gh.did("run", "view")
+
+    @pytest.mark.parametrize("ender", [
+        (50, "failure", _clean()), (50, "success", REFUSED_LOG),
+        (50, "success", NO_LINE_LOG), (50, "timed_out", _clean())])
+    def test_a_failed_refused_or_silent_run_ends_the_walk(self, capsys, checkout, grants,
+                                                          states, ender):
+        gh = FakeGh(_clean_runs(2) + [ender] + _clean_runs(5, 200))
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 2 of 5 clean shadow runs"]
+        assert gh.did("variable", "set") == []
+
+    @pytest.mark.parametrize("log", [_clean() + REFUSED_LOG, REFUSED_LOG + _clean()])
+    def test_a_refused_line_beside_a_clean_line_ends_the_walk(self, capsys, checkout,
+                                                              grants, states, log):
+        # The clean line alone would count: the refused line is what ends the walk.
+        gh = FakeGh(_clean_runs(2) + [(50, "success", log)] + _clean_runs(5, 200))
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 2 of 5 clean shadow runs"]
+        assert gh.did("variable", "set") == []
+        assert ["run", "view", "200", "--log", "-R", ARM_REPO] not in gh.did("run", "view")
+
+    def test_the_count_stops_at_clean_runs(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(8))
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines[0].endswith("runs 100, 101, 102, 103, 104")
+        assert len(gh.did("run", "view")) == 5
+
+
+class TestArmable:
+    def test_a_switch_already_on_reads_nothing_more(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(15), variables={ARM_SWITCH: "true"})
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — already on — nothing to arm"]
+        assert gh.did("variable", "get") == [["variable", "get", ARM_SWITCH, "-R", ARM_REPO]]
+        assert gh.did("run", "list") == [] and gh.did("run", "view") == []
+        assert gh.did("variable", "set") == []
+        assert grants.calls == [] and states.calls == []
+
+    @pytest.mark.parametrize("value", ["false", "False", "TRUE", "yes"])
+    def test_a_value_other_than_unset_empty_or_shadow_is_never_armed(
+            self, capsys, checkout, grants, states, value):
+        gh = FakeGh(_clean_runs(15), variables={ARM_SWITCH: value})
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert gh.did("variable", "set") == []
+        assert gh.did("run", "list") == []
+        assert grants.calls == []
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: it reads "
+                         f"{value!r}, a person's hard off — only unset, empty or shadow "
+                         "is armable"]
+
+    @pytest.mark.parametrize("value", ["", "shadow"])
+    def test_empty_and_shadow_are_armable(self, capsys, checkout, grants, states, value):
+        gh = FakeGh(_clean_runs(5), variables={ARM_SWITCH: value})
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines[0].startswith("switch-arm: armed")
+
+    def test_a_companion_naming_an_open_card_is_never_armed(self, capsys, checkout,
+                                                            grants, states):
+        states.answer["states"] = {"DRE-1": "Done", "DRE-2": "In Progress"}
+        gh = FakeGh(_clean_runs(15), variables={ARM_COMPANION: "DRE-1, DRE-2"})
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert states.calls and states.calls[0][0] == ("DRE-1", "DRE-2")
+        assert gh.did("variable", "set") == [] and gh.did("run", "list") == []
+        assert grants.calls == []
+        assert len(lines) == 1 and "not armed" in lines[0] and "DRE-2" in lines[0]
+
+    def test_a_companion_whose_cards_are_terminal_is_armable(self, capsys, checkout,
+                                                             grants, states):
+        states.answer["states"] = {"DRE-1": "Done", "DRE-2": "Canceled"}
+        gh = FakeGh(_clean_runs(5), variables={ARM_COMPANION: "DRE-1, DRE-2"})
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines[0].startswith("switch-arm: armed")
+
+    def test_the_cards_are_read_through_read_states_and_no_other_linear_read(
+            self, capsys, checkout, grants, states):
+        states.answer["states"] = {"DRE-1": "Done"}
+        gql = FakeGql({"DRE-1": "Done"})
+        gh = FakeGh(_clean_runs(5), variables={ARM_COMPANION: "DRE-1"})
+        _arm(capsys, checkout, gh, gql=gql)
+        assert [c[0] for c in states.calls] == [("DRE-1",)]
+        assert states.calls[0][1] is gql
+        assert gql.calls == []
+
+    def test_a_held_companion_read_reads_nothing_more(self, capsys, checkout, grants, states):
+        import bureau_read  # noqa: PLC0415
+
+        states.answer["error"] = bureau_read.ReadUnknown("linear-hold")
+        gh = FakeGh(_clean_runs(5), variables={ARM_COMPANION: "DRE-1"})
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: the "
+                         "companion's cards could not be read (linear-hold)"]
+        assert grants.calls == []
+        assert gh.did("run", "list") == [] and gh.did("variable", "set") == []
+
+    def test_no_repo_is_not_armable(self, capsys, checkout, grants, states):
+        env = {k: v for k, v in ARM_ENV.items() if k != "REPO"}
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh, env=env)
+        assert code == 0
+        assert gh.calls == [] and grants.calls == []
+        assert len(lines) == 1 and "not armed" in lines[0]
+
+
+class TestArmGrant:
+    def test_a_read_grant_counts_nothing(self, capsys, checkout, grants, states):
+        grants.answer["held"] = {"actions_variables": "read"}
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert grants.calls == [[ARM_REPO]]
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: the bureau "
+                         "App holds actions_variables=read, needs write"]
+        assert gh.did("run", "list") == [] and gh.did("variable", "set") == []
+
+    def test_an_unread_grant_says_why(self, capsys, checkout, grants, states):
+        grants.answer["held"] = "unread 404"
+        gh = FakeGh(_clean_runs(5))
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: the bureau "
+                         "App holds actions_variables=unread 404, needs write"]
+        assert gh.did("run", "list") == []
+
+
+class TestArmFailures:
+    def test_a_failed_write_is_not_armed_and_exits_0(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5), set_error="HTTP 403: write refused")
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert len(lines) == 1
+        assert lines[0].startswith(f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: ")
+        assert "HTTP 403: write refused" in lines[0]
+
+    def test_a_run_list_the_token_cannot_read(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5), list_error=FORBIDDEN)
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: the runs of "
+                         f"{ARM_FILE} could not be read ({FORBIDDEN})"]
+        assert gh.did("variable", "set") == []
+
+    def test_a_run_log_the_token_cannot_read(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5), log_error=FORBIDDEN)
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: the runs of "
+                         f"{ARM_FILE} could not be read ({FORBIDDEN})"]
+        assert gh.did("variable", "set") == []
+
+    def test_a_variable_read_that_fails_is_not_armed(self, capsys, checkout, grants, states):
+        class Broken(FakeGh):
+            def __call__(self, args, token):
+                if list(args[:2]) == ["variable", "get"]:
+                    self.calls.append((list(args), token))
+                    return Done(1, err="HTTP 502: Bad Gateway\n")
+                return super().__call__(args, token)
+
+        gh = Broken(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert len(lines) == 1 and "not armed" in lines[0] and "HTTP 502" in lines[0]
+        assert gh.did("variable", "set") == [] and grants.calls == []
+
+
+class TestArmSkip:
+    def test_a_repository_without_the_workflow_is_skipped_unread(
+            self, capsys, tmp_path, grants, states):
+        root = tmp_path / "product"
+        (root / ".github" / "workflows").mkdir(parents=True)
+        gh = FakeGh(_clean_runs(5), variables={ARM_COMPANION: "DRE-1"})
+        code, out = None, None
+        code = switch_reason.main(["arm", "--root", str(root)], env=ARM_ENV, gh=gh,
+                                  catalog=_arm_catalog(), gql=FakeGql())
+        out = capsys.readouterr().out
+        assert code == 0
+        assert [l for l in out.splitlines() if l.startswith("switch-arm:")] == [
+            f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — skipped: no runs_of workflow "
+            "in this repository"]
+        assert gh.calls == []
+        assert grants.calls == [] and states.calls == []
+        assert "of 5 clean shadow runs" not in out
+
+    def test_only_the_files_present_are_walked(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5))
+        _arm(capsys, checkout, gh,
+             catalog=_arm_catalog(runs_of=["missing.yml", ARM_FILE]))
+        walked = [a[a.index("--workflow") + 1] for a in gh.did("run", "list")]
+        assert walked == [ARM_FILE]
+
+    def test_a_switch_with_no_arm_block_is_not_read(self, capsys, checkout, grants, states):
+        doc = _arm_catalog()
+        doc["switches"][0] = {k: v for k, v in doc["switches"][0].items() if k != "arm"}
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh, catalog=doc)
+        assert code == 0 and lines == [] and gh.calls == []
+
+
+class TestArmDry:
+    def test_dry_run_would_arm_and_writes_nothing(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(5))
+        _, lines = _arm(capsys, checkout, gh, argv=["--dry-run"])
+        assert gh.did("variable", "set") == []
+        assert lines == [f"switch-arm: would arm {ARM_SWITCH} in {ARM_SLUG} after 5 clean "
+                         "shadow runs — runs 100, 101, 102, 103, 104"]
+
+    def test_outside_actions_it_is_dry(self, capsys, checkout, grants, states):
+        env = {k: v for k, v in ARM_ENV.items() if k != "GITHUB_ACTIONS"}
+        gh = FakeGh(_clean_runs(5))
+        _, lines = _arm(capsys, checkout, gh, env=env)
+        assert gh.did("variable", "set") == []
+        assert lines[0].startswith("switch-arm: would arm")
+
+
+class TestArmTheReadPass:
+    def test_no_command_over_an_arm_block_reads_no_runs_and_writes_nothing(self, capsys):
+        gh = FakeGh(_clean_runs(5))
+        doc = _arm_catalog()
+        plain = {**doc, "switches": [{k: v for k, v in doc["switches"][0].items()
+                                      if k != "arm"}]}
+        code = switch_reason.main([], env={}, gql=FakeGql(), now=NOW, catalog=doc, gh=gh)
+        armed = _switch_lines(capsys.readouterr().out.splitlines())
+        switch_reason.main([], env={}, gql=FakeGql(), now=NOW, catalog=plain, gh=gh)
+        bare = _switch_lines(capsys.readouterr().out.splitlines())
+        assert code == 0
+        assert gh.calls == []
+        assert armed == bare == [f"switches: {ARM_SWITCH} is off — no reason given"]
+
+
+class TestArmCatalog:
+    def _write(self, tmp_path, arm, name=ARM_SWITCH):
+        doc = _arm_catalog()
+        doc["switches"][0] = {**doc["switches"][0], "name": name, "arm": arm}
+        path = tmp_path / "switches.json"
+        path.write_text(json.dumps(doc))
+        return str(path)
+
+    def test_load_takes_a_good_arm_block(self, tmp_path):
+        doc = switch_reason.load(self._write(tmp_path, {"clean_runs": 5,
+                                                        "runs_of": [ARM_FILE]}))
+        assert doc["switches"][0]["arm"]["clean_runs"] == 5
+
+    @pytest.mark.parametrize("arm", [
+        {"clean_runs": 0, "runs_of": [ARM_FILE]},
+        {"clean_runs": -1, "runs_of": [ARM_FILE]},
+        {"clean_runs": True, "runs_of": [ARM_FILE]},
+        {"clean_runs": 2.5, "runs_of": [ARM_FILE]},
+        {"runs_of": [ARM_FILE]},
+        {"clean_runs": 5, "runs_of": []},
+        {"clean_runs": 5},
+        {"clean_runs": 5, "runs_of": [""]},
+    ])
+    def test_load_refuses_a_bad_arm_block(self, tmp_path, arm):
+        with pytest.raises(ValueError, match="arm"):
+            switch_reason.load(self._write(tmp_path, arm))
+
+    @pytest.mark.parametrize("name", ["OPERATOR_AGENT_LIVE", "OPERATOR_AGENT_DO_LIVE"])
+    def test_load_refuses_an_arm_on_a_never_switch(self, tmp_path, name):
+        never = json.loads((ROOT / "config" / "operator-do.json").read_text())["never"]
+        assert name in never
+        with pytest.raises(ValueError, match=name):
+            switch_reason.load(self._write(tmp_path, {"clean_runs": 5,
+                                                      "runs_of": [ARM_FILE]}, name))
+
+    def test_a_refused_catalog_arms_nothing_and_says_so(self, capsys, checkout,
+                                                         monkeypatch):
+        def refuse(path=None):
+            raise ValueError("config/switches.json: arm.clean_runs must be positive")
+
+        monkeypatch.setattr(switch_reason, "load", refuse)
+        gh = FakeGh(_clean_runs(5))
+        code = switch_reason.main(["arm", "--root", str(checkout)], env=ARM_ENV, gh=gh,
+                                  gql=FakeGql())
+        lines = [l for l in capsys.readouterr().out.splitlines()
+                 if l.startswith("switch-arm:")]
+        assert code == 0
+        assert lines == ["switch-arm: nothing armed — the catalog was refused: "
+                         "config/switches.json: arm.clean_runs must be positive"]
+        assert gh.calls == []
+
+    def test_a_catalog_with_no_arm_block_prints_nothing(self, capsys, checkout):
+        doc = _arm_catalog()
+        doc["switches"] = [{k: v for k, v in row.items() if k != "arm"}
+                           for row in doc["switches"]]
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh, catalog=doc)
+        assert code == 0 and lines == [] and gh.calls == []
+
+    def test_the_check_reports_a_bad_arm_block(self, tmp_path):
+        root = _copy_tree(tmp_path)
+        doc = json.loads((root / "config" / "switches.json").read_text())
+        doc["switches"][0]["arm"] = {"clean_runs": 0, "runs_of": [ARM_FILE]}
+        (root / "config" / "switches.json").write_text(json.dumps(doc))
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check",
+             "--root", str(root)], capture_output=True, text=True, cwd=ROOT)
+        assert done.returncode == 1
+        assert "[FAIL]" in done.stdout and "clean_runs" in done.stdout
+
+
+class TestArmRecords:
+    def test_the_tag_is_a_proof_reach_log_line(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text())
+        rows = [r for r in doc["log_lines"] if r["tag"] == "switch-arm:"]
+        assert len(rows) == 1
+        assert rows[0]["printed_by"] == "scripts/switch_reason.py"
+        assert getattr(switch_reason, rows[0]["constant"]) == "switch-arm:"
+
+    def test_the_doc_and_the_readme_state_the_rule(self):
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        for expected in ("switch_reason.py arm", "`arm`", "clean_runs", "runs_of",
+                         "would-write=0", "reconcile-arm", "shadow-run:",
+                         "switch-arm: armed"):
+            assert expected in text, expected
+        readme = switch_reason.load()["_readme"]
+        assert "arm" in readme and "clean_runs" in readme
+
+    def test_the_records_name_every_line_the_pass_prints(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text())
+        when = [r for r in doc["log_lines"] if r["tag"] == "switch-arm:"][0]["when"]
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        for record in (when, text):
+            assert "switch-arm: nothing armed — the catalog was refused: <why>" in record
+            assert "already on — nothing to arm" in record
+            assert "a pass with no `arm` row prints nothing" in record
+        assert "one line per `config/switches.json` row" not in when
+
+    def test_the_records_say_any_text_after_the_count_is_ignored(self):
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        assert "Anything after `would-write=<n>` is ignored by the count" in text
+        assert "anything after it is ignored" in switch_reason.__doc__
+        assert "Anything after `would-write=<n>` is ignored" in switch_reason.shadow_reading.__doc__
+
+    def test_the_docstring_names_the_one_exception(self):
+        doc = switch_reason.__doc__
+        assert "turning a switch on is a person's act." not in doc
+        assert "switch_reason.py arm" in doc

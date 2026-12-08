@@ -944,3 +944,74 @@ jobs:
         run: |
           REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           python3 .bureau-pipeline/scripts/read_fallback_alert.py settle --lines-file "$RUNNER_TEMP/sweep-read-lines.log" --settle-file "$RUNNER_TEMP/read-fallback-settle.json" --repo "$REPO_SLUG"
+
+  # DRE-9720: the sweep arms a switch after its counted clean shadow runs
+  # (epic DRE-9716, docs/switches.md#the-arm). A JOB OF ITS OWN, beside
+  # `sweep` and never inside it: the variable write must not share a job with
+  # a model credential, and the `sweep` job's `Sweep` step holds
+  # CLAUDE_CODE_OAUTH_TOKEN for its one-token promotion probe (DRE-9341). So
+  # no step here uses an Anthropic action, runs or installs Claude Code, or
+  # holds ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, and nothing in `sweep`
+  # runs `switch_reason.py arm` or `gh variable set`
+  # (tests/test_switch_arm_job.py).
+  #
+  # No `needs:`: it runs on every full pass, whatever the Sweep step's
+  # outcome. No `permissions:`, as no job of this file declares any
+  # (tests/test_reconcile_workflow_read_door.py), so it keeps the stub's
+  # `id-token: write` and the read door can check its OIDC token.
+  arm:
+    if: ${{ inputs.sweep_reason == '' }}
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    concurrency:
+      group: reconcile-arm
+      cancel-in-progress: false
+    # The `sweep` job's Linear identity, for the companion's card read.
+    env:
+      LINEAR_IDENTITY: ${{ inputs.linear_identity }}
+      LINEAR_KEY_HOME: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && 'planner-oauth' || '' }}
+      LINEAR_PLANNER_KEY_EXPIRES_AT: ${{ vars.LINEAR_PLANNER_KEY_EXPIRES_AT }}
+    steps:
+      - name: Mint bot token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      # The calling repository: `arm` tests each `runs_of` file under its
+      # `.github/workflows/`, the file test `Dispatch proof runs` makes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # GH_TOKEN (the App token) reads and writes the variables only.
+      # GH_RUNS_TOKEN (`github.token`) reads the run list and the run logs,
+      # which the App token has been refused; where the stub grants no
+      # `actions` read it is refused too, and `arm` prints `not armed: the
+      # runs of <file> could not be read (…)` and exits 0. No
+      # `continue-on-error`: an exit other than 0 is a defect in `arm`.
+      # The door's variables are `Read the switches`' own. It sets NO
+      # `BUREAU_READ_LINES_FILE`: that file is the `sweep` job's, settled by
+      # its last step, and this job's `read-door:` lines stay in its own log.
+      - name: Arm the switches
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_RUNS_TOKEN: ${{ github.token }}
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          REPO: ${{ github.repository }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          python3 .bureau-pipeline/scripts/switch_reason.py arm

@@ -67,7 +67,8 @@ is still printed: it shows as `off — no reason given`. It is never left out.
 Every line, plus the `linear-budget:` spend line, is copied into the run's step
 summary under `### Switches — spend`.
 
-The step never changes a variable. It writes to the board in only one case,
+The step never changes a variable (only the `arm` job does, see
+[The arm](#the-arm)). It writes to the board in only one case,
 after a switch's reason clears: it posts one receipt. Later it may raise a
 console alert, and a switch that reads on resolves its alert; only when the
 console cannot take that alert does a card reach the board (see
@@ -180,3 +181,104 @@ Outside GitHub Actions, or with `--dry-run`, the step writes nothing. It prints
 
 The receipt is the `switch-reason-cleared` act in `config/pipeline-acts.json`
 (`docs/pipeline-acts.md`).
+
+## The arm
+
+A new capability ships in shadow: it runs, prints what it would write, and
+writes nothing (epic DRE-9716). Its switch comes on by itself after a counted
+number of clean shadow runs. That is the one case where a machine turns a
+switch on; every other switch is turned on by a person. The rule is generic,
+and a switch opts in with an `arm` block on its row in `config/switches.json`:
+
+```
+"arm": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}
+```
+
+`clean_runs` is a positive whole number and `runs_of` a non-empty list of
+workflow file names. The catalog is refused when either is wrong, and when the
+`arm` is on a switch that `config/operator-do.json`'s `never` list names
+(`OPERATOR_AGENT_LIVE`, `OPERATOR_AGENT_DO_LIVE`): no machine turns those on.
+No switch carries an `arm` block yet; the applying workflow's card adds the
+first.
+
+### The shadow line
+
+A capability prints one line per run, which the count reads from the run's
+log:
+
+```
+shadow-run: <SWITCH> clean would-write=<n>
+shadow-run: <SWITCH> clean would-write=<n> refused=<n> held=<n>
+shadow-run: <SWITCH> refused — <reason>
+```
+
+Anything after `would-write=<n>` is ignored by the count, field or not.
+`refused` is a run-level failure (the capability could not read what it
+applies), never one item it refused: an item it refused is a field on the
+clean line.
+
+### The job: `arm`, apart from `sweep`
+
+`python3 .bureau-pipeline/scripts/switch_reason.py arm` runs in its own job of
+`.github/workflows/reconcile.yml`, named `arm`, beside `sweep`, on every full
+pass, whatever the `Sweep` step's outcome. Its concurrency group is
+`reconcile-arm`, without cancel-in-progress. It holds no model credential:
+the `sweep` job's `Sweep` step holds `CLAUDE_CODE_OAUTH_TOKEN` for its
+promotion probe (DRE-9341), so a variable write there would share a job with
+a model credential. Nothing in the `sweep` job arms a switch, and no step of
+the `arm` job uses an Anthropic action or holds an Anthropic or Claude Code
+credential (`tests/test_switch_arm_job.py`).
+
+The step `Arm the switches` holds the bureau App token as `GH_TOKEN`, used
+only for `gh variable get` and `gh variable set`; `github.token` as
+`GH_RUNS_TOKEN`, used for `gh run list` and the run logs; the App's key, for
+the grant read; and the read door's variables, equal to `Read the switches`'.
+It sets no `BUREAU_READ_LINES_FILE`: that file is the `sweep` job's.
+
+### What one pass does
+
+For each switch with an `arm` block, in this order:
+
+1. **The workflow test.** `config/switches.json` is one file for the whole
+   fleet, so a product repository reads every `arm` block. A switch none of
+   whose `runs_of` files is under the calling repository's
+   `.github/workflows/` reads nothing, writes nothing, and prints
+   `switch-arm: <SWITCH> in <repo-slug> — skipped: no runs_of workflow in this repository`.
+2. **Armable.** The switch's variable, read fresh, is unset, empty or exactly
+   `shadow`; its `_OFF_UNTIL` companion names no card that is not terminal,
+   read through the read door exactly as `Read the switches` reads it; and
+   `REPO` is set. A switch set to `false`, or to anything else, is a person's
+   hard off and is never armed.
+3. **The grant.** The bureau App must hold `actions_variables=write` on the
+   repository, or the line says `not armed: the bureau App holds
+   actions_variables=<level>, needs write` and nothing is counted.
+4. **The count.** The newest completed runs of each `runs_of` workflow on the
+   default branch, at most `clean_runs * 3`, are walked newest first. A run
+   logging `clean would-write=<n>` with `n` of 1 or more counts. A
+   `clean would-write=0` run, which would have written nothing, is skipped,
+   and so is a `cancelled` run: neither counts nor ends the walk. Any other
+   conclusion than `success`, a `refused` line, or no `shadow-run: <SWITCH>`
+   line ends the walk.
+
+At `clean_runs` the pass runs `gh variable set <SWITCH> --body true -R
+<owner/repo>`. Every line opens `switch-arm:`:
+
+```
+switch-arm: armed <SWITCH> in <repo-slug> after <n> clean shadow runs — runs <id>, <id>, …
+switch-arm: <SWITCH> in <repo-slug> — <n> of <clean_runs> clean shadow runs
+switch-arm: <SWITCH> in <repo-slug> — skipped: no runs_of workflow in this repository
+switch-arm: <SWITCH> in <repo-slug> — already on — nothing to arm
+switch-arm: <SWITCH> in <repo-slug> — not armed: <what failed or held it>
+switch-arm: nothing armed — the catalog was refused: <why>
+```
+
+Each switch with an `arm` block prints one of the first five, and
+a pass with no `arm` row prints nothing. The last is the one line a pass
+prints when `config/switches.json` itself is refused, and then no switch is
+read.
+
+A run list or log the token cannot read — a stub that grants no `actions`
+read, as no product repository's stub is assumed to — prints `not armed: the
+runs of <file> could not be read (<gh's first error line>)`. Every failure is
+a line, and the command exits 0. Outside GitHub Actions, or with `--dry-run`,
+it prints `switch-arm: would arm …` and writes nothing.
