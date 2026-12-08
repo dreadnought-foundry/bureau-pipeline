@@ -1121,3 +1121,165 @@ def test_no_document_names_the_filed_at_close_rule():
                       "the card waits for the person it was filed for"):
             assert stale not in flat, (name, stale)
     assert "def report_fleet_reviewer_outage" in reconcile_src
+
+
+# --------------------------------------------------------------------------
+# 6. DRE-9867 — a verdict on a pull request that has since MERGED still counts
+#
+# DeltaSolv's sweep at 9:26 AM PT on 2026-12-08 cleared on a 09:18 verdict on
+# pull request #57. #57 merged at 9:37, and the 10:00 sweep — reading open
+# pull requests only — printed "no verdict after the last crash, so nothing
+# is cleared" while reviews were running. When no open pull request holds a
+# verdict after the last crash, the backstop also reads the pull requests
+# closed or merged since that crash, bounded by GitHub's `updated:>=` search.
+# --------------------------------------------------------------------------
+def _closed_world_gh(open_prs, closed_prs, calls, closed_answer=None):
+    """`reconcile.gh` telling the open listing from the closed one."""
+
+    def fake_gh(*args):
+        calls.append(tuple(args))
+        if args[:2] == ("pr", "list"):
+            state = args[args.index("--state") + 1]
+            if state == "closed":
+                if closed_answer is not None:
+                    return closed_answer
+                return json.dumps(closed_prs)
+            assert state == "open", args
+            return json.dumps(open_prs)
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    return fake_gh
+
+
+def _merged_verdict(number=57, at=None):
+    return {
+        "body": f"🔎 QA Critic — VERDICT: APPROVE @{SHA}\n\nShip it.",
+        "createdAt": at or _iso(60),
+        "url": f"https://github.com/x/y/pull/{number}#issuecomment-{number}77",
+    }
+
+
+def _closed_run(open_prs, closed_prs, cards=(), closed_answer=None):
+    """Run the backstop over the two listings; (written, gh calls, stdout)."""
+    calls: list = []
+    with _outage(prs=open_prs, cards=cards) as (written, _):
+        with patch.object(reconcile, "gh", side_effect=_closed_world_gh(
+                open_prs, closed_prs, calls, closed_answer)):
+            out = _capture(reconcile.report_fleet_reviewer_outage)
+    return written, calls, out
+
+
+def _closed_listings(calls):
+    return [c for c in calls if c[:2] == ("pr", "list")
+            and c[c.index("--state") + 1] == "closed"]
+
+
+def test_a_verdict_on_a_merged_pull_request_after_the_last_crash_clears_the_alert():
+    """ACCEPTANCE (DRE-9867): a crash at T on an open pull request, a verdict
+    after T on a pull request that has since merged, and no open pull request
+    with a verdict. The sweep reports the "a verdict at … after the last
+    crash" form and resolves the alert."""
+    written = Written()
+    _run_outage(written=written, **_file_world(_medic_note()))
+    assert written.open is True
+    crash_at, verdict_at = _iso(90), _iso(60)
+    open_prs = [_pr(141, comments=[_neutral(141, crash_at)])]
+    closed_prs = [{"number": 57, "comments": [_merged_verdict(57, verdict_at)]}]
+    calls: list = []
+    with _outage(prs=open_prs, cards=[], written=written):
+        with patch.object(reconcile, "gh", side_effect=_closed_world_gh(
+                open_prs, closed_prs, calls)):
+            out = _capture(reconcile.report_fleet_reviewer_outage)
+    assert (f"a verdict at {reviewer_down.pt(verdict_at)} after the last crash"
+            in out), out
+    assert "nothing is cleared" not in out, out
+    (resolve,) = written.resolves
+    assert resolve["notice"] == "reviewer_outage:fleet"
+    assert resolve["recovery_title"] == RECOVERY_TITLE
+    assert written.open is False
+    _no_linear_write(written)
+
+
+def test_a_merged_verdict_after_a_witnessed_crash_clears_with_no_open_pull_request():
+    """The crash this sweep sees may be another repository's, through a medic
+    note, and the open listing may be empty: the merged verdict still counts."""
+    crash_at = _iso(80)
+    written, calls, out = _closed_run(
+        [], [{"number": 57, "comments": [_merged_verdict(57, _iso(50))]}],
+        cards=[_card(bodies=[(_medic_note(), crash_at)])])
+    assert len(written.resolves) == 1, out
+    assert "after the last crash" in out and "nothing is cleared" not in out
+
+
+def test_a_merged_verdict_written_before_the_last_crash_does_not_clear():
+    """ACCEPTANCE (DRE-9867): a verdict on a merged pull request from BEFORE
+    the last crash says nothing about the reviewer since — nothing cleared."""
+    written, calls, out = _closed_run(
+        [_pr(141, comments=[_neutral(141, _iso(90))])],
+        [{"number": 57, "comments": [_merged_verdict(57, _iso(100))]}])
+    assert written.resolves == [], out
+    assert "no verdict after the last crash, so nothing is cleared" in out
+    assert len(_closed_listings(calls)) == 1, "the merged pull request was read"
+
+
+def test_the_closed_read_asks_only_for_pull_requests_updated_since_the_last_crash():
+    """ACCEPTANCE (DRE-9867): the read is bounded — closed (merged included)
+    pull requests updated at or after the newest crash this sweep can see,
+    witnessed crashes included, and nothing older."""
+    older, newest = _iso(120), _iso(70)
+    _, calls, _ = _closed_run(
+        [_pr(141, comments=[_neutral(141, older)])], [],
+        cards=[_card(bodies=[(_medic_note(), newest)])])
+    (closed,) = _closed_listings(calls)
+    stamp = (reviewer_down._dt(newest).astimezone(UTC)
+             .strftime("%Y-%m-%dT%H:%M:%SZ"))
+    search = closed[closed.index("--search") + 1]
+    assert f"updated:>={stamp}" in search.split(), search
+    assert closed[closed.index("--repo") + 1] == reconcile.REPO
+    assert "comments" in closed[closed.index("--json") + 1].split(",")
+
+
+def test_no_closed_read_when_an_open_pull_request_already_clears():
+    """Today's path is untouched: an open verdict after the last crash clears
+    on the open listing alone, and the closed pull requests are never read."""
+    written, calls, out = _closed_run(
+        [_pr(141, comments=[_neutral(141, _iso(90)),
+                            _verdict_comment(at=_iso(60))])],
+        [{"number": 57, "comments": [_merged_verdict(57, _iso(50))]}])
+    assert _closed_listings(calls) == []
+    assert len(written.resolves) == 1
+    assert "#issuecomment-999" in out, "the OPEN verdict is the one named"
+
+
+def test_a_crash_on_a_merged_pull_request_after_its_verdict_does_not_clear():
+    """A merged pull request's crashes count as well as its verdicts: one that
+    crashed after the merged verdict leaves no verdict after the last crash."""
+    written, _, out = _closed_run(
+        [_pr(141, comments=[_neutral(141, _iso(120))])],
+        [{"number": 57, "comments": [_merged_verdict(57, _iso(90)),
+                                      _neutral(57, _iso(60))]}])
+    assert written.resolves == [], out
+    assert "nothing is cleared" in out
+
+
+def test_a_crash_on_a_merged_pull_request_inside_the_window_resolves_nothing():
+    """The window's hysteresis holds for merged pull requests too: a crash
+    still inside it blocks the all-clear, even with a later verdict."""
+    written, _, out = _closed_run(
+        [_pr(141, comments=[_neutral(141, _iso(120))])],
+        [{"number": 57, "comments": [_neutral(57, _iso(10)),
+                                      _merged_verdict(57, _iso(2))]}])
+    assert written.resolves == [], out
+    assert written.raises == []
+
+
+@pytest.mark.parametrize("answer", ["", "not json", "{}"],
+                         ids=["empty", "unparseable", "not-a-list"])
+def test_an_unreadable_closed_listing_clears_nothing_and_raises_nothing(answer):
+    """A closed listing that cannot be read leaves today's answer — nothing
+    cleared — and never takes the sweep down."""
+    written, _, out = _closed_run(
+        [_pr(141, comments=[_neutral(141, _iso(90))])], [],
+        closed_answer=answer)
+    assert written.resolves == [] and written.raises == []
+    assert "nothing is cleared" in out
