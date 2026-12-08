@@ -691,10 +691,19 @@ class WiringTest(unittest.TestCase):
 # The step's body, executed                                                    #
 # --------------------------------------------------------------------------- #
 
+# The stub logs its argv and, for `--body-file=PATH`, the body that file held
+# when it ran — the receipt must reach linear_ops.py as a path, never as one
+# argv string (scripts/check_argv_bodies.py: Linux refuses one over 128 KiB).
 STUB_LINEAR = """\
 import json, os, sys
+args = sys.argv[1:]
+body = None
+for a in args:
+    if a.startswith("--body-file="):
+        with open(a[len("--body-file="):]) as f:
+            body = f.read().rstrip("\\n")
 with open(os.environ["STUB_LOG"], "a") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\\n")
+    f.write(json.dumps({"argv": args, "body": body}) + "\\n")
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 """
 
@@ -761,10 +770,13 @@ class BodyTest(unittest.TestCase):
             {"claude": transcript(1.5, model_usage={GIVEN: usage(3)})})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(posts), 1, posts)
-        self.assertEqual(posts[0][:2], ["comment", "DRE-9857"])
-        self.assertEqual(len(posts[0]), 3, "the receipt is alone in its comment")
-        m = LINE.match(posts[0][2])
-        self.assertIsNotNone(m, posts[0][2])
+        argv = posts[0]["argv"]
+        self.assertEqual(argv[:2], ["comment", "DRE-9857"])
+        self.assertEqual(len(argv), 3, "the receipt is alone in its comment")
+        self.assertTrue(argv[2].startswith("--body-file="),
+                        "the receipt goes by path, never as one argv string")
+        m = LINE.match(posts[0]["body"] or "")
+        self.assertIsNotNone(m, posts[0]["body"])
         self.assertEqual(m["planner_cost_usd"], "1.5000")
         self.assertEqual(m["run"], "123")
 
