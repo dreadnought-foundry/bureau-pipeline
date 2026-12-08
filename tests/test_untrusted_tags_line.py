@@ -9,7 +9,8 @@ line, `untrusted-tags: card=<DRE-N> state=<on|off>`, as the LAST line `select`
 prints. The census card of the same epic reads that line out of the job logs
 with the contract's regex, so its shape and its place are a contract:
 
-  * after `effort-level:`, and after `effort-sweep:` when that prints;
+  * after `effort-level:`, and after `effort-sweep:` and `planner-sweep:`
+    when those print;
   * printed with or without `--effort-file`, and never without `--card`;
   * selection never fails on the switch — a bad `UNTRUSTED_TAGS_FORCE` names
     itself once as a `::warning::` and prints no line, and a copy of
@@ -23,24 +24,27 @@ through `.bureau-pipeline/scripts/model_fallback.py`.
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import model_fallback as mf  # noqa: E402
+import untrusted_tags_census as census  # noqa: E402
 
-# The contract's regex, word for word (shared with the census card).
-CONTRACT = re.compile(
-    r"^untrusted-tags: card=(?P<card>[A-Z][A-Z0-9]*-\d+) state=(?P<state>on|off)$")
+# The contract's regex as the reader of the logs compiles it — the census's
+# own pattern, never a copy, so writer and reader cannot drift apart.
+CONTRACT = census._TAGS
 TAG = "untrusted-tags:"
 WARNING = "::warning::model_fallback: no untrusted-tags line"
 FORCE = "UNTRUSTED_TAGS_FORCE"
@@ -193,6 +197,23 @@ class UntrustedTagsLineTest(unittest.TestCase):
             self.assertEqual(run.err[-1], "untrusted-tags: card=DRE-1 state=off")
             self.assertLess(sweeps[0], len(run.err) - 1)
 
+    def test_planner_sweep_line_comes_before_it(self):
+        today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+        decl = {"model": "claude-fable-5-2", "arms": ["held", "high"],
+                "from": (today - timedelta(days=5)).isoformat(),
+                "until": (today + timedelta(days=5)).isoformat()}
+        with tempfile.TemporaryDirectory() as tmp:
+            product = product_layout(Path(tmp))
+            (product / ".bureau-pipeline" / "config" / "planner-sweep.json").write_text(
+                json.dumps(decl))
+            run = select(product, "--epic", "DRE-9851", "--card", "DRE-1",
+                         agent="planner", force="off")
+            self.assertEqual(run.code, 0, run.stderr)
+            planner = [i for i, ln in enumerate(run.err) if ln.startswith("planner-sweep:")]
+            self.assertEqual(len(planner), 1, run.stderr)
+            self.assertEqual(run.err[-1], "untrusted-tags: card=DRE-1 state=off")
+            self.assertLess(planner[0], len(run.err) - 1)
+
     def test_a_bad_force_warns_once_and_selects_as_unset(self):
         bad = select(self.product, "--card", "DRE-1", force="maybe")
         unset = select(self.product, "--card", "DRE-1")
@@ -214,6 +235,21 @@ class UntrustedTagsLineTest(unittest.TestCase):
             self.assertEqual(len(run.lines(WARNING)), 1, run.stderr)
             self.assertEqual(run.lines(TAG), [])
 
+    def test_any_error_from_the_switch_warns_and_never_fails_selection(self):
+        # The guard is as broad as `_effort_sweep`'s: whatever `active()`
+        # raises, the dispatch path of every card prints a warning, not a
+        # traceback.
+        import untrusted_tags
+        for exc in (ValueError("bad switch"), RuntimeError("boom"), KeyError("from")):
+            with self.subTest(exc=type(exc).__name__):
+                err = StringIO()
+                with mock.patch.object(untrusted_tags, "active", side_effect=exc), \
+                        redirect_stderr(err):
+                    self.assertIsNone(mf._untrusted_tags_line("DRE-1"))
+                warned = [ln for ln in err.getvalue().splitlines()
+                          if ln.startswith(WARNING)]
+                self.assertEqual(len(warned), 1, err.getvalue())
+
     def test_a_copy_alone_prints_nothing_about_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(ROOT / "scripts" / "model_fallback.py", Path(tmp) / "model_fallback.py")
@@ -226,8 +262,16 @@ class UntrustedTagsLineTest(unittest.TestCase):
                     self.assertEqual(run.lines(TAG), [])
                     self.assertEqual([ln for ln in run.err if "untrusted-tags" in ln], [])
 
-    def test_the_check_line_never_matches_the_contract(self):
-        self.assertIsNone(CONTRACT.match("untrusted-tags-check: card=DRE-1 state=on"))
+    def test_the_census_reads_the_line_select_prints_and_not_the_check_line(self):
+        # The census's own reader, on the line this run actually printed: it
+        # takes the `untrusted-tags:` line and nothing in `untrusted-tags-check:`.
+        run = select(self.product, "--card", "dre-5", force="on")
+        self.assertEqual(run.code, 0, run.stderr)
+        got = CONTRACT.match(run.err[-1])
+        self.assertIsNotNone(got, run.stderr)
+        self.assertEqual((got["card"], got["state"]), ("DRE-5", "on"))
+        self.assertIsNone(CONTRACT.match(
+            run.err[-1].replace("untrusted-tags:", "untrusted-tags-check:")))
 
 
 class ProofReachDeclarationTest(unittest.TestCase):

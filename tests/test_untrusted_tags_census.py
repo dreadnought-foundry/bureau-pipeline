@@ -188,11 +188,15 @@ class TheLineTest(unittest.TestCase):
 
     def test_every_other_byte_matches_main_before_this_card(self):
         """`select`'s output at the merge base, against now, with the
-        `untrusted-tags:` lines filtered out of now. That filter is the lines
-        THIS card adds: a later card that adds its own line to `select`
-        extends the filter for its own tag — it never deletes this test."""
+        `untrusted-tags:` lines filtered out of both. That filter is the lines
+        THIS card adds — out of both sides, because once it is on `main` the
+        merge base prints them too (DRE-9930). A later card that adds its own
+        line to `select` extends the filter for its own tag — it never
+        deletes this test."""
         before_source = base_source(self, "scripts/model_fallback.py")
         before = layout(self.tmp / "before", before_source)
+        rest = lambda err: [ln for ln in err.splitlines()
+                            if not ln.startswith("untrusted-tags:")]
         for extra, env in ((("--card", "DRE-1"), {}),
                            (("--card", "DRE-1"), {"UNTRUSTED_TAGS_FORCE": "on"}),
                            ((), {})):
@@ -200,11 +204,8 @@ class TheLineTest(unittest.TestCase):
                 was_out, was_err = select(before, *extra, **env)
                 now_out, now_err = select(self.product, *extra, **env)
                 self.assertEqual(was_out, now_out)
-                self.assertEqual(
-                    was_err.splitlines(),
-                    [ln for ln in now_err.splitlines()
-                     if not ln.startswith("untrusted-tags:")])
-                self.assertEqual(tag_lines(was_err), [])
+                self.assertEqual(rest(was_err), rest(now_err))
+                self.assertEqual(len(tag_lines(now_err)), 1 if extra else 0)
 
 
 # --------------------------------------------------------------------------- #
