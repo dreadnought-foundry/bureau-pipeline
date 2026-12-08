@@ -875,7 +875,7 @@ CLAIMED, CLOSED, FAILED, CONTINUES = "claimed", "close", "failed", "continues"
 
 OUTPUT_CHARS = 1500
 #: The variables whose values never reach a comment, and what they read as.
-SECRET_ENV = ("GH_TOKEN", "LINEAR_API_KEY")
+SECRET_ENV = ("GH_TOKEN", "LINEAR_API_KEY", "GH_DISPATCH_TOKEN")
 TOKEN_MARK = "[token]"
 #: The console's and the release train's records: no line of a `do` comment
 #: opens with either, so an output line that would is written after

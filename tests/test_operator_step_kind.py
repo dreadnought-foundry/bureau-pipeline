@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 MODULE_PATH = ROOT / "scripts" / "operator_step_kind.py"
 CONFIG_PATH = ROOT / "config" / "operator-step-kinds.json"
 
-MACHINE_KINDS = {"deploy", "script", "variable", "linear-admin", "bot-pr"}
+MACHINE_KINDS = {"deploy", "script", "variable", "linear-admin", "bot-pr", "workflow"}
 
 #: The person phrases, exactly as the card writes them.
 PERSON_PHRASES = [
@@ -208,6 +208,36 @@ class TestPrecedence:
         assert evidence.lower() == phrase.lower()
 
 
+class TestTheWorkflowKind:
+    """DRE-9719: a dispatch of a listed workflow is its own kind, placed after
+    `deploy`, so a card that dispatches a deploy workflow stays a deploy."""
+
+    def test_a_workflow_run_with_no_deploy_phrase_is_a_workflow(self):
+        assert classify("synthetic", "Run `gh workflow run self-reconcile.yml` once.") == (
+            "machine", "workflow", "gh workflow run")
+
+    @pytest.mark.parametrize("phrase", ["workflow_dispatch", "gh workflow run",
+                                        "dispatch the workflow"])
+    def test_each_workflow_phrase_classes_workflow(self, phrase):
+        cls, kind, evidence = classify("synthetic", f"Then {phrase} and it is done.")
+        assert (cls, kind) == ("machine", "workflow")
+        assert evidence.lower() == phrase.lower()
+
+    def test_a_workflow_run_of_deploy_yml_is_a_deploy(self):
+        assert classify("synthetic", "Run `gh workflow run deploy.yml` once.") == (
+            "machine", "deploy", "deploy")
+
+    def test_the_config_places_workflow_after_deploy_and_before_script(self):
+        doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        order = [row["kind"] for row in doc["kinds"]]
+        assert order.index("deploy") < order.index("workflow") < order.index("script")
+        row = next(r for r in doc["kinds"] if r["kind"] == "workflow")
+        assert row["phrases"] == ["workflow_dispatch", "gh workflow run", "dispatch the workflow"]
+
+    def test_the_module_knows_the_workflow_kind(self):
+        assert "workflow" in kind_module.MACHINE_KINDS
+
+
 # --------------------------------------------------------------------------- #
 # how a phrase matches                                                         #
 # --------------------------------------------------------------------------- #
@@ -255,7 +285,7 @@ class TestWholePhrases:
 
 
 class TestTheData:
-    def test_the_config_names_the_five_machine_kinds_once_each(self):
+    def test_the_config_names_the_six_machine_kinds_once_each(self):
         doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         kinds = [row["kind"] for row in doc["kinds"]]
         assert sorted(kinds) == sorted(MACHINE_KINDS)

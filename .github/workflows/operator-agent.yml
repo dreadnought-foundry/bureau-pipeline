@@ -208,7 +208,9 @@ on:
         default: false
 
 # READ ONLY. Linear is written through scripts/operator_agent_apply.py alone,
-# and through scripts/operator_do.py for a `linear-admin` plan's one write.
+# and through scripts/operator_do.py for a `linear-admin` plan's writes — the
+# one project status (`project-status`), and the sandbox fixture card's file
+# and cancel (`sandbox-card-file`, `sandbox-card-cancel`).
 permissions:
   contents: read
 
@@ -886,10 +888,10 @@ jobs:
               `continues` — null, or, when the step cannot finish on this pass
               and must be taken up again later,
               `{"after": "<YYYY-MM-DDTHH:MMZ>", "remains": "<one sentence>"}`.
-            Every repository, variable name, project name, branch and workflow
-            file you name is quoted word for word from the card's title or
-            description — never invented — and the plan names at most one
-            repository. Never name a value of the file's `never` list. When
+            Every repository, variable name, project name, branch, workflow
+            file and fixture title you name is quoted word for word from the
+            card's title or description — never invented — and the plan names
+            at most one repository. Never name a value of the file's `never` list. When
             the card file holds an earlier `do` receipt for this card, plan
             only what it says remains.
 
@@ -977,8 +979,11 @@ jobs:
 
       # One mint per kind, each for its own kind alone, so at most one runs,
       # and each for the one repository the check file names. A `linear-admin`
-      # plan mints none, and no mint asks for `permission-actions`: no op runs
-      # or lists a workflow (DRE-8922). The variable mint asks for no subset
+      # or `workflow` plan mints none, and no mint asks for `permission-actions`:
+      # no App-token kind (`variable`, `bot-pr`, `script`) runs or lists a
+      # workflow (DRE-8922), and the `workflow` kind dispatches on the calling
+      # workflow's own `GH_DISPATCH_TOKEN` (DRE-1254), which this job does not
+      # hold (DRE-9719). The variable mint asks for no subset
       # at all, as model-adoption.yml's `Mint the model-home write token`: the
       # pinned action declares no variables input and GitHub refuses the
       # undeclared `permission-variables` (DRE-7230), and a subset without it

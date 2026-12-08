@@ -134,6 +134,12 @@
       "when": "every selecting run since DRE-6939: the selector reads the home when it first answers a choice, before it prints the model id, and the reader prints the line to stderr, so it is in the `Select model` step's log above the note"
     },
     {
+      "tag": "effort-level:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": "EFFORT_LEVEL_TAG",
+      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written"
+    },
+    {
       "tag": "shadow-verdict:",
       "printed_by": ".github/workflows/qa-review.yml",
       "constant": null,

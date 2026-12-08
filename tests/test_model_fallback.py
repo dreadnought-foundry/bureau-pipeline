@@ -829,7 +829,8 @@ class TheCommittedChoicesAreNotReadTest(unittest.TestCase):
 # no generator (DRE-6982) nothing writes them from config/models.yaml, so the
 # test below holds each to the file's. `rules` is not in the literal: its
 # defaults in the code are `_RULES_DEFAULTS`, held the same way.
-CODE_SIDE_FACTS = ("effort", "review_separation", "discovery", "retired",
+CODE_SIDE_FACTS = ("effort", "effort_groups", "effort_agents", "effort_held",
+                   "review_separation", "discovery", "retired",
                    "excluded", "session_agents", "about")
 
 
@@ -865,6 +866,12 @@ class CodeDefaultsTest(unittest.TestCase):
     def test_the_check_names_the_key_that_differs(self):
         edits = {
             "effort": lambda raw: raw["effort"].update({"claude-test-x": "low"}),
+            # DRE-9756: the level per group, per agent, and the held roles.
+            "effort_groups": lambda raw: raw["effort_groups"].update(
+                {next(iter(raw["effort_groups"])): "low"}),
+            "effort_agents": lambda raw: raw["effort_agents"].update(
+                {next(iter(raw["effort_agents"])): "low"}),
+            "effort_held": lambda raw: raw["effort_held"].pop(),
             "review_separation": lambda raw: raw["review_separation"].update(
                 roles=raw["review_separation"]["roles"][:1]),
             "discovery": lambda raw: raw["discovery"].update(

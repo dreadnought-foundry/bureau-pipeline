@@ -7,7 +7,9 @@ plan, `<CARD>.plan.json`, in the shape `operator_do_ops.py` declares
 writes nothing to Linear but the one project status the `linear-admin` op
 sets: the claim, the receipt and the close are DRE-8923's composers and
 DRE-8925's commands, so every other Linear write the Operator Agent makes
-stays in `operator_agent_apply.py`, as part 1 declared.
+stays in `operator_agent_apply.py`, as part 1 declared. The sandbox fixture
+card's two commands (DRE-9719) write through `linear_ops.create_card` and
+`linear_ops.cmd_state`, and nothing else.
 
 ## read
 
@@ -29,11 +31,13 @@ repo-map.json` and the slug of the `repo:` label on the file's `Labels:`
 line. A plan written for another card is refused too. It always writes
 
     {"ok": <bool>, "kind": "<kind>", "repo": "<owner/name>" | null,
-     "command_lines": ["<command line>", ...]}
+     "repos": ["<owner/name>", ...], "command_lines": ["<command line>", ...]}
 
-where `repo` is `operator_do_ops.plan_repo(plan)` — the one repository the
-workflow mints a token for (DRE-8928) — and `command_lines` are the lines the
-claim lists (DRE-8925), empty for a refused plan. A refused plan prints one
+where `repos` is `operator_do_ops.plan_repos(plan)` — every repository the
+plan names, at most `max_repos`, the ones an applying script mints one token
+for (DRE-9719) — `repo` is the first of them, the one repository the do job
+mints a token for (DRE-8928), and `command_lines` are the lines the claim
+lists (DRE-8925), empty for a refused plan. A refused plan prints one
 `operator-agent: DRE-<n> do refused — <op> · <why>` line per refusal, writes
 a transcript (`--transcript`, by default `transcript.json` beside the check
 file) with `failed: true` and the refusal as its one entry (`"command":
@@ -45,7 +49,9 @@ file) with `failed: true` and the refusal as its one entry (`"command":
 renders every op first, with `operator_do_ops.render`, then runs each in
 order with one `subprocess.run` of its argv — never through a shell — from
 this repository's root, with an environment holding `PATH`, `HOME` and the
-one variable `operator_do_ops.credential(kind)` names, and nothing else. It
+one variable `operator_do_ops.credential(kind)` names, and nothing else — a
+`workflow` command gets `GH_DISPATCH_TOKEN`'s value as `GH_TOKEN`, the name
+`gh` reads, and no other credential. It
 stops at the first command that exits non-zero, or cannot start, and marks
 the transcript `failed: true`. A plan that does not render, or was written
 for another card, runs nothing and is one failed `run` entry. Each command
@@ -65,24 +71,33 @@ failed or not, and 2 only when it could not write one.
 is the shape `operator_decide.do_receipt_text` reads (DRE-8923). An output
 is the command's stdout, then its stderr; past `operator_decide.OUTPUT_CHARS`
 (1,500) it is cut, with `… cut, <n> characters` after it, and any value of
-`GH_TOKEN` or `LINEAR_API_KEY` in it reads `[token]` — the rule the receipt
-applies — so the transcript never holds a credential.
+`operator_decide.SECRET_ENV` (`GH_TOKEN`, `LINEAR_API_KEY`,
+`GH_DISPATCH_TOKEN`) in it reads `[token]` — the rule the receipt applies — so
+the transcript never holds a credential.
+
+## grants
+
+`grants(repos)` answers `{<owner/name>: {permission: level} | "unread
+<why>"}`: one read of the bureau App's installation per repository, `GET
+/repos/<owner/name>/installation`, with an App JWT from `BUREAU_APP_ID` and
+`BUREAU_APP_PRIVATE_KEY` through `harness/app_token.py`'s `app_jwt` and its
+client. Each level is read off the answer's `permissions` object under
+exactly the keys of `PROBED` — `actions`, and `actions_variables`, GitHub's
+key for the repository-variables grant (`console_receipt.py`, DRE-8922),
+never `variables` — and a key the object lacks is left out. A refused read
+is `unread <HTTP status>`. It is the read every later card makes before a row
+relies on a grant (DRE-9719), with `operator_do_ops.needs` and `unmet`.
 
 ## probe
 
 `probe` reads and writes nothing. For each value of `config/repo-map.json`
-that opens the App's organization (`config/operator-do.json`'s `org`), one
-read of the bureau App's installation for that repository, `GET
-/repos/<owner/name>/installation`, with an App JWT from
-`harness/app_token.py`'s `app_jwt` and its client, printing
+that opens the App's organization (`config/operator-do.json`'s `org`), it
+prints what `grants` read:
 
-    operator-agent: credential <owner/name> — actions_variables=<level> pull_requests=<level> contents=<level>
+    operator-agent: credential <owner/name> — actions_variables=<level> pull_requests=<level> contents=<level> actions=<level>
 
-Each level is read off the answer's `permissions` object under exactly those
-keys — `actions_variables` is GitHub's key for the repository-variables grant
-(`console_receipt.py`, DRE-8922), never `variables` — and a key the object
-lacks reads `none`; a refused read prints `operator-agent: credential
-<owner/name> — unread <HTTP status>`. Then one read of the Linear key's own
+where a key `grants` left out reads `none`, and a refused read prints
+`operator-agent: credential <owner/name> — unread <HTTP status>`. Then one read of the Linear key's own
 user: `operator-agent: credential linear — admin=<true|false>
 guest=<true|false>`, or `— unread <why>`. `admin=` is printed for the record
 and gates nothing: no declared op needs an admin key (DRE-8922). It holds
@@ -99,6 +114,30 @@ and prints the status read; a read-back that is not the status asked exits
 1. A `projectUpdate` Linear refuses exits 1 with Linear's message as its
 output. With no `LINEAR_API_KEY` it sends nothing and exits 1.
 
+## linear sandbox-card-file
+
+`linear sandbox-card-file "<title>" "<description>"` is what the
+`sandbox-card-file` op renders to (DRE-9719). It refuses a title that does
+not open `SANDBOX FIXTURE (`, then calls `linear_ops.find_open(title)` and
+exits 1, filing nothing, when an open card already carries the title, so it
+never makes a second open card with one title. Otherwise its one write is
+`linear_ops.create_card(title, description, repo_slug="agent-bureau-demo",
+lane="Intake")`: one card in Intake with no parent, labeled
+`repo:agent-bureau-demo` and nothing else.
+
+## linear sandbox-card-cancel
+
+`linear sandbox-card-cancel "<title>"` is what the `sandbox-card-cancel` op
+renders to. It calls `linear_ops.find_open(title)` and exits 1, canceling
+nothing, when no open card carries the title. Its one write is
+`linear_ops.cmd_state(<identifier>, "Canceled")` on the card that read names.
+Then it calls `find_open` once more and exits 1, naming the card it finds,
+when another open card still carries the title: `find_open` asks for
+`first: 1` and cannot count, so this second read is what keeps two open
+cards of one title from passing silently. That card is left as it is —
+`sandbox-card-file` never files a second, so a person did. Both commands,
+with no `LINEAR_API_KEY`, send nothing and exit 1.
+
 ## The reads, named
 
 Every Linear read here is direct, through `linear_ops.py`, on the planner's
@@ -109,6 +148,11 @@ own `linear-calls:` and `linear-budget:` lines at exit. A pass makes at most:
     `max_do_per_pass`, 3, legs a pass);
   * two reads per `project-status` op (the name lookup, which carries the
     workspace's project statuses in the same request, and the read-back);
+  * one find_open read per sandbox-card-file op, besides the reads
+    `linear_ops.create_card` makes of the team, the Intake state and the
+    label ids;
+  * two find_open reads per sandbox-card-cancel op, besides the reads
+    `linear_ops.cmd_state` makes;
   * one read of the key's user (`probe`).
 
 None of them goes through the console's read door, and each for a stated
@@ -117,7 +161,13 @@ reason. `read` runs in the `do` job, which never holds `id-token: write`
 assume a cloud role), and the door answers only a GitHub Actions OIDC token.
 The door serves no projects, so `project-status` has no door read to make.
 The door's `viewer` carries an id and not the key's `admin` or `guest`, so
-`probe` has none either. The one new card read that CAN go through the door
+`probe` has none either. The sandbox commands add no read site: each read
+is a call to a function of `linear_ops` already in
+`config/linear-direct-reads.json`, kept, and none of their functions here
+sends `gql` itself. A `linear-admin` command holds `PATH`, `HOME` and
+`LINEAR_API_KEY` alone, so no door variable and no OIDC token, and the
+cancel's read follows the file by seconds, while the console's store trails
+Linear by its sync's delay. The one new card read that CAN go through the door
 — the close's, in the job that already holds the OIDC token for the console
 — does (DRE-8925). The read-door epic's per-card child (DRE-8789) names the
 Operator Agent as staying on Linear and leaves moving it to this agent's own
@@ -137,6 +187,10 @@ card's owner, who reads exactly what ran on the receipt.
     operator_do.py probe                             exit 0 always
     operator_do.py linear project-status "<project>" <status>
                                                      exit 1: refused or not set
+    operator_do.py linear sandbox-card-file "<title>" "<description>"
+                                                     exit 1: refused or an open card has it
+    operator_do.py linear sandbox-card-cancel "<title>"
+                                                     exit 1: none canceled, or another stays open
 """
 
 from __future__ import annotations
@@ -162,9 +216,14 @@ TAG = operator_decide.LOG_TAG
 
 #: The variables a command's environment keeps besides its one credential.
 KEPT_ENV = ("PATH", "HOME")
-#: The installation's permissions the probe prints, in order, under GitHub's
-#: own keys.
-PROBED = ("actions_variables", "pull_requests", "contents")
+#: The installation's permissions `grants` reads and the probe prints, in
+#: order, under GitHub's own keys. No kind's `grants` names `actions`: it is
+#: read for the record, the grant the App lacks and the reason a dispatch runs
+#: on the calling workflow's own token.
+PROBED = ("actions_variables", "pull_requests", "contents", "actions")
+#: The credential a command is handed under another name: the calling
+#: workflow's own token is `GH_DISPATCH_TOKEN`, and `gh` reads `GH_TOKEN`.
+HANDED_AS = {"GH_DISPATCH_TOKEN": "GH_TOKEN"}
 NO_LEVEL = "none"
 #: How long one command may run before it is a failed command.
 COMMAND_SECONDS = 600
@@ -296,15 +355,16 @@ def check(card: str, plan, card_md: str) -> tuple:
     _ok, found = operator_do_ops.check(plan, text, operator_agent._repo_map(), slug)
     refusals += found
     try:
-        repo = operator_do_ops.plan_repo(plan)
+        repos = operator_do_ops.plan_repos(plan)
     except (ValueError, AttributeError):
-        repo = None
+        repos = []
     lines = []
     if not refusals:
         lines = [operator_do_ops.command_line(op) for op in plan["ops"]]
     kind = plan.get("kind") if isinstance(plan, dict) else None
     return ({"ok": not refusals, "kind": kind if isinstance(kind, str) else "",
-             "repo": repo, "command_lines": lines}, refusals)
+             "repo": next(iter(repos), None), "repos": repos, "command_lines": lines},
+            refusals)
 
 
 # --------------------------------------------------------------------------- #
@@ -314,9 +374,13 @@ def check(card: str, plan, card_md: str) -> tuple:
 
 def command_env(kind: str, doc: dict | None = None) -> dict:
     """`PATH`, `HOME` and the kind's one credential, as this process holds
-    them, and nothing else."""
-    keep = KEPT_ENV + (operator_do_ops.credential(kind, doc),)
-    return {name: os.environ[name] for name in keep if name in os.environ}
+    them, and nothing else. A credential in `HANDED_AS` is handed under that
+    name: a `workflow` command's `GH_TOKEN` is `GH_DISPATCH_TOKEN`'s value."""
+    env = {name: os.environ[name] for name in KEPT_ENV if name in os.environ}
+    credential = operator_do_ops.credential(kind, doc)
+    if credential in os.environ:
+        env[HANDED_AS.get(credential, credential)] = os.environ[credential]
+    return env
 
 
 def _pull_request(stdout: str) -> str | None:
@@ -388,8 +452,7 @@ def _fleet(doc: dict) -> list:
                               if isinstance(repo, str) and repo.startswith(doc["org"])))
 
 
-def _levels(permissions) -> str:
-    permissions = permissions if isinstance(permissions, dict) else {}
+def _levels(permissions: dict) -> str:
     return " ".join(f"{key}={permissions.get(key) or NO_LEVEL}" for key in PROBED)
 
 
@@ -397,9 +460,9 @@ def _bool(value) -> str:
     return "true" if value is True else "false"
 
 
-def probe() -> None:
-    """One credential line per fleet repository, then one for Linear."""
-    doc = operator_do_ops.load()
+def grants(repos) -> dict:
+    """`{repo: {permission: level} | "unread <why>"}`: one read of the App's
+    installation per repository, each level under a key of `PROBED`."""
     app_id = os.environ.get("BUREAU_APP_ID") or ""
     key = os.environ.get("BUREAU_APP_PRIVATE_KEY") or ""
     client, why = None, "no App key in BUREAU_APP_ID and BUREAU_APP_PRIVATE_KEY"
@@ -409,16 +472,27 @@ def probe() -> None:
                             identity="bureau-app")
         except (RuntimeError, OSError):
             why = "no App JWT could be signed"
-    for repo in _fleet(doc):
+    held = {}
+    for repo in repos:
         if client is None:
-            print(f"{TAG} credential {repo} — unread {why}")
+            held[repo] = f"unread {why}"
             continue
         try:
             installation = client.request("GET", f"/repos/{repo}/installation") or {}
         except GitHubError as exc:
-            print(f"{TAG} credential {repo} — unread {exc.status}")
+            held[repo] = f"unread {exc.status}"
             continue
-        print(f"{TAG} credential {repo} — {_levels(installation.get('permissions'))}")
+        permissions = installation.get("permissions") if isinstance(installation, dict) else None
+        permissions = permissions if isinstance(permissions, dict) else {}
+        held[repo] = {k: permissions[k] for k in PROBED if isinstance(permissions.get(k), str)}
+    return held
+
+
+def probe() -> None:
+    """One credential line per fleet repository, then one for Linear."""
+    for repo, held in grants(_fleet(operator_do_ops.load())).items():
+        said = held if isinstance(held, str) else _levels(held)
+        print(f"{TAG} credential {repo} — {said}")
     print(f"{TAG} credential linear — {_linear_user()}")
 
 
@@ -505,6 +579,77 @@ def project_status(name: str, status: str) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# linear sandbox-card-file and sandbox-card-cancel                             #
+# --------------------------------------------------------------------------- #
+
+
+def _sandbox_refusal(command: str, title: str) -> int | None:
+    """EXIT_REFUSED, said, for a title off the prefix or a run with no key."""
+    if not title.startswith(operator_do_ops.FIXTURE_PREFIX):
+        print(f"{command} refused — {title!r} does not open "
+              f"{operator_do_ops.FIXTURE_PREFIX!r}; nothing was sent")
+        return EXIT_REFUSED
+    if not os.environ.get("LINEAR_API_KEY"):
+        print(f"{command} refused — no LINEAR_API_KEY; nothing was sent")
+        return EXIT_REFUSED
+    return None
+
+
+def sandbox_card_file(title: str, description: str) -> int:
+    """File one fixture card titled `title` in Intake on the demo repository,
+    unless an open card already carries the title."""
+    command = "sandbox-card-file"
+    refused = _sandbox_refusal(command, title)
+    if refused is not None:
+        return refused
+    try:
+        standing = linear_ops.find_open(title)
+        if standing:
+            print(f"{command} refused — {standing} is already an open card titled {title!r}; "
+                  "nothing was filed")
+            return EXIT_REFUSED
+        card = linear_ops.create_card(title, description, repo_slug="agent-bureau-demo",
+                                      lane="Intake")
+    except linear_ops.LinearError as exc:
+        print(f"{command} failed — {exc}")
+        return EXIT_REFUSED
+    card = card if isinstance(card, dict) else {}
+    print(f"{command} filed {card.get('identifier') or 'a card'} titled {title!r} in "
+          f"Intake: {card.get('url') or ''}".rstrip())
+    return EXIT_OK
+
+
+def sandbox_card_cancel(title: str) -> int:
+    """Cancel the open card titled `title`, then name any other that still
+    carries the title."""
+    command = "sandbox-card-cancel"
+    refused = _sandbox_refusal(command, title)
+    if refused is not None:
+        return refused
+    try:
+        card = linear_ops.find_open(title)
+        if not card:
+            print(f"{command} refused — no open card is titled {title!r}; nothing was canceled")
+            return EXIT_REFUSED
+        # The lanes are named at each call, so the ready-lane writer check
+        # (scripts/ready_lane_writers.py) reads them there.
+        if not linear_ops.cmd_state(card, "Canceled"):
+            print(f"{command} refused — {card} was not moved to Canceled")
+            return EXIT_REFUSED
+        other = linear_ops.find_open(title)
+    except linear_ops.LinearError as exc:
+        print(f"{command} failed — {exc}")
+        return EXIT_REFUSED
+    if other:
+        still = "still reads as open" if other == card else "is another open card"
+        print(f"{command} canceled {card}, and {other} {still} titled {title!r} — left as it "
+              "is: sandbox-card-file never files a second, so a person did")
+        return EXIT_REFUSED
+    print(f"{command} canceled {card} titled {title!r}")
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- #
 # CLI                                                                          #
 # --------------------------------------------------------------------------- #
 
@@ -533,7 +678,7 @@ def _cmd_check(args) -> int:
         unreadable.append(f"plan: the card file {args.card} is not readable "
                           f"({exc.__class__.__name__})")
     if unreadable:
-        checked = {"ok": False, "kind": "", "repo": None, "command_lines": []}
+        checked = {"ok": False, "kind": "", "repo": None, "repos": [], "command_lines": []}
         refusals = unreadable
     else:
         checked, refusals = check(args.card_id, plan, card_md)
@@ -576,6 +721,14 @@ def _cmd_project_status(args) -> int:
     return project_status(args.project, args.status)
 
 
+def _cmd_sandbox_card_file(args) -> int:
+    return sandbox_card_file(args.title, args.description)
+
+
+def _cmd_sandbox_card_cancel(args) -> int:
+    return sandbox_card_cancel(args.title)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -604,12 +757,20 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("probe", help="read each credential's grants; writes nothing")
     p.set_defaults(fn=_cmd_probe)
 
-    lin = sub.add_parser("linear", help="the one Linear command an op renders to")
+    lin = sub.add_parser("linear", help="the Linear commands the linear-admin ops render to")
     lin_sub = lin.add_subparsers(dest="linear_cmd", required=True)
     ps = lin_sub.add_parser("project-status", help="set one project's status by its exact name")
     ps.add_argument("project")
     ps.add_argument("status")
     ps.set_defaults(fn=_cmd_project_status)
+    sf = lin_sub.add_parser("sandbox-card-file", help="file one sandbox fixture card in Intake")
+    sf.add_argument("title")
+    sf.add_argument("description")
+    sf.set_defaults(fn=_cmd_sandbox_card_file)
+    sc = lin_sub.add_parser("sandbox-card-cancel",
+                            help="cancel the open sandbox fixture card with this title")
+    sc.add_argument("title")
+    sc.set_defaults(fn=_cmd_sandbox_card_cancel)
 
     args = parser.parse_args(argv)
     return args.fn(args)

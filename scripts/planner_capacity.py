@@ -11,7 +11,8 @@ from steps, and this module is their two decisions:
         [--role planner] [--repo <slug-or-owner/name>] [--github-output <path>]
 
 writes `retry=true|false`, `model=<next rung>`, `effort_arg=<--effort level>`
-(empty when that rung declares none, DRE-4836) and `because=<signature>`. It
+(the role's level on that rung — `high` for the held planner, DRE-9756 — and
+empty when that rung declares none, DRE-4836) and `because=<signature>`. It
 says `true` only for a model refused for CAPACITY — read by the one detector,
 `model_fallback.capacity_refusal`, which a run that did real work (turn cap,
 more than one turn, any spend) never satisfies — and only when the ladder has a
@@ -68,10 +69,12 @@ def _text(record: dict) -> str:
 def decide(record, model: str, role: str = ROLE, repo: str | None = None) -> dict:
     """`retry`/`model`/`effort_arg`/`because` for one failed planner attempt.
 
-    `effort_arg` is the `--effort` argument for the rung being retried ON, or
-    empty when that rung declares no level (DRE-4836). The retry is a fresh
-    claude-code-action step with its own `claude_args`, so it needs the level
-    of the model IT runs, not of the one that just refused.
+    `effort_arg` is the `--effort` argument for `role` on the rung being
+    retried ON, or empty when that rung declares no level (DRE-4836). The
+    retry is a fresh claude-code-action step with its own `claude_args`, so it
+    needs the level of the model IT runs, not of the one that just refused —
+    and, being a run of `role` like the first, the level `role` is owed there
+    (DRE-9756): the planner is held at `high` whatever the rung's own level.
 
     `repo` is a slug or an `owner/name`: the rung below is read off that
     project's walk (DRE-6634), so a `judgement` exception that leads with the
@@ -84,7 +87,7 @@ def decide(record, model: str, role: str = ROLE, repo: str | None = None) -> dic
     below = model_fallback.fallback_for(role, model, repo=repo) if because else None
     if not below:
         return no
-    level = model_fallback.effort_for(below)
+    level = model_fallback.effort_for(below, role)
     return {
         "retry": "true",
         "model": below,
