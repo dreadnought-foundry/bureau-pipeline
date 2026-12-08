@@ -228,15 +228,21 @@ jobs:
       # unset, and the stub grants `id-token: write` (DRE-4348). Every
       # `linear_ops` thread read and comment pre-read asks the door first
       # (DRE-8898), and so do the classifier's parent read and the critic's
-      # card read. Sixty seconds, because the planner needs its card as it is
-      # now; a write this job made is a floor no answer may predate. An
-      # epic's children have no floor, so a step that checks the children
+      # card read. A write this job made is a floor no answer may predate.
+      # An epic's children have no floor, so a step that checks the children
       # this job created reads them with `--fresh`, off Linear (DRE-9555).
+      # 120 seconds, because that is an age the store serves (DRE-9824): the
+      # door's `as_of` is never within 30 s of now, and on a quiet board it
+      # moves only when the webhook canary's next edit lands — every 20 s
+      # while a 60-second ask stands, every minute otherwise — so a card's
+      # age climbs from about 35 s past 60 s every canary cycle and waiting
+      # does not bring it back. At 60 the 2026-12-07 13:00 PT hour fell back
+      # 19 times `stale`; 30 s of slack, a minute's edit and a tick fit 120.
       BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
       BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
       BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
       BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
-      BUREAU_READ_CARD_MAX_AGE: 60
+      BUREAU_READ_CARD_MAX_AGE: 120
       # The secrets context is not readable in a step-level `if:`, so the
       # dispatch-pool probe mints check slot PRESENCE via these job-env
       # mirrors (app ids only — NEVER keys). Empty ⇒ the probe is skipped
@@ -6674,7 +6680,11 @@ jobs:
       # this step alone gets the read door (DRE-8903), set as the plan job sets
       # it. An `id` never changes, so the pre-read holds no floor. The token
       # comes from the caller: the stub grants `id-token: write`, and this job
-      # declares no `permissions:` to take it away.
+      # declares no `permissions:` to take it away. 120 seconds, the plan
+      # job's own and for its reason (DRE-9824): the door's `as_of` is never
+      # within 30 s of now and moves on a quiet board only with the webhook
+      # canary's next edit, so the store's age passes 60 s every cycle and
+      # stays under 120.
       - name: Plan artifact — announce
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
@@ -6683,7 +6693,7 @@ jobs:
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
           BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
-          BUREAU_READ_CARD_MAX_AGE: 60
+          BUREAU_READ_CARD_MAX_AGE: 120
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
           URL="${{ steps.publish.outputs.url }}"
