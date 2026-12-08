@@ -305,7 +305,7 @@ class TestTheFixCard:
 
     @pytest.mark.parametrize("kind, fix", [
         ("state-gone", "a reworded criterion"),
-        ("operator-step-unblocked", "an OPERATOR card the proof is blocked by"),
+        ("operator-step-unblocked", "a step written for a person"),
     ])
     def test_the_other_kinds_name_their_fix(self, kind, fix):
         board = _Board()
@@ -313,6 +313,22 @@ class TestTheFixCard:
         line = next(x for x in board.created[0]["description"].splitlines()
                     if "“The cache is warm”" in x)
         assert kind in line and fix in line
+
+    def test_a_person_step_fix_files_no_operator_card(self):
+        """DRE-9734: the fix sends the step where the standard does, word for
+        word, and never to an OPERATOR card in front of the proof."""
+        want = ("a step written for a person — write it where standards/card-quality.md "
+                "sends it (a machine-step row, a proof-stage block on the PROOF, or a card "
+                "with a kept act's, the CEO's sign-in's or a production step's declared "
+                "line), then reword the row as the reading of its result")
+        assert proof_gap.FIXES["operator-step-unblocked"] == want
+        board = _Board()
+        kind = "operator-step-unblocked"
+        _file(board, gaps=[("The cache is warm", kind, f"Not observed. cause: {kind} — x")])
+        body = board.created[0]["description"]
+        assert want in body
+        assert "OPERATOR card" not in body
+        assert "OPERATOR card" not in (proof_gap.__doc__ or "")
 
     def test_it_posts_the_receipt_on_the_proof_card(self):
         board = _Board()

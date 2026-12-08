@@ -12,8 +12,17 @@ brief and the card standard, which state the new rules once:
   never does (DRE-7949);
 - a record whose unmet rows all carry a cause, or are history rows, closes its
   card with one fix card in Intake (DRE-7952);
-- a press only a person can make after merge is an OPERATOR card the PROOF is
-  blocked by, never a row, and the plan critic refuses the row (DRE-7950).
+- a press only a person can make after merge is never a row, and the plan
+  critic refuses the row (DRE-7950); since DRE-9734 it is written where the
+  standard sends a step for a person, and never as an operator card in front
+  of the PROOF.
+
+DRE-9734 (the CEO's decision of 2026-11-14, agent-bureau's
+`adr-no-person-work-from-planning.md`) adds: a plan writes no card for a
+person except a kept act, his own sign-in or a step that acts on production;
+a proof's setup on the sandbox repository is a `proof-stage` block on the
+PROOF card (DRE-9733); and inside an epic a DRE-3075 observation is a
+criterion on the PROOF, the follow-up card kept for a one-off card only.
 
 The phrases are matched the way DRE-7954's test matches them: lowercased,
 backticks removed, whitespace collapsed. Before this card the planner's brief
@@ -114,6 +123,157 @@ def _name(path: Path) -> str:
     return str(path.relative_to(ROOT))
 
 
+# --- DRE-9734: no operator card in front of a proof -------------------------
+
+PLAN_CRITIC = ROOT / "standards" / "plan-critic.md"
+REACH = ROOT / "scripts" / "plan_proof_reach.py"
+
+#: What no text the planner, the critics or the proof run reads may say.
+BANNED = ("is its own OPERATOR card", "an OPERATOR card the PROOF is blocked by")
+BANNED_IN = (PLANNER, STANDARD, PLAN_CRITIC, PROOF, REACH)
+
+#: The bold opening of the standard's one full statement of the rule.
+RULE_OPENING = ("A plan writes no card for a person except a kept act, the CEO's own "
+                "sign-in or a step that acts on production (DRE-9734).")
+
+#: The rule's sentence on the three declared lines, pinned.
+RULE_SENTENCE = ("A person-marked card in a plan carries, on a line of its own outside "
+                 "fenced code, one of three declared lines:")
+
+#: The proof-stage paragraph's opening, exactly.
+STAGE_OPENING = ("**A proof's setup on the sandbox repository is a `proof-stage` block "
+                 "on the PROOF card (DRE-9733).**")
+WHICH_ROW = "**Which row a press gets.**"
+
+#: DRE-9728's paragraph, linked from the rule and never restated.
+MACHINE_PARAGRAPH = "**A machine step is never an OPERATOR card (DRE-9728).**"
+
+#: The DRE-3075 follow-up card, and the limit every mention of it carries.
+FOLLOW_UP = "carrying `needs-human` and `no-code`"
+ONE_OFF = "for a one-off card only"
+IN_AN_EPIC = "is never filed as a `needs-human` card"
+
+
+def _plain_case(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+@pytest.mark.parametrize("path", BANNED_IN, ids=_name)
+@pytest.mark.parametrize("phrase", BANNED)
+def test_no_text_writes_an_operator_card_in_front_of_a_proof(path, phrase):
+    assert _plain_case(phrase) not in _plain_case(_read(path)), (
+        f"{_name(path)} still says {phrase!r} — a step for a person goes where "
+        "standards/card-quality.md's rule sends it (DRE-9734)")
+
+
+def test_the_banned_reading_catches_a_sentence_split_across_lines():
+    split = "a press is its own\nOPERATOR card the PROOF is blocked\n   by, and"
+    assert _plain_case(BANNED[0]) in _plain_case(split)
+    assert _plain_case(BANNED[1]) in _plain_case(split.replace("is its own", "is an"))
+
+
+class TestTheRuleForACardForAPerson:
+    """`standards/card-quality.md` states the rule once."""
+
+    def setup_method(self):
+        self.text = _read(STANDARD)
+        self.flat = _flat(self.text)
+
+    def rule(self) -> str:
+        at = self.flat.index(f"**{RULE_OPENING}**")
+        return self.flat[at:at + 4000]
+
+    def test_the_rule_is_stated_once(self):
+        assert self.flat.count(f"**{RULE_OPENING}**") == 1
+        assert RULE_SENTENCE in self.flat
+
+    def test_the_three_declared_lines(self):
+        rule = self.rule()
+        for line in ("`**Kept act:** <id>`", "`**CEO sign-in:**", "`**Acts on production:**"):
+            assert line in rule, line
+
+    def test_the_kept_acts_are_the_tables(self):
+        import operator_rules
+        rule = self.rule()
+        for act in operator_rules.load_rules()["ceo_acts"]:
+            assert f"`{act['id']}`" in rule, act["id"]
+        for kept in ("AWS access", "billing and account settings",
+                     "GitHub organization membership and App permissions",
+                     "creating a GitHub organization", "GitHub secrets",
+                     "branch protection", "the CEO's own sign-in"):
+            assert kept in rule, kept
+
+    def test_a_repository_variable_is_never_a_kept_act(self):
+        rule = self.rule()
+        assert "`gh variable set`" in rule and "`gh variable delete`" in rule
+        assert "GitHub secrets stay kept" in rule
+
+    def test_production_stays_out_of_the_sandbox_rule(self):
+        assert "stays out of the sandbox rule" in self.rule()
+
+    def test_it_links_dre_9728s_paragraph_and_restates_no_block(self):
+        rule = self.rule()
+        assert "A machine step is never an OPERATOR card" in rule
+        assert "```machine-steps" not in rule
+        assert self.flat.count(MACHINE_PARAGRAPH) == 1
+
+    def test_the_check_is_named(self):
+        rule = self.rule()
+        for needle in ("`scripts/plan_ceo_steps.py`", "`person-card:`", "`Person cards: none`"):
+            assert needle in rule, needle
+
+
+class TestTheProofStageParagraph:
+
+    def paragraph(self) -> str:
+        found = [p for p in _paragraphs(_read(STANDARD)) if p.startswith(STAGE_OPENING)]
+        assert len(found) == 1, f"{len(found)} paragraphs open {STAGE_OPENING!r}"
+        return found[0]
+
+    def test_it_is_there_exactly_once_after_which_row_a_press_gets(self):
+        flat = _flat(_read(STANDARD))
+        assert flat.count(STAGE_OPENING) == 1
+        paras = _paragraphs(_read(STANDARD))
+        which = next(i for i, p in enumerate(paras) if p.startswith(WHICH_ROW))
+        assert paras[which + 1].startswith(STAGE_OPENING)
+
+    def test_it_names_the_contract(self):
+        para = self.paragraph()
+        for needle in ("`bot-pr`", "`dreadnought-foundry/agent-bureau-demo`", "`agent/`",
+                       '"stage"', '"cleanup"', "`FINDING_PROOF_STAGE`",
+                       "`$RUNNER_TEMP/proof-stage.json`", "`Sandbox press:`",
+                       "machine-step row", "DRE-9736"):
+            assert needle in para, needle
+
+    def test_it_links_the_table_and_lists_no_op(self):
+        para = self.paragraph()
+        assert "(../config/operator-do.json)" in para
+        for op in ("file-put", "branch-delete"):
+            assert f"`{op}`" not in para, op
+
+    def test_the_planner_links_it_and_restates_no_key(self):
+        brief = _read(PLANNER)
+        assert STAGE_OPENING.strip("*") in _flat(brief)
+        assert '"stage"' not in brief and '"cleanup"' not in brief
+
+
+@pytest.mark.parametrize("path", (STANDARD, PLAN_CRITIC), ids=_name)
+def test_a_follow_up_card_is_for_a_one_off_card_only(path):
+    paras = [p for p in _paragraphs(_read(path)) if FOLLOW_UP in p]
+    assert paras, f"{_name(path)} no longer names the one-off follow-up card"
+    for para in paras:
+        assert ONE_OFF in para, (
+            f"{_name(path)} asks for a follow-up {FOLLOW_UP} without the one-off "
+            f"limit: {para[:200]!r}")
+
+
+@pytest.mark.parametrize("path", (STANDARD, PLAN_CRITIC), ids=_name)
+def test_inside_an_epic_the_observation_is_on_the_proof(path):
+    assert _says_together(_read(path), "`PROOF:` card", IN_AN_EPIC), (
+        f"{_name(path)} does not say inside an epic the observation is a criterion on "
+        "the epic's PROOF card, never a needs-human card")
+
+
 def test_the_list_is_dre_7954s():
     import test_proof_press_rule
     assert NO_PERSON_WAIT == test_proof_press_rule.NO_PERSON_WAIT
@@ -184,12 +344,11 @@ class TestTheStandard:
             "card with one fix card in Intake (DRE-7952)")
         assert "DRE-6837" not in proof, "the standard still puts a gap record to a person"
 
-    def test_an_after_merge_press_is_an_operator_card_the_proof_is_blocked_by(self):
+    def test_an_after_merge_press_is_never_a_row(self):
         proof = _section(STANDARD, PROOF_CARD_HEADING)
-        assert _says_together(proof, "OPERATOR card", "blocked by", "never a row",
-                              "DRE-7950"), (
-            "the standard does not say a press only a person can make after merge is an "
-            "OPERATOR card the PROOF is blocked by, never a row (DRE-7950)")
+        assert _says_together(proof, "never a row", "DRE-7950", RULE_OPENING), (
+            "the standard does not say a press only a person can make after merge is "
+            "never a row and goes where the rule for a card for a person sends it")
         assert _says_together(proof, "`FINDING_PERSON_PRESS`", "refuses"), (
             "the standard does not say the plan critic refuses the person's row")
 
@@ -217,13 +376,13 @@ class TestThePlannerBrief:
     def setup_method(self):
         self.proof = _section(PLANNER, PROOF_CARD_HEADING)
 
-    def test_an_after_merge_step_is_its_own_operator_card(self):
-        assert _says_together(self.proof, "OPERATOR card", "`needs-human`", "`no-code`",
-                              "`agent:devops`"), (
-            "the planner brief does not write an after-merge person-step as its own "
-            "OPERATOR card labeled needs-human, no-code and agent:devops")
-        assert _says_together(self.proof, "`**Blocked by:**`", "reading of its result"), (
-            "the planner brief does not block the PROOF on that card and read its result")
+    def test_an_after_merge_step_goes_where_the_standard_sends_it(self):
+        assert _says_together(self.proof, "`standards/card-quality.md`", RULE_OPENING,
+                              "reading of its result"), (
+            "the planner brief does not send an after-merge person-step to the "
+            "standard's rule and read its result")
+        assert _says_together(self.proof, STAGE_OPENING, "`standards/card-quality.md`"), (
+            "the planner brief does not point to the standard's proof-stage paragraph")
 
     def test_never_a_waiting_row_on_a_person(self):
         assert _says_together(self.proof, "Never write a waiting row on a person"), (

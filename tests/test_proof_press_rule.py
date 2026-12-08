@@ -28,10 +28,11 @@ reads its result; an older card still wording a person's press as a wait gets
 `operator-step-unblocked`, so its record closes with a fix card. Only the CEO's
 press stays, for his business decisions.
 
-DRE-7955 did the same for the planner's brief and the standard. Every press
-not on the list, and every press outside the sandbox, is an OPERATOR card the
-PROOF is blocked by in all three documents, and none of them quotes the
-operator's row any more. The dispatcher still reads that row on an older
+DRE-7955 did the same for the planner's brief and the standard, and none of
+the three documents quotes the operator's row any more. DRE-9734 then took the
+operator card out from in front of the proof: every press not on the list, and
+every press outside the sandbox, goes where the standard's rule for a card for
+a person sends it (`RULE`), in all three documents. The dispatcher still reads that row on an older
 card's record, so the grammar tests below still hold its reader.
 """
 
@@ -79,6 +80,9 @@ OPERATOR_GRAMMAR = "Not observed. waiting for the operator's press: <the press>"
 
 SANDBOX = "the sandbox project"
 STANDING = "standing permission of 2026-10-07"
+#: Where a press only a person can make goes, in each document (DRE-9734):
+#: the standard's rule for a card for a person.
+RULE = "rule for a card for a person"
 BUSINESS = "a business decision of his"
 
 #: The criterion prefix the prompt card, the reach card and the plan critic read.
@@ -351,22 +355,22 @@ class EveryDocumentSaysWhosePressTest(unittest.TestCase):
                                      f"{name} gives DRE-7711's press, on the list, as "
                                      f"the operator's row: {row!r}")
 
-    def test_a_sandbox_press_not_on_the_list_is_an_operator_card(self):
+    def test_a_sandbox_press_not_on_the_list_goes_where_the_rule_sends_it(self):
         for name, passage in PASSAGES.items():
             with self.subTest(name):
-                self.assertTrue(_says_together(passage(), "not on the list", "OPERATOR card"),
+                self.assertTrue(_says_together(passage(), "not on the list", RULE),
                                 f"{name} no longer says a sandbox press not on the list "
-                                "is an OPERATOR card")
+                                "goes where the rule for a card for a person sends it")
                 self.assertIn("DRE-6638", _flat(passage()),
                               f"{name} no longer names DRE-6638, the press not on the list")
 
-    def test_a_press_outside_the_sandbox_is_an_operator_card_never_the_operators_row(self):
+    def test_a_press_outside_the_sandbox_goes_where_the_rule_sends_it_never_the_operators_row(self):
         for name, passage in PASSAGES.items():
             text = _flat(passage())
             with self.subTest(name):
-                self.assertTrue(_says_together(passage(), "outside the sandbox", "OPERATOR card"),
-                                f"{name} does not say a press outside the sandbox is an "
-                                "OPERATOR card")
+                self.assertTrue(_says_together(passage(), "outside the sandbox", RULE),
+                                f"{name} does not say a press outside the sandbox goes "
+                                "where the rule for a card for a person sends it")
                 self.assertIn(STANDING, text, f"{name} no longer names the {STANDING}")
                 self.assertNotIn(OPERATOR_ROW, text, f"{name} still quotes `{OPERATOR_ROW}`")
 
@@ -601,11 +605,13 @@ class ThePlannerBriefTest(unittest.TestCase):
 
     def test_the_operators_row_paragraph_is_gone(self):
         """DRE-7955: the DRE-6638/DRE-6663 paragraph that taught the
-        operator's row is gone, and DRE-6638 is named as an OPERATOR card."""
+        operator's row is gone, and DRE-6638's press goes where the rule for a
+        card for a person sends it (DRE-9734)."""
         self.assertNotIn("DRE-6663", self.text,
                          f"{self.NAME} still carries the DRE-6638/DRE-6663 paragraph")
-        self.assertTrue(_says_together(self.raw, "DRE-6638", "OPERATOR card"),
-                        f"{self.NAME} does not name DRE-6638's press as an OPERATOR card")
+        self.assertTrue(_says_together(self.raw, "DRE-6638", RULE),
+                        f"{self.NAME} does not send DRE-6638's press where the rule for a "
+                        "card for a person sends it")
 
     def test_a_press_not_on_the_list_adds_two_cards(self):
         self.assertTrue(_says_together(self.raw, "two cards"),
@@ -770,15 +776,14 @@ class TheProofBriefNamesNoPersonARowWaitsOnTest(unittest.TestCase):
                         f"{self.NAME} no longer says the CEO's business decision goes to "
                         "him in Green Light")
 
-    def test_a_press_outside_the_sandbox_is_an_operator_card(self):
-        self.assertTrue(_says_together(self.press, "outside the sandbox", "OPERATOR card",
-                                       "blocked by"),
-                        f"{self.NAME} does not say a press outside the sandbox is an "
-                        "OPERATOR card the proof is blocked by")
+    def test_a_press_outside_the_sandbox_goes_where_the_rule_sends_it(self):
+        self.assertTrue(_says_together(self.press, "outside the sandbox", RULE),
+                        f"{self.NAME} does not say a press outside the sandbox goes where "
+                        "the rule for a card for a person sends it")
         self.assertTrue(_says_together(self.press, "never a row"),
                         f"{self.NAME} does not say such a press is never a row in the record")
         self.assertTrue(_says_together(self.press, "reads", "result"),
-                        f"{self.NAME} does not say the run reads the OPERATOR card's result")
+                        f"{self.NAME} does not say the run reads the step's result")
 
     def test_an_older_cards_persons_press_closes_with_a_fix_card(self):
         press = _flat(self.press)
