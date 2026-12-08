@@ -122,9 +122,16 @@ def test_the_release_job_mints_exactly_one_token():
 
 
 def test_no_other_job_mints_a_token():
+    # The one exception is the plan's read-only sandbox token (DRE-9832),
+    # which reaches only `SANDBOX_GH_TOKEN` — every GH_TOKEN stays
+    # github.token (test_every_gh_token_is_the_runs_own_token, below), and
+    # tests/test_release_train_sandbox_wiring.py pins its scope.
     for name in _jobs():
-        if name != "release":
-            assert _mints(name) == [], f"{name} must keep github.token"
+        if name == "release":
+            continue
+        minted = [_steps(name)[i].get("name") for i in _mints(name)]
+        allowed = ["Mint the sandbox read token"] if name == "plan" else []
+        assert minted in ([], allowed), f"{name} must keep github.token"
 
 
 def test_the_mint_is_the_release_jobs_first_step_before_its_checkouts():
