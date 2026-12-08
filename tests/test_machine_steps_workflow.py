@@ -245,7 +245,7 @@ class TestJob:
     def test_the_pipeline_is_checked_out_at_pipeline_ref(self):
         step = _step("Check out bureau-pipeline")
         assert step["with"]["repository"] == "dreadnought-foundry/bureau-pipeline"
-        assert step["with"]["ref"] == "${{ inputs.pipeline_ref }}"
+        assert step["with"]["ref"] == "${{ inputs.pipeline_ref || 'main' }}"
         assert step["with"]["path"] == ".bureau-pipeline"
         assert step["with"]["persist-credentials"] is False
 
