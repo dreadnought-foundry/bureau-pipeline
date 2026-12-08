@@ -200,6 +200,53 @@ class APushedRoundRunsAsAFile(unittest.TestCase):
             self._assert_receipt(td, proc, posted)
 
 
+#: The line the Resolve step writes for an onboarding pull request whose
+#: description names no card (DRE-9862); the Report step reads its first line.
+NO_CARD = ("fix-no-card: #4899 on bot/onboard-proof-trial-sandbox names no "
+           "card in its description — this fix run moves and comments on no card")
+
+
+class APushedRoundNamesAMissingCard(unittest.TestCase):
+    """(DRE-9862) An onboarding pull request's fix run reads its card off the
+    description. When that names none the run still goes, and the comment it
+    posts on a push ends with the Resolve step's `fix-no-card:` line, so the
+    critic and a person reading the pull request see why no card moved."""
+
+    def tearDown(self):
+        for path in RECEIPTS:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_the_comment_ends_with_the_no_card_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "fix-no-card.txt"), "w") as fh:
+                fh.write(NO_CARD + "\n")
+            proc, posted = run_pushed_round(td, ["bash", SCRIPT])
+            self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+            self.assertEqual(
+                ["🔧 Fix attempt 2 pushed — CI and critic review re-running."
+                 f"\n\n{pipeline_act.trailer('fix-attempt-landed')}"
+                 f"\n\n{answers(td)}\n\n{NO_CARD}\n"],
+                [p["body"] for p in posted])
+            self.assertTrue(posted[0]["body"].rstrip("\n").endswith(NO_CARD))
+
+    def test_no_file_no_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc, posted = run_pushed_round(td, ["bash", SCRIPT])
+            self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+            self.assertEqual(1, len(posted), posted)
+            self.assertNotIn("fix-no-card:", posted[0]["body"])
+
+    def test_an_empty_file_adds_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, "fix-no-card.txt"), "w").close()
+            proc, posted = run_pushed_round(td, ["bash", SCRIPT])
+            self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
+            self.assertEqual(1, len(posted), posted)
+            self.assertNotIn("fix-no-card:", posted[0]["body"])
+            self.assertTrue(posted[0]["body"].endswith(f"\n\n{answers(td)}\n"))
+
+
 # --------------------------------------------------------------------------- #
 # a hold body too long to be one argument (DRE-8779)                           #
 # --------------------------------------------------------------------------- #

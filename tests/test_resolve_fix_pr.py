@@ -180,9 +180,12 @@ def _resolve(thread):
     return run["outputs"], run["posted"]
 
 
-def _run(thread, merge_state="CLEAN", head=HEAD):
-    """Run the file by path against `thread` at `head`; the step outputs, the
-    posted bodies, the log and the run-record note, as a dict."""
+def _run(thread, merge_state="CLEAN", head=HEAD, branch="agent/DRE-6487-x",
+         body=None):
+    """Run the file by path against `thread` at `head` on `branch`, the pull
+    request's description `body` when one is given; the step outputs, the
+    posted bodies, the log, the run-record note and the no-card note, as a
+    dict."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         (td / "bin").mkdir()
@@ -191,10 +194,13 @@ def _run(thread, merge_state="CLEAN", head=HEAD):
         stub.chmod(0o755)
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
-        info.write_text(json.dumps({
-            "state": "OPEN", "headRefName": "agent/DRE-6487-x",
+        pr = {
+            "state": "OPEN", "headRefName": branch,
             "headRefOid": head, "mergeStateStatus": merge_state,
-        }))
+        }
+        if body is not None:
+            pr["body"] = body
+        info.write_text(json.dumps(pr))
         comments = td / "comments.json"
         comments.write_text(json.dumps(thread))
         out_file = td / "step-output"
@@ -223,9 +229,11 @@ def _run(thread, merge_state="CLEAN", head=HEAD):
         posted = ([json.loads(line) for line in log.read_text().splitlines()]
                   if log.exists() else [])
         no_work = td / "fix-no-work.txt"
+        no_card = td / "fix-no-card.txt"
         return {
             "outputs": outputs, "posted": posted, "log": proc.stdout,
             "no_work": no_work.read_text() if no_work.exists() else "",
+            "no_card": no_card.read_text() if no_card.exists() else None,
         }
 
 
@@ -442,6 +450,145 @@ CONFLICT_HOLD_BEFORE = (
     "holding for a human decision.\n\nTo release this PR, comment here with a "
     "first line that starts with the words Operator decision."
 )
+
+
+#: DRE-9862: the onboarding run's own pull request, agent-bureau #4899.
+ONBOARD_HEAD = "bot/onboard-proof-trial-sandbox"
+#: Every name the fix lane still refuses: the literal onboarding branch, the
+#: two shapes that are not a slug, every other machine branch the merge gate
+#: merges card-less or that merely starts `bot/`, and two hand-named ones.
+FIX_LANE_REFUSES = (
+    "bot/onboard", "bot/onboard-", "bot/onboard-Acme", "bot/mulch-sync",
+    "bot/standards-sync", "bot/test-durations", "dependabot/npm/x", "fix/x",
+    "feature/x",
+)
+
+
+def fix_lane_branch_gate() -> str:
+    """The fix lane's branch test as resolve_fix_pr.sh holds it: every line
+    from its first `case "$BRANCH" in` up to the state check, comments
+    dropped."""
+    lines = SCRIPT.read_text().splitlines()
+    start = next((i for i, ln in enumerate(lines)
+                  if ln.startswith('case "$BRANCH" in')), None)
+    assert start is not None, "resolve_fix_pr.sh: no branch case statement"
+    end = next(i for i in range(start, len(lines))
+               if lines[i].startswith('[ "$STATE" != "OPEN" ]'))
+    return "\n".join(ln for ln in lines[start:end]
+                     if not ln.lstrip().startswith("#"))
+
+
+def fix_lane_admits(branch: str) -> bool:
+    """Run the live branch test in bash against `branch`: a refusal prints
+    the step's "not an agent branch" line and writes go=false; an admit falls
+    through to the next line and writes nothing."""
+    with tempfile.TemporaryDirectory() as raw:
+        out = Path(raw) / "step-output"
+        out.write_text("")
+        script = (f'set -e\nBRANCH="$1"\nGITHUB_OUTPUT="$2"\n'
+                  f'{fix_lane_branch_gate()}\necho admit')
+        stdout = subprocess.run(
+            ["bash", "-c", script, "gate", branch, str(out)],
+            capture_output=True, text=True, check=True).stdout
+        written = out.read_text()
+    lines = stdout.strip().splitlines()
+    if lines == ["admit"]:
+        assert written == "", written
+        return True
+    assert lines == ["not an agent branch"], stdout
+    assert written == "go=false\n", written
+    return False
+
+
+class TheFixLaneTakesTheOnboardingFamilyTest(unittest.TestCase):
+    """(DRE-9862) Agent Fix run 48015588043 skipped every step on agent-bureau
+    #4899, `bot/onboard-proof-trial-sandbox`, because this branch test said
+    "not an agent branch". The family is admitted by the merge gate's own
+    slug re-check, and nothing else beside agent/ and repair/ is."""
+
+    def test_it_admits_the_onboarding_runs_branch(self):
+        self.assertTrue(fix_lane_admits(ONBOARD_HEAD))
+
+    def test_it_still_admits_agent_and_repair_branches(self):
+        for branch in ("agent/DRE-1-x", "repair/" + "a" * 40):
+            with self.subTest(branch=branch):
+                self.assertTrue(fix_lane_admits(branch))
+
+    def test_it_still_refuses_every_other_branch(self):
+        for branch in FIX_LANE_REFUSES:
+            with self.subTest(branch=branch):
+                self.assertFalse(fix_lane_admits(branch))
+
+
+def _request_changes_thread():
+    """The 2026-12-07 thread: the qa-bot's one REQUEST_CHANGES, cause:defect."""
+    thread = [rest(QA, _verdict(1))]
+    assert "VERDICT: REQUEST_CHANGES cause:defect" in thread[0]["body"]
+    return thread
+
+
+class TheOnboardingReplayTest(unittest.TestCase):
+    """(DRE-9862) The 2026-12-07 case, run through the file by its path: an
+    OPEN pull request on the onboarding run's branch whose critic asked for
+    changes goes to the fix agent, and its card is read off its description,
+    since the branch name carries none."""
+
+    def _replay(self, body):
+        return _run(_request_changes_thread(), branch=ONBOARD_HEAD, body=body)
+
+    def test_the_request_changes_round_goes_in_fix_mode(self):
+        run = self._replay("Adds proof-trial-sandbox to the roster (DRE-9798).")
+        self.assertEqual(run["outputs"]["go"], "true")
+        self.assertEqual(run["outputs"]["mode"], "fix")
+        self.assertEqual(run["outputs"]["branch"], ONBOARD_HEAD)
+        self.assertNotIn("not an agent branch", run["log"])
+        self.assertEqual(run["posted"], [])
+
+    def test_the_card_is_the_first_one_its_description_names(self):
+        run = self._replay(
+            "Onboarding run 48008802110 for card DRE-9798 adds the sandbox to "
+            "the roster.\n\nSee also DRE-9731.")
+        self.assertEqual(run["outputs"]["card"], "DRE-9798")
+        self.assertIn("bureau-card: DRE-9798", run["log"])
+        self.assertIsNone(run["no_card"])
+
+    def test_the_card_is_upper_cased_as_a_branch_card_is(self):
+        run = self._replay("onboarding for dre-9798")
+        self.assertEqual(run["outputs"]["card"], "DRE-9798")
+
+    def test_a_description_naming_no_card_still_goes_with_an_empty_card(self):
+        for body in ("Adds proof-trial-sandbox to the roster.", "", None):
+            with self.subTest(body=body):
+                run = self._replay(body)
+                self.assertEqual(run["outputs"]["go"], "true")
+                self.assertEqual(run["outputs"]["mode"], "fix")
+                self.assertEqual(run["outputs"]["card"], "")
+                self.assertNotIn("bureau-card:", run["log"])
+                self.assertIsNotNone(run["no_card"], "no fix-no-card.txt written")
+                lines = run["no_card"].splitlines()
+                self.assertEqual(len(lines), 1, run["no_card"])
+                self.assertTrue(lines[0].startswith("fix-no-card:"), lines[0])
+                self.assertIn(ONBOARD_HEAD, lines[0])
+
+    def test_an_agent_branch_still_takes_its_card_from_the_branch(self):
+        # The description is read for the onboarding family only.
+        run = _run(_request_changes_thread(), branch="agent/DRE-6487-x",
+                   body="Follows DRE-1111.")
+        self.assertEqual(run["outputs"]["card"], "DRE-6487")
+        self.assertIsNone(run["no_card"])
+
+    def test_a_repair_branch_still_goes_with_no_card_and_no_note(self):
+        run = _run(_request_changes_thread(), branch="repair/" + "a" * 40,
+                   body="Repairs red main after DRE-1111.")
+        self.assertEqual(run["outputs"]["go"], "true")
+        self.assertEqual(run["outputs"]["card"], "")
+        self.assertIsNone(run["no_card"])
+
+    def test_the_header_names_the_family_and_carries_a_dre_9862_note(self):
+        text = SCRIPT.read_text()
+        header = text[:text.find(step_shell.code_lines(text)[0])]
+        self.assertIn("bot/onboard-", header)
+        self.assertRegex(header, r"# 2026-12-\d\d · DRE-9862\.")
 
 
 class TheIncidentIsInTheHeaderTest(unittest.TestCase):
