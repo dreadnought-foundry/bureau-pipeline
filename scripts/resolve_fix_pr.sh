@@ -40,14 +40,19 @@ set -e
 #      `bot/onboard` and every other `bot/*` branch stay out (DRE-9862).
 #      reconcile.FIX_BRANCH_PREFIXES is this case's Python copy, and
 #      tests/test_pipeline_ownership.py fails when the two differ.
-#   3. Derives the card, the first DRE-<n> in any case, upper-cased: from
-#      the branch name, or for a `bot/onboard-<slug>` head, whose name
-#      carries none, from the description. Empty for a repair branch, and
-#      every card write downstream is guarded on it. An onboarding head
-#      whose description names no card still goes, card empty, and leaves
-#      one `fix-no-card:` line in fix-no-card.txt, which the Report step
-#      appends to the comment it posts on a push. It prints the card line
-#      the medic reads to the log (DRE-4407).
+#   3. Derives the card from the branch name, the first DRE-<n> in any
+#      case, upper-cased; empty for a repair branch, and every card write
+#      downstream is guarded on it. A `bot/onboard-<slug>` head's name
+#      carries none, and in practice neither does its description: the
+#      onboarding engine's template names its declaration file, not a card,
+#      so an onboarding run normally goes card-less. It still goes, with an
+#      empty card, and the one `fix-no-card:` line it writes to
+#      fix-no-card.txt ends every comment this loop posts on that pull
+#      request — this step's halt, hold and no-work note, and every
+#      comment of the Report step — because with no card the pull request
+#      is the only place a stop is reported. Only if the description does
+#      name a DRE-<n>, the same pattern read off it, is that the card. It
+#      prints the card line the medic reads to the log (DRE-4407).
 #   4. Reads the whole comment thread ONCE, every page, through
 #      gh_read_retry.py into $TMPD/thread.json. A refusal is retried; one
 #      that persists stops the step with its reason and writes no go=true.
@@ -116,7 +121,8 @@ set -e
 # fix-no-work-note.md, fix-classification.txt, and fix-no-work.txt, which
 # the job's no-work report step reads; on a proof record's admitted dispatch,
 # record-checks.json and proof-record-fix.txt too; on an onboarding head
-# whose description names no card, fix-no-card.txt.
+# whose description names no card — today, every onboarding head —
+# fix-no-card.txt.
 #
 # Incident history
 # ────────────────
@@ -332,9 +338,15 @@ set -e
 #   merges that family on APPROVE, so the two gates disagreed about one
 #   branch, and the onboarding run polling for the merge would have timed
 #   out; a person fixed the tests by hand. Step 2 now admits
-#   bot/onboard-<slug> by the merge gate's own slug regex, and step 3 reads
-#   its card off the description the step 1 read now carries. The literal
-#   bot/onboard and every other card-less branch the gate merges stay out.
+#   bot/onboard-<slug> by the merge gate's own slug regex, and step 3 looks
+#   for its card in the description the step 1 read now carries. None of
+#   the twenty onboarding pull requests bureau-pipeline had by then named a
+#   card there (the critic's count on #1654), so the run is card-less as a
+#   rule: nothing moves on the board, and the `fix-no-card:` line on every
+#   comment the loop posts — a halt and a hold too, not only a push — is
+#   what tells a person on the pull request that the stop is theirs. The
+#   literal bot/onboard and every other card-less branch the gate merges
+#   stay out.
 #
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
@@ -395,18 +407,23 @@ case "$BRANCH" in agent/*|repair/*|bot/onboard-*) ;; *) echo "not an agent branc
 case "$BRANCH" in bot/onboard-*) [[ "$BRANCH" =~ ^bot/onboard-[a-z0-9][a-z0-9-]*$ ]] || { echo "not an agent branch"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; };; esac
 [ "$STATE" != "OPEN" ] && { echo "PR is $STATE"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 CARD=$(printf '%s' "$BRANCH" | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
-# An onboarding branch names no card: its description does, by the same
-# pattern. Only the matched DRE-<n> leaves the read, never the text around it.
+# An onboarding branch names no card. Its description may, by the same
+# pattern; only the matched DRE-<n> leaves the read, never the text around
+# it. No onboarding description has named one yet, so the card-less run is
+# today's case: every comment this loop posts on the pull request then ends
+# with the one line below, the only place a stop can reach a person.
+NO_CARD_LINE=""
 case "$BRANCH" in
   bot/onboard-*)
-    CARD=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('body') or '')" \
-      | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
+    CARD=$(printf '%s' "$INFO" | jq -r '.body // ""' | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
     if [ -z "$CARD" ]; then
-      echo "fix-no-card: #$PR on $BRANCH names no card in its description — this fix run moves and comments on no card" \
-        | tee "$TMPD/fix-no-card.txt"
+      NO_CARD_LINE="fix-no-card: #$PR on $BRANCH is the onboarding run's own pull request, and its description names no card — this fix loop moves and comments on no card, so this pull request is the only place it reports, a stop included."
+      printf '%s\n' "$NO_CARD_LINE" | tee "$TMPD/fix-no-card.txt"
     fi
     ;;
 esac
+# What a card-less onboarding run's comments end with: nothing, or the line.
+NO_CARD_TAIL=${NO_CARD_LINE:+$'\n\n'$NO_CARD_LINE}
 # The card in the log (DRE-4407).
 if [ -n "$CARD" ]; then echo "bureau-card: $CARD"; fi
 
@@ -425,7 +442,7 @@ python3 .bureau-pipeline/scripts/fix_convergence.py halt \
 if [ "$HALT" = "true" ]; then
   if [ "$POST_HALT" = "true" ]; then
     GH_TOKEN="$WRITER_TOKEN" gh pr comment "$PR" --repo ${REPO} \
-      --body "🧯 fix-convergence-halt @$SHA8: $NOPROG fix runs on this exact commit already ended with nothing to show — the loop is not converging, so the pipeline refuses to dispatch another identical run. A new commit on the branch, or a comment from your own account whose first line starts with the words Operator decision, is needed to move this PR. A decision allows one more run on this commit."
+      --body "🧯 fix-convergence-halt @$SHA8: $NOPROG fix runs on this exact commit already ended with nothing to show — the loop is not converging, so the pipeline refuses to dispatch another identical run. A new commit on the branch, or a comment from your own account whose first line starts with the words Operator decision, is needed to move this PR. A decision allows one more run on this commit.$NO_CARD_TAIL"
   fi
   echo "convergence halt: $NOPROG no-push fix runs at $SHA8 — refusing to run again"
   echo "go=false" >> "$GITHUB_OUTPUT"
@@ -528,6 +545,7 @@ echo "no_work=true" >> "$GITHUB_OUTPUT"
 if [ "$ACTION" = "noop" ]; then
   # An answer is standing and the sweep owns the restart: no hold.
   if [ -s "$TMPD/fix-no-work-note.md" ]; then
+    [ -n "$NO_CARD_LINE" ] && printf '\n\n%s\n' "$NO_CARD_LINE" >> "$TMPD/fix-no-work-note.md"
     gh pr comment "$PR" --repo ${REPO} \
       --body-file "$TMPD/fix-no-work-note.md"
   fi
@@ -563,7 +581,7 @@ if [ "$MODE" = "conflict" ]; then
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict-resolution budget exhausted ($ATTEMPTS rounds) — main keeps moving under this branch; holding for a human decision.
 
-To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 else
@@ -581,7 +599,7 @@ else
 
 $CLASSIFICATION
 
-To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 fi

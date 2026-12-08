@@ -5298,16 +5298,19 @@ def _titled(pairs: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
 # waits on its own pull request's merge, so a REQUEST_CHANGES there is the fix
 # agent's, as on an `agent/` branch — agent-bureau #4899 sat with nobody's
 # work on it until a person fixed it. `scripts/resolve_fix_pr.sh` admits
-# `bot/onboard-*` and re-checks the slug with the merge gate's own regex, and
-# reads the card off the pull request's description. The literal `bot/onboard`
-# and every other card-less branch the gate merges stay out of it.
+# `bot/onboard-*` and re-checks the slug with the merge gate's own regex. It
+# looks for a card in the pull request's description, but the onboarding
+# engine's template names none, so the run is card-less as a rule and reports
+# on the pull request alone. The literal `bot/onboard` and every other
+# card-less branch the gate merges stay out of it.
 #
 # `bot/test-durations` joined on the same terms (DRE-7577): the nightly
 # Pipeline Tests run re-measures config/unit-test-durations.json on it before
 # the record falls under its 90% floor, and the merge gate merges it
 # card-less. Broad tuple only, and a literal name.
 CARD_BRANCH_PREFIXES = ("agent/",)
-FIX_BRANCH_PREFIXES = ("agent/", "repair/", "bot/onboard-")
+ONBOARD_FIX_PREFIX = "bot/onboard-"
+FIX_BRANCH_PREFIXES = ("agent/", "repair/", ONBOARD_FIX_PREFIX)
 PIPELINE_BRANCH_PREFIXES = (
     "agent/", "repair/", "dependabot/", "bot/standards-sync", "bot/onboard",
     "bot/test-durations",
@@ -13051,8 +13054,12 @@ def move_hand_built_to_review() -> None:
         ref = pr.get("headRefName") or ""
         if pr.get("isDraft"):
             continue  # not being checked by anything yet — no evidence
-        if not fix_eligible(ref):
-            continue  # `agent/` and `repair/` are the card-carrying prefixes
+        # `agent/` and `repair/` are the card-carrying prefixes. The fix lane
+        # also takes `bot/onboard-<slug>` (DRE-9862), but that branch is the
+        # onboarding run's, never a card's own, even when its slug reads
+        # `dre-<n>`.
+        if not fix_eligible(ref) or _has_prefix(ref, (ONBOARD_FIX_PREFIX,)):
+            continue
         identifier = branch_card(ref)
         if not identifier:
             continue  # `repair/<sha>` and friends name no card
