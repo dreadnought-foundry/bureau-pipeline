@@ -201,10 +201,17 @@ class FakeRepo:
         self.states = dict(states or {})
 
 
+#: `run_record(created_at=UNDATED)` drops the field: a run GitHub sent with
+#: no creation time at all.
+UNDATED = object()
+
+
 def run_record(*, status="completed", conclusion="success", hours_ago=2.0,
-               head_branch=None, event=None):
+               head_branch=None, event=None, created_at=None):
     record = {"status": status, "conclusion": conclusion,
-              "created_at": _ago(hours_ago)}
+              "created_at": _ago(hours_ago) if created_at is None else created_at}
+    if created_at is UNDATED:
+        del record["created_at"]
     if head_branch is not None:
         record["head_branch"] = head_branch
     if event is not None:
@@ -2243,6 +2250,20 @@ class SweepDerivationTest(unittest.TestCase):
     def test_a_file_that_is_not_yaml_is_unknown(self):
         self.assertIsNone(nightly_watch.is_sweep(BROKEN))
 
+    def test_a_call_with_no_ref_is_not_a_sweep(self):
+        for uses in ("reconcile.yml", "reconcile.yml@", "reconcile.yml@  "):
+            with self.subTest(uses=uses):
+                self.assertIs(nightly_watch.is_sweep(SWEEP_STUB.replace(
+                    "reconcile.yml@stable", uses)), False)
+
+    def test_the_callee_is_compared_without_regard_to_case(self):
+        """GitHub names repositories without regard to case, and so does
+        `SWEEP_CALLEE`'s compare."""
+        self.assertIs(nightly_watch.is_sweep(SWEEP_STUB.replace(
+            "dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml@stable",
+            "Dreadnought-Foundry/bureau-pipeline/.github/workflows/reconcile.yml@main")),
+            True)
+
     def test_the_sweep_is_found_by_derivation_not_by_name(self):
         """The decoy is called `Reconcile` in `reconcile.yml` and is not a
         sweep; the sweep is `Mover` in `keep-moving.yml`."""
@@ -2503,6 +2524,67 @@ class SweepUnknownTest(unittest.TestCase):
         readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
         self._assert_untouched(readings, nightly_watch.UNKNOWN)
 
+    def test_an_undated_newest_run_neither_raises_nor_resolves(self):
+        """An unreadable creation time is never "it just ran": the reading is
+        UNKNOWN, and the live alert stays as it is (DRE-4867 in reverse)."""
+        for created_at in (UNDATED, "not a date", ""):
+            with self.subTest(created_at=created_at):
+                repo = _sweep_repo()
+                repo.runs["reconcile.yml"] = run_record(created_at=created_at)
+                readings, _ = _collect({DELTASOLV: repo})
+                self._assert_untouched(readings, nightly_watch.UNKNOWN)
+
+    def test_a_fresh_sweep_beside_an_unread_workflow_does_not_resolve(self):
+        """A repo read only in part this hour clears nothing: its sweep ran,
+        but another of its workflows came back unread or throttled. The
+        nightly is `tests.yml`, read after `reconcile.yml`, because a throttle
+        stops every read after it and the sweep must have been read."""
+        def beside_ci(**kw):
+            repo = _sweep_repo(10, workflows={
+                SWEEP_PATH: ("Reconcile", SWEEP_STUB),
+                ".github/workflows/tests.yml": ("Tests", NIGHTLY_CI),
+            }, **kw)
+            repo.runs["tests.yml"] = run_record(hours_ago=2)
+            return {DELTASOLV: repo}
+
+        def nightly_runs(p):
+            return "/tests.yml/runs?" in p
+
+        cases = {
+            "an unreadable nightly file": FakeGitHub(
+                beside_ci(unreadable_files={".github/workflows/tests.yml"})),
+            "an unreadable nightly run listing":
+                self._refusing(nightly_runs)(beside_ci()),
+            "a throttled nightly run listing":
+                self._refusing(nightly_runs, throttled=True)(beside_ci()),
+        }
+        for case, api in cases.items():
+            with self.subTest(case=case):
+                readings = nightly_watch.collect(
+                    api, roster={"deltasolv": DELTASOLV}, now=NOW)
+                states = _states(readings)
+                self.assertEqual(states[_sweep_subject(DELTASOLV)],
+                                 nightly_watch.SWEPT)
+                self.assertTrue(set(states.values())
+                                & {nightly_watch.UNKNOWN, nightly_watch.THROTTLED})
+                raised, resolved = _plan_for(readings, owner="DeltaSolv")
+                self.assertNotIn(_key("deltasolv"), raised)
+                self.assertNotIn(_key("deltasolv"), resolved)
+
+    def test_a_throttled_nightly_stops_the_sweep_read_in_the_same_file(self):
+        """The watcher stops asking at the first refusal: a file that is both
+        a nightly and a sweep, whose nightly read was throttled, does not
+        spend a second refused read on its sweep."""
+        both = SWEEP_STUB.replace("on:\n", "on:\n  pull_request:\n", 1)
+        self.assertIs(nightly_watch.is_nightly(both), True)
+        self.assertIs(nightly_watch.is_sweep(both), True)
+        repo = _sweep_repo(10, workflows={SWEEP_PATH: ("Reconcile", both)})
+        api = _ThrottledAt({DELTASOLV: repo}, lambda p: "/runs?" in p)
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self.assertEqual([r.state for r in readings],
+                         [nightly_watch.THROTTLED, nightly_watch.THROTTLED])
+        self.assertEqual(len([p for p in api.paths if "/runs?" in p]), 1)
+
     def test_an_unreadable_repo_neither_raises_nor_resolves(self):
         readings, _ = _collect({DELTASOLV: _sweep_repo(10, unreadable=True)})
         self.assertEqual(_states(readings), {DELTASOLV: nightly_watch.UNKNOWN})
@@ -2543,6 +2625,31 @@ class SweepBesideNightlyTest(unittest.TestCase):
         self.assertEqual(raised, (nightly_watch.DID_NOT_RUN,))
         self.assertNotIn(nightly_watch.DID_NOT_RUN, resolved)
         self.assertIn(_key("deltasolv"), resolved)
+
+
+class SweepHeadlineTest(unittest.TestCase):
+    """The verdict's headline counts sweeps as sweeps, never as nightlies."""
+
+    def _reading(self, state, name="Reconcile"):
+        return nightly_watch.Reading(_sweep_subject(DELTASOLV, name), state,
+                                     "a sentence", slug="deltasolv", repo=DELTASOLV)
+
+    def test_a_roster_of_sweeps_alone_is_not_nothing_to_watch(self):
+        verdict = nightly_watch.evaluate([self._reading(nightly_watch.SWEPT),
+                                          self._reading(nightly_watch.SILENT, "Mover")])
+        self.assertNotIn("nothing to watch", verdict.headline)
+        self.assertIn("2 sweep(s) watched", verdict.headline)
+
+    def test_an_empty_roster_is_still_nothing_to_watch(self):
+        self.assertIn("nothing to watch", nightly_watch.evaluate([]).headline)
+
+    def test_an_unread_hour_with_sweeps_does_not_call_them_nightlies(self):
+        for state in (nightly_watch.UNKNOWN, nightly_watch.THROTTLED):
+            with self.subTest(state=state):
+                verdict = nightly_watch.evaluate(
+                    [self._reading(state), self._reading(nightly_watch.SWEPT, "Mover")])
+                self.assertIn("1 of 2 subject(s)", verdict.headline)
+                self.assertNotIn("nightly ran", verdict.headline)
 
 
 class SweepWhoIsReadTest(unittest.TestCase):
