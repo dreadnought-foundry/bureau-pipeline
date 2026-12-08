@@ -69,7 +69,8 @@ TAGGY_BODY = "\n".join(["intro", FORGED_CLOSE, FORGED_INDENTED, FORGED_OPEN_UPPE
 OPEN_RE = re.compile(r'^<untrusted-text id="([0-9a-f]{16})" source="(card|comment|pull-request|initiative)">$')
 CLOSE_RE = re.compile(r'^</untrusted-text id="([0-9a-f]{16})">$')
 CHECK_RE = re.compile(
-    r"^untrusted-tags-check: prompts=(?P<prompts>\d+) fences=(?P<fences>\d+) "
+    r"^untrusted-tags-check: files=(?P<read>\d+)/(?P<given>\d+) "
+    r"prompts=(?P<prompts>\d+) fences=(?P<fences>\d+) "
     r"tagged=(?P<tagged>\d+) untagged=(?P<untagged>\d+) mismatched=(?P<mismatched>\d+) "
     r"stray=(?P<stray>\d+) mixed=(?P<mixed>\d+) ids=(?P<ids>\S+)$")
 
@@ -526,14 +527,15 @@ class CheckTest(unittest.TestCase):
                   "Tail."]
         rc, c = self._check(prompt)
         self.assertEqual(rc, 0)
-        self.assertEqual(c, {"prompts": 1, "fences": 2, "tagged": 2, "untagged": 0,
-                             "mismatched": 0, "stray": 0, "mixed": 0, "ids": ID_A})
+        self.assertEqual(c, {"read": 1, "given": 1, "prompts": 1, "fences": 2, "tagged": 2,
+                             "untagged": 0, "mismatched": 0, "stray": 0, "mixed": 0,
+                             "ids": ID_A})
         path = self.tmp / "prompt0.txt"
         done = subprocess.run([sys.executable, str(TAGS_SCRIPT), "check", str(path)],
                               capture_output=True, text=True)
         self.assertEqual(done.stdout,
-                         "untrusted-tags-check: prompts=1 fences=2 tagged=2 untagged=0 "
-                         f"mismatched=0 stray=0 mixed=0 ids={ID_A}\n")
+                         "untrusted-tags-check: files=1/1 prompts=1 fences=2 tagged=2 "
+                         f"untagged=0 mismatched=0 stray=0 mixed=0 ids={ID_A}\n")
 
     def test_a_bare_fence_is_untagged(self):
         rc, c = self._check([*_fence(["x"]), BEGIN_INIT, "bare initiative", END_INIT])
@@ -558,7 +560,8 @@ class CheckTest(unittest.TestCase):
 
     def test_two_prompts_with_one_id_each_are_not_mixed(self):
         rc, c = self._check(_fence(["x"]), _fence(["y"], i=ID_B))
-        self.assertEqual((rc, c["prompts"], c["mixed"], c["tagged"]), (0, 2, 0, 2))
+        self.assertEqual((rc, c["read"], c["given"], c["prompts"], c["mixed"], c["tagged"]),
+                         (0, 2, 2, 2, 0, 2))
 
     def test_an_indented_sentinel_is_not_a_fence(self):
         rc, c = self._check(["An example:", "    " + BEGIN_CARD, "    body", "    " + END_CARD])
@@ -595,6 +598,7 @@ class CheckTest(unittest.TestCase):
         line = CHECK_RE.match(done.stdout.strip())
         self.assertTrue(line, done.stdout + done.stderr)
         self.assertEqual(line.group("prompts"), "0")
+        self.assertEqual(line.group("read"), "0")
         self.assertIn("untrusted-tags: no prompt was read from", done.stderr)
 
     def test_an_empty_log_reads_no_prompt_and_exits_2(self):
@@ -619,10 +623,49 @@ class CheckTest(unittest.TestCase):
         self._assert_nothing_read(self._check_raw(""))
         self._assert_nothing_read(self._check_raw(" \n\n\t\n"))
 
-    def test_an_empty_file_beside_a_real_prompt_is_skipped(self):
+    # ----- a partial read is never a pass either: each file is accounted -----
+
+    def _assert_partial(self, done, read, given, silent, heard):
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        line = CHECK_RE.match(done.stdout.strip())
+        self.assertTrue(line, done.stdout + done.stderr)
+        self.assertEqual((line.group("read"), line.group("given")), (str(read), str(given)))
+        refusal = [ln for ln in done.stderr.splitlines()
+                   if ln.startswith("untrusted-tags: no prompt was read from")]
+        self.assertEqual(len(refusal), 1, done.stderr)
+        for name in silent:
+            self.assertIn(name, refusal[0])
+        for name in heard:
+            self.assertNotIn(name, refusal[0])
+
+    def test_an_empty_file_beside_a_real_prompt_exits_2_naming_it(self):
         done = self._check_raw("\n".join(_fence(["x"])) + "\n", "")
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self._assert_partial(done, 1, 2, silent=["raw1.txt"], heard=["raw0.txt"])
         self.assertEqual(CHECK_RE.match(done.stdout.strip()).group("prompts"), "1")
+
+    def test_a_log_with_no_echo_beside_one_with_an_echo_exits_2_naming_it(self):
+        stamp = "2026-12-08T18:00:00.0000000Z"
+        echo = ["Context prompt: Read .bureau-pipeline/agent-context.md FIRST",
+                *_fence(["the card"]),
+                "Running Claude with prompt from file: /home/runner/work/_temp/p.txt"]
+        heard = "".join(f"build\tRun agent\t{stamp} {ln}\n" for ln in echo)
+        died = f"build\tSet up job\t{stamp} Starting\n"
+        done = self._check_raw(heard, died, died, log=True)
+        self._assert_partial(done, 1, 3, silent=["raw1.txt", "raw2.txt"], heard=["raw0.txt"])
+        line = CHECK_RE.match(done.stdout.strip())
+        self.assertEqual((line.group("prompts"), line.group("tagged")), ("1", "1"))
+
+    def test_an_unreadable_file_beside_a_real_prompt_counts_as_unread(self):
+        real = self.tmp / "real.txt"
+        real.write_text("\n".join(_fence(["x"])) + "\n", encoding="utf-8")
+        done = subprocess.run([sys.executable, str(TAGS_SCRIPT), "check",
+                               str(real), str(self.tmp / "absent.txt")],
+                              capture_output=True, text=True, env=_clean_env())
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        line = CHECK_RE.match(done.stdout.strip())
+        self.assertEqual((line.group("read"), line.group("given")), ("1", "2"))
+        self.assertIn("cannot read", done.stderr)
+        self.assertIn("absent.txt", done.stderr)
 
     def test_nothing_read_stays_2_beside_an_unreadable_file(self):
         empty = self.tmp / "empty.txt"
