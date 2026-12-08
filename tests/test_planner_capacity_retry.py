@@ -41,6 +41,7 @@ named for its place on it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -620,3 +621,34 @@ def test_a_genuine_failure_gets_no_retry_with_a_fallback_file(tmp_path, payload,
     got = _decide(tmp_path, payload, model, fallback=f"{SECOND}\n")
     assert got["retry"] == "false"
     assert got["model"] == ""
+
+
+def _default_walk():
+    """The planner's walk under the defaults in the code — what a run with no
+    home selects from — read off them, never written as a literal."""
+    import model_fallback
+
+    defaults = model_fallback.code_defaults()
+    return list(defaults["ladders"][defaults["kinds"][defaults["agents"]["planner"]]])
+
+
+@pytest.mark.parametrize("fallback", FILES, ids=FILE_IDS)
+def test_on_the_defaults_in_the_code_the_top_rung_falls_to_the_second(tmp_path, fallback):
+    """With no home, the walk is the code's: its top rung (Claude Opus 5.5
+    today) falls to its second (Claude Fable 5.1), with or without the file."""
+    walk = _default_walk()
+    out = tmp_path / "decide-out"
+    args = [sys.executable, str(SCRIPT), "decide",
+            _write(tmp_path, "x.json", _refusal(walk[0])), "--model", walk[0],
+            "--github-output", str(out)]
+    if fallback is not None:
+        path = tmp_path / "fallback.txt"
+        if fallback is not _ABSENT:
+            path.write_text(fallback)
+        args += ["--fallback-file", str(path)]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("BUREAU_MODEL_HOME_TOKEN", "BUREAU_MODEL_HOME_FILE")}
+    proc = subprocess.run(args, capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stderr
+    got = _outputs(out)
+    assert (got["retry"], got["model"]) == ("true", walk[1])
