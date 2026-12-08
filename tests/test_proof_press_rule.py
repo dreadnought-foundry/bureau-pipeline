@@ -898,9 +898,16 @@ class TheProofRunNamesADeclaredSandboxTest(unittest.TestCase):
             self.assertIn(needle, bullet,
                           f"briefs/proof.md's staging-identity bullet lost {needle!r}")
         self.assertTrue(_says_together(_bullet(STAGING_BULLET), "`proof-stage.json`",
-                                       "`repo`", "`of`"),
+                                       "the sandbox it read (`repo`)",
+                                       "the project that sandbox is the sandbox of (`of`)",
+                                       "never the slug you name to a press",
+                                       "both empty when no sandbox was read"),
                         "briefs/proof.md does not say `proof-stage.json` names the sandbox "
-                        "(`repo`) and its project (`of`)")
+                        "it read (`repo`) and the project it is the sandbox of (`of`), never "
+                        "the slug a press names, both empty when no sandbox was read")
+        self.assertNotIn("its project (`of`)", bullet,
+                         "briefs/proof.md still calls `of` the sandbox's own project — it is "
+                         "the project the sandbox stands in for (`proof_stage.py` `declared()`)")
         self.assertTrue(_says_together(_bullet(STAGING_BULLET), "not a declared sandbox",
                                        FILE_ROW),
                         "briefs/proof.md does not give a repository that is not a declared "
@@ -920,7 +927,9 @@ class TheProofRunNamesADeclaredSandboxTest(unittest.TestCase):
                                        "`refused`"),
                         "briefs/proof.md does not say the command refuses a press on a "
                         "project no declaration marks as a sandbox")
-        self.assertIn(COMMAND_ROW, _flat(bullet))
+        self.assertEqual(1, _flat(bullet).count(COMMAND_ROW),
+                         "briefs/proof.md's console proof-reader bullet states the refused "
+                         "row more than once — one rule, one sentence")
         self.assertTrue(_flat(bullet).startswith(f"- {READER_BULLET} {_flat(REACH_SENTENCE)}"),
                         "the console proof-reader bullet does not open with the reach "
                         "declaration's `brief`")
