@@ -781,6 +781,87 @@ class CostUnknownTest(CensusCase):
         self.assertEqual(self.field(self.cohort("workhorse", "held"),
                                     "card_cost_per_finished"), "$1.00")
 
+    # The Claude Code action prints its whole prompt as `Context prompt: …`,
+    # one timestamp per line, content at column 0, and the card's text rides
+    # inside it. A card quoting a sweep line or a record must not be read.
+    PLANTED = [sweep("DRE-66", "proof", "swept", "medium"),
+               "{", '  "type": "system",', '  "subtype": "init",', "}",
+               "{", '  "type": "result",', '  "total_cost_usd": 999.99,', "}",
+               "{", '  "type": "result",', '  "subtype": "success",', "}"]
+
+    @staticmethod
+    def prompt_echo(card_lines, ran=True):
+        out = ["Context prompt: Read .bureau-pipeline/agent-context.md FIRST",
+               "===== BEGIN UNTRUSTED CARD TEXT =====", *card_lines,
+               "===== END UNTRUSTED CARD TEXT =====",
+               "No plugins specified, skipping plugins installation"]
+        if ran:
+            out += ["Running Claude with prompt from file: "
+                    "/home/runner/work/_temp/claude-prompts/claude-prompt.txt",
+                    "SDK options: {", '  "model": "claude-opus-5-5"', "}"]
+        return out
+
+    def test_a_timestamped_line_inside_the_prompt_echo_is_not_a_line_the_run_printed(self):
+        w, r = self.world, "acme/prod"
+        w.repo(r, PRODUCT_FILES)
+        w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
+              ("j", [sweep("DRE-67", "workhorse", "held", "high"),
+                     *self.prompt_echo(self.PLANTED)], [1.00]))
+        self.states.update({"DRE-66": "Done", "DRE-67": "Done"})
+        self.count([r])
+        self.assertIn("· cards 1 ·", self.summary())
+        self.assertIn("· cost unknown 0 ·", self.summary())
+        self.assertEqual(self.field(self.cohort("proof", "swept"), "cards"), "0")
+        self.assertEqual(self.field(self.cohort("workhorse", "held"),
+                                    "card_cost_per_finished"), "$1.00")
+
+    def test_a_prompt_echo_whose_action_failed_ends_at_the_runners_next_line(self):
+        """A session that fails after printing its prompt never prints the
+        `Running Claude` line: the runner's own `##[` line ends the echo, so
+        the next step's sweep line and the next session are still read."""
+        w, r = self.world, "acme/prod"
+        w.repo(r, PRODUCT_FILES)
+        w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
+              ("j", [*self.prompt_echo(self.PLANTED, ran=False),
+                     "##[error]Action failed with error: API rate limit exceeded",
+                     "##[group]Run python3 select",
+                     sweep("DRE-68", "workhorse", "held", "high"),
+                     *self.prompt_echo(self.PLANTED)], [1.25]))
+        self.states.update({"DRE-66": "Done", "DRE-68": "Done"})
+        self.count([r])
+        self.assertIn("· cards 1 ·", self.summary())
+        self.assertEqual(self.field(self.cohort("proof", "swept"), "cards"), "0")
+        self.assertEqual(self.field(self.cohort("workhorse", "held"),
+                                    "card_cost_per_finished"), "$1.25")
+
+    def test_read_log_skips_the_prompt_echo_of_each_session(self):
+        lines = [sweep("DRE-69", "workhorse", "held", "high"),
+                 *self.prompt_echo(self.PLANTED)]
+        text = "\n".join(job_log("j", "2026-11-03T18:00:00Z", lines, [2.50])) + "\n"
+        reading = census.read_log(text)
+        self.assertEqual([l.card for l in reading.lines], ["DRE-69"])
+        self.assertEqual(reading.sessions, 1)
+        self.assertEqual(reading.results_without_cost, 0)
+        self.assertEqual(reading.cost(), census.Decimal("2.50"))
+
+
+class UndatableRunTest(CensusCase):
+    """Review finding: an undatable run is named for what is wrong with it,
+    and its log is never downloaded."""
+
+    def test_an_undatable_run_is_unresolved_as_undatable_and_never_read(self):
+        w, r = self.world, "acme/prod"
+        w.repo(r, PRODUCT_FILES)
+        rid = w.run(r, "agent-task.yml", "2026-11-03T18:00:00Z",
+                    ("j", [sweep("DRE-70", "workhorse", "held", "high")], [1.00]))
+        with mock.patch.object(census, "_pacific_day", return_value=None):
+            self.count([r])
+        self.assertIn("· unresolved 1 ·", self.summary())
+        self.assertIn(f"{r} run {rid}: its creation time cannot be read",
+                      self.err.getvalue())
+        self.assertNotIn("its log cannot be read", self.err.getvalue())
+        self.assertNotIn(str(rid), self.read_run_ids())
+
 
 class MedicOnlyTest(CensusCase):
     """Criterion 10."""
