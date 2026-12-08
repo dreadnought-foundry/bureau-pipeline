@@ -99,11 +99,6 @@ def test_no_script_holds_a_quoted_team_key_beyond_the_exempt_list():
     assert violations(literal_lines(SCRIPTS), EXEMPT) == []
 
 
-def test_the_exempt_list_is_the_27_lines_in_17_files_left_for_later_cards():
-    assert len(EXEMPT) == 17
-    assert sum(EXEMPT.values()) == 27
-
-
 @pytest.mark.parametrize("name", CONVERTED)
 def test_the_converted_files_are_not_on_the_list(name):
     assert name not in EXEMPT

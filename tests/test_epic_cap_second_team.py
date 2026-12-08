@@ -186,3 +186,46 @@ def test_a_dsv_epic_waiting_and_labeled_elsewhere_is_read(deltasolv_on_its_own_t
     linear(waiting=[waiting], labeled=[labeled])
     assert [e["identifier"] for e in epic_cap.waiting_line()] == ["DSV-20"]
     assert [e["identifier"] for e in epic_cap.labeled_elsewhere()] == ["DSV-30"]
+
+
+# --------------------------------------------------------------------------
+# an unreadable teams setting is the cap's own config defect, not a crash
+# --------------------------------------------------------------------------
+@pytest.fixture
+def teams_setting_missing(tmp_path, monkeypatch, linear):
+    """`config/linear-teams.json` gone, the reads behind it live: the setting
+    is the second config file the cap reads, after `config/epic-cap.json`."""
+    fake = linear(in_progress=[_epic("DRE-100", repo="bureau-pipeline")])
+    monkeypatch.setattr(linear_teams, "PATH", str(tmp_path / "absent-linear-teams.json"))
+    return fake
+
+
+def test_each_read_names_an_unreadable_teams_setting_as_an_epic_cap_error(
+        teams_setting_missing):
+    for read in (epic_cap.fleet_state, epic_cap.waiting_line, epic_cap.labeled_elsewhere):
+        with pytest.raises(epic_cap.EpicCapError, match="linear-teams"):
+            read()
+    assert teams_setting_missing.sent == []
+
+
+def test_decide_exits_2_on_an_unreadable_teams_setting(teams_setting_missing, capsys):
+    """The exit `plan.yml` reads as "a config defect" — never the traceback
+    and exit 1 it reads as "the decision never ran", which starts the epic
+    with the cap unchecked."""
+    assert epic_cap.main(["decide", "--epic", "DRE-1"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("epic-cap: ") and "linear-teams" in err
+    assert "Traceback" not in err
+
+
+def test_the_sweep_skips_both_epic_phases_on_an_unreadable_teams_setting(
+        teams_setting_missing, monkeypatch, capsys):
+    os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
+    os.environ.setdefault("GH_TOKEN", "x")
+    import reconcile
+    monkeypatch.setattr(reconcile, "REPO_SLUG", epic_cap.START_OWNER_SLUG)
+    reconcile.tend_epic_queue()
+    reconcile.start_queued_epics()
+    out = capsys.readouterr().out
+    assert "epic-queue: the epic cap could not be read" in out
+    assert "epic-start: the epic cap could not be read" in out
