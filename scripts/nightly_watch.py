@@ -107,22 +107,59 @@ first attempt. Each retry is one line in the run log, never on the card, and
 a 5xx that outlasts its retries is UNKNOWN with GitHub's last answer. The
 shared read seam is not changed; this is the watcher's own retry.
 
+A REPO WHOSE SWEEP STOPS (DRE-9866)
+----------------------------------
+DeltaSolv's sweep — its `Reconcile`, every 15 minutes — did not run from
+05:39Z to 17:03Z on 2026-12-08, and nothing said so: a pull request whose
+review was cut off at 05:52Z waited 11 hours for the sweep to re-run it. This
+watcher already reads every workflow file of every roster repo, so it reads
+each repo's sweep too, from the same file text and with no extra file read:
+
+  * **A sweep is found from its file, never by name.** A workflow whose file
+    on the default branch has a `schedule` trigger and a job whose `uses:`
+    names bureau-pipeline's `.github/workflows/reconcile.yml`, at any ref —
+    every fleet repo's stub and this repo's own `self-reconcile.yml`, and not
+    the reusable `reconcile.yml` itself, which has no schedule.
+  * **Its newest run is read whatever started it.** One page of the
+    workflow's runs with no `event=` filter, the newest on the default branch,
+    of any event and any conclusion: a `repository_dispatch` run is a sweep
+    that ran. Its age is from `created_at`. A sweep with no run yet is judged
+    from when its file last changed on the default branch, as a nightly's
+    first night is, so a newly onboarded repo is not raised before its first
+    run is due.
+  * **It is silent past `silent_after_minutes`** in `config/sweep-watch.json`,
+    never a number in this file. The watcher runs hourly, so a silent sweep is
+    raised one to two thresholds after its last run.
+  * **An archived repo, or one with no sweep, produces no sweep reading.** A
+    sweep whose file or run listing cannot be read is an UNKNOWN reading
+    under the existing `cannot_read` key, and a throttle stays THROTTLED.
+  * **Still read-only.** Nothing here re-fires a silent sweep: the watcher can
+    never change what it watches. A person answers the alert with one re-run.
+
 THE CONSOLE ALERT (DRE-7456)
 ----------------------------
-Each condition is one console alert per owner, at WARN: a missing nightly is
-`nightly_watch:<owner>:did_not_run` and a repo the watcher could not read is
-`nightly_watch:<owner>:cannot_read` — `DID_NOT_RUN` and `CANNOT_READ` below,
-the key's last part. `notice_actions()` decides, from the hour's readings and
-verdict, which key the hour raises and which it resolves:
+Each nightly condition is one console alert per owner, at WARN: a missing
+nightly is `nightly_watch:<owner>:did_not_run` and a repo the watcher could not
+read is `nightly_watch:<owner>:cannot_read` — `DID_NOT_RUN` and `CANNOT_READ`
+below, the key's last part. A silent sweep is one alert per REPOSITORY,
+`nightly_watch:<roster-slug>:sweep_silent` (DRE-9866), so a second repo going
+silent under the same owner is raised in its own right and each clears when
+its own repo's run appears. `notice_actions()` decides, from the hour's
+readings and verdict, which keys the hour raises and which it resolves:
 
   * it raises the key of the verdict's title — the card it used to file —
-    and nothing else, so a missing nightly beside an unreadable repo raises
-    `did_not_run` and names the unreadable repo in its body, as the card did;
+    and nothing else of the owner's, so a missing nightly beside an
+    unreadable repo raises `did_not_run` and names the unreadable repo in its
+    body, as the card did;
   * it resolves a key only when the hour shows the condition GONE: everything
     was read and no nightly is missing resolves `did_not_run`, and nothing
     unreadable or throttled resolves `cannot_read`. A subject not read is
     not a condition gone — a missing nightly may be hiding in it — so an hour
-    that could not see leaves the key as it stands.
+    that could not see leaves the key as it stands;
+  * beside those, and never displacing them, it raises each silent repo's
+    `sweep_silent` key and resolves the key of each repo whose sweep ran
+    inside the threshold. A repo with anything unknown or throttled that hour
+    has its `sweep_silent` key resolved by nothing.
 
 The workflow raises on every hour the condition holds; the console answers
 `repeat` to a key already open and delivers nothing, so the daily re-confirm
@@ -153,7 +190,8 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable
 
 import yaml
@@ -245,6 +283,33 @@ CANNOT_READ = "cannot_read"
 MISSING_TITLE = "Nightly full CI run on main did not run"
 UNKNOWN_TITLE = "Nightly watcher cannot read a repo's CI"
 
+# --- a repo whose sweep stops (DRE-9866) -------------------------------------
+
+#: The reusable sweep every repo's sweep calls, without its `@<ref>`. A
+#: scheduled workflow with a job that `uses:` this, at any ref, is that repo's
+#: sweep. Compared without regard to case, as GitHub names repositories.
+SWEEP_CALLEE = "dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml"
+
+#: The setting a silent sweep is judged against: `silent_after_minutes`.
+SWEEP_WATCH = (Path(__file__).resolve().parent.parent
+               / "config" / "sweep-watch.json")
+
+#: Per-sweep readings. Kept apart from the nightly's states, so a silent sweep
+#: never reads as a missing nightly, nor a sweep that ran as a nightly that did.
+SILENT = "silent"
+SWEPT = "swept"
+#: A sweep with no run yet whose file changed inside the threshold.
+SWEEP_WAITING = "sweep_waiting"
+
+#: The last part of the per-repository key, `nightly_watch:<slug>:sweep_silent`,
+#: and the head of its token in the decision's `raise` and `resolve` outputs,
+#: `sweep_silent:<slug>`.
+SWEEP_SILENT = "sweep_silent"
+
+#: The silent sweep's alert title, and its fallback card's, with the repo
+#: appended — constant per repo, so `find_open` matches it hour after hour.
+SWEEP_SILENT_TITLE = "A repo's sweep has stopped running"
+
 #: Printed inside every alarm so a later reader can tell a considered threshold
 #: from a guess without coming to find this file.
 DERIVATION = (
@@ -298,6 +363,10 @@ class Reading:
     subject: str   # "owner/repo · Workflow name", or the repo when unknown
     state: str
     detail: str    # one sentence, in words a non-technical reader can act on
+    # The roster slug and repository the reading came from, set by `collect`
+    # (DRE-9866) — the per-repository sweep key is read off them.
+    slug: str = ""
+    repo: str = ""
 
 
 @dataclass(frozen=True)
@@ -332,6 +401,54 @@ def is_nightly(text: str) -> bool | None:
         return None
     on = on_block(doc)
     return "pull_request" in on and "schedule" in on
+
+
+def is_sweep(text: str) -> bool | None:
+    """Is this workflow file a repo's sweep (DRE-9866)?
+
+    A `schedule` trigger and a job whose `uses:` names `SWEEP_CALLEE` at any
+    ref. **None is "I could not read it"**, as for `is_nightly`.
+    """
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if "schedule" not in on_block(doc):
+        return False
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return False
+    return any(isinstance(job, dict) and _calls_the_sweep(job.get("uses"))
+               for job in jobs.values())
+
+
+def _calls_the_sweep(uses) -> bool:
+    if not isinstance(uses, str):
+        return False
+    target, at, ref = uses.strip().partition("@")
+    return bool(at and ref.strip()) and target.lower() == SWEEP_CALLEE.lower()
+
+
+def silent_after_minutes(path: Path | str | None = None) -> float:
+    """`silent_after_minutes` from `config/sweep-watch.json` (DRE-9866).
+
+    A missing, non-numeric or non-positive setting is refused with
+    `ValueError`, never replaced by a guess: the run goes red and the medic
+    reads it, rather than judging every sweep against a number nobody chose.
+    """
+    where = Path(path) if path is not None else SWEEP_WATCH
+    try:
+        doc = json.loads(where.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as broken:
+        raise ValueError(f"{where.name} is unreadable: {broken}") from broken
+    value = doc.get("silent_after_minutes") if isinstance(doc, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or value <= 0:
+        raise ValueError(f"{where.name} names no positive "
+                         f"`silent_after_minutes`: {value!r}")
+    return float(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -410,8 +527,9 @@ def _decode(blob: dict) -> str | None:
 
 
 def collect(api: Callable[[str], object], *, roster: dict,
-            now: str | None = None) -> list:
-    """Every watched nightly's reading, for the repos in `roster`.
+            now: str | None = None,
+            silent_after: float | None = None) -> list:
+    """Every watched nightly's and sweep's reading, for the repos in `roster`.
 
     `api(path)` returns GitHub's parsed JSON answer and raises `Unreadable`
     when it will not answer — which is the ONE thing this function is careful
@@ -424,50 +542,67 @@ def collect(api: Callable[[str], object], *, roster: dict,
     yet read — each remaining listed workflow of this repo, each repo after it
     — is THROTTLED by name. An empty hourly bucket refuses every read, and
     paying the read seam's backoff on each one times the job out.
+
+    Every reading carries the roster slug and repository it came from
+    (DRE-9866): the per-repository sweep key is read off them, and a repo's
+    UNKNOWN or THROTTLED reading is what keeps its sweep key from resolving.
+    `silent_after` is the sweep threshold in minutes, read from
+    `config/sweep-watch.json` when not given.
     """
+    if silent_after is None:
+        silent_after = silent_after_minutes()
     readings: list = []
     throttled = False
-    for _slug, repo in sorted(roster.items(), key=lambda item: item[1]):
-        if throttled:
-            readings.append(Reading(repo, THROTTLED, _not_asked(repo)))
-            continue
-        try:
-            branch = str((api(f"repos/{repo}") or {}).get("default_branch") or "")
-        except Unreadable as refusal:
-            readings.append(_refused(repo, refusal, _unreadable_repo(repo, refusal)))
-            throttled = refusal.throttled
-            continue
-        if not branch:
-            readings.append(Reading(repo, UNKNOWN, _unreadable_repo(
-                repo, "GitHub named no default branch")))
-            continue
-        try:
-            listing = api(f"repos/{repo}/actions/workflows?per_page=100") or {}
-        except Unreadable as refusal:
-            readings.append(_refused(repo, refusal, _unreadable_repo(repo, refusal)))
-            throttled = refusal.throttled
-            continue
-        workflows = listing.get("workflows") or []
-        # GitHub pages this list. A repo with more workflows than one page
-        # would have its nightly fall off the end, and the watcher would report
-        # on the ones it happened to see — watching less, without saying so.
-        # It says so: a partial read is a read we did not finish.
-        total = listing.get("total_count")
-        if isinstance(total, int) and total > len(workflows):
-            readings.append(Reading(repo, UNKNOWN, _unreadable_repo(
-                repo, f"it has {total} workflows and only {len(workflows)} came "
-                      f"back in one page, so the list was read in part")))
-            continue
-        for workflow in workflows:
-            if throttled:
-                subject = _subject(repo, workflow)
-                if subject:
-                    readings.append(Reading(subject, THROTTLED, _not_asked(subject)))
-                continue
-            found = _read_workflow(api, repo, branch, workflow, now)
-            readings.extend(found)
-            throttled = any(r.state == THROTTLED for r in found)
+    for slug, repo in sorted(roster.items(), key=lambda item: item[1]):
+        found, throttled = _read_repo(api, repo, now, throttled, silent_after)
+        readings.extend(replace(r, slug=slug, repo=repo) for r in found)
     return readings
+
+
+def _read_repo(api, repo: str, now: str | None, throttled: bool,
+               silent_after: float) -> tuple:
+    """One roster repo's readings, and whether the reading is now throttled."""
+    if throttled:
+        return [Reading(repo, THROTTLED, _not_asked(repo))], True
+    try:
+        answer = api(f"repos/{repo}") or {}
+    except Unreadable as refusal:
+        return ([_refused(repo, refusal, _unreadable_repo(repo, refusal))],
+                refusal.throttled)
+    branch = str(answer.get("default_branch") or "")
+    if not branch:
+        return [Reading(repo, UNKNOWN, _unreadable_repo(
+            repo, "GitHub named no default branch"))], False
+    # An archived repo runs no sweep and is owed none (DRE-9866). Only
+    # GitHub's own `true` says so; its nightly is read as it always was.
+    archived = answer.get("archived") is True
+    try:
+        listing = api(f"repos/{repo}/actions/workflows?per_page=100") or {}
+    except Unreadable as refusal:
+        return ([_refused(repo, refusal, _unreadable_repo(repo, refusal))],
+                refusal.throttled)
+    workflows = listing.get("workflows") or []
+    # GitHub pages this list. A repo with more workflows than one page
+    # would have its nightly fall off the end, and the watcher would report
+    # on the ones it happened to see — watching less, without saying so.
+    # It says so: a partial read is a read we did not finish.
+    total = listing.get("total_count")
+    if isinstance(total, int) and total > len(workflows):
+        return [Reading(repo, UNKNOWN, _unreadable_repo(
+            repo, f"it has {total} workflows and only {len(workflows)} came "
+                  f"back in one page, so the list was read in part"))], False
+    readings: list = []
+    for workflow in workflows:
+        if throttled:
+            subject = _subject(repo, workflow)
+            if subject:
+                readings.append(Reading(subject, THROTTLED, _not_asked(subject)))
+            continue
+        found = _read_workflow(api, repo, branch, workflow, now,
+                               sweeps=not archived, silent_after=silent_after)
+        readings.extend(found)
+        throttled = any(r.state == THROTTLED for r in found)
+    return readings, throttled
 
 
 def _refused(subject: str, refusal: Unreadable, unknown: str) -> Reading:
@@ -512,8 +647,10 @@ def _subject(repo: str, workflow: dict) -> str:
 
 
 def _read_workflow(api, repo: str, branch: str, workflow: dict,
-                   now: str | None) -> list:
-    """The readings one workflow file produces: none, or exactly one."""
+                   now: str | None, *, sweeps: bool = True,
+                   silent_after: float | None = None) -> list:
+    """The readings one workflow file produces: none, its nightly's, its
+    sweep's (DRE-9866), or both — from one read of the file."""
     subject = _subject(repo, workflow)
     if not subject:
         return []
@@ -536,8 +673,21 @@ def _read_workflow(api, repo: str, branch: str, workflow: dict,
     if nightly is None:
         return [Reading(subject, UNKNOWN, _unreadable_file(
             subject, path, "its contents did not come back as readable YAML"))]
-    if not nightly:
-        return []
+    found: list = []
+    if nightly:
+        found.append(_read_nightly(api, repo, branch, path, subject, now))
+    if sweeps and is_sweep(text):
+        if found and found[-1].state == THROTTLED:
+            found.append(Reading(subject, THROTTLED, _not_asked(subject)))
+        else:
+            found.append(_read_sweep(api, repo, branch, workflow, path,
+                                     subject, now, silent_after))
+    return found
+
+
+def _read_nightly(api, repo: str, branch: str, path: str, subject: str,
+                  now: str | None) -> Reading:
+    """A nightly's one reading, from its newest schedule run."""
     filename = path.rsplit("/", 1)[-1]
     try:
         # No `branch=`: GitHub's branch filter on this list answered Portico's
@@ -549,15 +699,15 @@ def _read_workflow(api, repo: str, branch: str, workflow: dict,
             f"?event=schedule&per_page={RUNS_PAGE}"
         )
     except Unreadable as refusal:
-        return [_refused(subject, refusal, _unanswered_runs(subject, refusal))]
+        return _refused(subject, refusal, _unanswered_runs(subject, refusal))
     listed = runs.get("workflow_runs") if isinstance(runs, dict) else None
     if not isinstance(listed, list):
         # Only a real, empty list is "no schedule run yet". An answer with no
         # list in it is an answer we could not read, and reading it as an
         # empty history is how a nightly that ran gets called "never ran"
         # (DRE-4867).
-        return [Reading(subject, UNKNOWN, _unanswered_runs(
-            subject, "the answer carried no list of runs"))]
+        return Reading(subject, UNKNOWN, _unanswered_runs(
+            subject, "the answer carried no list of runs"))
     # Newest first. A schedule only ever runs on the default branch, so
     # filtering here loses nothing; none of the page on it is "no schedule run
     # yet", the first-night path below.
@@ -568,9 +718,9 @@ def _read_workflow(api, repo: str, branch: str, workflow: dict,
     age = hours_since(record.get("created_at"), now=now)
     state = read_run(status, conclusion, age)
     if state == NEVER:
-        return [_first_night(api, repo, branch, path, subject, now)]
-    return [Reading(subject, state,
-                    _sentence(subject, state, age, status, conclusion))]
+        return _first_night(api, repo, branch, path, subject, now)
+    return Reading(subject, state,
+                   _sentence(subject, state, age, status, conclusion))
 
 
 def _first_night(api, repo: str, branch: str, path: str, subject: str,
@@ -616,6 +766,144 @@ def _unreadable_file(subject: str, path: str, why) -> str:
     return (f"{subject}: UNKNOWN — `{path}` could not be fetched, so whether it "
             f"is a nightly, and whether that nightly ran, are both unanswered. "
             f"Never reported as ok. GitHub said: {why}")
+
+
+# --------------------------------------------------------------------------- #
+# the sweep — a repo whose sweep stops running (DRE-9866)                      #
+# --------------------------------------------------------------------------- #
+
+
+def _read_sweep(api, repo: str, branch: str, workflow: dict, path: str,
+                subject: str, now: str | None,
+                silent_after: float | None) -> Reading:
+    """A sweep's one reading: SWEPT, SILENT, SWEEP_WAITING, or a read that
+    did not come back (UNKNOWN, THROTTLED).
+
+    The newest run on the default branch, whatever its event or conclusion,
+    from one page with no `event=` filter: a `repository_dispatch` run is a
+    sweep that ran. With none, the file's last change on the default branch
+    stands in, as a nightly's first night does.
+    """
+    limit = silent_after if silent_after is not None else silent_after_minutes()
+    filename = path.rsplit("/", 1)[-1]
+    state_note = str(workflow.get("state") or "")
+    try:
+        runs = api(f"repos/{repo}/actions/workflows/{filename}/runs"
+                   f"?per_page={RUNS_PAGE}")
+    except Unreadable as refusal:
+        return _refused(subject, refusal, _unanswered_sweep(subject, refusal))
+    listed = runs.get("workflow_runs") if isinstance(runs, dict) else None
+    if not isinstance(listed, list):
+        return Reading(subject, UNKNOWN, _unanswered_sweep(
+            subject, "the answer carried no list of runs"))
+    record = next((run for run in listed if isinstance(run, dict)
+                   and run.get("head_branch") == branch), None)
+    if record is None:
+        return _sweep_first_run(api, repo, branch, path, subject, now, limit,
+                                state_note)
+    age = hours_since(record.get("created_at"), now=now)
+    if age is None:
+        return Reading(subject, UNKNOWN, _unanswered_sweep(
+            subject, "its newest run carried no readable creation time"))
+    event = str(record.get("event") or "an unnamed event")
+    state = SILENT if age * 60.0 > limit else SWEPT
+    return Reading(subject, state,
+                   _sweep_sentence(subject, state, age, event, limit, state_note))
+
+
+def _sweep_first_run(api, repo: str, branch: str, path: str, subject: str,
+                     now: str | None, limit: float, state_note: str) -> Reading:
+    """A sweep with no run yet on the default branch: new, or never started?"""
+    try:
+        commits = api(f"repos/{repo}/commits?path={path}&sha={branch}&per_page=1")
+    except Unreadable as refusal:
+        return _refused(subject, refusal, _unanswered_sweep(subject, refusal))
+    newest = (commits[0] if isinstance(commits, list) and commits
+              and isinstance(commits[0], dict) else None)
+    committer = ((newest or {}).get("commit") or {}).get("committer") or {}
+    changed = hours_since(committer.get("date"), now=now) if newest else None
+    if changed is None:
+        return Reading(subject, UNKNOWN, _unanswered_sweep(
+            subject, f"it has no run yet and no dated commit for `{path}` "
+                     f"came back"))
+    state = SILENT if changed * 60.0 > limit else SWEEP_WAITING
+    return Reading(subject, state, _sweep_sentence(
+        subject, state, changed, None, limit, state_note))
+
+
+def _minutes(value: float) -> str:
+    """`silent_after_minutes` as written: `60`, not `60.0`."""
+    return f"{value:g}"
+
+
+def _sweep_age(hours: float) -> str:
+    """'104 minutes' under two hours, then the one formatter's hours/days."""
+    minutes = round(hours * 60.0)
+    if minutes < 120:
+        return f"{minutes} minute" + ("" if minutes == 1 else "s")
+    return elapsed(hours)
+
+
+def _sweep_sentence(subject: str, state: str, age_hours: float,
+                    event: str | None, limit: float, state_note: str) -> str:
+    threshold = f"{_minutes(limit)} minutes"
+    when = _sweep_age(age_hours)
+    disabled = (f" GitHub reports the workflow's state as `{state_note}`."
+                if state_note and state_note != "active" else "")
+    if event is None and state == SILENT:
+        return (f"{subject}: the sweep has never run on the default branch, "
+                f"and its file last changed there {when} ago — longer than "
+                f"the {threshold} a sweep may go without running.{disabled}")
+    if event is None:
+        return (f"{subject}: no sweep run yet, and the file last changed on "
+                f"the default branch {when} ago — a new sweep waiting for its "
+                f"first run, raised if none has happened {threshold} after "
+                f"that change.{disabled}")
+    if state == SILENT:
+        return (f"{subject}: the sweep's newest run on the default branch "
+                f"({event}) is {when} old — older than the {threshold} a "
+                f"sweep may go without running, so it has stopped running."
+                f"{disabled}")
+    return (f"{subject}: the sweep ran {when} ago ({event}), inside "
+            f"{threshold}.{disabled}")
+
+
+def _unanswered_sweep(subject: str, why) -> str:
+    return (f"{subject}: UNKNOWN — this workflow is the repo's sweep, and "
+            f"GitHub would not say when it last ran. That is not the same as "
+            f"a sweep that ran, and its alert is neither raised nor cleared "
+            f"this hour. GitHub said: {why}")
+
+
+def sweep_notice(readings: list, slug: str) -> tuple:
+    """`(title, body)` of the console alert for `slug`'s silent sweep. Pure.
+
+    The title is constant per repository, so the fallback card's exact-title
+    lookup finds it hour after hour; the age and the event live in the body.
+    """
+    mine = [r for r in readings if r.slug == slug and r.state == SILENT]
+    repo = mine[0].repo if mine else slug
+    head = (f"The sweep in {repo} has stopped running. It is what moves this "
+            f"repository's cards and pull requests along on its own — a "
+            f"review cut off part-way, a card waiting on a merge — and while "
+            f"it does not run they wait.")
+    silent = ("Silent:\n" + "\n".join(f"  - {r.detail}" for r in mine)
+              if mine else "")
+    remedy = ("Nothing re-runs a silent sweep on its own yet: this watcher is "
+              "read-only and can never change what it watches. One re-run of "
+              "the sweep from the repository's Actions tab answers this "
+              "alert, and the first hourly watch that finds a fresher run "
+              "clears it.")
+    derivation = ("A repository's sweep is the workflow whose file on the "
+                  "default branch is scheduled and calls bureau-pipeline's "
+                  "reusable `reconcile.yml`, found from the file. It is silent "
+                  "when its newest run on the default branch — of any event "
+                  "and any conclusion — is older than `silent_after_minutes` "
+                  "in `config/sweep-watch.json`, and the watcher reads it "
+                  "hourly.")
+    body = "\n\n".join(part for part in (head, silent, remedy, derivation)
+                        if part)
+    return title_for(SWEEP_SILENT_TITLE, repo), body
 
 
 # --------------------------------------------------------------------------- #
@@ -670,6 +958,11 @@ def evaluate(readings: list, *, owner: str = "",
     throttled = [r for r in readings if r.state == THROTTLED]
     fine = [r for r in readings if r.state == OK]
     waiting = [r for r in readings if r.state == WAITING]
+    # The sweeps (DRE-9866): named in the run's summary, alerted on per
+    # repository by `notice_actions`, and never part of this verdict.
+    silent = [r for r in readings if r.state == SILENT]
+    swept = [r for r in readings if r.state == SWEPT]
+    sweep_waiting = [r for r in readings if r.state == SWEEP_WAITING]
 
     def _detail(head: str, *blocks: str) -> str:
         parts = [head]
@@ -679,6 +972,9 @@ def evaluate(readings: list, *, owner: str = "",
             (THROTTLED_HEADING, throttled),
             ("Ran:", fine),
             ("Waiting for a first run:", waiting),
+            ("Sweeps that have stopped running:", silent),
+            ("Sweeps running:", swept),
+            ("Sweeps waiting for a first run:", sweep_waiting),
         ):
             if lines:
                 parts.append(block + "\n" + "\n".join(f"  - {r.detail}" for r in lines))
@@ -771,22 +1067,36 @@ def evaluate(readings: list, *, owner: str = "",
 
 
 def notice_actions(readings: list, verdict: Verdict) -> tuple:
-    """`(the key part to raise or None, the key parts to resolve)`. Pure.
+    """`(the key parts to raise, the key parts to resolve)`. Pure.
 
-    The raise is the verdict's title as a key; a key is resolved only when the
-    readings show its condition gone — see THE CONSOLE ALERT above.
+    The owner's raise, at most one, is the verdict's title as a key; a key is
+    resolved only when the readings show its condition gone — see THE
+    CONSOLE ALERT above. Beside them, never displacing them, each repository
+    whose sweep is silent raises `sweep_silent:<slug>`, and each whose sweep
+    ran inside the threshold — with nothing in that repo unknown or
+    throttled — resolves it (DRE-9866).
     """
     states = {r.state for r in readings}
     unread = bool(states & {UNKNOWN, THROTTLED})
-    raised = None
+    raised = []
     if verdict.alarm:
-        raised = DID_NOT_RUN if verdict.state == MISSING else CANNOT_READ
+        raised.append(DID_NOT_RUN if verdict.state == MISSING else CANNOT_READ)
     resolved = []
     if not states & set(ALARMING) and not unread:
         resolved.append(DID_NOT_RUN)
     if not unread:
         resolved.append(CANNOT_READ)
-    return raised, tuple(resolved)
+    by_repo: dict = {}
+    for r in readings:
+        if r.slug:
+            by_repo.setdefault(r.slug, set()).add(r.state)
+    for slug in sorted(by_repo):
+        seen = by_repo[slug]
+        if SILENT in seen:
+            raised.append(f"{SWEEP_SILENT}:{slug}")
+        elif SWEPT in seen and not seen & {UNKNOWN, THROTTLED}:
+            resolved.append(f"{SWEEP_SILENT}:{slug}")
+    return tuple(raised), tuple(resolved)
 
 
 # --------------------------------------------------------------------------- #
@@ -913,6 +1223,22 @@ def _cmd_watch(args) -> int:
 
     print(verdict.detail)
 
+    # Each silent sweep's own title and body, one pair per repository, named
+    # by its slug for the raising step to read (DRE-9866).
+    if args.sweep_dir:
+        os.makedirs(args.sweep_dir, exist_ok=True)
+        for token in raised:
+            if not token.startswith(f"{SWEEP_SILENT}:"):
+                continue
+            slug = token.split(":", 1)[1]
+            title, body = sweep_notice(readings, slug)
+            with open(os.path.join(args.sweep_dir, f"{slug}.title"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(title)
+            with open(os.path.join(args.sweep_dir, f"{slug}.md"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(body + "\n")
+
     if args.title_file and verdict.title:
         with open(args.title_file, "w", encoding="utf-8") as fh:
             fh.write(verdict.title)
@@ -929,9 +1255,10 @@ def _cmd_watch(args) -> int:
             fh.write(
                 f"reconfirm={'true' if reconfirm else 'false'}\n"
             )
-            # The console alert's key parts (DRE-7456): the one to raise, and
-            # the ones to resolve, space-separated.
-            fh.write(f"raise={raised or ''}\n")
+            # The console alerts' key parts (DRE-7456), space-separated: the
+            # owner's `did_not_run` or `cannot_read`, and each repository's
+            # `sweep_silent:<slug>` (DRE-9866).
+            fh.write(f"raise={' '.join(raised)}\n")
             fh.write(f"resolve={' '.join(resolved)}\n")
     # A fleet whose nightlies all ran is the ordinary outcome, not a failure:
     # the caller branches on `alarm`, never on an exit code (promote_channel's
@@ -955,6 +1282,9 @@ def main(argv: list | None = None) -> int:
     watch.add_argument("--now", default=None)
     watch.add_argument("--title-file", default=None)
     watch.add_argument("--body-file", default=None)
+    watch.add_argument("--sweep-dir", default=None,
+                       help="where each silent sweep's <slug>.title and "
+                            "<slug>.md are written for the raising step")
 
     args = parser.parse_args(argv)
     return {"owners": _cmd_owners, "watch": _cmd_watch}[args.command](args)

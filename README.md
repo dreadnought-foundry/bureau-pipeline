@@ -1621,7 +1621,8 @@ card the watcher filed before — its title, lane `Planning`, label
   (DRE-3656, live today), Portico's `CI` (DRE-4804) and this repo's
   `Pipeline Tests` once DRE-4807 gives it a schedule — none of which is named
   in the code. A scheduled sweep such as `reconcile.yml` has no
-  `pull_request` trigger and is not watched. A repo that adds a nightly is
+  `pull_request` trigger and is not a nightly — it has its own alarm, below.
+  A repo that adds a nightly is
   watched from its first merge; one that removes it stops being watched. The
   `check_workflow_watchers.py` rule: a list that is remembered is a list that
   drifts, in the direction of watching less.
@@ -1672,6 +1673,24 @@ card the watcher filed before — its title, lane `Planning`, label
   diagnosed by the medic (`Nightly Watch` is in its watch list). A run that
   never fires at all is not detected by anything in this repo — nothing polls
   for its absence — and that is stated here rather than papered over.
+- **A repo whose sweep stops running is raised too** (DRE-9866). The same
+  read of every workflow file finds each roster repo's sweep — a workflow
+  whose file on the default branch is scheduled and has a job calling this
+  repo's reusable `.github/workflows/reconcile.yml`, at any ref: every fleet
+  repo's stub and this repo's `self-reconcile.yml`, never by name. Its newest
+  run on the default branch, of any event and any conclusion, is read from
+  one page of its runs; a `repository_dispatch` run is a sweep that ran.
+  Older than `silent_after_minutes` in `config/sweep-watch.json` (60), it
+  raises **one console alert per repository**,
+  `nightly_watch:<roster-slug>:sweep_silent`, at WARN, titled
+  `A repo's sweep has stopped running — <owner/repo>`, beside any nightly
+  alert that hour; the first hour that finds a fresher run resolves it. A
+  sweep with no run yet is judged from its file's last change, an archived
+  repo or one with no sweep says nothing, and a sweep whose file or runs
+  cannot be read is the existing `cannot_read` and leaves its repo's key as it
+  stands. DeltaSolv's sweep did not run for 11 hours on 2026-12-08 with
+  nothing saying so; the 07:23Z watch would have raised it. The watcher
+  re-runs nothing — a person answers the alert with one re-run.
 - **Known limit.** A WARN alert stays on the console and is never emailed.
   This alarm reaches exactly as far as the console's panel — or the fallback
   card while the door is down — and no further.
