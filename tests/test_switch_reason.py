@@ -79,7 +79,12 @@ ON_MAIN = {
     "OPERATOR_AGENT_DO_LIVE": (".github/workflows/operator-agent.yml", "Decide do dry run"),
     # DRE-8168: the proof run's name guard, read where it installs the hook.
     "NAME_GUARD_LIVE": (".github/workflows/proof-task.yml", "Install the name guard"),
+    # DRE-9722: the Machine Steps run, the first row armed by the sweep (DRE-9720).
+    "MACHINE_STEPS_LIVE": (".github/workflows/machine-steps.yml", "Decide dry run"),
 }
+
+#: The rows that carry an `arm` block (DRE-9720), and the block each carries.
+ARMED = {"MACHINE_STEPS_LIVE": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}}
 
 #: Reads that are not a row's: steps whose scripts read the switch from their
 #: own environment, beside the reader step that the row names.
@@ -121,10 +126,25 @@ class TestCatalog:
     def test_it_declares_exactly_the_switches_on_main(self):
         rows = switch_reason.load()["switches"]
         assert {r["name"]: (r["reader"], r["step"]) for r in rows} == ON_MAIN
-        assert len(rows) == 8
+        assert len(rows) == 9
         for row in rows:
-            assert set(row) == {"name", "reader", "step", "means"}
+            keys = {"name", "reader", "step", "means"} | ({"arm"} if row["name"] in ARMED else set())
+            assert set(row) == keys
             assert row["means"].strip().endswith(".")
+            if row["name"] in ARMED:
+                assert row["arm"] == ARMED[row["name"]]
+
+    def test_the_armed_row_loads_under_the_arm_rules(self, tmp_path):
+        # DRE-9720's `load` refuses a bad arm block; the committed one passes.
+        path = tmp_path / "switches.json"
+        path.write_text((ROOT / "config" / "switches.json").read_text())
+        rows = {r["name"]: r for r in switch_reason.load(str(path))["switches"]}
+        never = json.loads((ROOT / "config" / "operator-do.json").read_text())["never"]
+        for name, arm in ARMED.items():
+            assert rows[name]["arm"] == arm
+            assert name not in never
+            for runs_of in arm["runs_of"]:
+                assert (ROOT / ".github" / "workflows" / runs_of).is_file(), runs_of
 
     def test_load_reads_the_named_path(self, tmp_path):
         path = tmp_path / "s.json"
@@ -139,7 +159,7 @@ class TestCatalog:
             [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check"],
             capture_output=True, text=True, cwd=ROOT)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "23 switch read(s), 8 row(s), 0 problem(s)" in done.stdout
+        assert "25 switch read(s), 9 row(s), 0 problem(s)" in done.stdout
 
     def test_reads_are_discovered_from_the_workflows(self):
         # Each switch is read where it acts, and once more by the sweep's
