@@ -44,17 +44,18 @@ OWNER = "synth-org"
 
 #: The admin, as Linear spells them, and their GitHub member.
 CEO = {"name": "Synthora Synthbridge", "displayName": "Synthora",
-       "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True}
+       "email": "synthora.synthbridge@synthetic.invalid", "admin": True, "active": True, "app": False}
 CEO_LOGIN = "synthbridge-synth"
 
 #: A person who is not the admin, and their GitHub member.
 PERSON = {"name": "Synthia Synthwood", "displayName": "synthia",
-          "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": True}
+          "email": "synthia.synthwood@synthetic.invalid", "admin": False, "active": True, "app": False}
 PERSON_LOGIN = "synthwood-synth"
 
 #: A person whose surname is the word in the person role: a written role must never match again.
 ROLE_WORD = {"name": "Synthel Person", "displayName": "synthel",
-             "email": "synthel@synthetic.invalid", "admin": False, "active": True}
+             "email": "synthel@synthetic.invalid", "admin": False, "active": True,
+             "app": False}
 
 #: A login the caller hands over with `--actor` (a workflow run's actor), not a member.
 ACTOR_LOGIN = "synthactor"

@@ -1714,6 +1714,29 @@ class NameGuardHookTest(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual(GUARD_SWITCH, (_step(name).get("env") or {}).get("NAME_GUARD_LIVE"))
 
+    def test_every_step_that_reads_the_roster_holds_its_credentials(self):
+        # DRE-9802: a step whose env sets the switch reads the roster in its
+        # own process — Linear users with LINEAR_API_KEY, the organization's
+        # members through `gh api` as GH_TOKEN. Missing either, the guard
+        # fails closed and the run goes red once the switch is on.
+        readers = [s for s in _steps() if "NAME_GUARD_LIVE" in (s.get("env") or {})]
+        names = [s.get("name") for s in readers]
+        for name in (GUARD_STEP, *GUARD_SWITCH_STEPS):
+            self.assertIn(name, names)
+        # Hook-only pushes carry the keys the hook baked; the switch is not theirs.
+        for i, step in _agent_steps():
+            self.assertNotIn(step.get("name"), names)
+        self.assertNotIn("Push rescue", names)
+        for step in readers:
+            env = step["env"]
+            with self.subTest(step=step.get("name")):
+                for key in ("LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK"):
+                    self.assertEqual(GUARD_ENV[key], env.get(key), key)
+                self.assertTrue(str(env.get("GH_TOKEN") or "").strip(), "GH_TOKEN")
+        shadow = _step("Push the shadow record")["env"]
+        self.assertEqual(shadow["PUSH_TOKEN"], shadow.get("GH_TOKEN"),
+                         "the shadow push holds no credential beyond its own")
+
     def test_the_catalog_names_the_guard_step_as_the_switchs_reader(self):
         import name_redact
         import switch_reason
