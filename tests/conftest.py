@@ -12,9 +12,28 @@ requirements) into a test session that has no use for it.
 """
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
+
+
+def pytest_sessionstart(session) -> None:
+    """Mark a build or fix session's own test run (DRE-9821).
+
+    The session's `BUREAU_READ_LINES_FILE` (DRE-9168) is still set when it
+    runs `pytest`, so every read line a test prints is copied to the file the
+    job log prints as the session's own reads. Set `BUREAU_READ_TEST_RUN` to
+    that same path, in `os.environ`, so every test and every subprocess a
+    test starts inherits it, and `bureau_read.copy_to_lines_file` ends each
+    line copied to exactly that path ` origin=test-run` —
+    `check_linear_budget.py` counts those apart from the pipeline's readers.
+    A test that points the lines file at a path of its own writes its lines
+    unmarked. A session started without the variable (CI, a laptop) sets
+    nothing."""
+    path = os.environ.get("BUREAU_READ_LINES_FILE")
+    if path:
+        os.environ["BUREAU_READ_TEST_RUN"] = path
 
 
 def _reset_sweep_board() -> None:
