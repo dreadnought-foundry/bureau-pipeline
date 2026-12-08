@@ -1,126 +1,49 @@
 #!/usr/bin/env python3
-"""The operator agent's decision (DRE-8744, epic DRE-8738).
+"""A `do` card's receipt, the type it is built from, and its readers
+(DRE-8744, DRE-8923, epic DRE-8738; the model's decision retired by DRE-9730,
+epic DRE-9716).
 
-A card waiting on a person gets at most one outcome per pass — `do`, `studio`,
-`ceo` or `done-already` — and a card the model has not answered gets none: it
-is `unread` on that pass, has no write and is never counted as `do`. This
-module picks the outcome from the fixed routes of `operator_rules.py`
-(DRE-8743) and the model's answer, and it guards that answer so a model can
-never put a non-decision in front of the CEO. It also writes a decision down
-as a receipt and reads it back, so no sibling restates the format.
+The CEO's decision of 2026-11-14 retired the run in which a model reads a card
+and decides its step: a machine step is a typed row in the card's own pull
+request, applied by fixed code with a receipt (`scripts/machine_steps.py`,
+DRE-9721). DRE-9729 deleted the Operator Agent's workflow, and DRE-9730
+removed what only it ran — the reader of a model's `do`, `studio`, `ceo` or
+`done-already` answer, the decision it made from that answer, and the
+receipts and log lines of those decisions. What is left formats and reads
+text, and asks no model anything:
 
-    read_answer(path, group=WAITING_GROUP) -> dict | None
-    decide(card, answer, card_text, as_built=None, rules=None, choices_file=None,
-           group=WAITING_GROUP) -> Decision | None
-    three_lines(decision) -> str
+    Decision                                        the data a receipt is written from
     fingerprint(card) -> str
-    receipt_text(decision, now) -> str
-    decision_from_receipt(row, body) -> Decision | None
-    newest_receipt(records) -> dict | None
-    keep_stands(records, fingerprint) -> bool
     guard_returned(records, receipt) -> bool
-    log_line(decision, action="decide") -> str
-    unread_line(card, why) -> str
     do_claim_text(decision, command_lines, now) -> str
     do_receipt_text(decision, transcript, ending, now) -> str
     do_close_failed_text(decision, what, now) -> str
     do_ending_from_receipt(body) -> dict | None
     do_commands_from_receipt(body) -> list | None
     do_decision_from_receipt(row, record) -> Decision | None
+    do_fingerprint(record) -> str | None
+    do_word(record) -> str | None
+    CLOSES, OUTPUT_CHARS, SECRET_ENV, TOKEN_MARK, LOG_TAG, RECEIPT_TAG
 
-## The answer
-
-One JSON file per card, `<answers dir>/<CARD>.json`, with the keys
-`ANSWER_KEYS`. A missing, unreadable or malformed file, an `outcome` outside
-`OUTCOMES` and an empty `step` are all read as no answer, never as an error. A
-business choice's choices are a file of their own, `<CARD>.choices.json`, in
-the planner-escalation-choices shape, because `planning_escalation.screen`
-screens a FILE, never a dict.
-
-## The five rules, in order — the first that holds decides
-
-1. `done-already`: the answer says so, with at least one `evidence` quote, and
-   every quote occurs in `card_text`, whitespace collapsed. A card whose close
-   only a person or another run makes (`CLOSES`) is `do` instead, with the
-   step "close the card through <that close>". This comes before the CEO's
-   kept acts: closing a card whose criteria are met performs no act.
-2. `ceo` by rule: `operator_rules.rule_outcome` answers `ceo`. Its `choices`
-   is `None` — the kept list is this card's screen.
-3. `ceo` as a business choice: the answer says `ceo`, and
-   `planning_escalation.screen(three_lines(...), choices_file, writer=WRITER)`
-   passes the choices file. `choices` is `read_choices(choices_file)`.
-4. `studio`: the rule answers `studio`, or the answer says `studio` with a
-   non-empty `access`. `host_cannot` keeps only the quotes that occur in
-   `as_built` — `operator_rules.host_limits_text()`, this repository's copy of
-   the studio host's limits. The decision is held, and nothing is written for
-   it, when it is the studio go-live card itself, when `as_built` was not
-   read, or when no quote is kept (`HELD_*`).
-5. `do`: everything else, with the answer's `step`.
-
-So the rules never decide a card alone, and a card's step is always the
-model's. For `ceo`, the Finding, Question and Recommendation are the answer's
-when all three pass `planning_escalation.refusal` and the question holds
-exactly one question mark — otherwise they are written from the rule, and the
-Recommendation reads `none given — <reason>`.
-
-## A row in Green Light (DRE-9047)
-
-A row read with `group=GREEN_LIGHT_GROUP` gets exactly one of
-`GREEN_LIGHT_OUTCOMES`, or none:
-
-* `keep` — a genuine decision, and it stays with the CEO. It is rules 2 and 3
-  above run live, the same code in the same order: `rule_outcome` answers
-  `ceo`, or the answer says `ceo` and the screen passes its choices file. The
-  kept act is `act`; nothing else is carried, because the card already holds
-  its question. A model `ceo` the screen refuses is no decision.
-* `repair` — a stopped run, sent back to `GREEN_LIGHT_DESTINATION`, whose own
-  run re-does the work: a non-empty `step` (what stopped) and at least one
-  `evidence` item.
-* `answer` — a question the facts answer, sent back the same way: a
-  non-empty `step` (the question), a non-empty `answer`, carried as the
-  decision's `finding`, and at least one `evidence` item.
-
-Every evidence item must verify: a quote that occurs in `card_text`, or a
-`{"path", "quote"}` object whose quote occurs in that file of the checkout,
-whitespace collapsed either way, and at most `MAX_PATH_EVIDENCE` of those. A
-`path` is the model's view, `CHECKOUT_DIR/<path>`, or the bare `<path>`; one
-prefix is removed, and the rest must be relative, hold no `..` part and
-resolve, symlinks followed, to a regular file inside `ROOT`. The decision
-and its receipt carry the bare form. `do`, `studio` and `done-already`, a
-failed guard and a missing answer are no decision. A waiting row never gets a
-`GREEN_LIGHT_OUTCOMES` outcome. `keep_stands` is the one reading of a
-standing `keep`: the newest pipeline receipt is a `keep` over the card's
-fingerprint and nothing of any author follows it.
+`machine_steps.py` builds a `Decision` for each rows file it applies and
+posts the lines `do_receipt_text` composes under its own head;
+`operator_agent_apply.py`'s close path reads a standing `do` receipt back with
+`do_ending_from_receipt` and `do_decision_from_receipt`; `operator_do.py`
+cuts and scrubs a command's output by `OUTPUT_CHARS` and `SECRET_ENV`; and
+`operator_do_ops.py` starts its close rules from `CLOSES`. `do_claim_text`
+writes no comment any script posts now, and stays because a card's thread can
+still hold a claim posted before the retirement, which these readers read.
 
 ## The fingerprint
 
 The first 12 hex characters of a SHA-256 over the title and the description.
 No lane and no label: labels are written by other agents and seams, and a
-label added after a receipt tells the agent nothing new about the step.
-
-## The receipt
-
-    🛠️ operator-agent: <outcome> — <reason> · <HH:MM> PT
-    fingerprint: <12 hex>
-    step: <step>
-
-then, for `studio`, one `as built, the studio host cannot: "<quote>"` line per
-kept quote and `waits on: DRE-8582` (`, DRE-8487` for a deploy step); for
-`ceo`, `act: <act id>` and, for a business choice, `choices: <one-line
-JSON>`; for `done-already`, one `evidence: "<quote>"` line per quote and
-`close: done`; for `repair` and `answer`, an `answer: <answer>` line (an
-`answer` only), one evidence line per item — `evidence: <path>: "<quote>"`
-for a file — and `MOVED_LINE`; for `keep`, `act: <act id>` and
-`STAYS_LINE`. No line opens `Outcome:` or `Released as`: a `done-already`
-close moves the card to `Done` knowing the relay's lane guard (DRE-7327) may
-return it, and never forges a record to get past that guard. A comment opening
-`GUARD_RETURN_TAG` after the receipt is `guard_returned`, and the agent writes
-nothing more on that card.
+label added after a receipt tells nothing new about the step.
 
 ## A `do` card's three comments (DRE-8923)
 
-A `do` step runs commands that do not repeat safely, so a pass posts a claim,
-and the claim lands, before the first one runs:
+A `do` step runs commands that do not repeat safely, so a pass posted a
+claim, and the claim landed, before the first one ran:
 
     🛠️ operator-agent: do-claim — <reason> · <HH:MM> PT
     fingerprint: <12 hex>
@@ -145,18 +68,17 @@ and `failed: <what> — the card is left where it was`. An output is cut at
 `OUTPUT_CHARS`, with `… cut, <n> characters` (the characters left out) after
 its fence; a value of `SECRET_ENV` in any line reads `TOKEN_MARK`; and an
 output line that would open `Outcome:` or `Released as` is written after
-`RECORD_GUARD`. `decision_from_receipt` answers None for all three words, so
-the agent reads them with `do_ending_from_receipt` and never part 1's rules.
-Each is posted through the act registry (DRE-8925), so it ends with the
-registry's trailer line, and every reader here sets that line aside.
+`RECORD_GUARD`. Each was posted through the act registry (DRE-8925), so it
+ends with the registry's trailer line, and every reader here sets that line
+aside. A comment opening `GUARD_RETURN_TAG` after a receipt whose ending is a
+close the agent makes is `guard_returned`, and nothing more is written on
+that card.
 
-## The log lines
+## The log tag
 
-Every Operator Agent log line opens with `LOG_TAG`, declared in
-`config/proof-reach.json`'s `log_lines`:
-
-    operator-agent: <CARD> → <outcome> — <reason> · step: <step>[ · held: <why>][ · <action>]
-    operator-agent: <CARD> unread — <why>
+`LOG_TAG`, `operator-agent:`, is declared in `config/proof-reach.json`'s
+`log_lines`; `operator_do.py` and `operator_agent_apply.py do-close` print
+under it.
 
 Pure: it runs no model, reads no Linear and writes nothing.
 """
@@ -170,81 +92,27 @@ import os
 import re
 import sys
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import console_escalation  # noqa: E402
-import operator_rules  # noqa: E402
 import pipeline_act  # noqa: E402 — the act trailer a posted `do` comment ends with
-import planning_escalation  # noqa: E402
-from operator_step_kind import _APOSTROPHES  # noqa: E402
 
-OUTCOMES = ("do", "studio", "ceo", "done-already")
-DO, STUDIO, CEO, DONE_ALREADY = OUTCOMES
-
-#: A `Green Light` row's three outcomes (DRE-9047), and the two that move it.
-REPAIR, ANSWER, KEEP = "repair", "answer", "keep"
-GREEN_LIGHT_OUTCOMES = (REPAIR, ANSWER, KEEP)
-MOVING_OUTCOMES = (REPAIR, ANSWER)
-
-#: The two groups of row a pass reads: a card waiting on a person, and a row
-#: in `Green Light`.
-WAITING_GROUP, GREEN_LIGHT_GROUP = "waiting", "green-light"
-GROUPS = (WAITING_GROUP, GREEN_LIGHT_GROUP)
-
-#: The keys of a model's answer file. A choices block is never one of them.
-ANSWER_KEYS = ("card", "outcome", "step", "reason", "evidence", "access", "deploy",
-               "host_cannot", "finding", "question", "recommendation", "answer")
-_ANSWER_TEXT = ("card", "step", "reason", "access", "finding", "question",
-                "recommendation")
-_ANSWER_LISTS = ("evidence", "host_cannot")
-
-#: The most `{"path", "quote"}` evidence items one answer may carry: the
-#: workflow's turn ceiling is sized against it.
-MAX_PATH_EVIDENCE = 3
-#: The bureau-pipeline checkout a file-evidence `path` is read under, and the
-#: workspace directory the model sees that checkout as.
-ROOT = operator_rules.ROOT
-CHECKOUT_DIR = ".bureau-pipeline"
-_PATH_KEYS = {"path", "quote"}
-
-KEEP_REASON = "a genuine decision — it stays with the CEO"
-#: Where a moving outcome sends the row: the lane whose own run re-does the
-#: work. The move itself is the apply's.
-GREEN_LIGHT_DESTINATION = "Planning"
-MOVED_LINE = f"moved: Green Light → {GREEN_LIGHT_DESTINATION}"
-STAYS_LINE = "stays: Green Light"
-ANSWER_PREFIX = "answer: "
+#: The outcome of every `Decision` built now: a `do` card's step.
+DO = "do"
+#: Part 1's close outcome. No script decides it now; `guard_returned` still
+#: reads a receipt of it that stands on a card's thread.
+DONE_ALREADY = "done-already"
 
 #: The one spelling of the tag every Operator Agent log line opens with.
 LOG_TAG = "operator-agent:"
 #: What a receipt opens with. Linear may drop the emoji's variation selector,
 #: so a receipt is read with or without it.
 RECEIPT_TAG = f"🛠️ {LOG_TAG}"
-_RECEIPT_OPENS = (RECEIPT_TAG, f"🛠 {LOG_TAG}")
 #: The relay lane guard's receipt (agent-bureau, DRE-7327).
 GUARD_RETURN_TAG = "🚧 lane-guard-returned"
 
-UNREAD_LIMIT = "not read by the model on this pass"
-UNREAD_NO_ANSWER = "the model wrote no answer for it"
-
-HELD_NOT_READ = "the as-built document was not read"
-HELD_NO_QUOTE = "no quote from the as-built document"
-HELD_GO_LIVE = "the card is the studio go-live itself"
-
-#: How a log line names a card the agent did not decide afresh. Each one's
-#: decision is rebuilt from its standing receipt, never re-made.
-ACTIONS = ("decide", "spent", "apply-only", "guard-returned", "continue", "close-only")
-
-#: The act of a `ceo` decision the screen passed as a business choice.
-BUSINESS_CHOICE = "business-choice"
-BUSINESS_CHOICE_LABEL = "a business choice"
-#: Who wrote the choices, as `planning_escalation.screen` names them.
-WRITER = "the operator agent"
-
 #: The closes only a person or another run can make, matched in the card's
-#: title and description: the pattern, and the words a `do` step names it by.
+#: title and description: the pattern, and the words a step names it by.
 CLOSES = (
     (re.compile(r"\bRecord the outcome\b", re.IGNORECASE),
      "the console's Record the outcome"),
@@ -259,20 +127,16 @@ _LINE_ONE = re.compile(r"^🛠️? operator-agent: (?P<outcome>\S+) — (?P<reas
                        r"· (?P<time>\d{2}:\d{2}) PT$")
 _FINGERPRINT = re.compile(r"^fingerprint: (?P<fp>[0-9a-f]{12})$")
 _STEP = re.compile(r"^step: (?P<step>.+)$")
-HOST_CANNOT_PREFIX = "as built, the studio host cannot: "
-WAITS_ON_PREFIX = "waits on: "
-ACT_PREFIX = "act: "
-CHOICES_PREFIX = "choices: "
-EVIDENCE_PREFIX = "evidence: "
-CLOSE_LINE = "close: done"
 
 
 @dataclasses.dataclass(frozen=True)
 class Decision:
-    """One card's outcome on one pass. `act` is a kept act, `destructive-go`
-    or `business-choice` for `ceo`, and empty otherwise. `choices` is the
-    screened block for a business choice and `None` for every other decision.
-    `held` is why a `studio` decision is not applied on this pass, or empty."""
+    """One card's step, as a receipt is written from it. Every `Decision`
+    built now is a `do` one, from a rows file (`machine_steps.py`) or read
+    back off a standing `do` comment (`do_decision_from_receipt`); `act`,
+    `deploy`, `evidence`, `host_cannot`, `finding`, `question`,
+    `recommendation`, `choices` and `held` are part 1's fields, empty on
+    every one of them."""
 
     card: str
     repo: str
@@ -291,12 +155,6 @@ class Decision:
     held: str
     fingerprint: str
 
-    @property
-    def answer(self) -> str:
-        """An `answer` decision's answer, which it carries as its Finding —
-        what the facts say — or empty for every other decision."""
-        return self.finding if self.outcome == ANSWER else ""
-
     def to_json(self) -> dict:
         """The decision as a JSON object, every field by name."""
         return dataclasses.asdict(self)
@@ -309,71 +167,9 @@ class Decision:
         return cls(**{f.name: data[f.name] for f in dataclasses.fields(cls)})
 
 
-# --------------------------------------------------------------------------- #
-# the answer                                                                   #
-# --------------------------------------------------------------------------- #
-
-
 def _flat(text) -> str:
     """`text` on one line, every run of whitespace one space."""
     return " ".join(str(text or "").split())
-
-
-def _evidence_item(item, group: str) -> bool:
-    """A quote, or — on a `green-light` row — a `{"path", "quote"}` object."""
-    if isinstance(item, str):
-        return True
-    return (group == GREEN_LIGHT_GROUP and isinstance(item, dict) and set(item) == _PATH_KEYS
-            and all(isinstance(item[key], str) for key in _PATH_KEYS))
-
-
-def _checked(answer, card: str | None = None, group: str = WAITING_GROUP) -> dict | None:
-    """`answer` when it is an answer, else None: a JSON object, an outcome
-    among `OUTCOMES` (and, on a `green-light` row, `GREEN_LIGHT_OUTCOMES`), a
-    non-empty step, text where text belongs, lists of text where lists belong
-    — evidence on a `green-light` row may also quote a file — and, when
-    `card` is given, no other card's name."""
-    if group not in GROUPS:
-        raise ValueError(f"{group!r} is not one of {', '.join(GROUPS)}")
-    if not isinstance(answer, dict):
-        return None
-    allowed = OUTCOMES + (GREEN_LIGHT_OUTCOMES if group == GREEN_LIGHT_GROUP else ())
-    if answer.get("outcome") not in allowed:
-        return None
-    if not isinstance(answer.get("step"), str) or not answer["step"].strip():
-        return None
-    text = _ANSWER_TEXT + (("answer",) if group == GREEN_LIGHT_GROUP else ())
-    for key in text:
-        if answer.get(key) is not None and not isinstance(answer[key], str):
-            return None
-    for key in _ANSWER_LISTS:
-        found = answer.get(key)
-        if found is not None and (not isinstance(found, list) or not all(
-                _evidence_item(q, group) if key == "evidence" else isinstance(q, str)
-                for q in found)):
-            return None
-    if answer.get("deploy") is not None and not isinstance(answer["deploy"], bool):
-        return None
-    named = (answer.get("card") or "").strip()
-    if card and named and named != card:
-        return None
-    return answer
-
-
-def read_answer(path, group: str = WAITING_GROUP) -> dict | None:
-    """The answer file at `path`, for a row of `group`, or None — see
-    `_checked`. Never raises on the file."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            answer = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return _checked(answer, group=group)
-
-
-# --------------------------------------------------------------------------- #
-# the decision                                                                 #
-# --------------------------------------------------------------------------- #
 
 
 def fingerprint(card: dict) -> str:
@@ -390,426 +186,14 @@ def _repo(card: dict) -> str:
                  if label.startswith("repo:")), "")
 
 
-def _occurs(quote: str, text: str | None) -> bool:
-    """True when `quote` is in `text`, whitespace collapsed. An empty quote
-    proves nothing."""
-    quote = _flat(quote)
-    return bool(quote) and quote in _flat(text)
-
-
-def _close(card: dict) -> str | None:
-    """The close only a person or another run can make that the card names."""
-    said = (f"{card.get('title') or ''}\n"
-            f"{operator_rules._outside_fences(card.get('description') or '')}"
-            ).translate(_APOSTROPHES)
-    return next((name for pattern, name in CLOSES if pattern.search(said)), None)
-
-
-def _act_label(act: str, rules: dict) -> str:
-    if act == BUSINESS_CHOICE:
-        return BUSINESS_CHOICE_LABEL
-    return next((a["label"] for a in rules["ceo_acts"] if a["id"] == act), act)
-
-
-def _rule_lines(step: str, act: str, rules: dict) -> tuple:
-    """The Finding, Question and Recommendation written from the rule."""
-    if act == operator_rules.DESTRUCTIVE_GO:
-        finding = (f"The step this card names, “{step}”, cannot be undone and "
-                   "needs the CEO's go right before it.")
-    elif act == BUSINESS_CHOICE:
-        finding = f"The step this card names, “{step}”, is {BUSINESS_CHOICE_LABEL}."
-    else:
-        finding = (f"The step this card names, “{step}”, is "
-                   f"{_act_label(act, rules)}, an act the CEO keeps.")
-    return finding, "Shall we go ahead with this step?", console_escalation.NONE_GIVEN
-
-
-def _answer_lines(answer: dict) -> tuple | None:
-    """The answer's own three lines, when every one is fit for the CEO."""
-    lines = tuple(_flat(answer.get(key)) for key in ("finding", "question",
-                                                     "recommendation"))
-    if any(planning_escalation.refusal(line) is not None for line in lines):
-        return None
-    if lines[1].count("?") != 1:
-        return None
-    return lines
-
-
-def three_lines(decision: Decision) -> str:
-    """The Finding, Question and Recommendation as `console_escalation.render`
-    writes them — the text the screen reads, and the reason the apply hands
-    `planning_escalation.escalate`."""
-    recommendation = (None if decision.recommendation == console_escalation.NONE_GIVEN
-                      else decision.recommendation)
-    return console_escalation.render(console_escalation.Escalation(
-        finding=decision.finding, question=decision.question,
-        recommendation=recommendation, why=decision.reason))
-
-
-def _ceo_test(base: Decision, answer: dict, match, rules: dict,
-              choices_file: str | None) -> tuple:
-    """Rules 2 and 3, in order: the `ceo` decision, or None and why a model's
-    `ceo` is not a business choice (None when the answer did not say `ceo`).
-    A `green-light` row's `keep` is this same test, run live."""
-    step = base.step
-    lines = _answer_lines(answer)
-    replace = dataclasses.replace
-
-    # 2. ceo by rule.
-    if match is not None and match.outcome == operator_rules.CEO:
-        label = _act_label(match.act, rules)
-        if match.act == operator_rules.DESTRUCTIVE_GO:
-            why = (f"the card names a step that cannot be undone and needs the CEO's "
-                   f"go right before it (“{match.phrase}”)")
-        else:
-            why = f"the card names {label} (“{match.phrase}”), an act the CEO keeps"
-        finding, question, recommendation = lines or _rule_lines(step, match.act, rules)
-        return replace(base, outcome=CEO, act=match.act, reason=why, finding=finding,
-                       question=question, recommendation=recommendation), None
-
-    # 3. ceo as a business choice, screened.
-    refused = None
-    if answer["outcome"] == CEO:
-        refused = f"{WRITER} wrote no choices for it"
-        if choices_file and os.path.exists(choices_file):
-            finding, question, recommendation = (
-                lines or _rule_lines(step, BUSINESS_CHOICE, rules))
-            choice = replace(base, outcome=CEO, act=BUSINESS_CHOICE, finding=finding,
-                             question=question, recommendation=recommendation)
-            refused = planning_escalation.screen(three_lines(choice), choices_file,
-                                                 writer=WRITER)
-            if refused is None:
-                block = planning_escalation.read_choices(choices_file)
-                if block is not None:
-                    return replace(choice, choices=block), None
-                refused = "its choices could not be read"
-    return None, refused
-
-
-def _checkout_path(path) -> str | None:
-    """A file-evidence `path` as the path relative to `ROOT` it names, or
-    None. One `CHECKOUT_DIR + "/"` prefix — the model's view of the checkout
-    — is removed; the rest may not be empty, absolute or hold a `..` part,
-    and must resolve, symlinks followed, to a regular file inside `ROOT`."""
-    prefix = CHECKOUT_DIR + "/"
-    rest = path[len(prefix):] if path.startswith(prefix) else path
-    relative = PurePosixPath(rest)
-    if not rest or relative.is_absolute() or ".." in relative.parts:
-        return None
-    try:
-        root = Path(ROOT).resolve()
-        found = (root / relative).resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if not found.is_relative_to(root) or not found.is_file():
-        return None
-    return relative.as_posix()
-
-
-def _verified(items, card_text: str | None) -> list | None:
-    """Every evidence item, verified, in order — a quote in `card_text`, or a
-    `{"path", "quote"}` whose quote is in that file of the checkout — or None
-    when there is none, one fails, or more than `MAX_PATH_EVIDENCE` quote a
-    file. Whitespace is collapsed, as `done-already` reads a quote."""
-    items = list(items or [])
-    if not items or sum(isinstance(item, dict) for item in items) > MAX_PATH_EVIDENCE:
-        return None
-    kept = []
-    for item in items:
-        if isinstance(item, str):
-            if not _occurs(item, card_text):
-                return None
-            kept.append(_flat(item))
-            continue
-        path = _checkout_path(item["path"])
-        if path is None:
-            return None
-        try:
-            text = (Path(ROOT) / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return None
-        if not _occurs(item["quote"], text):
-            return None
-        kept.append({"path": path, "quote": _flat(item["quote"])})
-    return kept
-
-
-def _green_light(base: Decision, answer: dict, card_text: str | None, match, rules: dict,
-                 choices_file: str | None) -> Decision | None:
-    """A `green-light` row's outcome — see the module docstring."""
-    kept, _refused = _ceo_test(base, answer, match, rules, choices_file)
-    if kept is not None:
-        return dataclasses.replace(base, outcome=KEEP, reason=KEEP_REASON, act=kept.act)
-    said = answer["outcome"]
-    if said not in MOVING_OUTCOMES:
-        return None
-    evidence = _verified(answer.get("evidence"), card_text)
-    if evidence is None:
-        return None
-    if said == REPAIR:
-        return dataclasses.replace(base, outcome=REPAIR, evidence=evidence)
-    text = _flat(answer.get("answer"))
-    if not text:
-        return None
-    return dataclasses.replace(base, outcome=ANSWER, evidence=evidence, finding=text)
-
-
-def decide(card: dict, answer, card_text: str | None, as_built: str | None = None,
-           rules: dict | None = None, choices_file: str | None = None,
-           group: str = WAITING_GROUP) -> Decision | None:
-    """The card's outcome on this pass, or None when `answer` is no answer —
-    see the module docstring for the five rules, and for a `green-light`
-    row's three outcomes."""
-    answer = _checked(answer, card.get("card"), group)
-    if answer is None:
-        return None
-    rules = rules if rules is not None else operator_rules.load_rules()
-    match = operator_rules.rule_outcome(card.get("title"), card.get("description"), rules)
-    said = answer["outcome"]
-    step = _flat(answer["step"])
-    reason = _flat(answer.get("reason")) or "the model read the card"
-    base = Decision(
-        card=card.get("card") or "", repo=_repo(card), lane=card.get("lane") or "",
-        outcome=DO, reason=reason, step=step, act="", deploy=False, evidence=[],
-        host_cannot=[], finding="", question="", recommendation="", choices=None,
-        held="", fingerprint=fingerprint(card))
-    replace = dataclasses.replace
-    if group == GREEN_LIGHT_GROUP:
-        return _green_light(base, answer, card_text, match, rules, choices_file)
-
-    # 1. done-already, every quote in the card's text.
-    evidence = [_flat(q) for q in answer.get("evidence") or []]
-    quoted = bool(evidence) and all(_occurs(q, card_text) for q in evidence)
-    if said == DONE_ALREADY and quoted:
-        close = _close(card)
-        if close is not None:
-            return replace(base, step=f"close the card through {close}", reason=(
-                f"the card's criteria are met, quoted from it, and its close is {close}, "
-                "which only a person or another run makes"))
-        return replace(base, outcome=DONE_ALREADY, evidence=evidence)
-
-    # 2 and 3. ceo, by rule or as a screened business choice.
-    chosen, refused = _ceo_test(base, answer, match, rules, choices_file)
-    if chosen is not None:
-        return chosen
-
-    # 4. studio.
-    access = _flat(answer.get("access"))
-    by_rule = match is not None and match.outcome == operator_rules.STUDIO
-    if by_rule or (said == STUDIO and access):
-        deploy = (match.deploy if match is not None else False) or answer.get("deploy") is True
-        why = (f"the step needs {match.phrase}, production access no test environment gives"
-               if by_rule else reason)
-        read = isinstance(as_built, str) and bool(as_built.strip())
-        kept = [_flat(q) for q in answer.get("host_cannot") or []
-                if read and _occurs(q, as_built)]
-        if base.card == rules["studio"]["blocker"]:
-            held = HELD_GO_LIVE
-        elif not read:
-            held = HELD_NOT_READ
-        elif not kept:
-            held = HELD_NO_QUOTE
-        else:
-            held = ""
-        return replace(base, outcome=STUDIO, reason=why, deploy=deploy,
-                       host_cannot=kept, held=held)
-
-    # 5. do.
-    if said == DONE_ALREADY:
-        reason = "the answer's done-already quoted nothing found in the card"
-    elif said == CEO:
-        reason = f"the answer's ceo is not a business choice: {_flat(refused)}"
-    elif said == STUDIO:
-        reason = "the answer's studio named no production access"
-    return replace(base, reason=reason)
-
-
-# --------------------------------------------------------------------------- #
-# the receipt                                                                  #
-# --------------------------------------------------------------------------- #
-
-
 def _clock(now: datetime) -> str:
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     return now.astimezone(_PT).strftime("%H:%M")
 
 
-def receipt_text(decision: Decision, now: datetime, rules: dict | None = None) -> str:
-    """The receipt the claim posts for `decision`. A held decision has none:
-    nothing is written for it on this pass."""
-    if decision.held:
-        raise ValueError(f"{decision.card} is held ({decision.held}) — a held "
-                         "decision writes no receipt")
-    lines = [f"{RECEIPT_TAG} {decision.outcome} — {_flat(decision.reason)} · "
-             f"{_clock(now)} PT",
-             f"fingerprint: {decision.fingerprint}",
-             f"step: {_flat(decision.step)}"]
-    if decision.outcome == STUDIO:
-        studio = (rules if rules is not None else operator_rules.load_rules())["studio"]
-        lines += [f'{HOST_CANNOT_PREFIX}"{_flat(q)}"' for q in decision.host_cannot]
-        waits = [studio["blocker"]] + ([studio["deploy_epic"]] if decision.deploy else [])
-        lines.append(WAITS_ON_PREFIX + ", ".join(waits))
-    elif decision.outcome == CEO:
-        lines.append(ACT_PREFIX + decision.act)
-        if decision.act == BUSINESS_CHOICE:
-            # ASCII, so U+2028, U+2029 and U+0085 — which `splitlines` breaks
-            # on — are escaped and the line reads back whole.
-            lines.append(CHOICES_PREFIX + json.dumps(decision.choices, ensure_ascii=True))
-    elif decision.outcome == DONE_ALREADY:
-        lines += [f'{EVIDENCE_PREFIX}"{_flat(q)}"' for q in decision.evidence]
-        lines.append(CLOSE_LINE)
-    elif decision.outcome in MOVING_OUTCOMES:
-        if decision.outcome == ANSWER:
-            lines.append(ANSWER_PREFIX + _flat(decision.answer))
-        lines += [_evidence_line(item) for item in decision.evidence]
-        lines.append(MOVED_LINE)
-    elif decision.outcome == KEEP:
-        lines += [ACT_PREFIX + decision.act, STAYS_LINE]
-    return "\n".join(lines)
-
-
-def _evidence_line(item) -> str:
-    """One evidence line: `evidence: "<quote>"`, or `evidence: <path>:
-    "<quote>"` for a quote from a file of the checkout."""
-    if isinstance(item, dict):
-        return f'{EVIDENCE_PREFIX}{item["path"]}: "{_flat(item["quote"])}"'
-    return f'{EVIDENCE_PREFIX}"{_flat(item)}"'
-
-
-def _evidence_back(line: str):
-    """`_evidence_line`'s item read back, or None."""
-    rest = line[len(EVIDENCE_PREFIX):]
-    if rest.startswith('"'):
-        return _quoted(line, EVIDENCE_PREFIX)
-    path, sep, quote = rest.partition(': "')
-    if not (path and sep and len(quote) >= 1 and quote.endswith('"')):
-        return None
-    return {"path": path, "quote": quote[:-1]}
-
-
-#: Every first-line word `decision_from_receipt` reads, either group's.
-_WORDS = OUTCOMES + GREEN_LIGHT_OUTCOMES
-
-
-def _quoted(line: str, prefix: str) -> str | None:
-    rest = line[len(prefix):]
-    if len(rest) >= 2 and rest[0] == rest[-1] == '"':
-        return rest[1:-1]
-    return None
-
-
-def decision_from_receipt(row: dict, body: str | None,
-                          rules: dict | None = None) -> Decision | None:
-    """The decision a receipt records, for the card `row`, or None when
-    `body` is not a whole receipt. A `ceo` decision's three lines are written
-    from the rule again: the receipt carries the act, not the words."""
-    lines = (body or "").strip().splitlines()
-    if len(lines) < 3:
-        return None
-    one, two, three = (_LINE_ONE.match(lines[0]), _FINGERPRINT.match(lines[1]),
-                       _STEP.match(lines[2]))
-    if not (one and two and three) or one.group("outcome") not in _WORDS:
-        return None
-    rules = rules if rules is not None else operator_rules.load_rules()
-    outcome, step = one.group("outcome"), three.group("step")
-    act, deploy, choices, closed = "", False, None, False
-    evidence, host_cannot, waits = [], [], None
-    answer, moved, stays = None, False, False
-    for line in lines[3:]:
-        if line.startswith(HOST_CANNOT_PREFIX):
-            quote = _quoted(line, HOST_CANNOT_PREFIX)
-            if quote is None:
-                return None
-            host_cannot.append(quote)
-        elif line.startswith(WAITS_ON_PREFIX):
-            waits = [w.strip() for w in line[len(WAITS_ON_PREFIX):].split(",")]
-        elif line.startswith(ACT_PREFIX):
-            act = line[len(ACT_PREFIX):].strip()
-        elif line.startswith(CHOICES_PREFIX):
-            try:
-                choices = json.loads(line[len(CHOICES_PREFIX):])
-            except ValueError:
-                return None
-        elif line.startswith(EVIDENCE_PREFIX):
-            quote = _evidence_back(line)
-            if quote is None or (isinstance(quote, dict) and outcome not in MOVING_OUTCOMES):
-                return None
-            evidence.append(quote)
-        elif line == CLOSE_LINE:
-            closed = True
-        elif line.startswith(ANSWER_PREFIX) and answer is None:
-            answer = line[len(ANSWER_PREFIX):].strip()
-        elif line == MOVED_LINE:
-            moved = True
-        elif line == STAYS_LINE:
-            stays = True
-        else:
-            return None
-
-    if (answer is not None) != (outcome == ANSWER) or moved != (outcome in MOVING_OUTCOMES) \
-            or stays != (outcome == KEEP):
-        return None
-    if outcome in GREEN_LIGHT_OUTCOMES and (host_cannot or waits is not None
-                                            or choices is not None or closed):
-        return None
-    finding = question = recommendation = ""
-    if outcome in MOVING_OUTCOMES:
-        if not evidence or act or (outcome == ANSWER and not answer):
-            return None
-        finding = answer or ""
-    elif outcome == KEEP:
-        if not act or evidence:
-            return None
-    elif outcome == STUDIO:
-        if not waits or rules["studio"]["blocker"] not in waits:
-            return None
-        deploy = rules["studio"]["deploy_epic"] in waits
-    elif outcome == CEO:
-        if not act or (act == BUSINESS_CHOICE) != isinstance(choices, dict):
-            return None
-        finding, question, recommendation = _rule_lines(step, act, rules)
-    elif outcome == DONE_ALREADY and not (closed and evidence):
-        return None
-    return Decision(
-        card=row.get("card") or row.get("identifier") or "", repo=_repo(row),
-        lane=row.get("lane") or "", outcome=outcome, reason=one.group("reason"),
-        step=step, act=act, deploy=deploy, evidence=evidence, host_cannot=host_cannot,
-        finding=finding, question=question, recommendation=recommendation,
-        choices=choices if outcome == CEO else None, held="",
-        fingerprint=two.group("fp"))
-
-
 def _opens(record, tags) -> bool:
     return isinstance(record, dict) and (record.get("body") or "").lstrip().startswith(tags)
-
-
-def newest_receipt(records) -> dict | None:
-    """The newest comment on the thread — `linear_ops.comment_records`
-    entries, oldest to newest — that opens with the receipt tag and that the
-    pipeline wrote, by `plan_critic.trusted_bodies`' rule. A receipt-shaped
-    comment by any other author is never returned."""
-    for record in reversed(list(records or [])):
-        if _opens(record, _RECEIPT_OPENS) and record.get("authored_by_pipeline"):
-            return record
-    return None
-
-
-def keep_stands(records, fingerprint: str) -> bool:
-    """True exactly when the newest pipeline-authored receipt on the thread
-    (`newest_receipt`) reads back as `keep` over `fingerprint`, and no record
-    of any author comes after it — `records` is `linear_ops.comment_records`
-    order, oldest to newest. The act registry's trailer is not a line of the
-    receipt. The reading leaves a row out while it is True, and the apply's
-    `claim` posts nothing while it is True; a comment after the `keep` makes
-    it False, so the row is read once more for each comment it gets."""
-    records = list(records or [])
-    receipt = newest_receipt(records)
-    if receipt is None or records[-1] is not receipt:
-        return False
-    decision = decision_from_receipt({}, _without_trailer(receipt.get("body")))
-    return decision is not None and decision.outcome == KEEP \
-        and decision.fingerprint == fingerprint
 
 
 def _when(record: dict) -> datetime | None:
@@ -1188,34 +572,3 @@ def do_word(record) -> str | None:
     first = (body or "").strip().splitlines()[:1]
     found = _LINE_ONE.match(first[0]) if first else None
     return found.group("outcome") if found and found.group("outcome") in DO_WORDS else None
-
-
-def due_text(after: datetime) -> str:
-    """A `continues:` ending's time, as the receipt writes it."""
-    return _stamp(after)
-
-
-# --------------------------------------------------------------------------- #
-# the log lines                                                                #
-# --------------------------------------------------------------------------- #
-
-
-def log_line(decision: Decision, action: str = "decide") -> str:
-    """One decided card's line in the decide step's log."""
-    if action not in ACTIONS:
-        raise ValueError(f"{action!r} is not one of {', '.join(ACTIONS)}")
-    line = (f"{LOG_TAG} {decision.card} → {decision.outcome} — {_flat(decision.reason)}"
-            f" · step: {_flat(decision.step)}")
-    if decision.held:
-        line += f" · held: {decision.held}"
-    if action != "decide":
-        line += f" · {action}"
-    return line
-
-
-def unread_line(card, why: str) -> str:
-    """One card the model did not answer: no arrow and no outcome."""
-    if why not in (UNREAD_LIMIT, UNREAD_NO_ANSWER):
-        raise ValueError(f"{why!r} is not an unread reason")
-    ident = card.get("card") if isinstance(card, dict) else card
-    return f"{LOG_TAG} {ident} unread — {why}"

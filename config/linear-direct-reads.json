@@ -322,7 +322,7 @@
     {
       "caller": "operator_agent_apply._linear_card",
       "class": "kept",
-      "reason": "Kept on Linear by name: one of its two callers, the receipt `do-post` posts, runs in the Operator Agent's `do` job, which is granted no `id-token: write` because a model session runs there, and the door admits only a workflow's OIDC token.",
+      "reason": "Kept on Linear by name: its one caller, `_read_close`, reads Linear through it only when the read door is off or answers UNKNOWN — the close reads its card through the door first, and this is the read that stands in for it.",
       "card": "DRE-9306"
     },
     {
@@ -330,12 +330,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve a comment's url, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "operator_agent_apply.blockers",
-      "class": "kept",
-      "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — `_studio` reads whether the blockedBy relation is already there before it writes it, and reads it back after `_add_blocked_by` to confirm it landed.",
-      "card": "DRE-9306"
     },
     {
       "caller": "operator_do._linear_user",
@@ -347,12 +341,6 @@
       "caller": "operator_do.project_status",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's projects and their statuses are not cards.",
-      "card": "DRE-9306"
-    },
-    {
-      "caller": "operator_do.read_card",
-      "class": "kept",
-      "reason": "Kept on Linear by name: it runs in the Operator Agent's `do` job, which is granted no `id-token: write` because a model session runs there, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
     },
     {

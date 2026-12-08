@@ -46,7 +46,6 @@ os.environ.setdefault("REPO_SLUG", "portico")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import dead_run  # noqa: E402
-import operator_agent  # noqa: E402
 import pipeline_act  # noqa: E402
 import proof_dispatch  # noqa: E402
 import proof_run_state  # noqa: E402
@@ -223,16 +222,6 @@ class TestTheConfig:
                     "it; nobody ever finishes it."),
         }
         assert "groomer" not in row["why"].lower()
-
-    def test_the_operator_agent_leaves_the_weekly_parts_card_alone(self):
-        """Read from the real config: in Hand-work the operator agent takes any
-        card `left_kind` does not answer for, and may comment on or close it."""
-        card = {"identifier": PARTS_WEEKLY, "state": {"name": HAND_WORK},
-                "title": "Weekly parts list — new shared parts, and where to reject one",
-                "labels": {"nodes": [{"name": "repo:bureau-pipeline"}, {"name": NO_CODE}]}}
-        assert operator_agent.left_kind(card, operator_agent._standing())
-        assert not operator_agent.left_kind({**card, "identifier": "DRE-7001"},
-                                            operator_agent._standing())
 
     def test_the_sweep_reads_the_number_from_the_file(self, tmp_path, monkeypatch, capsys):
         doc = json.loads(CONFIG.read_text())

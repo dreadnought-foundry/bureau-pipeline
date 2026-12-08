@@ -219,8 +219,8 @@ instead, so it is never counted clean). A retry of that run finds the same
 claim and is red again, so the medic's retry never clears the alarm it was
 woken by.
 
-A claim counts only when this key's user wrote it, as a receipt does
-(operator_agent_apply's `claim` before `do_post` is the same shape).
+A claim counts only when this key's user wrote it, as a receipt does (the
+retired Operator Agent's `do-claim` before its receipt was the same shape).
 
 Every line this script prints opens `machine-step:` (or `shadow-run:`), and
 no credential value reaches a line or a receipt. `apply` holds `GH_TOKEN`

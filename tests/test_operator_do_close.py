@@ -1,11 +1,13 @@
-"""RED-first tests: a `do` card's claim, receipt and close (DRE-8925, epic DRE-8738).
+"""RED-first tests: a `do` card's close (DRE-8925, epic DRE-8738).
 
-`scripts/operator_agent_apply.py` gains three commands. `do-claim` posts the
-claim before a step runs, `do-post` posts the receipt after it — the ending
-chosen from the transcript, the plan and the card's own close rule — and
-`do-close` makes the close the newest receipt names: through the console's
-outcome door (`scripts/console_outcome.py`) for a `no-code` card, by a move to
-Done for any other, and for `own-pr-merge` only once `gh pr view` says the
+`scripts/operator_agent_apply.py do-close` makes the close the newest `do`
+receipt names. Its two siblings, `do-claim` and `do-post`, which posted the
+claim and the receipt, went with the Operator Agent's model path
+(DRE-9730), and their tests with them; the threads the close reads are built
+here with the same composers (`operator_decide.do_claim_text`,
+`do_receipt_text`), which a card's thread can still hold. The close goes
+through the console's outcome door (`scripts/console_outcome.py`) for a
+`no-code` card, by a move to Done for any other, and for `own-pr-merge` only once `gh pr view` says the
 receipt's pull request merged. A close that may land later writes nothing and
 exits 4, so the next pass tries it again; a close that never can posts one
 `do-close` line, and the card is left for a person.
@@ -42,7 +44,6 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 import bureau_read  # noqa: E402
 import console_outcome  # noqa: E402
 import linear_ops  # noqa: E402
-import operator_agent  # noqa: E402
 import operator_agent_apply  # noqa: E402
 import operator_decide  # noqa: E402
 import operator_do_ops  # noqa: E402
@@ -200,43 +201,11 @@ def _transcript(card: str, exits=(0, 0), commands=(VARIABLE_SET, VARIABLE_LIST),
             "failed": any(e != 0 for e in exits), "pull_request": pull_request}
 
 
-def _refusal(card: str) -> dict:
-    """A refused plan's transcript, as `operator_do.py check` writes it."""
-    return {"card": card, "kind": "variable", "dry_run": False,
-            "commands": [{"command": "check", "writes": False, "exit": 1,
-                          "output": "op 1 variable-set: `OTHER_FLAG` is not quoted in the "
-                                    "card's text"}],
-            "failed": True, "pull_request": None}
-
-
 def _receipt(board: DoBoard, card: str, ending: dict, transcript: dict | None = None,
              when: datetime = NOW) -> None:
     transcript = transcript or _transcript(card)
     board.say(card, _posted(operator_decide.do_receipt_text(
         _decision(board, card), transcript, ending, when)))
-
-
-def _write(path: Path, data) -> str:
-    path.write_text(json.dumps(data) if not isinstance(data, str) else data)
-    return str(path)
-
-
-def _decisions(tmp_path: Path, decision: operator_decide.Decision, action: str) -> str:
-    return _write(tmp_path / "decisions.json", [{**decision.to_json(), "action": action}])
-
-
-def _check(tmp_path: Path, card: str, lines=(VARIABLE_SET, VARIABLE_LIST), ok=True) -> str:
-    return _write(tmp_path / f"{card}.check.json",
-                  {"ok": ok, "kind": "variable", "repo": REPO,
-                   "command_lines": list(lines) if ok else []})
-
-
-def _plan(tmp_path: Path, card: str, continues=None) -> str:
-    return _write(tmp_path / f"{card}.plan.json",
-                  {"card": card, "kind": "variable", "step": STEP, "reason": REASON,
-                   "ops": [{"op": "variable-set", "repo": REPO, "name": "ALARM_REPAIR_LIVE",
-                            "value": "true"}],
-                   "continues": continues})
 
 
 def _ending(body: str) -> dict:
@@ -339,268 +308,6 @@ def test_a_do_comment_posted_through_the_act_registry_reads_back():
 
 
 # --------------------------------------------------------------------------- #
-# do-claim                                                                     #
-# --------------------------------------------------------------------------- #
-
-
-def test_do_claim_posts_one_claim_for_a_decide_row_with_nothing_standing(tmp_path, capsys):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    decision = _decision(board, "DRE-8637")
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions", _decisions(tmp_path, decision, "decide"),
-                    "--check", _check(tmp_path, "DRE-8637"))
-    assert code == 0
-    assert [kind for kind, _ in board.writes("DRE-8637")] == ["comment"]
-    body = board.newest("DRE-8637")
-    assert pipeline_act.read_trailer(body)["act"] == "operator-agent"
-    assert body.startswith(operator_decide.do_claim_text(decision, [VARIABLE_SET, VARIABLE_LIST],
-                                                         NOW))
-    assert _ending(body)["word"] == "do-claim"
-    assert [c["command"] for c in operator_decide.do_commands_from_receipt(body)] == [
-        VARIABLE_SET, VARIABLE_LIST]
-
-
-def test_a_posted_claim_makes_the_next_select_read_the_card_as_spent(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    decision = _decision(board, "DRE-8637")
-    with board.patched():
-        assert _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, decision, "decide"),
-                    "--check", _check(tmp_path, "DRE-8637")) == 0
-    records = board.comment_records("DRE-8637", whole_thread=True)
-    action, record = operator_agent.do_standing(records, decision.fingerprint, NOW)
-    assert action == operator_agent.SPENT
-    assert record["body"] == board.newest("DRE-8637")
-
-
-def test_do_claim_posts_for_a_continue_row_whose_continues_has_come_due(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    _receipt(board, "DRE-8637", {"ending": "continues",
-                                 "after": NOW - timedelta(hours=2),
-                                 "remains": "list the variable once more"})
-    continued = operator_decide.do_decision_from_receipt(_row(board, "DRE-8637"),
-                                                         board.newest("DRE-8637"))
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, continued, "continue"),
-                    "--check", _check(tmp_path, "DRE-8637", lines=(VARIABLE_LIST,)))
-    assert code == 0
-    assert [kind for kind, _ in board.writes("DRE-8637")] == ["comment"]
-    assert _ending(board.newest("DRE-8637"))["word"] == "do-claim"
-    assert [c["command"] for c in operator_decide.do_commands_from_receipt(
-        board.newest("DRE-8637"))] == [VARIABLE_LIST]
-
-
-def test_do_claim_posts_nothing_for_a_continue_row_not_yet_due(tmp_path, capsys):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _receipt(board, "DRE-8637", {"ending": "continues", "after": NOW + timedelta(hours=2),
-                                 "remains": "list the variable once more"})
-    continued = operator_decide.do_decision_from_receipt(_row(board, "DRE-8637"),
-                                                         board.newest("DRE-8637"))
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, continued, "continue"),
-                    "--check", _check(tmp_path, "DRE-8637"))
-    assert code == 3
-    assert board.writes() == []
-
-
-@pytest.mark.parametrize("standing", ["claim", "receipt", "close-failed"])
-def test_do_claim_posts_nothing_when_a_claim_or_receipt_already_stands(tmp_path, capsys,
-                                                                        standing):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    if standing == "receipt":
-        _receipt(board, "DRE-8637", {"ending": "close", "rule": "card-done"})
-    if standing == "close-failed":
-        board.say("DRE-8637", _posted(operator_decide.do_close_failed_text(
-            _decision(board, "DRE-8637"), "the console refused the outcome", NOW)))
-    decision = _decision(board, "DRE-8637")
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, decision, "decide"),
-                    "--check", _check(tmp_path, "DRE-8637"))
-    assert code == 3
-    assert board.writes() == []
-    assert "Nothing posted" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("action", ["spent", "close-only", "guard-returned", "apply-only"])
-def test_do_claim_posts_nothing_for_a_row_whose_pass_is_spent_or_running(tmp_path, action):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, _decision(board, "DRE-8637"), action),
-                    "--check", _check(tmp_path, "DRE-8637"))
-    assert code == 3
-    assert board.writes() == []
-
-
-def test_a_claim_linear_refuses_exits_4_with_the_write_refused_line(tmp_path, capsys):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    board.fail("comment")
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, _decision(board, "DRE-8637"), "decide"),
-                    "--check", _check(tmp_path, "DRE-8637"))
-    assert code == 4
-    assert board.bodies("DRE-8637") == []
-    found = REFUSED.search(capsys.readouterr().out)
-    assert found and found.group("card") == "DRE-8637"
-    assert found.group("what").startswith("the claim")
-
-
-def test_do_claim_posts_nothing_when_the_check_refused_the_plan(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    with board.patched():
-        code = _run("do-claim", "DRE-8637", "--decisions",
-                    _decisions(tmp_path, _decision(board, "DRE-8637"), "decide"),
-                    "--check", _check(tmp_path, "DRE-8637", ok=False))
-    assert code == 1
-    assert board.writes() == []
-
-
-# --------------------------------------------------------------------------- #
-# do-post                                                                      #
-# --------------------------------------------------------------------------- #
-
-
-def _post(tmp_path, board, card, transcript, *, action="decide", continues=None,
-          decision=None) -> int:
-    path = tmp_path / "transcript.json"
-    if transcript is not None:
-        _write(path, transcript)
-    with board.patched():
-        return _run("do-post", card, "--decisions",
-                    _decisions(tmp_path, decision or _decision(board, card), action),
-                    "--transcript", str(path), "--plan", _plan(tmp_path, card, continues))
-
-
-@pytest.mark.parametrize("card, adds, ending", [
-    ("DRE-8637", CARD_DONE, "close: card-done"),
-    ("DRE-7328", None, "close: record-outcome"),
-    ("DRE-7978", OWN_PR_MERGE, "close: own-pr-merge"),
-])
-def test_do_post_posts_a_finished_runs_receipt_ending_in_the_cards_close_rule(
-        tmp_path, card, adds, ending):
-    board = _board(card, adds=adds)
-    _claim(board, card)
-    assert _post(tmp_path, board, card, _transcript(card)) == 0
-    assert [kind for kind, _ in board.writes(card)] == ["comment"]
-    body = board.newest(card)
-    assert pipeline_act.read_trailer(body)["act"] == "operator-agent"
-    assert _ending(body)["word"] == "do"
-    assert _last_line(body) == ending
-    assert [c["command"] for c in operator_decide.do_commands_from_receipt(body)] == [
-        VARIABLE_SET, VARIABLE_LIST]
-
-
-def test_do_post_ends_a_card_that_names_no_close_rule_none_named(tmp_path):
-    board = _board("DRE-8623")
-    _claim(board, "DRE-8623")
-    assert _post(tmp_path, board, "DRE-8623", _transcript("DRE-8623")) == 0
-    assert _last_line(board.newest("DRE-8623")) == operator_decide.NONE_NAMED
-    assert _ending(board.newest("DRE-8623"))["rule"] == "none"
-
-
-def test_do_post_names_the_pull_request_the_transcript_names(tmp_path):
-    board = _board("DRE-7978", adds=OWN_PR_MERGE)
-    _claim(board, "DRE-7978")
-    assert _post(tmp_path, board, "DRE-7978",
-                 _transcript("DRE-7978", pull_request=PR_URL)) == 0
-    assert _ending(board.newest("DRE-7978"))["pull_request"] == PR_URL
-
-
-def test_do_post_posts_a_failed_runs_receipt(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    assert _post(tmp_path, board, "DRE-8637", _transcript("DRE-8637", exits=(0, 1))) == 0
-    body = board.newest("DRE-8637")
-    assert _ending(body)["ending"] == "failed"
-    assert _last_line(body) == (f"failed: `{VARIABLE_LIST}` — exit 1; "
-                                "the card is left where it was")
-    assert f"left changed: `{VARIABLE_SET}`" in body
-
-
-def test_do_post_posts_a_refused_plans_receipt_with_no_claim(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    assert _post(tmp_path, board, "DRE-8637", _refusal("DRE-8637")) == 0
-    assert len(board.bodies("DRE-8637")) == 1
-    body = board.newest("DRE-8637")
-    assert _ending(body)["ending"] == "failed"
-    assert _last_line(body) == "failed: `check` — exit 1; the card is left where it was"
-
-
-def test_do_post_posts_a_continues_receipt_when_the_plan_says_so(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    continues = {"after": "2026-11-03T18:00Z", "remains": "list the variable once more"}
-    assert _post(tmp_path, board, "DRE-8637", _transcript("DRE-8637"),
-                 continues=continues) == 0
-    body = board.newest("DRE-8637")
-    ending = _ending(body)
-    assert ending["ending"] == "continues"
-    assert ending["after"] == datetime(2026, 11, 3, 18, 0, tzinfo=UTC)
-    assert _last_line(body) == "continues: after 2026-11-03T18:00Z — list the variable once more"
-
-
-@pytest.mark.parametrize("transcript", [None, "{not json", "[]"])
-def test_do_post_posts_no_transcript_when_the_transcript_is_missing_or_unreadable(
-        tmp_path, transcript):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    assert _post(tmp_path, board, "DRE-8637", transcript) == 0
-    body = board.newest("DRE-8637")
-    assert _last_line(body) == operator_decide.NO_TRANSCRIPT
-    assert _ending(body)["ending"] == "failed"
-
-
-def test_do_post_posts_nothing_for_a_dry_run(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    before = board.bodies("DRE-8637")
-    transcript = _transcript("DRE-8637", dry_run=True)
-    for ran in transcript["commands"]:
-        ran.pop("exit")
-    assert _post(tmp_path, board, "DRE-8637", transcript) == 0
-    assert board.bodies("DRE-8637") == before
-    assert board.writes() == []
-
-
-def test_do_post_posts_nothing_when_a_receipt_already_stands_after_the_claim(tmp_path, capsys):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    _receipt(board, "DRE-8637", {"ending": "close", "rule": "card-done"})
-    assert _post(tmp_path, board, "DRE-8637", _transcript("DRE-8637")) == 3
-    assert board.writes() == []
-    assert _post(tmp_path, board, "DRE-8637", _refusal("DRE-8637")) == 3
-    assert board.writes() == []
-
-
-def test_do_post_posts_nothing_when_no_claim_stands_for_a_run_that_ran(tmp_path):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    assert _post(tmp_path, board, "DRE-8637", _transcript("DRE-8637")) == 1
-    assert board.writes() == []
-
-
-def test_a_receipt_linear_refuses_exits_4_and_the_claim_still_stands(tmp_path, capsys):
-    board = _board("DRE-8637", adds=CARD_DONE)
-    _claim(board, "DRE-8637")
-    claim = board.newest("DRE-8637")
-    board.fail("comment")
-    assert _post(tmp_path, board, "DRE-8637", _transcript("DRE-8637")) == 4
-    assert board.bodies("DRE-8637") == [claim]
-    found = REFUSED.search(capsys.readouterr().out)
-    assert found and found.group("what").startswith("the receipt")
-    assert _last_line(claim) == operator_decide.CLAIM_LAST
-    records = board.comment_records("DRE-8637", whole_thread=True)
-    action, _record = operator_agent.do_standing(
-        records, _decision(board, "DRE-8637").fingerprint, NOW)
-    assert action == operator_agent.SPENT
-
-
-# --------------------------------------------------------------------------- #
 # do-close                                                                     #
 # --------------------------------------------------------------------------- #
 
@@ -624,6 +331,14 @@ def _receipt_at(board: DoBoard, card: str) -> datetime:
 def _close(board: DoBoard, card: str, console: Console, gh: Gh | None = None) -> int:
     with board.patched(), console.patched(), (gh or Gh(fails=True)).patched():
         return _run("do-close", card)
+
+
+def _still_owed(board: DoBoard, card: str) -> bool:
+    """True when the close path reads the card's close as owed still: what the
+    next `do-close` acts on."""
+    with board.patched():
+        issue, records = operator_agent_apply._read_close(card)
+    return operator_agent_apply._owed(card, issue, records) is not None
 
 
 def _no_state_write(board: DoBoard, card: str) -> bool:
@@ -696,10 +411,7 @@ def test_own_pr_merge_waits_while_the_pull_request_is_open(capsys):
     assert board.writes() == []
     assert (f"operator-agent: DRE-7978 close waits — pull request {PR_URL} is open"
             in capsys.readouterr().out)
-    records = board.comment_records("DRE-7978", whole_thread=True)
-    action, _ = operator_agent.do_standing(
-        records, _decision(board, "DRE-7978").fingerprint, board.now)
-    assert action == operator_agent.CLOSE_ONLY
+    assert _still_owed(board, "DRE-7978")
 
 
 def test_own_pr_merge_open_past_pr_wait_days_posts_one_close_failure_line():
@@ -730,10 +442,7 @@ def test_own_pr_merge_closed_unmerged_posts_one_close_failure_line_and_never_ano
     assert _close(board, "DRE-7978", Console(forbid=True), gh) == 0
     assert len(board.writes("DRE-7978")) == 1
     assert "operator-agent: DRE-7978 close — nothing owed" in capsys.readouterr().out
-    records = board.comment_records("DRE-7978", whole_thread=True)
-    action, _ = operator_agent.do_standing(
-        records, _decision(board, "DRE-7978").fingerprint, NOW)
-    assert action == operator_agent.SPENT
+    assert not _still_owed(board, "DRE-7978")
 
 
 def test_own_pr_merge_with_no_pull_request_line_posts_one_close_failure_line():
@@ -794,10 +503,7 @@ def test_a_console_close_that_may_land_later_writes_nothing_and_is_tried_again(c
     assert board.writes() == []
     found = REFUSED.search(capsys.readouterr().out)
     assert found and found.group("card") == "DRE-7328"
-    records = board.comment_records("DRE-7328", whole_thread=True)
-    action, _ = operator_agent.do_standing(
-        records, _decision(board, "DRE-7328").fingerprint, NOW)
-    assert action == operator_agent.CLOSE_ONLY
+    assert _still_owed(board, "DRE-7328")
     console = Console()
     assert _close(board, "DRE-7328", console) == 0
     assert len(console.calls) == 1
@@ -1034,7 +740,7 @@ def test_the_operator_agent_act_covers_a_do_cards_claim_receipt_failure_line_and
     row = next(a for a in json.loads(ACTS.read_text())["acts"] if a["name"] == "operator-agent")
     said = f"{row['means']} {row['why']}"
     for word in ("do-claim", "do-post", "do-close", "claim", "receipt", "close-failure",
-                 "console_outcome.py"):
+                 "console_outcome.py", "DRE-9730"):
         assert word in said, word
 
 

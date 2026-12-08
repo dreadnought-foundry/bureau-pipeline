@@ -926,10 +926,11 @@ retired the run in which a model plans a card's step: a machine step a card
 owes after merge is a row in its own pull request, applied by the Machine
 Steps run with no model (`🧾 machine-step`, below). DRE-9729 deleted the
 Operator Agent's workflow, the one run that called the commands this section
-describes, so nothing posts the receipt now. The row stays, its subscriber
-`none`, because `scripts/operator_agent_apply.py` still emits it until the
-next card of epic DRE-9716 retires the module, and the receipts already on
-the board still carry its trailer. The rest of this section is what the act
+describes, so nothing posts the receipt now. DRE-9730 then removed `claim`,
+`apply`, `do-claim` and `do-post` with the model path. The row stays, its
+subscriber `none`, because `scripts/operator_agent_apply.py do-close` still
+posts its close-failure line through `_post`, and the receipts already on the
+board still carry its trailer. The rest of this section is what the act
 recorded while the run existed.
 
 The operator agent decides a card waiting on a person (epic DRE-8738), and a

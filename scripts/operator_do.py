@@ -1,32 +1,25 @@
 #!/usr/bin/env python3
-"""The Operator Agent's executor for a `do` card (DRE-8924, epic DRE-8738).
+"""The executor of a step's plan (DRE-8924, epic DRE-8738).
 
-Part 1 decides that a card is `do` and names its step; the model writes the
-plan, `<CARD>.plan.json`, in the shape `operator_do_ops.py` declares
-(DRE-8922). This module carries the step out, or in a dry run prints it. It
-writes nothing to Linear but the one project status the `linear-admin` op
-sets: the claim, the receipt and the close are DRE-8923's composers and
-DRE-8925's commands, so every other Linear write the Operator Agent makes
-stays in `operator_agent_apply.py`, as part 1 declared. The sandbox fixture
-card's two commands (DRE-9719) write through `linear_ops.create_card` and
-`linear_ops.cmd_state`, and nothing else.
-
-## read
-
-`read <CARD> --out <dir>` reads the card and its whole thread, as part 1's
-`select` does, and writes `<dir>/<CARD>.md` with part 1's own writer,
-`operator_agent.card_file`: the same sentinel lines and the card's newest
-comments, so a `continue` card's newest `do` receipt is in the file the model
-reads — and kept whole when the comments it keeps start after it. Its only
-key is `LINEAR_API_KEY`, and it only reads. A directory inside this
-repository is refused (exit 3), as `select` refuses one.
+A plan, `<CARD>.plan.json`, is in the shape `operator_do_ops.py` declares
+(DRE-8922): a typed row in a card's own pull request, applied after its merge
+by `scripts/machine_steps.py` (DRE-9721) through
+`run(..., tag="machine-step:")`. No model writes a plan: the CEO's decision of 2026-11-14 retired
+the run in which a model read a card and planned its step, DRE-9729 deleted
+its workflow, and DRE-9730 removed this module's `read`, which wrote the card
+file that model read. This module carries a plan out, or in a dry run prints
+it. It writes nothing to Linear but the one project status the
+`linear-admin` op sets: the receipt and the close are the caller's
+(`machine_steps.py`'s, and `operator_agent_apply.py do-close`). The sandbox
+fixture card's two commands (DRE-9719) write through `linear_ops.create_card`
+and `linear_ops.cmd_state`, and nothing else.
 
 ## check
 
 `check <CARD> --plan <CARD>.plan.json --card <dir>/<CARD>.md --out
 <CARD>.check.json [--transcript transcript.json]` runs `operator_do_ops.check`
-over the plan against the card's title and description as the card file
-lists them — never its comments, which anyone can write — `config/
+over the plan against the card's title and description as the card file it
+is handed lists them — never its comments, which anyone can write — `config/
 repo-map.json` and the slug of the `repo:` label on the file's `Labels:`
 line. A plan written for another card is refused too. It always writes
 
@@ -36,7 +29,7 @@ line. A plan written for another card is refused too. It always writes
 where `repos` is `operator_do_ops.plan_repos(plan)` — every repository the
 plan names, at most `max_repos`, the ones an applying script mints one token
 for (DRE-9719) — `repo` is the first of them, the one repository the do job
-mints a token for (DRE-8928), and `command_lines` are the lines the claim
+mints a token for (DRE-8928), and `command_lines` are the lines a claim
 lists (DRE-8925), empty for a refused plan. A refused plan prints one
 `operator-agent: DRE-<n> do refused — <op> · <why>` line per refusal, writes
 a transcript (`--transcript`, by default `transcript.json` beside the check
@@ -142,12 +135,10 @@ with no `LINEAR_API_KEY`, send nothing and exit 1.
 
 ## The reads, named
 
-Every Linear read here is direct, through `linear_ops.py`, on the planner's
-bucket the workflow already gives part 1, and is counted by `linear_ops.py`'s
-own `linear-calls:` and `linear-budget:` lines at exit. A pass makes at most:
+Every Linear read here is direct, through `linear_ops.py`, and is counted
+by `linear_ops.py`'s own `linear-calls:` and `linear-budget:` lines at exit.
+A pass makes at most:
 
-  * one card read and one whole-thread read per `do` leg (`read`, at most
-    `max_do_per_pass`, 3, legs a pass);
   * two reads per `project-status` op (the name lookup, which carries the
     workspace's project statuses in the same request, and the read-back);
   * one find_open read per sandbox-card-file op, besides the reads
@@ -158,30 +149,25 @@ own `linear-calls:` and `linear-budget:` lines at exit. A pass makes at most:
   * one read of the key's user (`probe`).
 
 None of them goes through the console's read door, and each for a stated
-reason. `read` runs in the `do` job, which never holds `id-token: write`
-(DRE-8928 keeps every job that can run a step away from a token that could
-assume a cloud role), and the door answers only a GitHub Actions OIDC token.
-The door serves no projects, so `project-status` has no door read to make.
-The door's `viewer` carries an id and not the key's `admin` or `guest`, so
-`probe` has none either. The sandbox commands add no read site: each read
+reason. The door serves no projects, so `project-status` has no door read to
+make. The door's `viewer` carries an id and not the key's `admin` or
+`guest`, so `probe` has none either. The sandbox commands add no read site: each read
 is a call to a function of `linear_ops` already in
 `config/linear-direct-reads.json`, kept, and none of their functions here
 sends `gql` itself. A `linear-admin` command holds `PATH`, `HOME` and
 `LINEAR_API_KEY` alone, so no door variable and no OIDC token, and the
 cancel's read follows the file by seconds, while the console's store trails
-Linear by its sync's delay. The one new card read that CAN go through the door
-— the close's, in the job that already holds the OIDC token for the console
-— does (DRE-8925). The read-door epic's per-card child (DRE-8789) names the
-Operator Agent as staying on Linear and leaves moving it to this agent's own
-epics; this list is what the last child of that epic (DRE-8790) reads to name
-or move them.
+Linear by its sync's delay. The close's card read, which CAN go through the
+door, is `operator_agent_apply.py do-close`'s, and does (DRE-8925). The
+read-door epic's per-card child (DRE-8789) names the Operator Agent as
+staying on Linear and leaves moving it to this agent's own epics; this list
+is what the last child of that epic (DRE-8790) reads to name or move them.
 
 A step this executor refuses, or cannot finish, is left for the CEO or the
 card's owner, who reads exactly what ran on the receipt.
 
 ## CLI
 
-    operator_do.py read <CARD> --out DIR             exit 3: DIR is inside this repository
     operator_do.py check <CARD> --plan P --card F --out C [--transcript T]
                                                      exit 1: the plan is refused
     operator_do.py run <CARD> --plan P --out T [--dry-run]
@@ -205,9 +191,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import board_snapshot  # noqa: E402 — inside_repo, the card file's one rule
 import linear_ops  # noqa: E402
-import operator_agent  # noqa: E402 — the card file and the repo map
+import operator_agent  # noqa: E402 — the repo map
 import operator_decide  # noqa: E402
 import operator_do_ops  # noqa: E402
 from harness import app_token  # noqa: E402
@@ -237,7 +222,6 @@ PROJECT_STATUS = "project-status"
 EXIT_OK = 0
 EXIT_REFUSED = 1
 EXIT_NO_TRANSCRIPT = 2
-EXIT_INSIDE_REPO = 3
 
 #: The App's REST opener; None is the client's own urlopen. Tests stub it.
 _github_opener = None
@@ -287,36 +271,6 @@ def _transcript(card: str, kind, commands: list, *, dry_run: bool = False,
 
 def _refusal_entry(command: str, why) -> dict:
     return {"command": command, "writes": False, "exit": 1, "output": clean(why)}
-
-
-# --------------------------------------------------------------------------- #
-# read                                                                         #
-# --------------------------------------------------------------------------- #
-
-
-_ISSUE_QUERY = """query($id: String!) { issue(id: $id) {
-  identifier title description state { name } labels { nodes { name } }
-} }"""
-
-
-def read_card(card: str, out_dir: str) -> str:
-    """Write `<out_dir>/<card>.md` and answer its path: one card read, one
-    whole-thread read, and nothing written to Linear."""
-    issue = linear_ops.gql(_ISSUE_QUERY, {"id": card})["issue"]
-    records = linear_ops.comment_records(card, whole_thread=True)
-    row = {"card": issue.get("identifier") or card, "title": issue.get("title") or "",
-           "lane": operator_agent._lane(issue), "labels": operator_agent._labels(issue),
-           "repo": operator_agent.repo_of(issue, operator_agent._repo_map()) or "",
-           "description": issue.get("description") or ""}
-    standing = operator_agent.do_standing(records, operator_decide.fingerprint(row),
-                                          operator_agent._now())
-    action, record = standing if standing is not None else (operator_agent.DECIDE, None)
-    row.update(action=action, receipt=(record or {}).get("body"))
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, f"{card}.md")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(operator_agent.card_file(row, records))
-    return path
 
 
 # --------------------------------------------------------------------------- #
@@ -658,15 +612,6 @@ def sandbox_card_cancel(title: str) -> int:
 # --------------------------------------------------------------------------- #
 
 
-def _cmd_read(args) -> int:
-    if board_snapshot.inside_repo(args.out):
-        print(f"ERROR: {args.out} is inside this repository — a card file is written to "
-              "the runner's temp directory and never committed", file=sys.stderr)
-        return EXIT_INSIDE_REPO
-    read_card(args.card, args.out)
-    return EXIT_OK
-
-
 def _cmd_check(args) -> int:
     try:
         plan = _read_json(args.plan)
@@ -737,15 +682,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("read", help="write the card file the model reads; only reads Linear")
-    r.add_argument("card")
-    r.add_argument("--out", required=True)
-    r.set_defaults(fn=_cmd_read)
-
     c = sub.add_parser("check", help="check the plan against the card; runs nothing")
     c.add_argument("card_id", metavar="card")
     c.add_argument("--plan", required=True)
-    c.add_argument("--card", required=True, help="the card file `read` wrote")
+    c.add_argument("--card", required=True, help="the card's file: its Card:, Title:, Labels: and Description:")
     c.add_argument("--out", required=True)
     c.add_argument("--transcript", default=None,
                    help="where a refusal's transcript goes; transcript.json beside --out")

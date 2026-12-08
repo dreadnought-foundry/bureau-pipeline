@@ -1643,9 +1643,10 @@ def escalate(linear_ops, identifier: str, reason: str | None,
 
     `from_lane` (DRE-7178) is handed to `moved_on` and to the stand-down
     note: a card standing in that lane is still this escalation's to move to
-    the destination. `triage_repair.py` passes it, always Triage, and
-    `operator_agent_apply.py` (DRE-8746) passes the lane the card waits on a
-    person in; every other caller passes nothing and reads as before.
+    the destination. `triage_repair.py` passes it, always Triage; every other
+    caller passes nothing and reads as before. `operator_agent_apply.py`
+    (DRE-8746) passed the lane a card waited on a person in, until DRE-9730
+    removed that caller with the Operator Agent's model path.
 
     `choices_file` is the path the CLI's `--choices-file` names (DRE-7961).
     Passed, it is read as `choices`, and — unless the call is `transport` or
