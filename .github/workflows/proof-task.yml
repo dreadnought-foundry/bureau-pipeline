@@ -1978,6 +1978,13 @@ jobs:
         if: always() && inputs.shadow && steps.shadow_model.outcome == 'success'
         env:
           PUSH_TOKEN: ${{ steps.pushtoken.outputs.token || steps.worker.outputs.token }}
+          # The roster `proof_shadow.py push` reads before it commits (DRE-9802):
+          # Linear's users on the guard's keys, and the organization's members
+          # through `gh api` as the same App token it pushes with — the agent's
+          # attempts are over by now, so the shadow's read-only token stands.
+          GH_TOKEN: ${{ steps.pushtoken.outputs.token || steps.worker.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           CARD: ${{ github.event.client_payload.identifier }}
           RUN_ID: ${{ github.run_id }}
           MODEL: ${{ steps.shadow_model.outputs.model }}
@@ -2152,6 +2159,10 @@ jobs:
           CARD: ${{ github.event.client_payload.identifier }}
           CARD_URL: ${{ github.event.client_payload.url }}
           REPO: ${{ github.repository }}
+          # The roster `proof_pr_body.guarded` reads: Linear's users on the
+          # guard's keys (DRE-9802); the members read takes GH_TOKEN above.
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           # The name guard's switch, which proof_pr_body.py reads (DRE-8168).
           NAME_GUARD_LIVE: ${{ vars.NAME_GUARD_LIVE }}
         run: |
