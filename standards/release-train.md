@@ -307,7 +307,9 @@ rule rather than ours: a tag pushed by the App fires real `push` and `create`
 events in the caller, where `github.token`'s pushes start no workflow runs.
 The stub above triggers on no tag ref, so the train does not wake itself; a
 caller workflow declared `on: push: tags:` now runs on the release tag, which
-is what such a workflow asks for.
+is what such a workflow asks for. The App pair now also lets the train read
+the sandbox, read-only, for a project that declares one (DRE-9832, under
+"The sandbox beside production" below).
 
 ## The fleet's hours
 
@@ -366,6 +368,46 @@ never against bureau-pipeline's own variables. So:
 Setting it only on bureau-pipeline brakes bureau-pipeline. That is the whole
 caveat, and it is written here rather than assumed because the difference is
 invisible until the day it matters.
+
+## The sandbox beside production
+
+A project with a sandbox names it in its `release.json` in one optional
+top-level key, `sandbox`, beside `surfaces`: the sandbox's roster slug, a key
+of bureau-pipeline's fleet roster in the project's own organization, never
+the project itself (DRE-9831). agent-bureau's is
+`"sandbox": "agent-bureau-demo"`. The schema check refuses any other value,
+naming `sandbox`.
+
+A train of such a project prints one `release-train: sandbox` line on every
+plan run, after every surface line — under the brake and on a dispatch
+naming one surface too. It reads the sandbox's default-branch head and the
+`push` runs GitHub records on it, and says one of five states:
+
+| State | What it reads |
+| --- | --- |
+| `green` | every counted run on the sandbox's head completed green |
+| `red` | a counted run completed with a conclusion that is not green, named |
+| `pending` | none red, and a counted run has not completed yet |
+| `absent` | no counted run has reported on the head |
+| `unknown` | there was no read token, or a read failed — one `Sandbox not read` warning, never printed as green |
+
+The line closes `beside production, never a hold`, and it means it: the line
+changes no release, no exit code and no deployment record. No surface waits
+for the sandbox to read green. The CEO's approval of DRE-9793's plan chose a
+check beside production over a required stage before it, because a required
+stage is a wait and the train is never stopped (DRE-3263, the CEO's rule of
+2026-09-06). There is no switch that turns it into a stage.
+
+The reads run under `SANDBOX_GH_TOKEN`, never the caller's own token. The
+plan job mints it from the worker App pair the stub already passes
+(`BUREAU_APP_ID`, `BUREAU_APP_PRIVATE_KEY`) for the one sandbox repository,
+read-only — `actions: read` and `contents: read`, nothing else — and hands it
+only to the step that decides (DRE-9832). A stub that passes no pair, or a
+pair whose installation does not cover the sandbox, mints nothing, and the
+line reads `unknown`; the train runs exactly as it would have. The release
+job never holds the token.
+
+A project with no sandbox sees no change: no `sandbox` key, no mint, no line.
 
 ## What the train never runs
 

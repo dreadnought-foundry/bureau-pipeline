@@ -85,6 +85,29 @@
 #      its own recovery — the decision message below is a report, and a crash
 #      before it simply leaves none.
 #
+# THE SANDBOX READ TOKEN (DRE-9832) crosses the same boundary, so its own
+# premortem. A project whose release.json names a `sandbox` (DRE-9831) gets
+# one `release-train: sandbox` line per plan run, read under a token the
+# `plan` job mints for that one repository — a check beside production,
+# never a hold (the CEO's rule of 2026-09-06).
+#
+#   Q1 WHO INITIATES. The same `workflow_run`, `schedule` and
+#      `workflow_dispatch` events; the mint authenticates as the worker App
+#      with its own key, so no `allowed_bots` gate is involved.
+#   Q2 WHICH SECRETS STORE. The caller's, through the optional App pair the
+#      stub already passes. No pair: empty strings, the mint is skipped and
+#      the line reads `unknown` — never a failure. A pair whose installation
+#      does not cover the sandbox, or does not grant `actions: read` and
+#      `contents: read` on it, fails the mint; under continue-on-error the
+#      token is empty and the line reads `unknown`. The grant is read-only.
+#   Q3 RETRY / RE-RUN. Each run mints and reads afresh; nothing is posted, so
+#      there is nothing to retry or close.
+#   Q4 COMMAND LIMITS. `repositories:` takes the name without the owner,
+#      which is why `release_train.py sandbox-repo` writes `name` beside
+#      `repo`.
+#   Q5 CRASH MID-FLOW. A crashed mint or read leaves no receipt; the next run
+#      reads again.
+#
 # THE DECISION IS RECORDED, ONCE PER SURFACE PER RUN (DRE-4771). Every surface
 # this train decides about gets one GitHub deployment plus one status, whose
 # payload is the decision as data (`scripts/release_decision.py`,
@@ -287,6 +310,12 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       head: ${{ steps.plan.outputs.head }}
+    # No job-level `permissions:` here either (the header says why). This
+    # mirror is the `release` job's: the secrets context is not readable in a
+    # step-level `if:`, so the sandbox mint checks the App id's PRESENCE
+    # through it — the id only, NEVER the key (DRE-9832).
+    env:
+      BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
     steps:
       # fetch-depth: 0 on purpose — the train reads the newest tag in each
       # surface's series, diffs the surface's paths since it, and walks the
@@ -320,6 +349,40 @@ jobs:
         run: |
           python3 .bureau-pipeline/scripts/release_train.py \
             --repo "$GITHUB_REPOSITORY" schema
+
+      # The project's sandbox, if its release.json names one (DRE-9831):
+      # `repo=<owner/name>` and `name=<name>` in this step's outputs, both
+      # empty when none is declared. Reads only the checkout; exits 0 always.
+      - name: Read the caller's sandbox
+        id: sandbox
+        run: |
+          python3 .bureau-pipeline/scripts/release_train.py \
+            --repo "$GITHUB_REPOSITORY" sandbox-repo
+
+      # The sandbox read token (DRE-9832): the worker App's installation
+      # token for the ONE sandbox repository, `actions: read` and
+      # `contents: read` and nothing else, handed only to the decision step
+      # as SANDBOX_GH_TOKEN so the `release-train: sandbox` line reads the
+      # sandbox instead of `unknown`. The sandbox is a check beside
+      # production, never a hold, so nothing here can stop the train:
+      # skipped when no sandbox is declared or the stub passes no App pair,
+      # and continue-on-error, so a pair whose installation does not cover
+      # the sandbox (or grant those two reads on it) is an empty token and
+      # an `unknown` line. `repositories:` takes the name without the owner,
+      # which is why `sandbox-repo` writes `name` beside `repo`. The `release`
+      # job is never handed this token.
+      - name: Mint the sandbox read token
+        id: sandbox_app
+        if: steps.sandbox.outputs.name != '' && env.BUREAU_APP_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.sandbox.outputs.name }}
+          permission-actions: read
+          permission-contents: read
 
       # Reads checks HERE now (DRE-3266) — for a surface that would release,
       # one read per candidate walked, newest first, until the first green
@@ -368,6 +431,11 @@ jobs:
           # step is the only one that can; `scripts/release_deferral.py`
           # reads under it. Optional: unset, the close is one warning.
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          # The sandbox's read token (DRE-9832), minted above; empty when no
+          # sandbox is declared, no pair was passed or the mint failed, and
+          # the sandbox line then reads `unknown`. Only the sandbox reads use
+          # it — GH_TOKEN above stays the run's own token.
+          SANDBOX_GH_TOKEN: ${{ steps.sandbox_app.outputs.token }}
         run: |
           # A CI run that concluded anything but success is a no-op that says
           # so — in the step's own shell, not a job-level `if:`, because a
