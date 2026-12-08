@@ -396,6 +396,12 @@
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
       "when": "every Operator Agent run (DRE-8744): one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step. Since DRE-8928 it is also printed for the `do` step: the do mode line of the `Decide do dry run` step, and by the `do` job (the env line, and scripts/operator_do.py's `would run:`, `ran:` and `do refused` lines), by the `close` job (the env line and `do-close`'s `closed`, `close waits`, `nothing owed` and `write refused` lines) and by the `credentials` job (the credential lines). Since DRE-9052 (part 3) the decide step's log also holds `operator-agent: <CARD> triggered — <hand-work entry|hand-work-overdue alarm> at <YYYY-MM-DD HH:MM> PT · <action>` after a triggered card's own line and `operator-agent: <CARD> left in Green Light — <why>` for a Green Light row the agent does not take, and the `apply` job prints `operator-agent: <CARD> moved — Green Light → Planning` or `operator-agent: <CARD> not moved — it is in <lane> now` for a `repair` or `answer`"
+    },
+    {
+      "tag": "switch-arm:",
+      "printed_by": "scripts/switch_reason.py",
+      "constant": "ARM_PREFIX",
+      "when": "since DRE-9720, on every full reconcile pass, in the `arm` job's `Arm the switches` step log (`switch_reason.py arm`): one line per `config/switches.json` row carrying an `arm` block, and none for a row without one. Exactly one of `switch-arm: armed <SWITCH> in <repo-slug> after <n> clean shadow runs \u2014 runs <id>, \u2026` (the variable was set to `true`), `switch-arm: would arm \u2026` (a dry pass: `--dry-run`, or outside Actions), `switch-arm: <SWITCH> in <repo-slug> \u2014 <n> of <clean_runs> clean shadow runs`, `switch-arm: <SWITCH> in <repo-slug> \u2014 skipped: no runs_of workflow in this repository` (nothing read), `switch-arm: <SWITCH> in <repo-slug> \u2014 already on \u2014 nothing to arm`, or `switch-arm: <SWITCH> in <repo-slug> \u2014 not armed: <what failed or held it>` \u2014 among them a hard off, a companion naming a card not terminal, the companion's cards unread, the bureau App's `actions_variables` grant short of `write`, the runs of a file unread, or the variable write refused"
     }
   ],
   "causes": [

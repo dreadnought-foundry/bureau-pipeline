@@ -8,7 +8,9 @@ was over. `config/switches.json` is the list of switches as data, and this
 module reads a switch's declared off-reason and composes the one line every
 reader prints. The sweep's `Read the switches` step runs it (DRE-6436), and
 when a reason clears it posts the receipt and raises the alarm (DRE-6437,
-DRE-7455). It never sets a variable: turning a switch on is a person's act.
+DRE-7455). The read never sets a variable: turning a switch on is a person's
+act, with one exception — `switch_reason.py arm` (DRE-9720), below, which turns
+on a switch whose row carries an `arm` block after its counted clean shadow runs.
 
 ## The contract (identical in every sibling card)
 
@@ -76,6 +78,45 @@ pass still exits 0. The phase is dry — `would: post …`, `would: alarm …` a
 `would: resolve …`, nothing written — when `GITHUB_ACTIONS` is not `true` or
 `--dry-run` is passed.
 
+## The arm (DRE-9720)
+
+    python3 scripts/switch_reason.py arm [--root DIR] [--dry-run]
+
+A new capability ships in shadow (epic DRE-9716), and the sweep turns its
+switch on after a counted number of clean shadow runs. A row may carry
+`"arm": {"clean_runs": <n>, "runs_of": ["<workflow file>", ...]}`; `load`
+refuses one with a missing or non-positive `clean_runs`, an empty `runs_of`,
+or on a switch `config/operator-do.json`'s `never` list names. For each row
+with an `arm` block, in this order:
+
+1. **The workflow test.** A switch none of whose `runs_of` files is under
+   DIR's `.github/workflows/` (the caller's checkout, the working directory by
+   default) reads nothing and prints
+   `switch-arm: <SWITCH> in <repo-slug> — skipped: no runs_of workflow in this repository`.
+2. **Armable.** Its variable, read fresh with `gh variable get` on
+   `GH_TOKEN`, is unset, empty or exactly `shadow`; its companion names no
+   card that is not terminal, read with `read_states` and through no other
+   Linear read; and `REPO` is set. `false`, or anything else, is a person's
+   hard off and is never armed.
+3. **The grant.** `operator_do.grants([REPO])` must hold
+   `actions_variables=write`.
+4. **The count.** The newest completed runs of each present `runs_of` file
+   on the default branch, at most `clean_runs * 3`, are walked newest first
+   on `GH_RUNS_TOKEN`: a `cancelled` run and a run logging
+   `shadow-run: <SWITCH> clean would-write=0` are skipped; a run logging
+   `clean would-write=<n>`, `n` >= 1, counts (fields after it are ignored);
+   any other conclusion than `success`, a `refused` line or no
+   `shadow-run: <SWITCH>` line ends the walk. A run list or log that cannot
+   be read prints `not armed: the runs of <file> could not be read (<why>)`.
+
+At `clean_runs` it runs `gh variable set <SWITCH> --body true -R <REPO>` and
+prints `switch-arm: armed <SWITCH> in <repo-slug> after <n> clean shadow runs
+— runs <id>, …`; short of it, `<n> of <clean_runs> clean shadow runs`. Every
+failure is a `not armed:` line and the command exits 0. It is dry —
+`switch-arm: would arm …` — under `--dry-run` or when `GITHUB_ACTIONS` is not
+`true`. It runs in `reconcile.yml`'s `arm` job, which holds no model
+credential, and never in the `sweep` job.
+
 ## The check
 
     python3 scripts/switch_reason.py check [--root DIR]
@@ -99,6 +140,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -209,10 +251,60 @@ def reading(name: str, env: Mapping, states: Mapping | None, now) -> Reading:
 # --------------------------------------------------------------------------- #
 
 
-def load(path: str | None = None) -> dict:
-    """The catalog, from `config/switches.json` unless `path` names another."""
+def _raw(path: str | None = None) -> dict:
     with open(path or os.path.join(ROOT, CATALOG), encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def load(path: str | None = None) -> dict:
+    """The catalog, from `config/switches.json` unless `path` names another.
+
+    Refuses (`ValueError`) a catalog with a bad `arm` block (`arm_problems`).
+    """
+    doc = _raw(path)
+    found = arm_problems(doc)
+    if found:
+        raise ValueError(f"{CATALOG}: " + "; ".join(found))
+    return doc
+
+
+OPERATOR_DO = os.path.join("config", "operator-do.json")
+ARM_FIELDS = ("clean_runs", "runs_of")
+
+
+def never() -> tuple:
+    """The switches no machine may set: `config/operator-do.json`'s `never`."""
+    with open(os.path.join(ROOT, OPERATOR_DO), encoding="utf-8") as handle:
+        return tuple(json.load(handle).get("never") or ())
+
+
+def arm_problems(doc: dict, forbidden=None) -> list:
+    """Everything wrong with the catalog's `arm` blocks (DRE-9720)."""
+    forbidden = never() if forbidden is None else forbidden
+    found = []
+    for index, row in enumerate(doc.get("switches") or []):
+        if not isinstance(row, dict) or "arm" not in row:
+            continue
+        name = row.get("name") or f"row {index}"
+        arm = row["arm"]
+        if not isinstance(arm, dict):
+            found.append(f"{name}: its arm is {arm!r}, not an object with "
+                         f"{' and '.join(ARM_FIELDS)}")
+            continue
+        runs = arm.get("clean_runs")
+        if isinstance(runs, bool) or not isinstance(runs, int) or runs <= 0:
+            found.append(f"{name}: its arm's clean_runs is {runs!r}, not a "
+                         "positive whole number")
+        files = arm.get("runs_of")
+        if (not isinstance(files, list) or not files
+                or not all(isinstance(f, str) and f.strip() and "/" not in f
+                           for f in files)):
+            found.append(f"{name}: its arm's runs_of is {files!r}, not a "
+                         "non-empty list of workflow file names")
+        if name in forbidden:
+            found.append(f"{name}: an arm on a switch {OPERATOR_DO}'s never "
+                         "list names — no machine turns it on")
+    return found
 
 
 class Read(NamedTuple):
@@ -303,8 +395,8 @@ def _header_problems(doc: dict) -> list:
 def problems(doc: dict | None = None, root: str | None = None) -> list:
     """Everything wrong with the catalog against the tree at `root`."""
     root = root or ROOT
-    doc = doc if doc is not None else load(os.path.join(root, CATALOG))
-    found = _header_problems(doc)
+    doc = doc if doc is not None else _raw(os.path.join(root, CATALOG))
+    found = _header_problems(doc) + arm_problems(doc)
     reads = discover(root)
     rows = doc.get("switches") or []
     names = [row.get("name") for row in rows]
@@ -657,7 +749,7 @@ class LinearWrites:
 
 
 def _read_pass(env: Mapping | None, gql, now, linear=None, dry: bool = False,
-               notices=None) -> int:
+               notices=None, catalog: dict | None = None) -> int:
     import linear_ops  # noqa: PLC0415 — the import stays off the pure path
 
     env = os.environ if env is None else env
@@ -665,6 +757,7 @@ def _read_pass(env: Mapping | None, gql, now, linear=None, dry: bool = False,
     try:
         for line in read_switches(env, gql=gql or linear_ops.gql,
                                   now=now or datetime.now(timezone.utc),
+                                  catalog=catalog,
                                   linear=linear or LinearWrites(linear_ops),
                                   live=live, notices=notices or pipeline_notice):
             print(line, flush=True)
@@ -674,25 +767,237 @@ def _read_pass(env: Mapping | None, gql, now, linear=None, dry: bool = False,
 
 
 # --------------------------------------------------------------------------- #
+# the arm (DRE-9720)                                                           #
+# --------------------------------------------------------------------------- #
+
+ARM_PREFIX = "switch-arm:"
+SHADOW_PREFIX = "shadow-run:"
+#: The values an armable switch may hold: unset (None), empty, or `shadow`.
+ARMABLE = ("", "shadow")
+SUCCESS = "success"
+CANCELLED = "cancelled"
+REFUSED = "refused"
+#: The grant the write needs, read with `operator_do.grants` (DRE-9719).
+GRANT, GRANT_LEVEL = "actions_variables", "write"
+
+
+class NotArmed(Exception):
+    """One switch's pass stops: the message is what failed."""
+
+
+def _gh(args, token: str):
+    """`gh <args>` on `token`; a process that cannot start is a failed call."""
+    env = {**os.environ, "GH_TOKEN": token or ""}
+    try:
+        return subprocess.run(["gh", *args], env=env, capture_output=True,
+                              text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return SimpleNamespace(returncode=1, stdout="",
+                               stderr=_one_line(exc) or type(exc).__name__)
+
+
+def _first_error(done) -> str:
+    """gh's first error line: stderr's first non-empty line, else stdout's."""
+    for text in (done.stderr, done.stdout):
+        for line in str(text or "").splitlines():
+            if line.strip():
+                return line.strip()
+    return f"gh exited {done.returncode}"
+
+
+def _why(exc: BaseException) -> str:
+    return _one_line(exc) or type(exc).__name__
+
+
+def shadow_reading(log: str, name: str):
+    """What one run's log says of `name`: `REFUSED`, the clean line's
+    `would-write` count, or None when it holds no `shadow-run: <name>` line.
+
+    A `refused` line anywhere wins; otherwise the last clean line counts.
+    Fields after `would-write=<n>` are ignored.
+    """
+    tag = rf"(?<![\w-]){re.escape(SHADOW_PREFIX)} {re.escape(name)} "
+    clean = re.compile(tag + r"clean would-write=(\d+)(?: [A-Za-z_][\w-]*=\d+)*\s*$")
+    refused = re.compile(tag + REFUSED + r"(?:\s|$)")
+    found = None
+    for line in str(log or "").splitlines():
+        if refused.search(line):
+            return REFUSED
+        match = clean.search(line)
+        if match:
+            found = int(match.group(1))
+    return found
+
+
+def _variable(gh, name: str, repo: str, token: str):
+    """The variable's value, fresh; None when it is not set."""
+    done = gh(["variable", "get", name, "-R", repo], token)
+    if done.returncode == 0:
+        return str(done.stdout or "").rstrip("\r\n")
+    error = _first_error(done)
+    if "not found" in str(done.stderr or "").lower():
+        return None
+    raise NotArmed(f"{name} could not be read ({error})")
+
+
+def _default_branch(gh, repo: str, token: str, file: str) -> str:
+    done = gh(["api", f"repos/{repo}", "--jq", ".default_branch"], token)
+    branch = str(done.stdout or "").strip()
+    if done.returncode != 0 or not branch:
+        raise NotArmed(f"the runs of {file} could not be read ({_first_error(done)})")
+    return branch
+
+
+def count_clean(name: str, clean_runs: int, files, repo: str, *, gh, token: str) -> list:
+    """The ids of the clean shadow runs counted, newest first, at most
+    `clean_runs` of them; raises `NotArmed` on a list or a log it cannot read."""
+    limit = clean_runs * 3
+    branch = _default_branch(gh, repo, token, files[0])
+    runs = []
+    for file in files:
+        done = gh(["run", "list", "-R", repo, "--workflow", file, "--branch", branch,
+                   "--status", "completed", "--limit", str(limit),
+                   "--json", "databaseId,conclusion,createdAt"], token)
+        if done.returncode != 0:
+            raise NotArmed(f"the runs of {file} could not be read ({_first_error(done)})")
+        try:
+            listed = json.loads(done.stdout or "[]")
+        except ValueError:
+            raise NotArmed(f"the runs of {file} could not be read (the run list "
+                           "is not JSON)") from None
+        runs += [(str(run.get("createdAt") or ""), run.get("databaseId"),
+                  run.get("conclusion"), file)
+                 for run in listed if isinstance(run, dict)][:limit]
+    runs.sort(key=lambda run: run[0], reverse=True)
+    counted = []
+    for _created, ident, conclusion, file in runs[:limit]:
+        if conclusion == CANCELLED:
+            continue
+        if conclusion != SUCCESS:
+            break
+        done = gh(["run", "view", str(ident), "--log", "-R", repo], token)
+        if done.returncode != 0:
+            raise NotArmed(f"the runs of {file} could not be read ({_first_error(done)})")
+        said = shadow_reading(done.stdout, name)
+        if said is None or said == REFUSED:
+            break
+        if said == 0:
+            continue
+        counted.append(ident)
+        if len(counted) >= clean_runs:
+            break
+    return counted
+
+
+def arm_switch(row: dict, env: Mapping, *, root, gh, gql, live: bool) -> str:
+    """The one `switch-arm:` line for a row with an `arm` block — the workflow
+    test, armable, the grant, the count, then the write, in that order."""
+    name, arm = row["name"], row["arm"]
+    slug = _slug(env) or "this repository"
+    head = f"{ARM_PREFIX} {name} in {slug} —"
+    files = [file for file in arm["runs_of"]
+             if (Path(root) / WORKFLOWS / file).is_file()]
+    if not files:
+        return f"{head} skipped: no runs_of workflow in this repository"
+    repo = (env.get("REPO") or "").strip()
+    if not repo:
+        return f"{head} not armed: REPO names no repository"
+    app = env.get("GH_TOKEN") or ""
+    try:
+        value = _variable(gh, name, repo, app)
+        if value == ON_VALUE:
+            return f"{head} already on — nothing to arm"
+        if value is not None and value not in ARMABLE:
+            return (f"{head} not armed: it reads {value!r}, a person's hard off "
+                    "— only unset, empty or shadow is armable")
+        reason = parse_reason(_variable(gh, companion(name), repo, app))
+        if reason and reason.cards:
+            try:
+                states = read_states(reason.cards, gql=gql)
+            except Exception as exc:  # noqa: BLE001 — a held read arms nothing
+                return f"{head} not armed: the companion's cards could not be read ({_why(exc)})"
+            waiting = [card for card in reason.cards
+                       if states.get(card) not in prose_blockers.TERMINAL]
+            if waiting:
+                named = ", ".join(f"{card} {states.get(card) or UNREAD}" for card in waiting)
+                return f"{head} not armed: {companion(name)} names cards not terminal: {named}"
+        import operator_do  # noqa: PLC0415 — the import stays off the pure path
+
+        held = operator_do.grants([repo]).get(repo)
+        level = (held if isinstance(held, str)
+                 else (held or {}).get(GRANT) or operator_do.NO_LEVEL)
+        if level != GRANT_LEVEL:
+            return f"{head} not armed: the bureau App holds {GRANT}={level}, needs {GRANT_LEVEL}"
+        counted = count_clean(name, arm["clean_runs"], files, repo, gh=gh,
+                              token=env.get("GH_RUNS_TOKEN") or "")
+    except NotArmed as stop:
+        return f"{head} not armed: {stop}"
+    clean_runs = arm["clean_runs"]
+    if len(counted) < clean_runs:
+        return f"{head} {len(counted)} of {clean_runs} clean shadow runs"
+    said = (f"{name} in {slug} after {len(counted)} clean shadow runs — runs "
+            + ", ".join(str(ident) for ident in counted))
+    if not live:
+        return f"{ARM_PREFIX} would arm {said}"
+    done = gh(["variable", "set", name, "--body", ON_VALUE, "-R", repo], app)
+    if done.returncode != 0:
+        return f"{head} not armed: the write of {name} failed ({_first_error(done)})"
+    return f"{ARM_PREFIX} armed {said}"
+
+
+def _arm_pass(env: Mapping | None, gql, *, root, gh=None, dry: bool = False,
+              catalog: dict | None = None) -> int:
+    """One line per row with an `arm` block; exits 0 whatever happened."""
+    env = os.environ if env is None else env
+    live = not dry and env.get("GITHUB_ACTIONS") == "true"
+    try:
+        doc = catalog if catalog is not None else load()
+    except (OSError, ValueError) as exc:
+        print(f"{ARM_PREFIX} nothing armed — the catalog was refused: {_why(exc)}", flush=True)
+        return 0
+    if gql is None:
+        import linear_ops  # noqa: PLC0415 — the import stays off the pure path
+
+        gql = linear_ops.gql
+    for row in doc.get("switches") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("arm"), dict):
+            continue
+        try:
+            line = arm_switch(row, env, root=root, gh=gh or _gh, gql=gql, live=live)
+        except Exception as exc:  # noqa: BLE001 — one switch never costs another
+            line = (f"{ARM_PREFIX} {row.get('name')} in {_slug(env) or 'this repository'} "
+                    f"— not armed: {_why(exc)}")
+        print(line, flush=True)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # CLI                                                                          #
 # --------------------------------------------------------------------------- #
 
 
 def main(argv=None, *, env: Mapping | None = None, gql=None, now=None,
-         linear=None, notices=None) -> int:
+         linear=None, notices=None, gh=None, catalog: dict | None = None) -> int:
     """No command: the sweep's read, and its receipt phase (`--dry-run` writes
-    nothing). `check`: the catalog against the tree."""
+    nothing). `arm`: the arm (DRE-9720). `check`: the catalog against the tree."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
     sub = parser.add_subparsers(dest="command")
     p_check = sub.add_parser("check")
     p_check.add_argument("--root", default=ROOT)
+    p_arm = sub.add_parser("arm")
+    p_arm.add_argument("--root", default=None,
+                       help="the caller's checkout (default: the working directory)")
+    p_arm.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.command is None:
         return _read_pass(env, gql, now, linear=linear, dry=args.dry_run,
-                          notices=notices)
+                          notices=notices, catalog=catalog)
+    if args.command == "arm":
+        return _arm_pass(env, gql, root=args.root or os.getcwd(), gh=gh,
+                         dry=args.dry_run, catalog=catalog)
 
-    doc = load(os.path.join(args.root, CATALOG))
+    doc = _raw(os.path.join(args.root, CATALOG))
     found = problems(doc, root=args.root)
     for problem in found:
         print(f"  [FAIL] {problem}")
