@@ -51,6 +51,13 @@
       "reader": ".github/workflows/proof-task.yml",
       "step": "Install the name guard",
       "means": "Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster, instead of printing what they would refuse. reconcile.yml's Dispatch proof runs step reads it too (DRE-9603): the body of a finished run's record pull request it opens goes through the name redaction seam."
+    },
+    {
+      "name": "MACHINE_STEPS_LIVE",
+      "reader": ".github/workflows/machine-steps.yml",
+      "step": "Decide dry run",
+      "means": "The Machine Steps run, after every merge to main and once an hour, applies each merged rows file under .github/bureau/machine-steps/ whose card carries no receipt yet: it runs the rows' commands and posts the receipt on the card, instead of printing the would-run lines and the shadow-run line the sweep's arm job counts (DRE-9722). No model is in the run.",
+      "arm": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}
     }
   ]
 }
