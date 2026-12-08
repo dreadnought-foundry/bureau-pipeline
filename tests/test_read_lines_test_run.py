@@ -123,7 +123,7 @@ def test_the_path_is_compared_as_a_string(session, monkeypatch):
     """The same file spelled another way is another path: no mark."""
     lines_file = session / "agent-read-lines.log"
     monkeypatch.setenv(bureau_read.LINES_FILE_ENV, str(lines_file))
-    monkeypatch.setenv(TEST_RUN_ENV, str(session / "." / "agent-read-lines.log"))
+    monkeypatch.setenv(TEST_RUN_ENV, f"{session}/./agent-read-lines.log")
     bureau_read._say(FALLBACK)
     assert lines_file.read_text().splitlines() == [FALLBACK]
 
