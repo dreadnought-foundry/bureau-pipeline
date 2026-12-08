@@ -767,6 +767,44 @@ def test_a_declaration_that_fails_its_checks_prints_no_edge_line(gh_stub, tmp_pa
     assert _tagged(err, planning_census.EDGE_TAG) == []
 
 
+def test_an_edge_card_with_an_unreadable_receipt_prints_unknown_costs(gh_stub, declared, monkeypatch, capsys):
+    # DRE-10011: one readable receipt ($0.50 + $0.20) and one whose numbers cannot be read. DRE-10012: one
+    # readable receipt and one carrying `unread=1`. Neither is a planned epic; both name the declared model.
+    # Summed as read, each would show $0.50 + $0.20 and understate its spend, so both print `?`.
+    unreadable = _c("DRE-10011", f"💵 planner-cost: epic=DRE-10011 run=94 attempt=1 planner_models={FABLE} "
+                                 f"planner_answered={FABLE} planner_input_tokens=10 planner_output_tokens=2 "
+                                 f"planner_cost_usd=n/a critics_cost_usd=n/a unread=0")
+    comments = [*BY_ARM_COMMENTS,
+                _cost("DRE-10011", models=FABLE, answered=FABLE, planner=0.5, critics=0.2, run="93"),
+                unreadable,
+                _cost("DRE-10012", models=FABLE, answered=FABLE, planner=0.5, critics=0.2, run="95"),
+                _cost("DRE-10012", models=FABLE, answered=FABLE, planner=0.4, critics=0.1, unread=1, run="96")]
+    _linear(monkeypatch, comments, [])
+    _, lines, err = _by_arm(capsys)
+    assert _tagged(err, planning_census.EDGE_TAG) == [
+        *BY_ARM_EDGE,
+        f"planner-sweep-edge: epic=DRE-10011 receipts=2 planner_models={FABLE} planner_cost_usd=? critics_cost_usd=?",
+        f"planner-sweep-edge: epic=DRE-10012 receipts=2 planner_models={FABLE} planner_cost_usd=? critics_cost_usd=?",
+    ]
+    # The note names the unread receipt, but claims `uncosted` only of a planned epic.
+    assert "planning_census: a cost receipt on DRE-10011 could not be read" in err
+    assert not [line for line in err if "DRE-10011 is uncosted" in line]
+    assert lines[1:] == BY_ARM_EXPECTED
+
+
+def test_an_unreadable_receipt_on_a_planned_epic_is_noted_as_uncosted(gh_stub, undeclared, monkeypatch, capsys):
+    comments = _small([
+        _sweep("DRE-14101", "medium", FABLE),
+        _c("DRE-14101", f"💵 planner-cost: epic=DRE-14101 run=1 attempt=1 planner_models={FABLE} "
+                        f"planner_answered={FABLE} planner_input_tokens=10 planner_output_tokens=2 "
+                        f"planner_cost_usd=n/a critics_cost_usd=0.1000 unread=0"),
+    ])
+    _linear(monkeypatch, comments, [])
+    _, lines, err = _by_arm(capsys)
+    assert "planning_census: a cost receipt on DRE-14101 could not be read — DRE-14101 is uncosted" in err
+    assert " · costed epics 0 · uncosted epics 1 · " in lines[1]
+
+
 def _small(comments: list[dict]) -> list[dict]:
     """Cycle lines for every epic the comments are on, then the comments."""
     epics = sorted({c["issue"]["identifier"] for c in comments})
