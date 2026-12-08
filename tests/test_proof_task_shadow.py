@@ -926,6 +926,10 @@ class ShadowPushTest(unittest.TestCase):
         "steps.worker.outputs.token": "ghs_worker",
         # The name guard's switch (DRE-8168), off as the repository holds it.
         "vars.NAME_GUARD_LIVE": "",
+        # The keys the step reads the roster with (DRE-9802).
+        "vars.LINEAR_AGENT_BUCKET": "",
+        "secrets.LINEAR_API_KEY": "lin_api_synth",
+        "secrets.LINEAR_PLANNER_KEY": "lin_api_synth_planner",
     })
 
     def _push(self, record: str | None):
