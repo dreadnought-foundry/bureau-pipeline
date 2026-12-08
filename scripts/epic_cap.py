@@ -688,7 +688,15 @@ def _paged(query: str) -> tuple[list, int]:
 
     The count is measured, not derived from the node count: `gql_paged` stops
     on `hasNextPage`, and a page count computed from the rows would be a claim
-    about Linear's paging rather than a record of it."""
+    about Linear's paging rather than a record of it.
+
+    An unreadable teams setting is the cap's own config defect, raised as
+    `EpicCapError` before any request: `decide` exits 2 on it and the sweep's
+    two epic phases skip with their named notice, as for `config/epic-cap.json`."""
+    try:
+        teams = linear_teams.team_keys()
+    except linear_teams.LinearTeamsError as e:
+        raise EpicCapError(str(e)) from e
     real = linear_ops.gql
     made = [0]
 
@@ -698,7 +706,7 @@ def _paged(query: str) -> tuple[list, int]:
 
     linear_ops.gql = counted
     try:
-        nodes = linear_ops.gql_paged(query, {"teams": linear_teams.team_keys()})
+        nodes = linear_ops.gql_paged(query, {"teams": teams})
     finally:
         linear_ops.gql = real
     return nodes, made[0]
@@ -847,7 +855,8 @@ def _unreadable(e: BaseException) -> str | None:
 
 def _cmd_decide(args) -> int:
     identifier = args.epic
-    load()  # exit 2 before any Linear read when the cap is unreadable
+    load()  # exit 2 before any Linear read when the cap is unreadable (and `_paged`
+    # does the same for an unreadable teams setting)
     try:
         fleet = fleet_state()
         epic = read_epic(identifier)
