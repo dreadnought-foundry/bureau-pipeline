@@ -273,8 +273,9 @@ class TestTheRepositoryPasses:
                                  REVIEW_TOO_LARGE}
         # The cause park writes no lane since DRE-6837, so it has no record.
         # The Triage repair's question is the eighth caller of the escalation
-        # (DRE-7178), and the operator agent's apply the ninth (DRE-8746).
-        counts = {ESCALATE: 9, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
+        # (DRE-7178). The operator agent's apply was the ninth (DRE-8746) until
+        # DRE-9730 removed it with the model path.
+        counts = {ESCALATE: 8, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
                   BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1,
                   REVIEW_TOO_LARGE: 1}
         for (module, function), callers in declared.items():
