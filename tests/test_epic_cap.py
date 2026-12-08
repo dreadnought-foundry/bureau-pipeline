@@ -624,7 +624,8 @@ def test_the_in_motion_query_asks_for_its_page_and_its_fields():
     q = _norm(epic_cap.IN_MOTION_QUERY)
     assert f"issues(first: {epic_cap.IN_MOTION_PAGE}, after: $after," in q
     assert 'state: {name: {eq: "In Progress"}}' in q
-    assert 'team: {key: {eq: "DRE"}}' in q
+    # Every team `config/linear-teams.json` names, sent as `$teams` (DRE-7162).
+    assert "team: {key: {in: $teams}}" in q
     for field in ("identifier title priority createdAt state { name }",
                   "children(first: 100) { nodes { identifier title state { name } "
                   "labels(first: 10) { nodes { name } pageInfo { hasNextPage } } "
