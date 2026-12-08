@@ -28,9 +28,14 @@ pins:
   job;
 * `config/effort-sweep.json`, loaded through `effort_sweep.load()` (so through
   `effort_sweep.SWEEP_PATH`), passes its checks, names exactly the four
-  cohorts, spans 21 days inclusive and opens no earlier than 2026-12-22 — the
-  day after DRE-9774's early-stop count closes its window;
-* `docs/effort-sweep.md` says what the sweep is and how it ends.
+  cohorts, spans at most 21 days inclusive and, while `until` is on or after
+  2026-12-22, opens no earlier than that day — the day after DRE-9774's
+  early-stop count closes its window. The window as declared (2026-12-22 to
+  2027-01-11) spans exactly 21 days. "At most", not "exactly", because the
+  documented early stop is one line in that file, and every stop it allows
+  passes these checks (`EarlyStopTest`);
+* `docs/effort-sweep.md` says what the sweep is and how it ends, names the
+  window as declared, and says an early stop changes only the declaration.
 
 Run: python3 -m pytest tests/test_effort_sweep_wiring.py -v
 """
@@ -339,6 +344,42 @@ class RunBlockTest(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 EARLIEST_FROM = date(2026, 12, 22)  # the day after DRE-9774's count closes
+# The window as declared (DRE-9758). The live file may end earlier: an early
+# stop shortens it in config/effort-sweep.json alone (docs/effort-sweep.md).
+DECLARED_FROM = date(2026, 12, 22)
+DECLARED_UNTIL = date(2027, 1, 11)
+MAX_SPAN = timedelta(days=20)  # 21 days, both ends inclusive
+
+
+def window_errors(doc) -> list[str]:
+    """Every way a declaration's window breaks the sweep's rules, one line
+    each: it spans more than 21 days inclusive, `effort_sweep.in_window`
+    disagrees with its dates, or it opens before EARLIEST_FROM while it is
+    still open on or after that day. A window that closed before
+    EARLIEST_FROM swept no run DRE-9774's count reads that the stop did not
+    already end, so it may open earlier (the early stop's "set `from` to
+    yesterday too")."""
+    start = date.fromisoformat(doc["from"])
+    end = date.fromisoformat(doc["until"])
+    errors = []
+    if end - start > MAX_SPAN:
+        errors.append(f"spans {(end - start).days + 1} days, more than 21")
+    days = [d for d in (start + timedelta(n) for n in range(-1, (end - start).days + 2))
+            if effort_sweep.in_window(doc, d)]
+    if (len(days), days[:1], days[-1:]) != ((end - start).days + 1, [start], [end]):
+        errors.append(f"in_window disagrees with {start}..{end}: {days}")
+    if end >= EARLIEST_FROM and start < EARLIEST_FROM:
+        errors.append(f"opens {start}, before {EARLIEST_FROM}, while open until {end}")
+    return errors
+
+
+def early_stop(doc, yesterday: date) -> dict:
+    """The declaration after docs/effort-sweep.md's early stop: `until` set to
+    yesterday, and `from` too when yesterday is before it."""
+    stopped = dict(doc, until=yesterday.isoformat())
+    if yesterday < date.fromisoformat(doc["from"]):
+        stopped["from"] = yesterday.isoformat()
+    return stopped
 
 
 class DeclarationTest(unittest.TestCase):
@@ -358,22 +399,64 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual("medium", self.doc["level"])
         self.assertEqual(["workhorse", "proof", "medic", "verifier"], self.doc["cohorts"])
 
-    def test_it_spans_21_days_both_ends_inclusive(self):
-        start = date.fromisoformat(self.doc["from"])
-        end = date.fromisoformat(self.doc["until"])
-        self.assertEqual(timedelta(days=20), end - start)
-        days = [d for d in (start + timedelta(n) for n in range(-1, 23))
-                if effort_sweep.in_window(self.doc, d)]
-        self.assertEqual(21, len(days))
-        self.assertEqual((start, end), (days[0], days[-1]))
+    def test_its_window_keeps_the_rules(self):
+        self.assertEqual([], window_errors(self.doc))
 
-    def test_it_never_opens_before_the_early_stop_count_closes(self):
-        self.assertGreaterEqual(date.fromisoformat(self.doc["from"]), EARLIEST_FROM)
+    def test_the_declared_window_spans_21_days_from_the_22nd(self):
+        declared = dict(self.doc, **{"from": DECLARED_FROM.isoformat(),
+                                     "until": DECLARED_UNTIL.isoformat()})
+        self.assertEqual(MAX_SPAN, DECLARED_UNTIL - DECLARED_FROM)
+        self.assertEqual(EARLIEST_FROM, DECLARED_FROM)
+        self.assertEqual([], window_errors(declared))
+        # The live file is the declared window, or an early stop of it.
+        until = date.fromisoformat(self.doc["until"])
+        self.assertLessEqual(until, DECLARED_UNTIL)
+        if until < DECLARED_UNTIL:
+            self.assertEqual(early_stop(declared, until), self.doc)
+        else:
+            self.assertEqual(declared, self.doc)
+
+    def test_window_errors_bites(self):
+        too_long = dict(self.doc, **{"from": "2026-12-22", "until": "2027-01-12"})
+        too_early = dict(self.doc, **{"from": "2026-12-21", "until": "2027-01-10"})
+        self.assertEqual(1, len(window_errors(too_long)), window_errors(too_long))
+        self.assertEqual(1, len(window_errors(too_early)), window_errors(too_early))
 
     def test_no_held_role_is_a_cohort(self):
         for name in self.doc["cohorts"]:
             self.assertNotIn(name, effort_sweep.COHORT_ROLES_REFUSED)
             self.assertNotIn(name, effort_sweep.COHORT_GROUPS_REFUSED)
+
+
+class EarlyStopTest(unittest.TestCase):
+    """docs/effort-sweep.md's early stop is one line in config/effort-sweep.json,
+    and every stop it allows — before the window opens, on its first day, part
+    way, on its last day — passes DeclarationTest's checks and the doc's."""
+
+    YESTERDAYS = (date(2026, 12, 10), date(2026, 12, 20), date(2026, 12, 21),
+                  date(2026, 12, 22), date(2026, 12, 28), date(2027, 1, 10))
+
+    def setUp(self):
+        # Stops are taken from the window as declared, not the live file, so
+        # this holds after a real stop has shortened config/effort-sweep.json.
+        self.doc = dict(effort_sweep.load(), **{"from": DECLARED_FROM.isoformat(),
+                                                "until": DECLARED_UNTIL.isoformat()})
+        self.text = SWEEP_DOC.read_text(encoding="utf-8")
+
+    def test_the_declaration_is_one_line(self):
+        self.assertEqual(1, len(SWEEP_JSON.read_text(encoding="utf-8").splitlines()))
+
+    def test_every_documented_stop_passes(self):
+        for yesterday in self.YESTERDAYS:
+            stopped = early_stop(self.doc, yesterday)
+            with self.subTest(yesterday=yesterday.isoformat(), stopped=stopped):
+                self.assertEqual([], effort_sweep.declaration_errors(stopped))
+                self.assertEqual([], window_errors(stopped))
+                self.assertEqual(["level", "cohorts", "from", "until"], list(stopped))
+                self.assertFalse(effort_sweep.in_window(stopped, yesterday + timedelta(1)))
+                # DocTest reads the declared window, not the live one.
+                self.assertIn(DECLARED_FROM.isoformat(), self.text)
+                self.assertIn(DECLARED_UNTIL.isoformat(), self.text)
 
 
 # --------------------------------------------------------------------------- #
@@ -387,8 +470,8 @@ class DocTest(unittest.TestCase):
         self.doc = json.loads(SWEEP_JSON.read_text(encoding="utf-8"))
 
     def test_it_names_the_window_and_counts_from_from(self):
-        self.assertIn(self.doc["from"], self.text)
-        self.assertIn(self.doc["until"], self.text)
+        self.assertIn(DECLARED_FROM.isoformat(), self.text)
+        self.assertIn(DECLARED_UNTIL.isoformat(), self.text)
         self.assertIn("21 days", self.flat)
         self.assertIn("three days", self.flat)
 
@@ -405,6 +488,10 @@ class DocTest(unittest.TestCase):
         for word in ("window=closed", "`until`", "yesterday", "census", "late",
                      "`stable`"):
             self.assertIn(word, self.flat)
+
+    def test_it_says_an_early_stop_changes_only_the_declaration(self):
+        self.assertIn("changes only `config/effort-sweep.json`", self.flat)
+        self.assertIn("at most 21 days", self.flat)
 
 
 if __name__ == "__main__":
