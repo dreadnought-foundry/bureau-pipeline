@@ -59,6 +59,9 @@ CARD = "DRE-9001"
 SECOND = "DRE-9002"
 
 RECORD_OUTCOME = "When the step has run, Record the outcome in the console."
+#: The applier's own switch, read off its config so renaming it cannot drop
+#: the guard that refuses a rows file naming it (the critic's finding 1).
+SWITCH = json.loads((ROOT / "config" / "machine-steps.json").read_text(encoding="utf-8"))["switch"]
 TEXT = ("Set `SOME_FLAG`, `OTHER_FLAG` and `THIRD_FLAG` on "
         "dreadnought-foundry/bureau-pipeline and dreadnought-foundry/agent-bureau-demo.")
 
@@ -119,6 +122,8 @@ class Board:
         self.state_moves: list = []
         self.url_reads: list = []
         self.clock = _now() - timedelta(hours=1)
+        #: `body -> problem | None`: what Linear answers a comment; None lands it.
+        self.refuse_comment = None
 
     def add(self, card=CARD, *, title="bureau-pipeline: set the flags", description=TEXT,
             state="In Progress", labels=("repo:bureau-pipeline", "no-code"), history=()):
@@ -162,6 +167,9 @@ class Board:
     # -- the writes ---------------------------------------------------------
 
     def cmd_comment(self, ident, body, *flags):
+        problem = self.refuse_comment(body) if self.refuse_comment else None
+        if problem:
+            return problem
         self.posted.append((ident, body))
         self.say(ident, body)
         return None
@@ -303,7 +311,15 @@ def _round(root: Path, *, dry_run=False) -> int:
 
 
 def _receipts(board: Board, card: str) -> list:
-    return [b for c, b in board.posted if c == card and b.startswith("🧾 machine-step:")]
+    """The card's machine-step comments, the claims that stand before each
+    file's commands left out."""
+    return [b for c, b in board.posted if c == card and b.startswith("🧾 machine-step:")
+            and not b.splitlines()[0].endswith(" — claimed")]
+
+
+def _claims(board: Board, card: str) -> list:
+    return [b for c, b in board.posted if c == card and b.startswith("🧾 machine-step:")
+            and b.splitlines()[0].endswith(" — claimed")]
 
 
 def _body(receipt: str) -> list:
@@ -354,6 +370,13 @@ def test_check_without_root_reads_the_pipeline_checkouts_own_directory(capsys):
      "op 1: 'secret-set' is not an op in config/operator-do.json"),
     ("DRE-9001-switch.json", _plan(ops=[_op(name="OPERATOR_AGENT_DO_LIVE")]),
      "op 1: `OPERATOR_AGENT_DO_LIVE` is the agent's own switch"),
+    # The applier's own switch, read off config/machine-steps.json: a rows
+    # file must not turn the applier off (the critic's finding 1).
+    ("DRE-9001-own-switch.json", _plan(ops=[_op(op="variable-delete", name=SWITCH)]),
+     f"op 1: `{SWITCH}` is the rows applier's own switch"),
+    ("DRE-9001-own-switch-lower.json", _plan(ops=[_op(name="OTHER_FLAG"),
+                                                  _op(name=SWITCH.lower(), value="off")]),
+     f"op 2: `{SWITCH}` is the rows applier's own switch"),
     ("DRE-9001-continues.json", _plan(continues={"after": "tomorrow"}),
      "continues is neither null nor {after: YYYY-MM-DDTHH:MMZ, remains}"),
     ("DRE-9001-Bad Name.json", _plan(), "is not named DRE-<n>-<slug>.json"),
@@ -395,6 +418,23 @@ def test_check_fails_a_bad_rows_file_naming_it_and_its_reason(tmp_path, capsys, 
     assert lines, out
     assert any(reason in line for line in lines), out
     assert f"{DIR}/DRE-9003-good.json" not in out
+
+
+def test_a_rows_file_naming_the_appliers_own_switch_runs_nothing(world, capsys):
+    """Offline check, pending and apply all read the same refusal: the file
+    that would delete the applier's switch never reaches a command."""
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-off.json", _plan(ops=[_op(op="variable-delete", name=SWITCH)]))
+    board.add(CARD, description=f"Delete `{SWITCH}` on {BP}.")
+    code, data = _pending(root)
+    assert code == 1 and data is None
+    (root / "pending.json").write_text(json.dumps(
+        {"files": [{"path": path, "card": CARD, "added_at": ADDED}], "closes": [],
+         "repos": [BP], "repo_names": "bureau-pipeline"}), encoding="utf-8")
+    assert _apply(root) == 1
+    out = capsys.readouterr().out
+    assert f"{path}: op 1: `{SWITCH}` is the rows applier's own switch" in out
+    assert shell.ran == [] and board.posted == []
 
 
 def test_check_refuses_a_file_whose_plan_repos_raises(tmp_path, capsys):
@@ -738,6 +778,151 @@ def test_a_card_that_gained_its_receipt_after_pending_runs_and_posts_nothing(wor
     assert _apply(root) == 0
     assert shell.ran == [] and len(board.posted) == before
     assert f"machine-step: {CARD} already applied — {path}" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# the claim — nothing runs twice (the critic's findings 2 and 3)               #
+# --------------------------------------------------------------------------- #
+
+
+CLAIM_LEFT = "ran, outcome unknown — left for the operator; nothing runs it again"
+
+
+def _refuse_receipts(body):
+    """Linear takes a claim and answers 500 to everything else."""
+    return None if body.splitlines()[0].endswith(" — claimed") else "Linear answered 500"
+
+
+def test_a_claim_stands_on_the_card_before_the_first_command_runs(world):
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    claims_when_run = []
+    real = shell.one
+
+    def one(argv, env):
+        claims_when_run.append(len(_claims(board, CARD)))
+        return real(argv, env)
+
+    with patch.object(operator_do, "_one", side_effect=one):
+        assert _round(root) == 0
+    assert claims_when_run == [1, 1]
+    (claim,) = _claims(board, CARD)
+    body = _body(claim)
+    assert body[0] == f"🧾 machine-step: {path} @ {SHA} — claimed"
+    assert body[1] == "step: set the repository variable SOME_FLAG"
+    assert body[2].startswith("claimed: ")
+    (receipt,) = _receipts(board, CARD)
+    assert board.posted.index((CARD, claim)) < board.posted.index((CARD, receipt))
+    assert "machine-step" in claim.rstrip().splitlines()[-1]
+
+
+def test_a_receipt_linear_does_not_take_stops_the_run_and_the_next_runs_nothing(world, capsys):
+    """The documented interruption: exit 1, the refusal line, the commands
+    ran, no receipt — and, because the claim stands, the next run runs none
+    of them again."""
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    board.refuse_comment = _refuse_receipts
+    assert _round(root) == 1
+    out = capsys.readouterr().out
+    assert (f"machine-step: run refused — the comment on {CARD} did not land "
+            "(Linear answered 500)") in out.splitlines()
+    assert len(shell.ran) == 2
+    assert _receipts(board, CARD) == []
+    assert len(_claims(board, CARD)) == 1
+
+    board.refuse_comment = None
+    code, data = _pending(root)
+    assert code == 0
+    assert data["files"] == []
+    assert data["claimed"] == [{"path": path, "card": CARD}]
+    assert f"machine-step: {CARD} claimed, no receipt — {path}: {CLAIM_LEFT}" \
+        in capsys.readouterr().out.splitlines()
+    assert _apply(root) == 0
+    assert len(shell.ran) == 2
+    assert _receipts(board, CARD) == []
+
+
+def test_a_claim_linear_does_not_take_runs_nothing_and_the_next_run_applies_the_file(world, capsys):
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    board.refuse_comment = lambda body: "Linear answered 500"
+    assert _round(root) == 1
+    assert shell.ran == [] and board.posted == []
+    assert (f"machine-step: run refused — the comment on {CARD} did not land "
+            "(Linear answered 500)") in capsys.readouterr().out.splitlines()
+
+    board.refuse_comment = None
+    code, data = _pending(root)
+    assert code == 0 and [f["path"] for f in data["files"]] == [path]
+    assert data["claimed"] == []
+    assert _apply(root) == 0
+    assert len(shell.ran) == 1 and len(_receipts(board, CARD)) == 1
+
+
+def test_a_run_that_dies_between_two_commands_runs_neither_again(world):
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flags.json", _plan(ops=[_op(), _op(name="OTHER_FLAG")]))
+    board.add(CARD)
+    real = shell.one
+
+    def dies_second(argv, env):
+        if "OTHER_FLAG" in argv:
+            raise KeyboardInterrupt  # the runner lost, mid-plan
+        return real(argv, env)
+
+    with patch.object(operator_do, "_one", side_effect=dies_second), \
+            pytest.raises(KeyboardInterrupt):
+        _round(root)
+    assert len(shell.ran) == 1
+    code, data = _pending(root)
+    assert code == 0
+    assert data["files"] == [] and data["claimed"] == [{"path": path, "card": CARD}]
+    assert _apply(root) == 0
+    assert len(shell.ran) == 1 and _receipts(board, CARD) == []
+
+
+def test_a_claim_that_appeared_after_pending_runs_nothing(world, capsys):
+    root, board, shell, _console = world
+    path = _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    code, _data = _pending(root)
+    assert code == 0
+    board.say(CARD, f"🧾 machine-step: {path} @ {SHA} — claimed\nstep: x")
+    before = len(board.posted)
+    assert _apply(root) == 0
+    assert shell.ran == [] and len(board.posted) == before
+    assert f"machine-step: {CARD} claimed, no receipt — {path}: {CLAIM_LEFT}" \
+        in capsys.readouterr().out.splitlines()
+
+
+def test_a_person_s_claim_shaped_comment_holds_nothing(world):
+    root, board, _shell, _console = world
+    path = _write(root, "DRE-9001-set-flag.json", _plan())
+    board.add(CARD)
+    board.say(CARD, f"🧾 machine-step: {path} @ {SHA} — claimed\nstep: x", user=PERSON)
+    _code, data = _pending(root)
+    assert [f["path"] for f in data["files"]] == [path] and data["claimed"] == []
+
+
+def test_a_claimed_file_with_no_receipt_leaves_its_sibling_not_done_and_no_close(world):
+    root, board, _shell, console = world
+    first = _write(root, "DRE-9001-a-first.json", _plan())
+    second = _write(root, "DRE-9001-b-second.json", _plan(ops=[_op(name="OTHER_FLAG")]))
+    board.add(CARD, description=f"{TEXT}\n\n{RECORD_OUTCOME}")
+    board.say(CARD, f"🧾 machine-step: {first} @ {SHA} — claimed\nstep: x")
+    code, data = _pending(root)
+    assert code == 0
+    assert [f["path"] for f in data["files"]] == [second]
+    assert _apply(root) == 0
+    (receipt,) = _receipts(board, CARD)
+    assert _body(receipt)[0].startswith(f"🧾 machine-step: {second} @")
+    assert re.fullmatch(rf"continues: after {_NOW_STAMP} — not done: {re.escape(first)} "
+                        r"\(claimed\)", _body(receipt)[-1])
+    assert console.calls == []
 
 
 # --------------------------------------------------------------------------- #
