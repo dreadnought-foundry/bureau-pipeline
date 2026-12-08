@@ -19031,7 +19031,7 @@ class MergeScope(NamedTuple):
 
 
 def _door_dependents(merged: str) -> dict | None:
-    """The merged card, rebuilt from the read door in `merge_sweep_gate.QUERY`'s
+    """The merged card, rebuilt from the read door in `merge_sweep_gate.rebuild`'s
     shape — or None (mode off, door unavailable, or unknown: Linear answers).
     Raises BoardHeld on `linear-hold` in `on`: no Linear fallback (item 34).
 
@@ -19050,7 +19050,7 @@ def _door_dependents(merged: str) -> dict | None:
 
 def _linear_merged_card(merged: str) -> dict | None:
     """The merged card from the read door's Linear copies, rebuilt in
-    `merge_sweep_gate.QUERY`'s shape the way `merge_sweep_gate.door_card`
+    `merge_sweep_gate.rebuild`'s shape the way `merge_sweep_gate.door_card`
     rebuilds the door's answer (DRE-9308) — or None when Linear returns no
     such card.
 
@@ -19084,7 +19084,7 @@ def merged_card_scope() -> MergeScope | None:
 
     The card is the read door's first in `on` (`_door_dependents`); an
     UNKNOWN, and `off` and `shadow`, read it from the door's Linear copies
-    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.QUERY`'s shape.
+    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.rebuild`'s shape.
     The relation is read by `merge_sweep_gate.dependents` — one reading of
     which side of a `blocks` relation is the dependent, because getting it
     backwards here would make every merge promote nothing, silently and
