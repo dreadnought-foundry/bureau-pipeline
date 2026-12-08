@@ -155,13 +155,20 @@ tabs. A card's text reaches a job log in two places, and neither is read:
 * **The Claude Code action's prompt echo.** The action prints its whole prompt, the card's text
   inside it, as `Context prompt: …`, with a timestamp on every line and the text at column 0. So in
   each job every line from a `Context prompt:` line up to the action's
-  `Running Claude with prompt from file:` line is skipped, or up to the runner's next `##[` line
-  when the action failed before handing the prompt over. Nothing the run printed is lost: the
+  `Running Claude with prompt from file:` line is skipped. Nothing the run printed is lost: the
   sweep line is printed by the earlier `Select model` step, and the action's records come after
-  that line.
+  that line. When the action failed before handing the prompt over, that line never comes, and the
+  rest of the job is skipped: its records go unread and the run is counted as `cost unknown`. A
+  runner `##[` line does not end the skip, because a card quoting a failing run carries one too.
+* **And the card-text fence, inside that echo or anywhere else.** Every line between `===== BEGIN UNTRUSTED CARD TEXT =====` and
+  `===== END UNTRUSTED CARD TEXT =====` is skipped, wherever in a job the two appear, and a fence
+  left open is skipped to the end of its job. A card cannot print either line bare:
+  `scripts/sanitize_untrusted.py` prefixes `[defanged] ` to any card line naming them. So no quote
+  inside the fence, a quoted `Running Claude with prompt from file:` line included, ends a skip.
 
-The one quote that could still be read is a card that itself quotes the action's
-`Running Claude with prompt from file:` line at column 0: it would end the skip early.
+What could still be read is card text a workflow puts into a prompt outside that fence, which the
+untrusted-content standard forbids: a `Running Claude with prompt from file:` line quoted there
+would end the prompt-echo skip early.
 
 * **The sweep line**, `effort-sweep: card=<DRE-N> cohort=<…> arm=<…> level=<…> model=<…>
   window=<open|closed>`, matched whole. The prefix is imported as `effort_sweep.SWEEP_TAG`.

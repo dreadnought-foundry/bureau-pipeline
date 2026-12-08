@@ -51,12 +51,19 @@ continuation lines carrying no timestamp, and only a line carrying its
 timestamp is read. The Claude Code action prints its whole prompt, the card's
 text inside it, as `Context prompt: …` with a timestamp on every line and the
 text at column 0; so in each job every line from a `Context prompt:` line up to
-the action's `Running Claude with prompt from file:` line, or the runner's next
-`##[` line when the action failed first, is skipped. The sweep line is printed
-by the earlier `Select model` step and the action's records after that line, so
-nothing the run printed is lost. A card that itself quotes the action's
-`Running Claude with prompt from file:` line at column 0 would end that skip
-early; no other quote can. Two kinds of line are read:
+the action's `Running Claude with prompt from file:` line is skipped. The sweep
+line is printed by the earlier `Select model` step and the action's records
+after that line, so nothing the run printed is lost. An echo that never reaches
+that line, because the action failed first, is skipped to the end of its job:
+the job's records go unread and the run is cost unknown, never a figure read
+from what might be card text. Independently, every line between a
+`FENCE_BEGIN` and a `FENCE_END` line is skipped wherever in a job it appears,
+and a fence left open is skipped to the end of its job. Card text cannot print
+either fence line bare (`sanitize_untrusted.py` defangs any line naming it), so
+no quote inside the fence ends either skip. The residual is card text a
+workflow interpolates OUTSIDE the fence, against the untrusted-content
+standard: a quoted `Running Claude with prompt from file:` line there would end
+the echo skip early. Two kinds of line are read:
   * the sweep line, `SWEEP_TAG` imported from `effort_sweep`, matched whole:
     card, cohort, arm, level, model and window;
   * the Claude Code action's own records, which it prints to the job log as
@@ -173,11 +180,19 @@ _INIT = re.compile(r'^  "subtype": "init",?$')
 _COST = re.compile(r'^  "total_cost_usd": (?P<cost>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?),?$')
 _CENT = Decimal("0.01")
 # The Claude Code action's echo of its whole prompt, card text included: it
-# starts at the action's `Context prompt:` line and ends at the line the action
-# prints when it hands the prompt to Claude, or at the runner's next `##[` line
-# when the action failed before that.
+# starts at the action's `Context prompt:` line and ends only at the line the
+# action prints when it hands the prompt to Claude. An echo that never hands
+# over runs to the end of its job, so the job's records go unread and its run
+# is cost unknown: a runner `##[` line would end it, but so would a card that
+# quotes one.
 PROMPT_ECHO = "Context prompt:"
-PROMPT_ECHO_ENDS = ("Running Claude with prompt from file:", "##[")
+PROMPT_ECHO_END = "Running Claude with prompt from file:"
+# The fence every workflow puts round card text (DRE-1989). Card text cannot
+# print either line bare: `sanitize_untrusted.py` prefixes `[defanged] ` to
+# any line naming them. So everything between the two, wherever in a job they
+# appear, is skipped, and a quote inside the fence ends nothing.
+FENCE_BEGIN = "===== BEGIN UNTRUSTED CARD TEXT ====="
+FENCE_END = "===== END UNTRUSTED CARD TEXT ====="
 
 
 class CensusError(Exception):
@@ -232,6 +247,7 @@ def read_log(text: str) -> LogReading:
     reading = LogReading()
     open_records: dict[str, list[str]] = {}
     in_prompt: set[str] = set()
+    in_fence: set[str] = set()
     for raw in text.splitlines():
         parts = raw.split("\t", 2)
         if len(parts) != 3 or SHADOW_JOB in parts[0]:
@@ -241,8 +257,15 @@ def read_log(text: str) -> LogReading:
         if not stamp:
             continue
         content = rest[stamp.end():].rstrip()
+        if job in in_fence:
+            if content == FENCE_END:
+                in_fence.discard(job)
+            continue
+        if content == FENCE_BEGIN:
+            in_fence.add(job)
+            continue
         if job in in_prompt:
-            if content.startswith(PROMPT_ECHO_ENDS):
+            if content.startswith(PROMPT_ECHO_END):
                 in_prompt.discard(job)
             continue
         if content.startswith(PROMPT_ECHO):
