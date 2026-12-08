@@ -35,14 +35,16 @@
       "file": ".github/workflows/nightly-watch.yml",
       "title": [
         "Nightly full CI run on main did not run — <owner>",
-        "Nightly watcher cannot read a repo's CI — <owner>"
+        "Nightly watcher cannot read a repo's CI — <owner>",
+        "A repo's sweep has stopped running — <owner/repo>"
       ],
       "disposition": "notice",
       "notice_key": [
         "nightly_watch:<owner>:did_not_run",
-        "nightly_watch:<owner>:cannot_read"
+        "nightly_watch:<owner>:cannot_read",
+        "nightly_watch:<roster-slug>:sweep_silent"
       ],
-      "reason": "repointed by this epic — the titles come from scripts/nightly_watch.py; closed by the writer when the nightly is seen, or the repo reads, again"
+      "reason": "repointed by this epic — the titles come from scripts/nightly_watch.py; closed by the writer when the nightly is seen, or the repo reads, again, and the sweep key (DRE-9866) when that repo's sweep is seen to run again"
     },
     {
       "id": "model-trial",

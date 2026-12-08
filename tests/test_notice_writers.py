@@ -190,13 +190,19 @@ def test_the_groom_stall_is_no_longer_declared():
                    for r in declared().values())
 
 
-def test_the_nightly_watch_row_carries_both_of_its_keys():
-    """Two titles, two keys, one writer: the row names both."""
+def test_the_nightly_watch_row_carries_all_three_of_its_keys():
+    """Three titles, three keys, one writer: the row names each. The third
+    is the per-repository sweep alarm (DRE-9866)."""
     r = declared()["nightly-watch"]
-    assert len(r["title"]) == 2
+    assert r["title"] == [
+        "Nightly full CI run on main did not run — <owner>",
+        "Nightly watcher cannot read a repo's CI — <owner>",
+        "A repo's sweep has stopped running — <owner/repo>",
+    ]
     assert r["notice_key"] == [
         "nightly_watch:<owner>:did_not_run",
         "nightly_watch:<owner>:cannot_read",
+        "nightly_watch:<roster-slug>:sweep_silent",
     ]
 
 
