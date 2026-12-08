@@ -57,6 +57,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
 import door_reads  # noqa: E402 — the in-flight epics, off the door first (DRE-9313)
 import linear_ops  # noqa: E402
+import linear_teams  # noqa: E402 — the teams the closed-card read asks for (DRE-7162)
 
 # --------------------------------------------------------------------------- #
 # the shape of the pack                                                        #
@@ -472,9 +473,11 @@ def _row_line(name: str, row: dict) -> str:
 # inside its own try/except by `read_pack`, so ONE unreachable source degrades
 # to a named gap and never to a groomer that cannot run.
 
-CLOSED_QUERY = """query($since: DateTimeOrDuration!, $after: String) {
+#: Every team `config/linear-teams.json` names, sent as `$teams` by
+#: `read_closed_cards` at call time (DRE-7162).
+CLOSED_QUERY = """query($since: DateTimeOrDuration!, $after: String, $teams: [String!]!) {
   issues(first: 100, after: $after, filter: {
-    team: {key: {eq: "DRE"}},
+    team: {key: {in: $teams}},
     state: {type: {in: ["completed", "canceled"]}},
     updatedAt: {gt: $since}
   }) {
@@ -585,7 +588,8 @@ def read_initiatives(lops) -> list[dict]:
 
 
 def read_closed_cards(lops, *, now: str, days: int = CLOSED_CARD_DAYS) -> list[dict]:
-    return lops.gql_paged(CLOSED_QUERY, {"since": _since(now, days)})
+    return lops.gql_paged(CLOSED_QUERY, {"since": _since(now, days),
+                                         "teams": linear_teams.team_keys()})
 
 
 def fleet_owners() -> list[str]:
