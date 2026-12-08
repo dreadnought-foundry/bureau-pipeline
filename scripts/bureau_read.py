@@ -159,13 +159,22 @@ before, in one `read-fallback:` line with the first answer's reason:
 A `refused` line ends ` first="HTTP 401 <body>"`, the first 80 characters of
 the first 401's body (`ask_again`; `docs/stage2-read-door-linear-ops.md`).
 
-Every wait, served or fell back, `stale` or `older-than-needed`, counts
+A floor wait first spends its floor's lag (DRE-9824): the store reaches an
+instant 38 to 50 s after it on record (its `as_of` is never within 30 s of
+now), so for `FLOOR_LAG_SECONDS` (60 s) after the floor — this job's own
+write to the card, or the instant it was handed — the wait is not charged to
+the job's budget (`floor_lag_left`), and a read of a card the job just wrote
+leaves a later step's budget whole. The floor is never lowered: an answer
+before it is still never served.
+
+Every other wait, served or fell back, `stale` or `older-than-needed`, counts
 against one budget for the whole GitHub Actions job,
 `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90 s): a job runs a process per step, so
 the waits are recorded in `$RUNNER_TEMP/read-door-waits.jsonl`
 (`ASK_AGAIN_WAITS_FILE`), one line per wait written before it starts, which
 every step of the job shares and GitHub empties per job — kept in memory off
-a runner. Before each wait the client sums the record and waits at most what
+a runner. A line's `seconds` is the charged part alone; a floor wait's lag
+part is its `free`. Before each wait the client sums the record and waits at most what
 is left; with nothing left a second ask that would wait is not made — no
 wait, no `asked again` line, no count against `ASK_AGAIN_LIMIT` — and the
 read falls back at once. A record that cannot be read or written is named
@@ -377,7 +386,8 @@ PULL_REQUEST_REASON = "pull-request"
 #: wait at most the cap, until an answer reaches the floor or the job's
 #: budget is spent. One second ask per read however many times the door is
 #: asked, and at most `ASK_AGAIN_LIMIT` per process. Every wait, served or
-#: not, of every step of a GitHub Actions job counts against
+#: not, of every step of a GitHub Actions job — but a floor wait inside its
+#: floor's `FLOOR_LAG_SECONDS` (DRE-9824) — counts against
 #: `ASK_AGAIN_JOB_MAX_WAIT_SECONDS`, kept in `$RUNNER_TEMP/` +
 #: `ASK_AGAIN_WAITS_FILE` (one `{"seconds": n, ...}` line per wait, written
 #: before it starts; in the process's memory off a runner). 90 covers the
@@ -389,6 +399,16 @@ ASK_AGAIN_MAX_WAIT_SECONDS = 10
 ASK_AGAIN_LIMIT = 3
 ASK_AGAIN_JOB_MAX_WAIT_SECONDS = 90
 ASK_AGAIN_WAITS_FILE = "read-door-waits.jsonl"
+#: How long after an instant the store may take to reach it (DRE-9824). The
+#: door's `as_of` is the later of the poll and `min(drained, liveness)` less
+#: 30 s of delivery slack (agent-bureau `pipeline_freshness.py`), so it is
+#: never within 30 s of now; each console copy publishes its drained instant
+#: at most every 10 s, and a delivery and a tick add a few more. Every floor
+#: wait served in 2026-12-07's 13:00 PT hour reached the job's own write 38
+#: to 50 s after it. A floor wait is charged to the job's budget only past
+#: this long after its floor (`floor_lag_left`): until then the wait is
+#: bounded by the write itself, and a later step's budget is left whole.
+FLOOR_LAG_SECONDS = 60
 #: The line every second ask prints, once, after its answer:
 #: `read-door: asked again read=<read> reason=<reason> trailing <s>s after
 #: <w>s — <served|fell back>`, and for `refused` ` first="HTTP 401 <body>"`.
@@ -694,39 +714,63 @@ def _wait_left() -> int:
     return max(0, math.floor(ASK_AGAIN_JOB_MAX_WAIT_SECONDS - spent))
 
 
-def _book_wait(seconds: int, read: str, reason: str) -> int:
-    """The wait about to be made, recorded before it starts: `seconds`, cut
-    to what is left of the job's budget, or 0 — make no wait — when nothing
-    is left or the record cannot be written."""
-    seconds = min(seconds, _wait_left())
-    if seconds <= 0:
+def floor_lag_left(floor: datetime, *, now: datetime | None = None) -> int:
+    """Whole seconds left of `FLOOR_LAG_SECONDS` after `floor` (DRE-9824):
+    how long a wait for the store to reach `floor` may still go uncharged to
+    the job's budget. 0 once the lag has passed; never more than the lag,
+    whatever a clock says."""
+    now = now or datetime.now(floor.tzinfo)
+    left = (floor - now).total_seconds() + FLOOR_LAG_SECONDS
+    return max(0, min(FLOOR_LAG_SECONDS, math.ceil(left)))
+
+
+def _book_wait(seconds: int, read: str, reason: str, *, free: int = 0) -> int:
+    """The wait about to be made, recorded before it starts: `seconds`, of
+    which `free` (a floor wait inside its floor's `FLOOR_LAG_SECONDS`,
+    DRE-9824) is not charged to the job's budget and the rest is cut to what
+    is left of it; or 0 — make no wait — when nothing is left or the record
+    cannot be read or written. The record's `seconds` is the charged part
+    alone, and `free` the rest."""
+    left = _wait_left()
+    if _state["waits_broken"]:
+        return 0
+    free = max(0, min(free, seconds))
+    charged = min(seconds - free, left)
+    if free + charged <= 0:
         return 0
     path = _waits_path()
     if path is None:
-        _state["waits"].append(seconds)
-        return seconds
-    line = {"seconds": seconds, "read": read, "reason": reason,
+        _state["waits"].append(charged)
+        return free + charged
+    line = {"seconds": charged, "read": read, "reason": reason,
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if free:
+        line["free"] = free
     try:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
     except OSError as exc:
         _waits_broken(path, "write", exc)
         return 0
-    return seconds
+    return free + charged
 
 
-def may_ask_again(*, waits: bool = False) -> bool:
+def may_ask_again(*, waits: bool = False, free: int = 0) -> bool:
     """May the read in hand be asked once more (DRE-9250)? Mode `on` only,
     with the door still in use, not during a second ask, not twice for one
     read, and not past `ASK_AGAIN_LIMIT` second asks this process. A second
-    ask that `waits` — `stale`, `older-than-needed` — also needs some of the
-    job's `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` left, and a record that can be
-    read (DRE-9448)."""
-    return (mode() == "on" and _state["disabled"] is None
+    ask that `waits` — `stale`, `older-than-needed` — also needs a record
+    that can be read and some of the job's `ASK_AGAIN_JOB_MAX_WAIT_SECONDS`
+    left (DRE-9448), or, for a floor wait, `free` seconds of its floor's
+    `FLOOR_LAG_SECONDS` (DRE-9824)."""
+    if not (mode() == "on" and _state["disabled"] is None
             and _state["second_ask"] is None and not _state["read_asked"]
-            and _state["asked_again"] < ASK_AGAIN_LIMIT
-            and (not waits or _wait_left() > 0))
+            and _state["asked_again"] < ASK_AGAIN_LIMIT):
+        return False
+    if not waits:
+        return True
+    left = _wait_left()
+    return not _state["waits_broken"] and (left > 0 or free > 0)
 
 
 def _first_words(body: bytes) -> str:
@@ -746,7 +790,8 @@ def _wait_for(trailing: float | None) -> int:
 
 
 def ask_again(read: str, reason: str, trailing: float | None, ask, *,
-              first: str | None = None, superseded: str | None = None, behind=None):
+              first: str | None = None, superseded: str | None = None, behind=None,
+              free: int = 0):
     """The read's one second ask (DRE-9250): wait, call `ask()`, say one line.
 
     The caller has checked `may_ask_again()`. `ask()` returns `(value,
@@ -770,11 +815,24 @@ def ask_again(read: str, reason: str, trailing: float | None, ask, *,
     to what is left; a first wait that cannot be booked makes no ask, says
     nothing and does not count against `ASK_AGAIN_LIMIT` — `NOT_ASKED` is
     returned, and the caller falls back as today. The one line names the
-    first answer's gap and the read's total wait."""
+    first answer's gap and the read's total wait.
+
+    `free`, for a floor wait (DRE-9824), is what is left of the floor's
+    `FLOOR_LAG_SECONDS` (`floor_lag_left`): the read's waits spend it first,
+    uncharged to the job's budget, and only then the budget — so a wait for
+    the store to reach this job's own write starves no later step's wait."""
     gap = max(0, math.ceil(trailing)) if trailing else 0
+    free_left = max(0, free)
+
+    def book(seconds: int) -> int:
+        nonlocal free_left
+        made = _book_wait(seconds, read, reason, free=min(seconds, free_left))
+        free_left -= min(made, free_left)
+        return made
+
     this_wait = 0 if reason == REFUSED else _wait_for(trailing)
     if this_wait:
-        this_wait = _book_wait(this_wait, read, reason)
+        this_wait = book(this_wait)
         if not this_wait:
             return NOT_ASKED
     _state["asked_again"] += 1
@@ -810,7 +868,7 @@ def ask_again(read: str, reason: str, trailing: float | None, ask, *,
         still = behind(value)
         if still is None:
             break
-        this_wait = _book_wait(_wait_for(still), read, reason)
+        this_wait = book(_wait_for(still))
         if not this_wait:
             break
         waited += this_wait

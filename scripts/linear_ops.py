@@ -2136,10 +2136,11 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
         return None
     if wanted is not None:
         as_of = _instant(read.as_of)
+        free = bureau_read.floor_lag_left(wanted)
         if (as_of is not None and as_of < wanted
-                and bureau_read.may_ask_again(waits=True)):
+                and bureau_read.may_ask_again(waits=True, free=free)):
             asked = _card_asked_again(ask_door, wanted, (wanted - as_of).total_seconds(),
-                                      raise_skip=raise_skip)
+                                      raise_skip=raise_skip, free=free)
             if asked is not bureau_read.NOT_ASKED:
                 return asked
         if as_of is None or as_of < wanted:
@@ -2148,8 +2149,8 @@ def _cards_via_door(ids: list[str], *, max_age: int, comments: int | str = 50,
     return read
 
 
-def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: bool = False
-                      ) -> bureau_read.DoorRead | None:
+def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: bool = False,
+                      free: int = 0) -> bureau_read.DoorRead | None:
     """`_cards_via_door`'s one second ask (DRE-9250), a bounded wait for the
     door to reach the floor (DRE-9448): an answer `gap` seconds older than
     the floor is asked again after the gap plus
@@ -2166,7 +2167,14 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
     when the budget left no first wait, for the caller to fall back. A skip
     on a later ask is raised under `raise_skip`, as on the first; otherwise
     it falls back too, named here with the first answer's reason, as
-    `ask_again` names every other UNKNOWN (DRE-9565)."""
+    `ask_again` names every other UNKNOWN (DRE-9565).
+
+    `free` is what is left of the floor's `bureau_read.FLOOR_LAG_SECONDS`
+    (`bureau_read.floor_lag_left(wanted)`, DRE-9824): the waits spend it
+    before the job's budget, so a read of a card this job wrote seconds ago
+    waits for the store to reach that write — 38 to 50 s on record — without
+    taking a later step's budget. The floor is never lowered: an answer
+    before it is still never taken."""
     def ask():
         again = ask_door()
         at = _instant(again.as_of)
@@ -2178,7 +2186,7 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
 
     try:
         served = bureau_read.ask_again("cards", OLDER_THAN_NEEDED, gap, ask,
-                                       superseded="served", behind=behind)
+                                       superseded="served", behind=behind, free=free)
     except bureau_read.ReadUnknown as e:
         if e.skip:
             if raise_skip:

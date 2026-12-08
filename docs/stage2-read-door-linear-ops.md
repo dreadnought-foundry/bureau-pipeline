@@ -55,7 +55,7 @@ the max-age in the job-level `env:` of every job that reads Linear:
 
 | Job | Max-age | Floor (`BUREAU_READ_CARD_SEEN_AFTER`) |
 |---|---|---|
-| agent-task.yml `execute` | 60 | the job's start |
+| agent-task.yml `execute` | 120 (60 until DRE-9824) | the job's start |
 | agent-fix.yml `fix` | 300 | the job's start |
 | medic.yml `classify`, `retry`, `retry_declined`, `stall_record`, `backoff`, `environment_hold`, `diagnose` | 300 | the failed run's end, `${{ github.event.workflow_run.updated_at }}` |
 
@@ -126,7 +126,7 @@ refused with `workflow` and they read Linear for the rest of the run, exactly
 as before.
 
 **Agent Plan opts in (DRE-8903).** `plan.yml`'s `plan` job sets the four door
-variables and `BUREAU_READ_CARD_MAX_AGE: 60` in its job-level `env:`, so every
+variables and `BUREAU_READ_CARD_MAX_AGE: 120` in its job-level `env:`, so every
 `linear_ops` thread read and comment pre-read in it asks the door first — the
 classifier's and router's whole-thread reads, `spoken_thread.py thread`,
 `plan_bound`, `escalation_answers` and `answer_into_card`'s thread among them.
@@ -136,8 +136,9 @@ reads the card's `parent.identifier` off `card_via_door(card, comments=1)`, and
 door's node shows a child, its children through `door_reads.children`
 (DRE-9558; until then a card with children read Linear, because the door's
 node lists them by internal id). In the `publish` job only the `Plan artifact — announce` step
-sets the five, for its `linear_ops.py comment` pre-read. Sixty seconds, because
-the planner needs its card as it is now. The planner's reads that stay on
+sets the five, for its `linear_ops.py comment` pre-read. 120 seconds, the age
+the store serves (DRE-9824, below — until then 60, which the store's age
+passed every canary cycle). The planner's reads that stay on
 Linear — the card-validation gate's read, the review re-dispatch's read, the
 fleet-wide reads, the initiative context, the allowance's rate-limit probe and
 the write path's reads — are listed on DRE-8903, each by its `linear-read:`
@@ -164,8 +165,8 @@ first wait is the gap plus `ASK_AGAIN_SLACK_SECONDS`, capped at
 `ASK_AGAIN_MAX_WAIT_SECONDS`, and while the newest answer is still before the
 floor the door is asked again after that answer's gap plus the slack, capped
 the same, so no single wait is longer than 10 seconds. The first answer at or
-after the floor is taken. The waits stop when the job's
-`ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (below) is spent, and the read falls back. The
+after the floor is taken. The waits stop when the floor's lag and the job's
+`ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (below) are spent, and the read falls back. The
 door's `as_of` moves in steps, not every second — Triage Repair run 46515882296
 saw a 30-second gap on two reads 11 seconds apart — so one wait was not enough:
 in the hour of DRE-9257's record every one of its gaps, 21 to 79 seconds, fell
@@ -174,6 +175,23 @@ budget is spent, an `as_of` that cannot be read, or a `seen_after` that cannot
 be read (`soon`, or an instant with no offset) is refused. The refusal is one `read-fallback:` line with `read=cards
 reason=older-than-needed`, and the caller reads Linear. With none of the three
 there is no floor.
+
+**The floor's lag (DRE-9824).** The store reaches an instant some tens of
+seconds after it, and a job that wrote a card and then reads it waits that long
+every time: every floor wait served in 2026-12-07's 13:00 PT hour reached the
+job's own write 38 to 50 seconds after it. With every one of those waits charged
+to the job's 90 seconds, the plan job's third such read and the build session's
+second found the budget spent and fell back. So a floor wait spends
+`bureau_read.FLOOR_LAG_SECONDS` (60) after its floor first, uncharged to the
+job's budget (`bureau_read.floor_lag_left`), and only then the budget. A read
+made 15 seconds after the job's own write has 45 seconds of the lag left; a
+floor more than a minute old has none, and its waits spend the budget exactly
+as before. The wait is bounded by the write itself, never by the read: a job
+that waits for its own write waits at most a minute past it, and a later step
+finds the budget the earlier ones left. The floor is never lowered: an answer
+before it is still never taken, and a store that never reaches it falls back
+in one `older-than-needed` line once the lag and the budget are spent. The
+tests are `tests/test_plan_lag_reads.py`.
 `floor=False` skips it, for a read of what never changes: the card's `id`,
 which `_comment_target` reads.
 
@@ -226,19 +244,25 @@ starts from the `first=` words.
   together, and a floor read counts once however many times the door is
   asked. After the third, every later read falls back at once, exactly as
   before, with no `asked again` line.
-* At most `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90) seconds of waiting per job.
+* At most `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90) seconds of waiting per job,
+  beside each floor's own lag (DRE-9824, above): a floor wait spends what is
+  left of `FLOOR_LAG_SECONDS` after its floor before it spends the budget, and
+  that part is recorded as `"free"` in the wait's line, outside `"seconds"`.
   The budget is the job's, not the process's — a job runs at least one
   process per step, and `medic.yml`'s 5-minute `classify` job runs nine — and
-  every wait counts against it, a served one as much as a fell-back one, a
-  `stale` one as much as an `older-than-needed` one: a job whose first floor
-  read is served after 80 seconds has 10 left for every later read. Before
+  every wait past a floor's lag counts against it, a served one as much as a
+  fell-back one, a `stale` one as much as an `older-than-needed` one: a job
+  whose first floor read, made long after its floor, is served after 80
+  seconds has 10 left for every later read. Before
   each wait the client sums `read-door-waits.jsonl` and waits at most what is
   left. Once it is spent, a second ask that would wait falls back at once, as
   after `ASK_AGAIN_LIMIT`: no wait, no `asked again` line, and no count
   against the limit. A record that cannot be read or written is named once on
   stderr, and the process then makes no second ask that would wait;
   `refused`, which waits nothing, is still asked again at once. So no job
-  waits more than 90 seconds for second asks, against the 5-minute
+  waits more than 90 seconds for second asks beyond its floors' lags — each
+  at most a minute, and only inside the minute after its floor, a write the
+  job made or the instant it was handed — against the 5-minute
   `timeout-minutes` that is the shortest of any job in `.github/workflows/`
   (28 jobs, `test_the_job_budget_fits_every_job_timeout` holds the budget to
   half of it). `reconcile.yml`'s sweep job, six door-reading steps that could
@@ -393,7 +417,7 @@ behind can cost the critic's opinion of a card it did not see, and the
 critic's verdict is still the critic's. The ceilings and the opening count
 already read an unreadable count as unknown. The reads that stay on the door
 take `children_of`'s own `CHILDREN_MAX_AGE` (120 seconds), not the plan job's
-`BUREAU_READ_CARD_MAX_AGE` (60): none of them checks a write this job made.
+`BUREAU_READ_CARD_MAX_AGE` (120): none of them checks a write this job made.
 
 On the Linear copy `children` costs more than the one-field count it used to
 send: `linear_children` reads each child's whole node and its newest comment.
