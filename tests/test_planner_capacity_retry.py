@@ -539,10 +539,14 @@ def test_every_capacity_retry_step_carries_its_planner_steps_route(site):
 # --------------------------------------------------------------------------- #
 
 # The declared model of the planner sweep, on no rung of the planner's walk —
-# the test's own input. On a sweep arm the `Select model` step's fallback file
-# holds the ladder's own choice; SECOND stands for it here (in the frozen
-# document it is the rung the CEO's Opus answer names).
-SWEEP_MODEL = "claude-fable-5-2"
+# the test's own input, read off the frozen document like every other model
+# here and never spelled as a literal (test_model_fixture's seven-file scan),
+# and not HELPER, so the two roles never share a model. On a sweep arm the
+# `Select model` step's fallback file holds the ladder's own choice; SECOND
+# stands for it here (in the frozen document it is the rung the CEO's Opus
+# answer names).
+SWEEP_MODEL = next(m for group in HOME["groups"] for m in model_fixture.ladder(HOME, group)
+                   if m not in JUDGEMENT and m != HELPER)
 
 
 def _decide(tmp_path, record, model, fallback=None, name="fallback.txt"):
