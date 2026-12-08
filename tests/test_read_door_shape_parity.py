@@ -6,7 +6,8 @@ Two halves, because either alone passes while the other drifts:
    are derived here from the GraphQL text `reconcile.py` actually SENDS —
    `_fetch_active_cards`, the Backlog read (the read door's copy since
    DRE-9308), the live re-check of one Queued card (`_live_queued_card`, the
-   Backlog read's one-card query at `d8ae3bc`), and `merge_sweep_gate.QUERY` — so a
+   Backlog read's one-card query at `d8ae3bc`), and the merge-sweep gate's card
+   (`GATE_CARD`, its own query until DRE-9558) — so a
    field added to one of those queries tomorrow fails this file until the
    door's contract carries it too. A reader whose field the door does not
    serve would read `None` and decide on it: the `children(first: 1)` "no
