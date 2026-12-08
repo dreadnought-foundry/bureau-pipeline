@@ -22,6 +22,10 @@ nothing either decides. These pin `proof_overdue.DoorReads`:
   hold, such as one in another repo — is asked again card by card, and only
   the cards the door does not hold go to Linear; a list longer than
   `STATES_ONE_BY_ONE_MAX` reads whole from Linear instead (DRE-9769);
+* each card the door answers `not-found` has its lane read by name through
+  `proof_overdue._linear_named_lanes`, never through a `door_reads.linear_*`
+  copy, and a card whose lane the proofs board read already holds is asked
+  of neither (DRE-9916);
 * every door request sends `X-Bureau-Max-Age: 900` (`60` for the once-a-day
   re-check) and prints its `read-door: read decision=…` line;
 * the once-a-day check reads the thread it already holds first;
@@ -741,6 +745,26 @@ def linear_states(monkeypatch):
     return stub
 
 
+class NamedLanes:
+    """`proof_overdue._linear_named_lanes`, stubbed: each call is the cards
+    the door answered `not-found`, recorded, answered from `lanes`."""
+
+    def __init__(self, lanes: dict):
+        self.lanes = lanes
+        self.requests: list[list] = []
+
+    def __call__(self, identifiers):
+        self.requests.append(list(identifiers))
+        return {i: self.lanes[i] for i in identifiers}
+
+
+@pytest.fixture
+def named_lanes(monkeypatch):
+    stub = NamedLanes({**HELD, ELSEWHERE: "In Progress"})
+    monkeypatch.setattr(proof_overdue, "_linear_named_lanes", stub)
+    return stub
+
+
 def _states(monkeypatch, capsys, held: dict, asked: list, *, route=None):
     """`DoorReads.states(asked)` against a door holding `held`: the answer,
     the door, the `read-door:` lines and the `read-fallback:` lines."""
@@ -757,14 +781,16 @@ def _states(monkeypatch, capsys, held: dict, asked: list, *, route=None):
 
 
 def test_a_list_with_one_card_the_door_does_not_hold_reads_only_that_card_from_linear(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     asked = list(HELD) + [ELSEWHERE]
     # The longest list still asked card by card: the cap's boundary.
     assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked)
     assert got == {**HELD, ELSEWHERE: "In Progress"}
-    # Five from the door, one from Linear, in exactly one request.
-    assert linear_states.requests == [[ELSEWHERE]]
+    # Five from the door, one from Linear by name, in exactly one request —
+    # never through `LinearReads.states` and the door's copy (DRE-9916).
+    assert named_lanes.requests == [[ELSEWHERE]]
+    assert linear_states.requests == []
     # The list once, then each of its six cards once.
     assert cards_asked(door) == [asked] + [[i] for i in asked]
     assert len(door.asked("/cards")) <= 7
@@ -781,22 +807,23 @@ def test_a_list_with_one_card_the_door_does_not_hold_reads_only_that_card_from_l
 
 
 def test_a_list_the_door_holds_whole_reads_nothing_from_linear(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, list(HELD))
     assert got == HELD
-    assert linear_states.requests == []
+    assert linear_states.requests == [] and named_lanes.requests == []
     assert fallbacks == [] and bureau_read.fallbacks() == []
     assert cards_asked(door) == [list(HELD)]
     assert [line["decision"] for line in lines] == ["proof-overdue-states"]
 
 
 def test_any_other_unknown_on_the_list_reads_the_whole_list_from_linear(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     asked = list(HELD) + [ELSEWHERE]
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked,
                                           route=lambda door: door.unknown("stale"))
     assert got == {**HELD, ELSEWHERE: "In Progress"}
     assert linear_states.requests == [asked]
+    assert named_lanes.requests == []
     # A stale answer is asked once more by the client (DRE-9250), never card
     # by card.
     assert cards_asked(door) == [asked, asked]
@@ -805,17 +832,19 @@ def test_any_other_unknown_on_the_list_reads_the_whole_list_from_linear(
 
 
 def test_a_list_of_one_card_the_door_does_not_hold_is_not_asked_again(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, [ELSEWHERE])
     assert got == {ELSEWHERE: "In Progress"}
-    assert linear_states.requests == [[ELSEWHERE]]
+    # The door answered the card `not-found`, so it is read by name (DRE-9916).
+    assert named_lanes.requests == [[ELSEWHERE]]
+    assert linear_states.requests == []
     assert cards_asked(door) == [[ELSEWHERE]]
     assert "proof-overdue-state" not in [line["decision"] for line in lines]
     assert len(fallbacks) == 1
 
 
 def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     asked = ["DRE-201", ELSEWHERE, "DRE-202", "DRE-203"]
 
     def route(door):
@@ -830,14 +859,17 @@ def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear
 
     got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked, route=route)
     assert got == {i: ({**HELD, ELSEWHERE: "In Progress"})[i] for i in asked}
-    assert linear_states.requests == [[ELSEWHERE, "DRE-202", "DRE-203"]]
+    # The card the door answered `not-found` is read by name; the card it
+    # stopped on and the one never asked read as before (DRE-9916).
+    assert named_lanes.requests == [[ELSEWHERE]]
+    assert linear_states.requests == [["DRE-202", "DRE-203"]]
     # DRE-203 is never asked on its own once DRE-202's ask stops.
     assert cards_asked(door) == [asked, ["DRE-201"], [ELSEWHERE], ["DRE-202"]]
     assert [f["reason"] for f in fallbacks] == ["not-found", "not-found", "missing-field"]
 
 
 def test_a_list_longer_than_the_cap_reads_the_whole_list_from_linear(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     """Past `STATES_ONE_BY_ONE_MAX` cards one Linear request is cheaper than a
     door request per card, inside the sweep's 75 s of reading: the list is
     read whole from Linear, as before DRE-9769, and no card is asked alone."""
@@ -848,13 +880,14 @@ def test_a_list_longer_than_the_cap_reads_the_whole_list_from_linear(
     got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
     assert got == {**held, ELSEWHERE: "In Progress"}
     assert linear_states.requests == [asked]
+    assert named_lanes.requests == []
     assert cards_asked(door) == [asked]
     assert "proof-overdue-state" not in [line["decision"] for line in lines]
     assert fallbacks == [{"read": "cards", "reason": "not-found"}]
 
 
 def test_a_list_one_past_the_cap_is_not_asked_card_by_card(
-        monkeypatch, capsys, linear_states):
+        monkeypatch, capsys, linear_states, named_lanes):
     held = {**HELD, "DRE-206": "Done"}
     linear_states.lanes.update(held)
     asked = list(held) + [ELSEWHERE]
@@ -862,4 +895,157 @@ def test_a_list_one_past_the_cap_is_not_asked_card_by_card(
     got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
     assert got == {**held, ELSEWHERE: "In Progress"}
     assert linear_states.requests == [asked]
+    assert named_lanes.requests == []
     assert cards_asked(door) == [asked]
+
+
+# --------------------------------------------------------------------------- #
+# another repository's cards are read by name (DRE-9916)                       #
+# --------------------------------------------------------------------------- #
+
+#: The reading DRE-9825's run found: in Reconcile run 47926682788 proof card
+#: DRE-8357's states read named cards the door answered `not-found` — they
+#: belong to other repositories (DRE-8336 is portico's), and the door answers
+#: a card only at this repo's scope. One card of this repo it serves, two of
+#: another's it does not.
+HERE = {"DRE-8357": "In Progress"}
+THERE = {"DRE-8336": "Done", "DRE-8338": "In Review"}
+
+
+class CardsDoor:
+    """`bureau_read.cards`, faked as the door answered in that reading: a
+    list naming any card it does not hold is `not-found`, and so is that card
+    asked alone; a list of cards it holds is served. Every ask is recorded."""
+
+    def __init__(self, held: dict):
+        self.held = held
+        self.asked: list[list] = []
+
+    def __call__(self, ids, *, max_age, comments=50, relations=True, relations_max_age=None):
+        ids = list(ids)
+        self.asked.append(ids)
+        if any(i not in self.held for i in ids):
+            raise bureau_read.ReadUnknown("not-found", "/cards: 404", status=404)
+        return bureau_read.DoorRead(
+            nodes=[fakes.card(i, self.held[i], labels=(f"repo:{SLUG}",)) for i in ids],
+            age_seconds=3)
+
+
+class NamedLinear:
+    """`linear_ops.gql` and `gql_paged`, answering a read of cards by number
+    from `lanes`, each request recorded with the numbers it names."""
+
+    def __init__(self, lanes: dict):
+        self.lanes = lanes
+        self.requests: list[list] = []
+
+    def gql(self, query, variables=None, **_):
+        numbers = [int(n) for n in (variables or {}).get("numbers") or ()]
+        self.requests.append(numbers)
+        nodes = [{"identifier": i, "state": {"name": lane}} for i, lane in self.lanes.items()
+                 if int(i.split("-")[1]) in numbers]
+        return {"issues": {"nodes": nodes,
+                           "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+
+    def gql_paged(self, query, variables=None, **_):
+        return self.gql(query, variables)["issues"]["nodes"]
+
+
+def _copies(monkeypatch) -> list:
+    """Every `door_reads.linear_*` copy, recorded and answering nothing."""
+    import door_reads
+    called: list = []
+    for name in [n for n in dir(door_reads) if n.startswith("linear_")]:
+        if callable(getattr(door_reads, name)):
+            monkeypatch.setattr(door_reads, name,
+                                lambda *a, _name=name, **k: called.append(_name) or [])
+    return called
+
+
+def test_another_repos_cards_the_door_answers_not_found_are_read_by_name(
+        monkeypatch, capsys):
+    """The reading's cause, driven: the list is `not-found`, the one card of
+    this repo is served on its own ask, the two of another repo are
+    `not-found` one by one — and those two, and only those, are read through
+    `_linear_named_lanes`, with no `door_reads.linear_*` copy and no
+    `read-fallback:` line of the states read's own. The client still names
+    each `not-found` answer it raises, as the tests above pin with the door
+    on 127.0.0.1; this fake stands in for the client, so every line here is
+    the states read's."""
+    monkeypatch.setenv("BUREAU_READ", "on")
+    door = CardsDoor(HERE)
+    monkeypatch.setattr(bureau_read, "cards", door)
+    linear = NamedLinear({**HERE, **THERE})
+    monkeypatch.setattr(linear_ops, "gql", linear.gql)
+    monkeypatch.setattr(linear_ops, "gql_paged", linear.gql_paged)
+    copies = _copies(monkeypatch)
+    real = proof_overdue._linear_named_lanes
+    named: list = []
+    monkeypatch.setattr(proof_overdue, "_linear_named_lanes",
+                        lambda ids: named.append(list(ids)) or real(ids))
+    asked = ["DRE-8357", "DRE-8336", "DRE-8338"]
+    capsys.readouterr()
+
+    got = proof_overdue.DoorReads().states(asked)
+
+    printed = capsys.readouterr()
+    text = printed.out + printed.err
+    assert got == {**HERE, **THERE}
+    # The list, then each card alone: the served card's lane is the door's.
+    assert door.asked == [asked, ["DRE-8357"], ["DRE-8336"], ["DRE-8338"]]
+    assert named == [["DRE-8336", "DRE-8338"]]
+    # One Linear request, naming the two cards and not the served one.
+    assert linear.requests == [[8336, 8338]]
+    assert copies == []
+    assert [line for line in text.splitlines() if line.startswith("read-fallback:")] == []
+    assert bureau_read.fallbacks() == []
+    assert [(line["decision"], line["verdict"], line["reason"]) for line in door_lines(text)] == [
+        ("proof-overdue-states", "UNKNOWN", "not-found"),
+        ("proof-overdue-state", "FRESH", "-"),
+        ("proof-overdue-state", "UNKNOWN", "not-found"),
+        ("proof-overdue-state", "UNKNOWN", "not-found")]
+
+
+def test_the_named_lanes_are_linears_own_read_batched_as_the_states_read_is(monkeypatch):
+    """`_linear_named_lanes` reads Linear itself, a request per
+    `proof_dispatch.LANE_RELATIONS_CARDS` cards, and answers identifier →
+    lane, as `states` does; it is a kept row's read, with no docstring
+    reason of its own (DRE-9915)."""
+    import proof_dispatch
+    step = proof_dispatch.LANE_RELATIONS_CARDS
+    lanes = {f"DRE-{1000 + n}": ("Done" if n % 2 else "Queued") for n in range(step + 1)}
+    linear = NamedLinear(lanes)
+    monkeypatch.setattr(linear_ops, "gql", linear.gql)
+    monkeypatch.setattr(linear_ops, "gql_paged", linear.gql_paged)
+    copies = _copies(monkeypatch)
+
+    got = proof_overdue._linear_named_lanes(list(lanes))
+
+    assert got == lanes
+    assert [len(numbers) for numbers in linear.requests] == [step, 1]
+    assert copies == []
+    assert "It stays on Linear (DRE-8898):" not in (proof_overdue._linear_named_lanes.__doc__ or "")
+    assert proof_overdue._linear_named_lanes([]) == {}
+    assert len(linear.requests) == 2
+
+
+def test_a_card_the_proofs_board_holds_is_asked_of_neither_the_door_nor_linear(
+        monkeypatch, capsys, linear, linear_states, named_lanes):
+    """The board the sweep read for its proofs holds this repo's cards in the
+    door's lanes with their lanes: such a card takes that lane and is not
+    asked again — of the door or of `_linear_named_lanes`."""
+    on_board = fakes.card("DRE-202", "In Progress", labels=(f"repo:{SLUG}",))
+    with door_at(monkeypatch, ran("DRE-101"), on_board) as door:
+        reads = proof_overdue.DoorReads()
+        assert reads.proofs(SLUG) == ["DRE-101"]
+        before = len(cards_asked(door))
+
+        assert reads.states(["DRE-202"]) == {"DRE-202": "In Progress"}
+        assert len(cards_asked(door)) == before
+        got = reads.states(["DRE-202", ELSEWHERE])
+    assert got == {"DRE-202": "In Progress", ELSEWHERE: "In Progress"}
+    # Only the card the board does not hold is named to the door, and it alone
+    # is read by name once the door answers it `not-found`.
+    assert cards_asked(door)[before:] == [[ELSEWHERE]]
+    assert named_lanes.requests == [[ELSEWHERE]]
+    assert linear_states.requests == []
