@@ -151,6 +151,11 @@ class DeclarationTest(unittest.TestCase):
         # DRE-8021: the carry bridge (DRE-6986) is deleted, so nothing prints
         # its line and the declaration names none.
         self.assertFalse([tag for tag in tags if tag.startswith("model-home-c")], tags)
+        # DRE-9729 deleted the Operator Agent's workflow: its row says no run
+        # prints the line now, and names no workflow file.
+        operator = tags["operator-agent:"]["when"]
+        self.assertTrue(operator.startswith("printed by no run since DRE-9729"), operator)
+        self.assertNotIn(".yml", operator)
         for entry in tags.values():
             self.assertEqual(["tag", "printed_by", "constant", "when"], list(entry))
 

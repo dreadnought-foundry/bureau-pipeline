@@ -18,12 +18,11 @@ on:
     - cron: "47 * * * *"
   workflow_dispatch:
 
-# One run at a time, queued and never canceled, as operator-agent.yml's
-# `operator-agent` group: two merges a minute apart queue the second run
-# behind the first. GitHub keeps one pending run per group, so a third queued
-# while the second waits cancels the second; nothing is lost, because every
-# run reads every pending rows file, and the sweep's count skips a
-# `cancelled` run (DRE-9720).
+# One run at a time, queued and never canceled: two merges a minute apart
+# queue the second run behind the first. GitHub keeps one pending run per
+# group, so a third queued while the second waits cancels the second; nothing
+# is lost, because every run reads every pending rows file, and the sweep's
+# count skips a `cancelled` run (DRE-9720).
 concurrency:
   group: machine-steps
   cancel-in-progress: false

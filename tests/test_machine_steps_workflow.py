@@ -35,7 +35,6 @@ import switch_reason  # noqa: E402
 WORKFLOWS = ROOT / ".github" / "workflows"
 REUSABLE = WORKFLOWS / "machine-steps.yml"
 STUB = WORKFLOWS / "self-machine-steps.yml"
-OPERATOR = WORKFLOWS / "operator-agent.yml"
 SWITCH = "MACHINE_STEPS_LIVE"
 
 READER_ENV = ("LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK", "BUREAU_READ",
@@ -44,8 +43,8 @@ APPLY_ONLY = ("GH_TOKEN", "GH_TOKEN_VARIABLE", "GH_TOKEN_BOT_PR", "GH_DISPATCH_T
               "BUREAU_NOTICE_AUDIENCE")
 #: The three mints, by step name: `(id, the repositories output, the
 #: permission subset)`, each the subset config/operator-do.json's `mint`
-#: names for its kind and operator-agent.yml's matching mint asks for
-#: (DRE-9722, the critic's finding 2).
+#: names for its kind (DRE-9722, the critic's finding 2). They were held to
+#: the Operator Agent's matching mints until DRE-9729 deleted that workflow.
 MINTS = {
     "Mint the read token": ("app", "repo_names",
                             {"permission-contents": "read", "permission-pull-requests": "read"}),
@@ -54,10 +53,29 @@ MINTS = {
                               {"permission-contents": "write",
                                "permission-pull-requests": "write"}),
 }
-#: The operator-agent.yml mint whose subset each of ours repeats.
-OPERATOR_MINTS = {"Mint the read token": "Mint the script token",
-                  "Mint the variable token": "Mint the variable token",
-                  "Mint the bot-pr token": "Mint the bot-pr token"}
+
+#: The values this run took from the Operator Agent's `close` job, its lane
+#: until DRE-9729 deleted that workflow, pinned here as they stood.
+SHORT_RUNS_ON = ("${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON "
+                 "|| '[\"ubuntu-latest\"]') }}")
+JOB_ENV = {"LINEAR_IDENTITY": "fleet", "LINEAR_KEY_HOME": "planner-oauth",
+           "LINEAR_PLANNER_KEY_EXPIRES_AT": "${{ vars.LINEAR_PLANNER_KEY_EXPIRES_AT }}"}
+READER_VALUES = {
+    "LINEAR_API_KEY": "${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}",
+    "LINEAR_API_KEY_FALLBACK": "${{ secrets.LINEAR_API_KEY }}",
+    "BUREAU_READ": "${{ vars.BUREAU_READ || 'off' }}",
+    "BUREAU_READ_URL": "${{ vars.BUREAU_READ_URL }}",
+    "BUREAU_READ_AUDIENCE": "${{ vars.BUREAU_READ_AUDIENCE }}",
+}
+NOTICE_AUDIENCE = "${{ vars.BUREAU_NOTICE_AUDIENCE }}"
+NO_AWS_CHECK = """if compgen -e | grep -q '^AWS_' || [ -e "$HOME/.aws" ]; then
+  echo "machine-step: env — AWS credential in reach, refusing"
+  exit 1
+fi
+echo "machine-step: env — no AWS credential in reach"
+"""
+#: The pinned app-token action every other workflow's mint uses.
+APP_TOKEN_ACTION = "actions/create-github-app-token@"
 
 
 def _load(path: Path) -> dict:
@@ -83,16 +101,6 @@ def _step(name: str, doc: dict | None = None) -> dict:
     found = [s for s in _steps(doc) if s.get("name") == name]
     assert len(found) == 1, f"{name!r} is not one step"
     return found[0]
-
-
-def _close_job() -> dict:
-    return _load(OPERATOR)["jobs"]["close"]
-
-
-def _close_step_env() -> dict:
-    steps = [s for s in _close_job()["steps"] if s.get("name") == "Close the card"]
-    assert len(steps) == 1
-    return steps[0]["env"]
 
 
 # --------------------------------------------------------------------------- #
@@ -239,11 +247,11 @@ class TestJob:
         assert _job()["permissions"] == {"contents": "read", "actions": "write",
                                          "id-token": "write"}
 
-    def test_runs_on_and_identity_are_the_close_jobs(self):
-        job, close = _job(), _close_job()
-        assert job["runs-on"] == close["runs-on"]
+    def test_runs_on_and_identity(self):
+        job = _job()
+        assert job["runs-on"] == SHORT_RUNS_ON
         assert job["env"]["LINEAR_IDENTITY"] == "fleet"
-        assert job["env"] == close["env"]
+        assert job["env"] == JOB_ENV
 
     def test_the_step_order(self):
         names = [s.get("name") for s in _steps()]
@@ -267,12 +275,10 @@ class TestJob:
         assert step["with"]["path"] == ".bureau-pipeline"
         assert step["with"]["persist-credentials"] is False
 
-    def test_no_aws_credential_check_is_the_close_jobs(self):
+    def test_the_no_aws_credential_check(self):
         ours = _step("Check no AWS credential is in reach")["run"]
-        theirs = next(s for s in _close_job()["steps"]
-                      if s.get("name") == "Check no AWS credential is in reach")["run"]
         assert "compgen -e | grep -q '^AWS_'" in ours and '"$HOME/.aws"' in ours
-        assert ours == theirs.replace("operator-agent: do env", "machine-step: env")
+        assert ours == NO_AWS_CHECK
 
     def test_every_action_is_pinned_to_a_sha(self):
         for step in _steps():
@@ -300,8 +306,8 @@ class TestEnv:
         assert _env_holders(name) == ["List pending rows", "Apply"]
 
     @pytest.mark.parametrize("name", READER_ENV)
-    def test_the_five_carry_the_close_steps_values(self, name):
-        want = _close_step_env()[name]
+    def test_the_five_carry_the_readers_values(self, name):
+        want = READER_VALUES[name]
         assert _step("List pending rows")["env"][name] == want
         assert _step("Apply")["env"][name] == want
 
@@ -319,7 +325,7 @@ class TestEnv:
         assert env["GH_TOKEN_VARIABLE"] == "${{ steps.variable_token.outputs.token }}"
         assert env["GH_TOKEN_BOT_PR"] == "${{ steps.bot_pr_token.outputs.token }}"
         assert env["GH_DISPATCH_TOKEN"] == "${{ github.token }}"
-        assert env["BUREAU_NOTICE_AUDIENCE"] == _close_step_env()["BUREAU_NOTICE_AUDIENCE"]
+        assert env["BUREAU_NOTICE_AUDIENCE"] == NOTICE_AUDIENCE
         assert env["BUREAU_APP_ID"] == "${{ secrets.BUREAU_APP_ID }}"
         assert env["BUREAU_APP_PRIVATE_KEY"] == "${{ secrets.BUREAU_APP_PRIVATE_KEY }}"
 
@@ -445,12 +451,6 @@ class TestPendingOutputs:
         assert {k: v for k, v in with_.items() if k.startswith("permission-")} == subset
         assert f"steps.pending.outputs.{output} != ''" in step["if"]
 
-    @pytest.mark.parametrize("name", sorted(MINTS))
-    def test_each_mint_asks_the_subset_operator_agent_asks_for_its_kind(self, name):
-        ours = {k: v for k, v in _step(name)["with"].items() if k.startswith("permission-")}
-        theirs = next(s for s in _close_job_and_do_steps() if s.get("name") == OPERATOR_MINTS[name])
-        assert ours == {k: v for k, v in theirs["with"].items() if k.startswith("permission-")}
-
     @pytest.mark.parametrize("name", ["Mint the variable token", "Mint the bot-pr token"])
     def test_a_write_token_is_minted_only_for_a_live_run(self, name):
         assert "steps.mode.outputs.dry_run == 'false'" in _step(name)["if"]
@@ -460,15 +460,13 @@ class TestPendingOutputs:
             assert "outputs.repo_names" not in yaml.safe_dump(_step(name)["with"])
 
     @pytest.mark.parametrize("name", sorted(MINTS))
-    def test_the_mint_uses_the_action_pin_operator_agent_uses(self, name):
-        theirs = {s["uses"] for job in _load(OPERATOR)["jobs"].values()
-                  for s in job.get("steps") or []
-                  if str(s.get("uses", "")).startswith("actions/create-github-app-token@")}
+    def test_the_mint_uses_the_action_pin_the_other_workflows_use(self, name):
+        theirs = {s["uses"] for path in WORKFLOWS.glob("*.yml") if path != REUSABLE
+                  for job in (_load(path).get("jobs") or {}).values()
+                  for s in (job or {}).get("steps") or []
+                  if str(s.get("uses", "")).startswith(APP_TOKEN_ACTION)}
+        assert theirs
         assert _step(name)["uses"] in theirs
-
-
-def _close_job_and_do_steps() -> list[dict]:
-    return [s for job in _load(OPERATOR)["jobs"].values() for s in job.get("steps") or []]
 
 
 # --------------------------------------------------------------------------- #

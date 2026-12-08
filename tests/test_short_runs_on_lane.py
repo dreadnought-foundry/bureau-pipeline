@@ -105,7 +105,7 @@ SHORT_JOBS = {
     },
     "release-train.yml": {"wait", "plan"},
     # DRE-9722: the Machine Steps run's one job, `machine_steps.py` and
-    # nothing else, no model, the `close` job of operator-agent.yml's lane.
+    # nothing else, no model, on the short lane.
     "machine-steps.yml": {"apply"},
 }
 

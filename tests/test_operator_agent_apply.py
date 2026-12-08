@@ -717,7 +717,10 @@ def test_the_act_row():
     assert row["kind"] == "recovery"
     assert row["state"] == "unchanged"
     assert row["next_actor"] == "operator"
-    assert row["subscriber"] == "operator-agent.yml"
+    # DRE-9729 deleted the workflow that ran `claim` and `apply`, and no
+    # workflow takes its place: the act is kept for the receipts already on
+    # the board, and its next card retires the module.
+    assert row["subscriber"] == "none"
     assert row["discharges"] is None
     assert row["cadence_s"] is None
     assert row["emits"] == {"file": "scripts/operator_agent_apply.py",
