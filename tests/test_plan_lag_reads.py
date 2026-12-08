@@ -413,6 +413,26 @@ def test_triage_unrepaireds_reads_are_served_45s_behind_its_own_write(
     no_thread_read_of_linear(linear)
 
 
+def test_the_unrepaired_jobs_two_reads_6s_after_its_start_are_served(
+        door, linear, waits, monkeypatch, tmp_path, capsys):
+    """2026-11-30's shape, all eight fallbacks of Triage Repair's `unrepaired`
+    job (runs 46514186187, 46515882296, 46518641363, 46520969006): the floor
+    is the job's start, the first card is read 6 s after it with the store
+    up to 79 s behind it, and a second card 11 s later. Each fell back after
+    one 10-second wait — the code before DRE-9448's loop. Now the first read
+    spends the start's lag and then the budget, and the second is served at
+    once."""
+    start = (datetime.now(UTC) - timedelta(seconds=6)).replace(microsecond=0)
+    in_job(monkeypatch, "triage-repair.yml", "unrepaired", workflow_name="Triage Repair",
+           seen_after=_iso(start))
+    store_trailing(door, start, waits, lag=79)
+    assert triage_unrepaired.listed_on(CARD) == frozenset()
+    assert triage_unrepaired.listed_on("DRE-2") == frozenset()
+    served_without_fallback(capsys)
+    no_thread_read_of_linear(linear)
+    assert booked(tmp_path) < bureau_read.ASK_AGAIN_JOB_MAX_WAIT_SECONDS
+
+
 # ── the floor is never lowered ──────────────────────────────────────────────
 
 
