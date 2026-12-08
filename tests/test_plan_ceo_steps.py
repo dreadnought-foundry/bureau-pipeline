@@ -420,6 +420,19 @@ class APersonCardWithADeclaredLine(CliCase):
         self.assertIn("dns-delegation", lines[0])
         self.assertIn(OPERATOR_ID, lines[0])
 
+    def test_an_id_not_in_ceo_acts_is_refused_beside_another_declared_line(self):
+        """A second declared line does not cover a bad `**Kept act:**` id."""
+        for other in ("**CEO sign-in:** the AWS console",
+                      "**Acts on production:** runs the backfill on production — "
+                      "the sandbox holds no data"):
+            with self.subTest(other):
+                run = self.run_cli(
+                    [operator_with(f"**Kept act:** dns-delegation\n\n{other}")],
+                    plan(OPERATOR_ID))
+                lines = person_lines(run.structural_text())
+                self.assertEqual(1, len(lines), run.structural_text())
+                self.assertIn("dns-delegation", lines[0])
+
     def test_the_ceos_sign_in_passes(self):
         run = self.run_cli([needs_human_with("**CEO sign-in:** the AWS console, as root")],
                            plan(NEEDS_HUMAN_ID))
@@ -475,6 +488,34 @@ class ARepositoryVariableIsRefusedOutright(CliCase):
         self.assertRefused(operator_with(
             "**Kept act:** github-branch-protection\n\nTurn off the `PROOF_DISPATCH_LIVE` "
             "repository variable."), OPERATOR_ID)
+
+    def test_the_wordings_the_fleets_one_reader_calls_a_variable(self):
+        """The rule is `config/operator-step-kinds.json`'s `variable` kind, the
+        one every other reader uses — never a narrower pattern of its own."""
+        for prose in ("Set, after the release, the repository variable `FOO_LIVE`.",
+                      "Set on bureau-pipeline the repository variable `FOO_LIVE`.",
+                      "The operator must set that repository variable `FOO_LIVE`.",
+                      "Set the organization variable `FOO_LIVE`.",
+                      "Set the environment variable `FOO_LIVE` on the relay."):
+            with self.subTest(prose):
+                self.assertRefused(operator_with(
+                    f"**Kept act:** github-secrets\n\n{prose}"), OPERATOR_ID)
+
+    def test_the_check_and_the_classifier_agree(self):
+        import operator_step_kind
+        for text in ("Set, after the release, the repository variable `FOO_LIVE`.",
+                     "Set the organization variable `FOO_LIVE`.",
+                     "gh variable delete FOO_LIVE -R dreadnought-foundry/portico"):
+            with self.subTest(text):
+                self.assertEqual("variable", operator_step_kind.classify(text, "")[1])
+                self.assertIsNotNone(plan_ceo_steps.variable_step(text, ""))
+
+    def test_a_person_phrase_beside_it_does_not_hide_the_variable(self):
+        """`classify` puts a person phrase first; this check reads the
+        `variable` kind's phrases whatever else the card says."""
+        self.assertRefused(needs_human_with(
+            "**CEO sign-in:** the GitHub console\n\nThe CEO signs in and sets the "
+            "repository variable `FOO_LIVE`."), NEEDS_HUMAN_ID)
 
     def test_a_secret_stays_kept(self):
         run = self.run_cli([operator_with(

@@ -355,12 +355,17 @@ class EveryDocumentSaysWhosePressTest(unittest.TestCase):
                                      f"{name} gives DRE-7711's press, on the list, as "
                                      f"the operator's row: {row!r}")
 
-    def test_a_sandbox_press_not_on_the_list_goes_where_the_rule_sends_it(self):
+    def test_a_sandbox_press_not_on_the_list_is_no_card_at_all(self):
+        """The rule for a card for a person has no line for an unlisted
+        sandbox press, so it names that press a destination of its own: no
+        card, and the PROOF blocked by the two cards that list it."""
         for name, passage in PASSAGES.items():
             with self.subTest(name):
-                self.assertTrue(_says_together(passage(), "not on the list", RULE),
-                                f"{name} no longer says a sandbox press not on the list "
-                                "goes where the rule for a card for a person sends it")
+                self.assertTrue(_says_together(passage(), "not on the list", RULE,
+                                               "no card is filed for"),
+                                f"{name} does not say a sandbox press not on the list "
+                                "is no card, since the rule for a card for a person "
+                                "has no line for it")
                 self.assertIn("DRE-6638", _flat(passage()),
                               f"{name} no longer names DRE-6638, the press not on the list")
 

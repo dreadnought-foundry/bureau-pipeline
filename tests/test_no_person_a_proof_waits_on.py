@@ -211,6 +211,30 @@ class TestTheRuleForACardForAPerson:
         assert "`gh variable set`" in rule and "`gh variable delete`" in rule
         assert "GitHub secrets stay kept" in rule
 
+    def test_the_variable_rule_reads_the_kinds_file_and_overrides_every_line(self):
+        rule = self.rule()
+        assert "`config/operator-step-kinds.json`" in rule
+        assert ("refused whichever of the three declared lines it carries — "
+                "`**Kept act:**`, `**CEO sign-in:**` or `**Acts on production:**`") in rule
+
+    def test_the_channel_pause_is_named_and_is_a_row(self):
+        rule = self.rule()
+        assert any("`CHANNEL_HOLD`" in s and "machine-step row" in s
+                   for s in rule.split(". ")), (
+            "the rule does not say the channel pause, in a plan, is a machine-step row")
+
+    def test_the_documents_that_keep_the_pause_a_persons_call_agree(self):
+        """`standards/engineering.md` and `docs/self-hosting.md` keep the call
+        to pause the channel a person's; inside a plan the act is a row."""
+        for path in (ROOT / "standards" / "engineering.md", ROOT / "docs" / "self-hosting.md"):
+            assert _says_together(_read(path), "`CHANNEL_HOLD`", "machine-step row",
+                                  "DRE-9734"), (
+                f"{_name(path)} does not say a plan sets `CHANNEL_HOLD` by a "
+                "machine-step row (DRE-9734)")
+
+    def test_a_bad_kept_act_id_is_refused_whatever_else_the_card_carries(self):
+        assert "whatever other declared line the card carries" in self.rule()
+
     def test_production_stays_out_of_the_sandbox_rule(self):
         assert "stays out of the sandbox rule" in self.rule()
 
