@@ -9229,26 +9229,41 @@ OBSERVE_AFTER_PR_FIELDS = f"{card_pr.PR_FIELDS},mergedAt"
 #: `observe_after_reading`'s outcomes (DRE-9882). `none`: the card carries no
 #: `Observe after:` line. `due`: its time has come. `waits`: its time is ahead
 #: of the pass, and the card stays in Queued. `unread`: the line names no time
-#: the pass can read — it does not parse, a build merge time cannot be read,
-#: no build card has merged, or the read failed — and the card is promoted as
-#: before, never held on a line nobody can read.
+#: any pass will ever read — it does not parse, or the card has no epic to
+#: count a release from — and the card is promoted as before, never held on
+#: a line nobody can read. `unknown`: the line is good but the release it
+#: counts from is not read THIS pass — the read failed, a build merge time
+#: cannot be read, or no build card of the epic has merged on this repo yet,
+#: so the time cannot have come — and the card stays in Queued for the next
+#: sweep: leaving Queued cannot be undone, and a pass is fifteen minutes away.
 OBSERVE_NONE = "none"
 OBSERVE_DUE = "due"
 OBSERVE_WAITS = "waits"
 OBSERVE_UNREAD = "unread"
+OBSERVE_UNKNOWN = "unknown"
+
+#: The faults that mean the release was not READ (DRE-9882): Linear's (the
+#: rate limit is re-raised before this, the run's own exit code), the door's
+#: skip, `gh_read`'s (its rate-limit subclass included), `card_pr`'s, and a
+#: payload that does not parse. Nothing else: a fault in the reader itself
+#: raises, rather than switching the wait off with no signal.
+OBSERVE_READ_FAULTS = (linear_ops.LinearError, bureau_read.ReadUnknown,
+                       ReconcileReadError, card_pr.PrLookupError, ValueError)
 
 
 class ObserveAfterReading(NamedTuple):
     """What a card's `Observe after:` line says to the promotion (DRE-9882).
     `at` is the time it names, in UTC, for `due` and `waits`; `line` the line
     as written; `told` the proof dispatcher's plain comment `(first line,
-    rest)` when one is owed; `why` an `unread` reading's reason."""
+    rest)` when one is owed; `why` an `unread` or `unknown` reading's reason;
+    `error` the read fault behind an `unknown` one, for the run's ledgers."""
 
     outcome: str
     at: datetime | None = None
     line: str = ""
     told: tuple[str, str] | None = None
     why: str = ""
+    error: Exception | None = None
 
 
 def build_merges(card: dict) -> dict[str, str | None]:
@@ -9261,14 +9276,21 @@ def build_merges(card: dict) -> dict[str, str | None]:
     no `mergedAt` is kept as None, so the caller can say it is unread.
 
     A parentless card has no epic and no release: `{}`, with no read. Two
-    reads otherwise — the epic's children (`door_reads.linear_children`) and
-    each build card's pull request (`card_pr.find`, through `gh_read`) — and
-    either raises on failure: an unread release is never an empty one."""
+    reads otherwise — the epic's children and each build card's pull request
+    (`card_pr.find`, through `gh_read`) — and either raises on failure: an
+    unread release is never an empty one. The children are read as the
+    dispatcher reads them (`proof_dispatch._epic_children`): off the door's
+    `children` at repo scope, archived children left out, on UNKNOWN its
+    Linear copy `door_reads.linear_children`.
+
+    The answer is the same for every Queued child of one epic — the card
+    itself is never terminal while it waits — so `promote_ready` reads it
+    once per epic per pass."""
     epic = (card.get("parent") or {}).get("identifier")
     if not epic:
         return {}
     merged_at: dict[str, str | None] = {}
-    for child in door_reads.linear_children(epic):
+    for child in door_reads.children(epic, scope="repo", include_archived=False):
         other = child.get("identifier")
         if (not other or other == card.get("identifier")
                 or (child.get("state") or {}).get("name") not in prose_blockers.TERMINAL
@@ -9283,7 +9305,8 @@ def build_merges(card: dict) -> dict[str, str | None]:
     return merged_at
 
 
-def observe_after_reading(card: dict, now: datetime) -> ObserveAfterReading:
+def observe_after_reading(card: dict, now: datetime,
+                          releases: dict | None = None) -> ObserveAfterReading:
     """The card's `Observe after:` line against the pass's `now` (DRE-9882).
 
     Read with the proof dispatcher's own parser — `proof_and_demo.observe_after`
@@ -9293,12 +9316,24 @@ def observe_after_reading(card: dict, now: datetime) -> ObserveAfterReading:
     `now`, `due` at or after it, so a card promoted on its time passes
     condition 8 on the same pass.
 
-    A line that does not parse, and a merge time that cannot be read, are
-    `unread` and carry the dispatcher's plain comment (`malformed_told`,
-    `release_unread_told`), so the card is told once between the two
-    readers. No build merge to time the line by, or a release read that
-    failed, is `unread` with no comment, as the dispatcher posts none. An
-    `unread` card is promoted as before: a bad line never holds a card."""
+    `releases` is the pass's per-epic cache of `build_merges` (DRE-1772's
+    shape): the release is read once per epic per pass, and a read that
+    failed is kept as its fault, so a sibling does not spend the same
+    refused quota again.
+
+    Two kinds of no-time, answered differently. A line that does not parse,
+    or a relative line on a card with no epic, names no time any pass will
+    read: `unread`, and the card is promoted as before — a bad line never
+    holds a card — with the dispatcher's plain comment for the first
+    (`malformed_told`). A good line whose release this pass did not read is
+    `unknown`, and the card stays in Queued: a read that failed carries its
+    fault for the run's ledgers; a merge time that cannot be read carries
+    the dispatcher's `release_unread_told`, so the card is told once between
+    the two readers; and no build card of the epic merged on this repo yet —
+    an epic whose builds are all on another repo, too — means the release
+    the line counts from has not happened, so its time cannot have come.
+    That is the case the dispatcher's condition 8 refuses, so promoting it
+    would only stand it in Hand-work with nothing to run."""
     import proof_dispatch  # noqa: PLC0415 — it imports this module: the comments' one spelling
 
     try:
@@ -9311,26 +9346,37 @@ def observe_after_reading(card: dict, now: datetime) -> ObserveAfterReading:
         return ObserveAfterReading(OBSERVE_NONE)
     released = found.at
     if released is None:
-        try:
-            merged_at = build_merges(card)
-        except linear_ops.LinearRateLimited:
-            raise  # the run's own exit code (DRE-2923), never one card's problem
-        except Exception as e:  # noqa: BLE001 — unread, never a hold
+        epic = (card.get("parent") or {}).get("identifier")
+        if not epic:
             return ObserveAfterReading(
                 OBSERVE_UNREAD, line=found.line,
-                why=f"its epic's build merges could not be read ({e})")
+                why="it has no epic, so no release to count its time from")
+        releases = {} if releases is None else releases
+        if epic not in releases:
+            try:
+                releases[epic] = build_merges(card)
+            except linear_ops.LinearRateLimited:
+                raise  # the run's own exit code (DRE-2923), never one card's problem
+            except OBSERVE_READ_FAULTS as e:
+                releases[epic] = e
+        merged_at = releases[epic]
+        if isinstance(merged_at, Exception):
+            return ObserveAfterReading(
+                OBSERVE_UNKNOWN, line=found.line, error=merged_at,
+                why=f"its epic's build merges could not be read ({merged_at})")
         times = {other: _moment(raw) for other, raw in merged_at.items()}
         unread = [other for other, when in times.items()
                   if when is None or when.tzinfo is None]
         if unread:
             return ObserveAfterReading(
-                OBSERVE_UNREAD, line=found.line,
+                OBSERVE_UNKNOWN, line=found.line,
                 told=proof_dispatch.release_unread_told(unread),
                 why=f"the merge time of {', '.join(unread)} cannot be read")
         if not times:
             return ObserveAfterReading(
-                OBSERVE_UNREAD, line=found.line,
-                why=f"no build card of its epic has a merge on {REPO_SLUG} to time it by")
+                OBSERVE_UNKNOWN, line=found.line,
+                why=f"no build card of its epic has merged on {REPO_SLUG} yet, so "
+                    "the release it counts from has not happened")
         released = max(times.values())
     at = proof_and_demo.observable_at(found, released)
     return ObserveAfterReading(OBSERVE_DUE if at <= now else OBSERVE_WAITS, at, found.line)
@@ -9427,8 +9473,8 @@ def promote_ready(
     left in Queued, said once on the card as `🧾 promotion-wait:
     observe-after` and in the log, and never recorded as refused or held: it
     is a declared wait for a time, and the first pass at or after that time
-    promotes it. A line that does not parse, or a release that cannot be
-    read, promotes as before.
+    promotes it. A line that does not parse promotes as before; a release
+    this pass could not read leaves the card in Queued for the next sweep.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -9503,6 +9549,9 @@ def promote_ready(
     # And the cap's answer, where this pass asked it (DRE-6618) — once per
     # epic: `start`, `queue`, or None for a hold the pass left standing.
     cap_asked: dict[str, str | None] = {}
+    # And the release an `Observe after:` line counts from (DRE-9882) — one
+    # `build_merges` per epic per sweep, a failed read kept as its fault.
+    releases: dict[str, dict[str, str | None] | Exception] = {}
     # The repo's Claude sign-in (DRE-9341): asked at most once per pass, at
     # the first FLEET card about to move, as a `sign_in_health.Answer`. None
     # means the pass has not asked — and, after the loop, had no build to.
@@ -10080,13 +10129,18 @@ def promote_ready(
         # and in Hand-work it only raised the lane's count. A DECLARED wait,
         # so it is never `stand()`-ed — no stall receipt, no idle board — and
         # it is no `🔬 proof-waiting` hold the late list clocks. A line nobody
-        # can read promotes as before, with the dispatcher's one comment.
+        # can read promotes as before, with the dispatcher's one comment; a
+        # release this pass did not read leaves the card here for the next
+        # sweep, as the lane-history gate above does, and says so.
         # Every Queued → Hand-work move the pipeline makes runs through this
         # function, the merge path's and the activate route's included.
-        if (routing_verdict.destination(routing_verdict.verdict_on(bodies))
+        # The verdict read is guarded as `promotion_wait._verdict` guards it:
+        # two verdicts are none, and none is not bound for Hand-work.
+        verdict = promotion_wait._verdict(bodies)
+        if (verdict is not None and routing_verdict.destination(verdict)
                 == routing_verdict.destination("OPERATOR")):
             ident = card["identifier"]
-            reading = observe_after_reading(card, datetime.fromisoformat(now))
+            reading = observe_after_reading(card, datetime.fromisoformat(now), releases)
             if reading.outcome in (OBSERVE_WAITS, OBSERVE_DUE):
                 when = spoken_thread.pacific_label(reading.at.isoformat())
             if reading.outcome == OBSERVE_WAITS:
@@ -10101,6 +10155,21 @@ def promote_ready(
                                   promotion_wait.OBSERVE_AFTER, ident,
                                   epic=parent_epic.get("identifier"),
                                   at=when, line=reading.line))
+                continue
+            if reading.outcome == OBSERVE_UNKNOWN:
+                print(
+                    f"promotion: {ident}'s Observe after time is unknown this pass — "
+                    f"{reading.why} ({reading.line}); left in Queued for the next "
+                    "sweep, neither refused nor promoted — skipping"
+                )
+                if reading.told is not None:
+                    _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
+                if isinstance(reading.error, ReconcileRateLimited):
+                    _degrade("observe-after", ident, reading.error,
+                             then="left in Queued; the next sweep reads it again",
+                             state="rate-limited")
+                elif reading.error is not None:
+                    _read_failures.append(f"observe-after on {ident}: {reading.error}")
                 continue
             if reading.outcome == OBSERVE_DUE:
                 print(f"promotion: {ident}'s Observe after time, {when} "

@@ -154,7 +154,18 @@ def notice(reason: str, card: str, *, epic: str | None = None,
            line: str | None = None) -> str:
     """The comment for `reason`: its first line the contract's, then what the
     card waits on and what releases it, in plain words. `at` and `line` are
-    `observe-after`'s: the time in PT and the card's line as written."""
+    `observe-after`'s: the time in PT and the card's line as written, quoted
+    in parentheses as the dispatcher's own hold quotes it — a relative line
+    carries em-dashes of its own.
+
+    `observe-after` is said once per card, with the time read on the pass
+    that said it. A relative line's time counts from the epic's newest build
+    merge, so a build card merging after the comment moves the real time and
+    the comment keeps the old one: the once-only key is the reason, not the
+    time, and that is left as it is (DRE-9882). It cannot happen to a PROOF
+    card, which every build card of its epic blocks, so all of them have
+    merged before it is promotable; for an operator card the sweep's log line
+    names the current time on every pass, and the promotion goes by that."""
     head = key(reason)
     label = f"`{hold.HOLD_LABEL}`"
     if reason == WIP_CAP:
@@ -186,7 +197,7 @@ def notice(reason: str, card: str, *, epic: str | None = None,
                     "releases its children on the next sweep.")
     elif reason == OBSERVE_AFTER:
         first = f"{card} is ready, and its card says it can first be done after {at}."
-        waits = (f"its own `Observe after:` line — {line} — which names {at}. "
+        waits = (f"its own `Observe after:` line (`{line}`), which names {at}. "
                  "Until then nobody could act on it, so it stays in Queued "
                  "rather than standing in Hand-work.")
         releases = (f"the time itself. The first sweep at or after {at} "

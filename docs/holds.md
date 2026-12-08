@@ -333,8 +333,12 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   first pass at or after that time promotes it. It is a declared wait, never
   clocked: no `🚨 promotion-stalled:`, no idle-board line, and no
   `🔬 proof-waiting` hold for the late list to read. A line that does not
-  parse, or a build merge time that cannot be read, never holds the card: it
-  is promoted as before, with the proof dispatcher's one plain comment.
+  parse never holds the card: it is promoted as before, with the proof
+  dispatcher's one plain comment. A release the pass did not read — the read
+  failed, a build merge time cannot be read, or no build card of the epic has
+  merged on this repo yet — leaves the card in Queued for the next sweep and
+  says so in the log, never promoting it early; a failed read is also on the
+  run's ledgers (`DEGRADED:` for a rate limit, a read failure otherwise).
 
 The once-only key is the pair `(card, reason)`: the comment's own head,
 `🧾 promotion-wait: <reason> —`, read back off the card's whole thread through

@@ -557,9 +557,10 @@ same `observe_after` and `observable_at` on every card bound for Hand-work, a
 PROOF or an operator card. Before the time, the card stays in Queued, and the
 card gets one `🧾 promotion-wait: observe-after` comment naming the time in PT.
 It is a declared wait, so no stall or overdue alarm is raised for it. The
-first pass at or after the time promotes the card. A line that does not parse,
-or a release time that cannot be read, never holds a card: it is promoted as
-before, with the dispatcher's one plain comment. The proof
+first pass at or after the time promotes the card. A line that does not parse
+never holds a card: it is promoted as before, with the dispatcher's one plain
+comment. A release time the pass could not read leaves the card in Queued for
+the next sweep rather than promoting it early. The proof
 dispatcher (`scripts/proof_dispatch.py`) waits on the line as condition 8 of a
 first run (DRE-8439), reading it through `observe_after` and `observable_at`.
 Before the time it names, the card gets one time-only `🔬 proof-waiting` hold
