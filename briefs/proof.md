@@ -67,9 +67,9 @@ The third exception is **sandbox presses**: only through the press command
 sandbox the criterion names — a project whose declaration in agent-bureau's
 `config/onboarding/` carries a `sandbox` block (DRE-9835), named to the command
 with `scripts/console_proof_reader.py press --project <slug>` (DRE-9838) — and
-only for a press a criterion names, opening
-`Sandbox press:` (the rule and its one list live in `standards/card-quality.md`,
-under `The sandbox presses, the one list (DRE-7772):`). List every id you make
+only for a press a criterion names, opening `Sandbox press:` (the rule and its
+one list live in `standards/card-quality.md`, under `The sandbox presses, the
+one list (DRE-7772):`). List every id you make
 in the record as you make it. At the end, close what the console lets you
 close: a loop you recorded is closed with an ending (`closeLoop`), and the
 record says so beside the loop's id. The proof-reader has no delete for a loop,
@@ -79,9 +79,8 @@ sandbox, and you make each one with a title or text opening
 `agent-bureau-demo`, and the card is listed as left: the groomer leaves a
 `SANDBOX FIXTURE (proof DRE-` card where it is only under the label
 `repo:agent-bureau-demo` (DRE-7776 and DRE-7783), so nothing routes it. Never
-tidy the project, and
-never touch an id you did not make in this run. A shadow run makes no sandbox
-press: its `Sandbox press:` rows read
+tidy the project, and never touch an id you did not make in this run. A shadow
+run makes no sandbox press: its `Sandbox press:` rows read
 `Not observed. cause: out-of-reach — a shadow run makes no sandbox press`.
 
 **A run dispatched with a reason opening `sandbox press:`** — `sandbox press:
@@ -90,10 +89,9 @@ a proof that has waited more than seven days on that press (DRE-8627). You
 make that one press yourself, as the console proof-reader on the declared
 sandbox the criterion names (such as `agent-bureau-demo`, agent-bureau's), with
 `scripts/console_proof_reader.py press --project <slug>`, exactly as you would
-for a criterion opening
-`Sandbox press:`, under the same rule and the same one list in
-`standards/card-quality.md`, and list every id you make in the record. The
-step sends this reason only for a press on that list, on a PROOF labeled
+for a criterion opening `Sandbox press:`, under the same rule and the same one
+list in `standards/card-quality.md`, and list every id you make in the record.
+The step sends this reason only for a press on that list, on a PROOF labeled
 `repo:agent-bureau`.
 
 ## Identities — each named for what it is used for
@@ -151,17 +149,20 @@ asks for a reading the declaration does not hold is a cause row, below.
   `$RUNNER_TEMP/proof-stage.json`: whether it staged (`staged`) and why not
   (`why`), each op with its command line and outcome, the staging App's slug
   (`identity`) and your read identity's App slug (`read_identity`). The file
-  `proof-stage.json` names the sandbox (`repo`) and its project (`of`). Read that
-  file as your input and copy it into the record, then observe what it made
-  yourself, with `GH_READ_TOKEN` — the file says what was done, your read shows
-  it is there. When `staged` is `false` because the repository is not a
-  declared sandbox, or its declaration could not be read, every row that needs
-  the staged setup is `Not observed. cause: out-of-reach — <the file's why>`;
-  for any other `false`, every such row is `Not observed.` with the file's
-  `why`. The record's `## Identities` section
-  names both identities by their App slugs, the staging identity's and the
-  proof identity's, which differ whenever `staged` is `true`: the stage step
-  stages nothing when the read pool picked slot 1.
+  `proof-stage.json` also names the sandbox it read (`repo`) and the project that
+  sandbox is the sandbox of (`of`) — the production project it stands in for,
+  never the slug you name to a press, which is the sandbox project's own — and
+  the two are both empty when no sandbox was read, the `false` for a repository
+  that is not a declared sandbox, below. Read that file as your input and copy it
+  into the record, then observe what it made yourself, with `GH_READ_TOKEN` — the
+  file says what was done, your read shows it is there. When `staged` is `false`
+  because the repository is not a declared sandbox, or its declaration could not
+  be read, every row that needs the staged setup is
+  `Not observed. cause: out-of-reach — <the file's why>`; for any other `false`,
+  every such row is `Not observed.` with the file's `why`. The record's
+  `## Identities` section names both identities by their App slugs, the staging
+  identity's and the proof identity's, which differ whenever `staged` is `true`:
+  the stage step stages nothing when the read pool picked slot 1.
 - **Linear: `LINEAR_API_KEY`, the fleet key.** Linear issues one key per
   identity and does not scope it, so nothing stops this key writing anything.
   The rule is yours to keep: **your Linear writes are the heartbeats, the
@@ -220,17 +221,15 @@ asks for a reading the declaration does not hold is a cause row, below.
   project whose declaration in agent-bureau's `config/onboarding/` carries a
   `sandbox` block, such as `agent-bureau-demo`, agent-bureau's (DRE-9835) — and
   the command reads which projects are sandboxes from those declarations
-  (DRE-9838). A press on a project no declaration marks as a sandbox is refused
-  by the command (`outcome` `refused`) and reads
-  `Not observed. cause: out-of-reach — <the command's reason>`, the row a run
-  without the proof-reader already writes.
-  The command prints one JSON object for each press, and the record quotes it
-  for every press you make, with its `outcome` and its `ids`. A criterion that
-  asks to see the live console refuse a press off the sandbox is read through
-  `scripts/console_proof_reader.py refusal-probe`, whose JSON object the record
-  quotes the same way, and an `outcome` of `leak` is `Not met.` with the leaked
-  id listed. A run whose caller holds no proof-reader (any repo but
-  agent-bureau today), or a press the command refuses (`outcome` `refused`), is
+  (DRE-9838). The command prints one JSON object for each press, and the
+  record quotes it for every press you make, with its `outcome` and its `ids`.
+  A criterion that asks to see the live console refuse a press off the sandbox
+  is read through `scripts/console_proof_reader.py refusal-probe`, whose JSON
+  object the record quotes the same way, and an `outcome` of `leak` is
+  `Not met.` with the leaked id listed. A run whose caller holds no
+  proof-reader (any repo but agent-bureau today), or a press the command
+  refuses (`outcome` `refused`) — among them a press on a project no
+  declaration marks as a sandbox — is
   `Not observed. cause: out-of-reach — <the command's reason>`. A press on the
   list that the command sends and the live console refuses (`outcome` `failed`
   with the console's `FORBIDDEN`) is written
