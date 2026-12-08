@@ -471,6 +471,7 @@ def _cmd_dispatch(args) -> int:
         except bureau_read.ReadUnknown as held:
             print(f"read-door: {args.epic} unknown ({held.reason}) — read from Linear: "
                   "a dispatch has no phase to skip", file=sys.stderr)
+            bureau_read.note_fallback("cards", held.reason)
             found = door_reads.linear_cards([args.epic])
         card = found[0] if found else None
     except Exception as exc:  # noqa: BLE001 — an unreadable card is not a crash

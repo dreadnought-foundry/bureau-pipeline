@@ -120,15 +120,23 @@ first request: a copy read with no line before it is a silent copy read.
 DRE-9565 named the ones in the three steps DRE-9314's hour found silent —
 `linear_ops._cards_via_door` (so `card_via_door`'s callers),
 `reconcile._door_card` (its four callers), `reconcile.advance_unblocked_epics`
-and `hygiene.newest_summary_digest`. That is not every such reader: an
-`except ReadUnknown` handler elsewhere that goes on to a `door_reads.linear_*`
-copy without a `note_fallback` is still a silent copy read on a hold
-(`validate_card._fetch_card`, `triage_repair._lineage`,
+and `hygiene.newest_summary_digest`. DRE-9823 named the eleven more that
+caught a skip and went on to the copy: the eight `door_reads.linear_*` copies
+`validate_card._fetch_card`, `triage_repair._lineage`,
 `review_rerun._cmd_dispatch`, `repair_card.read_card`, `proof_gap.epic_of`,
 `groomer._drafts_to_post`, `linear_ops._redispatch_in_place` and
-`agent_task_snapshot._workflow_states` when DRE-9565 merged), and so is a raw
-Linear read behind one (`operator_agent_apply._read_close`,
-`proof_overdue`'s `LinearReads.proofs`).
+`agent_task_snapshot._workflow_states`; the two raw Linear reads
+`operator_agent_apply._read_close` and `proof_overdue`'s
+`LinearReads.proofs`, behind `DoorReads.proofs`; and
+`linear_ops.children_of`'s `ReadUnknown` branch, `read=children` — its
+`fresh` branch reads the copy on purpose, never the door, and is no fallback.
+Each prints its one line before the copy's first request, `read=` the read
+it stands in for. `tests/test_silent_copy_reads.py` keeps a new one out: it
+walks every `scripts/*.py` with `ast`, and an `except ReadUnknown` handler
+that reads the copy — a `door_reads.linear_*` copy, `gql` or `gql_paged`, or
+a function of the same module that makes one — on a skip with no
+`note_fallback` call before it fails the test, with its file, function and
+line.
 
 ## Asked once more before the fallback (DRE-9250, DRE-9448)
 
