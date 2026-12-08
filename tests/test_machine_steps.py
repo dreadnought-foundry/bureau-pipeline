@@ -498,16 +498,17 @@ def test_pending_over_a_wrong_typed_op_refuses_by_its_documented_line(world, cap
 
 def test_pending_reads_a_plan_repos_refusal_as_unread_not_a_traceback(world, capsys):
     root, board, _shell, _console = world
-    _write(root, "DRE-9001-set-flag.json", _plan())
+    path = _write(root, "DRE-9001-set-flag.json", _plan())
     board.add(CARD)
     with patch.object(machine_steps.operator_do_ops, "plan_repos",
                       side_effect=ValueError("the plan's repo 123 is not an owner/name")):
         code, data = _pending(root)
     assert code == 1
     assert data is None
-    out = capsys.readouterr().out
-    assert "machine-step: pending unread — " in out
-    assert "the plan's repo 123 is not an owner/name" in out
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.startswith("machine-step: pending unread — ")
+    assert f"{path}: the plan's repo 123 is not an owner/name" in line
+    assert line.endswith("; nothing written")
 
 
 def test_no_function_in_machine_steps_calls_gql_itself():
