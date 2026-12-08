@@ -139,6 +139,7 @@ import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
 import prose_blockers  # noqa: E402
 import sanitize_untrusted  # noqa: E402
+import untrusted_tags  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(_HERE)
@@ -514,9 +515,11 @@ def _flat(text) -> str:
 
 def _quoted(why: str) -> str:
     """The agent's `why`, inside the untrusted-text fence: it was written from
-    card text. A line mimicking a sentinel is defanged first."""
+    card text. A line mimicking a sentinel is defanged first, and the job's
+    untrusted tags go first and last inside the fence while they are on
+    (DRE-9850)."""
     text = sanitize_untrusted.sanitize_body(str(why or "").strip()) or "(the agent wrote no why)"
-    return f"{FENCE_BEGIN}\n{text}\n{FENCE_END}"
+    return "\n".join([FENCE_BEGIN, *untrusted_tags.wrap([text], "card"), FENCE_END])
 
 
 def finished_body(outcome: str, kind: str, raised: str, move: str, *, title: str,
