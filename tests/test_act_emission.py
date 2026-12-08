@@ -711,6 +711,20 @@ def _drive_operator_agent(mp):
     operator_agent_apply.claim("DRE-1", path)
 
 
+@site("machine-step", "machine-step")
+def _drive_machine_step(mp):
+    """The rows applier's receipt for a file whose card was closed before the
+    rows were committed (DRE-9783): nothing ran, and the receipt says so.
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import machine_steps  # noqa: PLC0415 — only this driver needs it
+
+    run = machine_steps.Run(str(ROOT), False, datetime(2026, 12, 7, 17, 5, tzinfo=UTC))
+    run.sha = "0123456789abcdef0123456789abcdef01234567"
+    _card_recorder(mp)
+    run.skip("DRE-1", ".github/bureau/machine-steps/DRE-1-set-flag.json", "Canceled")
+
+
 @site("failure-tally", "failure-tally")
 def _drive_failure_tally(mp):
     """The failure tally's count (DRE-8635): a stranded-fix card a person

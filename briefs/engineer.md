@@ -174,6 +174,35 @@ is still a blocker, exactly as it was before this token existed: name the read
 and the empty token in the blocker note, and do not retry it with `GH_TOKEN`.
 It is minted at the top of the job, so the 60-minute expiry applies to it too.
 
+## A machine step after merge: the `machine-steps` block (DRE-9783)
+
+A card whose description carries a fenced ```` ```machine-steps ```` block
+— a JSON list of plans in `scripts/operator_do_ops.py`'s shape, without
+`card` — owes those steps after its merge. You never run the steps
+yourself. What is live is narrower than the block suggests, so read this
+before you count a step as handled:
+
+- **On a `repo:bureau-pipeline` card**, commit each plan as
+  `.github/bureau/machine-steps/<CARD>-<slug>.json` in the same pull
+  request, adding `"card": "<CARD>"`, and check it from the repo's root:
+
+      python3 .bureau-pipeline/scripts/machine_steps.py check --root .
+
+  That is the path to the pipeline's copy, and `--root .` is not optional:
+  without it the script reads the pipeline checkout's own directory and
+  passes over yours.
+- **In any repository not in `applied_in`** (`config/machine-steps.json`
+  names only `bureau-pipeline`), a rows file is read by nothing. There,
+  commit no rows file and name the step as still owed in the pull request
+  body: a product repository's step rides on a `repo:bureau-pipeline` card
+  instead (DRE-9728).
+- **Nothing applies rows until DRE-9722's workflow lands**, and its
+  `MACHINE_STEPS_LIVE` switch keeps it in shadow after that. Until a
+  `🧾 machine-step:` receipt is on the card, the step is still owed, and
+  the pull request body says so. Once the workflow runs live, it applies
+  each file after merge and posts that receipt, quoting every command it
+  ran.
+
 ## Build by default; escalate by exception (DRE-1655)
 You are **autonomous by default**. Research the card, and if you are confident
 you understand what's wanted and how to do it safely, **build and ship it** —
