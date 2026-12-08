@@ -793,8 +793,12 @@ def test_the_epic_reads_do_not_follow_the_number_of_epics(replay):
         "had nine active, and a one-epic batch proves nothing")
     pages = -(-len(active) // reconcile.EPIC_RECORD_PAGE) + 1
     assert len(batched) == pages, f"{len(batched)} batched epic read(s) in one pass"
-    # The lane moves: one request for every epic a batch asked for.
-    histories = [v for q, v in replay.fake.queries if "$numbers" in q and "history(" in q]
+    # The lane moves: one request for every epic a batch asked for. The
+    # record asks for 50 moves an epic; the stale-verdict reads of a card's
+    # every lane move (`rereview_watch._state_history`) read the same copy
+    # for 250 since DRE-9557, and are not the record's.
+    histories = [v for q, v in replay.fake.queries
+                 if "$numbers" in q and "history(first: 50)" in q]
     assert sorted(n for v in histories for n in v["numbers"]) == sorted(
         n for v in batched for n in v["numbers"])
     assert len(histories) <= len(batched)
