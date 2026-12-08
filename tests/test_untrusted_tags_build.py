@@ -323,6 +323,32 @@ class WorkflowPromptsTest(_Forced):
         self.assertTrue(card["card.tag_open"])
 
 
+class HarnessPromptTest(_Forced):
+    """The integration harness renders agent-task.yml's prompt itself and
+    refuses an expression it has no value for, so it is fed the two tag
+    outputs exactly as the sanitizer cuts them — the scenarios read the
+    prompt the fleet ships, tags and all."""
+
+    def _prompt(self):
+        from harness import agent_run  # noqa: PLC0415
+
+        card = agent_run.SeededCard("DRE-1", "A title", "Build the widget.",
+                                    "https://linear.app/x/DRE-1")
+        return agent_run.build_prompt(card, WORKFLOWS / "agent-task.yml")
+
+    def test_forced_on_the_harness_prompt_is_tagged(self):
+        self.force("on")
+        text = self._prompt()
+        self.assert_passes([text], source="card", fences=1)
+        self.assert_hugged(text, CARD_BEGIN, CARD_END)
+
+    def test_forced_off_the_harness_prompt_is_mains(self):
+        self.force("off")
+        text = self._prompt()
+        self.assertEqual(_run_tags(text), [])
+        self.assertIn(f"{CARD_BEGIN}\nBuild the widget.\n{CARD_END}", text)
+
+
 # ----- fix_context.py ---------------------------------------------------------
 
 WORKER = "agent-bureau-bot[bot]"
