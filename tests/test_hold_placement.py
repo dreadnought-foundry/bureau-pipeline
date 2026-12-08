@@ -54,6 +54,7 @@ PLACEMENTS = {
     (HAND_STEP, "machine, kind bot-pr"): "pipeline",
     (HAND_STEP, "machine, kind linear-admin"): "pipeline",
     (HAND_STEP, "machine, kind script"): "operator",
+    (HAND_STEP, "machine, kind workflow"): "operator",
     (HAND_STEP, "machine, kind deploy"): "operator",
     (HAND_STEP, "person, kind person"): "operator",
     (BLOCKER_OWNER, "Intake, holds up open work"): "owner",

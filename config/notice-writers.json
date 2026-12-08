@@ -292,6 +292,15 @@
       "title": "<the title the repointed writer filed before>",
       "disposition": "kept",
       "reason": "record: fallback when the console door is down"
+    },
+    {
+      "id": "sandbox-fixture-card",
+      "repo": "bureau-pipeline",
+      "file": "scripts/operator_do.py",
+      "site": "sandbox_card_file",
+      "title": "SANDBOX FIXTURE (<…>",
+      "disposition": "kept",
+      "reason": "work: the sandbox-card-file op stages one fixture card in Intake on agent-bureau-demo, which sandbox-card-cancel cancels (DRE-9719)"
     }
   ]
 }

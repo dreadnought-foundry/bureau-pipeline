@@ -263,19 +263,27 @@ mints (see `models.yaml` below).
   `tests/test_operator_rules.py` pins every fixture card the table sends to
   the CEO or to the studio host.
 - **`operator-do.json`** — the steps the operator agent may carry out itself
-  (DRE-8922, epic DRE-8738): a `_readme`; `max_ops` (20, one plan's cap),
+  (DRE-8922, epic DRE-8738; grown by DRE-9719): a `_readme`; `max_ops` (20,
+  one plan's cap), `max_repos` (3, the repositories one plan may name),
   `max_do_per_pass` (3), `max_close_per_pass` (10) and `pr_wait_days` (14);
   `org`, the one organization a plan's repository may open; `never`, the
   agent's own switches and their `_OFF_UNTIL` companions; `never_branches`;
   `scripts`, the one script a `script` op may run and its one argument form;
-  and `kinds` — exactly `variable`, `bot-pr`, `linear-admin` and `script`,
-  each with its `credential` (`GH_TOKEN` or `LINEAR_API_KEY`), its `mint` and
-  its `ops`, each op with `fields` (name to type), `writes` and the argv
-  `command` it becomes. Read only through `scripts/operator_do_ops.py`, whose
-  `load` refuses `deploy`, a kind outside `operator_step_kind.MACHINE_KINDS`,
-  any other credential and a command naming an undeclared field, and whose
-  `check` refuses a plan that names an op not in the file, a second
-  repository, or a target the card's own text does not quote.
+  `workflows`, the workflows a `workflow-dispatch` op may run, each with the
+  `repos` it may run on and a `why`; and `kinds` — exactly `variable`,
+  `bot-pr`, `linear-admin`, `script` and `workflow`, each with its
+  `credential` (`GH_TOKEN`, `LINEAR_API_KEY` or `GH_DISPATCH_TOKEN`), its
+  `mint`, its `grants` (the bureau App permissions its commands need on each
+  repository the plan names) and its `ops`, each op with `fields` (name to
+  type), `writes` and the argv `command` it becomes. Read only through
+  `scripts/operator_do_ops.py`, whose `load` refuses `deploy`, a kind outside
+  `operator_step_kind.MACHINE_KINDS`, any other credential, a kind with no
+  `grants` or a level other than `read` or `write`, and a command naming an
+  undeclared field, and whose `check` refuses a plan that names an op not in
+  the file, more than `max_repos` repositories, or a target the card's own
+  text does not quote. `check(..., row=True)` checks a row as declared: it
+  never classifies the card's text and compares each op with the plan's own
+  `kind`.
 - **`notice-writers.json`** — every writer that files a Linear card
   automatically (DRE-7452): a `_readme`, `found`, then `writers`, one row per
   writer with `id`, `repo` (`bureau-pipeline` or `agent-bureau`), `file`,
@@ -1033,8 +1041,10 @@ the level is written down rather than left to a default that may move.
 A model that is **not named here gets no `--effort` argument at all**, which is
 what keeps an adoption of one model's level from moving another model's spend.
 The level travels with the model actually CHOSEN: `select --effort-file <path>`
-writes the chosen rung's level (empty when it declares none), so a run that
-*fell* to a lower rung gets that rung's answer, never the top of the ladder's.
+writes the chosen rung's level for that agent (empty when the rung declares
+none; which level, the agent's group decides — "The level per group" below), so
+a run that *fell* to a lower rung gets that rung's answer, never the top of the
+ladder's.
 `model_fallback.py effort <model>` answers the same question by id, for the one
 step whose model arrives as an input rather than off a ladder (the trial run).
 
@@ -1042,6 +1052,34 @@ Validation refuses a level the CLI does not accept (`low`, `medium`, `high`,
 `xhigh`, `max`) and an entry for an id no ladder of the defaults in the code
 names — the likeliest cause of the second being a typo in the id the fleet is
 meant to be running at that level.
+
+### The level per group (DRE-9756)
+
+Since DRE-9756 the level a run asks for comes from its group. `effort:` keeps
+its shape and its meaning — which models take an `--effort` argument at all,
+and the fallback level — and three code-side facts sit beside it:
+`effort_groups` (group → level), `effort_agents` (an agent whose level differs
+from its group's: the medic and the verifier) and `effort_held` (the planner,
+the critic and the two plan critics, always `high`). `effort_for(model, role)`
+stops at the first that answers: a model `effort:` does not name gets no level;
+a held role gets `high`; then the agent's own entry; then its group's
+(`kind_for`); then `effort[model]`. With no role it answers as before, so the
+`effort <model>` command is unchanged. Every level starts at `high`, so no
+run's level moved when it landed.
+
+`select <agent> --effort-file <path>` writes that agent's level and prints one
+line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
+source being `held`, `agent`, `group`, `model` or `none`. Validation refuses a
+level outside the CLI's set, a group or an agent the defaults in the code do
+not name (in `effort_held` as in `effort_agents`), an `effort_held` missing any
+of the four held roles, and a held role in `effort_agents`. A file that
+declares none of the three still validates: it reads as declaring nothing, with
+the four held roles held.
+
+`effort_groups` names only the groups the defaults in the code name, so a group
+added from the console (DRE-6834) cannot be given a level here: an agent the
+home places in it takes `effort[model]`, the model's own level, unless it is
+held or has an `effort_agents` entry.
 
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;

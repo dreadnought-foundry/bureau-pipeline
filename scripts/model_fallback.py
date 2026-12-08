@@ -27,8 +27,9 @@ with the home's clause (`selection_note`).
 
 `config/models.yaml` holds no choice (DRE-6983): the home or the defaults,
 nothing between. That file holds only the CODE-SIDE FACTS (`effort`,
-`review_separation`, `discovery`, `retired`, `excluded`, `session_agents`,
-`about`, and the `rules` behind `BACKSTOP_ROLES` and `JUDGEMENT_ROLES`), a
+`effort_groups`, `effort_agents`, `effort_held`, `review_separation`,
+`discovery`, `retired`, `excluded`, `session_agents`, `about`, and the
+`rules` behind `BACKSTOP_ROLES` and `JUDGEMENT_ROLES`), a
 FILE in the public bureau-pipeline checkout the product-repo workflows already
 do (`.bureau-pipeline`), the same shape as `config/repo-map.json` (see
 config/README.md). A choice key written back into it (`FILE_CHOICE_KEYS`) is
@@ -208,6 +209,20 @@ DISCOVERY_TARGETS = (ADVISORY_KIND, "none")
 # so the schema refuses it here rather than at the top of a build run.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
+# The roles whose effort is always `high`, whatever their group says
+# (DRE-9756): the planner and the three critics. `effort_held` in
+# config/models.yaml must name every one of them, and `effort_agents` may name
+# none of them. A file that declares no `effort_held` at all holds these.
+EFFORT_HELD_ROLES = ("planner", "critic", "plan-critic-pre", "plan-critic-post")
+
+# The level a held role runs at.
+EFFORT_HELD_LEVEL = "high"
+
+# The tag of the one stderr line `select --effort-file` prints per selection
+# (DRE-9756): `effort-level: agent=… group=… model=… level=… source=…`.
+# config/proof-reach.json declares it.
+EFFORT_LEVEL_TAG = "effort-level:"
+
 # The canonical model config, bundled in this checkout (never a runtime lookup —
 # the workflows that read it hold no cloud credentials and no private-repo
 # token). config/README.md documents that constraint.
@@ -292,8 +307,9 @@ JUDGEMENT_ROLES: tuple[str, ...] = _RULES["planners_may_hold"]
 # home, on Settings › Agents & models — and it is never consulted while the
 # home answers. Read it through `code_defaults()`; no other file names it, and
 # it is the one document literal anywhere (tests/test_no_choice_copies.py). Its
-# code-side facts (`effort`, `review_separation`, `discovery`, `retired`,
-# `excluded`, `session_agents`, `about`) are the last-known-good ones, used
+# code-side facts (`effort`, `effort_groups`, `effort_agents`, `effort_held`,
+# `review_separation`, `discovery`, `retired`, `excluded`, `session_agents`,
+# `about`) are the last-known-good ones, used
 # only when config/models.yaml is missing/unreadable/malformed, so a truncated
 # checkout degrades instead of stranding a dispatch; a test holds each equal to
 # that file's.
@@ -335,6 +351,17 @@ CODE_DEFAULTS = {
         "claude-opus-5-5": "high",
         "claude-sonnet-5-5": "high",
     },
+    "effort_groups": {
+        "workhorse": "high",
+        "advisory": "high",
+        "judgement": "high",
+        "proof": "high",
+    },
+    "effort_agents": {
+        "medic": "high",
+        "verifier": "high",
+    },
+    "effort_held": ["planner", "critic", "plan-critic-pre", "plan-critic-post"],
     "discovery": {"on_new_model": "advisory", "alert": True},
     "review_separation": {
         "roles": ["critic", "verifier"],
@@ -469,6 +496,20 @@ def _normalize_config(raw) -> dict | None:
         for model, level in (raw.get("effort") or {}).items()
     }
 
+    # The level per group, per agent, and the held roles (DRE-9756). Carried
+    # through verbatim, as `effort` is: each level stripped and lower-cased, a
+    # key or a level of the wrong kind kept as written, so a value
+    # `policy_errors` must refuse reaches it. A block that is ABSENT is None
+    # — tolerated, and read by `effort_resolution` as declaring nothing (and
+    # `effort_held` as `EFFORT_HELD_ROLES`); a block of the wrong shape is
+    # kept as written and refused.
+    effort_groups = _normalize_levels(raw.get("effort_groups"))
+    effort_agents = _normalize_levels(raw.get("effort_agents"))
+    effort_held = raw.get("effort_held")
+    if isinstance(effort_held, list):
+        effort_held = [name.strip() if isinstance(name, str) else name
+                       for name in effort_held]
+
     raw_discovery = raw.get("discovery") or {}
     discovery = {
         "on_new_model": str(raw_discovery.get("on_new_model") or "").strip().lower(),
@@ -488,6 +529,9 @@ def _normalize_config(raw) -> dict | None:
         "ladders": ladders,
         "agents": agents,
         "effort": effort,
+        "effort_groups": effort_groups,
+        "effort_agents": effort_agents,
+        "effort_held": effort_held,
         "discovery": discovery,
         "review_separation": _normalize_separation(raw.get("review_separation")),
         "retired": ids(raw.get("retired")),
@@ -510,6 +554,19 @@ def _normalize_config(raw) -> dict | None:
                 for slug, entry in projects.items()
             }
             if isinstance(projects, Mapping) else projects),
+    }
+
+
+def _normalize_levels(block):
+    """An `effort_groups` / `effort_agents` block, each level stripped and
+    lower-cased (DRE-9756). A key, or a level that is not text, is kept as
+    written; a block that is not a mapping is kept as written; an absent one
+    is None."""
+    if not isinstance(block, Mapping):
+        return block
+    return {
+        key: level.strip().lower() if isinstance(level, str) else level
+        for key, level in block.items()
     }
 
 
@@ -995,11 +1052,83 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
                 f"effort.{model}: names a model that is on no ladder, so the "
                 "level applies to nothing — check the id"
             )
+    errors.extend(_effort_scope_errors(cfg))
 
     errors.extend(_console_errors(cfg))
     errors.extend(_project_errors(
         cfg, prices, repo_slugs, {message for _, message in fleet_findings}
     ))
+    return errors
+
+
+def _effort_scope_errors(cfg: Mapping) -> list[str]:
+    """Rule 9b (DRE-9756): the level per group, per agent, and the held roles.
+
+    Each block is judged on the defaults in the code: a group of
+    `effort_groups` must be one of their groups, an agent of `effort_agents`
+    one of their agents, and so must every entry of `effort_held`. Every level
+    is one of `EFFORT_LEVELS`. `effort_held`
+    names all of `EFFORT_HELD_ROLES`, and `effort_agents` names none of them —
+    a held role's level is `high` and is said in one place. An ABSENT block is
+    tolerated: it declares nothing, and an absent `effort_held` holds
+    `EFFORT_HELD_ROLES`.
+    """
+    errors: list[str] = []
+    defaults = CODE_DEFAULTS
+    known = {"effort_groups": ("group", set(defaults["kinds"])),
+             "effort_agents": ("agent", set(defaults["agents"]))}
+    for key, (noun, names) in known.items():
+        block = cfg.get(key)
+        if block is None:
+            continue
+        if not isinstance(block, Mapping):
+            errors.append(f"{key}: must map {noun} names to effort levels, got "
+                          f"{type(block).__name__}")
+            continue
+        for name, level in block.items():
+            if name not in names:
+                errors.append(
+                    f"{key}.{name}: is not {'an' if noun == 'agent' else 'a'} "
+                    f"{noun} the defaults in the code name (choose one of "
+                    f"{sorted(names)})"
+                )
+            if level not in EFFORT_LEVELS:
+                errors.append(
+                    f"{key}.{name}: {level!r} is not an effort level (choose one "
+                    f"of {list(EFFORT_LEVELS)}) — the CLI refuses anything else"
+                )
+    agents = cfg.get("effort_agents")
+    if isinstance(agents, Mapping):
+        for role in EFFORT_HELD_ROLES:
+            if role in agents:
+                errors.append(
+                    f"effort_agents.{role}: is a held role, always "
+                    f"{EFFORT_HELD_LEVEL!r} through effort_held — it takes no "
+                    "level of its own"
+                )
+    held = cfg.get("effort_held")
+    if held is None:
+        return errors
+    if not isinstance(held, list):
+        errors.append(f"effort_held: must be a list of agent names, got "
+                      f"{type(held).__name__}")
+        return errors
+    agent_names = known["effort_agents"][1]
+    for name in held:
+        if not isinstance(name, str) or not name:
+            errors.append(f"effort_held: {name!r} is not an agent name")
+        elif name not in agent_names:
+            errors.append(
+                f"effort_held.{name}: is not an agent the defaults in the code "
+                f"name (choose one of {sorted(agent_names)})"
+            )
+    for role in EFFORT_HELD_ROLES:
+        if role not in held:
+            errors.append(
+                f"effort_held: must name {role!r} — the planner and the critics "
+                f"stay at {EFFORT_HELD_LEVEL!r} whatever their group says "
+                f"({list(EFFORT_HELD_ROLES)})"
+            )
     return errors
 
 
@@ -1372,9 +1501,16 @@ AGENT_KINDS: dict[str, str] = {
 # proposed for the advisory ladder by a human) or `none`. Never `workhorse`.
 DISCOVERY: dict = CONFIG["discovery"]
 
-# model id → the effort level every run on it asks for (DRE-4836). Read by
+# model id → its effort level (DRE-4836): the fallback a run on it asks for
+# when no held role, agent or group entry answers first (DRE-9756). Read by
 # `effort_for`; a model absent from it runs with no `--effort` argument.
 EFFORT: dict[str, str] = CONFIG["effort"]
+
+# The level per group, per agent, and the held roles (DRE-9756). Read by
+# `effort_resolution`; each is code-side, so the home never replaces it.
+EFFORT_GROUPS = CONFIG.get("effort_groups")
+EFFORT_AGENTS = CONFIG.get("effort_agents")
+EFFORT_HELD = CONFIG.get("effort_held")
 
 # The build/review fence (DRE-3880): `{"declared": bool, "roles": [critic,
 # verifier], "rules": {built_on: reviewers_use}}`. `select(..., built_on=…)`
@@ -1952,9 +2088,41 @@ def capacity_refusal(text: str | None, record: Mapping | None = None) -> str | N
     return None
 
 
-def effort_for(model: str) -> str | None:
-    """The effort level a run on `model` asks for, or None when this config
-    declares none (DRE-4836).
+def effort_resolution(model: str, role: str | None = None) -> tuple[str | None, str]:
+    """`(level, source)` for a run of `role` on `model` (DRE-9756), stopping
+    at the first step that answers:
+
+      1. `model` is not a key of `effort` → `(None, "none")`: no `--effort`
+         argument, whatever the role's group says.
+      2. `role` is in `effort_held` → `("high", "held")`.
+      3. `role` is a key of `effort_agents` → that level, `"agent"`.
+      4. `kind_for(role)` is a key of `effort_groups` → that level, `"group"`.
+      5. otherwise → `effort[model]`, `"model"`.
+
+    With no role it is step 1 or 5, exactly as before, and no choice is read.
+    A level outside `EFFORT_LEVELS` answers nothing at its step (the loader
+    refuses a file holding one, so only a hand-edited CONFIG can).
+    """
+    level = EFFORT.get(model or "")
+    if level not in EFFORT_LEVELS:
+        return None, "none"
+    if role:
+        held = EFFORT_HELD_ROLES if EFFORT_HELD is None else EFFORT_HELD
+        if isinstance(held, (list, tuple)) and role in held:
+            return EFFORT_HELD_LEVEL, "held"
+        if isinstance(EFFORT_AGENTS, Mapping) and EFFORT_AGENTS.get(role) in EFFORT_LEVELS:
+            return EFFORT_AGENTS[role], "agent"
+        group = kind_for(role)
+        if isinstance(EFFORT_GROUPS, Mapping) and EFFORT_GROUPS.get(group) in EFFORT_LEVELS:
+            return EFFORT_GROUPS[group], "group"
+    return level, "model"
+
+
+def effort_for(model: str, role: str | None = None) -> str | None:
+    """The effort level a run of `role` on `model` asks for, or None when this
+    config declares none for the model (DRE-4836). With a role, the level is
+    its group's, its own, or `high` for a held role (DRE-9756,
+    `effort_resolution`); with none, the model's, as it always was.
 
     Claude Opus 5.5 defaults to `medium`, one level below Claude Opus 5's
     `high`, so the level is set EXPLICITLY wherever the fleet runs it — the
@@ -1965,8 +2133,15 @@ def effort_for(model: str) -> str | None:
     Read off the config, never a literal (DRE-2316) — the level is a spend
     decision and it is made in config/models.yaml's `effort` block.
     """
-    level = EFFORT.get(model or "")
-    return level if level in EFFORT_LEVELS else None
+    return effort_resolution(model, role)[0]
+
+
+def effort_level_line(agent: str, model: str) -> str:
+    """The one stderr line `select --effort-file` prints per selection
+    (DRE-9756), its six fields in the contract's order."""
+    level, source = effort_resolution(model, agent)
+    return (f"{EFFORT_LEVEL_TAG} agent={agent} group={kind_for(agent)} "
+            f"model={model} level={level or 'none'} source={source}")
 
 
 def fallback_for(role: str, model: str, repo: str | None = None) -> str | None:
@@ -2583,8 +2758,11 @@ def main(argv: list[str]) -> int:
                                    --fallback-file writes the rung below the
                                    chosen one (empty when there is none);
                                    --effort-file writes the effort level the
-                                   CHOSEN model runs at, empty when it declares
-                                   none (DRE-4836);
+                                   CHOSEN model runs at for this agent — its
+                                   group's, its own, or `high` for a held role
+                                   (DRE-9756) — empty when the model declares
+                                   none (DRE-4836), and prints one
+                                   `effort-level:` line to stderr;
                                    --built-on names the models the pull request
                                    under review was BUILT on, joined with
                                    commas (DRE-7303), and every one is barred;
@@ -2739,13 +2917,17 @@ def main(argv: list[str]) -> int:
         if effort_path:
             # The level of the model actually CHOSEN, never the ladder's top:
             # a run that fell to another rung takes that rung's level, which
-            # for every model but Opus 5.5 is none at all (DRE-4836).
+            # is none for a model `effort` does not name (DRE-4836). The
+            # level itself is this agent's group's, its own, or `high` for a
+            # held role (DRE-9756), and the one `effort-level:` line says
+            # which answered.
             try:
                 with open(effort_path, "w") as fh:
-                    fh.write((effort_for(decision["model"]) or "") + "\n")
+                    fh.write((effort_for(decision["model"], role) or "") + "\n")
             except OSError as exc:  # same rule as the note
                 print(f"model_fallback: could not write {effort_path} ({exc})",
                       file=sys.stderr)
+            print(effort_level_line(role, decision["model"]), file=sys.stderr)
         return 0
     print(f"unknown command {cmd!r}")
     return 2

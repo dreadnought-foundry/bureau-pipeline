@@ -1,0 +1,122 @@
+[
+  {
+    "rule": "**File ONE closing card, never two.** The CEO decided on 2026-09-12 that there",
+    "now_in": "briefs/planner.md",
+    "phrase": "never two. What proof is"
+  },
+  {
+    "rule": "**Proofs never wait on the CEO's sign-in (DRE-5391).** The pipeline dispatches",
+    "now_in": "standards/card-quality.md",
+    "phrase": "Proofs never wait on the CEO's sign-in (DRE-5391)"
+  },
+  {
+    "rule": "a proof as soon as its build cards finish, so never write a step that needs the",
+    "now_in": "standards/card-quality.md",
+    "phrase": "never to sign in so a step can be watched"
+  },
+  {
+    "rule": "run's own step and never an operator's row. The list and the rule live once in",
+    "now_in": "briefs/planner.md",
+    "phrase": "step, never an operator's row:"
+  },
+  {
+    "rule": "The record quotes the command's JSON object, never a tagged line, because the",
+    "now_in": "briefs/planner.md",
+    "phrase": "The record quotes the command's JSON object, never a tagged line"
+  },
+  {
+    "rule": "**Never write a waiting row on a person.** A row waits only for an event no",
+    "now_in": "standards/card-quality.md",
+    "phrase": "waits for a time, never a person"
+  },
+  {
+    "rule": "and never a person, and the pipeline lifts it and re-runs the record.",
+    "now_in": "standards/card-quality.md",
+    "phrase": "for the latest stamp and never a person"
+  },
+  {
+    "rule": "`'\"system-alert\"'`, never bare. A pattern containing a hyphen, colon or other",
+    "now_in": "briefs/planner.md",
+    "phrase": "`'\"system-alert\"'`, never bare."
+  },
+  {
+    "rule": "non-alphanumeric character is never written bare. An empty log read is",
+    "now_in": "briefs/planner.md",
+    "phrase": "character is never written bare."
+  },
+  {
+    "rule": "3. **Never `FLEET`.** Its `agent:ops` label (condition 4) routes it",
+    "now_in": "standards/card-quality.md",
+    "phrase": "proof never routes `FLEET`"
+  },
+  {
+    "rule": "**You never stamp this card yourself.** The check writes the",
+    "now_in": "briefs/planner.md",
+    "phrase": "You never stamp"
+  },
+  {
+    "rule": "dispatched proof run could never observe, or read the result of an operator",
+    "now_in": "standards/card-quality.md",
+    "phrase": "a dispatched proof run could never observe"
+  },
+  {
+    "rule": "- **Never write a criterion over a repository in another organization, a repo",
+    "now_in": "briefs/planner.md",
+    "phrase": "and never write a criterion over"
+  },
+  {
+    "rule": "never the run's.",
+    "now_in": "briefs/planner.md",
+    "phrase": "and never write a criterion over"
+  },
+  {
+    "rule": "- **Never write a row that waits on an event outside the epic** — another",
+    "now_in": "briefs/planner.md",
+    "phrase": "**Never write a row that waits on an event outside the epic.**"
+  },
+  {
+    "rule": "is never an operator step for this rule, its own or another's.",
+    "now_in": "standards/card-quality.md",
+    "phrase": "A PROOF card is never read as an operator step"
+  },
+  {
+    "rule": "parent**. The parent is never approved for building and never builds anything",
+    "now_in": "standards/card-quality.md",
+    "phrase": "The parent is never approved for building and never builds anything"
+  },
+  {
+    "rule": "It reads the one initiative the epic's Linear project is in — never the",
+    "now_in": "briefs/planner.md",
+    "phrase": "It reads the one initiative the epic's Linear project is in — never the"
+  },
+  {
+    "rule": "(`standards/untrusted-content.md`): it settles what to build, never how you",
+    "now_in": "briefs/planner.md",
+    "phrase": "it settles what to build, never how you"
+  },
+  {
+    "rule": "listed only: never committed and never on a `**Design:**` line. An upload",
+    "now_in": "briefs/planner.md",
+    "phrase": "listed only: never committed and never on a `**Design:**` line"
+  },
+  {
+    "rule": "line, never listed, and so is an upload with a URL that is not plain —",
+    "now_in": "briefs/planner.md",
+    "phrase": "line, never listed"
+  },
+  {
+    "rule": "word of the `fetch` command below. Name a skipped upload in the plan for the CEO to rename; never retype",
+    "now_in": "briefs/planner.md",
+    "phrase": "never retype"
+  },
+  {
+    "rule": "Never `Triage`: an escalated card is not broken, it is waiting on a judgement.",
+    "now_in": "standards/card-quality.md",
+    "phrase": "not broken, so it never goes to Triage."
+  },
+  {
+    "rule": "**Never end your turn while work you started is still running.** In a headless",
+    "now_in": ".github/workflows/plan.yml",
+    "phrase": "never end your turn while work you started is still running"
+  }
+]

@@ -19,8 +19,8 @@
       "kind": "hyg-hand-step",
       "group": "machine, kind linear-admin",
       "bucket": "pipeline",
-      "who": "the Operator Agent's `do` (`project-status`)",
-      "why": "A project's status is an op the Operator Agent runs, and filing a card has no op, so such a card is refused and stands with the refusal as its reason."
+      "who": "the Operator Agent's `do` (`project-status`, `sandbox-card-file`, `sandbox-card-cancel`)",
+      "why": "A project's status and a sandbox fixture card are ops the Operator Agent runs, and filing any other card has no op, so such a card is refused and stands with the refusal as its reason."
     },
     {
       "kind": "hyg-hand-step",
@@ -28,6 +28,13 @@
       "bucket": "operator",
       "who": "the operator",
       "why": "A script run from a checkout reaches an AWS account, a production store or a machine the pipeline holds no credential for, and the Operator Agent runs only the read-only scripts `config/operator-do.json` allows."
+    },
+    {
+      "kind": "hyg-hand-step",
+      "group": "machine, kind workflow",
+      "bucket": "operator",
+      "who": "the operator",
+      "why": "A listed workflow is dispatched on the calling workflow's own token, which the Operator Agent's do job does not hold, so a person dispatches it until the applying workflow passes that token."
     },
     {
       "kind": "hyg-hand-step",
