@@ -188,10 +188,16 @@ made 15 seconds after the job's own write has 45 seconds of the lag left; a
 floor more than a minute old has none, and its waits spend the budget exactly
 as before. The wait is bounded by the write itself, never by the read: a job
 that waits for its own write waits at most a minute past it, and a later step
-finds the budget the earlier ones left. The floor is never lowered: an answer
-before it is still never taken, and a store that never reaches it falls back
-in one `older-than-needed` line once the lag and the budget are spent. The
-tests are `tests/test_plan_lag_reads.py`.
+finds the budget the earlier ones left. The lag is the job's, once, not each
+floor's: every write the job makes moves its floor to now, so a lag per floor
+would let a job that writes a card and reads it back again and again wait a
+fresh minute each time — nine such pairs over three steps waited 560 seconds
+before this ceiling. So a job's floor waits go uncharged for
+`FLOOR_LAG_SECONDS` in all (`bureau_read._free_left`, the sum of the record's
+`"free"`), and past that every floor wait spends the budget. The floor is
+never lowered: an answer before it is still never taken, and a store that
+never reaches it falls back in one `older-than-needed` line once the lag and
+the budget are spent. The tests are `tests/test_plan_lag_reads.py`.
 `floor=False` skips it, for a read of what never changes: the card's `id`,
 which `_comment_target` reads.
 
@@ -245,9 +251,12 @@ starts from the `first=` words.
   asked. After the third, every later read falls back at once, exactly as
   before, with no `asked again` line.
 * At most `ASK_AGAIN_JOB_MAX_WAIT_SECONDS` (90) seconds of waiting per job,
-  beside each floor's own lag (DRE-9824, above): a floor wait spends what is
-  left of `FLOOR_LAG_SECONDS` after its floor before it spends the budget, and
-  that part is recorded as `"free"` in the wait's line, outside `"seconds"`.
+  beside the job's one floor lag (DRE-9824, above): a floor wait spends what is
+  left of `FLOOR_LAG_SECONDS` after its floor — and of the job's one
+  `FLOOR_LAG_SECONDS` in all — before it spends the budget, and that part is
+  recorded as `"free"` in the wait's line, outside `"seconds"`. The client
+  reads `"free"` back as it reads `"seconds"`, and a line whose either field
+  is not a non-negative number makes the record unreadable.
   The budget is the job's, not the process's — a job runs at least one
   process per step, and `medic.yml`'s 5-minute `classify` job runs nine — and
   every wait past a floor's lag counts against it, a served one as much as a
@@ -260,14 +269,17 @@ starts from the `first=` words.
   against the limit. A record that cannot be read or written is named once on
   stderr, and the process then makes no second ask that would wait;
   `refused`, which waits nothing, is still asked again at once. So no job
-  waits more than 90 seconds for second asks beyond its floors' lags — each
-  at most a minute, and only inside the minute after its floor, a write the
-  job made or the instant it was handed — against the 5-minute
-  `timeout-minutes` that is the shortest of any job in `.github/workflows/`
-  (28 jobs, `test_the_job_budget_fits_every_job_timeout` holds the budget to
-  half of it). `reconcile.yml`'s sweep job, six door-reading steps that could
-  add up to 6 × 3 × `ASK_AGAIN_MAX_WAIT_SECONDS` before, now waits at most 90
-  seconds.
+  waits more than 90 + 60 = 150 seconds for second asks, however many steps,
+  reads and writes it has: at most 90 charged to the budget, and at most 60
+  in all inside its floors' lags, each only inside the minute after its floor,
+  a write the job made or the instant it was handed. That is against the
+  5-minute `timeout-minutes` that is the shortest of any job in
+  `.github/workflows/` (28 jobs, `test_the_job_budget_fits_every_job_timeout`
+  holds the budget plus the lag to half of it, 150 seconds — exactly on the
+  line, so neither constant can grow without the other shrinking).
+  `reconcile.yml`'s sweep job, six door-reading steps that could add up to
+  6 × 3 × `ASK_AGAIN_MAX_WAIT_SECONDS` before DRE-9448, now waits at most
+  those same 150 seconds.
 * A served read counts once on the exit line, `read-door: served <n>`,
   however many times it was asked: each earlier answer of the read is taken
   back as the next is counted.

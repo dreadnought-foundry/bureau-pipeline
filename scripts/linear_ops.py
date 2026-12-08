@@ -2173,8 +2173,10 @@ def _card_asked_again(ask_door, wanted: datetime, gap: float, *, raise_skip: boo
     (`bureau_read.floor_lag_left(wanted)`, DRE-9824): the waits spend it
     before the job's budget, so a read of a card this job wrote seconds ago
     waits for the store to reach that write — 38 to 50 s on record — without
-    taking a later step's budget. The floor is never lowered: an answer
-    before it is still never taken."""
+    taking a later step's budget. `bureau_read` spends that lag once per job,
+    not once per read (`bureau_read._free_left`), so a job that writes and
+    reads back again and again still waits at most the lag plus its budget.
+    The floor is never lowered: an answer before it is still never taken."""
     def ask():
         again = ask_door()
         at = _instant(again.as_of)
