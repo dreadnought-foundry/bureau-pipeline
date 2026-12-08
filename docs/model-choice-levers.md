@@ -37,7 +37,7 @@ This record belongs to DRE-7184, the first child of the model-cost epic.
    A choice changes here only through a pull request, and only for the runs whose home cannot be read.
 3. **The choices written in `config/models.yaml`.** These are `kinds`, `ladders`, `agents`, `ungrouped` and `projects`.
    They are never read on the dispatch path.
-   `_load_config` (`scripts/model_fallback.py:1241`) takes only the code-side facts from that file — `effort`, `review_separation`, `discovery`, `retired`, `excluded`, `session_agents`, `about` and `rules` — and takes every choice from `CODE_DEFAULTS` (`_CHOICE_KEYS`, line 388).
+   `_load_config` (`scripts/model_fallback.py:1241`) takes only the code-side facts from that file — `effort`, `effort_groups`, `effort_agents`, `effort_held`, `review_separation`, `discovery`, `retired`, `excluded`, `session_agents`, `about` and `rules` — and takes every choice from `CODE_DEFAULTS` (`_CHOICE_KEYS`, line 388).
    Nothing renders the file's choices anywhere, so they reach no run. DRE-6983 removes them.
 
 **The order.** `select_with_reasons` (`scripts/model_fallback.py:2066`) calls `use_home` first (line 2128), once per process.

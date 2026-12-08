@@ -89,7 +89,7 @@ import validate_card  # noqa: E402
 SWEEP_BUDGET = 30
 
 #: What one merge-sync may spend on Linear READS: card-done's one read of the
-#: card, the gate's one read, and the two scoped passes it justifies. Off the
+#: card, the gate's reads, and the two scoped passes it justifies. Off the
 #: door, the scope's read of the merged card is the read door's two copies
 #: since DRE-9308 — the card, then its relations and the cards they name —
 #: three requests where `merge_sweep_gate.QUERY` was one: 15 became 17.
@@ -97,8 +97,12 @@ SWEEP_BUDGET = 30
 #: the door — the epics' cards, their lane moves, and one children read per
 #: epic (`door_reads.linear_children`) — where one paged read carried all
 #: three (measured 2026-12-02: 17 before, 20 after). With the door on, none
-#: of the three is a Linear request.
-MERGE_SYNC_BUDGET = 20
+#: of the three is a Linear request. Since DRE-9558 the gate's own read is
+#: the read door's copies too, off the door — the card, its relations, the
+#: cards they name, and its open parent's children — four requests where
+#: `merge_sweep_gate.QUERY` was one (measured 2026-12-08: 20 before, 23
+#: after). With the door on, none of the four is a Linear request.
+MERGE_SYNC_BUDGET = 23
 
 FLEET = "user-the-fleet-key"
 SOMEONE_ELSE = "user-somebody-else"
@@ -406,30 +410,6 @@ class FakeLinear:
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
                 "nodes": card["relations"]["nodes"]}}}
 
-        if "relations(first: 50)" in q and "parent {" in q:
-            # merge_sweep_gate.QUERY — the merged card, its dependents, its parent.
-            parent = card.get("parent")
-            if parent:
-                epic = self._find(parent["identifier"]) or {}
-                kids = [
-                    {"identifier": c["identifier"], "state": c["state"]}
-                    for c in self.cards.values()
-                    if (c.get("parent") or {}).get("identifier") == parent["identifier"]
-                ]
-                parent = dict(parent, children={"pageInfo": {"hasNextPage": False},
-                                                "nodes": kids})
-                parent.setdefault("state", epic.get("state"))
-            relations = {
-                "pageInfo": {"hasNextPage": False},
-                "nodes": [
-                    {"type": "blocks", "issue": {"identifier": card["identifier"]},
-                     "relatedIssue": {"identifier": r["relatedIssue"]["identifier"],
-                                      "state": (self._find(r["relatedIssue"]["identifier"]) or {}).get("state")}}
-                    for r in card["relations"]["nodes"]
-                ],
-            }
-            return {"issue": {"identifier": card["identifier"], "state": card["state"],
-                              "relations": relations, "parent": parent}}
         if "inverseRelations" in q and "history(first: 50)" in q:
             # The per-epic fallback of the read above: same selection, one
             # epic, taken only when the batch itself failed.

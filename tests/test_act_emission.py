@@ -156,8 +156,8 @@ def _drive_stranded_no_run(mp):
 @site("pr-without-checks", "pr-without-checks")
 def _drive_no_checks(mp):
     def fake_gh(*args):
-        if args[1].endswith("/check-runs"):
-            return "[]"
+        if args[-1].endswith("/check-runs?per_page=100"):
+            return json.dumps([{"total_count": 0, "check_runs": []}])
         return json.dumps({"committer": {"date": "2026-01-01T00:00:00Z"}})
     mp.setattr(reconcile, "gh", fake_gh)
     mp.setattr(reconcile, "card_branch", lambda _r: True)
@@ -709,6 +709,20 @@ def _drive_operator_agent(mp):
                lambda: datetime(2026, 11, 2, 17, 5, tzinfo=UTC))
     _card_recorder(mp)
     operator_agent_apply.claim("DRE-1", path)
+
+
+@site("machine-step", "machine-step")
+def _drive_machine_step(mp):
+    """The rows applier's receipt for a file whose card was closed before the
+    rows were committed (DRE-9783): nothing ran, and the receipt says so.
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import machine_steps  # noqa: PLC0415 — only this driver needs it
+
+    run = machine_steps.Run(str(ROOT), False, datetime(2026, 12, 7, 17, 5, tzinfo=UTC))
+    run.sha = "0123456789abcdef0123456789abcdef01234567"
+    _card_recorder(mp)
+    run.skip("DRE-1", ".github/bureau/machine-steps/DRE-1-set-flag.json", "Canceled")
 
 
 @site("failure-tally", "failure-tally")

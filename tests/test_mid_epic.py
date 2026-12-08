@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
+import linear_copy_adapter  # noqa: E402 — the old epic read, through the copies (DRE-9557)
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
 import planning_route  # noqa: E402
@@ -840,7 +841,12 @@ class _GrowthEpic:
         self.writes: list[str] = []
         self.comments: list[tuple[str, str]] = []
 
-    def gql(self, query, variables=None, **_kw):
+    def gql(self, query, variables=None, **kw):
+        # The epic is read through `door_reads`' Linear copies since DRE-9557.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.MID_EPIC)(query, variables, **kw)
+
+    def _legacy(self, query, variables=None, **_kw):
         history = ([{"createdAt": self.green_lit_at, "toState": {"name": "In Progress"}}]
                    if self.green_lit_at else [])
         return {"issue": {
@@ -860,6 +866,11 @@ class _GrowthEpic:
 
     def count_comments(self, identifier, needle, **kw):
         return sum(1 for i, b in self.comments if i == identifier and needle in b)
+
+    def comment_count(self, identifier):
+        # The epic read selects no comment page (DRE-9557, as `_EPIC_QUERY`
+        # selected none), so the count is read by identifier.
+        return len(self.comments)
 
 
 class TestEveryJoinedCardIsListed:

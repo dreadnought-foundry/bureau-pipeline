@@ -153,6 +153,10 @@ PRE_CHANGE_STEPS = [
     ('Mint the read-only proof identity without variables', "steps.reader.outcome != 'success'"),
     ('Hand the read-only proof identity to the agent', None),
     ('Record the read-only proof identity', None),
+    # DRE-9733: a proof's setup staged on the sandbox by the staging identity.
+    ("Check the proof's staging block", None),
+    ("Mint the proof's staging identity", "steps.stage_gate.outputs.stage == 'true'"),
+    ("Stage the proof's setup on the sandbox", "steps.stage_gate.outputs.stage == 'true'"),
     ('Read whether the caller provides a proof role', None),
     ("Assume the caller's proof identity", "steps.proof_role.outputs.provided == 'true'"),
     ("Record the caller's proof identity", None),
@@ -178,6 +182,9 @@ PRE_CHANGE_STEPS = [
     ('Retry decision (attempt 2)', 'always()'),
     ('Back off before the agent retry (attempt 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
     ('Implement proof card (retry 2)', "always() && steps.install_claude.outcome == 'success' && steps.retry2.outputs.retry == 'true'"),
+    # DRE-9733: the staging identity's cleanup, with a fresh mint.
+    ("Mint the proof's staging identity for the cleanup", "always() && steps.stage_gate.outputs.stage == 'true'"),
+    ("Clean up the proof's setup on the sandbox", "always() && steps.stage_gate.outputs.stage == 'true'"),
     # DRE-9253: the sessions' read lines printed, and the broker stopped.
     ("Read token broker — print the sessions' read lines, and stop", 'always()'),
     ('Resolve agent step result', 'always()'),
@@ -201,13 +208,18 @@ PRE_CHANGE_STEPS = [
 
 PRE_CHANGE_JOB_NAME = "bureau-card: ${{ github.event.client_payload.identifier }}"
 
-# The Select model step's `run:` on main at 16becdd2, byte for byte.
+# The Select model step's `run:` on main at 16becdd2, byte for byte. DRE-9758
+# moved it for its added `EFFORT_SWEEP_CARD` env entry and the `--card`
+# argument built from it (`EFFORT_SWEEP_ARG`); nothing else in the step
+# changed
+# (tests/test_effort_sweep_wiring.py). Any other edit still fails here.
 PRE_CHANGE_SELECT_RUN = '''\
 WHY_FILE="$RUNNER_TEMP/model-why.txt"
 EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
 MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select proof \\
   --repo "$GITHUB_REPOSITORY" \\
-  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
 WHY=$(cat "$WHY_FILE")
 # DRE-4836: the effort level the CHOSEN model runs at, if it declares one.
 EFFORT=$(cat "$EFFORT_FILE" 2>/dev/null || true)
@@ -926,6 +938,10 @@ class ShadowPushTest(unittest.TestCase):
         "steps.worker.outputs.token": "ghs_worker",
         # The name guard's switch (DRE-8168), off as the repository holds it.
         "vars.NAME_GUARD_LIVE": "",
+        # The keys the step reads the roster with (DRE-9802).
+        "vars.LINEAR_AGENT_BUCKET": "",
+        "secrets.LINEAR_API_KEY": "lin_api_synth",
+        "secrets.LINEAR_PLANNER_KEY": "lin_api_synth_planner",
     })
 
     def _push(self, record: str | None):

@@ -2012,6 +2012,14 @@ _returned_epics: set[str] = set()
 # is not the same fact as a lane with nothing in it. Reset with the board.
 _queued_cards: list[dict] | None = None
 
+# What `flag_stranded` judged of this repo's Hand-work cards this pass — its
+# `judged` list and its `hand_work` map — for the settle `main` runs after
+# promotion, beside `alarm_held_proofs`, so the settle can read the Queued
+# lane off promotion's read (DRE-9727). None when `flag_stranded` did not
+# judge this pass: skipped off the rail, a held board, or an idle pass. Reset
+# with the board.
+_hand_work_judged: tuple[list, dict] | None = None
+
 # The loops across the epic gate and the card gate the promotion pass found
 # (DRE-3539) — what `cycles_line()` counts for the full sweep's summary.
 # Replaced by each pass, reset with the sweep's board.
@@ -2205,12 +2213,15 @@ def reset_sweep_cards() -> None:
     strict gate released (DRE-7831) and waiting epics (DRE-6653), the loops
     the promotion pass found (DRE-3539), its workflows listing
     (DRE-4378), its in-flight build runs (DRE-4830), its Queued read
-    (DRE-7965) and its plan runs (DRE-8815). Called once at the top of main()."""
-    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards
+    (DRE-7965), what the watchdog judged in Hand-work (DRE-9727), its plan
+    runs (DRE-8815) and the check runs it read at each open pull request's
+    head (DRE-9772). Called once at the top of main()."""
+    global _swept_cards, _pr_listing, _workflows_listing, _queued_cards, _hand_work_judged
     global _build_runs, _build_runs_unreadable, _build_runs_listed, _linear_lane_cards
     global _plan_runs, _plan_runs_unreadable
     _swept_cards = None
     _queued_cards = None
+    _hand_work_judged = None
     _linear_lane_cards = None
     _fleet_lane_cards.clear()
     _fleet_hold.clear()
@@ -2232,6 +2243,7 @@ def reset_sweep_cards() -> None:
     _plan_runs = None
     _plan_runs_unreadable = None
     _plan_job_names.clear()
+    _head_checks.clear()
     _epic_records.clear()
     _epic_record_gaps.clear()
     _blocker_epics.clear()
@@ -3581,16 +3593,23 @@ def flag_stranded() -> set[str]:
     `_hand_work_age` reads it — is `due_hours` old. A `PROOF:` card that
     `_proof_wait_clock` gives a clock is left out, late or not: it is judged
     on the proof-waiting clock only, by `alarm_held_proofs`, so it is never
-    listed twice. After the loop `settle` is called once with the late ones:
-    `complete` is false when a card was not judged — an unreadable entry, an
-    alarm that could not be posted, a `PROOF:` card past the limit whose
-    proof run could not be read — or when `_proof_wait_clock` answered
-    `read=False` or raised for a `PROOF:` card it asked about. A card `held`
-    stands the sweep down for is skipped before it is judged, on purpose: it
-    is already in a person's queue, so it is neither listed nor unjudged. An
-    idle pass calls `settle` not at all, and a held board never reaches it
-    (`BoardHeld`).
+    listed twice. `settle` is called once with the late ones, by
+    `_settle_hand_work`: `complete` is false when a card was not judged — an
+    unreadable entry, an alarm that could not be posted, a `PROOF:` card past
+    the limit whose proof run could not be read — or when `_proof_wait_clock`
+    answered `read=False` or raised for a `PROOF:` card it asked about. A card
+    `held` stands the sweep down for is skipped before it is judged, on
+    purpose: it is already in a person's queue, so it is neither listed nor
+    unjudged.
+
+    This loop judges; it no longer settles (DRE-9727). What it judged is kept
+    in `_hand_work_judged`, and `main` hands it to `_settle_hand_work` in its
+    own phase AFTER `promote_ready`, the one read of the Queued lane, so the
+    settle can count the Queued cards each alarmed card holds. An idle pass
+    keeps nothing, so nothing is settled, and a held board never reaches the
+    end of this loop (`BoardHeld`).
     """
+    global _hand_work_judged
     flagged: set[str] = set()
     live: frozenset[str] | None = None
     live_fetched = False  # one canonical-snapshot read per sweep, and only if needed
@@ -3801,24 +3820,57 @@ def flag_stranded() -> set[str]:
         flagged.add(ident)
         print(f"watchdog: {ident} in {state} flagged ({'no-run' if routable else 'no-route'})")
     if not _idle_pass:
-        _settle_hand_work(judged, hand_work)
+        _hand_work_judged = (judged, hand_work)
     return flagged | flag_stalled_planning()
 
 
+def _holds_queued(ident: str, queued: list[dict]) -> tuple[tuple[str, str], ...]:
+    """`(identifier, title)` of each card in `queued` that names `ident` among
+    its unmet blockers, by card number (DRE-9727)."""
+    held = [c for c in queued if ident in prose_blockers.relation_blockers(c)]
+    held.sort(key=lambda c: int(c["identifier"].split("-")[1]))
+    return tuple((c["identifier"], c.get("title") or "") for c in held)
+
+
 def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
-                      cards: dict[str, dict]) -> None:
-    """`flag_stranded`'s one `hand-work-overdue` settle, off what
-    `_hand_work_age` judged (DRE-7965; the rule is in `flag_stranded`'s
-    docstring). `cards` maps each judged identifier to its card."""
+                      cards: dict[str, dict], queued: list[dict] | None) -> None:
+    """The `hand-work-overdue` settle, off what `flag_stranded`'s loop judged
+    through `_hand_work_age` (DRE-7965; the late rule is in `flag_stranded`'s
+    docstring). `cards` maps each judged identifier to its card. `main` calls
+    it after `promote_ready`, on full sweeps only, when `flag_stranded`
+    judged this pass (DRE-9727).
+
+    `queued` is `_queued_cards`, promotion's whole read of the lanes in
+    `QUEUE_LANES`, or None when the lane was not read. No other read of the
+    lane is made. For each alarmed card — past the 24-hour alarm, carrying
+    the alarm for its current entry — the cards it holds are those of
+    `queued` that are in `QUEUE_LANE` (never the other of `QUEUE_LANES`), are
+    this repo's (`card_repo`, which filters the team-wide Linear fallback
+    too), and name it among their unmet blockers
+    (`prose_blockers.relation_blockers`). A Queued card whose relations were
+    not read to the end
+    (`prose_blockers.relations_unknown`) is counted on what was read, and the
+    pass is short. `hold_deadline.settle_holds_queued` gives each card that
+    holds one its own alert and resolves the ones whose reason ended on a
+    complete pass; `settle` then lists every late hold without an alert of its
+    own, so no card is named twice.
+
+    With `queued` None the per-card writer is told the lane is unread — it
+    raises, resolves and asks nothing — and `settle` lists every late hold
+    with `complete=False`: the pass cannot tell which hold Queued work."""
     now = datetime.now(UTC)
     late: list[hold_deadline.LateHold] = []
+    alarmed_cards: list[tuple[str, datetime]] = []
     complete = True
     for ident, entered, alarmed in judged:
         started = _moment(entered)
         if started is None:
             complete = False
             continue
-        if alarmed is None or hold_deadline.phase(
+        if alarmed is None:
+            continue
+        alarmed_cards.append((ident, started))
+        if hold_deadline.phase(
                 HAND_WORK_OVERDUE_TAG, started, now) != hold_deadline.LATE:
             continue
         card = cards[ident]
@@ -3835,6 +3887,21 @@ def _settle_hand_work(judged: list[tuple[str, str | None, str | None]],
                 continue  # the proof-waiting clock's, or not judged
         late.append(hold_deadline.LateHold(
             ident, started, f"a person, in Hand-work — alarmed {_pt(alarmed)}"))
+    if queued is None:
+        hold_deadline.settle_holds_queued(REPO_SLUG, None, complete=False)
+        hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=False, now=now)
+        return
+    lane = [c for c in queued
+            if (c.get("state") or {}).get("name") == QUEUE_LANE
+            and card_repo(c) == REPO_SLUG]
+    short = any(prose_blockers.relations_unknown(c) for c in lane)
+    outcomes = hold_deadline.settle_holds_queued(
+        REPO_SLUG,
+        [hold_deadline.HeldQueued(ident, started, _holds_queued(ident, lane))
+         for ident, started in alarmed_cards],
+        complete=complete, short=short)
+    own = {ident for ident, outcome in outcomes.items() if outcome != hold_deadline.LOST}
+    late = [h for h in late if h.ident not in own]
     hold_deadline.settle(HAND_WORK_OVERDUE_TAG, REPO_SLUG, late, complete=complete, now=now)
 
 
@@ -5221,18 +5288,29 @@ def _titled(pairs: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
 #
 # `bot/onboard` joined on the same terms (DRE-7209): the onboarding process's
 # routing pull requests, here and in agent-bureau, which the merge gate merges
-# card-less. Broad tuple only — no card to work, no fix agent — and a literal
-# name, as that answer allows. Its per-slug branches, `bot/onboard-<slug>`
+# card-less. The literal is in the broad tuple only — no card to work, no fix
+# agent — as that answer allows. Its per-slug branches, `bot/onboard-<slug>`
 # (DRE-8658), are owned through this entry's prefix match: `_has_prefix` asks
-# `startswith`, so a separate `bot/onboard-` entry would change nothing. The
-# merge gate admits that family by name and re-checks the slug.
+# `startswith`, so a separate `bot/onboard-` entry there would change nothing.
+# The merge gate admits that family by name and re-checks the slug.
+#
+# The family alone is in the fix tuple too (DRE-9862): the onboarding run
+# waits on its own pull request's merge, so a REQUEST_CHANGES there is the fix
+# agent's, as on an `agent/` branch — agent-bureau #4899 sat with nobody's
+# work on it until a person fixed it. `scripts/resolve_fix_pr.sh` admits
+# `bot/onboard-*` and re-checks the slug with the merge gate's own regex. It
+# looks for a card in the pull request's description, but the onboarding
+# engine's template names none, so the run is card-less as a rule and reports
+# on the pull request alone. The literal `bot/onboard` and every other
+# card-less branch the gate merges stay out of it.
 #
 # `bot/test-durations` joined on the same terms (DRE-7577): the nightly
 # Pipeline Tests run re-measures config/unit-test-durations.json on it before
 # the record falls under its 90% floor, and the merge gate merges it
 # card-less. Broad tuple only, and a literal name.
 CARD_BRANCH_PREFIXES = ("agent/",)
-FIX_BRANCH_PREFIXES = ("agent/", "repair/")
+ONBOARD_FIX_PREFIX = "bot/onboard-"
+FIX_BRANCH_PREFIXES = ("agent/", "repair/", ONBOARD_FIX_PREFIX)
 PIPELINE_BRANCH_PREFIXES = (
     "agent/", "repair/", "dependabot/", "bot/standards-sync", "bot/onboard",
     "bot/test-durations",
@@ -5250,7 +5328,15 @@ def card_branch(head_ref: str | None) -> bool:
 
 
 def fix_eligible(head_ref: str | None) -> bool:
-    """A branch `agent-fix.yml` will act on: `agent/` or `repair/`."""
+    """A branch `agent-fix.yml` will act on: `agent/`, `repair/`, or the
+    onboarding run's own `bot/onboard-<slug>` (DRE-9862).
+
+    The fix lane re-checks that family's slug (`resolve_fix_pr.sh`), so a
+    name this answers yes for and the lane refuses is one whose suffix is
+    not a slug (empty, upper case, an underscore), a shape no onboarding run
+    opens. The literal `bot/onboard` is not the family and is not
+    fix-eligible.
+    """
     return _has_prefix(head_ref, FIX_BRANCH_PREFIXES)
 
 
@@ -11347,6 +11433,83 @@ RETRIGGER_MESSAGE = "chore: retrigger CI + review (push event was lost)"
 RETRIGGER_CAP = int(os.environ.get("RETRIGGER_CAP", "3"))
 
 
+def head_never_ran(runs: list[dict] | None) -> bool:
+    """Has nothing run on this head? The one question the lost-event repair
+    (`retrigger_dead_heads`) and its alarm (`_flag_one_silent_pr`) both ask,
+    over the check runs `_head_check_runs(sha)` returns (DRE-9772).
+
+    A head never ran when it has no check run at all, or every check run on
+    it is finished and `skipped`. One check run queued, in progress, or
+    finished with any other conclusion means something ran or is running.
+    Unread (None) is never "never ran" (DRE-2034).
+
+    Origin (2026-12-07, a GitHub Actions incident): six `agent/*` heads were
+    left with one check run each — the `Proof` job, `skipped` — and nothing
+    else. The repair counted `.total_count` and the alarm counted statuses,
+    both read "one", and the pull requests sat until a person closed and
+    reopened them, 78 to 89 minutes later. A skipped check run is not proof
+    the pipeline saw the head. Over the last 95 merged `agent/*` pull
+    requests in the fleet, no healthy head carried only skipped check runs.
+    """
+    if runs is None:
+        return False
+    return all(
+        (r.get("status") or "") == "completed" and (r.get("conclusion") or "") == "skipped"
+        for r in runs
+    )
+
+
+#: Each open pull request's head check runs, read once per sweep and shared by
+#: `retrigger_dead_heads` and `_flag_one_silent_pr` (DRE-9772): head sha ->
+#: what `_head_check_runs` answered, None for unread. Cleared by
+#: `reset_sweep_cards()` with the sweep's other per-pass memos.
+_head_checks: dict[str, list[dict] | None] = {}
+
+
+def _checks_at_head(sha: str) -> list[dict] | None:
+    """The head's check runs, read the first time either pass asks this sweep.
+    An unread answer is stored too, so the second pass neither reads it again
+    nor counts it as never ran."""
+    if sha not in _head_checks:
+        _head_checks[sha] = _head_check_runs(sha)
+    return _head_checks[sha]
+
+
+def _startup_failures(sha: str) -> str:
+    """The receipt line's clause naming each workflow whose run at `sha` ended
+    `startup_failure` (DRE-9772) — one Actions read, made only for a head
+    about to be re-pushed. Evidence, never the decision: the check runs
+    decided it, so an unreadable listing is said and the re-push still goes.
+
+    Read through `_actions_read`, never `gh_actions_read`: that seam records
+    a refusal on `_read_failures`, which turns the run red for a read that
+    decides nothing — a successful repair would exit 1 and wake the medic
+    (DRE-4214), and an Actions incident is exactly when this read is refused.
+    A refusal goes on `_degraded` instead, which never decides the exit, as
+    "rate-limited" when GitHub said so (DRE-9214)."""
+    out, detail = _actions_read(
+        ("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100"))
+    if detail is not None:
+        _degrade("dead head", f"the workflow runs at {sha[:8]}", detail,
+                 then="naming no startup_failure on its line; the re-push still goes",
+                 state="rate-limited" if _is_rate_limit_refusal(detail) else "unreadable")
+        return "workflow runs unreadable"
+    try:
+        runs = json.loads(out).get("workflow_runs") if out else None
+    except (ValueError, AttributeError):
+        runs = None
+    if not isinstance(runs, list):
+        return "workflow runs unreadable"
+    names = sorted({
+        r.get("name") or r.get("path") or "?"
+        for r in runs
+        if isinstance(r, dict) and r.get("conclusion") == "startup_failure"
+    })
+    if not names:
+        return "no workflow run ended startup_failure"
+    return f"startup_failure: {', '.join(names)}"
+
+
 def merge_ref_built(number: int) -> bool | None:
     """Whether GitHub currently holds a test-merge commit for PR `number` —
     True (the ref exists), False (404: it could not build one), None (the
@@ -11375,10 +11538,12 @@ def merge_ref_built(number: int) -> bool | None:
     return True if raw else None
 
 
-def _repush_refusal(pr: dict, commit: dict) -> str | None:
+def _repush_refusal(pr: dict, depth: int) -> str | None:
     """Why the lost-event backstop must NOT re-push this head, or None when
     GitHub has told us — definitely — that it can build the merge commit and
-    the head is not already carrying a stack of re-pushes.
+    the head is not already carrying a stack of re-pushes. `depth` is
+    `_repush_depth` of the head commit, walked once by the caller, which
+    names it again on the receipt line.
 
     THE RULE (DRE-2767): never act on an indefinite mergeability. It is the
     rule `unstick_conflicts` has held since DRE-2121, stated one function up
@@ -11425,7 +11590,6 @@ def _repush_refusal(pr: dict, commit: dict) -> str | None:
             f"the test-merge commit, which is conflict however "
             f"mergeStateStatus reads ({status})"
         )
-    depth = _repush_depth(commit)
     if depth >= RETRIGGER_CAP:
         return (
             f"the head already carries {depth} re-push(es), the cap "
@@ -11459,12 +11623,15 @@ def _repush_depth(commit: dict) -> int:
 
 def retrigger_dead_heads() -> None:
     """Lost-event backstop: an open agent PR whose head commit is >15 min
-    old with ZERO check-runs means GitHub dropped the push event — CI and
-    review will never run on that commit, so no downstream trigger can ever
-    fire. Re-push the same tree as an empty commit via the git data API: a
-    real push event that restarts the whole chain. Signature-based, so it
-    acts within one 15-min sweep instead of waiting out a staleness timer.
-    (Origin: PR #25 — two pushes fired nothing.)
+    old and has NEVER RAN (`head_never_ran`: no check run at all, or every
+    one `skipped`) means GitHub dropped the push event or failed to start its
+    runs — CI and review will never run on that commit, so no downstream
+    trigger can ever fire. Re-push the same tree as an empty commit via the
+    git data API: a real push event that restarts the whole chain.
+    Signature-based, so it acts within one 15-min sweep instead of waiting out
+    a staleness timer. (Origin: PR #25 — two pushes fired nothing. Widened
+    from "zero check runs" by DRE-9772: on 2026-12-07 six heads carried one
+    skipped `Proof` check run and nothing else, and this pass left them all.)
 
     That signature has TWO causes and this backstop repairs only one of them.
     The other is a conflicted PR, which emits no events because GitHub cannot
@@ -11475,46 +11642,78 @@ def retrigger_dead_heads() -> None:
     is skipped free, and every remaining candidate must prove it is mergeable
     before a commit is written. A refused PR is left to `unstick_conflicts`
     and, at 30 minutes, reported by `flag_no_checks_prs` — surfacing the
-    stall instead of masking it with a commit that looks like progress.
+    stall instead of masking it with a commit that looks like progress. A
+    head at `RETRIGGER_CAP` is refused the same way, and gets that one notice.
 
-    The proof costs a request or two per candidate, and it is paid LAST, after
-    the check-run and commit reads have already established that the PR is a
+    The head's check runs are read once per sweep through `_checks_at_head`,
+    and `flag_no_checks_prs` takes the same answer two steps later. The proof
+    costs a request or two per candidate, and it is paid LAST, after the
+    check-run and commit reads have already established that the PR is a
     candidate at all — the common case (a PR with checks) spends nothing.
+    Only a head about to be re-pushed has its workflow runs read, to name
+    on its `dead head:` line each workflow that ended `startup_failure` — a
+    read that decides nothing, so its refusal keeps the run green
+    (`_startup_failures`). The pass ends with one summary line on every
+    sweep, a quiet one included, counting every open `agent/*` pull request
+    it listed and the DIRTY ones it skipped; a listing it could not read is
+    said as that, never as "read 0".
     """
-    prs = json.loads(_gh_as_reader(
+    raw = _gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,mergeStateStatus,headRefOid",
-    ) or "[]")
+    )
+    try:
+        prs = json.loads(raw) if raw else None
+    except ValueError:
+        prs = None
+    if not isinstance(prs, list):
+        # An empty answer is a refused read, never "nothing open" — `gh pr
+        # list` answers `[]` for that (DRE-2034). Said, and not a zero.
+        _degrade("dead heads", "the open pull request listing",
+                 f"answered {(raw or '')[:200]!r}", then="re-pushing nothing this sweep")
+        print("dead heads: open pull request listing unreadable — "
+              "re-pushing nothing this sweep")
+        return
+    read = repushed = refused = dirty = 0
     for pr in prs:
-        if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
+        if not card_branch(pr["headRefName"]):
+            continue
+        read += 1
+        if pr.get("mergeStateStatus") == "DIRTY":
+            dirty += 1  # unstick_conflicts owns it; a re-push fires nothing
             continue
         sha = pr["headRefOid"]
-        total = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                              "--jq", ".total_count").strip()
-        if not total:
-            # Unread is never zero (DRE-2034): a pool installation that
-            # refuses `checks` answers empty, and this is the one read of the
-            # sweep that writes on what it sees (DRE-9510).
+        runs = _checks_at_head(sha)
+        if runs is None:
+            # Unread is never "never ran" (DRE-2034): a pool installation
+            # that refuses `checks` answers empty, and this is the one read of
+            # the sweep that writes on what it sees (DRE-9510).
             print(f"dead head: PR #{pr['number']} {sha[:8]} check-runs "
                   "unreadable — not re-pushing this sweep")
             continue
-        if total != "0":
+        if not head_never_ran(runs):
             continue
         commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
         when = (commit.get("committer") or {}).get("date")
         if not when or age_minutes(when) < 15:
             continue  # fresh push — give GitHub a minute to spin up checks
-        refusal = _repush_refusal(pr, commit)
+        found = (f"{len(runs)} skipped check run(s)" if runs
+                 else "no check run at all")
+        depth = _repush_depth(commit)
+        refusal = _repush_refusal(pr, depth)
         if refusal:
+            refused += 1
             print(
-                f"dead head: PR #{pr['number']} {sha[:8]} has no check-runs "
-                f"after {age_minutes(when):.0f}m, but NOT re-pushing — "
-                f"{refusal}"
+                f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on "
+                f"it after {age_minutes(when):.0f}m ({found}), but NOT "
+                f"re-pushing — {refusal}"
             )
             continue
         print(
-            f"dead head: PR #{pr['number']} {sha[:8]} has no check-runs after "
-            f"{age_minutes(when):.0f}m — re-pushing as empty commit"
+            f"dead head: PR #{pr['number']} {sha[:8]} — nothing has run on it "
+            f"after {age_minutes(when):.0f}m ({found}; "
+            f"{_startup_failures(sha)}) — re-push "
+            f"{depth + 1} of {RETRIGGER_CAP} as empty commit"
         )
         new = gh(
             "api", "-X", "POST", f"repos/{REPO}/git/commits",
@@ -11526,6 +11725,11 @@ def retrigger_dead_heads() -> None:
         if new:
             gh("api", "-X", "PATCH", f"repos/{REPO}/git/refs/heads/{pr['headRefName']}",
                "-f", f"sha={new}")
+            repushed += 1
+    print(
+        f"dead heads: read {read} open agent/* pull request(s) — "
+        f"re-pushed {repushed}, refused {refused}, skipped {dirty} DIRTY"
+    )
 
 
 def resync_desynced_heads() -> None:
@@ -11901,7 +12105,9 @@ def flag_no_checks_prs() -> None:
     down unstick_conflicts and CREATE the very invisibility this alarms on.
 
     Checks merely queued/in progress mean the pipeline CAN see the PR — only
-    a head commit with zero check runs at all counts. Unreadable check-run /
+    a head commit nothing ran on counts: no check run at all, or every one
+    `skipped` (`head_never_ran`, DRE-9772 — the question retrigger_dead_heads
+    asks, answered once per head per sweep and shared). Unreadable check-run /
     commit reads skip the PR (DRE-2034: a 403 is not "zero checks"). A
     genuinely event-starved head normally never reaches the threshold —
     retrigger_dead_heads re-pushes it at 15 minutes, which resets the head
@@ -11940,20 +12146,19 @@ def flag_no_checks_prs() -> None:
 
 
 def _flag_one_silent_pr(pr: dict) -> None:
-    """Evaluate ONE open PR for flag_no_checks_prs and report if silent."""
+    """Evaluate ONE open PR for flag_no_checks_prs and report if nothing has
+    run on its head (`head_never_ran`), off the sweep's one check-run read."""
     if not card_branch(pr["headRefName"]) or pr.get("isDraft"):
         return
     sha = pr.get("headRefOid") or ""
     if not sha:
         return
-    statuses = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/check-runs",
-                             "--jq", "[.check_runs[].status]")
-    if not statuses:
-        return  # unreadable — never alarm on a fabricated empty (DRE-2034)
-    try:
-        if json.loads(statuses):
-            return  # check runs exist (completed or in flight) — visible
-    except ValueError:
+    # The answer retrigger_dead_heads read this sweep, or one read now for a
+    # head it skipped (DIRTY, say) — one read per head per sweep (DRE-9772).
+    # Unread is never "never ran": never alarm on a fabricated empty
+    # (DRE-2034). Something queued, running or finished other than skipped
+    # means the pipeline CAN see the head.
+    if not head_never_ran(_checks_at_head(sha)):
         return
     commit = json.loads(_gh_as_reader("api", f"repos/{REPO}/git/commits/{sha}") or "{}")
     when = (commit.get("committer") or {}).get("date")
@@ -11983,8 +12188,8 @@ def _flag_one_silent_pr(pr: dict) -> None:
     linear_ops.cmd_comment(card, pipeline_act.receipt("pr-without-checks", (
         f"🚨 {marker} open PR #{pr['number']} "
         f"(branch {pr['headRefName']}, mergeStateStatus "
-        f"{pr.get('mergeStateStatus')}) has had ZERO completed check "
-        f"runs on its head commit for {silent:.0f} minutes — the "
+        f"{pr.get('mergeStateStatus')}): no check has run on its head "
+        f"commit in {silent:.0f} minutes — the "
         "pipeline cannot see it: no CI, no critic verdict, no merge "
         f"gate will ever fire on this commit. {park_note}"
     )))
@@ -12849,8 +13054,12 @@ def move_hand_built_to_review() -> None:
         ref = pr.get("headRefName") or ""
         if pr.get("isDraft"):
             continue  # not being checked by anything yet — no evidence
-        if not fix_eligible(ref):
-            continue  # `agent/` and `repair/` are the card-carrying prefixes
+        # `agent/` and `repair/` are the card-carrying prefixes. The fix lane
+        # also takes `bot/onboard-<slug>` (DRE-9862), but that branch is the
+        # onboarding run's, never a card's own, even when its slug reads
+        # `dre-<n>`.
+        if not fix_eligible(ref) or _has_prefix(ref, (ONBOARD_FIX_PREFIX,)):
+            continue
         identifier = branch_card(ref)
         if not identifier:
             continue  # `repair/<sha>` and friends name no card
@@ -13255,7 +13464,10 @@ def fix_approved_but_red() -> None:
     halt at `fix_convergence.HALT_AFTER`: the sweep's reading decides who gets
     the pass's one dispatch, and a run that will halt still spends it.
     A run the critic overtook — its quiet line marked `approved`, DRE-8785 —
-    had nothing to fix, so it never passes the head over.
+    had nothing to fix, so it never passes the head over. Nor does a
+    `nothing-to-fix` round that looked before the head's newest failed check
+    finished (DRE-9750): its line is weighed against `_red_since` and passes
+    the head over only once that check had finished red.
 
     A proof record is the proof run's, except when it is red on a check
     (DRE-6571): `proof_dispatch.record_red_checks` is the one rule, and the
@@ -13324,7 +13536,7 @@ def fix_approved_but_red() -> None:
         ))
         if not failed:
             continue
-        if _no_commit_fix_runs(pr):
+        if _no_commit_fix_runs(pr, _red_since(split.red)):
             print(
                 f"approved-but-red: PR #{pr['number']} @{sha[:8]} is red on "
                 f"{', '.join(failed)} — the last fix run at this head pushed no "
@@ -14380,7 +14592,7 @@ def _worker_receipt_count(pr: dict, tag: str, by=is_worker_bot_comment) -> int:
     )
 
 
-def _no_commit_fix_runs(pr: dict) -> int:
+def _no_commit_fix_runs(pr: dict, red_since: datetime | None = None) -> int:
     """How many fix runs at the PR's current head ended without pushing a
     commit (DRE-6583) — `fix_convergence.is_no_progress`'s three conditions,
     read over the sweep's GraphQL comment shape (`author.login`, no `[bot]`)
@@ -14393,7 +14605,19 @@ def _no_commit_fix_runs(pr: dict) -> int:
     DRE-8785: a quiet line whose round the critic overtook — the head was
     approved after the round was sent, so it had nothing to fix — is not a
     fix that failed, and is not counted. Read off the marker its writer owns
-    (`fix_exit.overtaken_by_approval`); every other no-commit line counts."""
+    (`fix_exit.overtaken_by_approval`); every other no-commit line counts.
+
+    DRE-9750: nor is a `nothing-to-fix` quiet line posted before the head's
+    newest failed check finished — `red_since`, `_red_since(split.red)`. That
+    round looked before the failure it is held to answer for: on
+    bureau-pipeline #1617 (2026-12-07) the fix agent looked at 9:05 AM PT,
+    mid re-run, found no failed check, and its line passed the head over
+    after the re-run failed at 9:25. Read off the marker its writer owns
+    (`fix_exit.outcome_marker(fix_exit.NOTHING)`, first line only) and the
+    comment's `createdAt`. A line posted after, every escalation line, and
+    any line whose time or `red_since` cannot be read count as before, so one
+    head gets at most one extra round; the fix run's own halt
+    (`fix_convergence.HALT_AFTER`) is unchanged."""
     sha8 = (pr.get("headRefOid") or "")[:8]
     if not sha8:
         return 0
@@ -14404,7 +14628,25 @@ def _no_commit_fix_runs(pr: dict) -> int:
         and fix_convergence.NO_PROGRESS in (c.get("body") or "")
         and sha8 in (c.get("body") or "")
         and not fix_exit.overtaken_by_approval(c.get("body"))
+        and not _nothing_to_fix_before_red(c, red_since)
     )
+
+
+def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> bool:
+    """Is `comment` a `nothing-to-fix` quiet line posted strictly before
+    `red_since` (DRE-9750)? False whenever either time cannot be read, so an
+    unreadable time never admits a round."""
+    if red_since is None or red_since.tzinfo is None:
+        return False
+    marker = fix_exit.outcome_marker(fix_exit.NOTHING)
+    if marker not in merge_gate.first_line(comment.get("body")):
+        return False
+    try:
+        posted = datetime.fromisoformat(
+            str(comment.get("createdAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return posted.tzinfo is not None and posted < red_since
 
 
 def dependabot_receipt_count(pr: dict) -> int:
@@ -16822,6 +17064,226 @@ def report_fleet_reviewer_outage() -> None:
     print(f"reviewer-outage: {outcome} — {decision.title}")
 
 
+# ── An Agent Fix run GitHub never started (DRE-9773) ────────────────────────
+# GitHub's Actions incident of 2026-12-07 (11:11 to 11:36 AM PT) left Agent Fix
+# run 47899844889 `queued` forever: no job, a pull request's title for its
+# run-name, and both cancel calls refused. The merge gate read it as "could be
+# any pull request" and waited on it, so nothing merged in bureau-pipeline
+# until an operator merged #1622 and #1624 by hand at 12:50 PM. The gate now
+# passes over such a run (`stranded_fix.dead_queued_minutes`); after that the
+# run blocks nothing, and this alert is how a person learns that a fix request
+# never ran. WARN, not CRITICAL: CRITICAL is for an outage that stops work.
+
+#: How far back the alert looks. GitHub will not cancel or delete a run it
+#: never started, so with no window the alert would stand forever; 24 hours
+#: gives a person a full working day to see it.
+DEAD_RUN_LOOKBACK_HOURS = 24
+#: The most queued runs one listing asks for. A normal day has none.
+DEAD_RUN_LISTING_LIMIT = 100
+#: The log prefix — not a `_TAG`, which `pipeline_act.py` reads as an act.
+DEAD_FIX_RUN_PREFIX = "dead-fix-run"
+#: How the alert's body names each run, and how `_dead_fix_run_unchanged`
+#: reads them back off an open fallback card.
+_DEAD_FIX_RUN_LINE = re.compile(r"Agent Fix run (\d+) ")
+
+
+def _dead_fix_run_title() -> str:
+    return f"Agent Fix run(s) GitHub never started — {REPO_SLUG}"
+
+
+def _dead_fix_run_listed(card: str) -> frozenset:
+    """The run ids the open fallback card names now: its newest
+    pipeline-authored comment carrying the client's door note, else its
+    description — the reading `triage_unrepaired.listed_on` makes. A read
+    that fails raises, and the client comments."""
+    door = pipeline_notice.DOOR_NOTE
+    for record in reversed(linear_ops.comment_records(card, whole_thread=True)):
+        body = (record.get("body") if isinstance(record, dict) else record) or ""
+        pipeline = (not isinstance(record, dict)
+                    or bool(record.get("authored_by_pipeline")))
+        if pipeline and door in body:
+            return frozenset(_DEAD_FIX_RUN_LINE.findall(body))
+    import io  # noqa: PLC0415 — only on the fallback path
+
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        linear_ops.cmd_description(card)
+    return frozenset(_DEAD_FIX_RUN_LINE.findall(said.getvalue()))
+
+
+def _dead_fix_run_unchanged(ids):
+    """`Fallback.unchanged` for this pass (DRE-9460): True when the open card
+    already names exactly these runs, so a door that stays down does not
+    comment the same list every fifteen minutes."""
+    wanted = frozenset(str(i) for i in ids)
+    return lambda card: _dead_fix_run_listed(card) == wanted
+
+
+def _dead_fix_run_body(dead: list) -> str:
+    lines = "\n".join(
+        f"- Agent Fix run {run_id} — {url or 'no link'} — created "
+        f"{_pt(created)}, queued {age} min with no job"
+        for run_id, url, created, age in dead
+    )
+    return (
+        f"GitHub created these Agent Fix runs in {REPO_SLUG} and never started "
+        f"them: each has sat queued for more than "
+        f"{stranded_fix.DEAD_QUEUED_RUN_MINUTES} minutes with no job.\n\n"
+        f"{lines}\n\n"
+        "The merge gate no longer waits on them (DRE-9773): a run queued this "
+        "long with no job is not a fix in flight. GitHub will not cancel such "
+        "a run — the cancel and the force-cancel calls both refuse it — so it "
+        "stays listed as queued, and this alert clears once none is left "
+        f"inside the {DEAD_RUN_LOOKBACK_HOURS}-hour look-back.\n\n"
+        "The fix each run was asked for never ran. If it is still wanted, ask "
+        "for it again on its pull request. If one of these runs does start "
+        "later, it gets a job and the gate waits on it again; the fix run's "
+        "push guard refuses a push onto a pull request that has already merged."
+    )
+
+
+def report_dead_fix_runs(now: datetime | None = None) -> None:
+    """Raise `dead_fix_run:<repo>` while an Agent Fix run GitHub never started
+    stands in this repository, and resolve it when none does (DRE-9773).
+
+    Reads, in order: the fix workflow's `queued` runs created in the last
+    `DEAD_RUN_LOOKBACK_HOURS` (one listing), then the job list of each run in
+    it older than `stranded_fix.DEAD_QUEUED_RUN_MINUTES` that no run-name
+    attributes — nothing else is ever judged dead, so nothing else is read.
+    Each is judged with `stranded_fix.dead_queued_minutes`, the gate's own
+    function, so the alert names exactly the runs the gate passes over.
+
+      * one or more dead: the alert is raised at WARN, its body naming every
+        one. Every pass that finds one raises the same key again, and the
+        door answers `repeat` and delivers nothing while it is open; the log
+        names every dead run on every pass.
+      * none, with the listing and every candidate's job list read: resolved
+        with the recovery copy.
+      * the listing, or any candidate's job list, unreadable: neither —
+        unknown is not clear. The read failure is recorded and the sweep
+        goes red, as every other Actions read here does.
+
+    A sweep in a repo outside config/repo-map.json raises and resolves
+    nothing and says so, as the reviewer-outage writer does.
+    """
+    now = now or datetime.now(UTC)
+    workflow = fix_workflow()
+    since = now - timedelta(hours=DEAD_RUN_LOOKBACK_HOURS)
+    args = ("run", "list", "--repo", REPO, "--workflow", workflow,
+            "--status", "queued",
+            "--created", f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            "--limit", str(DEAD_RUN_LISTING_LIMIT),
+            "--json", "databaseId,status,createdAt,displayTitle,url")
+    out, detail = _actions_read(args)
+    listed = None
+    if detail is not None:
+        if workflow_on_default_branch(workflow) is False:
+            listed = []  # no such stub here, so no run of it can be stuck
+        else:
+            _note_actions_read_failure(args, detail)
+    elif out is not None:
+        try:
+            parsed = json.loads(out or "[]")
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            listed = parsed
+        else:
+            _read_failures.append(
+                f"unparseable run listing for {workflow}: {str(out)[:200]!r}")
+    if listed is None:
+        print(f"{DEAD_FIX_RUN_PREFIX}: the {workflow} listing could not be read "
+              "— nothing raised and nothing cleared")
+        return
+
+    dead: list = []
+    unread: list = []
+    bound = stranded_fix.DEAD_QUEUED_RUN_MINUTES
+    for item in listed:
+        if not isinstance(item, dict) or item.get("status") != "queued":
+            continue
+        created = item.get("createdAt")
+        when = stranded_fix._instant(created)
+        if when is None or when < since or now - when <= timedelta(minutes=bound):
+            continue  # outside the look-back, or not yet past the bound
+        run_id = item.get("databaseId")
+        title = item.get("displayTitle")
+        title = title if isinstance(title, str) else ""
+        if fix_concurrency.pr_of_run_name(title) is not None:
+            continue  # attributed: the gate holds it whatever its age
+        record = {"id": run_id, "status": "queued", "display_title": title,
+                  "jobs": [], "created_at": created, "jobs_read": False}
+        jobs_args = ("api", f"repos/{REPO}/actions/runs/{run_id}/jobs",
+                     "--jq", "[.jobs[].name]")
+        jobs_out, jobs_detail = _actions_read(jobs_args)
+        if jobs_detail is not None:
+            _note_actions_read_failure(jobs_args, jobs_detail)
+        elif jobs_out:
+            try:
+                names = json.loads(jobs_out)
+            except ValueError:
+                names = None
+            if isinstance(names, list):
+                record.update(jobs=names, jobs_read=True)
+        if not record["jobs_read"]:
+            unread.append(run_id)
+            continue
+        age = stranded_fix.dead_queued_minutes(record, now)
+        if age is not None:
+            dead.append((run_id, str(item.get("url") or ""), created, age))
+
+    for run_id, url, created, age in dead:
+        print(f"{DEAD_FIX_RUN_PREFIX}: Agent Fix run {run_id} queued {age} min "
+              f"with no job, created {_pt(created)} — GitHub never started it, "
+              "and the merge gate passes over it (DRE-9773)")
+    if unread:
+        print(f"{DEAD_FIX_RUN_PREFIX}: the job list of run(s) "
+              f"{', '.join(str(i) for i in unread)} could not be read — "
+              "nothing raised and nothing cleared")
+        return
+    if REPO_SLUG not in validate_card.VALID_SLUGS:
+        print(f"{DEAD_FIX_RUN_PREFIX}: {len(dead)} dead run(s), but "
+              f"{REPO_SLUG!r} is not a repo the pipeline serves "
+              "(config/repo-map.json), so nothing is raised or cleared from here")
+        return
+    notice = f"dead_fix_run:{REPO_SLUG}"
+    if not dead:
+        print(f"{DEAD_FIX_RUN_PREFIX}: no Agent Fix run queued past the "
+              f"{bound}-min bound with no job in the last "
+              f"{DEAD_RUN_LOOKBACK_HOURS} h")
+        pipeline_notice.resolve_notice(
+            notice,
+            recovery_title=f"No Agent Fix run left unstarted — {REPO_SLUG}",
+            recovery_body=(
+                f"The reconcile sweep at {dead_run.pacific(now)} found no "
+                f"Agent Fix run in {REPO_SLUG} queued past the {bound}-minute "
+                "bound with no job. The runs this alert named started, "
+                f"finished, or are now older than the {DEAD_RUN_LOOKBACK_HOURS}"
+                "-hour look-back and still sit queued on GitHub, which will "
+                "not cancel them."),
+        )
+        return
+    title = _dead_fix_run_title()
+    # The fallback is a card in Triage, the reviewer outage's precedent: the
+    # card is not work and not broken — the pipeline is telling a person
+    # something. `no-code` and no `agent:*` role, so no run is ever started.
+    outcome = pipeline_notice.raise_notice(
+        notice, severity="WARN", title=title, body=_dead_fix_run_body(dead),
+        fallback=NoticeFallback(
+            title=title, lane=FLEET_OUTAGE_LANE,
+            labels=(f"repo:{REPO_SLUG}", linear_ops.NO_CODE_LABEL),
+            unchanged=_dead_fix_run_unchanged(d[0] for d in dead)),
+    )
+    if outcome == "lost":
+        err = (f"{DEAD_FIX_RUN_PREFIX}: raise failed: the console door did not "
+               "take the alert and its fallback card was not filed — the "
+               "pipeline-notice line above says why")
+        _write_failures.append(err)
+        print(f"ERROR: {err}", file=sys.stderr)
+        return
+    print(f"{DEAD_FIX_RUN_PREFIX}: {outcome} — {title}")
+
+
 # Dependabot slot-capacity monitor (DRE-2119, found by the DRE-2110
 # vendor-boundary audit, checklist Q3/Q5). Vendor behavior at the bound:
 # once open-pull-requests-limit PRs are open for an ecosystem, Dependabot
@@ -18592,7 +19054,7 @@ class MergeScope(NamedTuple):
 
 
 def _door_dependents(merged: str) -> dict | None:
-    """The merged card, rebuilt from the read door in `merge_sweep_gate.QUERY`'s
+    """The merged card, rebuilt from the read door in `merge_sweep_gate.rebuild`'s
     shape — or None (mode off, door unavailable, or unknown: Linear answers).
     Raises BoardHeld on `linear-hold` in `on`: no Linear fallback (item 34).
 
@@ -18611,22 +19073,18 @@ def _door_dependents(merged: str) -> dict | None:
 
 def _linear_merged_card(merged: str) -> dict | None:
     """The merged card from the read door's Linear copies, rebuilt in
-    `merge_sweep_gate.QUERY`'s shape the way `merge_sweep_gate.door_card`
+    `merge_sweep_gate.rebuild`'s shape the way `merge_sweep_gate.door_card`
     rebuilds the door's answer (DRE-9308) — or None when Linear returns no
     such card.
 
-    Two copy reads: `door_reads.linear_cards` for its own lane and its
+    The gate's own read, `merge_sweep_gate.linear_card`, so the merge path
+    has ONE (DRE-9558): `door_reads.linear_cards` for its own lane and its
     parent's identifier and lane, and `door_reads.linear_dependents`, with no
     lanes, for every card it blocks, in any lane, as its forward relations
-    gave them. The rebuild is the door's own (`merge_sweep_gate.rebuild`):
-    the copy reads every dependent, so the relations say `hasNextPage` false,
-    and a relation page it could not read to the end raises — the caller
-    runs the whole pass."""
-    found = door_reads.linear_cards([merged], relations=False, lops=linear_ops)
-    if not found:
-        return None
-    return merge_sweep_gate.rebuild(
-        found[0], door_reads.linear_dependents(merged, lops=linear_ops))
+    gave them. The copy reads every dependent, so the relations say
+    `hasNextPage` false, and a relation page it could not read to the end
+    raises — the caller runs the whole pass."""
+    return merge_sweep_gate.linear_card(merged)
 
 
 def merged_card_scope() -> MergeScope | None:
@@ -18645,7 +19103,7 @@ def merged_card_scope() -> MergeScope | None:
 
     The card is the read door's first in `on` (`_door_dependents`); an
     UNKNOWN, and `off` and `shadow`, read it from the door's Linear copies
-    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.QUERY`'s shape.
+    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.rebuild`'s shape.
     The relation is read by `merge_sweep_gate.dependents` — one reading of
     which side of a `blocks` relation is the dependent, because getting it
     backwards here would make every merge promote nothing, silently and
@@ -19246,6 +19704,11 @@ def main(
             # correctly returns the moment a branch has a PR in any state, so
             # this class fell between every backstop in the file.
             flag_stranded_fixes,
+            # DRE-9773, beside it because it is the gate's third DRE-4486
+            # question asked from the sweep: an Agent Fix run GitHub never
+            # started is passed over by the gate, and named here once per
+            # repository as a console alert so a person knows it never ran.
+            report_dead_fix_runs,
             fix_approved_but_red,
             retry_dead_fix_runs,
             # DRE-3130, beside the dead-fix-run retry because they answer the
@@ -19551,6 +20014,20 @@ def main(
     except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
         _write_failures.append(f"held-proof alarm: {e}")
         print(f"ERROR: alarm_held_proofs: {e}", file=sys.stderr)
+    # The Hand-work late list and each alarmed card's own alert (DRE-7965,
+    # DRE-9727): off what `flag_stranded` judged above and promotion's Queued
+    # read, `_queued_cards` — which is why it runs AFTER `promote_ready`, the
+    # one read of that lane, and why it sends no Linear request of its own
+    # beyond a `PROOF:` card's paged thread. Not when `flag_stranded` did not
+    # judge this pass (off the rail, a held board) nor on an idle pass; full
+    # sweeps only — the event modes have returned above.
+    if _hand_work_judged is not None:
+        try:
+            with _phase("settle_hand_work"):
+                _settle_hand_work(*_hand_work_judged, _queued_cards)
+        except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
+            _write_failures.append(f"hand-work settle: {e}")
+            print(f"ERROR: _settle_hand_work: {e}", file=sys.stderr)
     # The auto-advance's backstop (DRE-6653): a Backlog epic whose blockers
     # are all terminal goes back to Planning, whoever closed the blocker. Off
     # the promotion phase's Backlog read, so after it; full sweeps only — the

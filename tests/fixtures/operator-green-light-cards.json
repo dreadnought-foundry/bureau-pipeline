@@ -19,7 +19,7 @@
    "comments": {
     "nodes": [
      {
-      "body": "🛠️ operator-agent: ceo — a business choice for the CEO · 09:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nchoices: {\"question\": \"Re-run the review, or settle the card yourself?\", \"context\": \"the critic produced no result\", \"choices\": [{\"id\": \"re-run-the-review\", \"label\": \"re-run the review\", \"effect\": \"the card is read again by the critic\", \"outcome\": \"replan\"}, {\"id\": \"settle-it-yourself\", \"label\": \"settle it yourself\", \"effect\": \"the card goes on without the reader's answer\", \"outcome\": \"proceed\"}], \"recommended\": \"re-run-the-review\", \"why\": \"the critic returned no result, and a no-result is a crash, not a rejection\"}\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: operator-agent.yml · tag: operator-agent",
+      "body": "🛠️ operator-agent: ceo — a business choice for the CEO · 09:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nchoices: {\"question\": \"Re-run the review, or settle the card yourself?\", \"context\": \"the critic produced no result\", \"choices\": [{\"id\": \"re-run-the-review\", \"label\": \"re-run the review\", \"effect\": \"the card is read again by the critic\", \"outcome\": \"replan\"}, {\"id\": \"settle-it-yourself\", \"label\": \"settle it yourself\", \"effect\": \"the card goes on without the reader's answer\", \"outcome\": \"proceed\"}], \"recommended\": \"re-run-the-review\", \"why\": \"the critic returned no result, and a no-result is a crash, not a rejection\"}\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: none · tag: operator-agent",
       "createdAt": "2026-11-02T17:00:00.000Z",
       "user": {
        "id": "user-pipeline"
@@ -49,7 +49,7 @@
    "comments": {
     "nodes": [
      {
-      "body": "🛠️ operator-agent: keep — a genuine decision — it stays with the CEO · 09:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nstays: Green Light\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: operator-agent.yml · tag: operator-agent",
+      "body": "🛠️ operator-agent: keep — a genuine decision — it stays with the CEO · 09:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nstays: Green Light\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: none · tag: operator-agent",
       "createdAt": "2026-11-02T17:00:00.000Z",
       "user": {
        "id": "user-pipeline"
@@ -109,7 +109,7 @@
    "comments": {
     "nodes": [
      {
-      "body": "🛠️ operator-agent: keep — a genuine decision — it stays with the CEO · 11:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nstays: Green Light\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: operator-agent.yml · tag: operator-agent",
+      "body": "🛠️ operator-agent: keep — a genuine decision — it stays with the CEO · 11:00 PT\nfingerprint: f5fcef1b46b3\nstep: re-run the review the critic never finished, or settle the card\nact: business-choice\nstays: Green Light\n\n📎 pipeline-act: operator-agent · kind: recovery · state: unchanged · next: operator · discharges: nothing · subscriber: none · tag: operator-agent",
       "createdAt": "2026-11-02T19:00:00.000Z",
       "user": {
        "id": "user-pipeline"

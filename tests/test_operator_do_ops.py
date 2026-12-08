@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -39,8 +40,11 @@ REPO_MAP = json.loads((ROOT / "config" / "repo-map.json").read_text(encoding="ut
 
 FIXTURE_CARDS = ["DRE-8637", "DRE-8623", "DRE-8846", "DRE-7579", "DRE-7942",
                  "DRE-7978", "DRE-7328"]
-DO_KINDS = {"variable", "bot-pr", "linear-admin", "script"}
+DO_KINDS = {"variable", "bot-pr", "linear-admin", "script", "workflow"}
 DEMO = "dreadnought-foundry/agent-bureau-demo"
+PIPELINE = "dreadnought-foundry/bureau-pipeline"
+SELF_RECONCILE = ".github/workflows/self-reconcile.yml"
+FIXTURE_TITLE = "SANDBOX FIXTURE (DRE-9731) the stock card"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
@@ -91,7 +95,7 @@ VARIABLE = re.search(r"gh variable delete (\S+) -R", _description("DRE-8623")).g
 # --- the file ---------------------------------------------------------------
 
 
-def test_the_file_declares_the_four_kinds_and_nothing_else():
+def test_the_file_declares_the_five_kinds_and_nothing_else():
     doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     assert set(doc["kinds"]) == DO_KINDS
     assert DO_KINDS <= set(operator_step_kind.MACHINE_KINDS)
@@ -104,11 +108,12 @@ def test_the_file_declares_each_op_with_its_command_and_its_writes():
     assert ops == {
         "variable": {"variable-set", "variable-delete", "variable-list"},
         "bot-pr": {"branch-create", "file-put", "pr-open", "pr-close", "branch-delete", "pr-view"},
-        "linear-admin": {"project-status"},
+        "linear-admin": {"project-status", "sandbox-card-file", "sandbox-card-cancel"},
         "script": {"script"},
+        "workflow": {"workflow-dispatch"},
     }
     for kind, row in doc["kinds"].items():
-        assert row["credential"] in ("GH_TOKEN", "LINEAR_API_KEY"), kind
+        assert row["credential"] in ("GH_TOKEN", "LINEAR_API_KEY", "GH_DISPATCH_TOKEN"), kind
         assert row["mint"].strip(), kind
         for name, op in row["ops"].items():
             assert isinstance(op["writes"], bool), name
@@ -123,6 +128,79 @@ def test_the_file_carries_the_one_script_and_the_pass_limits():
     assert doc["max_do_per_pass"] == 3
     assert doc["max_close_per_pass"] == 10
     assert doc["pr_wait_days"] == 14
+    assert doc["max_repos"] == 3
+
+
+def test_the_workflows_table_starts_with_the_one_sweep_pass():
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    assert list(doc["workflows"]) == [SELF_RECONCILE]
+    entry = doc["workflows"][SELF_RECONCILE]
+    assert entry["repos"] == [PIPELINE]
+    assert entry["why"] == "a sweep pass, which runs every 15 minutes anyway"
+
+
+def _triggers(path: Path) -> set:
+    """The events a workflow file's `on:` names, whichever form it takes.
+    PyYAML reads a bare `on` key as the boolean True."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on}
+    return set(on or ())
+
+
+def test_every_listed_workflow_can_be_dispatched():
+    """`gh workflow run` answers 422 on a workflow that declares no
+    `workflow_dispatch` — `agent-fix.yml`, `workflow_call` only, 422'd every
+    sweep (run 29198533233, DRE-2056) — so a listed workflow is checked here
+    rather than by a reviewer's eye. Only this repository's files are in
+    reach: an entry on another repository widens this test first."""
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    assert doc["workflows"]
+    for path, entry in doc["workflows"].items():
+        assert entry["repos"] == [PIPELINE], (path, "read its `on:` on that repository")
+        assert (ROOT / path).is_file(), path
+        assert "workflow_dispatch" in _triggers(ROOT / path), path
+
+
+def test_a_workflow_call_only_file_reads_as_not_dispatchable(tmp_path):
+    called = tmp_path / "called.yml"
+    called.write_text("on:\n  workflow_call:\n    inputs: {}\njobs: {}\n", encoding="utf-8")
+    assert "workflow_dispatch" not in _triggers(called)
+    listed = tmp_path / "listed.yml"
+    listed.write_text("on: [schedule, workflow_dispatch]\njobs: {}\n", encoding="utf-8")
+    assert "workflow_dispatch" in _triggers(listed)
+
+
+def test_the_workflow_kind_dispatches_on_the_runs_own_token():
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    row = doc["kinds"]["workflow"]
+    assert row["credential"] == "GH_DISPATCH_TOKEN"
+    assert "GH_DISPATCH_TOKEN" in operator_do_ops.CREDENTIALS
+    for said in ("actions: write", "DRE-1254", "reconcile.yml", "never a bureau App token"):
+        assert said in row["mint"], said
+    assert row["ops"]["workflow-dispatch"]["fields"] == {"repo": "repo", "workflow": "workflow"}
+
+
+def test_each_kind_declares_the_grants_its_commands_need():
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    assert {kind: row["grants"] for kind, row in doc["kinds"].items()} == {
+        "variable": {"actions_variables": "write"},
+        "bot-pr": {"contents": "write", "pull_requests": "write"},
+        "script": {"contents": "read"},
+        "linear-admin": {},
+        "workflow": {},
+    }
+
+
+def test_the_readme_states_the_new_kind_tables_caps_and_grants():
+    readme = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["_readme"]
+    assert "No op runs or lists a workflow" not in readme
+    for said in ("workflow", "fixture-title", "SANDBOX FIXTURE (", "max_repos", "workflows",
+                 "grants", "GH_DISPATCH_TOKEN", "sandbox-card-file", "sandbox-card-cancel",
+                 "path from the repository root", "bare file name", "workflow_dispatch",
+                 "DRE-2056"):
+        assert said in readme, said
 
 
 def test_the_kinds_credentials_are_the_two_env_names():
@@ -130,6 +208,7 @@ def test_the_kinds_credentials_are_the_two_env_names():
     assert operator_do_ops.credential("bot-pr") == "GH_TOKEN"
     assert operator_do_ops.credential("script") == "GH_TOKEN"
     assert operator_do_ops.credential("linear-admin") == "LINEAR_API_KEY"
+    assert operator_do_ops.credential("workflow") == "GH_DISPATCH_TOKEN"
     for kind in ("deploy", "person", "initiative"):
         with pytest.raises(ValueError):
             operator_do_ops.credential(kind)
@@ -165,6 +244,32 @@ def test_load_refuses_a_command_naming_a_field_the_op_lacks(tmp_path):
     path = _write(tmp_path, lambda d: d["kinds"]["variable"]["ops"]["variable-list"]
                   .__setitem__("command", ["gh", "variable", "list", "-R", "{owner}"]))
     with pytest.raises(ValueError, match="owner"):
+        operator_do_ops.load(path)
+
+
+def test_load_refuses_a_kind_with_no_grants(tmp_path):
+    path = _write(tmp_path, lambda d: d["kinds"]["variable"].pop("grants"))
+    with pytest.raises(ValueError, match="grants"):
+        operator_do_ops.load(path)
+
+
+def test_load_refuses_a_grant_level_other_than_read_or_write(tmp_path):
+    path = _write(tmp_path, lambda d: d["kinds"]["bot-pr"]["grants"].__setitem__("contents",
+                                                                                  "admin"))
+    with pytest.raises(ValueError, match="admin"):
+        operator_do_ops.load(path)
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "3", None])
+def test_load_refuses_a_max_repos_that_is_not_a_positive_whole_number(tmp_path, bad):
+    path = _write(tmp_path, lambda d: d.__setitem__("max_repos", bad))
+    with pytest.raises(ValueError, match="max_repos"):
+        operator_do_ops.load(path)
+
+
+def test_load_refuses_a_workflow_entry_with_no_repos(tmp_path):
+    path = _write(tmp_path, lambda d: d["workflows"][SELF_RECONCILE].pop("repos"))
+    with pytest.raises(ValueError, match="self-reconcile"):
         operator_do_ops.load(path)
 
 
@@ -205,6 +310,13 @@ RENDERED = [
     ({"op": "project-status", "project": "onboard-sandbox: Onboard Sandbox", "status": "Completed"},
      ["python3", "scripts/operator_do.py", "linear", "project-status",
       "onboard-sandbox: Onboard Sandbox", "Completed"], True),
+    ({"op": "sandbox-card-file", "title": FIXTURE_TITLE, "description": "a fixture."},
+     ["python3", "scripts/operator_do.py", "linear", "sandbox-card-file", FIXTURE_TITLE,
+      "a fixture."], True),
+    ({"op": "sandbox-card-cancel", "title": FIXTURE_TITLE},
+     ["python3", "scripts/operator_do.py", "linear", "sandbox-card-cancel", FIXTURE_TITLE], True),
+    ({"op": "workflow-dispatch", "repo": PIPELINE, "workflow": SELF_RECONCILE},
+     ["gh", "workflow", "run", SELF_RECONCILE, "--ref", "main", "-R", PIPELINE], True),
     ({"op": "script", "repo": "dreadnought-foundry/agent-bureau", "path": "scripts/proof_release.py",
       "args": ["check", "--repo", "dreadnought-foundry/agent-bureau",
                "--merge", "DRE-8620:4123:abc1234"]},
@@ -272,12 +384,26 @@ def test_plan_repo_is_none_for_a_linear_admin_plan():
                                             "project": "onboard-sandbox: Onboard Sandbox"})) is None
 
 
-def test_plan_repo_refuses_two_repositories():
-    with pytest.raises(ValueError):
-        operator_do_ops.plan_repo(_plan("DRE-8623", "variable",
-                                        {"op": "variable-list", "repo": DEMO},
-                                        {"op": "variable-list",
-                                         "repo": "dreadnought-foundry/portico"}))
+def test_plan_repo_is_the_first_of_two_repositories():
+    assert operator_do_ops.plan_repo(_plan("DRE-8623", "variable",
+                                           {"op": "variable-list", "repo": DEMO},
+                                           {"op": "variable-list",
+                                            "repo": "dreadnought-foundry/portico"})) == DEMO
+
+
+def test_plan_repos_is_every_distinct_repository_in_first_seen_order():
+    plan = _plan("DRE-8623", "variable",
+                 {"op": "variable-list", "repo": "dreadnought-foundry/portico"},
+                 {"op": "variable-list", "repo": DEMO},
+                 {"op": "variable-list", "repo": "dreadnought-foundry/portico"},
+                 {"op": "variable-list", "repo": PIPELINE})
+    assert operator_do_ops.plan_repos(plan) == ["dreadnought-foundry/portico", DEMO, PIPELINE]
+
+
+def test_plan_repos_is_empty_for_a_linear_admin_plan():
+    assert operator_do_ops.plan_repos(_plan("DRE-7579", "linear-admin",
+                                            {"op": "project-status", "status": "Completed",
+                                             "project": "onboard-sandbox: Onboard Sandbox"})) == []
 
 
 # --- check: what passes -----------------------------------------------------
@@ -392,14 +518,34 @@ def test_check_refuses_a_repo_neither_the_labels_nor_quoted():
                     "neither the repo:bureau-pipeline label's repository nor quoted")
 
 
-def test_check_refuses_a_plan_naming_two_repositories():
-    ok, refusals = _check("DRE-8623", "variable",
-                          {"op": "variable-delete", "repo": "dreadnought-foundry/agent-bureau",
-                           "name": VARIABLE},
-                          {"op": "variable-delete", "repo": "dreadnought-foundry/portico",
-                           "name": VARIABLE})
+#: Four repositories of the map in the organization, each quoted in a text.
+FOUR = [PIPELINE, DEMO, "dreadnought-foundry/agent-bureau", "dreadnought-foundry/portico"]
+
+
+def test_check_passes_a_plan_naming_two_quoted_repositories_of_the_map():
+    text = f"{_text('DRE-8637')}\nList the variables of `{FOUR[2]}` and `{FOUR[3]}`."
+    ok, refusals = _check("DRE-8637", "variable",
+                          {"op": "variable-list", "repo": FOUR[2]},
+                          {"op": "variable-list", "repo": FOUR[3]}, text=text)
+    assert (ok, refusals) == (True, [])
+
+
+def test_check_refuses_a_plan_naming_more_than_max_repos_repositories():
+    text = _text("DRE-8637") + "\n" + " ".join(f"`{repo}`" for repo in FOUR)
+    ok, refusals = _check("DRE-8637", "variable",
+                          *({"op": "variable-list", "repo": repo} for repo in FOUR), text=text)
     assert not ok
-    assert _refused(refusals, 2, "variable-delete", "a second repository")
+    assert refusals == ["plan: it names 4 repositories, more than max_repos 3"]
+
+
+def test_check_still_refuses_one_repository_of_two_outside_the_organization():
+    assert "EveryBite/atlas" in _text("DRE-8623")
+    ok, refusals = _check("DRE-8623", "variable",
+                          {"op": "variable-list", "repo": DEMO},
+                          {"op": "variable-list", "repo": "EveryBite/atlas"})
+    assert not ok
+    assert refusals == ["op 2 variable-list: `EveryBite/atlas` does not open dreadnought-foundry/ "
+                        "— the App reaches no other organization"]
 
 
 def test_check_refuses_a_variable_name_the_card_does_not_quote():
@@ -772,3 +918,236 @@ def test_the_module_is_pure():
     source = MODULE_PATH.read_text(encoding="utf-8")
     for word in ("subprocess", "urllib", "requests", "os.system", "linear_ops"):
         assert word not in source, word
+
+
+# --- DRE-9719: a listed workflow, dispatched on the run's own token ---------
+
+DISPATCH_TEXT = (f"Dispatch it: `gh workflow run` the workflow `{SELF_RECONCILE}` on "
+                 f"`{PIPELINE}`, once.")
+
+
+def _row_check(kind: str, *ops, text: str, card_repo="bureau-pipeline", row=True,
+               card="DRE-9731"):
+    return operator_do_ops.check(_plan(card, kind, *ops), text, REPO_MAP, card_repo, row=row)
+
+
+def _dispatch(workflow=SELF_RECONCILE, repo=PIPELINE):
+    return {"op": "workflow-dispatch", "repo": repo, "workflow": workflow}
+
+
+def test_the_dispatch_card_text_classes_workflow():
+    assert operator_step_kind.classify(DISPATCH_TEXT, "")[:2] == ("machine", "workflow")
+
+
+@pytest.mark.parametrize("row", [True, False])
+def test_check_passes_a_listed_workflow_quoted_on_the_cards_own_repository(row):
+    assert _row_check("workflow", _dispatch(), text=DISPATCH_TEXT, row=row) == (True, [])
+
+
+def test_check_refuses_a_workflow_off_the_table():
+    text = DISPATCH_TEXT + "\nOr `.github/workflows/tests.yml`."
+    ok, refusals = _row_check("workflow", _dispatch(".github/workflows/tests.yml"), text=text)
+    assert not ok
+    assert refusals == [f"op 1 workflow-dispatch: `.github/workflows/tests.yml` is not on the "
+                        f"workflows list ({SELF_RECONCILE})"]
+
+
+def test_check_refuses_a_repository_off_the_workflows_entry():
+    ok, refusals = _row_check("workflow", _dispatch(repo=DEMO), text=DISPATCH_TEXT,
+                              card_repo="agent-bureau-demo")
+    assert not ok
+    assert refusals == [f"op 1 workflow-dispatch: `{DEMO}` is not a repository `{SELF_RECONCILE}` "
+                        f"may be dispatched on ({PIPELINE})"]
+
+
+def test_check_refuses_a_repository_other_than_the_cards_own():
+    ok, refusals = _row_check("workflow", _dispatch(), text=DISPATCH_TEXT,
+                              card_repo="agent-bureau-demo")
+    assert not ok
+    assert refusals == [f"op 1 workflow-dispatch: `{PIPELINE}` is not the repo:agent-bureau-demo "
+                        "label's repository — the run's own token reaches no other"]
+
+
+def test_check_refuses_a_workflow_the_card_does_not_quote():
+    for text in ("Dispatch it: `gh workflow run` the sweep once.",
+                 f"Dispatch it once.\n```\ngh workflow run {SELF_RECONCILE}\n```\n"):
+        ok, refusals = _row_check("workflow", _dispatch(), text=text)
+        assert not ok
+        assert refusals == [f"op 1 workflow-dispatch: `{SELF_RECONCILE}` is not quoted in the "
+                            "card's text"], text
+
+
+@pytest.mark.parametrize("extra", [{"inputs": {"x": "y"}}, {"ref": "agent/DRE-9731-x"}])
+def test_the_dispatch_op_takes_no_inputs_and_no_ref(extra):
+    ok, refusals = _row_check("workflow", {**_dispatch(), **extra}, text=DISPATCH_TEXT)
+    assert not ok
+    assert _refused(refusals, 1, "workflow-dispatch", f"unknown field `{next(iter(extra))}`")
+
+
+# --- DRE-9719: a sandbox fixture card, filed and canceled -------------------
+
+FIXTURE_TEXT = f"File one card titled {FIXTURE_TITLE}, then cancel it."
+
+
+def test_check_passes_a_quoted_fixture_title_on_both_sandbox_ops():
+    assert operator_step_kind.classify(FIXTURE_TEXT, "")[:2] == ("machine", "linear-admin")
+    for row in (True, False):
+        assert _row_check("linear-admin",
+                          {"op": "sandbox-card-file", "title": FIXTURE_TITLE,
+                           "description": "The stock card."},
+                          {"op": "sandbox-card-cancel", "title": FIXTURE_TITLE},
+                          text=FIXTURE_TEXT, row=row) == (True, []), row
+
+
+@pytest.mark.parametrize("title", ["Fixture (DRE-9731) the stock card",
+                                   "sandbox fixture (DRE-9731) the stock card",
+                                   "SANDBOX FIXTURE DRE-9731 the stock card"])
+def test_check_refuses_a_fixture_title_that_does_not_open_the_prefix(title):
+    text = f"{FIXTURE_TEXT}\nOr {title}."
+    for op in ({"op": "sandbox-card-file", "title": title, "description": "x"},
+               {"op": "sandbox-card-cancel", "title": title}):
+        ok, refusals = _row_check("linear-admin", op, text=text)
+        assert not ok
+        assert refusals == [f"op 1 {op['op']}: `{title}` does not open `SANDBOX FIXTURE (`"]
+
+
+def test_check_refuses_a_fixture_title_the_card_does_not_quote():
+    title = "SANDBOX FIXTURE (DRE-9731) another card"
+    for op in ({"op": "sandbox-card-file", "title": title, "description": "x"},
+               {"op": "sandbox-card-cancel", "title": title}):
+        ok, refusals = _row_check("linear-admin", op, text=FIXTURE_TEXT)
+        assert not ok
+        assert refusals == [f"op 1 {op['op']}: `{title}` is not quoted in the card's text"]
+
+
+def test_check_refuses_a_fixture_title_on_more_than_one_line():
+    title = "SANDBOX FIXTURE (DRE-9731)\nthe stock card"
+    ok, refusals = _row_check("linear-admin", {"op": "sandbox-card-cancel", "title": title},
+                              text=f"{FIXTURE_TEXT}\n{title}")
+    assert not ok
+    assert _refused(refusals, 1, "sandbox-card-cancel", "is not one line")
+
+
+# --- DRE-9719: a row is checked as declared ---------------------------------
+
+ROW_VARIABLE = {"op": "variable-set", "repo": PIPELINE, "name": "ALARM_REPAIR_LIVE",
+                "value": "true"}
+#: Three cards, each quoting the variable, whose text classes as another kind.
+ROW_CARDS = {
+    "bot-pr": ("Open a draft pull request, then set `ALARM_REPAIR_LIVE` to `true`.",
+               "plan: kind variable, and the card's kind is bot-pr"),
+    "deploy": ("After the deploy, set `ALARM_REPAIR_LIVE` to `true`.",
+               "plan: the card's kind is deploy, which the agent never does"),
+    "person": ("Set `ALARM_REPAIR_LIVE` to `true`.",
+               "plan: the card is a person's step (no machine kind matched), and the agent "
+               "does none"),
+}
+
+
+@pytest.mark.parametrize("classed", list(ROW_CARDS))
+def test_a_row_passes_whatever_the_cards_text_classes(classed):
+    text, _refusal = ROW_CARDS[classed]
+    assert operator_step_kind.classify(text, "")[1] == classed
+    assert _row_check("variable", ROW_VARIABLE, text=text, row=True) == (True, [])
+
+
+@pytest.mark.parametrize("classed", list(ROW_CARDS))
+def test_without_row_the_same_plan_is_refused_as_today(classed):
+    text, refusal = ROW_CARDS[classed]
+    ok, refusals = _row_check("variable", ROW_VARIABLE, text=text, row=False)
+    assert not ok
+    assert refusal in refusals
+
+
+def test_row_is_false_unless_asked():
+    text, refusal = ROW_CARDS["deploy"]
+    ok, refusals = operator_do_ops.check(_plan("DRE-9731", "variable", ROW_VARIABLE), text,
+                                         REPO_MAP, "bureau-pipeline")
+    assert not ok and refusal in refusals
+
+
+def test_a_row_never_calls_classify(monkeypatch):
+    def classify(*args, **kwargs):
+        raise AssertionError("classify was called under row=True")
+    monkeypatch.setattr(operator_step_kind, "classify", classify)
+    for text, _refusal in ROW_CARDS.values():
+        assert _row_check("variable", ROW_VARIABLE, text=text, row=True) == (True, [])
+    with pytest.raises(AssertionError):
+        _row_check("variable", ROW_VARIABLE, text=ROW_CARDS["deploy"][0], row=False)
+
+
+def test_a_row_compares_each_op_with_the_plans_declared_kind():
+    text = "Set the repository variable `ALARM_REPAIR_LIVE` to `true`."
+    assert operator_step_kind.classify(text, "")[1] == "variable"
+    ok, refusals = _row_check("bot-pr", ROW_VARIABLE, text=text, row=True)
+    assert not ok
+    assert refusals == ["op 1 variable-set: a variable op, and the plan's kind is bot-pr"]
+
+
+def test_a_row_still_needs_a_kind_the_agent_does():
+    for kind in ("deploy", "person", None):
+        ok, refusals = _row_check(kind, ROW_VARIABLE, text=ROW_CARDS["deploy"][0], row=True)
+        assert not ok
+        assert f"plan: kind {kind!r} is not a kind the agent does" in refusals, kind
+
+
+@pytest.mark.parametrize("op", [
+    {"op": "variable-set", "repo": PIPELINE, "name": "OPERATOR_AGENT_LIVE", "value": "true"},
+    {"op": "variable-delete", "repo": PIPELINE, "name": "operator_agent_live"},
+    {"op": "sandbox-card-file", "title": FIXTURE_TITLE,
+     "description": "then set OPERATOR_AGENT_LIVE to true"},
+], ids=["set", "delete", "fixture"])
+def test_a_row_naming_the_agents_own_switch_is_still_refused(op):
+    kind = "linear-admin" if op["op"].startswith("sandbox") else "variable"
+    text = f"{FIXTURE_TEXT}\nSet `OPERATOR_AGENT_LIVE` and `operator_agent_live`."
+    ok, refusals = _row_check(kind, op, text=text, row=True)
+    assert not ok
+    assert f"op 1 {op['op']}: `OPERATOR_AGENT_LIVE` is the agent's own switch" in refusals
+
+
+# --- DRE-9719: the grants a row needs ---------------------------------------
+
+
+def test_needs_names_each_repositorys_grants_by_its_ops_kind():
+    plan = _plan("DRE-9731", "variable",
+                 {"op": "variable-set", "repo": PIPELINE, "name": "X", "value": "1"},
+                 {"op": "branch-create", "repo": DEMO, "branch": "agent/DRE-9731-x", "from": SHA})
+    assert operator_do_ops.needs(plan) == {
+        PIPELINE: {"actions_variables": "write"},
+        DEMO: {"contents": "write", "pull_requests": "write"},
+    }
+
+
+def test_needs_takes_the_stronger_level_and_names_nothing_for_a_token_less_kind():
+    plan = _plan("DRE-9731", "script",
+                 {"op": "script", "repo": PIPELINE, "path": "scripts/proof_release.py",
+                  "args": []},
+                 {"op": "pr-view", "repo": PIPELINE, "number": 1},
+                 {"op": "workflow-dispatch", "repo": DEMO, "workflow": SELF_RECONCILE},
+                 {"op": "sandbox-card-cancel", "title": FIXTURE_TITLE})
+    assert operator_do_ops.needs(plan) == {
+        PIPELINE: {"contents": "write", "pull_requests": "write"}}
+
+
+def test_unmet_names_exactly_the_need_the_installation_does_not_hold():
+    needs = {PIPELINE: {"actions_variables": "write"},
+             DEMO: {"contents": "write", "pull_requests": "write"}}
+    held = {PIPELINE: {"actions_variables": "read", "contents": "write"},
+            DEMO: {"contents": "write", "pull_requests": "write", "actions": "write"}}
+    assert operator_do_ops.unmet(needs, held) == [
+        f"actions_variables=read on {PIPELINE}, needs write"]
+
+
+def test_unmet_reads_write_as_satisfying_read_and_a_missing_grant_as_none():
+    assert operator_do_ops.unmet({PIPELINE: {"contents": "read"}},
+                                 {PIPELINE: {"contents": "write"}}) == []
+    assert operator_do_ops.unmet({PIPELINE: {"contents": "read", "pull_requests": "write"}},
+                                 {PIPELINE: {}}) == [
+        f"contents=none on {PIPELINE}, needs read",
+        f"pull_requests=none on {PIPELINE}, needs write"]
+
+
+def test_unmet_reads_an_unread_or_absent_repository_as_holding_nothing():
+    needs = {PIPELINE: {"contents": "read"}, DEMO: {"contents": "write"}}
+    assert operator_do_ops.unmet(needs, {PIPELINE: "unread 404"}) == [
+        f"contents=none on {PIPELINE}, needs read", f"contents=none on {DEMO}, needs write"]

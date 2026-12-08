@@ -54,6 +54,7 @@ PLACEMENTS = {
     (HAND_STEP, "machine, kind bot-pr"): "pipeline",
     (HAND_STEP, "machine, kind linear-admin"): "pipeline",
     (HAND_STEP, "machine, kind script"): "operator",
+    (HAND_STEP, "machine, kind workflow"): "operator",
     (HAND_STEP, "machine, kind deploy"): "operator",
     (HAND_STEP, "person, kind person"): "operator",
     (BLOCKER_OWNER, "Intake, holds up open work"): "owner",
@@ -155,6 +156,32 @@ def test_every_row_says_who_and_one_line_of_why():
         assert "·" not in why and "\n" not in why and "\r" not in why, row
         assert why.rstrip().endswith("."), row
         assert "·" not in row["who"] and "\n" not in row["who"], row
+
+
+#: DRE-9729: the three `pipeline` rows a machine step's kind is placed by,
+#: each with the ops a Machine Steps row runs for it.
+MACHINE_STEP_OPS = {
+    "machine, kind variable": ("`variable-set`", "`variable-delete`"),
+    "machine, kind bot-pr": ("`branch-create`", "`file-put`", "`pr-open`"),
+    "machine, kind linear-admin": ("`project-status`", "`sandbox-card-file`",
+                                   "`sandbox-card-cancel`"),
+}
+
+
+def test_no_row_names_the_retired_operator_agent():
+    """DRE-9729 deleted the Operator Agent's workflow: no `who` or `why` says
+    it does a step."""
+    for row in table()["rows"]:
+        for field in ("who", "why"):
+            assert "Operator Agent" not in row[field], (row["group"], field, row[field])
+
+
+@pytest.mark.parametrize("group", sorted(MACHINE_STEP_OPS))
+def test_a_machine_kind_names_the_machine_steps_rows_and_keeps_its_ops(group):
+    row = next(r for r in table()["rows"] if r["kind"] == HAND_STEP and r["group"] == group)
+    assert row["who"].startswith("the Machine Steps rows applied after merge ("), row["who"]
+    for op in MACHINE_STEP_OPS[group]:
+        assert op in row["who"], (group, op)
 
 
 def test_the_readme_says_what_each_bucket_means():

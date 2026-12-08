@@ -918,8 +918,19 @@ The console must learn this act before this row merges, as for every row.
 | act name | `operator-agent` |
 | kind · state · next actor | `recovery` · `unchanged` · `operator` |
 | discharges | nothing |
-| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next pass a person starts, which reads the card back as `apply-only` |
+| cadence | `null` — since DRE-9729 no run posts this receipt or applies after it, so nothing waits on its silence. Each receipt already on the board left its card with a person: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one |
 | emitted by | `scripts/operator_agent_apply.py`, at the `pipeline_act.receipt("operator-agent", …)` call in `_post` |
+
+**Retired with its workflow (DRE-9729).** The CEO's decision of 2026-11-14
+retired the run in which a model plans a card's step: a machine step a card
+owes after merge is a row in its own pull request, applied by the Machine
+Steps run with no model (`🧾 machine-step`, below). DRE-9729 deleted the
+Operator Agent's workflow, the one run that called the commands this section
+describes, so nothing posts the receipt now. The row stays, its subscriber
+`none`, because `scripts/operator_agent_apply.py` still emits it until the
+next card of epic DRE-9716 retires the module, and the receipts already on
+the board still carry its trailer. The rest of this section is what the act
+recorded while the run existed.
 
 The operator agent decides a card waiting on a person (epic DRE-8738), and a
 card it decides `studio`, `ceo` or `done-already` spends its pass under one
@@ -975,8 +986,9 @@ receipt names the cause, quotes the facts and says
 `operator_agent_apply.py` to make beside the hygiene agent's and the Triage
 Repair's, so the state stays `unchanged`. `keep` leaves a genuine decision
 where it is, under a receipt that says `stays: Green Light`, and moves
-nothing; the agent never approves. The sweep's `hand-work-overdue` alarm is
-also a trigger for the agent's next pass on the card. The receipt key has one
+nothing; the agent never approves. The sweep's `hand-work-overdue` alarm put
+the card first in the agent's order; since DRE-9729 nothing reads it, and the
+alarm starts no run. The receipt key has one
 exception here, the re-keep (DRE-9051): a `keep` that a comment came after
 (`operator_decide.keep_stands` is False) no longer spends the pass, so `claim`
 posts the next Green Light decision's receipt over the same fingerprint and
@@ -1127,6 +1139,59 @@ a later run of the same epic that dies is restarted again. Only a comment's
 first line is read, so a receipt quoted mid-line or further down restarts
 nothing. The module imports no Linear and no GitHub code; the medic and sweep
 cards of the epic read the comments and post the body. The console learned the tag first (DRE-9485).
+
+## The row that records a machine step applied after merge — `🧾 machine-step` (DRE-9783)
+
+| Field | Value |
+| -- | -- |
+| tag | `machine-step` |
+| act name | `machine-step` |
+| kind · state · next actor | `recovery` · `unchanged` · `operator` |
+| discharges | nothing |
+| cadence | `null` — the receipt ends its file's work in the run that applied the rows; a file the run did not reach, or held, stays pending for the next run, and a close that waits is tried again off `pending`'s `closes` |
+| emitted by | `scripts/machine_steps.py`, at the `pipeline_act.receipt("machine-step", …)` call in `_post` |
+
+A machine step a card owes after its merge is written as a rows file,
+`.github/bureau/machine-steps/DRE-<n>-<slug>.json`, in the card's own pull
+request (epic DRE-9716; first built as DRE-9721). After merge
+`machine_steps.py apply` re-checks each row, runs its commands through
+`operator_do.run` with the `machine-step:` tag, and posts one receipt per
+file:
+
+    🧾 machine-step: <path> @ <commit sha>
+    step: <step>
+    command: `<command line>`
+    exit: <n>
+    output:
+    …
+    close: <rule> | close: none named — … | failed: … | continues: after <time> — <what stays>
+
+— the lines `operator_decide.do_receipt_text` composes below its head. A card
+closed before its rows were committed gets `skipped — the card was <state>
+before the rows were committed; nothing ran`. A `Done` card whose lane history
+still shows no move into Done 24 hours (`HISTORY_WAIT`) after its rows were
+committed gets `skipped — the card is Done and its lane history showed no move
+into Done by <T>; nothing ran, and the step is still owed: a new rows file in a
+new pull request runs it`. A row the check refuses gets its `refused: <reason>`
+lines. None of the three runs anything. A close the receipt names that can
+never land gets one more comment, `🧾 machine-step: <path> @ <sha> — close
+failed`.
+
+Before a checked file's first command runs, its claim stands on the card:
+`🧾 machine-step: <path> @ <sha> — claimed`, a `step:` line and a `claimed:`
+line. A claim with no receipt after it — the receipt did not land, or the run
+died mid-plan — means the commands ran and their outcome is unknown: `pending`
+lists that file under `claimed`, never as pending, and nothing runs it again.
+
+**The receipt key is live**: `pending` lists a rows file only while its card
+carries no pipeline-authored comment whose first line opens `🧾 machine-step:
+<path> ` — a receipt or a claim — so those two are what keep a step from
+running twice, and a receipt
+ending `close: <rule>` with no close-failure comment or lane-guard return after
+it is a close still owed. The close itself is `operator_agent_apply.close_by_rule`,
+the same one `do-close` makes (DRE-9782).
+
+The console learned this act first (DRE-9781), as for every row.
 
 ## Why this exists
 

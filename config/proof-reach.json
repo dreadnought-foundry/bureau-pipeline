@@ -134,6 +134,18 @@
       "when": "every selecting run since DRE-6939: the selector reads the home when it first answers a choice, before it prints the model id, and the reader prints the line to stderr, so it is in the `Select model` step's log above the note"
     },
     {
+      "tag": "effort-level:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": "EFFORT_LEVEL_TAG",
+      "when": "every selection since DRE-9756 by a `Select model` step that calls `model_fallback.py select … --effort-file`: one line on stderr after the selection note, `effort-level: agent=<agent> group=<group> model=<model id> level=<level or none> source=<held|agent|group|model|sweep|none>`, saying which of `effort_held`, `effort_agents`, `effort_groups` or `effort` answered the level written, or `sweep` when the effort sweep set it (DRE-9757)"
+    },
+    {
+      "tag": "effort-sweep:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": null,
+      "when": "every `model_fallback.py select … --card <DRE-N>` since DRE-9757 while bureau-pipeline's own `config/effort-sweep.json` declares a sweep, inside its window or not: one line on stderr after the `effort-level:` line, built from `effort_sweep.SWEEP_TAG` in `scripts/effort_sweep.py`, `effort-sweep: card=<DRE-N> cohort=<cohort or none> arm=<swept|held|none> level=<level or none> model=<model id> window=<open|closed>` — a card belongs to a cohort and an arm only through its `window=open` lines, and its `window=closed` lines tie the run's cost to the card and nothing else. No declaration, or no `--card`, prints none"
+    },
+    {
       "tag": "shadow-verdict:",
       "printed_by": ".github/workflows/qa-review.yml",
       "constant": null,
@@ -368,10 +380,40 @@
       "when": "every Reconcile run, on stderr in the `Select dispatch-pool app` step's log, and in each other workflow that runs `dispatch_pool.py select`: `dispatch-pool: slot1=<…> slot2=<…> … → selected slot <n> (<reason>)`, or `dispatch-pool: selector error (…) — using the original worker app (slot 1)`, or `dispatch-pool: no additional pool apps configured — using the original worker app only`, and, before the selection line when no repo is set to probe, `dispatch-pool: no repo to probe (GITHUB_REPOSITORY and BUREAU_POOL_PROBE_REPO unset) — no meter read this run`. It names the App the run's read token, and its sibling reader, were minted from: slot 1 is the main App"
     },
     {
+      "tag": "planning-census:",
+      "printed_by": "scripts/planning_census.py",
+      "constant": "TAG",
+      "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planning_census.py count --since <ISO time> --until <ISO time>` whose Linear reads succeed, which the proof run runs itself at the released commit, once for each window it compares; a failed Linear read prints no line and exits 1"
+    },
+    {
+      "tag": "planner-instructions:",
+      "printed_by": "scripts/planner_rules_once.py",
+      "constant": "TAG",
+      "when": "since DRE-9681, one line on stdout by every run of `python3 scripts/planner_rules_once.py report`, which the proof run runs itself at the released commit, before and after the change it compares"
+    },
+    {
+      "tag": "switch-arm:",
+      "printed_by": "scripts/switch_reason.py",
+      "constant": "ARM_PREFIX",
+      "when": "since DRE-9720, on every full reconcile pass, in the `arm` job's `Arm the switches` step log (`switch_reason.py arm`): for each `config/switches.json` row carrying an `arm` block, exactly one line, and none for a row without one, so a pass with no `arm` row prints nothing. When the catalog itself is refused, the pass prints the one line `switch-arm: nothing armed \u2014 the catalog was refused: <why>` and reads no switch. Otherwise each line is one of `switch-arm: armed <SWITCH> in <repo-slug> after <n> clean shadow runs \u2014 runs <id>, \u2026` (the variable was set to `true`), `switch-arm: would arm \u2026` (a dry pass: `--dry-run`, or outside Actions), `switch-arm: <SWITCH> in <repo-slug> \u2014 <n> of <clean_runs> clean shadow runs`, `switch-arm: <SWITCH> in <repo-slug> \u2014 skipped: no runs_of workflow in this repository` (nothing read), `switch-arm: <SWITCH> in <repo-slug> \u2014 already on \u2014 nothing to arm`, or `switch-arm: <SWITCH> in <repo-slug> \u2014 not armed: <what failed or held it>` \u2014 among them a hard off, a companion naming a card not terminal, the companion's cards unread, the bureau App's `actions_variables` grant short of `write`, the runs of a file unread, or the variable write refused"
+    },
+    {
+      "tag": "shadow-run:",
+      "printed_by": "scripts/machine_steps.py",
+      "constant": "SHADOW",
+      "when": "since DRE-9722, by every dry run of the Machine Steps run (`self-machine-steps.yml`, calling `.github/workflows/machine-steps.yml`, after every merge to `main` and once an hour while `MACHINE_STEPS_LIVE` is off), once, as the last line of the `Apply` step's log (`machine_steps.py apply --dry-run`): `shadow-run: MACHINE_STEPS_LIVE clean would-write=<n> refused=<r> skipped=<s> held=<h>`, or `shadow-run: MACHINE_STEPS_LIVE refused — <reason>` when the run itself failed (the rows directory fails `check` at HEAD, the pending, grant or card read failed, or a file's claim stands with no receipt). The sweep's `arm` job counts it (DRE-9720). A live run prints no `shadow-run:` line"
+    },
+    {
+      "tag": "machine-step:",
+      "printed_by": "scripts/machine_steps.py",
+      "constant": "TAG",
+      "when": "since DRE-9722, by every Machine Steps run (`.github/workflows/machine-steps.yml`): the env line of `Check no AWS credential is in reach` and the mode line of `Decide dry run`; in `List pending rows`, `machine-step: pending — <n> file(s), <n> close(s) owed, repositories <names|none>`, `machine-step: pending unread — <why>; nothing written`, `machine-step: pending refused — <why>; nothing minted` when a repository list is not plain names, and `machine-step: <card> claimed, no receipt — <path>: …` for each file left for the operator; in `Apply`, one `machine-step: grant <owner/name> — actions=<l> actions_variables=<l> contents=<l> pull_requests=<l>` (or `— unread <why>`) per repository, the per-file outcome lines (`already applied`, `skipped`, `held`, `refused`, `receipt posted`, `closed`, `close waits`, `close later`, `close failed`; in a dry run `would be skipped`, `would be held`, `would be refused` and `would close`), and the `ran:`, `would run:` and `do refused` lines, which are printed through `operator_do.run` with that tag (`operator_do.run(card, plan, tag=TAG)`, `machine-step: <card> ran: <command line> — exit <n>`); the `held` line names `no <token> in reach` or `past this run's budget` before any claim; a live run ends `machine-step: run — refused=<r> skipped=<s> held=<h>`, `machine-step: run refused — <why>`, or `machine-step: run failed — <n> file(s) claimed with no receipt: <path>, …; <what a person does>`, which keeps the run red while such a claim stands. CI's offline `machine_steps.py check` prints `machine-step: check — <n> rows file(s) pass in <dir>` or a `check refused` line per bad file"
+    },
+    {
       "tag": "operator-agent:",
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
-      "when": "every Operator Agent run (DRE-8744): one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step. Since DRE-8928 it is also printed for the `do` step: the do mode line of the `Decide do dry run` step, and by the `do` job (the env line, and scripts/operator_do.py's `would run:`, `ran:` and `do refused` lines), by the `close` job (the env line and `do-close`'s `closed`, `close waits`, `nothing owed` and `write refused` lines) and by the `credentials` job (the credential lines). Since DRE-9052 (part 3) the decide step's log also holds `operator-agent: <CARD> triggered — <hand-work entry|hand-work-overdue alarm> at <YYYY-MM-DD HH:MM> PT · <action>` after a triggered card's own line and `operator-agent: <CARD> left in Green Light — <why>` for a Green Light row the agent does not take, and the `apply` job prints `operator-agent: <CARD> moved — Green Light → Planning` or `operator-agent: <CARD> not moved — it is in <lane> now` for a `repair` or `answer`"
+      "when": "printed by no run since DRE-9729, which deleted the Operator Agent's workflow; the tag stays declared until its next card retires `scripts/operator_decide.py`. Before it, every Operator Agent run (DRE-8744) printed one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step, and from DRE-8928 its `do`, `close` and `credentials` jobs printed the `do` step's lines. The Machine Steps run prints its own lines under the `machine-step:` tag."
     }
   ],
   "causes": [

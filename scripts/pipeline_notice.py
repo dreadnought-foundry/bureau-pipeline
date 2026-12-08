@@ -76,6 +76,11 @@ Exactly one line per call on stdout, under `TAG`:
 word this module says — a refusal's detail, a cut text — goes to stderr, and
 so does whatever `linear_ops` prints while filing a fallback card.
 
+After a `lost` raise, `last_lost()` returns its `(reason, detail)` — the
+reason the line carries and the detail stderr does — and None after any raise
+that was not lost (DRE-9550). It is cleared at the start of every raise, and
+`raise_notice` returns what it always has.
+
 ## Usage
 
     python3 scripts/pipeline_notice.py raise --notice <key> --severity <WARN|CRITICAL> \\
@@ -97,6 +102,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
@@ -173,7 +179,8 @@ def destinations() -> tuple:
 class DoorMissed(Exception):
     """The door did not take the call. `reason` is the one word the log line
     carries (`no-url`, `bad-url`, `no-token`, `timeout`, `unreachable`,
-    `http-<status>`, `malformed`); the detail goes to stderr."""
+    `bad-host`, `bad-tls`, `http-<status>`, `malformed`); the detail goes to
+    stderr."""
 
     def __init__(self, reason: str, detail: str = ""):
         super().__init__(f"{reason}: {detail}" if detail else reason)
@@ -230,6 +237,34 @@ def _fit(notice: str, field: str, text: str | None, cut) -> str | None:
     return fitted
 
 
+# ── a wrong door, told apart from an absent one ─────────────────────────────
+
+#: What a transport failure says when it is a configuration fault the next try
+#: would only repeat (DRE-9550), by the reason `_send` gives it.
+WRONG_DOOR = {
+    "bad-host": "names a host that does not resolve",
+    "bad-tls": "fails certificate verification",
+}
+#: TLS errors that are a connection cut mid-handshake, not a wrong certificate.
+_TLS_CUT = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError)
+
+
+def _wrong_door(error: BaseException) -> tuple[str, BaseException] | None:
+    """`(reason, cause)` when `error` says the door is wrong rather than
+    briefly away (DRE-9550), else None: a host whose lookup said it does not
+    exist — a lookup that failed for now (`EAI_AGAIN`) is not one — or a TLS
+    failure other than a cut connection, an expired or wrong certificate
+    first. `urlopen` wraps the cause in a `URLError`, which is unwrapped."""
+    cause = error
+    if isinstance(error, urllib.error.URLError) and isinstance(error.reason, BaseException):
+        cause = error.reason
+    if isinstance(cause, socket.gaierror):
+        return None if cause.errno == socket.EAI_AGAIN else ("bad-host", cause)
+    if isinstance(cause, ssl.SSLError) and not isinstance(cause, _TLS_CUT):
+        return "bad-tls", cause
+    return None
+
+
 # ── the OIDC token ──────────────────────────────────────────────────────────
 
 
@@ -257,6 +292,15 @@ def _mint() -> str:
         raise DoorMissed("no-token", f"the runner's OIDC endpoint answered {e.code}"
                          + (f": {said}" if said else "")) from e
     except Exception as e:  # noqa: BLE001 — any failure to mint is a miss
+        wrong = _wrong_door(e)
+        if wrong:
+            # Not `minting failed:` (DRE-9550): the next try would only repeat it.
+            reason, cause = wrong
+            raise DoorMissed("no-token", f"the runner's OIDC endpoint {WRONG_DOOR[reason]}: "
+                             f"{type(cause).__name__}: {cause}") from e
+        if isinstance(e, ValueError):
+            raise DoorMissed("no-token", "the runner's OIDC endpoint answered no JSON: "
+                             f"{e}") from e
         raise DoorMissed("no-token", f"minting failed: {e}") from e
     value = payload.get("value") if isinstance(payload, dict) else None
     if not isinstance(value, str) or not value:
@@ -334,7 +378,9 @@ def _send(payload: dict) -> str:
     except TimeoutError as e:
         raise DoorMissed("timeout", str(e)) from e
     except Exception as e:  # noqa: BLE001 — every other transport failure
-        raise DoorMissed("unreachable", f"{type(e).__name__}: {e}") from e
+        wrong = _wrong_door(e)
+        reason = wrong[0] if wrong else "unreachable"
+        raise DoorMissed(reason, f"{type(e).__name__}: {e}") from e
     if status != 200:
         detail = raw.decode("utf-8", "replace").strip()[:300]
         raise DoorMissed(f"http-{status}", detail or "no body")
@@ -449,7 +495,24 @@ def _file_card_quietly(fallback: Fallback, description: str) -> tuple[str | None
         return None, "comment-failed" if existing else "create-failed"
 
 
-def _lost(notice: str, reason: str) -> str:
+#: The last lost raise as `(reason, detail)`, None when the most recent
+#: `raise_notice` call was not lost; read through `last_lost` (DRE-9550).
+_LAST_LOST: tuple[str, str] | None = None
+
+
+def last_lost() -> tuple[str, str] | None:
+    """`(reason, detail)` of the most recent `raise_notice` call when it was
+    `lost`, else None. `reason` is the word its `lost` line carries; `detail`
+    is what the door's miss said (`DoorMissed.detail`), empty when a fallback
+    card could not be filed. Cleared at the start of every raise, so an
+    earlier raise's reason never carries over. A caller that weighs whether
+    a lost raise is worth a red step reads it here (DRE-9550)."""
+    return _LAST_LOST
+
+
+def _lost(notice: str, reason: str, detail: str = "") -> str:
+    global _LAST_LOST
+    _LAST_LOST = (reason, detail)
     _line(f"lost {reason} kind={_kind(notice)}")
     return "lost"
 
@@ -462,7 +525,10 @@ def raise_notice(notice: str, *, severity: str, title: str, body: str,
                  fallback: Fallback | Mapping | None = None) -> str:
     """Raise `notice`. Returns the door's outcome, or `fallback-card` when the
     writer's old card was filed instead, `fallback-unchanged` when its open
-    card already says it, or `lost` when nothing could be."""
+    card already says it, or `lost` when nothing could be — `last_lost` then
+    says why."""
+    global _LAST_LOST
+    _LAST_LOST = None
     _check_key(notice)
     if severity not in SEVERITIES:
         raise ValueError(f"severity {severity!r} is not one of {'/'.join(SEVERITIES)}")
@@ -485,7 +551,7 @@ def raise_notice(notice: str, *, severity: str, title: str, body: str,
         _say(f"notice-door: the raise of kind={_kind(notice)} was not taken — "
              f"{missed.reason}: {missed.detail}")
         if fallback is None:
-            return _lost(notice, missed.reason)
+            return _lost(notice, missed.reason, missed.detail)
         return _file_card(notice, fallback, body, missed)
     _line(f"{outcome} kind={_kind(notice)}")
     return outcome

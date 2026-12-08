@@ -51,6 +51,15 @@ WHAT HAPPENS, in order, cheapest refusal first:
   7. one `put-object` with `--if-none-match '*'`, under
      `agent-logs/<slug>/<date>/<run-id>-<attempt>-<job>.json.gz`.
 
+A KEPT RECORD (DRE-9619). agent-task.yml continues a build that ended its turn
+with no exit, and the vendor action writes every session's record to one path,
+so `early_stop_continue.py` moves the early-stopping session's record aside
+first. `--kept-as <name>` uploads such a record under the job's key plus its
+name — `<run-id>-<attempt>-<job>-<name>.json.gz` — beside the final record and
+never over it (the put is write-once). `<name>` is lowercase letters, digits
+and single hyphens; anything else is a gap and nothing is uploaded, because it
+becomes part of an object key.
+
 THE RUN'S EFFORT LEVEL rides that same put as S3 user metadata (DRE-4906):
 `--effort high` adds `--metadata effort=high`, read back as `x-amz-meta-effort`.
 The level is decided per model in `config/models.yaml` and that config changes,
@@ -107,6 +116,7 @@ import argparse
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -127,6 +137,9 @@ SCRUB = HERE / "scrub_agent_log.py"
 #: Everything the store holds lives under this prefix (AGENT_LOG_PREFIX in
 #: agent-bureau's infra/lib/agent-log-stack.ts).
 KEY_PREFIX = "agent-logs/"
+
+#: What `--kept-as` may say: it lands inside the object key (DRE-9619).
+KEPT_AS = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 #: The agent-log bucket and the account its upload roles live in (DRE-4245,
 #: AgentLogStack). Read from the deployed stack's outputs, overridable by env
@@ -189,14 +202,18 @@ def role_arn(slug: str, account: str = ACCOUNT) -> str:
     return f"arn:aws:iam::{account}:role/bureau-agent-log-upload-{slug}"
 
 
-def object_key(slug: str, day: str, run_id: str, attempt: str, job: str) -> str:
+def object_key(slug: str, day: str, run_id: str, attempt: str, job: str,
+               kept_as: str = "") -> str:
     """`agent-logs/<slug>/<date>/<run-id>-<attempt>-<job>.json.gz`.
 
     One object per job per run attempt — which is what makes `If-None-Match`
     write-once a property rather than a nuisance: a re-run increments
-    `GITHUB_RUN_ATTEMPT`, so it writes a new key rather than colliding.
+    `GITHUB_RUN_ATTEMPT`, so it writes a new key rather than colliding. A kept
+    record (DRE-9619) appends `-<kept_as>` to the job, so it sits beside that
+    object rather than on it.
     """
-    return f"{KEY_PREFIX}{slug}/{day}/{run_id}-{attempt}-{job}.json.gz"
+    name = f"{job}-{kept_as}" if kept_as else job
+    return f"{KEY_PREFIX}{slug}/{day}/{run_id}-{attempt}-{name}.json.gz"
 
 
 def repo_slug(repository: str, repo_map_path: Path = REPO_MAP_PATH):
@@ -457,6 +474,11 @@ def build_parser() -> argparse.ArgumentParser:
     # No `choices=`: argparse refuses a bad choice by exiting 2, and this
     # script exits 0 always. `effort_metadata` does the refusing instead.
     parser.add_argument(
+        "--kept-as", default=None,
+        help="Upload this log as a record kept beside the job's own (DRE-9619): "
+             "its key is the job's plus `-<name>`. Lowercase letters, digits "
+             "and single hyphens; anything else is a recorded gap.")
+    parser.add_argument(
         "--effort", default=None,
         help="The effort level this run was given (`claude --effort`). "
              "Recorded as the object's `effort` metadata; omitted, or not one "
@@ -493,6 +515,11 @@ def secrets_from_env(prefix: str, environ=None) -> str:
 def upload(args, secrets: str) -> None:
     """Every refusal raises Gap; the caller turns that into a recorded line."""
     runner_temp = Path(os.environ.get("RUNNER_TEMP") or "/tmp")
+    kept_as = getattr(args, "kept_as", None)
+    if kept_as is not None and not KEPT_AS.fullmatch(kept_as):
+        raise Gap(f"--kept-as {kept_as!r} is not lowercase letters, digits and "
+                  f"single hyphens, and it would become part of an object key",
+                  loud=True)
 
     log = Path(args.log_file or (runner_temp / "claude-execution-output.json"))
     if not log.is_file():
@@ -513,9 +540,9 @@ def upload(args, secrets: str) -> None:
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     job = os.environ.get("GITHUB_JOB", "job")
     key = object_key(slug, datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                     run_id, attempt, job)
+                     run_id, attempt, job, kept_as or "")
 
-    body = staging / f"{run_id}-{attempt}-{job}.json.gz"
+    body = staging / key.rsplit("/", 1)[-1]
     with open(scrubbed, "rb") as raw, gzip.open(body, "wb") as packed:
         shutil.copyfileobj(raw, packed)
 

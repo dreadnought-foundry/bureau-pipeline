@@ -56,12 +56,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "critic_score.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "door_reads.linear_board",
       "class": "kept",
       "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `board` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
@@ -110,18 +104,6 @@
       "card": "DRE-9551"
     },
     {
-      "caller": "epic_cap.read_epic",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
-      "caller": "epic_todo_gate.lane_before_todo",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "groom_context.read_closed_cards",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, with when each card closed, which DRE-9258 does not add.",
@@ -144,12 +126,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve a card's priority history; a comment's bot author, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "groom_readiness.read_epics",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "groom_verify.read_card",
@@ -338,18 +314,6 @@
       "card": "DRE-9172"
     },
     {
-      "caller": "merge_sweep_gate.decide",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "mid_epic.read_epic",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
       "caller": "name_roster._linear_users",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's users are not cards.",
@@ -440,10 +404,16 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "proof_dispatch._epic_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
+      "caller": "planning_census.read_children",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the children of many cards in one read, nor the whole team's cards to every repo, not only to steward repos, which DRE-9258 does not add. The planning census reads the children of every epic planned in its window in one paginated query, and runs only in DRE-9620's proof run and by hand.",
+      "card": "DRE-9688"
+    },
+    {
+      "caller": "planning_census.read_comments",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the whole workspace's comment search to every repo, not only to steward repos, nor a comment search past 250 matches, which DRE-9258 does not add. The planning census reads its window's plan-critic:, plan-cycle: start and planner model-attempt: comments, 338 plan-critic: markers in the 30 days to 2026-12-06, and runs only in DRE-9620's proof run and by hand.",
+      "card": "DRE-9688"
     },
     {
       "caller": "proof_dispatch._with_relation_times",
@@ -458,12 +428,6 @@
       "card": "DRE-9551"
     },
     {
-      "caller": "proof_dispatch.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_dispatch.fix_card",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve a card's forward relations, which DRE-9258 does not add.",
@@ -476,40 +440,16 @@
       "card": "DRE-9551"
     },
     {
-      "caller": "proof_overdue._epic_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
-      "caller": "proof_overdue._lane_entry",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `lane-history` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_overdue._linear_lane_proofs",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the Intake, Planning, Green Light and Triage lanes at repo scope, which DRE-9258 does not add.",
       "card": "DRE-9551"
     },
     {
-      "caller": "proof_overdue.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` and `lane-history` reads answer it whole.",
-      "card": null
-    },
-    {
       "caller": "proof_overdue.proofs",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the board narrowed to the cards whose title opens with a given prefix, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "proof_overdue_act.card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9556: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "proof_shadow.__call__",
@@ -596,12 +536,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "rereview_watch._state_history",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9557: the door's `lane-history` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "shadow_replay.linear_critic_comments",
       "class": "kept",
       "reason": "Kept on Linear by name: it asks for every comment holding a model id on the cards carrying one label, over all time, and the door's comment search answers only inside a time window and never past 250 matches; it runs only in Shadow Replay.",
@@ -618,12 +552,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "validate_card.cmd_check_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "verify_scope.read_card",

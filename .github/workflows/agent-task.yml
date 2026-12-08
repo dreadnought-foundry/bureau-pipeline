@@ -623,7 +623,7 @@ jobs:
       # and nothing that writes — no `repositories`, so it reaches every repo
       # the installation covers there and none in another organization. The
       # agent holds it as GH_READ_TOKEN, the name proof runs use, and only the
-      # three agent steps receive it (tests/test_app_token_inputs.py). A
+      # five agent steps receive it (tests/test_app_token_inputs.py). A
       # refused mint leaves it empty and such a read stays a blocker — never
       # a failed build. The worker and bot mints keep their repository scope.
       - name: Mint the build run's read-only organization token
@@ -659,13 +659,18 @@ jobs:
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           # Stage 2 #10: the card snapshot this step reads instead of Linear.
           BUREAU_CARD_SNAPSHOT: ${{ runner.temp }}/card-snapshot.json
+          # DRE-9758: the card the effort sweep (config/effort-sweep.json,
+          # docs/effort-sweep.md) decides this run's level on, passed as
+          # `--card`; `select` then prints its `effort-sweep:` line.
+          EFFORT_SWEEP_CARD: ${{ github.event.client_payload.identifier }}
         run: |
           ROLE="${{ steps.gate.outputs.role }}"; [ -n "$ROLE" ] || ROLE=engineer
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select "$ROLE" \
             --repo "$GITHUB_REPOSITORY" \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the effort level the CHOSEN model runs at, declared in
           # config/models.yaml. Empty for every model that declares none, and
@@ -863,8 +868,9 @@ jobs:
       # each of those reads fell back with `reason=no-token`, in the session's
       # transcript, where check_linear_budget.py never saw it. The broker
       # (scripts/read_token_broker.py, DRE-9168) holds the variables and mints
-      # door tokens only; it serves the three model steps below — `claude`,
-      # `claude_retry1` and `claude_retry2` — each of which carries its URL,
+      # door tokens only; it serves the five model steps below — `claude`,
+      # `claude_retry1`, `claude_retry2`, `claude_continue1` and
+      # `claude_continue2` — each of which carries its URL,
       # its secret and the lines file in `env:`. "Read token broker — print
       # the sessions' read lines, and stop" after the last of them prints the
       # lines and ends it.
@@ -937,7 +943,8 @@ jobs:
       # `conclusion == 'failure'`).
       #
       # THE PROMPT IS HELD ONCE (DRE-9629): attempt 1 writes it out as
-      # `prompt: &build_prompt |` and both retries say `prompt: *build_prompt`
+      # `prompt: &build_prompt |` and both retries — and both early-stop
+      # continuations below (DRE-9619) — say `prompt: *build_prompt`
       # — GitHub Actions has accepted YAML anchors and aliases since
       # 2025-09-18. It does NOT accept merge keys (`<<:`), so only the prompt
       # scalar is aliased: the rest of each retry's `with:` block is a
@@ -976,7 +983,7 @@ jobs:
           # its turn to commit and push. The per-command limit is not raised,
           # for the reason given there; the prompt's step 3 removes the need
           # instead: no whole suite locally, push before any long check.
-          # In `env:`, never `with:` — the three `with:` blocks are held
+          # In `env:`, never `with:` — the five `with:` blocks are held
           # identical by tests/test_agent_task_rate_limit_retry.py. Pinned by
           # tests/test_build_run_no_background_wait.py.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
@@ -1052,6 +1059,18 @@ jobs:
             back; you build, or you stop with a blocker. The decision goes in that
             heartbeat: `⏳ 1/5 plan — continuing within ${{ steps.model.outputs.turns }} turns`
             or `⏳ 1/5 plan — handing back`.
+
+            Ending your turn ends the run. This run is finished only when it has
+            taken one of four exits: a pull request opened (step 5), or a note
+            written to /tmp/agent-escalation.txt (step 6), /tmp/agent-blocker.txt
+            (step 7) or /tmp/agent-handback.txt (step 8). A run that ends its turn
+            without one of them is unfinished, and nothing wakes it later: no test
+            run, notification, check or review ever reaches this session again,
+            so never end your turn to wait for one; take the exit first. If the
+            card's branch or the working tree already holds work from this run,
+            carry on from that work and do not start over: keep its commits and
+            uncommitted edits, check out that branch rather than creating a new
+            one, and finish the step it stopped at.
 
             Process (mandatory):
             1. ${{ steps.resume.outputs.resume == 'true' && format('Branch {0} exists from a previous run of this card that ran out of turns. Check it out; if it is behind the default branch, merge origin/{1} into it. Do not create a new branch. Read the note at $RUNNER_TEMP/resume-note.md first: it lists what is already committed. Continue from there.', steps.resume.outputs.branch, github.event.repository.default_branch || 'main') || format('Create branch agent/{0}-<short-slug> off the default branch ({1}).', github.event.client_payload.identifier, steps.resume.outputs.reason || 'no resume decision') }}
@@ -1418,8 +1437,359 @@ jobs:
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
           prompt: *build_prompt
 
+      # ---- AN EARLY STOP, AND THE TWO CONTINUATIONS IT GETS (DRE-9619) ----
+      # The census of DRE-9617 (posted 2026-12-06) read 2,832 Opus 5.5 build
+      # runs and found 414 that ended their turn with no exit — no pull
+      # request, hand-back, escalation or blocker note — about one in seven,
+      # over the CEO's line of one in twenty. About 285 of their last messages
+      # say the run is waiting on a background test run and will open the pull
+      # request when it reports. In a headless run nothing ever reports.
+      # agent-bureau's ADR adr-prompting-opus-5-5-and-fable-5-2.md, D1.
+      #
+      # So after the rate-limit attempts, `early_stop1` asks
+      # scripts/early_stop_continue.py whether the attempt STOPPED EARLY: its
+      # outcome is `success`, the census's `died` and `took_exit` (imported,
+      # so the harness and the count use one rule) are both false, no note
+      # file is on disk, and card_pr.py finds no pull request — an unreadable
+      # read is not "none". Only then does `claude_continue1` run: the same
+      # agent, the same `with:` block and `prompt: *build_prompt`, on the same
+      # runner, so the branch and the working tree carry over and the prompt's
+      # early-stop passage tells it to carry on from them. `early_stop2` and
+      # `claude_continue2` repeat it once. `early_stop3` passes `--final`: it
+      # never continues, and says `exhausted=true` when the second
+      # continuation stopped early too, which `Gate on agent result` turns
+      # into a failed run — the medic's.
+      #
+      # `early_stop1` reads the last attempt that ran among the three
+      # rate-limit attempts, through `resolve_attempts`, the resolver below.
+      # A continuation is never retried for a rate limit: there is no retry
+      # decision or backoff after one, so its `failure` fails rule 1 and is the
+      # resolved outcome. The vendor action writes every attempt's record to
+      # one path, so a `continue` MOVES the record it read to `--keep-as`
+      # first, and a continuation that writes none is never judged on the
+      # earlier one. Every decision is fail-soft: an error is `continue=false`.
+      #
+      # A continuation's `if` says `!cancelled()` where the retries say
+      # `always()`: a retry follows a failed attempt, which `always()` is for,
+      # and a continuation follows a successful one, so the only run its
+      # status check must still stop is a cancelled one — plus a refused
+      # mint of its own token, which it names explicitly for that reason.
+      #
+      # A FRESH CREDENTIAL (DRE-3043). A decision and a continuation follow a
+      # whole agent session, the part of the job most likely to have passed
+      # the hour GitHub gives the worker token minted at the top of it — and
+      # with that token a continuation could commit but never push or open
+      # the pull request it exists to open, while a decision's pull request
+      # read would come back `unreadable` and switch the continuation off on
+      # exactly the long runs it is for. So each continuation is handed its
+      # own `github_token`, minted from the same pool slot (the explicit
+      # per-N map again) immediately before it and only when it runs. That
+      # input is the session's one write credential — the token `git push`
+      # and `gh pr create` spend (the engineer brief's "Push before the
+      # credential expires"); the vendor action rewrites git's `origin` with
+      # it (groomer.yml relies on the same). And each decision reads
+      # on a mint of its own, `continue-on-error` and falling back to the
+      # worker token, so a refused mint leaves the decision as it was. The
+      # session's read-only GH_READ_TOKEN is not re-minted: its reads are
+      # the read door's (BUREAU_READ_TOKEN_BROKER), which mints per call.
+      #
+      # THE COST. A continuation is a whole further session on the same
+      # runner, so an early stop can take up to three sessions' model spend
+      # and runner minutes instead of one; two continuations is the only
+      # bound. The job's 120-minute `timeout-minutes` is unchanged: a
+      # continuation cut off by it ends `cancelled`, `Push rescue` and the
+      # result gate are `always()` and get GitHub's cancellation grace window
+      # to run, and the gate reads a cancelled outcome as a slow run, never a
+      # silent death — the same exposure a long attempt 1 has today.
+      # The read token for `early_stop1` (see "A FRESH CREDENTIAL" above).
+      - name: Mint early-stop read token (decision 1)
+        id: early_stop_token1
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Early-stop decision (after the agent attempts)
+        id: early_stop1
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          # The pull request read below is the one `Gate on agent result`
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token1.outputs.token || steps.worker.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
+          RESUME_SHA: ${{ steps.resume.outputs.sha }}
+          RESUME_SNAPSHOT: ${{ runner.temp }}/resume-branches.json
+          ATTEMPT_1_OUTCOME: ${{ steps.claude.outcome }}
+          ATTEMPT_1_FILE: ${{ steps.claude.outputs.execution_file }}
+          ATTEMPT_2_OUTCOME: ${{ steps.claude_retry1.outcome }}
+          ATTEMPT_2_FILE: ${{ steps.claude_retry1.outputs.execution_file }}
+          ATTEMPT_3_OUTCOME: ${{ steps.claude_retry2.outcome }}
+          ATTEMPT_3_FILE: ${{ steps.claude_retry2.outputs.execution_file }}
+        run: |
+          BRANCH=$(git branch -r | grep -o "agent/${CARD}-[^ ]*" | head -1 | sed 's|origin/||' || true)
+          BRANCH=$(python3 .bureau-pipeline/scripts/resume_branch.py proof --card "$CARD" --branch "$RESUME_BRANCH" --sha "$RESUME_SHA" --snapshot "$RESUME_SNAPSHOT" --fallback "$BRANCH")
+          # Exit 3 is an unreadable answer, never "no pull request" (DRE-2034).
+          if ! PR=$(python3 .bureau-pipeline/scripts/card_pr.py find "$CARD" --branch "$BRANCH"); then
+            PR="unreadable"
+          fi
+          python3 .bureau-pipeline/scripts/early_stop_continue.py decide \
+            --attempt "${ATTEMPT_1_OUTCOME}=${ATTEMPT_1_FILE}" \
+            --attempt "${ATTEMPT_2_OUTCOME}=${ATTEMPT_2_FILE}" \
+            --attempt "${ATTEMPT_3_OUTCOME}=${ATTEMPT_3_FILE}" \
+            --pr "$PR" \
+            --keep-as "$RUNNER_TEMP/claude-execution-before-continue1.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # Continuation 1's own credential, minted at the moment it starts
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated as the continuation
+      # is, and NOT continue-on-error — a model step's mint goes red at the
+      # mint (tests/test_fix_worker_on_the_pool.py). The continuation's `if`
+      # also names this step's outcome: its `!cancelled()` drops the implicit
+      # `success()`, so a refused mint would not skip it otherwise.
+      - name: Mint continuation token 1
+        id: continue_token1
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Implement card (continue 1)
+        id: claude_continue1
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' && steps.continue_token1.outcome == 'success' }}
+        continue-on-error: true
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        env:
+          # The same credential attempt 1 carries, for the same reason (the
+          # brief's progress heartbeats). Worded unlike attempt 1's comment on
+          # purpose: config/pipeline-acts.json anchors the `build-heartbeat`
+          # act there, and scripts/pipeline_act.py check fails an anchor that
+          # matches in more than one place.
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          # Background tasks off, as in attempt 1 (DRE-6959):
+          # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, documented at
+          # https://code.claude.com/docs/en/env-vars — attempt 1's comment
+          # gives the incident and the reasoning.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          # The plant probe, as in attempt 1 (DRE-7513).
+          BUREAU_PLANT_PROBE: ${{ secrets.BUREAU_PLANT_PROBE }}
+          # The read-only organization token, as in attempt 1 (DRE-8240).
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          # The read door, as in attempt 1 (DRE-9252).
+          BUREAU_READ_TOKEN_BROKER: ${{ steps.read_broker.outputs.url }}
+          BUREAU_READ_TOKEN_BROKER_SECRET: ${{ steps.read_broker.outputs.secret }}
+          BUREAU_READ_LINES_FILE: ${{ runner.temp }}/agent-read-lines.log
+        with:
+          # DRE-3414: the launcher the shared install step above PROVED
+          # runs. Without it the vendor action installs a second copy of
+          # Claude Code that nothing asserted, and the step above proves
+          # nothing about the binary this step actually executes.
+          path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
+          anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          # DRE-9619: minted just before this step, never the job-start
+          # token — see "A FRESH CREDENTIAL" above.
+          github_token: ${{ steps.continue_token1.outputs.token }}
+          # github-actions: reconcile dispatches on the workflow's own
+          # GITHUB_TOKEN, so its workflow_dispatch runs initiate as
+          # github-actions (DRE-2053).
+          allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,github-actions
+          claude_args: |
+            --max-turns ${{ steps.model.outputs.turns }}
+            --model ${{ steps.model.outputs.model }}
+            ${{ steps.model.outputs.effort_arg }}
+            --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
+          prompt: *build_prompt
+
+      # Minted only when continuation 1 ran: otherwise `early_stop2` reads a
+      # skipped outcome and never needs the pull request read it makes.
+      - name: Mint early-stop read token (decision 2)
+        id: early_stop_token2
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Early-stop decision (after continuation 1)
+        id: early_stop2
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          # The pull request read below is the one `Gate on agent result`
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token2.outputs.token || steps.worker.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
+          RESUME_SHA: ${{ steps.resume.outputs.sha }}
+          RESUME_SNAPSHOT: ${{ runner.temp }}/resume-branches.json
+          CLAUDE_OUTCOME: ${{ steps.claude_continue1.outcome }}
+          CLAUDE_EXECUTION_FILE: ${{ steps.claude_continue1.outputs.execution_file }}
+        run: |
+          BRANCH=$(git branch -r | grep -o "agent/${CARD}-[^ ]*" | head -1 | sed 's|origin/||' || true)
+          BRANCH=$(python3 .bureau-pipeline/scripts/resume_branch.py proof --card "$CARD" --branch "$RESUME_BRANCH" --sha "$RESUME_SHA" --snapshot "$RESUME_SNAPSHOT" --fallback "$BRANCH")
+          # Exit 3 is an unreadable answer, never "no pull request" (DRE-2034).
+          if ! PR=$(python3 .bureau-pipeline/scripts/card_pr.py find "$CARD" --branch "$BRANCH"); then
+            PR="unreadable"
+          fi
+          python3 .bureau-pipeline/scripts/early_stop_continue.py decide \
+            --attempt "${CLAUDE_OUTCOME}=${CLAUDE_EXECUTION_FILE}" \
+            --pr "$PR" \
+            --keep-as "$RUNNER_TEMP/claude-execution-before-continue2.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # Continuation 2's own credential, minted at the moment it starts
+      # (DRE-3043): see "A FRESH CREDENTIAL" above. Gated as the continuation
+      # is, and NOT continue-on-error — a model step's mint goes red at the
+      # mint (tests/test_fix_worker_on_the_pool.py). The continuation's `if`
+      # also names this step's outcome: its `!cancelled()` drops the implicit
+      # `success()`, so a refused mint would not skip it otherwise.
+      - name: Mint continuation token 2
+        id: continue_token2
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Implement card (continue 2)
+        id: claude_continue2
+        if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' && steps.continue_token2.outcome == 'success' }}
+        continue-on-error: true
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        env:
+          # The same credential attempt 1 carries, for the same reason (the
+          # brief's progress heartbeats). Worded unlike attempt 1's comment on
+          # purpose: config/pipeline-acts.json anchors the `build-heartbeat`
+          # act there, and scripts/pipeline_act.py check fails an anchor that
+          # matches in more than one place.
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          # Background tasks off, as in attempt 1 (DRE-6959):
+          # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, documented at
+          # https://code.claude.com/docs/en/env-vars — attempt 1's comment
+          # gives the incident and the reasoning.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          # The plant probe, as in attempt 1 (DRE-7513).
+          BUREAU_PLANT_PROBE: ${{ secrets.BUREAU_PLANT_PROBE }}
+          # The read-only organization token, as in attempt 1 (DRE-8240).
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          # The read door, as in attempt 1 (DRE-9252).
+          BUREAU_READ_TOKEN_BROKER: ${{ steps.read_broker.outputs.url }}
+          BUREAU_READ_TOKEN_BROKER_SECRET: ${{ steps.read_broker.outputs.secret }}
+          BUREAU_READ_LINES_FILE: ${{ runner.temp }}/agent-read-lines.log
+        with:
+          # DRE-3414: the launcher the shared install step above PROVED
+          # runs. Without it the vendor action installs a second copy of
+          # Claude Code that nothing asserted, and the step above proves
+          # nothing about the binary this step actually executes.
+          path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
+          anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          # DRE-9619: minted just before this step, never the job-start
+          # token — see "A FRESH CREDENTIAL" above.
+          github_token: ${{ steps.continue_token2.outputs.token }}
+          # github-actions: reconcile dispatches on the workflow's own
+          # GITHUB_TOKEN, so its workflow_dispatch runs initiate as
+          # github-actions (DRE-2053).
+          allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,github-actions
+          claude_args: |
+            --max-turns ${{ steps.model.outputs.turns }}
+            --model ${{ steps.model.outputs.model }}
+            ${{ steps.model.outputs.effort_arg }}
+            --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
+          prompt: *build_prompt
+
+      # The last decision: no continuation follows it, so it passes `--final`
+      # and only ever says whether the continuations ran out.
+      # Minted only when continuation 2 ran, for `early_stop2`'s reason.
+      - name: Mint early-stop read token (decision 3)
+        id: early_stop_token3
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Early-stop decision (after continuation 2, the last)
+        id: early_stop3
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          # The pull request read below is the one `Gate on agent result`
+          # makes, with the branch resolved its way — on a token minted just
+          # before it, falling back to the worker token if the mint failed.
+          GH_TOKEN: ${{ steps.early_stop_token3.outputs.token || steps.worker.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          RESUME_BRANCH: ${{ steps.resume.outputs.branch }}
+          RESUME_SHA: ${{ steps.resume.outputs.sha }}
+          RESUME_SNAPSHOT: ${{ runner.temp }}/resume-branches.json
+          CLAUDE_OUTCOME: ${{ steps.claude_continue2.outcome }}
+          CLAUDE_EXECUTION_FILE: ${{ steps.claude_continue2.outputs.execution_file }}
+        run: |
+          BRANCH=$(git branch -r | grep -o "agent/${CARD}-[^ ]*" | head -1 | sed 's|origin/||' || true)
+          BRANCH=$(python3 .bureau-pipeline/scripts/resume_branch.py proof --card "$CARD" --branch "$RESUME_BRANCH" --sha "$RESUME_SHA" --snapshot "$RESUME_SNAPSHOT" --fallback "$BRANCH")
+          # Exit 3 is an unreadable answer, never "no pull request" (DRE-2034).
+          if ! PR=$(python3 .bureau-pipeline/scripts/card_pr.py find "$CARD" --branch "$BRANCH"); then
+            PR="unreadable"
+          fi
+          python3 .bureau-pipeline/scripts/early_stop_continue.py decide \
+            --attempt "${CLAUDE_OUTCOME}=${CLAUDE_EXECUTION_FILE}" \
+            --pr "$PR" \
+            --final \
+            --github-output "$GITHUB_OUTPUT"
+
       # The agent sessions' read lines, into this job's log, and the broker
-      # stopped (DRE-9252). After `claude_retry2`, the last model step, so
+      # stopped (DRE-9252). After `claude_continue2`, the last model step, so
       # whichever attempts ran, every session has finished writing. A
       # session's stderr lands in its transcript, not the job log, so its
       # `read-fallback:` and `linear-door:` lines reach check_linear_budget.py
@@ -1446,7 +1816,9 @@ jobs:
       # read `steps.claude.*`. With retries that would judge the run by attempt
       # 1 and report a dead agent for a build attempt 2 finished. This step
       # resolves the LAST attempt that actually ran, and every consumer reads
-      # it instead.
+      # it instead. Since DRE-9619 that includes the two early-stop
+      # continuations, so after one the run is judged, reported and kept by
+      # the continuation's record alone.
       - name: Resolve agent step result
         id: claude_result
         if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
@@ -1457,11 +1829,18 @@ jobs:
           ATTEMPT_2_FILE: ${{ steps.claude_retry1.outputs.execution_file }}
           ATTEMPT_3_OUTCOME: ${{ steps.claude_retry2.outcome }}
           ATTEMPT_3_FILE: ${{ steps.claude_retry2.outputs.execution_file }}
+          # DRE-9619: the two early-stop continuations, in file order.
+          ATTEMPT_4_OUTCOME: ${{ steps.claude_continue1.outcome }}
+          ATTEMPT_4_FILE: ${{ steps.claude_continue1.outputs.execution_file }}
+          ATTEMPT_5_OUTCOME: ${{ steps.claude_continue2.outcome }}
+          ATTEMPT_5_FILE: ${{ steps.claude_continue2.outputs.execution_file }}
         run: |
           python3 .bureau-pipeline/scripts/claude_rate_limit_retry.py resolve \
             --attempt "${ATTEMPT_1_OUTCOME}=${ATTEMPT_1_FILE}" \
             --attempt "${ATTEMPT_2_OUTCOME}=${ATTEMPT_2_FILE}" \
             --attempt "${ATTEMPT_3_OUTCOME}=${ATTEMPT_3_FILE}" \
+            --attempt "${ATTEMPT_4_OUTCOME}=${ATTEMPT_4_FILE}" \
+            --attempt "${ATTEMPT_5_OUTCOME}=${ATTEMPT_5_FILE}" \
             --github-output "$GITHUB_OUTPUT"
 
       # THE RUN'S OWN USAGE READING (DRE-4338). Every Claude run emits a
@@ -1645,7 +2024,8 @@ jobs:
       # transcript, scrubbed and put straight into our own store over OIDC —
       # never an Actions artifact and never echoed, because several of the
       # repos these runs happen in are public. The execution file is the
-      # resolved attempt's, exactly as the receipt above reads it.
+      # resolved attempt's, exactly as the receipt above reads it, plus the
+      # records an early-stop continuation kept aside (DRE-9619).
       #
       # `always()` + `continue-on-error`, and `upload_agent_log.py` exits 0 on
       # every path of its own: the runs worth keeping are the ones that died,
@@ -1694,6 +2074,20 @@ jobs:
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \
               --log-file "$EXEC_FILE" $EFFORT_ARG || true
+          # DRE-9619: the records `early_stop1` and `early_stop2` moved aside
+          # before each continuation — the only transcripts of the sessions
+          # that stopped early. Each goes up beside the final one as
+          # `<job>-before-continue<n>`, and the census judges a continued run
+          # by the first (scripts/early_stop_census.py). A run that was not
+          # continued has none, and uploads exactly what it did before.
+          for N in 1 2; do
+            KEPT="${RUNNER_TEMP:-/tmp}/claude-execution-before-continue${N}.json"
+            [ -f "$KEPT" ] || continue
+            python3 .bureau-pipeline/scripts/upload_agent_log.py \
+                --secrets-env-prefix SCRUB_ \
+                --kept-as "before-continue${N}" \
+                --log-file "$KEPT" $EFFORT_ARG || true
+          done
 
       # ---- RE-MINT BEFORE THE PUSH (DRE-3043) ----
       # The token minted at the top of this job is dead by now if the run
@@ -1890,6 +2284,9 @@ jobs:
           # external cancel) while still working — not a silent death; a red
           # gate here would summon the medic to re-run a healthy-but-slow card.
           CLAUDE_OUTCOME: ${{ steps.claude_result.outputs.outcome }}
+          # DRE-9619: `true` when the second early-stop continuation also
+          # ended its turn with no exit.
+          EARLY_STOP_EXHAUSTED: ${{ steps.early_stop3.outputs.exhausted }}
         run: |
           BRANCH=$(git branch -r | grep -o "agent/${CARD}-[^ ]*" | head -1 | sed 's|origin/||' || true)
           # DRE-4368: a branch that was already there when this run started
@@ -1923,12 +2320,22 @@ jobs:
           # a correct hand-back ended the run RED, woke the medic and put a
           # "pipeline failure" diagnosis in the CEO's queue for 20 hours. Same
           # path in both steps, pinned by tests/test_check_agent_result_handback.py.
+          #
+          # --early-stop-exhausted (DRE-9619): the build ended its turn with no
+          # exit and was still unfinished after its 2 continuations. With no
+          # pull request on the card after `Push rescue`, the gate fails and
+          # the run is the medic's; with one, or an unreadable read, it
+          # changes nothing. Both flags can be true at once, and then
+          # --work-on-runner wins (DRE-3262, the waiver described above): the
+          # work is committed, its patch is an artifact and its delivery is in
+          # flight, so the run is not the medic's to redo.
           python3 .bureau-pipeline/scripts/check_agent_result.py \
             "$EXEC_FILE" "$BRANCH" "$PR_URL" /tmp/agent-blocker.txt \
             --escalation-file /tmp/agent-escalation.txt \
             --handback-file /tmp/agent-handback.txt --ignore-is-error \
             --claude-outcome "$CLAUDE_OUTCOME" \
-            --work-on-runner "${{ steps.rescue.outputs.local_work }}"
+            --work-on-runner "${{ steps.rescue.outputs.local_work }}" \
+            --early-stop-exhausted "${EARLY_STOP_EXHAUSTED:-false}"
 
       - name: Report result to Linear
         if: always() && steps.gate.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'

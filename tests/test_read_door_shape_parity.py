@@ -6,7 +6,8 @@ Two halves, because either alone passes while the other drifts:
    are derived here from the GraphQL text `reconcile.py` actually SENDS —
    `_fetch_active_cards`, the Backlog read (the read door's copy since
    DRE-9308), the live re-check of one Queued card (`_live_queued_card`, the
-   Backlog read's one-card query at `d8ae3bc`), and `merge_sweep_gate.QUERY` — so a
+   Backlog read's one-card query at `d8ae3bc`), and the merge-sweep gate's card
+   (`GATE_CARD`, its own query until DRE-9558) — so a
    field added to one of those queries tomorrow fails this file until the
    door's contract carries it too. A reader whose field the door does not
    serve would read `None` and decide on it: the `children(first: 1)` "no
@@ -169,13 +170,32 @@ def _shape_of(value):
     return None
 
 
+#: The one card the merge-sweep gate decides on: the selection its own Linear
+#: query made until DRE-9558 moved its reads onto `door_reads`, kept here as
+#: the shape `merge_sweep_gate.rebuild` must still carry.
+GATE_CARD = """{ issue(id: $id) {
+     identifier state { name }
+     relations(first: 50) {
+       pageInfo { hasNextPage }
+       nodes { type issue { identifier } relatedIssue { identifier state { name } } }
+     }
+     parent {
+       identifier state { name }
+       children(first: 100) {
+         pageInfo { hasNextPage }
+         nodes { identifier state { name } }
+       }
+     }
+   } }"""
+
+
 def test_the_dependents_answer_is_board_nodes_and_reconcile_rebuilds_the_merge_query(
         monkeypatch):
     """`/cards/{id}/dependents` answers the cards `id` blocks, as board nodes
     (AB-1's shape — reconciled with it, 2026-10-02). `merged_card_scope` reads
     it plus `/cards?ids=<id>` and rebuilds the ONE card in exactly
-    `merge_sweep_gate.QUERY`'s selection, so every reader downstream of the
-    merge-sweep gate reads the shape it always read."""
+    `GATE_CARD`'s selection, so every reader downstream of the merge-sweep
+    gate reads the shape it always read."""
     merged = {**WORLD["door_work"]["issues"]["nodes"][0], "state": {"name": "Done"},
               "parent": {"identifier": "DRE-1000", "state": {"name": "In Progress"}}}
     dependent = WORLD["door_backlog"]["issues"]["nodes"][0]
@@ -186,7 +206,7 @@ def test_the_dependents_answer_is_board_nodes_and_reconcile_rebuilds_the_merge_q
     monkeypatch.setattr(bureau_read, "dependents", lambda ident, **kw: bureau_read.DoorRead(
         nodes=[dependent]))
     built = reconcile._door_dependents("DRE-1001")
-    query = selection_tree(merge_sweep_gate.QUERY[merge_sweep_gate.QUERY.index("{") + 1:])
+    query = selection_tree(GATE_CARD[1:])
     # Every path the rebuilt card carries is one the query selects, and every
     # field the query selects is there (an empty connection carries no node).
     assert _merge(query["issue"], _shape_of(built)) == query["issue"]

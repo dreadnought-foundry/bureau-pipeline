@@ -12,7 +12,12 @@ set -e
 #    (repo, PR, head). When that fails the script prints an error, posts
 #    nothing and exits 1. `fix_handoff.py attribution` then gives the
 #    one line every comment it posts ends with, naming the card and the
-#    pull request the comment answers.
+#    pull request the comment answers. One exception (DRE-9862): when the
+#    Resolve step left a `fix-no-card:` line in fix-no-card.txt — an
+#    onboarding pull request, which in practice names no card — that line
+#    rides the attribution line, so every comment ends with it, after this
+#    one. With no card, `park_for_human` has nothing to park, and that
+#    comment on the pull request is the stop's only report.
 # 2. It handles a pull request that merged while the run was working.
 #    `stranded_fix.py local-compare` lists the local commits the base
 #    does not hold, and `stranded_fix.py route` decides whether any work
@@ -179,6 +184,8 @@ set -e
 #   needed a hand dispatch (DRE-2409). Since 2026-09-15 every comment
 #   also ends with the attribution line, after the format and after the
 #   act's trailer, so the body the registry froze is untouched (DRE-3951).
+#   Since DRE-9862 a card-less onboarding round's comment ends with the
+#   `fix-no-card:` line instead, one line after the attribution line.
 # 2026-08-25, DRE-2312. Running out of turns is not an outage. It used to
 #   post the outage line, which sent the operator to the credential chain
 #   for a run that never had a service problem. It now says so and
@@ -294,6 +301,15 @@ set -e
 #   carries one `proof-record-changed:` line after the trailer, so the
 #   critic's next review reads it. A run told no record says nothing of one.
 #
+# 2026-12-08, DRE-9862. The onboarding run's own pull request,
+#   bot/onboard-<slug>, gets the fix agent. Its card would come off the
+#   pull request's description, but no onboarding description has named
+#   one, so the run normally goes with no card, and the Resolve step writes
+#   one `fix-no-card:` line to fix-no-card.txt. It rides the answers line,
+#   so every comment here ends with it — a blocker's, a dispute's, a hold's
+#   as well as a push's — because a card-less stop parks nothing on the
+#   board and the pull request is where a person learns of it.
+#
 # 2026-10-09, DRE-6572, DRE-6556. A machine taken away is not a failed fix.
 #   Twelve minutes into run 38025638252 AWS reclaimed the Spot machine. The
 #   agent step ended `failure` with no result file, and the Report read "no
@@ -340,6 +356,16 @@ refuse() { echo "::error::$1 — posting nothing on $REPO#$PR (DRE-3951)"; exit 
 handoff check || refuse "the critic verdict is not this run's"
 # The one-line trailer every comment below carries: what it answers.
 ANSWERS=$(handoff attribution --card "$CARD")
+# An onboarding pull request whose description names no card goes card-less
+# (DRE-9862): the Resolve step's one line rides the trailer, so it ends every
+# comment below, a stop's as well as a push's — with no card, this pull
+# request is the only place the loop reports.
+NO_CARD=$(head -1 "$RUNNER_TEMP/fix-no-card.txt" 2>/dev/null || true)
+case "$NO_CARD" in
+  fix-no-card:*) ANSWERS="$ANSWERS
+
+$NO_CARD" ;;
+esac
 
 # Merged while this run worked it: a card for stranded work, nothing on the PR (DRE-4486).
 PRSTATE=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state 2>/dev/null || true)
@@ -393,7 +419,12 @@ START_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/script
 # Broken card: Triage plus needs-human. A judgement call is Green Light (DRE-2722, DRE-2776).
 # Never a draft's card (DRE-5801): read live, at the park, since it can go back to draft mid-run.
 park_for_human() {
-  [ -n "$CARD" ] || return 0
+  # No card, no board to park on: the comment already posted, which ends with
+  # the fix-no-card line on an onboarding pull request, is the escalation.
+  if [ -z "$CARD" ]; then
+    echo "no card to park — the comment on PR #$PR is this stop's only report"
+    return 0
+  fi
   if [ "$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null || true)" = "true" ]; then
     echo "PR #$PR is a draft — leaving $CARD where it is: no needs-human, no Triage (DRE-5801)"
     return 0

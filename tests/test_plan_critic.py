@@ -2304,16 +2304,14 @@ class _Lops:
         self.labels: list[str] = []
         self.states: list[str] = []
 
-    def gql(self, query, variables=None):  # critic_score.read_card
-        return {
-            "issue": {
-                "identifier": self.probe["card"],
-                "title": self.probe["title"],
-                "description": self.probe["body"],
-                "labels": {"nodes": [{"name": n} for n in self.probe["labels"]]},
-                "children": {"nodes": []},
-            }
-        }
+    def gql(self, query, variables=None):  # critic_score.read_card's copy (DRE-9558)
+        return {"issues": {"nodes": [{
+            "identifier": self.probe["card"],
+            "title": self.probe["title"],
+            "description": self.probe["body"],
+            "labels": {"nodes": [{"name": n} for n in self.probe["labels"]]},
+            "children": {"nodes": []},
+        }]}}
 
     def comment_bodies(self, identifier, *, whole_thread=False):
         return list(self.bodies)

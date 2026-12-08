@@ -570,3 +570,105 @@ class TestNoneAndRefusals:
         newest = board.newest("DRE-7909")
         assert newest.count("===== END UNTRUSTED CARD TEXT =====") == 2
         assert "[defanged] ===== END UNTRUSTED CARD TEXT =====" in newest
+
+
+# --------------------------------------------------------------------------- #
+# a Hand-work card that holds Queued work (DRE-9727)                           #
+# --------------------------------------------------------------------------- #
+
+
+HOLDS_QUEUED = "hand-work-holds-queued"
+
+
+def _hand_work(board, ident):
+    return board.add(ident, lane="Hand-work",
+                     labels=("repo:portico", "operator-step"))
+
+
+class TestHandWorkHoldsQueued:
+    def test_the_per_card_alert_is_repaired_and_the_summary_still_skipped(
+            self, tmp_path):
+        board = AlarmRepairBoard()
+        _hand_work(board, "DRE-7601")
+        alert = board.holds_queued("DRE-7601", 2, raised_at=ago(hours=3))
+        summary = board.alert(NO_CARD, raised_at=ago(days=2))
+        assert alert["kind"] == "pipeline_notice:hand-work-holds-queued:portico:DRE-7601"
+        assert alert["card"] == "DRE-7601"
+        with board.patched():
+            row = alarm_repair.decide(alert, alarm_repair._now())
+            skipped = alarm_repair.decide(summary, alarm_repair._now())
+        assert row["action"] == "repair"
+        assert row["card"] == "DRE-7601"
+        assert HOLDS_QUEUED in row["classes"]
+        assert alarm_repair.HAND_WORK_HOLDS_QUEUED == HOLDS_QUEUED
+        assert alarm_repair.HAND_WORK_HOLDS_QUEUED_PREFIX == (
+            "pipeline_notice:hand-work-holds-queued:")
+        assert (skipped["action"], skipped["why"]) == ("skip", "no card")
+        assert board.events == []
+
+    def test_the_class_is_read_off_the_kind_alone(self):
+        card = {"state": {"name": "Hand-work"}, "labels": {"nodes": []}}
+        assert alarm_repair.classes_of(
+            "pipeline_notice:hand-work-holds-queued:portico:DRE-1", card) == [HOLDS_QUEUED]
+        assert alarm_repair.classes_of(NO_CARD, card) == ["other"]
+
+    def test_most_held_first_ahead_of_an_older_alert(self, tmp_path):
+        board = AlarmRepairBoard()
+        for ident in ("DRE-7601", "DRE-7605", "DRE-7602"):
+            _hand_work(board, ident)
+        board.add("DRE-7909", lane="Queued")
+        board.alert(STUCK, raised_at=ago(days=7), title="DRE-7909 has been stuck")
+        board.holds_queued("DRE-7601", 1, raised_at=ago(hours=5))
+        board.holds_queued("DRE-7605", 5, raised_at=ago(hours=3))
+        board.holds_queued("DRE-7602", 2, raised_at=ago(hours=4))
+        _rc, rows = _select(board, tmp_path, "--limit", "10")
+        assert [r["card"] for r in rows] == ["DRE-7605", "DRE-7602", "DRE-7601", "DRE-7909"]
+        assert all(r["action"] == "repair" for r in rows)
+
+    def test_the_limit_takes_the_worst_first(self, tmp_path):
+        board = AlarmRepairBoard()
+        for ident in ("DRE-7601", "DRE-7605", "DRE-7602"):
+            _hand_work(board, ident)
+        board.add("DRE-7909", lane="Queued")
+        board.alert(STUCK, raised_at=ago(days=7), title="DRE-7909 has been stuck")
+        board.holds_queued("DRE-7601", 1, raised_at=ago(hours=5))
+        board.holds_queued("DRE-7605", 5, raised_at=ago(hours=3))
+        board.holds_queued("DRE-7602", 2, raised_at=ago(hours=4))
+        _rc, rows = _select(board, tmp_path)
+        assert [r["card"] for r in rows if r["action"] == "repair"] == [
+            "DRE-7605", "DRE-7602", "DRE-7601"]
+
+    def test_a_title_with_no_readable_count_ranks_last_of_them(self, tmp_path):
+        board = AlarmRepairBoard()
+        for ident in ("DRE-7601", "DRE-7603", "DRE-7609"):
+            _hand_work(board, ident)
+        board.holds_queued("DRE-7609", None, raised_at=ago(hours=9))
+        board.holds_queued("DRE-7601", 1, raised_at=ago(hours=5))
+        board.holds_queued("DRE-7603", 3, raised_at=ago(hours=3))
+        _rc, rows = _select(board, tmp_path)
+        assert [r["card"] for r in rows] == ["DRE-7603", "DRE-7601", "DRE-7609"]
+
+    def test_none_posts_one_diagnosed_receipt_and_nothing_else(self, tmp_path):
+        board = AlarmRepairBoard()
+        _hand_work(board, "DRE-7601")
+        alert = board.holds_queued("DRE-7601", 2, raised_at=ago(hours=3))
+        assert _claim(board, "DRE-7601", alert) == 0
+        directory = _decide(tmp_path, {
+            "action": "none", "move": "operator",
+            "why": "An operator step; it holds two Queued cards."})
+        assert _apply(board, "DRE-7601", alert, directory) == 0
+        receipts = _receipts(board, "DRE-7601")
+        assert [_first(r) for r in receipts] == [
+            _started(alert), _finished("diagnosed", alert, "operator")]
+        assert f"The classes: {HOLDS_QUEUED}." in receipts[-1]
+        assert board.writes("DRE-7601") == [("comment", receipts[0]),
+                                            ("comment", receipts[1])]
+        assert board.lane("DRE-7601") == "Hand-work"
+        assert board.labels("DRE-7601") == ["repo:portico", "operator-step"]
+
+
+def test_the_header_says_the_per_card_alert_is_worked():
+    doc = alarm_repair.__doc__
+    assert "the overdue `hand-work-overdue` holds among them" not in doc
+    assert "hand-work-holds-queued" in doc
+    assert "hold-late:<repo>:hand-work-overdue" in doc

@@ -41,7 +41,10 @@ on it.
 
 or `· oldest none` when N is 0, then ` · in Green Light: <DRE-n>, …` when an
 overdue card is there, then ` · not read (rate limit): <DRE-n>, …` when a
-card's read was skipped (below), then ` · not read (out of time): <DRE-n>, …`
+card's read was skipped for the rate limit (below), then
+` · not read (server or network fault): <DRE-n>, …` when it was set aside
+for a passing server or network fault (below), then
+` · not read (out of time): <DRE-n>, …`
 for the cards a pass with a deadline did not reach (below) — N counts only
 the cards read. The oldest
 is the card with the largest `age_days`, a tie going to the lower card number. The note is printed on every pass, live
@@ -63,7 +66,8 @@ repo's alert is never touched. Then:
 * a pass with N at 0 that read every card raises nothing and resolves every
   open one, today's included;
 * a pass with N at 0 that did not read every card — one skipped for the
-  rate limit, or one whose read failed for any other reason — or whose raise
+  rate limit or a passing fault, or one whose read failed for any other
+  reason — or whose raise
   of today's alert did not land, leaves the newest open one, printing
   `<key> left open — <why>`, and resolves the older ones: the card it was
   raised for may still be overdue, and an unread card is not an absent one
@@ -174,6 +178,44 @@ bucket does not refill in the minute a retry waits, and the next pass is the
 retry. The note names it as not read, and on a day nothing read is overdue
 the newest open alert stays open — as it does for a card whose read failed
 for any other reason, which is named on its own line and turns the step red.
+A card whose read the read door answered `linear-hold` — the console's
+Linear key is rate-limited, and a fallback would spend the held bucket — is
+skipped the same way (DRE-9556): named on its own line and in the note, read
+on the next pass, and Linear is not asked.
+
+Nor is a read lost to a passing server or network fault (DRE-9550). In
+agent-bureau four Reconcile runs of 2026-12-03 to 2026-12-05 went red, and
+each cost a medic re-run of every step, on one such fault that the next pass,
+15 minutes later, did not meet. After the rate-limit check, which still wins,
+the error's whole text is matched against a GitHub server error in gh's own
+form — `HTTP` and one space before `500`, `502`, `503` or `504`, a whole word
+(`SERVER_ERROR`), so `HTTP 500: …` counts — or, case-insensitively, a
+connection fault: `connection refused`, `connection reset`, `i/o timeout`,
+`TLS handshake timeout` or `handshake operation timed out`
+(`CONNECTION_FAULTS`). Such a card is set aside, not failed: it is named on
+its own line,
+`proof-overdue: <card> · skipped — <the fault>; it is read on the next pass`,
+the note names it under `not read (server or network fault)`, never the
+rate limit's label, and it counts as unread for the alert as a rate-limited
+card does. A bare status number does not count — `GitHub answered 502`,
+with no `HTTP` in front of it, stays red — and neither does a `403`, a `404`
+or anything else.
+
+Nor is today's alert raise lost to a passing fault (DRE-9550): a `lost` raise
+whose reason (`pipeline_notice.last_lost`) is `timeout` or `unreachable`, or
+`no-token` with a detail that opens `minting failed:` — the mint itself
+failed, as in both lost raises of 2026-12-04. It prints
+`the alert <key> was not raised — <reason>; the next pass raises it again`,
+and the newest open alert is left open as for any raise that did not land.
+Every other lost raise stays red: `no-url`, `bad-url`, `http-<status>`,
+`malformed`, `bad-host` (the door's host does not resolve), `bad-tls` (its
+certificate does not verify), and a `no-token` saying the job lacks
+`id-token: write`, that the OIDC endpoint answered a status, answered no JSON,
+does not resolve or fails certificate verification — configuration faults the
+next pass would only repeat. `pipeline_notice` sorts those out of
+`unreachable` and `minting failed:` where the exception is known, so a
+renamed host or an expired certificate is red, never a green step that
+raises nothing.
 
 A repo that is not a key of `config/repo-map.json` is not red either
 (DRE-8709): a new repo runs Reconcile before its routing pull request merges,
@@ -234,6 +276,18 @@ RESERVE = 45
 #: Reconcile's cadence, and so the width of the slot that turns the order the
 #: cards are read in (DRE-9587): a Pacific day holds 96 of them.
 ROTATION_MINUTES = 15
+#: A GitHub server error in gh's own form (DRE-9550): `HTTP`, one space, a
+#: status the next pass may well not meet, as a whole word — how `gh` writes
+#: a status on stderr (`HTTP 500: …`). A bare number is not one.
+SERVER_ERROR = re.compile(r"\bHTTP 50[0234]\b")
+#: A connection-level fault (DRE-9550), matched case-insensitively as a
+#: substring of the error's whole text.
+CONNECTION_FAULTS = ("connection refused", "connection reset", "i/o timeout",
+                     "TLS handshake timeout", "handshake operation timed out")
+#: The reasons of a lost alert raise the next pass raises again (DRE-9550),
+#: and the detail that makes a `no-token` one: the mint itself failed.
+PASSING_LOST = ("timeout", "unreachable")
+MINT_FAILED = "minting failed:"
 
 #: What each class waits on, and what the pipeline does next, in plain words.
 WAITS = {
@@ -369,7 +423,8 @@ def oldest(diagnoses):
     return max(diagnoses, key=lambda d: (d.age_days, -_number(d.card)), default=None)
 
 
-def note_line(slug: str, overdue: list, green: list, skipped=(), out_of_time=()) -> str:
+def note_line(slug: str, overdue: list, green: list, skipped=(), out_of_time=(),
+              transient=()) -> str:
     head = (f"{TAG} note · {slug} · {len(overdue)} proof record(s) older than "
             f"{proof_overdue.AGE_DAYS} days · ")
     top = oldest(overdue)
@@ -379,6 +434,8 @@ def note_line(slug: str, overdue: list, green: list, skipped=(), out_of_time=())
         head += f" · in {GREEN_LIGHT}: {', '.join(green)}"
     if skipped:
         head += f" · not read (rate limit): {', '.join(skipped)}"
+    if transient:
+        head += f" · not read (server or network fault): {', '.join(transient)}"
     if out_of_time:
         head += f" · not read (out of time): {', '.join(out_of_time)}"
     return head
@@ -386,6 +443,31 @@ def note_line(slug: str, overdue: list, green: list, skipped=(), out_of_time=())
 
 def _why(error) -> str:
     return _flat(error)[:300] or type(error).__name__
+
+
+def passing_fault(text: str) -> str | None:
+    """The passing server error or connection fault `text` names, or None
+    (DRE-9550): the next pass reads the card again, so it is not red."""
+    server = SERVER_ERROR.search(text)
+    if server:
+        return server.group(0)
+    lowered = text.lower()
+    return next((f for f in CONNECTION_FAULTS if f.lower() in lowered), None)
+
+
+def passing_loss(lost) -> bool:
+    """Whether a lost raise, `pipeline_notice.last_lost()`'s `(reason,
+    detail)`, met a passing fault the next pass raises again (DRE-9550): a
+    door that timed out or could not be reached, or a token whose minting
+    failed. Anything else — no URL, a bad one, a refusing door, a malformed
+    answer, a host that does not resolve, a certificate that does not verify,
+    a job without `id-token: write`, an OIDC endpoint that answered a status
+    or no JSON — is a configuration fault the next pass would only repeat."""
+    if not lost:
+        return False
+    reason, detail = lost
+    return reason in PASSING_LOST or (
+        reason == "no-token" and str(detail or "").startswith(MINT_FAILED))
 
 
 def spent_line(count: int, env=None) -> str:
@@ -530,8 +612,15 @@ def _alert(slug: str, day: str, note: str, count: int, live: bool,
                   f"{proof_overdue.AGE_DAYS} days",
             body=note)
         if outcome == "lost":
-            print(f"{TAG} the alert {key} was not raised — the pipeline-notice line says why")
-            failure = f"the alert {key} was not raised"
+            lost = pipeline_notice.last_lost()
+            if passing_loss(lost):
+                # DRE-9550: the next pass, 15 minutes on, raises it again.
+                print(f"{TAG} the alert {key} was not raised — {lost[0]}; "
+                      "the next pass raises it again")
+            else:
+                print(f"{TAG} the alert {key} was not raised — the pipeline-notice line "
+                      "says why")
+                failure = f"the alert {key} was not raised"
             raised = False
     try:
         found = _open_keys(bureau_read.open_alerts(), slug)
@@ -580,18 +669,32 @@ def _told(lanes: _Lanes, cards, day: str, clock, deadline: float) -> set:
 
 def _read(card: str, now: datetime, reads, lanes: _Lanes):
     """One card's read as `(outcome, value)`: `("read", diagnosis or None)`,
-    `("skipped", None)` for the rate limit, or `("failed", why)`."""
+    `("skipped", None)` for the rate limit — GitHub's, or the console's Linear
+    key held (`linear-hold`, DRE-9556) — `("transient", None)` for a passing
+    server or network fault (DRE-9550), or `("failed", why)`."""
     # Named before it is read, so a sweep cut in the middle of this
     # card's read says which card it was (DRE-9470).
     print(f"{TAG} {card} · reading", flush=True)
     try:
         return "read", proof_overdue.reading(card, now=now, gh=reads, linear=lanes)
     except Exception as error:  # noqa: BLE001 — named on its own line
+        if isinstance(error, bureau_read.ReadUnknown) and error.skip:
+            # The console's Linear key is held (DRE-9556): falling back would
+            # spend the held bucket, so the card is skipped as a refused
+            # GitHub read is, and read on the next pass.
+            bureau_read.note_skip(f"the proof-overdue read of {card}", error.reason)
+            print(f"{TAG} {card} · skipped — the console's Linear key is held "
+                  f"({error.reason}); it is read on the next pass")
+            return "skipped", None
         # The whole text, not `_why`'s first 300 characters (DRE-8696).
         if gh_read_retry.is_rate_limit_refusal(str(error)):
             print(f"{TAG} {card} · skipped — GitHub refused the read for its rate "
                   "limit; it is read on the next pass")
             return "skipped", None
+        fault = passing_fault(str(error))
+        if fault:
+            print(f"{TAG} {card} · skipped — {fault}; it is read on the next pass")
+            return "transient", None
         print(f"{TAG} {card} · could not be read — {_why(error)}")
         return "failed", f"{card} could not be read"
 
@@ -633,10 +736,11 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
                 results[card] = _read(card, now, reads, lanes)
     except OutOfTime:
         pass
-    # `skipped` is named in the note as the rate limit's; `out_of_time` as
-    # the cards the read deadline left unread; `unread` is every card not
-    # read, for any reason, which the alert rule keys on.
-    failures, overdue, skipped, unread = [], [], [], []
+    # `skipped` is named in the note as the rate limit's; `transient` as a
+    # passing server or network fault's (DRE-9550); `out_of_time` as the
+    # cards the read deadline left unread; `unread` is every card not read,
+    # for any reason, which the alert rule keys on.
+    failures, overdue, skipped, transient, unread = [], [], [], [], []
     for card in order:
         if card not in results:
             continue
@@ -648,6 +752,8 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         unread.append(card)
         if outcome == "skipped":
             skipped.append(card)
+        elif outcome == "transient":
+            transient.append(card)
         else:
             failures.append(value)
     out_of_time = sorted((c for c in dict.fromkeys(cards) if c not in results),
@@ -663,7 +769,7 @@ def sweep(slug: str, *, now: datetime | None = None, live: bool | None = None,
         failure = _tell(d, day, live, lanes)
         if failure:
             failures.append(failure)
-    note = note_line(slug, overdue, green, skipped, out_of_time)
+    note = note_line(slug, overdue, green, skipped, out_of_time, transient)
     print(note)
     failure = _alert(slug, day, note, len(overdue), live, unread)
     if failure:

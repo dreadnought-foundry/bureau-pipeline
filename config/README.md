@@ -262,20 +262,40 @@ mints (see `models.yaml` below).
   a sentence of `tests/fixtures/operator-agent-board-2026-11-01.json`, and
   `tests/test_operator_rules.py` pins every fixture card the table sends to
   the CEO or to the studio host.
+- **`machine-steps.json`** — machine steps as rows (DRE-9783, epic
+  DRE-9716): a `_readme`; `dir`, where a card's pull request commits its rows
+  files (`.github/bureau/machine-steps/`, each `DRE-<n>-<slug>.json` holding
+  one plan in `operator-do.json`'s shape); `switch`, the repository variable
+  that keeps the applier in shadow (`MACHINE_STEPS_LIVE`); and `applied_in`,
+  the repo slugs whose pull requests carry rows that get applied
+  (`bureau-pipeline` only). Read through `scripts/machine_steps.py`,
+  whose `load_config` refuses a `dir` without its trailing `/`, an empty
+  `switch` or an `applied_in` that is not a list of slugs; its `check` runs in
+  CI over the committed directory (`tests/test_machine_steps_files.py`).
+  `applied_in`'s one other consumer is DRE-9728's plan check, which reads it
+  to decide where a plan's `machine-steps` block may go.
 - **`operator-do.json`** — the steps the operator agent may carry out itself
-  (DRE-8922, epic DRE-8738): a `_readme`; `max_ops` (20, one plan's cap),
+  (DRE-8922, epic DRE-8738; grown by DRE-9719): a `_readme`; `max_ops` (20,
+  one plan's cap), `max_repos` (3, the repositories one plan may name),
   `max_do_per_pass` (3), `max_close_per_pass` (10) and `pr_wait_days` (14);
   `org`, the one organization a plan's repository may open; `never`, the
   agent's own switches and their `_OFF_UNTIL` companions; `never_branches`;
   `scripts`, the one script a `script` op may run and its one argument form;
-  and `kinds` — exactly `variable`, `bot-pr`, `linear-admin` and `script`,
-  each with its `credential` (`GH_TOKEN` or `LINEAR_API_KEY`), its `mint` and
-  its `ops`, each op with `fields` (name to type), `writes` and the argv
-  `command` it becomes. Read only through `scripts/operator_do_ops.py`, whose
-  `load` refuses `deploy`, a kind outside `operator_step_kind.MACHINE_KINDS`,
-  any other credential and a command naming an undeclared field, and whose
-  `check` refuses a plan that names an op not in the file, a second
-  repository, or a target the card's own text does not quote.
+  `workflows`, the workflows a `workflow-dispatch` op may run, each with the
+  `repos` it may run on and a `why`; and `kinds` — exactly `variable`,
+  `bot-pr`, `linear-admin`, `script` and `workflow`, each with its
+  `credential` (`GH_TOKEN`, `LINEAR_API_KEY` or `GH_DISPATCH_TOKEN`), its
+  `mint`, its `grants` (the bureau App permissions its commands need on each
+  repository the plan names) and its `ops`, each op with `fields` (name to
+  type), `writes` and the argv `command` it becomes. Read only through
+  `scripts/operator_do_ops.py`, whose `load` refuses `deploy`, a kind outside
+  `operator_step_kind.MACHINE_KINDS`, any other credential, a kind with no
+  `grants` or a level other than `read` or `write`, and a command naming an
+  undeclared field, and whose `check` refuses a plan that names an op not in
+  the file, more than `max_repos` repositories, or a target the card's own
+  text does not quote. `check(..., row=True)` checks a row as declared: it
+  never classifies the card's text and compares each op with the plan's own
+  `kind`.
 - **`notice-writers.json`** — every writer that files a Linear card
   automatically (DRE-7452): a `_readme`, `found`, then `writers`, one row per
   writer with `id`, `repo` (`bureau-pipeline` or `agent-bureau`), `file`,
@@ -1033,8 +1053,10 @@ the level is written down rather than left to a default that may move.
 A model that is **not named here gets no `--effort` argument at all**, which is
 what keeps an adoption of one model's level from moving another model's spend.
 The level travels with the model actually CHOSEN: `select --effort-file <path>`
-writes the chosen rung's level (empty when it declares none), so a run that
-*fell* to a lower rung gets that rung's answer, never the top of the ladder's.
+writes the chosen rung's level for that agent (empty when the rung declares
+none; which level, the agent's group decides — "The level per group" below), so
+a run that *fell* to a lower rung gets that rung's answer, never the top of the
+ladder's.
 `model_fallback.py effort <model>` answers the same question by id, for the one
 step whose model arrives as an input rather than off a ladder (the trial run).
 
@@ -1042,6 +1064,71 @@ Validation refuses a level the CLI does not accept (`low`, `medium`, `high`,
 `xhigh`, `max`) and an entry for an id no ladder of the defaults in the code
 names — the likeliest cause of the second being a typo in the id the fleet is
 meant to be running at that level.
+
+### The level per group (DRE-9756)
+
+Since DRE-9756 the level a run asks for comes from its group. `effort:` keeps
+its shape and its meaning — which models take an `--effort` argument at all,
+and the fallback level — and three code-side facts sit beside it:
+`effort_groups` (group → level), `effort_agents` (an agent whose level differs
+from its group's: the medic and the verifier) and `effort_held` (the planner,
+the critic and the two plan critics, always `high`). `effort_for(model, role)`
+stops at the first that answers: a model `effort:` does not name gets no level;
+a held role gets `high`; then the agent's own entry; then its group's
+(`kind_for`); then `effort[model]`. With no role it answers as before, so the
+`effort <model>` command is unchanged. Every level starts at `high`, so no
+run's level moved when it landed.
+
+`select <agent> --effort-file <path>` writes that agent's level and prints one
+line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
+source being `held`, `agent`, `group`, `model`, `none`, or `sweep` when the
+effort sweep below set it. Validation refuses a
+level outside the CLI's set, a group or an agent the defaults in the code do
+not name (in `effort_held` as in `effort_agents`), an `effort_held` missing any
+of the four held roles, and a held role in `effort_agents`. A file that
+declares none of the three still validates: it reads as declaring nothing, with
+the four held roles held.
+
+`effort_groups` names only the groups the defaults in the code name, so a group
+added from the console (DRE-6834) cannot be given a level here: an agent the
+home places in it takes `effort[model]`, the model's own level, unless it is
+held or has an `effort_agents` entry.
+
+### The effort sweep (DRE-9757)
+
+During a declared window, each swept cohort's level on a card is decided by a
+fixed coin per card and cohort, so about half of a cohort's cards run at the
+declared level and half at the cohort's own, side by side over the same weeks.
+The declaration is `config/effort-sweep.json` in bureau-pipeline's own
+checkout, read through `effort_sweep.SWEEP_PATH`, which resolves against the
+script's location like `models.yaml` does — never the working directory, so a
+file a product repo carries is never read:
+
+    {"level": "medium", "cohorts": ["workhorse", "proof", "medic", "verifier"],
+     "from": "YYYY-MM-DD", "until": "YYYY-MM-DD"}
+
+No file means no sweep. DRE-9758 committed the file, declaring the window
+2026-12-22..2027-01-11, and wired six `Select model` steps to pass `--card`
+(none on a shadow run) — `docs/effort-sweep.md` says which, why the window
+opens when it does, and how it ends. A cohort is an `effort_agents` key when
+the agent is one, its group otherwise; the coin is `sha256("<CARD>:<cohort>")`,
+odd for `swept`. The checks refuse a
+level outside the CLI's set, a cohort neither `effort_groups` nor
+`effort_agents` names, any held role or the `judgement` and `advisory` groups
+as a cohort, and dates that are not `YYYY-MM-DD` or run backwards.
+
+`select <agent> --card <DRE-N>` applies it: inside the window (both dates
+inclusive, read in America/Los_Angeles), a swept cohort's run on a `swept`
+card on a model `effort:` names takes the declared level, source `sweep`; a
+held role never does, since `effort_held` is checked first. Whenever `--card`
+is given and the declaration loads, on any date, one more stderr line follows
+the `effort-level:` one:
+`effort-sweep: card=… cohort=… arm=… level=… model=… window=open|closed`.
+After `until` a swept card's runs are back at their own level and the line
+reads `window=closed arm=none level=none`, still tying the run's cost to its
+card. A declaration the checks refuse sweeps nothing and says why in a
+`::warning::`; a checkout with no `scripts/effort_sweep.py` selects as if
+there were no sweep.
 
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;

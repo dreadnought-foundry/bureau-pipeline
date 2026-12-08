@@ -22,9 +22,12 @@ Precedence:
 3. With no match the class is `person`, and the evidence is `NO_MATCH`:
    defaulting to a person never claims more automation than exists.
 
-Pure: it reads the file and nothing else, and it writes nothing. The one
-caller is the hygiene lane `scripts/hygiene_hand_step.py`, which labels the
-card with the class; the class changes nobody's job.
+Pure: it reads the file and nothing else, and it writes nothing. Its
+callers: the hygiene lane `scripts/hygiene_hand_step.py`, which labels the
+card with the class; `scripts/hold_placement.py`, which reads its kinds; `scripts/operator_do_ops.py`,
+which checks a plan's ops against the card's kind; and the plan check
+`scripts/plan_machine_steps.py`, which refuses an operator card a row could
+carry. The class changes nobody's job.
 
     python3 scripts/operator_step_kind.py "<title>" "<description>"
 """
@@ -41,7 +44,7 @@ CONFIG_PATH = ROOT / "config" / "operator-step-kinds.json"
 
 MACHINE = "machine"
 PERSON = "person"
-MACHINE_KINDS = ("deploy", "script", "variable", "linear-admin", "bot-pr")
+MACHINE_KINDS = ("deploy", "script", "variable", "linear-admin", "bot-pr", "workflow")
 NO_MATCH = "no machine kind matched"
 
 _APOSTROPHES = str.maketrans({"‘": "'", "’": "'"})

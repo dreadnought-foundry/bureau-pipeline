@@ -1,0 +1,18 @@
+{
+  "card": "DRE-9731",
+  "kind": "linear-admin",
+  "step": "File the sandbox card SANDBOX FIXTURE (machine-step rows) staged by a machine, then cancel the same card.",
+  "reason": "The sandbox fixture of DRE-9731 (epic DRE-9716): it stages one step of this kind on the sandbox and takes it back, so the epic's proof can observe a receipt for each kind.",
+  "ops": [
+    {
+      "op": "sandbox-card-file",
+      "title": "SANDBOX FIXTURE (machine-step rows) staged by a machine",
+      "description": "A sandbox fixture card filed by DRE-9731's machine-step rows, and canceled by the next row of the same file. Nothing is built from it."
+    },
+    {
+      "op": "sandbox-card-cancel",
+      "title": "SANDBOX FIXTURE (machine-step rows) staged by a machine"
+    }
+  ],
+  "continues": null
+}

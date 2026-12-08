@@ -151,8 +151,10 @@ class TestEveryActDeclaresItsCadence:
         added the receipt that ends a hold whose wait is over; seventy
         since DRE-9486 added the receipt of a restarted plan run; and
         seventy-one since DRE-9541 added the receipt of a takeover card filed
-        for a rejected Dependabot pull request."""
-        assert len(pipeline_act.acts()) == 71
+        for a rejected Dependabot pull request; and seventy-two since DRE-9783
+        added the receipt of a machine step applied after merge from a rows
+        file."""
+        assert len(pipeline_act.acts()) == 72
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
@@ -437,3 +439,45 @@ class TestTheTrailerGrammarDoesNotChange:
             trailer = pipeline_act.trailer(name)
             assert out == f"{body}\n\n{trailer}"
             assert len(out) == len(body) + 2 + len(trailer)
+
+
+# --------------------------------------------------------------------------- #
+# 5. no act promises a pass of the retired Operator Agent (DRE-9729)            #
+# --------------------------------------------------------------------------- #
+
+# The words a sentence uses to promise the run will pick a card up. DRE-9049's
+# `hand-work-overdue` row said the alarm "is also a trigger for the Operator
+# Agent's next pass", and its rendered section in docs/pipeline-acts.md said the
+# same of "the agent"; after DRE-9729 deleted the workflow nothing reads it.
+_LIVE_PASS = re.compile(r"\bis also a trigger for the (?:Operator )?agent", re.I)
+_OPERATOR_AGENT = re.compile(r"\boperator agent\b", re.I)
+_RETIRED_BY = "DRE-9729"
+_PROSE = ("means", "why", "cadence_why")
+
+
+class TestNoActPromisesARetiredOperatorAgentPass:
+    def test_no_act_says_it_triggers_an_operator_agent_pass(self):
+        for act in _doc()["acts"]:
+            for field in _PROSE:
+                assert not _LIVE_PASS.search(act[field]), (act["name"], field)
+
+    def test_the_rendered_sections_say_it_neither(self):
+        text = (ROOT / "docs" / "pipeline-acts.md").read_text()
+        assert not _LIVE_PASS.search(" ".join(text.split()))
+
+    def test_another_act_names_the_operator_agent_only_beside_its_retirement(self):
+        """The `operator-agent` row is the act's own record and says what it
+        recorded. Any other row that names the agent says, in the same field,
+        that DRE-9729 retired it — so a reader is never told to expect a pass."""
+        for act in _doc()["acts"]:
+            if act["name"] == "operator-agent":
+                continue
+            for field in _PROSE:
+                if _OPERATOR_AGENT.search(act[field]):
+                    assert _RETIRED_BY in act[field], (act["name"], field)
+
+    def test_the_operator_agent_row_has_no_subscriber_and_says_why(self):
+        act = next(a for a in _doc()["acts"] if a["name"] == "operator-agent")
+        assert act["subscriber"] == "none"
+        for field in ("why", "cadence_why"):
+            assert _RETIRED_BY in act[field], field

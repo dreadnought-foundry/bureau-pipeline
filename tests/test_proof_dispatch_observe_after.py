@@ -210,10 +210,21 @@ def test_the_pull_request_read_carries_its_merge_time():
     assert "mergedAt" in proof_dispatch.PR_FIELDS.split(",")
 
 
-def test_the_card_read_carries_the_description():
+def test_the_card_read_carries_the_description(monkeypatch):
     """Condition 8 reads the line through the request the candidate already
-    makes, adding no Linear request."""
-    assert "description" in proof_dispatch.CARD_QUERY
+    makes, adding no Linear request: the card's read through
+    `door_reads.linear_cards` (DRE-9556), whose node carries it."""
+    asked = []
+
+    def linear_cards(ids, **kwargs):
+        asked.append((list(ids), kwargs))
+        return [{"identifier": ids[0], "description": "Observe after: x", "parent": None,
+                 "inverseRelations": {"pageInfo": {"hasNextPage": False}, "nodes": []}}]
+
+    monkeypatch.setattr(proof_dispatch.door_reads, "linear_cards", linear_cards)
+    issue = proof_dispatch.LinearReads().card("DRE-5930")
+    assert issue["description"] == "Observe after: x"
+    assert asked == [(["DRE-5930"], {"comments": 1, "relations": True})]
 
 
 def test_the_two_comments_are_module_constants():

@@ -990,5 +990,60 @@ class CliTest(unittest.TestCase):
             self.assertEqual(data["unmeasured"], ["Plans sent back for rework"])
 
 
+class TheSharedFenceReader(unittest.TestCase):
+    """`fenced_blocks` is the one fence reader every plan check calls
+    (DRE-9728): CommonMark's fences, so a span that NAMES a block in prose is
+    not a block, and the info string is read case-blind."""
+
+    def test_a_block_is_its_body_with_the_trailing_newline(self):
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks("```kpis\n[1]\n```\n", "kpis"))
+
+    def test_the_info_string_is_read_case_blind(self):
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks("```KPIS\n[1]\n```\n", "kpis"))
+
+    def test_a_prose_span_naming_the_block_is_not_an_opener(self):
+        md = ("```` ```kpis ```` blocks carry the records.\n\n"
+              "```kpis\n[1]\n```\n")
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks(md, "kpis"))
+
+    def test_a_tilde_fence_is_a_fence(self):
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks("~~~kpis\n[1]\n~~~\n", "kpis"))
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        md = "````markdown\n```kpis\n[1]\n```\n````\n"
+        self.assertEqual([], _pa().fenced_blocks(md, "kpis"))
+        self.assertEqual(["```kpis\n[1]\n```\n"], _pa().fenced_blocks(md, "markdown"))
+
+    def test_an_indented_fence_of_up_to_three_spaces_is_a_fence(self):
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks("   ```kpis\n[1]\n   ```\n", "kpis"))
+
+    def test_an_unclosed_fence_runs_to_the_end(self):
+        self.assertEqual(["[1]\n"], _pa().fenced_blocks("```kpis\n[1]\n", "kpis"))
+
+    def test_a_fence_says_whether_it_closed(self):
+        pa = _pa()
+        self.assertEqual([True], [f.closed for f in pa.fences("```kpis\n[1]\n```\n")])
+        self.assertEqual([False], [f.closed for f in pa.fences("```kpis\n[1]\n")])
+        self.assertEqual([True, False],
+                         [f.closed for f in pa.fences("~~~\na\n~~~\n```\nb\n")])
+
+    def test_an_unclosed_mockup_fence_is_no_mockup(self):
+        """The mockup is the one block the page publishes as markup, so a fence
+        that never closes is no mockup — the section's trailing prose is never
+        published as live markup."""
+        pa = _pa()
+        visual = "## Visual model\n\nHere it is.\n\n```mockup\n<div>a</div>\n"
+        self.assertEqual("<div>a</div>\n", pa.mockup(visual + "```\n"))
+        self.assertIsNone(pa.mockup(visual + "\nSome trailing prose.\n\n"
+                                    "## Proof and demo\n\nWe watch it.\n"))
+
+    def test_an_opener_line_names_its_info_word(self):
+        pa = _pa()
+        self.assertEqual(("```", "kpis"), pa.fence_opener("```KPIS extra"))
+        self.assertEqual(("~~~~", ""), pa.fence_opener("~~~~"))
+        self.assertIsNone(pa.fence_opener("```` ```kpis ````"))
+        self.assertIsNone(pa.fence_opener("    ```kpis"))
+
+
 if __name__ == "__main__":
     unittest.main()

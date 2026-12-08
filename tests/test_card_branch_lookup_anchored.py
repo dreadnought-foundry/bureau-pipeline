@@ -47,8 +47,10 @@ def workflow_src() -> str:
 # since DRE-4108: the Gate step, the Report step, and the two retry-decision
 # steps, which read the same fact for the same reason — a pushed branch is
 # the other proof the agent reached the model, so a retry decision made
-# without it would re-run a build that did real work.
-LOOKUP_SITES = 4
+# without it would re-run a build that did real work. Seven since DRE-9619:
+# the three early-stop decisions resolve the branch the Gate step's way, so
+# their pull request read asks about the card's own branch.
+LOOKUP_SITES = 7
 
 
 def lookup_statements() -> list:

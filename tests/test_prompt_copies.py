@@ -177,9 +177,13 @@ class TestList:
         assert [s.step for s in pc.prompt_steps([path])] == ["Real one"]
 
     def test_the_repository_has_thirty_two_prompt_steps(self):
+        # 30 since DRE-9729 deleted the Operator Agent's two (its reader and
+        # its `do` planner) with its workflow, and DRE-9619's two build
+        # continuations, which alias the build prompt and so add no distinct
+        # text.
         steps = pc.prompt_steps(sorted(WORKFLOWS.glob("*.yml")))
         assert len(steps) == 32
-        assert len({s.text for s in steps}) == 23
+        assert len({s.text for s in steps}) == 21
 
 
 class TestCheck:
@@ -242,7 +246,9 @@ class TestCheck:
         # DRE-9629: the build, proof and verifier retries alias their first
         # step's prompt. DRE-9630: plan.yml's four next-rung retries alias
         # theirs, so no workflow holds a copy. A copy that comes back is
-        # named here by its workflow.
+        # named here by its workflow. DRE-9619's two build continuations
+        # alias the build prompt too, bringing the steps to 34, and DRE-9729
+        # deleted the Operator Agent's two, bringing them to 32.
         assert per_file == {}
         assert done.stdout.strip() == "prompt-copies: 0 copies across 32 prompt steps"
 

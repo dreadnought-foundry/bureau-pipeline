@@ -45,6 +45,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/portico")
 os.environ.setdefault("REPO_SLUG", "portico")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import bureau_read  # noqa: E402
 import hold_deadline  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -185,15 +186,27 @@ def _reading(state: str):
                            run_id=None, receipts=[], record_pr=None)
 
 
+def _open_alerts(*kinds):
+    """The open-alerts read, serving `kinds` — or raising, handed an error."""
+    if kinds and isinstance(kinds[0], Exception):
+        return mock.Mock(side_effect=kinds[0])
+    return mock.Mock(return_value={"schema": bureau_read.SCHEMA, "alerts": [
+        {"kind": k, "severity": "WARN", "title": "t", "raised_at": "x",
+         "card": k.rsplit(":", 1)[-1]} for k in kinds]})
+
+
 @contextlib.contextmanager
-def _seams(*, thread=None, comment_effect=None, moves=None, reading=None):
+def _seams(*, thread=None, comment_effect=None, moves=None, reading=None,
+           open_alerts=None):
     """Every Linear seam either site may touch, stubbed. The whole-thread read
-    is a failure unless the test hands one in."""
+    is a failure unless the test hands one in. The open-alerts read serves
+    nothing open unless the test hands one in."""
     seams = SimpleNamespace(
         thread=thread or mock.Mock(side_effect=AssertionError("no whole-thread read")),
         gql=mock.Mock(side_effect=AssertionError("no direct Linear read")),
         lane_moves=mock.Mock(return_value=moves),
         reading=mock.Mock(return_value=reading or _reading("none")),
+        open_alerts=open_alerts or _open_alerts(),
     )
     with patch.object(linear_ops, "cmd_comment", side_effect=comment_effect) as comment, \
          patch.object(linear_ops, "add_label"), \
@@ -204,7 +217,8 @@ def _seams(*, thread=None, comment_effect=None, moves=None, reading=None):
          patch.object(linear_ops, "_thread_and_viewer", seams.thread), \
          patch.object(linear_ops, "gql", seams.gql), \
          patch.object(routing_verdict, "lane_moves", seams.lane_moves), \
-         patch.object(proof_run_state, "reading", seams.reading):
+         patch.object(proof_run_state, "reading", seams.reading), \
+         patch.object(bureau_read, "open_alerts", seams.open_alerts):
         seams.comment = comment
         yield seams
 
@@ -212,6 +226,12 @@ def _seams(*, thread=None, comment_effect=None, moves=None, reading=None):
 def _deadline_lines(capsys) -> list[str]:
     return [ln for ln in capsys.readouterr().out.splitlines()
             if ln.startswith(hold_deadline.TAG)]
+
+
+def _late_lines(lines: list[str]) -> list[str]:
+    """`settle`'s lines alone, without the per-card writer's (DRE-9727)."""
+    return [ln for ln in lines
+            if not ln.startswith(f"{hold_deadline.TAG} {hold_deadline.HOLDS_QUEUED_TAG} ")]
 
 
 def _held_pass(cards, capsys, **kw):
@@ -225,11 +245,22 @@ def _held_pass(cards, capsys, **kw):
     return SimpleNamespace(door=door, seams=seams, lines=_deadline_lines(capsys))
 
 
-def _stranded_pass(cards, capsys, **kw):
-    """`flag_stranded` over a board of `cards`."""
+def _settle_judged(queued):
+    """`main`'s own phase after promotion (DRE-9727): the settle over what
+    `flag_stranded` judged, handed promotion's Queued read."""
+    assert reconcile._hand_work_judged is not None, "flag_stranded judged nothing"
+    reconcile._settle_hand_work(*reconcile._hand_work_judged, queued)
+
+
+def _stranded_pass(cards, capsys, queued=(), **kw):
+    """`flag_stranded` over a board of `cards`, then the settle `main` runs
+    after promotion, over `queued` — promotion's Queued read, `None` when the
+    lane was not read."""
+    reconcile._hand_work_judged = None
     with _door() as door, _seams(**kw) as seams, \
          patch.object(reconcile, "active_cards", return_value=list(cards)):
         reconcile.flag_stranded()
+        _settle_judged(None if queued is None else list(queued))
     return SimpleNamespace(door=door, seams=seams, lines=_deadline_lines(capsys))
 
 
@@ -510,7 +541,7 @@ class TestHandWorkOverdue:
             got = _stranded_pass(cards, capsys)
         settle.assert_called_once()
         assert _listed(got, HAND_TAG) == ["DRE-7202", "DRE-7201"]
-        assert got.lines == [
+        assert _late_lines(got.lines) == [
             "hold-deadline: hand-work-overdue repo=portico late=2 "
             "cards=DRE-7202,DRE-7201 complete=yes outcome=raised"]
 
@@ -605,11 +636,13 @@ class TestNeverListedTwice:
                           nodes=[_alarm("DRE-7301", 60.0), _hold(EVENT_NEEDS, hold_hours)])
 
     def _both(self, card, capsys, order):
+        reconcile._hand_work_judged = None
         with _door() as door, _seams(), \
              patch.object(reconcile, "active_cards", return_value=[card]):
             for site in order:
                 if site == "flag_stranded":
                     reconcile.flag_stranded()
+                    _settle_judged([])
                 else:
                     reconcile.alarm_held_proofs([card])
         return SimpleNamespace(door=door, lines=_deadline_lines(capsys))
@@ -620,7 +653,7 @@ class TestNeverListedTwice:
         got = self._both(self._proof_in_hand_work(80.0), capsys, order)
         assert _listed(got, PROOF_TAG) == ["DRE-7301"]
         assert _listed(got, HAND_TAG) == []
-        assert len(got.lines) == 2
+        assert len(_late_lines(got.lines)) == 2
 
     @pytest.mark.parametrize("order", [("flag_stranded", "alarm_held_proofs"),
                                        ("alarm_held_proofs", "flag_stranded")])
@@ -686,7 +719,7 @@ class TestTheSweep:
         settle = self._pass(monkeypatch)
         assert sorted(c.args[0] for c in settle.call_args_list) == [HAND_TAG, PROOF_TAG]
         assert all(c.kwargs["complete"] is True for c in settle.call_args_list)
-        lines = _deadline_lines(capsys)
+        lines = _late_lines(_deadline_lines(capsys))
         assert len(lines) == 2
 
     def test_a_proof_card_in_hand_work_is_read_by_the_proof_waiting_list(
@@ -742,6 +775,234 @@ class TestTheSweep:
     def test_a_promote_only_pass_settles_nothing(self, monkeypatch, capsys):
         settle = self._pass(monkeypatch, promote_only=True)
         settle.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# a Hand-work card that holds Queued work (DRE-9727)                          #
+# --------------------------------------------------------------------------- #
+
+QUEUED_TAG = hold_deadline.HOLDS_QUEUED_TAG
+
+
+def _queued(ident, *blockers, state="Queued", repo="portico", unread=False,
+            blocker_lane=HAND_WORK) -> dict:
+    """A card as promotion's read of the lane carries it: its `blocks`
+    relations, each with its blocker's lane, read to the end unless `unread`."""
+    card = _card(ident, title=f"{ident}'s work", state=state,
+                 labels=(f"repo:{repo}", "agent:engineer"))
+    card["inverseRelations"] = {
+        "pageInfo": {"hasNextPage": unread},
+        "nodes": [{"type": "blocks", "issue": {"identifier": b,
+                                                "state": {"name": blocker_lane}}}
+                  for b in blockers]}
+    return card
+
+
+def _own_raises(got) -> dict:
+    """Every per-card raise, by its card."""
+    prefix = f"{QUEUED_TAG}:portico:"
+    return {c.key[len(prefix):]: c for c in got.door.raised if c.key.startswith(prefix)}
+
+
+def _queued_lines(got) -> list[str]:
+    return [ln for ln in got.lines if ln.startswith(f"hold-deadline: {QUEUED_TAG} ")]
+
+
+class TestHoldsQueuedSweep:
+    ALARMED = staticmethod(lambda: _hand_card("DRE-7201", entered=30.0,
+                                              nodes=[_alarm("DRE-7201", 5.0)]))
+
+    def test_the_count_is_read_off_promotions_queued_read(self, capsys):
+        queued = [_queued("DRE-7501", "DRE-7201"), _queued("DRE-7502", "DRE-9000", "DRE-7201"),
+                  _queued("DRE-7503", "DRE-9000")]
+        got = _stranded_pass([self.ALARMED()], capsys, queued=queued)
+        own = _own_raises(got)
+        assert list(own) == ["DRE-7201"]
+        call = own["DRE-7201"]
+        assert call.severity == "WARN"
+        assert getattr(call, "fallback", None) is None
+        assert hold_deadline.holds_queued_count(call.title) == 2
+        assert "DRE-7501" in call.body and "DRE-7502" in call.body
+        assert "DRE-7503" not in call.body
+
+    def test_a_card_under_the_24_hour_alarm_raises_nothing(self, capsys):
+        young = _hand_card("DRE-7201", entered=10.0)
+        got = _stranded_pass([young], capsys, queued=[_queued("DRE-7501", "DRE-7201")])
+        assert _own_raises(got) == {}
+
+    def test_a_backlog_card_and_another_repos_card_are_not_counted(self, capsys):
+        queued = [_queued("DRE-7501", "DRE-7201"),
+                  _queued("DRE-7502", "DRE-7201", state="Backlog"),
+                  _queued("DRE-7503", "DRE-7201", repo="atlas")]
+        got = _stranded_pass([self.ALARMED()], capsys, queued=queued)
+        call = _own_raises(got)["DRE-7201"]
+        assert hold_deadline.holds_queued_count(call.title) == 1
+        assert "DRE-7501" in call.body
+        assert "DRE-7502" not in call.body and "DRE-7503" not in call.body
+
+    def test_a_met_blocker_is_not_holding_anything(self, capsys):
+        queued = [_queued("DRE-7501", "DRE-7201", blocker_lane="Done")]
+        got = _stranded_pass([self.ALARMED()], capsys, queued=queued)
+        assert _own_raises(got) == {}
+
+    def test_a_late_card_with_its_own_alert_leaves_the_summary(self, capsys):
+        """One test, both: DRE-7201 is past 72 hours and holds Queued work, so
+        it has its own alert and is absent from the summary; DRE-7202 is past
+        72 hours and holds nothing, so the summary lists it."""
+        holding = _hand_card("DRE-7201", entered=80.0, nodes=[_alarm("DRE-7201", 50.0)])
+        idle = _hand_card("DRE-7202", entered=90.0, nodes=[_alarm("DRE-7202", 60.0)])
+        got = _stranded_pass([holding, idle], capsys,
+                             queued=[_queued("DRE-7501", "DRE-7201")])
+        assert list(_own_raises(got)) == ["DRE-7201"]
+        assert _listed(got, HAND_TAG) == ["DRE-7202"]
+        summary = _raised(got, HAND_TAG)
+        assert summary.title == "1 hand-work-overdue hold(s) past their due date in portico"
+        assert "DRE-7201" not in summary.body
+
+    def test_a_summary_left_empty_by_own_alerts_resolves(self, capsys):
+        holding = _hand_card("DRE-7201", entered=80.0, nodes=[_alarm("DRE-7201", 50.0)])
+        got = _stranded_pass([holding], capsys, queued=[_queued("DRE-7501", "DRE-7201")])
+        assert _raised(got, HAND_TAG) is None
+        assert hold_deadline.notice_key("portico", HAND_TAG) in got.door.resolved
+
+    def test_an_alert_whose_card_left_hand_work_or_holds_nothing_is_resolved(
+            self, capsys):
+        alerts = _open_alerts(f"pipeline_notice:{QUEUED_TAG}:portico:DRE-7201",
+                              f"pipeline_notice:{QUEUED_TAG}:portico:DRE-7299")
+        got = _stranded_pass([self.ALARMED()], capsys, queued=[], open_alerts=alerts)
+        alerts.assert_called_once()
+        assert sorted(k for k in got.door.resolved if k.startswith(QUEUED_TAG)) == [
+            f"{QUEUED_TAG}:portico:DRE-7201", f"{QUEUED_TAG}:portico:DRE-7299"]
+
+    def test_relations_not_read_to_the_end_count_what_was_read_and_resolve_nothing(
+            self, capsys):
+        alerts = _open_alerts(f"pipeline_notice:{QUEUED_TAG}:portico:DRE-7299")
+        queued = [_queued("DRE-7501", "DRE-7201"), _queued("DRE-7502", unread=True)]
+        got = _stranded_pass([self.ALARMED()], capsys, queued=queued, open_alerts=alerts)
+        call = _own_raises(got)["DRE-7201"]
+        assert hold_deadline.holds_queued_count(call.title) == 1
+        assert call.body.splitlines()[-1] == hold_deadline.HOLDS_SHORT_LINE
+        alerts.assert_not_called()
+        assert [k for k in got.door.resolved if k.startswith(QUEUED_TAG)] == []
+
+    def test_an_unjudged_hand_work_card_resolves_nothing(self, capsys):
+        alerts = _open_alerts(f"pipeline_notice:{QUEUED_TAG}:portico:DRE-7299")
+        got = _stranded_pass([self.ALARMED(), _hand_card("DRE-7299", entered=None)],
+                             capsys, queued=[], moves=None, open_alerts=alerts)
+        alerts.assert_not_called()
+        assert [k for k in got.door.resolved if k.startswith(QUEUED_TAG)] == []
+
+    def test_an_unread_queued_lane(self, capsys):
+        """`_queued_cards` is None: no per-card alert is raised or resolved,
+        the open alerts are not asked, and the summary settles short, listing
+        every late hold — the holding one too."""
+        holding = _hand_card("DRE-7201", entered=80.0, nodes=[_alarm("DRE-7201", 50.0)])
+        idle = _hand_card("DRE-7202", entered=90.0, nodes=[_alarm("DRE-7202", 60.0)])
+        alerts = _open_alerts(f"pipeline_notice:{QUEUED_TAG}:portico:DRE-7299")
+        with patch.object(hold_deadline, "settle", wraps=hold_deadline.settle) as settle:
+            got = _stranded_pass([holding, idle], capsys, queued=None, open_alerts=alerts)
+        assert _own_raises(got) == {}
+        assert [k for k in got.door.resolved if k.startswith(QUEUED_TAG)] == []
+        alerts.assert_not_called()
+        settle.assert_called_once()
+        assert settle.call_args.kwargs["complete"] is False
+        assert _listed(got, HAND_TAG) == ["DRE-7202", "DRE-7201"]
+        assert _raised(got, HAND_TAG).body.endswith(hold_deadline.UNREAD_LINE)
+        assert _queued_lines(got) == [
+            f"hold-deadline: {QUEUED_TAG} repo=portico queued=unread alerts=none "
+            "complete=no resolved=none"]
+
+    def test_one_line_per_pass_names_each_card_and_its_count(self, capsys):
+        other = _hand_card("DRE-7202", entered=40.0, nodes=[_alarm("DRE-7202", 10.0)])
+        queued = [_queued("DRE-7501", "DRE-7201"), _queued("DRE-7502", "DRE-7202"),
+                  _queued("DRE-7503", "DRE-7202")]
+        got = _stranded_pass([self.ALARMED(), other], capsys, queued=queued)
+        assert _queued_lines(got) == [
+            f"hold-deadline: {QUEUED_TAG} repo=portico queued=read "
+            "alerts=DRE-7202:2,DRE-7201:1 complete=yes resolved=none"]
+
+    def test_flag_stranded_no_longer_settles(self, capsys):
+        card = _hand_card(entered=80.0, nodes=[_alarm("DRE-7201", 50.0)])
+        reconcile._hand_work_judged = None
+        with _door() as door, _seams(), \
+             patch.object(reconcile, "_settle_hand_work") as settle, \
+             patch.object(reconcile, "active_cards", return_value=[card]):
+            reconcile.flag_stranded()
+        settle.assert_not_called()
+        assert door.raised == [] and door.resolved == []
+        judged, cards = reconcile._hand_work_judged
+        assert [j[0] for j in judged] == ["DRE-7201"]
+        assert list(cards) == ["DRE-7201"]
+
+    def test_an_idle_pass_keeps_nothing_to_settle(self, monkeypatch, capsys):
+        monkeypatch.setattr(reconcile, "_idle_pass", ["nothing in motion"])
+        reconcile._hand_work_judged = None
+        with _door(), _seams(), patch.object(
+                reconcile, "active_cards", return_value=[self.ALARMED()]):
+            reconcile.flag_stranded()
+        assert reconcile._hand_work_judged is None
+
+    def test_the_board_reset_drops_what_was_judged(self):
+        reconcile._hand_work_judged = ([], {})
+        reconcile.reset_sweep_cards()
+        assert reconcile._hand_work_judged is None
+
+
+class TestHoldsQueuedInTheSweep:
+    """A whole pass: the settle runs in its own phase, after promotion has
+    read the Queued lane, and is handed that read."""
+
+    def _pass(self, monkeypatch, *, cards, queued=(), queue_held=False):
+        import test_sweep_spend_lines as spend
+
+        monkeypatch.setattr(reconcile, "sweep_idle", lambda: None)
+        fake = spend.FakeLinear(cards, backlog=queued)
+        events: list = []
+        real_promote, real_settle = reconcile.promote_ready, reconcile._settle_hand_work
+
+        def promote_ready(*a, **kw):
+            try:
+                return real_promote(*a, **kw)
+            finally:
+                events.append(("promote_ready", reconcile._queued_cards))
+
+        def settle(judged, hand_work, queued_read):
+            events.append(("_settle_hand_work", queued_read))
+            return real_settle(judged, hand_work, queued_read)
+
+        replace = [promote_ready, settle]
+        settle.__name__ = "_settle_hand_work"
+        if queue_held:
+            def backlog_children(*a, **kw):
+                raise reconcile.BoardHeld("the door says Linear is held")
+            replace.append(backlog_children)
+        with _door() as door, patch.object(bureau_read, "open_alerts", _open_alerts()):
+            spend._run_sweep(fake, mocks=("move_hand_built_to_review",),
+                             replace=tuple(replace))
+        return SimpleNamespace(events=events, door=door)
+
+    def test_it_runs_after_promotion_on_promotions_read(self, monkeypatch, capsys):
+        card = _hand_card("DRE-7201", entered=30.0, nodes=[_alarm("DRE-7201", 5.0)])
+        queued = [_queued("DRE-7501", "DRE-7201"), _queued("DRE-7502", "DRE-7201")]
+        got = self._pass(monkeypatch, cards=[card], queued=queued)
+        names = [name for name, _ in got.events]
+        assert names == ["promote_ready", "_settle_hand_work"]
+        (_, read), (_, handed) = got.events
+        assert read is not None and handed is read
+        assert sorted(c["identifier"] for c in handed) == ["DRE-7501", "DRE-7502"]
+        own = _own_raises(SimpleNamespace(door=got.door))
+        assert hold_deadline.holds_queued_count(own["DRE-7201"].title) == 2
+        out = capsys.readouterr().out
+        assert (f"hold-deadline: {QUEUED_TAG} repo=portico queued=read "
+                "alerts=DRE-7201:2 complete=yes resolved=none") in out
+
+    def test_a_queued_read_that_was_held_is_unread(self, monkeypatch, capsys):
+        card = _hand_card("DRE-7201", entered=30.0, nodes=[_alarm("DRE-7201", 5.0)])
+        got = self._pass(monkeypatch, cards=[card], queue_held=True)
+        assert ("_settle_hand_work", None) in got.events
+        assert _own_raises(SimpleNamespace(door=got.door)) == {}
+        assert (f"hold-deadline: {QUEUED_TAG} repo=portico queued=unread"
+                in capsys.readouterr().out)
 
 
 # --------------------------------------------------------------------------- #

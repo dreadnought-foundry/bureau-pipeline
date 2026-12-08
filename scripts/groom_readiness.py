@@ -45,12 +45,14 @@ before anything here runs (DRE-3403).
 In two steps (`read_named`, `read_epics`), and neither aliases
 `epic_cap.IN_MOTION_NODE` over a list. The light read asks for at most
 `NAMED_PAGE` ids a request, off the read door first (`door_reads.cards`,
-DRE-9313), and keeps `NAMED_FIELDS` of each; the epic read asks `IN_MOTION_NODE` once for
-each named card the light read shows In Progress and an epic. The in-flight
+DRE-9313), and keeps `NAMED_FIELDS` of each; the epic read builds an
+`IN_MOTION_NODE` record once for each named card the light read shows In
+Progress and an epic, off the door first too (`door_reads.cards` for the
+epic and `door_reads.children` for its children, DRE-9558). The in-flight
 epics are read too (DRE-7814): every card the in-flight lanes hold that is an
-epic and In Progress gets the same single-issue `EPIC_QUERY` request, and one
-a `depends on` line already names is read once, not twice — bounded by the
-epic cap's In Progress epics. A read that fails — the read raises, the door
+epic and In Progress gets the same epic read, and one a `depends on` line
+already names is read once, not twice — bounded by the epic cap's In
+Progress epics. A read that fails — the read raises, the door
 says Linear's bucket is held (`linear-hold`: Linear is not asked), or neither
 the door nor Linear returns the card — leaves that card `unread`, and an
 unread card holds every card naming it, on a line or by a file. Nothing is
@@ -72,7 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answer_into_card  # noqa: E402 — the CEO's decisions block, one heading
 import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
 import door_reads  # noqa: E402 — the light read, off the door first (DRE-9313)
-import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), IN_MOTION_NODE
+import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), _children()
 import groomer  # noqa: E402 — file references, repo labels, the boilerplate rule
 import mid_epic  # noqa: E402 — the one reading of "is this card an epic"
 import proof_and_demo  # noqa: E402 — the one reading of "is this a PROOF card"
@@ -122,14 +124,15 @@ DECIDE = "decide before building"
 # what the light read selected from Linear before it moved. `IN_MOTION_NODE`
 # is NOT read over a list: Linear prices it at up to 1,200 nodes, which is why
 # `epic_cap.IN_MOTION_PAGE` is four, and why the epic read below is one
-# request per epic.
+# epic at a time.
 NAMED_PAGE = 50
 NAMED_FIELDS = ("identifier", "title", "state", "children")
 
-#: The epic read: one single-issue request per named epic In Progress, the
-#: shape `reconcile._BLOCKER_EPIC_QUERY` reads a blocker epic with.
-EPIC_QUERY = """query($id: String!) { issue(id: $id) {%s
-         } }""" % epic_cap.IN_MOTION_NODE
+#: The epic record's own fields — `epic_cap.IN_MOTION_NODE`'s, which the epic
+#: read selected from Linear before it moved onto the door (DRE-9558) — and
+#: each child's.
+EPIC_FIELDS = ("identifier", "title", "priority", "createdAt", "state")
+CHILD_FIELDS = ("identifier", "title", "state")
 
 #: Why a named card is unread when Linear answered without it.
 NO_ISSUE = "Linear returned no issue for it"
@@ -295,23 +298,61 @@ def _state(record: dict) -> str:
     return ((record or {}).get("state") or {}).get("name") or ""
 
 
+def _epic_record(epic: dict, children: list[dict]) -> dict:
+    """`epic`'s `/cards` node and its children as ONE record in
+    `epic_cap.IN_MOTION_NODE`'s shape, what `EPIC_QUERY` gave before the read
+    moved (DRE-9558). Every child was read, so neither the children nor a
+    child's labels say `hasNextPage`; a child's own children are its node's
+    one-wide probe."""
+    def child(node: dict) -> dict:
+        return {**{key: node.get(key) for key in CHILD_FIELDS},
+                "labels": {"nodes": list(((node.get("labels") or {}).get("nodes")) or []),
+                           "pageInfo": {"hasNextPage": False}},
+                "children": {"nodes": list(epic_cap._children(node))[:1]}}
+
+    return {**{key: epic.get(key) for key in EPIC_FIELDS},
+            "children": {"pageInfo": {"hasNextPage": False},
+                         "nodes": [child(node) for node in children]}}
+
+
 def read_epics(lops, named: dict) -> dict:
     """`{id: IN_MOTION_NODE record}` for each card of `named` — a light read,
     or an in-flight lane's population record (DRE-7814) — that is In Progress
-    and an epic, one request each — or `{"unread": why}`. An epic in any other
-    state costs nothing: one that is not In Progress is not built out, and a
-    Done one needs no read."""
+    and an epic, or `{"unread": why}`. An epic in any other state costs
+    nothing: one that is not In Progress is not built out, and a Done one
+    needs no read.
+
+    Two reads through `door_reads` per epic (DRE-9558), each falling back to
+    Linear only through its `door_reads.linear_*` copy over `lops`, named by
+    its `read-fallback:` line: its children (`door_reads.children`, at repo
+    scope, archived children left out as Linear's `children { … }` left
+    them) and the epic's own fields (`door_reads.cards`, at the board's
+    bound), rebuilt by `_epic_record`. A read the door says Linear's bucket is
+    held for (`linear-hold`) leaves the epic unread and asks Linear nothing,
+    as the light read leaves a named card; one that raises, or an epic
+    neither the door nor Linear returns, leaves it unread too."""
     out: dict = {}
     for identifier, record in named.items():
         if "unread" in record or _state(record) != epic_cap.IN_PROGRESS \
                 or not _is_epic(record):
             continue
         try:
-            issue = (lops.gql(EPIC_QUERY, {"id": identifier}) or {}).get("issue")
+            children = door_reads.children(identifier, scope="repo", include_archived=False,
+                                           lops=lops)
+            found = door_reads.cards([identifier], max_age=bureau_read.BOARD_MAX_AGE,
+                                     comments=1, lops=lops)
+            if not found:
+                out[identifier] = {"unread": NO_ISSUE}
+                continue
+        except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+            bureau_read.note_skip(f"the groom's readiness read of epic {identifier}",
+                                  held.reason)
+            out[identifier] = {"unread": DOOR_HELD.format(reason=held.reason)}
+            continue
         except Exception as e:  # noqa: BLE001 — an unread epic holds, never guesses
             out[identifier] = {"unread": _why(e)}
             continue
-        out[identifier] = issue if isinstance(issue, dict) else {"unread": NO_ISSUE}
+        out[identifier] = _epic_record(found[0], children)
     return out
 
 

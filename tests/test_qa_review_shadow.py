@@ -143,7 +143,10 @@ PRE_CHANGE_STEPS = [
 # The Select model step's `run:` on main at afa91e9f, byte for byte — plus
 # DRE-7618's cardless read of a harness probe's builder line, which prints
 # nothing outside the sandbox repo and so leaves every other review as it was
-# (tests/test_probe_builder_line.py runs the block).
+# (tests/test_probe_builder_line.py runs the block). DRE-9758 moved it for
+# its added `EFFORT_SWEEP_CARD` env entry and the `--card` argument built
+# from it (`EFFORT_SWEEP_ARG`); nothing else in the step changed
+# (tests/test_effort_sweep_wiring.py). Any other edit still fails here.
 PRE_CHANGE_SELECT_RUN = '''\
 WHY_FILE="$RUNNER_TEMP/model-why.txt"
 BUILT_ON=""
@@ -178,10 +181,11 @@ else
 fi
 # shellcheck disable=SC2086 # deliberate word split: one flag or two
 EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
 MODEL=$(python3 "$PIPELINE_DIR"/scripts/model_fallback.py select critic \\
   --repo "$GITHUB_REPOSITORY" \\
   $SEPARATION_ARG \\
-  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+  --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
 WHY=$(cat "$WHY_FILE")
 # DRE-4836: the CHOSEN model's declared effort level, empty when it
 # declares none — see agent-task.yml's Select model step.

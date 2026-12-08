@@ -2,9 +2,10 @@
 """A takeover card for a Dependabot pull request the critic rejected (DRE-9540).
 
 When the critic sends a Dependabot pull request back, nothing picks it up. The
-fix agent works only `agent/*` and `repair/*` branches
-(`reconcile.FIX_BRANCH_PREFIXES`; `scripts/resolve_fix_pr.sh` stops on "not an
-agent branch"), because Dependabot rewrites its own branch and would throw a
+fix agent works only `agent/*`, `repair/*` and the onboarding run's
+`bot/onboard-<slug>` branches (`reconcile.FIX_BRANCH_PREFIXES`;
+`scripts/resolve_fix_pr.sh` stops on "not an agent branch"), and never
+`dependabot/*`, because Dependabot rewrites its own branch and would throw a
 fix away. On 2026-12-01 eight such pull requests sat open across agent-bureau,
 bureau-pipeline, foundry and portico.
 

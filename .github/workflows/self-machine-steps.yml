@@ -1,0 +1,40 @@
+# Self-host trigger stub (DRE-1929) for the Machine Steps run (DRE-9722).
+# @main on purpose: this repo is the canary channel; the fleet rides tags.
+#
+# After every merge to `main`, once an hour, and by hand, it applies the
+# rows files merged pull requests carry (scripts/machine_steps.py), in shadow
+# until MACHINE_STEPS_LIVE is on. The sweep's `arm` job counts this file's
+# runs (config/switches.json, DRE-9720), so its name is part of the contract.
+name: Machine Steps
+
+on:
+  push:
+    branches: [main]
+  # Hourly, off the top of the hour, at a minute no other workflow here
+  # holds (standards/engineering.md: crons stay apart). Even with no merge,
+  # a pending rows file is dry-run on every pass until the switch is on,
+  # which is what gives the sweep runs to count.
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+# One run at a time, queued and never canceled: two merges a minute apart
+# queue the second run behind the first. GitHub keeps one pending run per
+# group, so a third queued while the second waits cancels the second; nothing
+# is lost, because every run reads every pending rows file, and the sweep's
+# count skips a `cancelled` run (DRE-9720).
+concurrency:
+  group: machine-steps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write # the `workflow` kind dispatches on this run's own token
+  id-token: write # the console's read and outcome doors check this run's OIDC badge; a reusable workflow can hold no more than its stub grants, so the stub grants it first
+
+jobs:
+  call:
+    uses: dreadnought-foundry/bureau-pipeline/.github/workflows/machine-steps.yml@main
+    with:
+      pipeline_ref: main
+    secrets: inherit

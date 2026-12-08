@@ -565,12 +565,18 @@ jobs:
           # The probe authenticates with the same CLAUDE token the agent uses.
           ANTHROPIC_API_KEY: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          # DRE-9758: the card the effort sweep (config/effort-sweep.json,
+          # docs/effort-sweep.md) decides this run's level on, passed as
+          # `--card`. Empty on a shadow run: its agent runs at the shadow
+          # model's own level, never the swept one, so it names no card.
+          EFFORT_SWEEP_CARD: ${{ !inputs.shadow && github.event.client_payload.identifier || '' }}
         run: |
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
+          EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"
           MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select proof \
             --repo "$GITHUB_REPOSITORY" \
-            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE")
+            --explain-file "$WHY_FILE" --effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)
           WHY=$(cat "$WHY_FILE")
           # DRE-4836: the effort level the CHOSEN model runs at, if it declares one.
           EFFORT=$(cat "$EFFORT_FILE" 2>/dev/null || true)
@@ -819,6 +825,109 @@ jobs:
             LINE="proof identity: github read — none, the read-only mint was refused"
           fi
           echo "$LINE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # ---- THE STAGING IDENTITY (DRE-9733): a proof's setup on the sandbox ----
+      # A PROOF card may carry one fenced `proof-stage` block of `bot-pr` ops on
+      # `dreadnought-foundry/agent-bureau-demo` (scripts/proof_stage.py). Its
+      # `stage` list is applied HERE, before the agent, by a write identity that
+      # is not the proof's — the bureau App of slot 1 — in steps no model runs,
+      # and its `cleanup` list after the agent. The proof identities above are
+      # unchanged and gain no write; the agent reads what was staged from
+      # `$RUNNER_TEMP/proof-stage.json` and observes it with GH_READ_TOKEN.
+      #
+      # This step mints nothing and reads nothing on the sandbox: `check` runs
+      # with no token and reads `main` as PLAN_TIME_SHA, and `gate` holds the
+      # run back when the read pool picked slot 1 (the staging App, so the two
+      # identities would be one App), and otherwise reads the staging App's
+      # grant on the sandbox with `operator_do.grants` and compares it with the
+      # stage list's needs. A card with no block writes `stage=false` and no
+      # hand-off file, and the run goes on exactly as before. A refused block or
+      # a hold writes `"staged": false` and its reason into the hand-off file.
+      # Every `${{ }}` in env:, none in the script. Never in a shadow.
+      - name: Check the proof's staging block
+        id: stage_gate
+        if: ${{ !inputs.shadow }}
+        env:
+          CARD: ${{ github.event.client_payload.identifier }}
+          CARD_TITLE: ${{ steps.card.outputs.title }}
+          CARD_DESCRIPTION: ${{ steps.card.outputs.description }}
+          REPO: ${{ github.repository }}
+          READ_SLOT: ${{ steps.readpool.outputs.n }}
+          STAGING_IDENTITY: ${{ steps.app.outputs.app-slug }}
+          READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+          # For the grant read only (operator_do.grants signs an App JWT): the
+          # staging App's own pair, never a token.
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+        run: |
+          CARD_FILE="$RUNNER_TEMP/proof-stage-card.md"
+          printf '%s\n%s\n' "$CARD_TITLE" "$CARD_DESCRIPTION" > "$CARD_FILE"
+          set -- --card-file "$CARD_FILE" --card "$CARD" --repo "$REPO" \
+            --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
+            --out "$RUNNER_TEMP/proof-stage.json"
+          CHECKED=0
+          python3 .bureau-pipeline/scripts/proof_stage.py check "$@" || CHECKED=$?
+          if [ "$CHECKED" != 0 ]; then
+            if [ "$CHECKED" != 1 ] && [ "$CHECKED" != 3 ]; then
+              echo "::warning::proof-stage: the check could not run (exit $CHECKED) — nothing is staged"
+            fi
+            echo "stage=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          GATED=0
+          python3 .bureau-pipeline/scripts/proof_stage.py gate "$@" --read-slot "$READ_SLOT" \
+            --grants-out "$RUNNER_TEMP/proof-stage-grants.json" || GATED=$?
+          if [ "$GATED" = 0 ]; then
+            echo "stage=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stage=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The staging identity: the bureau App of slot 1 (BUREAU_APP_ID /
+      # BUREAU_APP_PRIVATE_KEY, installation 123249480), whose grant on the
+      # sandbox was read on 2026-12-01 in Operator Agent run 46562758382 as
+      # `contents=write pull_requests=write`. Scoped to that one repository and
+      # those two permissions, nothing else. continue-on-error: a refused mint
+      # leaves the token empty, and `apply` then reads nothing and stages
+      # nothing, with its reason in the hand-off file.
+      - name: Mint the proof's staging identity
+        id: stager
+        if: steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: agent-bureau-demo
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The one read of the sandbox's `main` head, made by `apply` with the
+      # staging token and no other; the resolved lists are checked again, then
+      # each op runs as an argv. `staged` is true when every stage op ran;
+      # `wrote` when any did, kept for the record — the cleanup runs whenever
+      # this step did, whatever it wrote.
+      - name: Stage the proof's setup on the sandbox
+        id: stage
+        if: steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
+        env:
+          GH_TOKEN: ${{ steps.stager.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          REPO: ${{ github.repository }}
+          READ_SLOT: ${{ steps.readpool.outputs.n }}
+          STAGING_IDENTITY: ${{ steps.stager.outputs.app-slug || steps.app.outputs.app-slug }}
+          READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+        run: |
+          STAGED=0
+          python3 .bureau-pipeline/scripts/proof_stage.py apply \
+            --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
+            --read-slot "$READ_SLOT" --identity "$STAGING_IDENTITY" \
+            --read-identity "$READ_IDENTITY" --grants "$RUNNER_TEMP/proof-stage-grants.json" \
+            --out "$RUNNER_TEMP/proof-stage.json" --github-output "$GITHUB_OUTPUT" || STAGED=$?
+          if [ "$STAGED" != 0 ]; then
+            echo "::warning::proof-stage: nothing was staged whole — the proof agent reads why from proof-stage.json"
+          fi
 
       # AWS: the caller's own proof role, only when it provides one. The
       # secrets context cannot be read in an `if:`, and the usual job-level
@@ -1690,6 +1799,45 @@ jobs:
       # they find; `always()` so a failed model step still has its lines
       # printed and its broker stopped, and `continue-on-error` so cleanup
       # never changes the job's conclusion.
+      # THE STAGING IDENTITY'S CLEANUP (DRE-9733): the block's `cleanup` list,
+      # after every agent attempt whatever their outcome, with a fresh mint of
+      # the same staging identity — the first one may have outlived its hour.
+      # Gated on the attempt, never on its outcome: whenever the stage step
+      # ran, whatever it wrote. A stage step that wrote and then died before
+      # it said so, or a branch-create refused because an earlier run left the
+      # branch behind, still has its branch cleared, so one unfinished cleanup
+      # cannot wedge the card's every later run. A delete of a branch that is
+      # not there is a refusal this step already warns on. No model.
+      - name: Mint the proof's staging identity for the cleanup
+        id: stager_cleanup
+        if: always() && steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: agent-bureau-demo
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Clean up the proof's setup on the sandbox
+        id: stage_cleanup
+        if: always() && steps.stage_gate.outputs.stage == 'true' && !inputs.shadow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.stager_cleanup.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          REPO: ${{ github.repository }}
+          STAGING_IDENTITY: ${{ steps.stager_cleanup.outputs.app-slug || steps.app.outputs.app-slug }}
+          READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+        run: |
+          python3 .bureau-pipeline/scripts/proof_stage.py cleanup \
+            --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
+            --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
+            --out "$RUNNER_TEMP/proof-stage.json" \
+            || echo "::warning::proof-stage: the cleanup did not finish — see the proof-stage: lines above"
+
       - name: Read token broker — print the sessions' read lines, and stop
         if: always()
         continue-on-error: true
@@ -1978,6 +2126,13 @@ jobs:
         if: always() && inputs.shadow && steps.shadow_model.outcome == 'success'
         env:
           PUSH_TOKEN: ${{ steps.pushtoken.outputs.token || steps.worker.outputs.token }}
+          # The roster `proof_shadow.py push` reads before it commits (DRE-9802):
+          # Linear's users on the guard's keys, and the organization's members
+          # through `gh api` as the same App token it pushes with — the agent's
+          # attempts are over by now, so the shadow's read-only token stands.
+          GH_TOKEN: ${{ steps.pushtoken.outputs.token || steps.worker.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           CARD: ${{ github.event.client_payload.identifier }}
           RUN_ID: ${{ github.run_id }}
           MODEL: ${{ steps.shadow_model.outputs.model }}
@@ -2152,6 +2307,10 @@ jobs:
           CARD: ${{ github.event.client_payload.identifier }}
           CARD_URL: ${{ github.event.client_payload.url }}
           REPO: ${{ github.repository }}
+          # The roster `proof_pr_body.guarded` reads: Linear's users on the
+          # guard's keys (DRE-9802); the members read takes GH_TOKEN above.
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           # The name guard's switch, which proof_pr_body.py reads (DRE-8168).
           NAME_GUARD_LIVE: ${{ vars.NAME_GUARD_LIVE }}
         run: |

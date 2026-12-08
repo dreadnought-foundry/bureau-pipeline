@@ -38,9 +38,10 @@ answers equal instead.
 An epic the CEO approved is In Progress; approval is that move and only that.
 So the rule reads the lane the epic was in before `TODO`: at the write seam,
 the card's current lane; for a card already sitting in it, the `fromState` of
-the newest history entry into it (`lane_before_todo`). In Progress means
-approved; anything else — Green Light included, and a history Linear cannot
-return — means not approved. A drag from Green Light into the old start lane is
+the newest lane move into it (`lane_before_todo`, off the read door's lane
+history since DRE-9557, Linear's copy behind it). In Progress means
+approved; anything else — Green Light included, and a history that cannot be
+read — means not approved. A drag from Green Light into the old start lane is
 deliberately NOT approval: Green Light also holds escalations and parked plans no critic
 passed, and the plan-critic's own PASS record is not read for the same reason.
 
@@ -89,9 +90,10 @@ IN_PROGRESS = "In Progress"
 GREEN_LIGHT = "Green Light"
 PLANNING = "Planning"
 
-#: How many of the card's newest history entries `lane_before_todo` reads. The
-#: history holds every field change, not only lane moves, so the window is wide
-#: enough that the entry into the lane is in it on any card that is sitting there.
+#: How many of the card's newest lane moves `lane_before_todo` reads — the 50
+#: newest history entries it read until DRE-9557, every field change among
+#: them, which was wide enough that the entry into the lane was in it on any
+#: card sitting there. Fifty lane moves cover at least as much.
 HISTORY_WINDOW = 50
 
 
@@ -170,24 +172,25 @@ def refusal(identifier: str, target_state: str, title: str, has_children: bool,
 
 def lane_before_todo(ops, identifier: str) -> str | None:
     """The lane the card was in before it entered `TODO`: the `fromState` of the
-    NEWEST history entry whose `toState` is that lane. None when Linear cannot
-    answer, or the window holds no such entry — both read as not approved.
+    NEWEST lane move whose `toState` is that lane. None when it cannot be read,
+    or the window holds no such move — both read as not approved.
 
-    `history(first: n)` is the n NEWEST entries, newest first; `last: n` is the
-    OLDEST (recorded on DRE-5034, DRE-5142).
+    The card's newest `HISTORY_WINDOW` lane moves, newest first, through
+    `door_reads.lane_history` at repo scope (DRE-9557), which falls back to
+    Linear only through its copy, `door_reads.linear_lane_history`, read
+    through `ops` and named by its `read-fallback:` line. The newest move into
+    the lane is wanted, so an answer holding fewer moves than the card made
+    still holds it. A `linear-hold` asks Linear nothing and reads as
+    unreadable, as a held Linear did.
     """
+    import door_reads  # noqa: PLC0415 — `linear_ops` imports this module
+
     try:
-        data = ops.gql(
-            """query($id: String!) { issue(id: $id) {
-                 history(first: %d) { nodes {
-                   fromState { name } toState { name }
-                 } } } }""" % HISTORY_WINDOW,
-            {"id": identifier},
-        )
-        nodes = (((data or {}).get("issue") or {}).get("history") or {}).get("nodes") or []
-        for node in nodes:
-            if _same_lane((node.get("toState") or {}).get("name"), TODO):
-                return (node.get("fromState") or {}).get("name") or None
+        (node,) = door_reads.lane_history([identifier], first=HISTORY_WINDOW, scope="repo",
+                                          lops=ops)
+        for move in ((node or {}).get("history") or {}).get("nodes") or []:
+            if _same_lane((move.get("toState") or {}).get("name"), TODO):
+                return (move.get("fromState") or {}).get("name") or None
     except Exception as exc:  # noqa: BLE001 — unreadable is "not approved"
         print(f"{identifier}: could not read its history ({exc})", file=sys.stderr)
     return None

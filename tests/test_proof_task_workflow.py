@@ -1714,6 +1714,29 @@ class NameGuardHookTest(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual(GUARD_SWITCH, (_step(name).get("env") or {}).get("NAME_GUARD_LIVE"))
 
+    def test_every_step_that_reads_the_roster_holds_its_credentials(self):
+        # DRE-9802: a step whose env sets the switch reads the roster in its
+        # own process — Linear users with LINEAR_API_KEY, the organization's
+        # members through `gh api` as GH_TOKEN. Missing either, the guard
+        # fails closed and the run goes red once the switch is on.
+        readers = [s for s in _steps() if "NAME_GUARD_LIVE" in (s.get("env") or {})]
+        names = [s.get("name") for s in readers]
+        for name in (GUARD_STEP, *GUARD_SWITCH_STEPS):
+            self.assertIn(name, names)
+        # Hook-only pushes carry the keys the hook baked; the switch is not theirs.
+        for i, step in _agent_steps():
+            self.assertNotIn(step.get("name"), names)
+        self.assertNotIn("Push rescue", names)
+        for step in readers:
+            env = step["env"]
+            with self.subTest(step=step.get("name")):
+                for key in ("LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK"):
+                    self.assertEqual(GUARD_ENV[key], env.get(key), key)
+                self.assertTrue(str(env.get("GH_TOKEN") or "").strip(), "GH_TOKEN")
+        shadow = _step("Push the shadow record")["env"]
+        self.assertEqual(shadow["PUSH_TOKEN"], shadow.get("GH_TOKEN"),
+                         "the shadow push holds no credential beyond its own")
+
     def test_the_catalog_names_the_guard_step_as_the_switchs_reader(self):
         import name_redact
         import switch_reason
@@ -2154,6 +2177,276 @@ class RecordPrStepTest(_StepHarness):
     def test_the_result_step_reads_the_decision(self):
         self.assertEqual("${{ steps.record_pr.outputs.decision }}",
                          _step(RESULT_STEP)["env"]["RECORD_PR_DECISION"])
+
+
+# ---- THE STAGING IDENTITY (DRE-9733) ----------------------------------------
+# A PROOF card's `proof-stage` block is applied on the sandbox by a separate
+# write identity — the bureau App of slot 1 — before the proof agent runs, and
+# cleaned up after it. The proof agent's read-only identity gains no write.
+
+STAGE_GATE = "Check the proof's staging block"
+STAGE_MINT = "Mint the proof's staging identity"
+STAGE_APPLY = "Stage the proof's setup on the sandbox"
+CLEANUP_MINT = "Mint the proof's staging identity for the cleanup"
+CLEANUP_STEP = "Clean up the proof's setup on the sandbox"
+SANDBOX = "dreadnought-foundry/agent-bureau-demo"
+STAGE_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+#: A card whose block passes the check: the names are quoted in its prose.
+_STAGED_DESCRIPTION = (
+    "The branch `proof-stage-demo` and the file `proof-stage/demo.md` on "
+    "`dreadnought-foundry/agent-bureau-demo`.\n\n```proof-stage\n"
+    + json.dumps({"stage": [
+        {"op": "branch-create", "repo": SANDBOX, "branch": "proof-stage-demo", "from": "main"},
+        {"op": "file-put", "repo": SANDBOX, "branch": "proof-stage-demo",
+         "path": "proof-stage/demo.md", "content": "x\n", "message": "fixture"}],
+        "cleanup": [{"op": "branch-delete", "repo": SANDBOX, "branch": "proof-stage-demo"}]})
+    + "\n```\n")
+
+#: A `gh` that answers the sandbox's main head, logs every call with the
+#: token it held, and exits 0. The log's path is written into the stub:
+#: `proof_stage.py` hands a command no environment but its token.
+_GH_STUB = f"""#!/usr/bin/env python3
+import json, os, sys
+with open(GH_CALLS, "a") as fh:
+    fh.write(json.dumps({{"argv": sys.argv[1:], "token": os.environ.get("GH_TOKEN")}}) + "\\n")
+if sys.argv[1:3] == ["api", "repos/{SANDBOX}/git/ref/heads/main"]:
+    print("{STAGE_SHA}")
+else:
+    print("{{}}")
+"""
+
+
+class StagingIdentityStepsTest(unittest.TestCase):
+    """The stage and cleanup steps: where they sit, what they hold, and what
+    they do — the two shell steps executed against the real
+    `proof_stage.py` and a stub `gh`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / ".bureau-pipeline").symlink_to(ROOT)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        self.gh_calls = self.tmp / "gh-calls.log"
+        gh.write_text(_GH_STUB.replace("GH_CALLS", repr(str(self.gh_calls)), 1))
+        gh.chmod(0o755)
+        self.path = f"{bin_dir}:{os.environ['PATH']}"
+        self.output = self.tmp / "output"
+        self.handoff = self.tmp / "proof-stage.json"
+
+    def _run(self, name: str, env: dict) -> subprocess.CompletedProcess:
+        step = _step(name)
+        script = step_shell.step_shell(step)
+        self.assertNotIn("${{", script, "the step reads env, never interpolates")
+        for key in env:
+            self.assertIn(key, step.get("env") or {}, f"{name!r} does not declare {key}")
+        return subprocess.run(
+            ["bash", "-e", "-c", script], cwd=self.tmp, capture_output=True, text=True,
+            timeout=120,
+            env={"PATH": self.path, "HOME": str(self.tmp), "RUNNER_TEMP": str(self.tmp),
+                 "GITHUB_OUTPUT": str(self.output), **env})
+
+    def _gate(self, description: str = _STAGED_DESCRIPTION, slot: str = "3",
+              app_id: str = "") -> subprocess.CompletedProcess:
+        return self._run(STAGE_GATE, {
+            "CARD": "DRE-9736", "CARD_TITLE": "PROOF: a staged proof",
+            "CARD_DESCRIPTION": description, "REPO": "dreadnought-foundry/bureau-pipeline",
+            "READ_SLOT": slot, "STAGING_IDENTITY": "agent-bureau-bot",
+            "READ_IDENTITY": "agent-bureau-bot-3", "BUREAU_APP_ID": app_id,
+            "BUREAU_APP_PRIVATE_KEY": ""})
+
+    def _outputs(self) -> dict:
+        lines = self.output.read_text().splitlines() if self.output.exists() else []
+        return dict(line.split("=", 1) for line in lines if "=" in line)
+
+    def _gh(self) -> list:
+        if not self.gh_calls.exists():
+            return []
+        return [json.loads(l) for l in self.gh_calls.read_text().splitlines()]
+
+    # -- where the steps sit --------------------------------------------------
+
+    def test_stage_runs_before_the_agent_and_cleanup_after_it(self):
+        agents = [i for i, _ in _agent_steps()]
+        readpool, _ = _by_id("readpool")
+        self.assertLess(readpool, _index(STAGE_GATE))
+        self.assertLess(_index(STAGE_GATE), _index(STAGE_MINT))
+        self.assertLess(_index(STAGE_MINT), _index(STAGE_APPLY))
+        self.assertLess(_index(STAGE_APPLY), min(agents))
+        self.assertGreater(_index(CLEANUP_MINT), max(agents))
+        self.assertLess(_index(CLEANUP_MINT), _index(CLEANUP_STEP))
+        # The read identity's slug is known before the gate names it.
+        self.assertLess(_index("Mint the read-only proof identity without variables"),
+                        _index(STAGE_GATE))
+
+    def test_the_gate_reads_the_read_pools_slot(self):
+        env = _step(STAGE_GATE)["env"]
+        self.assertEqual("${{ steps.readpool.outputs.n }}", env["READ_SLOT"])
+        self.assertEqual("${{ steps.readpool.outputs.n }}", _step(STAGE_APPLY)["env"]["READ_SLOT"])
+
+    def test_each_staging_step_is_gated_on_the_one_before(self):
+        self.assertEqual("stage_gate", _step(STAGE_GATE).get("id"))
+        self.assertEqual("stager", _step(STAGE_MINT).get("id"))
+        self.assertEqual("stage", _step(STAGE_APPLY).get("id"))
+        self.assertEqual("stager_cleanup", _step(CLEANUP_MINT).get("id"))
+        for name in (STAGE_MINT, STAGE_APPLY):
+            self.assertIn("steps.stage_gate.outputs.stage == 'true'", str(_step(name)["if"]))
+        # The cleanup is gated on the attempt, never on its outcome: a stage
+        # step that wrote and then died, or a branch-create refused because an
+        # earlier run left the branch, still has its branch cleared.
+        for name in (CLEANUP_MINT, CLEANUP_STEP):
+            cond = str(_step(name)["if"])
+            self.assertIn("steps.stage_gate.outputs.stage == 'true'", cond)
+            self.assertNotIn("steps.stage.outputs", cond)
+            self.assertIn("always()", cond)
+        for name in (STAGE_GATE, STAGE_MINT, STAGE_APPLY, CLEANUP_MINT, CLEANUP_STEP):
+            self.assertIn("!inputs.shadow", str(_step(name).get("if")), name)
+
+    # -- what they hold -------------------------------------------------------
+
+    def test_the_staging_mints_are_slot_one_on_the_sandbox_with_two_writes(self):
+        for name in (STAGE_MINT, CLEANUP_MINT):
+            step = _step(name)
+            self.assertEqual(f"{APP_TOKEN}@{APP_TOKEN_PIN}", step.get("uses"), name)
+            with_ = step["with"]
+            self.assertEqual("${{ secrets.BUREAU_APP_ID }}", with_["app-id"], name)
+            self.assertEqual("${{ secrets.BUREAU_APP_PRIVATE_KEY }}", with_["private-key"], name)
+            self.assertNotRegex(json.dumps(with_), r"BUREAU_APP_(ID|PRIVATE_KEY)_\d", name)
+            self.assertEqual("dreadnought-foundry", with_["owner"], name)
+            self.assertEqual("agent-bureau-demo", with_["repositories"], name)
+            self.assertEqual({"permission-contents": "write",
+                              "permission-pull-requests": "write"}, _permissions(step), name)
+
+    def test_apply_holds_the_staging_token_and_nothing_else(self):
+        env = _step(STAGE_APPLY)["env"]
+        self.assertEqual("${{ steps.stager.outputs.token }}", env["GH_TOKEN"])
+        self.assertEqual("${{ steps.stager_cleanup.outputs.token }}",
+                         _step(CLEANUP_STEP)["env"]["GH_TOKEN"])
+        for name in (STAGE_APPLY, CLEANUP_STEP):
+            text = json.dumps(_step(name)["env"])
+            for other in ("steps.worker.", "steps.readtoken.", "steps.reader.outputs.token",
+                          "steps.reader_narrow.outputs.token", "steps.app.outputs.token",
+                          "GH_READ_TOKEN"):
+                self.assertNotIn(other, text, name)
+
+    def test_no_step_before_the_staging_mint_reads_the_sandbox(self):
+        mint = _index(STAGE_MINT)
+        for step in _steps()[:mint]:
+            text = json.dumps(step)
+            self.assertNotIn("proof_stage.py apply", text, step.get("name"))
+            self.assertNotIn(f"repos/{SANDBOX}", text, step.get("name"))
+        self.assertNotIn("GH_TOKEN", _step(STAGE_GATE)["env"])
+
+    def test_the_staging_token_is_in_no_agent_steps_environment(self):
+        for _i, step in _agent_steps():
+            text = json.dumps({"env": step.get("env"), "with": step.get("with")})
+            self.assertNotIn("steps.stager", text)
+        users = [s.get("name") for s in _steps() if "steps.stager" in json.dumps(s.get("env") or {})]
+        self.assertEqual([STAGE_APPLY, CLEANUP_STEP], users)
+
+    def test_no_staging_or_cleanup_step_runs_a_model(self):
+        for name in (STAGE_GATE, STAGE_MINT, STAGE_APPLY, CLEANUP_MINT, CLEANUP_STEP):
+            step = _step(name)
+            self.assertNotEqual(ACTION, str(step.get("uses") or "").split("@")[0], name)
+            self.assertNotRegex(str(step.get("run") or ""), r"\bclaude\b", name)
+
+    def test_the_read_only_mints_ask_what_proof_reach_declares_and_no_write(self):
+        reach = json.loads((ROOT / "config" / "proof-reach.json").read_text())["github"]
+        self.assertNotIn("write", set(reach["permissions"].values())
+                         | set(reach["optional_permissions"].values()))
+        wide = _permissions(_step("Mint the read-only proof identity"))
+        narrow = _permissions(_step("Mint the read-only proof identity without variables"))
+        self.assertEqual({f"permission-{k}": v for k, v in reach["permissions"].items()}, narrow)
+        self.assertEqual({f"permission-{k}": v for k, v in
+                          {**reach["permissions"], **reach["optional_permissions"]}.items()}, wide)
+
+    # -- what they do, executed -----------------------------------------------
+
+    def test_a_card_with_no_block_skips_both_steps(self):
+        done = self._gate(description="No staging here.")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual("false", self._outputs()["stage"])
+        self.assertFalse(self.handoff.exists())
+        self.assertEqual([], self._gh())
+
+    def test_slot_one_stages_nothing_and_says_why(self):
+        done = self._gate(slot="1")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual("false", self._outputs()["stage"])
+        handoff = json.loads(self.handoff.read_text())
+        self.assertIs(False, handoff["staged"])
+        self.assertEqual("the read pool picked slot 1, the staging App, so the two identities "
+                         "would be one App", handoff["why"])
+        self.assertIn(handoff["why"], done.stdout)
+        self.assertEqual([], self._gh())
+
+    def test_a_refused_block_mints_nothing_and_hands_the_refusals_on(self):
+        done = self._gate(description=_STAGED_DESCRIPTION.replace(
+            "branch-delete", "variable-delete").replace('"branch": "proof-stage-demo"}]}',
+                                                        '"name": "X"}]}'))
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual("false", self._outputs()["stage"])
+        handoff = json.loads(self.handoff.read_text())
+        self.assertIn("a variable op — a proof-stage block holds bot-pr ops only", handoff["why"])
+        self.assertEqual([], self._gh())
+
+    def test_an_unread_grant_stages_nothing(self):
+        # No App key: the grant is unread, and an unread grant holds nothing.
+        done = self._gate(slot="2")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual("false", self._outputs()["stage"])
+        self.assertIn(f"proof-stage: grant {SANDBOX} — unread", done.stdout)
+        handoff = json.loads(self.handoff.read_text())
+        self.assertIn("contents=none on dreadnought-foundry/agent-bureau-demo, needs write",
+                      handoff["why"])
+
+    def _apply(self, slot: str = "3") -> subprocess.CompletedProcess:
+        (self.tmp / "proof-stage-card.md").write_text(
+            "PROOF: a staged proof\n" + _STAGED_DESCRIPTION)
+        (self.tmp / "proof-stage-grants.json").write_text(json.dumps(
+            {SANDBOX: {"contents": "write", "pull_requests": "write"}}))
+        return self._run(STAGE_APPLY, {
+            "GH_TOKEN": "ghs_staging", "CARD": "DRE-9736",
+            "REPO": "dreadnought-foundry/bureau-pipeline", "READ_SLOT": slot,
+            "STAGING_IDENTITY": "agent-bureau-bot", "READ_IDENTITY": "agent-bureau-bot-3"})
+
+    def test_apply_reads_main_with_the_staging_token_and_stages(self):
+        done = self._apply()
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        calls = self._gh()
+        self.assertEqual(["api", f"repos/{SANDBOX}/git/ref/heads/main", "--jq", ".object.sha"],
+                         calls[0]["argv"])
+        self.assertEqual({"ghs_staging"}, {c["token"] for c in calls})
+        self.assertEqual(3, len(calls))
+        self.assertIn(f"sha={STAGE_SHA}", calls[1]["argv"])
+        self.assertEqual({"staged": "true", "wrote": "true"}, self._outputs())
+        handoff = json.loads(self.handoff.read_text())
+        self.assertIs(True, handoff["staged"])
+        self.assertEqual(["ran", "ran"], [e["outcome"] for e in handoff["ops"]])
+        self.assertEqual("agent-bureau-bot-3", handoff["read_identity"])
+
+    def test_apply_on_slot_one_stages_nothing(self):
+        done = self._apply(slot="1")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertEqual([], self._gh())
+        self.assertEqual({"staged": "false", "wrote": "false"}, self._outputs())
+
+    def test_cleanup_runs_the_cleanup_list_with_its_own_token(self):
+        self._apply()
+        self.gh_calls.unlink()
+        done = self._run(CLEANUP_STEP, {
+            "GH_TOKEN": "ghs_fresh", "CARD": "DRE-9736",
+            "REPO": "dreadnought-foundry/bureau-pipeline",
+            "STAGING_IDENTITY": "agent-bureau-bot", "READ_IDENTITY": "agent-bureau-bot-3"})
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        calls = self._gh()
+        self.assertEqual([["api", "--method", "DELETE",
+                           f"repos/{SANDBOX}/git/refs/heads/proof-stage-demo"]],
+                         [c["argv"] for c in calls])
+        self.assertEqual("ghs_fresh", calls[0]["token"])
+        self.assertIn("proof-stage: cleanup 1/1 branch-delete — ran —", done.stdout)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 
 import epic_todo_gate as gate  # noqa: E402
+import linear_copy_adapter  # noqa: E402 — the old history read, through the copy (DRE-9557)
 import ready_lane_writers  # noqa: E402
 import reconcile  # noqa: E402
 
@@ -121,6 +122,13 @@ class _Linear:
         self.comments: list[tuple] = []
 
     def gql(self, query, variables=None):
+        # The lane before Todo is read through `door_reads`' copy since
+        # DRE-9557: answered here as the old one-card history read was.
+        return linear_copy_adapter.through_copies(
+            self._legacy, linear_copy_adapter.TODO_GATE,
+            kinds=("lane-history",))(query, variables)
+
+    def _legacy(self, query, variables=None):
         ident = (variables or {}).get("id")
         if ident in self.unreadable:
             raise RuntimeError("Linear answered 500")
@@ -456,7 +464,8 @@ def test_the_two_destinations_are_literals_the_lane_check_reads():
 _FULL_SWEEP_PHASES = (
     "drain_retiring_lanes", "unstick_conflicts", "refresh_stale_merge_refs",
     "retrigger_dead_heads", "flag_no_checks_prs", "flag_unowned_prs",
-    "flag_unlanded_work", "flag_stranded_fixes", "fix_approved_but_red",
+    "flag_unlanded_work", "flag_stranded_fixes", "report_dead_fix_runs",
+    "fix_approved_but_red",
     "retry_dead_fix_runs", "redispatch_standing_verdicts", "recover_limit_deaths",
     "rerun_runner_lost_ci", "resync_desynced_heads", "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers", "review_dependabot_prs",
     "recover_crashed_reviews", "report_fleet_reviewer_outage",
