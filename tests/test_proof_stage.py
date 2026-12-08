@@ -973,3 +973,13 @@ def test_check_takes_the_sandbox(tmp_path, capsys):
     assert proof_stage.main(["check", "--card-file", str(card), "--card-repo",
                              "bureau-pipeline", "--sandbox", TRIAL]) == 1
     assert TRIAL in capsys.readouterr().out
+
+
+def test_sandbox_on_a_block_naming_no_repository_is_refused(tmp_path, monkeypatch):
+    runner = _Declarations()
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner,
+                                      text=_card(stage=[], cleanup=[]))
+    assert code == 1
+    assert runner.calls == []
+    assert outputs == {"sandbox": ""}
+    assert "names no repository" in handoff["why"]
