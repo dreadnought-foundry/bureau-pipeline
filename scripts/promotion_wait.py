@@ -19,6 +19,10 @@ So this module is two things, both pure — no Linear call, no I/O:
     when one of those five exits holds a card whose blockers are all
     terminal — the opener, the reasons, the once-only key and the text.
 
+A sixth reason came with DRE-9882: `observe-after`, said once when a card
+bound for Hand-work waits in Queued for its own `Observe after:` time. It is
+a declared wait for a time, never a refusal, so nothing clocks it.
+
 `SAYS_WHY` is every opener a Queued card's thread may carry as the sweep's
 answer for why it has not moved: this module's, the hold stamp, the agent
 blocker's marker, and the ten refusals that already post once. The PROOF card
@@ -51,10 +55,13 @@ HELD = "held"
 EPIC_NOT_ACTIVE = "epic-not-active"
 EPIC_GATE = "epic-gate"
 EPIC_CAP_QUEUED = "epic-cap-queued"
+#: The card's own `Observe after:` time has not come (DRE-9882): a declared
+#: wait for a time, which the first pass at or after it ends.
+OBSERVE_AFTER = "observe-after"
 
 #: Every reason the comment may name, in the order `promote_ready` meets them
 #: at the budget exit and after it.
-REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED)
+REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER)
 
 # `reconcile` owns these two, and importing it here would be a cycle — it
 # imports this module. `tests/test_promotion_wait.py` pins both to the
@@ -143,9 +150,11 @@ def budget_reason(labels, bodies, epic_admits: bool) -> str | None:
 
 def notice(reason: str, card: str, *, epic: str | None = None,
            epic_lane: str | None = None, active: int | None = None,
-           cap: int | None = None) -> str:
+           cap: int | None = None, at: str | None = None,
+           line: str | None = None) -> str:
     """The comment for `reason`: its first line the contract's, then what the
-    card waits on and what releases it, in plain words."""
+    card waits on and what releases it, in plain words. `at` and `line` are
+    `observe-after`'s: the time in PT and the card's line as written."""
     head = key(reason)
     label = f"`{hold.HOLD_LABEL}`"
     if reason == WIP_CAP:
@@ -175,6 +184,13 @@ def notice(reason: str, card: str, *, epic: str | None = None,
                  "log's epic-gate line names which.")
         releases = (f"whatever holds epic {epic} clearing. The epic gate then "
                     "releases its children on the next sweep.")
+    elif reason == OBSERVE_AFTER:
+        first = f"{card} is ready, and its card says it can first be done after {at}."
+        waits = (f"its own `Observe after:` line — {line} — which names {at}. "
+                 "Until then nobody could act on it, so it stays in Queued "
+                 "rather than standing in Hand-work.")
+        releases = (f"the time itself. The first sweep at or after {at} "
+                    "promotes it as usual.")
     else:  # EPIC_CAP_QUEUED — key() refused anything else above
         first = f"{card} waits on its epic {epic}, which the epic cap has queued in line."
         waits = (f"a place under the epic cap for epic {epic}, which waits its "

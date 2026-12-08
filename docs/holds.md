@@ -305,7 +305,8 @@ label, does not lift, even if the slug in its stamp has since joined the rail.
 ## Why a Queued card has not moved — `🧾 promotion-wait:`
 
 A Queued card whose blockers are all terminal can still be refused at five
-exits of `promote_ready` that used to only log. Each is now said on the card,
+exits of `promote_ready` that used to only log, and since DRE-9882 waits at a
+sixth for its own `Observe after:` time. Each is now said on the card,
 once per card per reason (DRE-8646). The first line is
 
     🧾 promotion-wait: <reason> — <card id> <plain sentence>
@@ -326,6 +327,14 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   epic on. No other lane is clocked.
 - `epic-gate` — the epic gate holds its epic (`epic_blockers_unmet`).
 - `epic-cap-queued` — the epic cap has queued its epic in line.
+- `observe-after` — a card bound for Hand-work (an OPERATOR or WORKBENCH
+  verdict, a PROOF included) whose own `Observe after:` line names a time that
+  has not come (DRE-9882). The comment names the line and the time in PT. The
+  first pass at or after that time promotes it. It is a declared wait, never
+  clocked: no `🚨 promotion-stalled:`, no idle-board line, and no
+  `🔬 proof-waiting` hold for the late list to read. A line that does not
+  parse, or a build merge time that cannot be read, never holds the card: it
+  is promoted as before, with the proof dispatcher's one plain comment.
 
 The once-only key is the pair `(card, reason)`: the comment's own head,
 `🧾 promotion-wait: <reason> —`, read back off the card's whole thread through

@@ -1205,6 +1205,25 @@ RELEASE_UNREAD_COMMENT = ("Proof not started — the time its Observe after line
                           "cannot be worked out, because the merge time of {cards} "
                           "cannot be read.")
 
+
+def malformed_told(line: str) -> tuple[str, str]:
+    """Condition 8's plain comment for a line that does not parse, as
+    `(first line, rest)` — `_tell_once`'s two halves. Exported so the sweep's
+    promotion posts the same comment, told once between the two (DRE-9882)."""
+    return (MALFORMED_COMMENT.format(line=line),
+            "The forms it may take:\n\n" + "\n".join(
+                f"- `{form}`" for form in proof_and_demo.OBSERVE_AFTER_FORMS)
+            + "\n\nThe proof is started on the first pass after "
+              "the line is fixed or removed.")
+
+
+def release_unread_told(cards: list) -> tuple[str, str]:
+    """Condition 8's plain comment for build cards whose merge time cannot be
+    read, as `(first line, rest)` — exported as `malformed_told` is."""
+    return (RELEASE_UNREAD_COMMENT.format(cards=", ".join(cards)),
+            "The proof is started on the first pass that reads "
+            "it, at or after the time its line names.")
+
 #: The fields the condition-7 lookup needs; `mergeCommit` is the merge's sha,
 #: and `mergedAt` the time condition 8 reads the release by (DRE-8439).
 PR_FIELDS = "number,url,headRefName,state,mergeCommit,mergedAt"
@@ -2931,11 +2950,7 @@ class _Pass:
         try:
             found = proof_and_demo.observe_after(issue.get("description") or "")
         except proof_and_demo.ObserveAfterMalformed as error:
-            self._tell_once(ident, voices, MALFORMED_COMMENT.format(line=error.line),
-                            "The forms it may take:\n\n" + "\n".join(
-                                f"- `{form}`" for form in proof_and_demo.OBSERVE_AFTER_FORMS)
-                            + "\n\nThe proof is started on the first pass after "
-                              "the line is fixed or removed.")
+            self._tell_once(ident, voices, *malformed_told(error.line))
             raise _condition(8, "observe after", f"its line does not parse — "
                                                  f"“{error.line}” — and the proof "
                                                  "is not started until it is fixed")
@@ -2964,9 +2979,7 @@ class _Pass:
                   if when is None or when.tzinfo is None]
         if unread:
             cards = ", ".join(unread)
-            self._tell_once(ident, voices, RELEASE_UNREAD_COMMENT.format(cards=cards),
-                            "The proof is started on the first pass that reads "
-                            "it, at or after the time its line names.")
+            self._tell_once(ident, voices, *release_unread_told(unread))
             raise _condition(8, "observe after", f"unread — the merge time of "
                                                  f"{cards} cannot be read, so "
                                                  f"“{found.line}” names no time yet")
