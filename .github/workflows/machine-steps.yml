@@ -28,14 +28,19 @@
 #
 # Vendor boundary (standards/vendor-boundaries.md):
 #   Q1 actor — a push to `main`, the hourly clock, or a person at Actions, in
-#      the calling repository. GitHub writes are made by `apply` alone, on one
-#      bureau App installation token minted for exactly the repositories the
-#      pending rows name (`repo_names`), and, for the `workflow` kind, on this
-#      run's own `github.token` (`GH_DISPATCH_TOKEN`, `actions: write`).
+#      the calling repository. GitHub writes are made by `apply` alone, each
+#      kind on its own bureau App token, minted as operator-agent.yml's
+#      `do` mints are and with the subset config/operator-do.json's `mint`
+#      names for it: `variable` with no subset (DRE-7230), `bot-pr` with
+#      contents and pull requests write, `script` and the closes' pull
+#      request reads with contents and pull requests read. Each is minted for
+#      its own kind's repositories alone, and the two write tokens only in a
+#      live run. The `workflow` kind uses this run's own `github.token`
+#      (`GH_DISPATCH_TOKEN`, `actions: write`).
 #   Q2 secrets — LINEAR_PLANNER_KEY falling back to LINEAR_API_KEY, and the
 #      read door's variables, on `List pending rows` and `Apply` only;
-#      BUREAU_APP_ID / BUREAU_APP_PRIVATE_KEY on the mint and on `Apply`, for
-#      its grant read. No AWS credential is in reach (checked first), and
+#      BUREAU_APP_ID / BUREAU_APP_PRIVATE_KEY on the three mints and on
+#      `Apply`, for its grant read. No AWS credential is in reach (checked first), and
 #      `id-token: write` is there only because the console's read and outcome
 #      doors answer a GitHub OIDC token.
 #   Q3 re-run — one run at a time (the stub's `machine-steps` concurrency
@@ -45,6 +50,24 @@
 #   Q4 command limits — one card read per card with a rows file per pass, the
 #      grant read for the pending repositories, and a live run's commands,
 #      each within config/operator-do.json's `max_ops` and `max_repos`.
+#      `apply --budget-minutes 210` starts a live file only when its worst
+#      case — `max_ops` commands of operator_do.COMMAND_SECONDS each, 200
+#      minutes, and its posts — ends inside the budget, and holds it for the
+#      next run otherwise; `timeout-minutes: 240` sits above the budget, so
+#      GitHub never stops the job inside a claimed plan.
+#   Q5 our own crash — a run that dies after a file's claim and before its
+#      receipt leaves that file claimed with no receipt, and nothing runs it
+#      again: the step may have half run, and running it twice is worse than
+#      asking. That is the one recovery a person makes — they read the run
+#      that claimed it and post the receipt on the pipeline's key, or open a
+#      new rows file for what is still owed. So the alarm cannot clear itself:
+#      every later run, the medic's retry included, applies every other file
+#      and then fails naming the stranded one (`machine-step: run failed —
+#      … claimed with no receipt`), and stays red until the person has acted.
+#      The medic diagnoses it and Red-Main Repair's budget ends in its
+#      CRITICAL console alert, which closes once a run is green again. A
+#      claim Linear does not take stops the run before any command runs, so
+#      that file stays pending and is retried whole; a dry run claims nothing.
 name: Machine Steps (reusable)
 
 on:
@@ -62,7 +85,9 @@ jobs:
     name: Apply the machine steps
     # The `close` job of operator-agent.yml: the short lane, no model.
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 30
+    # Above `apply`'s budget (Q4): 210 minutes for the plans, the rest for the
+    # checkouts, the reads and the closes.
+    timeout-minutes: 240
     # `actions: write` for the `workflow` kind's dispatch on this run's own
     # token. `id-token: write` because the console's read door, and the
     # outcome door that closes a `no-code` card, answer only a GitHub OIDC
@@ -116,11 +141,14 @@ jobs:
           echo "machine-step: event=$EVENT dry_run=$dry_run"
 
       # No GitHub credential here. Each card is read through the read door,
-      # held to the floor of this command's own start (DRE-9721). The two
-      # outputs are read off the file: `repos`, the JSON list of
-      # `owner/name`, and `repo_names`, the names alone, comma-joined, for the
-      # mint — written empty unless it is a plain list of names, as
-      # operator-agent.yml's `check` step writes `repo_name`.
+      # held to the floor of this command's own start (DRE-9721). The outputs
+      # are read off the file, each a plain comma-joined list of repository
+      # names for one mint's `repositories:`: `repo_names` every pending
+      # repository, for the read token, and `variable_repo_names` and
+      # `bot_pr_repo_names` those of each write kind alone. A list that is
+      # not plain names, a repository with no names, or a kind's list that is
+      # empty or reaches past `repo_names` fails the step loudly, before any
+      # mint, rather than let `Apply` run with no token after a claim.
       - name: List pending rows
         id: pending
         env:
@@ -131,29 +159,48 @@ jobs:
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
         run: |
           python3 .bureau-pipeline/scripts/machine_steps.py pending --out pending.json
-          python3 -I - pending.json >> "$GITHUB_OUTPUT" <<'PY'
+          python3 -I - pending.json > outputs.txt <<'PY'
           import json, re, sys
+          NAMES = re.compile(r"[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*")
+          OUTPUTS = {"variable": "variable_repo_names", "bot-pr": "bot_pr_repo_names"}
+
+          def refuse(why):
+              sys.exit("machine-step: pending refused — " + why + "; nothing minted")
+
           with open(sys.argv[1], encoding="utf-8") as fh:
               said = json.load(fh)
-          repos = said.get("repos")
-          if not (isinstance(repos, list) and all(
-                  isinstance(r, str) and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", r)
-                  for r in repos)):
-              repos = []
           names = said.get("repo_names")
-          if not (isinstance(names, str)
-                  and re.fullmatch(r"[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*", names)):
+          if names == "" and not said.get("repos"):
               names = ""
-          print("repos=" + json.dumps(repos))
-          print("repo_names=" + names)
+          elif not (isinstance(names, str) and NAMES.fullmatch(names)):
+              refuse("repo_names is not a plain list of repository names")
+          kinds = said.get("kind_repo_names", {})
+          if not isinstance(kinds, dict):
+              refuse("kind_repo_names is not a map")
+          out = {"repo_names": names}
+          out.update({name: "" for name in OUTPUTS.values()})
+          for kind, found in kinds.items():
+              if found == "" and kind not in (*OUTPUTS, "script"):
+                  continue
+              if not (isinstance(found, str) and NAMES.fullmatch(found)):
+                  refuse(f"the {kind} kind's repositories are not a plain list of names")
+              if not set(found.split(",")) <= set(names.split(",")):
+                  refuse(f"the {kind} kind's repositories reach past repo_names")
+              if kind in OUTPUTS:
+                  out[OUTPUTS[kind]] = found
+          for key, value in out.items():
+              print(f"{key}={value}")
           PY
+          cat outputs.txt >> "$GITHUB_OUTPUT"
 
-      # One installation token for exactly the repositories the pending rows
-      # name. `repositories:` takes names under `owner:`, never `owner/name`.
-      # No `permission-*` subset: the action declares no input for repository
-      # variables (DRE-7230), as operator-agent.yml's variable token is
-      # minted. Nothing pending, no mint.
-      - name: Mint the bureau App token
+      # One mint per kind, each with the subset config/operator-do.json's
+      # `mint` names for that kind, as operator-agent.yml's `do` mints are.
+      # `repositories:` takes names under `owner:`, never `owner/name`.
+      #
+      # The read token: contents and pull requests read, operator-agent.yml's
+      # `script` mint, for every pending repository — the `script` kind's
+      # commands and the closes' `gh pr view`. Nothing pending, no mint.
+      - name: Mint the read token
         id: app
         if: steps.pending.outputs.repo_names != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -162,15 +209,49 @@ jobs:
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
           owner: dreadnought-foundry
           repositories: ${{ steps.pending.outputs.repo_names }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      # The `variable` kind's token, for its own repositories, in a live run
+      # alone. No `permission-*` subset: the action declares no input for
+      # repository variables (DRE-7230), as operator-agent.yml's variable
+      # token is minted.
+      - name: Mint the variable token
+        id: variable_token
+        if: steps.mode.outputs.dry_run == 'false' && steps.pending.outputs.variable_repo_names != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: ${{ steps.pending.outputs.variable_repo_names }}
+
+      # The `bot-pr` kind's token: contents and pull requests write only
+      # (DRE-8928), for its own repositories, in a live run alone.
+      - name: Mint the bot-pr token
+        id: bot_pr_token
+        if: steps.mode.outputs.dry_run == 'false' && steps.pending.outputs.bot_pr_repo_names != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: ${{ steps.pending.outputs.bot_pr_repo_names }}
+          permission-contents: write
+          permission-pull-requests: write
 
       # The one step holding a write credential. `--dry-run` unless the
-      # decision is exactly `false`. Each command still gets only its kind's
-      # credential (`operator_do.command_env`). BUREAU_NOTICE_AUDIENCE empty
+      # decision is exactly `false`. While a plan runs, `GH_TOKEN` is its
+      # kind's own token (`machine_steps.KIND_TOKENS`), so each command holds
+      # only the scope its kind's mint asked for; a live file whose kind's
+      # token is not here is held, unclaimed. BUREAU_NOTICE_AUDIENCE empty
       # means pipeline_notice.DEFAULT_AUDIENCE, as in the `close` job.
       - name: Apply
         env:
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN_VARIABLE: ${{ steps.variable_token.outputs.token }}
+          GH_TOKEN_BOT_PR: ${{ steps.bot_pr_token.outputs.token }}
           GH_DISPATCH_TOKEN: ${{ github.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -181,6 +262,6 @@ jobs:
           BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
           BUREAU_NOTICE_AUDIENCE: ${{ vars.BUREAU_NOTICE_AUDIENCE }}
         run: |
-          args=(--pending pending.json)
+          args=(--pending pending.json --budget-minutes 210)
           if [ "$DRY_RUN" != "false" ]; then args+=(--dry-run); fi
           python3 .bureau-pipeline/scripts/machine_steps.py apply "${args[@]}"

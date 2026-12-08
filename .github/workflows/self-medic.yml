@@ -115,7 +115,10 @@
 # `machine_steps.py apply` posts a claim before a file's first command and a
 # receipt after it: a retried run reads the receipt (`already applied`) or the
 # standing claim (`claimed, no receipt`) and runs none of that file again, and
-# a dry run writes nothing at all.
+# a dry run writes nothing at all. A retry never clears a standing claim's
+# alarm: a run that finds one applies every other file and then fails naming
+# it (`machine-step: run failed — … claimed with no receipt`), so the retry is
+# red too and the diagnosis goes ahead, until a person posts the receipt.
 name: Pipeline Medic
 
 on:

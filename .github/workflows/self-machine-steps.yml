@@ -10,11 +10,12 @@ name: Machine Steps
 on:
   push:
     branches: [main]
-  # Hourly, off the top of the hour. Even with no merge, a pending rows file
-  # is dry-run on every pass until the switch is on, which is what gives the
-  # sweep runs to count.
+  # Hourly, off the top of the hour, at a minute no other workflow here
+  # holds (standards/engineering.md: crons stay apart). Even with no merge,
+  # a pending rows file is dry-run on every pass until the switch is on,
+  # which is what gives the sweep runs to count.
   schedule:
-    - cron: "41 * * * *"
+    - cron: "47 * * * *"
   workflow_dispatch:
 
 # One run at a time, queued and never canceled, as operator-agent.yml's

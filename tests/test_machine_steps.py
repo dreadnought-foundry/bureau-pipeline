@@ -1359,7 +1359,8 @@ def test_a_file_whose_worst_case_fits_the_budget_runs(world):
     code, _data = _pending(root)
     assert code == 0
     worst = 2 * operator_do.COMMAND_SECONDS + machine_steps.POST_SECONDS
-    assert _apply_budget(root, -(-worst // 60)) == 0
+    # A minute's room for the time the test itself takes.
+    assert _apply_budget(root, -(-worst // 60) + 1) == 0
     assert len(shell.ran) == 2
 
 
@@ -1495,7 +1496,9 @@ SECOND_AT = "2026-12-01T10:01:00-08:00"
 
 
 @pytest.fixture
-def checkout(tmp_path):
+def checkout(tmp_path, monkeypatch):
+    for name, value in TOKENS.items():
+        monkeypatch.setenv(name, value)
     """A repository of two commits a minute apart: the first adds a rows
     file, the second changes another file. Real `git`; Linear, the commands
     and the grants stubbed."""
