@@ -516,6 +516,40 @@ def renewed_mid_review(a1_rotation: str, a1_turns: str,
     return any(rotated[i] and (turns[i] > 1 or turns[1 - i] > 1) for i in (0, 1))
 
 
+def attempt_clause(label: str, outcome_word: str, turns: str,
+                   evidence: str, rotation: str) -> str:
+    """One attempt, described as what it did — "" for an attempt that never ran.
+
+    DRE-9865. The comment and the red line both print this for a review in
+    the renewed-mid-review class, so they count the attempts the same way. A
+    verdict the evidence gate held is a held verdict, never a crash, and an
+    attempt states its turns whenever its gate wrote a number. Every input is
+    a gate's step output and every word out is fixed here: `turns` is used
+    only when it is digits.
+    """
+    if not outcome_word:
+        return ""
+    turns = (turns or "").strip()
+    n = int(turns) if turns.isdigit() else None
+    after = f" after {n} turns" if n is not None else ""
+    rotated = (rotation or "").strip() == _ROTATION_WORD
+    if outcome_word == "ok":
+        did = ("wrote a verdict the evidence gate held" if evidence == "defective"
+               else "wrote a verdict")
+        return f"{label} {did}" + (f", after {n} turns" if n is not None else "")
+    if outcome_word == "crash":
+        if rotated and n is not None and n <= 1:
+            return f"{label} was refused on its first call by the revoked sign-in"
+        if rotated:
+            return f"{label} was cut off{after} when its sign-in was revoked"
+        return f"{label} stopped{after}"
+    if outcome_word == "completed_no_verdict":
+        return f"{label} finished{after} and wrote no verdict"
+    if outcome_word == "turn_exhaustion":
+        return f"{label} ran out of turns{after}"
+    return f"{label} left no execution record"
+
+
 def write_step_outputs(
     path: str, execution: dict | None, real: bool, verdict_path: str = "",
     record=None,
@@ -582,11 +616,19 @@ def _load_record(path: str):
 #: <a2 rotation> <a2 turns>` exits 0 for a run in the class, 1 otherwise.
 RENEWED_FLAG = "--renewed-mid-review"
 
+#: `check_critic_result.py --attempt-clause <label> <outcome> <turns>
+#: <evidence> <rotation>` prints `attempt_clause`, with no newline.
+CLAUSE_FLAG = "--attempt-clause"
+
 
 def main(argv: list[str]) -> int:
     if argv[:1] == [RENEWED_FLAG]:
         values = (list(argv[1:]) + ["", "", "", ""])[:4]
         return 0 if renewed_mid_review(*values) else 1
+    if argv[:1] == [CLAUSE_FLAG]:
+        values = (list(argv[1:]) + [""] * 5)[:5]
+        sys.stdout.write(attempt_clause(*values))
+        return 0
     args, output_path = [], None
     rest = list(argv)
     while rest:

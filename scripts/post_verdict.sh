@@ -438,40 +438,11 @@ elif [ "${A1_OUTCOME:-}" = "crash" ] || [ "${A2_OUTCOME:-}" = "crash" ]; then
        "${A1_ROTATION:-}" "${A1_TURNS:-}" "${A2_ROTATION:-}" "${A2_TURNS:-}"; then
     RENEWED=true
   fi
-  # One attempt, described as what it did: label, outcome, turns, the
-  # evidence gate's word, the gate's rotation word.
+  # One attempt, described as what it did (check_critic_result.attempt_clause,
+  # which the red line prints too).
   _did() {
     [ -n "$2" ] || return 0
-    case "$3" in ''|*[!0-9]*) _n="" ;; *) _n=$((10#$3)) ;; esac
-    case "$2" in
-      ok)
-        if [ "$4" = "defective" ]; then
-          printf '%s wrote a verdict the evidence gate held' "$1"
-        else
-          printf '%s wrote a verdict' "$1"
-        fi
-        [ -z "$_n" ] || printf ', after %s turns' "$_n" ;;
-      crash)
-        if [ "$5" = "true" ] && [ -n "$_n" ] && [ "$_n" -le 1 ]; then
-          printf '%s was refused on its first call by the revoked sign-in' "$1"
-        elif [ "$5" = "true" ]; then
-          printf '%s was cut off' "$1"
-          [ -z "$_n" ] || printf ' after %s turns' "$_n"
-          printf ' when its sign-in was revoked'
-        else
-          printf '%s stopped' "$1"
-          [ -z "$_n" ] || printf ' after %s turns' "$_n"
-        fi ;;
-      completed_no_verdict)
-        printf '%s finished' "$1"
-        [ -z "$_n" ] || printf ' after %s turns' "$_n"
-        printf ' and wrote no verdict' ;;
-      turn_exhaustion)
-        printf '%s ran out of turns' "$1"
-        [ -z "$_n" ] || printf ' after %s turns' "$_n" ;;
-      *)
-        printf '%s left no execution record' "$1" ;;
-    esac
+    python3 "$PIPELINE_DIR"/scripts/check_critic_result.py --attempt-clause "$@" || true
   }
   if [ -n "$RENEWED" ]; then WALL=renewed; fi
   case "$WALL" in

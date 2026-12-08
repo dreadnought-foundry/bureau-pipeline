@@ -3266,41 +3266,10 @@ jobs:
                  "${A1_ROTATION:-}" "${A1_TURNS:-}" "${A2_ROTATION:-}" "${A2_TURNS:-}" 2>/dev/null; then
               WALL=renewed
             fi
-            # One attempt, described as what it did: number, outcome, turns,
-            # the evidence gate's word, the gate's rotation word. The same
-            # clauses the comment's branch 9 writes.
+            # One attempt, described as what it did: the comment's own clause
+            # (check_critic_result.attempt_clause).
             did() {
-              [ -n "$2" ] || return 0
-              case "$3" in ''|*[!0-9]*) N="" ;; *) N=$((10#$3)) ;; esac
-              case "$2" in
-                ok)
-                  if [ "$4" = "defective" ]; then
-                    printf 'attempt %s wrote a verdict the evidence gate held' "$1"
-                  else
-                    printf 'attempt %s wrote a verdict' "$1"
-                  fi
-                  [ -z "$N" ] || printf ', after %s turns' "$N" ;;
-                crash)
-                  if [ "$5" = "true" ] && [ -n "$N" ] && [ "$N" -le 1 ]; then
-                    printf 'attempt %s was refused on its first call by the revoked sign-in' "$1"
-                  elif [ "$5" = "true" ]; then
-                    printf 'attempt %s was cut off' "$1"
-                    [ -z "$N" ] || printf ' after %s turns' "$N"
-                    printf ' when its sign-in was revoked'
-                  else
-                    printf 'attempt %s stopped' "$1"
-                    [ -z "$N" ] || printf ' after %s turns' "$N"
-                  fi ;;
-                completed_no_verdict)
-                  printf 'attempt %s finished' "$1"
-                  [ -z "$N" ] || printf ' after %s turns' "$N"
-                  printf ' and wrote no verdict' ;;
-                turn_exhaustion)
-                  printf 'attempt %s ran out of turns' "$1"
-                  [ -z "$N" ] || printf ' after %s turns' "$N" ;;
-                *)
-                  printf 'attempt %s left no execution record' "$1" ;;
-              esac
+              python3 "${PIPELINE_DIR:-}"/scripts/check_critic_result.py --attempt-clause "attempt $1" "${@:2}" 2>/dev/null || true
             }
             case "$WALL" in
               renewed)
