@@ -109,11 +109,18 @@
 # files, the filer searches for every copy's identity line before filing, the
 # scan reads its record lines back before writing one, and the post's
 # once-a-week check stops a second list for the same week.
+#
+# Machine Steps (DRE-9722) applies merged rows files after every merge and
+# once an hour, watched on the same terms. Retrying it is safe because
+# `machine_steps.py apply` posts a claim before a file's first command and a
+# receipt after it: a retried run reads the receipt (`already applied`) or the
+# standing claim (`claimed, no receipt`) and runs none of that file again, and
+# a dry run writes nothing at all.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Operator Agent, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Operator Agent, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps]
     types: [completed]
 
 permissions:

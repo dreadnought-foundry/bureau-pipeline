@@ -98,7 +98,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dreadnought-foundry/bureau-pipeline
-          ref: ${{ inputs.pipeline_ref }}
+          ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
           persist-credentials: false
 
