@@ -290,6 +290,9 @@ UNKNOWN_TITLE = "Nightly watcher cannot read a repo's CI"
 #: sweep. Compared without regard to case, as GitHub names repositories.
 SWEEP_CALLEE = "dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml"
 
+#: Hours to minutes, for the sweep's ages — a unit, not the threshold.
+MINUTES_PER_HOUR = 60.0
+
 #: The setting a silent sweep is judged against: `silent_after_minutes`.
 SWEEP_WATCH = (Path(__file__).resolve().parent.parent
                / "config" / "sweep-watch.json")
@@ -806,7 +809,7 @@ def _read_sweep(api, repo: str, branch: str, workflow: dict, path: str,
         return Reading(subject, UNKNOWN, _unanswered_sweep(
             subject, "its newest run carried no readable creation time"))
     event = str(record.get("event") or "an unnamed event")
-    state = SILENT if age * 60.0 > limit else SWEPT
+    state = SILENT if age * MINUTES_PER_HOUR > limit else SWEPT
     return Reading(subject, state,
                    _sweep_sentence(subject, state, age, event, limit, state_note))
 
@@ -826,19 +829,19 @@ def _sweep_first_run(api, repo: str, branch: str, path: str, subject: str,
         return Reading(subject, UNKNOWN, _unanswered_sweep(
             subject, f"it has no run yet and no dated commit for `{path}` "
                      f"came back"))
-    state = SILENT if changed * 60.0 > limit else SWEEP_WAITING
+    state = SILENT if changed * MINUTES_PER_HOUR > limit else SWEEP_WAITING
     return Reading(subject, state, _sweep_sentence(
         subject, state, changed, None, limit, state_note))
 
 
 def _minutes(value: float) -> str:
-    """`silent_after_minutes` as written: `60`, not `60.0`."""
+    """`silent_after_minutes` as written: a whole number without `.0`."""
     return f"{value:g}"
 
 
 def _sweep_age(hours: float) -> str:
     """'104 minutes' under two hours, then the one formatter's hours/days."""
-    minutes = round(hours * 60.0)
+    minutes = round(hours * MINUTES_PER_HOUR)
     if minutes < 120:
         return f"{minutes} minute" + ("" if minutes == 1 else "s")
     return elapsed(hours)
