@@ -67,3 +67,62 @@ Nothing the census cannot read is counted as zero, and nothing is dropped.
 - **The run limit**: each repo's run list asks for at most 1,000 runs (`planning_census.RUN_LIMIT`). A list that reaches it is named on stderr, since runs past it are not in the line. Use a shorter window there.
 
 **One organization per token.** `gh` runs on whatever token it holds. A token that reaches one organization reports every repo in the others as `unresolved`, including every child in those repos and every `Agent Plan` run there. The pipeline's `GH_READ_TOKEN` reaches the repos the App's installation covers in the caller's organization, and none in another. A repo the token's installation does not cover for Actions, for example `agent-bureau` from this repo's run, is `unresolved` the same way. The stderr lines name each one.
+
+## `--by-arm`: the planner sweep's arms
+
+Epic DRE-9622 asks whether the planner should move to Claude Fable 5.2. During the sweep's window each epic is planned on one arm, chosen by a fixed coin (`scripts/planner_sweep.py`, DRE-9856): `held` plans as today, and each level arm plans on the declared model at that effort level. `count --by-arm` reads the plans each arm wrote (DRE-9858):
+
+```
+GH_TOKEN=$GH_READ_TOKEN LINEAR_API_KEY=… \
+  python3 scripts/planning_census.py count --since 2026-12-08T08:00:00Z --until 2027-01-08T08:00:00Z --by-arm
+```
+
+It prints the summary line first, exactly as `count` prints it without the flag, request counts included. Then it prints one line per arm that has a planned epic, in the order `held`, `low`, `medium`, `high`, `xhigh`, `max`, then `unswept`. Each line opens with `planning_census.ARM_TAG`:
+
+```
+<ARM_TAG> arm=<arm> sweep_model=<id or none> level=<level or none> · epics planned <n> · off model <n> · walks <walks, or none> · ladder <comma list or none> · first critic rounds <n> send-backs <n> rate <r> · second critic rounds <n> send-backs <n> rate <r> · costed epics <n> · uncosted epics <n> · planner input tokens per planned epic <n> · planner output tokens per planned epic <n> · planner cost per planned epic $<d.dd> · critics cost per planned epic $<d.dd> · planning cost per planned epic $<d.dd>
+```
+
+**The flag adds one Linear request and no `gh` call.** Every figure comes from Linear, through `planning_census.read_comments`: the critic rounds, cycle lines and planner receipts the summary already read, plus one more comment read for the cost receipts. That read is filtered on the receipt's opener (`planning_census.COST_OPENER`, which `scripts/planner_cost.py` posts, DRE-9857), so the request count does not grow with the number of epics. Without `gh`, an arm line reads every repo in the fleet the same way. As everywhere in the census, only a comment written by the key's own Linear user counts.
+
+### How an epic gets its arm
+
+The planner's model receipt on each planned epic carries the selection note, and while the sweep's window is open that note ends with the sweep's line, which opens `planner_sweep.TAG` and reads `epic=<DRE-N> arm=<arm> sweep_model=<declared model id> model=<model id chosen> level=<level or none> walk=<the planner walk, rungs joined by commas> window=open`.
+
+- **On an arm.** All of the epic's in-window receipts carrying that line name one arm.
+- **`unswept`.** None of its receipts carries the line. It has its own line, last.
+- **`mixed`.** Its lines name two arms. It is counted in no line, and is named on stderr, one line each, opening `planning_census.MIXED_TAG`: `epic=<DRE-N> arms=<its arms in the order held, low, medium, high, xhigh, max, joined by commas>`.
+
+### Where each field is read from
+
+| Field | Read from |
+|---|---|
+| `sweep_model`, `level` | The sweep lines on the arm's epics, each distinct value once. `none` on the `unswept` line. |
+| `epics planned` | The planned epics on the arm, the same cycle lines the summary counts. |
+| `off model` | Defined below. |
+| `walks` | Each distinct `walk=` value on the arm's sweep lines, once, the walks joined by ` \| `. |
+| `ladder` | The model the ladder itself chose on each receipt: the chosen model on a `held` receipt, the one after `the ladder's own choice was` on any other. On `unswept`, the receipt's own model. |
+| critic rounds | `plan_critic.STAGE_PRE` and `plan_critic.STAGE_POST` rounds, read as the summary reads them, split by the epic each marker is on. |
+| `costed epics`, `uncosted epics` | The epic's in-window cost receipts. |
+| tokens and costs | `planner_input_tokens`, `planner_output_tokens`, `planner_cost_usd` and `critics_cost_usd` on the costed epics' in-window cost receipts, summed per epic, then divided by `costed epics`. Planning cost is planner plus critics. |
+
+**Off model.** Each arm has one expected model. On a level arm it is the receipt's `sweep_model`. On `held` it is the first rung of the receipt's `walk`, the model today's planner is meant to run on, never `sweep_model`: every `held` receipt names the declared model as `sweep_model` without running it. An epic is off model when any one of three readings names another model:
+
+1. the `model=` of one of its in-window sweep lines;
+2. `planner_models` on one of its in-window cost receipts, which counts a same-job capacity retry, since the retry posts no sweep line of its own;
+3. `planner_answered` on one of those cost receipts, where `unknown` counts as another model. This counts a fall inside one step: the CLI's own `--fallback-model` can move a step mid-step, and that step's sweep line and `planner_models` still name the model it was given. Such a step runs Claude Opus 5.5 at the arm's level, not at its held `high`, so it is counted on neither model's plans.
+
+An epic whose receipts name two walks is off model too. Each off-model epic is named on stderr, one line each, opening `planning_census.OFF_MODEL_TAG`: `epic=<DRE-N> arm=<arm> expected=<model id> got=<every other model the three readings name, once each>`. `got` reads `none` when only the two walks put it there.
+
+**`uncosted`.** An epic with no cost receipt in the window, or one carrying `unread=` above 0, or one whose numbers cannot be read, is `uncosted`. It is left out of every cost and token figure and never counted at zero. With no costed epic on an arm, the token figures read `none` and the dollar figures `$?`, the way the summary line prints them. Rates read `none` when there is nothing to divide.
+
+### The window's two edges
+
+The planner's selection reads only today's date, so every plan-route and review-route run inside the sweep's window gets its epic's arm, whatever day the epic's planning cycle opened. Two kinds of epic straddle an edge. Both are expected.
+
+- **At `from`.** An epic whose planning cycle opened before `from`, and that is still being revised when the window opens, gets its arm on its in-window review-route runs. On a Fable arm those revisions run on Claude Fable 5.2. It has no cycle line in the census window, so it is a planned epic of no arm and is in no arm line. Its spend is still shown. Every card that is not a planned epic of the window but carries an in-window cost receipt whose `planner_models` names the declared sweep model is named on stderr, one line per card, opening `planning_census.EDGE_TAG`: `epic=<DRE-N> receipts=<n> planner_models=<comma list> planner_cost_usd=<d.dddd> critics_cost_usd=<d.dddd>`, summed over its in-window cost receipts. The declared model is read from `config/planner-sweep.json` with `planner_sweep.load`, in the same checkout as the census. With no valid declaration, no edge line is printed, and a declaration that fails its checks is named on stderr. These are at most the epics in review on the day the window opens. The line reads the cost receipts `--by-arm` already reads, so it adds no Linear request.
+- **At `until`.** An epic whose planning cycle opened inside the window, and that is still being revised after `until`, has its later runs on the ladder, as today. The census counts it on its arm from its in-window receipts and its in-window cost alone, because the census window ends at `until`. Its later runs are not read, so a later receipt naming Claude Opus 5.5 does not put it off model. The coin spreads such epics across the arms like any other, so this trims the cost per epic on every arm and does not favor one.
+
+Make the census window the sweep's window, read in UTC: the sweep's dates are inclusive days in America/Los_Angeles, so `--since` is midnight Pacific on `from` and `--until` is midnight Pacific on the day after `until`.
+
+The four lines are declared in `config/proof-reach.json` against their constants, so the PROOF may quote them.

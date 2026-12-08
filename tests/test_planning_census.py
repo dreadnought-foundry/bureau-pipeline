@@ -871,8 +871,9 @@ def _swept_epics(n: int) -> list[dict]:
     for i in range(n):
         epic = f"DRE-{40000 + i}"
         out += [_cycle(epic), _sweep(epic, "held" if i % 2 else "medium", OPUS if i % 2 else FABLE),
-                _cost(epic, models=OPUS if i % 2 else FABLE, answered=OPUS if i % 2 else FABLE, planner=1.0),
-                _cost(f"DRE-{50000 + i}", models=FABLE, answered=FABLE, planner=1.0)]
+                _cost(epic, models=OPUS if i % 2 else FABLE, answered=OPUS if i % 2 else FABLE, planner=1.0)]
+        if i % 3 == 0:
+            out.append(_cost(f"DRE-{50000 + i}", models=FABLE, answered=FABLE, planner=1.0))
     return out
 
 
@@ -881,7 +882,9 @@ def test_by_arm_linear_requests_do_not_grow_with_the_epics(gh_stub, declared, mo
     for n in (3, 60):
         stub = _linear(monkeypatch, _swept_epics(n), [])
         _, lines, err = _by_arm(capsys)
-        assert len(_tagged(err, planning_census.EDGE_TAG)) == n
+        # Every read stays on one page (`PAGE_SIZE`) at both sizes, as in B, so a count that grew would be a read
+        # made per epic.
+        assert len(_tagged(err, planning_census.EDGE_TAG)) == len(range(0, n, 3))
         assert sum(int(line.split(" · epics planned ")[1].split(" ")[0]) for line in lines[1:]) == n
         counts[n] = len(stub.calls)
     assert counts[3] == counts[60]
