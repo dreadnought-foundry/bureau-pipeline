@@ -179,6 +179,23 @@ WAITING_NODE = """
 # `history(last: n)` the n OLDEST, ascending (DRE-5034,
 # tests/fixtures/dre-5034-history-2026-09-29.json). The first approval is the
 # one wanted, so the oldest end is the one read.
+#
+# The ASKED epic is read through another window since DRE-9557: its newest
+# `EPIC_HISTORY` lane MOVES, off the read door (`read_epic`), which serves
+# the newest end only. `_line_with` ranks it against the waiting epics read
+# here, so the two windows meet in one `_order_key`. They are the same
+# history — the epic's whole — for any epic with no more than 250 history
+# entries, since a move is an entry and the door's 250 moves then hold every
+# one; this is every epic the line has held so far, DRE-3624 being the
+# longest on record at past fifty entries. Past 250 entries each window can
+# miss an approval, at opposite ends: a waiting epic re-planned after its
+# oldest 250 entries keeps its first approval here, and the asked epic
+# approved before its newest 250 moves with no re-plan inside them takes the
+# oldest In Progress entry among them. Each says so: `fleet_state` reads a
+# waiting epic's window whole, and `read_epic` prints a line when the door
+# says the epic made more moves than it served. The whole-team page stays on
+# Linear (DRE-7162 owns its filter), and moving it onto the newest end would
+# re-rank every waiting epic, which is not this card's change.
 
 IN_MOTION_QUERY = """query($after: String) {
            issues(first: %d, after: $after, filter: {
@@ -211,9 +228,6 @@ LABELED_QUERY = """query($after: String) {
 #: answer it takes, the children read's own bound for all three reads.
 EPIC_HISTORY = 250
 EPIC_MAX_AGE = bureau_read.CHILDREN_MAX_AGE
-#: The reason a lane history the door served short is named and read again
-#: through its Linear copy.
-HISTORY_INCOMPLETE = "history-incomplete"
 
 _FELL_BACK = (
     "(approval time: no In Progress entry among the 250 oldest history "
@@ -741,53 +755,37 @@ def read_epic(identifier: str) -> dict:
     its children (`door_reads.children`, at repo scope, archived children
     left out as Linear's `children { … }` leaves them).
 
-    The approval is the OLDEST entry into In Progress after the newest into
-    Planning, so a door history that says it holds fewer moves than the epic
-    made (`hasNextPage`) is short of the oldest end: it is named
-    `history-incomplete` and read through `door_reads.linear_lane_history`.
-    A `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear is not
-    asked; an epic neither the door nor Linear answers raises `LinearError`."""
+    The approval is read off the NEWEST end: `_approval_entry` anchors on the
+    newest entry into Planning. A door answer that says the epic made more
+    moves than it served (`hasNextPage`) is kept as it is and said on stderr —
+    never read again through the copy, whose `history(first: n)` is the n
+    newest history ENTRIES, every field change among them, so the moves it
+    holds are a subset of the door's newest n moves and can only reach less
+    far back. A `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear
+    is not asked; an epic neither the door nor Linear answers raises
+    `LinearError`."""
     found = door_reads.cards([identifier], max_age=EPIC_MAX_AGE, comments=1)
     if not found:
         raise linear_ops.LinearError(f"Linear returned no issue for {identifier}")
     epic = found[0]
-    (moves,) = _whole_lane_history(identifier)
+    # Exactly one node: the door's answer is refused unless it holds one per
+    # identifier asked, and the copy raises rather than return fewer.
+    (moves,) = door_reads.lane_history([identifier], max_age=EPIC_MAX_AGE,
+                                       first=EPIC_HISTORY, scope="repo")
     children = door_reads.children(identifier, max_age=EPIC_MAX_AGE, scope="repo",
                                    include_archived=False)
     history = ((moves or {}).get("history") or {}).get("nodes") or []
+    if (((moves or {}).get("history") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        print(f"epic-cap: {identifier} made more lane moves than the {len(history)} read — "
+              f"its approval time is read off those {len(history)}, the newest",
+              file=sys.stderr)
     return {
-        **{key: epic.get(key) for key in ("identifier", "title", "priority", "createdAt",
-                                          "state")},
+        **{key: epic.get(key) for key in ("title", "priority", "createdAt", "state")},
         "identifier": epic.get("identifier") or identifier,
         "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
                               for m in reversed(history)]},
         "children": {"nodes": [{"state": child.get("state")} for child in children]},
     }
-
-
-def _whole_lane_history(identifier: str) -> list[dict]:
-    """The epic's lane-history node off the door; when the door's says it
-    holds fewer moves than the epic made, the read is named
-    `history-incomplete` and the copy is read instead. In `off` and `shadow`,
-    or on a door answer the client already fell back from, the node is the
-    copy's, and it is never read twice."""
-    served = bureau_read.served()
-    nodes = door_reads.lane_history([identifier], max_age=EPIC_MAX_AGE, first=EPIC_HISTORY,
-                                    scope="repo")
-    from_door = bureau_read.served() > served
-    if from_door and _short(nodes):
-        bureau_read.note_fallback("lane-history", HISTORY_INCOMPLETE)
-        nodes = door_reads.linear_lane_history([identifier], first=EPIC_HISTORY)
-    if _short(nodes):
-        print(f"epic-cap: {identifier}'s history holds more than {EPIC_HISTORY} entries — "
-              f"its approval time is read off the newest {EPIC_HISTORY}", file=sys.stderr)
-    return nodes
-
-
-def _short(nodes: list[dict]) -> bool:
-    """Does the lane-history node say the card made more moves than it holds?"""
-    history = (nodes[0] if nodes else {}).get("history") or {}
-    return bool((history.get("pageInfo") or {}).get("hasNextPage"))
 
 
 # --------------------------------------------------------------------------- #
