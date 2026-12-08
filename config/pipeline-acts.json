@@ -3268,6 +3268,14 @@
       "why": "It is already machine-readable, in its own single-definition grammar, and it describes a MODEL's answer rather than something the pipeline decided — the same reading the Plan heartbeat and the classifier heartbeat above carry. Its body is composed by scripts/planner_capacity.py, never in YAML, and it carries no `model-error:` marker and not the DRE-3824 `planner agent starting` needle."
     },
     {
+      "file": ".github/workflows/plan.yml",
+      "anchor": "linear_ops.py comment \"$CARD\" \"$LINE\"",
+      "step": "Planner-cost receipt — what planning cost, on the card",
+      "kind": "not-an-act",
+      "means": "What one plan run spent on planning — the planner's tokens and dollars, the plan critics' dollars, the models the planner steps were given and the models that answered, and how many model steps ran but could not be read — posted alone on the card so the planning census can read cost per planned epic off Linear (DRE-9857).",
+      "why": "A cost receipt is a fact about the run's model calls, not something the pipeline did on its own — the same reading the 🧠 model-attempt and review-turns rows above carry. Nothing was refused, recovered or held and no work moved, so a trailer would announce a recovery that has not happened and name a next actor nobody chose. It is already machine-readable in its own single-definition grammar, `planner-cost:`, composed by scripts/planner_cost.py (`OPENER`, `receipt`), never in YAML, and a second grammar in the same comment would give the census two keys to disagree over."
+    },
+    {
       "file": "scripts/stream_watchdog.py",
       "anchor": "_linear_ops().cmd_comment(args.card, body)",
       "kind": "not-an-act",
