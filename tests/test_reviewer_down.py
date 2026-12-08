@@ -190,6 +190,78 @@ class TestOutcomesFromPullRequest(unittest.TestCase):
         self.assertEqual(rd.outcomes_from_pr(pr, "bureau-pipeline"), [])
 
 
+class TestARenewedTokenIsNotAnOutage(unittest.TestCase):
+    """DRE-9865: a review cut off because its Claude token was renewed under
+    it is neither a could-not-run nor a verdict, so the alert does not count
+    it. Every other could-not-run notice counts exactly as before.
+
+    The comments are composed by the REAL gate and the REAL post_verdict.sh,
+    through tests/test_critic_wall_notice.py's harness, so what is counted
+    here is what a sweep would read off the pull request."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import test_critic_wall_notice as wall
+
+        cls.wall = wall
+        expired_401 = json.loads(
+            (ROOT / "tests" / "fixtures" / "critic-crash-401-2026-08-20.json").read_text())
+        # A 401 that death_cause reads `revoked` but that does not say the
+        # token was revoked, after real work: not a renewal.
+        refused_401 = dict(wall.DELTASOLV_ATTEMPT_2,
+                           result="API Error: 401 authentication_error: invalid x-api-key")
+        cls.renewed = wall.notice_from_gates(*wall._deltasolv_gates())
+        cls.counted = {
+            "a 401 that has expired": wall.notice(expired_401),
+            "a 401 after real work that does not say revoked": wall.notice(refused_401),
+            "a revoked death at one turn": wall.notice(wall.REVOKED),
+            "a usage limit": wall.notice(wall.CAPPED),
+            "a rate limit": wall.notice(wall.RATE_LIMITED),
+            "a crash with no record": wall.notice(None),
+        }
+
+    def _outcomes(self, body):
+        pr = {"number": 57, "comments": [{
+            "body": body, "createdAt": "2026-12-08T06:05:00Z",
+            "url": "https://example.invalid/c9"}]}
+        return rd.outcomes_from_pr(pr, "deltasolv")
+
+    def test_the_renewed_mid_review_comment_yields_no_outcome(self):
+        self.assertIn(rd.RENEWED_MID_REVIEW_LINE, self.renewed.splitlines())
+        self.assertIn(medic_classify.CRITIC_NEUTRAL_MARKER,
+                      self.renewed.splitlines()[0])
+        self.assertEqual(self._outcomes(self.renewed), [])
+
+    def test_every_other_could_not_run_counts_once_as_today(self):
+        for name, body in self.counted.items():
+            with self.subTest(case=name):
+                self.assertNotIn(rd.RENEWED_MID_REVIEW_LINE, body)
+                (one,) = self._outcomes(body)
+                self.assertEqual(one.kind, rd.COULD_NOT_RUN)
+
+    def test_a_quoted_class_line_in_prose_does_not_exclude(self):
+        first = self.wall.NEUTRAL_LINE
+        for body in (
+            f"{first}\n\nThe notice said {rd.RENEWED_MID_REVIEW_LINE} earlier.",
+            f"{first}\n\n> {rd.RENEWED_MID_REVIEW_LINE}",
+            f"{first} {rd.RENEWED_MID_REVIEW_LINE}",
+        ):
+            with self.subTest(body=body):
+                (one,) = self._outcomes(body)
+                self.assertEqual(one.kind, rd.COULD_NOT_RUN)
+
+    def test_the_class_line_without_the_neutral_marker_is_no_outcome_either(self):
+        self.assertEqual(self._outcomes(f"hello\n{rd.RENEWED_MID_REVIEW_LINE}"), [])
+
+    def test_the_class_line_is_not_the_medics_rerun_mark(self):
+        import credential_rotation
+
+        self.assertFalse(rd.RENEWED_MID_REVIEW_LINE.startswith(
+            credential_rotation.LOG_MARK))
+        self.assertFalse(credential_rotation.in_log(rd.RENEWED_MID_REVIEW_LINE))
+
+
 class TestWitnessGenericShape(unittest.TestCase):
     """The medic's generic infra-crash note — a fleet-wide 429 is still seen."""
 

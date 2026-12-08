@@ -18,12 +18,22 @@
 # This file only gathers GitHub's records and acts on the verdict; the
 # decision, the thresholds and where they came from live in
 # scripts/nightly_watch.py, unit-tested in tests/test_nightly_watch.py. It
-# raises its alarm as ONE console alert per condition per owner (DRE-7456),
+# raises its nightly alarm as ONE console alert per condition per owner
+# (DRE-7456) — the sweep's is per repository, below —
 # through scripts/pipeline_notice.py: `nightly_watch:<owner>:did_not_run` for a
 # nightly that did not run and `nightly_watch:<owner>:cannot_read` for a repo
 # it could not read, both at WARN, each resolved by the hour that finds its
 # condition gone. When the console's door cannot take a raise, the client
 # files the deduplicated Linear card this file filed before, exactly.
+#
+# A REPO WHOSE SWEEP STOPS (DRE-9866): the same read of every workflow file
+# finds each roster repo's sweep — a scheduled workflow whose job calls
+# bureau-pipeline's reusable reconcile.yml, at any ref — and reads its newest
+# run on the default branch, of any event. Older than `silent_after_minutes`
+# in config/sweep-watch.json, it raises ONE console alert per repository,
+# `nightly_watch:<roster-slug>:sweep_silent`, at WARN, beside any nightly
+# alert that hour, and the first hour that finds a fresher run resolves it.
+# It re-runs nothing: a person answers it with one re-run of the sweep.
 #
 # WHO IS WATCHED: computed, never listed. Every workflow, in every repo in
 # config/repo-map.json, whose file on the default branch triggers on BOTH
@@ -42,9 +52,9 @@
 # WHAT IF THE WATCHER ITSELF STOPS: "Nightly Watch" is in the medic's watch
 # list (self-medic.yml), so a red run is diagnosed — and
 # scripts/check_workflow_watchers.py fails the build if it ever leaves that
-# list. A run that never fires at all is a gap, and it is written down here
-# rather than papered over: nothing in this repo detects a scheduled workflow
-# that stops for good.
+# list. A run of THIS watcher that never fires at all is a gap, and it is
+# written down here rather than papered over: the sweep alarm above watches
+# every roster repo's sweep, and nothing watches this schedule itself.
 #
 # Vendor boundary (standards/vendor-boundaries.md):
 #   Q1 actor — the schedule initiates as `github-actions`, the same actor the
@@ -70,7 +80,8 @@
 #   Q4 command limits — reading a workflow's TRIGGERS needs the file, which the
 #      Actions API does not carry, so this reads each workflow's contents at
 #      the default branch: roughly one read per workflow per repo per hour,
-#      against an installation's 5,000/hour. A refusal is never substituted
+#      against an installation's 5,000/hour. A repo's sweep adds one run
+#      listing per hour, and no second file read (DRE-9866). A refusal is never substituted
 #      for an answer. A GitHub server error (HTTP 5xx) is retried by the
 #      watcher itself, at most gh_read_retry's three attempts with its
 #      backoff between, and at most two retry waits in the whole run, so an
@@ -182,10 +193,12 @@ jobs:
             --owner "$OWNER" \
             --title-file "$RUNNER_TEMP/alarm-title.txt" \
             --body-file "$RUNNER_TEMP/alarm-body.md" \
+            --sweep-dir "$RUNNER_TEMP/sweep" \
             >> "$GITHUB_STEP_SUMMARY"
 
-      # ONE console alert per condition per owner, and it keeps saying it
-      # (DRE-7456). The key is a constant, so next hour's identical finding is
+      # ONE console alert per nightly condition per owner, and one per silent
+      # sweep per repository, and each keeps saying it (DRE-7456). A key is a
+      # constant, so next hour's identical finding is
       # answered `repeat`: its text is refreshed in place and nothing is
       # delivered again. The daily re-confirm is a raise of the same key.
       #
@@ -198,6 +211,11 @@ jobs:
       # (`nightly_watch.RECONFIRM_AFTER_HOURS`, on one morning hour,
       # `RECONFIRM_HOUR_UTC`), because twenty-four "still true" comments a day
       # on one standing card is the same noise as a card a day.
+      #
+      # The step loops over every key the decision names (DRE-9866): the
+      # owner's one nightly key, and each silent repo's `sweep_silent` key
+      # with that repo's own title and body. An open fallback card skips its
+      # own key only.
       - name: Raise the alarm on the console
         if: steps.decide.outputs.raise != ''
         env:
@@ -213,36 +231,55 @@ jobs:
           # Derived, not hardcoded (DRE-2680): the card needs a repo:<slug>
           # label or the readiness gate cannot route it out of Planning.
           REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          # Read bounded (DRE-8819): 256 bytes is GitHub's own title limit, and
-          # `nightly_watch.py` writes a title far under it.
-          TITLE="$(head -c 256 "$RUNNER_TEMP/alarm-title.txt")"
-          case "$RAISE" in
-            did_not_run) NOTICE="nightly_watch:$OWNER:did_not_run" ;;
-            cannot_read) NOTICE="nightly_watch:$OWNER:cannot_read" ;;
-            *) echo "::error::the decision named a notice this step does not know: $RAISE"
-               exit 1 ;;
-          esac
-          if [ "$RECONFIRM" != "true" ]; then
-            EXISTING="$(python3 scripts/linear_ops.py find-open "$TITLE" || true)"
-            if [ -n "$EXISTING" ]; then
-              echo "$EXISTING — the fallback card a door outage filed — is open" \
-                   "and this is not the daily re-confirm tick, so nothing is said"
-              exit 0
+          for RAISED in $RAISE; do
+            case "$RAISED" in
+              # Each title is read bounded, by its file's own name (DRE-8819):
+              # 256 bytes is GitHub's own title limit, and `nightly_watch.py`
+              # writes a title far under it.
+              did_not_run) NOTICE="nightly_watch:$OWNER:did_not_run"
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/alarm-title.txt")"
+                 BODY="$RUNNER_TEMP/alarm-body.md" ;;
+              cannot_read) NOTICE="nightly_watch:$OWNER:cannot_read"
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/alarm-title.txt")"
+                 BODY="$RUNNER_TEMP/alarm-body.md" ;;
+              sweep_silent:*)
+                 SLUG="${RAISED#sweep_silent:}"
+                 # The roster's slug names a key and two files: nothing but
+                 # the key contract's characters gets that far.
+                 if ! [[ "$SLUG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                   echo "::error::the decision named a sweep this step will not key: $SLUG"
+                   exit 1
+                 fi
+                 NOTICE="nightly_watch:$SLUG:sweep_silent"
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/sweep/$SLUG.title")"
+                 BODY="$RUNNER_TEMP/sweep/$SLUG.md" ;;
+              *) echo "::error::the decision named a notice this step does not know: $RAISED"
+                 exit 1 ;;
+            esac
+            if [ "$RECONFIRM" != "true" ]; then
+              EXISTING="$(python3 scripts/linear_ops.py find-open "$TITLE" || true)"
+              if [ -n "$EXISTING" ]; then
+                echo "$EXISTING — the fallback card a door outage filed — is open" \
+                     "and this is not the daily re-confirm tick, so nothing is said"
+                continue
+              fi
             fi
-          fi
-          {
-            cat "$RUNNER_TEMP/alarm-body.md"
-            echo ""
-            echo "Watch run: $RUN_URL"
-          } > "$RUNNER_TEMP/alarm-notice.md"
-          python3 scripts/pipeline_notice.py raise --notice "$NOTICE" --severity WARN \
-            --title "$TITLE" --body-file "$RUNNER_TEMP/alarm-notice.md" \
-            --fallback-title "$TITLE" --fallback-lane Planning \
-            --fallback-label "repo:$REPO_SLUG"
+            {
+              cat "$BODY"
+              echo ""
+              echo "Watch run: $RUN_URL"
+            } > "$RUNNER_TEMP/alarm-notice.md"
+            python3 scripts/pipeline_notice.py raise --notice "$NOTICE" --severity WARN \
+              --title "$TITLE" --body-file "$RUNNER_TEMP/alarm-notice.md" \
+              --fallback-title "$TITLE" --fallback-lane Planning \
+              --fallback-label "repo:$REPO_SLUG"
+          done
 
       # A condition this hour shows GONE is resolved: everything read and no
       # nightly missing clears `did_not_run`, nothing unreadable clears
-      # `cannot_read` (nightly_watch.notice_actions). No all-clear copy — a
+      # `cannot_read`, and a repo whose sweep ran inside the threshold, with
+      # nothing in it unread, clears its `sweep_silent` (DRE-9866,
+      # nightly_watch.notice_actions). No all-clear copy — a
       # WARN never leaves the console — and a key that is not open answers
       # `not-open`. A resolve the door refuses is logged, never a card.
       - name: Resolve what has cleared
@@ -256,6 +293,13 @@ jobs:
             case "$CLEARED" in
               did_not_run) python3 scripts/pipeline_notice.py resolve --notice "nightly_watch:$OWNER:did_not_run" ;;
               cannot_read) python3 scripts/pipeline_notice.py resolve --notice "nightly_watch:$OWNER:cannot_read" ;;
+              sweep_silent:*)
+                SLUG="${CLEARED#sweep_silent:}"
+                if ! [[ "$SLUG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                  echo "::error::the decision named a sweep this step will not key: $SLUG"
+                  exit 1
+                fi
+                python3 scripts/pipeline_notice.py resolve --notice "nightly_watch:$SLUG:sweep_silent" ;;
               *) echo "::error::the decision named a notice this step does not know: $CLEARED"
                  exit 1 ;;
             esac

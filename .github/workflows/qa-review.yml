@@ -2824,6 +2824,12 @@ jobs:
           A2_WALL_RESET: ${{ steps.gate2.outputs.wall_reset }}
           A1_API_STATUS: ${{ steps.gate1.outputs.api_status }}
           A2_API_STATUS: ${{ steps.gate2.outputs.api_status }}
+          # DRE-9865: `true` when credential_rotation.py read a crashed
+          # attempt as a token revoked under the run. With the turns above
+          # it decides the renewed-mid-review class, asked of the one test
+          # in check_critic_result.py that the fail step asks too.
+          A1_ROTATION: ${{ steps.gate1.outputs.rotation }}
+          A2_ROTATION: ${{ steps.gate2.outputs.rotation }}
           # DRE-3005: `ok` or `defective` — did the finished verdict carry
           # the evidence for the runs it asserts? One word each, written by
           # verdict_evidence.py's own --github-output, so a hostile
@@ -3158,6 +3164,14 @@ jobs:
           A2_WALL: ${{ steps.gate2.outputs.wall }}
           A1_WALL_RESET: ${{ steps.gate1.outputs.wall_reset }}
           A2_WALL_RESET: ${{ steps.gate2.outputs.wall_reset }}
+          # DRE-9865: the rotation word and the turns of each attempt, the
+          # same four the comment step hands to
+          # `check_critic_result.py --renewed-mid-review`, so the red line
+          # and the comment agree on a token renewed mid-review.
+          A1_ROTATION: ${{ steps.gate1.outputs.rotation }}
+          A2_ROTATION: ${{ steps.gate2.outputs.rotation }}
+          A1_TURNS: ${{ steps.gate1.outputs.turns }}
+          A2_TURNS: ${{ steps.gate2.outputs.turns }}
           # Named, because "both attempts" is only findable if the reader
           # knows which run held them, and a run log outlives nothing else.
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -3246,7 +3260,23 @@ jobs:
             else
               WALL="${A1_WALL:-}"; RESET="${A1_WALL_RESET:-}"
             fi
+            # DRE-9865: a token renewed mid-review, asked of the same class
+            # test the comment step asks, wins over every wall.
+            if python3 "${PIPELINE_DIR:-}"/scripts/check_critic_result.py --renewed-mid-review \
+                 "${A1_ROTATION:-}" "${A1_TURNS:-}" "${A2_ROTATION:-}" "${A2_TURNS:-}" 2>/dev/null; then
+              WALL=renewed
+            fi
+            # One attempt, described as what it did: the comment's own clause
+            # (check_critic_result.attempt_clause).
+            did() {
+              python3 "${PIPELINE_DIR:-}"/scripts/check_critic_result.py --attempt-clause "attempt $1" "${@:2}" 2>/dev/null || true
+            }
             case "$WALL" in
+              renewed)
+                DID="$(did 1 "${A1_OUTCOME:-}" "${A1_TURNS:-}" "${A1_EVIDENCE:-}" "${A1_ROTATION:-}")"
+                DID2="$(did 2 "${A2_OUTCOME:-}" "${A2_TURNS:-}" "${A2_EVIDENCE:-}" "${A2_ROTATION:-}")"
+                if [ -n "$DID2" ]; then DID="${DID:+$DID; }$DID2"; fi
+                echo "::error::QA critic was cut off because its Claude sign-in was renewed while the review ran (token renewed mid-review) — a re-run on the renewed sign-in is the remedy; no credential action is needed. ${DID}. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
               throttled)
                 echo "::error::QA critic hit a rate limit (throttled) — it clears by itself and the review will be retried; no credential action is needed. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
               capped)

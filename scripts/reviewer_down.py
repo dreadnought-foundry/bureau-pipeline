@@ -65,6 +65,17 @@ added one, and the notes already on cards still carry none — is a run in
 `UNKNOWN_REPO`, which never counts toward the spread rule. Ledger lines
 already written stay exactly as they were.
 
+## A token renewed mid-review is not an outage (DRE-9865)
+
+On 2026-12-07 two reviews were cut off because the console renewed the Claude
+token chain under them, and both got real verdicts on a re-run. Their notices
+open with the neutral marker like any crash, so the alert counted them. The
+notice for that case now carries `RENEWED_MID_REVIEW_LINE` on a line of its
+own, and `outcomes_from_pr` records no outcome for such a comment: it is
+neither a could-not-run nor a verdict. Only a token proven to have worked in
+the run gets that line (`check_critic_result.renewed_mid_review`), so a token
+that fails every review on its first call is still counted.
+
 NOT a witness, and both absences are load-bearing. The hold receipt
 (`reviewer_environment.HOLD_TAG`) records a SECOND crash whose evidence note is
 already counted, and for a non-review workflow it is not about the reviewer at
@@ -153,6 +164,13 @@ ENVIRONMENT_EVIDENCE_MARKER = reviewer_environment.EVIDENCE_MARKER + " @"
 
 #: One could-not-run outcome per comment whose FIRST LINE carries either.
 WITNESS_MARKERS = (MEDIC_BACKOFF_MARKER, ENVIRONMENT_EVIDENCE_MARKER)
+
+#: The line `scripts/post_verdict.sh` writes, on a line of its own below the
+#: neutral marker, for a review cut off because its Claude token was renewed
+#: under it (DRE-9865). Defined once, here, and pinned byte for byte against
+#: post_verdict.sh. It deliberately does not open with
+#: `credential_rotation.LOG_MARK`, the mark the medic's re-run rule reads.
+RENEWED_MID_REVIEW_LINE = "review-ended: token-renewed-mid-review"
 
 # --------------------------------------------------------------------------- #
 # the vocabulary                                                               #
@@ -352,6 +370,11 @@ def outcomes_from_pr(pr: dict, repo: str) -> list:
 
     The pull-request side is untouched by epic DRE-3421 — the neutral receipt
     is posted by the review workflow, which none of its cards edit.
+
+    DRE-9865: a neutral receipt whose body carries `RENEWED_MID_REVIEW_LINE`
+    at the start of a line of its own records NO outcome. The review was cut
+    off by our own token renewal, which says nothing about whether the
+    reviewer is up. A quotation of that line inside prose is not the line.
     """
     number = pr.get("number") if isinstance(pr, dict) else None
     out = []
@@ -360,10 +383,19 @@ def outcomes_from_pr(pr: dict, repo: str) -> list:
         at = comment.get("createdAt") or ""
         src = comment.get("url") or ""
         if medic_classify.CRITIC_NEUTRAL_MARKER in line:
+            if renewed_mid_review(comment.get("body") or ""):
+                continue
             out.append(Outcome(repo, at, COULD_NOT_RUN, src, number, line))
         elif merge_gate.verdict_token(line, merge_gate.CRITIC_MARKER):
             out.append(Outcome(repo, at, VERDICT, src, number, line))
     return out
+
+
+def renewed_mid_review(body: str) -> bool:
+    """Does a comment BELOW its first line carry `RENEWED_MID_REVIEW_LINE`
+    at the start of a line?"""
+    return any(line.startswith(RENEWED_MID_REVIEW_LINE)
+               for line in (body or "").splitlines()[1:])
 
 
 def witness_repo(body: str) -> str:

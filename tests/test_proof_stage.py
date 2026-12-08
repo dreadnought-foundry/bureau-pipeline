@@ -2,16 +2,18 @@
 
 A PROOF card may carry one fenced `proof-stage` block: `{"stage": [<op>, …],
 "cleanup": [<op>, …]}`, each op a `bot-pr` op of `config/operator-do.json` on
-`dreadnought-foundry/agent-bureau-demo`. `scripts/proof_stage.py` reads it:
+one declared sandbox (DRE-9835). `scripts/proof_stage.py` reads it:
 
     block(card_text) -> dict | None
-    check_card(card_text, repo_map, card_repo, main_sha) -> list[str]
+    check_card(card_text, repo_map, card_repo, main_sha, *, sandbox=None) -> list[str]
+    sandbox: reads the repository's declaration in agent-bureau
     apply(...) / cleanup(...) -> the hand-off, `$RUNNER_TEMP/proof-stage.json`
 
 `check` wraps each list as its own plan and hands it to
 `operator_do_ops.check(..., row=True)`, then adds its own four rules. It makes
 no network read: a `from` written `main` is checked as `PLAN_TIME_SHA`. Only
-`apply` reads the sandbox's `main` head, with the staging token it was given.
+`sandbox` reads the declaration, with the proof's read token, and only `apply`
+reads the sandbox's `main` head, with the staging token it was given.
 
 Every command here goes through a stubbed runner, so no test reaches GitHub.
 
@@ -19,6 +21,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_proof_stage.py -v
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import socket
@@ -38,9 +41,11 @@ import proof_stage  # noqa: E402
 REPO_MAP = json.loads((ROOT / "config" / "repo-map.json").read_text(encoding="utf-8"))
 FIXTURE = ROOT / "tests" / "fixtures" / "proof-stage-DRE-9736.md"
 DEMO = "dreadnought-foundry/agent-bureau-demo"
+TRIAL = "dreadnought-foundry/proof-trial-sandbox"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 READ_MAIN = ["gh", "api", f"repos/{DEMO}/git/ref/heads/main", "--jq", ".object.sha"]
-REASON = ("a proof's setup on the sandbox repository dreadnought-foundry/agent-bureau-demo, "
+READ_TRIAL_MAIN = ["gh", "api", f"repos/{TRIAL}/git/ref/heads/main", "--jq", ".object.sha"]
+REASON = ("a proof's setup on the declared sandbox dreadnought-foundry/agent-bureau-demo, "
           "staged before the proof run observes it")
 SLOT_ONE = ("the read pool picked slot 1, the staging App, so the two identities would "
             "be one App")
@@ -105,8 +110,28 @@ def test_plan_time_sha_is_forty_hex():
     assert re.fullmatch(r"[0-9a-f]{40}", proof_stage.PLAN_TIME_SHA)
 
 
-def test_the_sandbox_is_the_one_repository():
-    assert proof_stage.SANDBOX == DEMO
+def test_no_name_is_assigned_the_one_sandbox():
+    """DRE-9835: the sandbox is read from its declaration, never a constant."""
+    tree = ast.parse((ROOT / "scripts" / "proof_stage.py").read_text(encoding="utf-8"))
+    banned = {DEMO, "agent-bureau-demo"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value:
+            for sub in ast.walk(node.value):
+                assert not (isinstance(sub, ast.Constant) and sub.value in banned), (
+                    f"line {node.lineno} assigns {sub.value!r}")
+    assert not hasattr(proof_stage, "SANDBOX")
+
+
+def test_the_declarations_are_agent_bureaus_onboarding_files():
+    assert proof_stage.DECLARATIONS_SLUG == "agent-bureau"
+    assert proof_stage.DECLARATIONS_DIR == "config/onboarding"
+
+
+def test_the_reason_names_the_sandbox_it_is_given():
+    assert proof_stage.reason(DEMO) == REASON
+    assert proof_stage.reason(TRIAL) == (
+        f"a proof's setup on the declared sandbox {TRIAL}, staged before the proof run "
+        "observes it")
 
 
 def test_block_is_none_on_a_card_without_one():
@@ -164,15 +189,54 @@ def test_check_passes_a_block_of_bot_pr_ops_on_the_sandbox():
     assert _check(_card()) == []
 
 
-def test_check_refuses_an_op_on_another_repository():
+def test_check_refuses_a_block_naming_two_repositories_once_naming_both():
     other = "dreadnought-foundry/bureau-pipeline"
     stage = [dict(STAGE[0], repo=other), STAGE[1]]
     refusals = _check(_card(stage=stage, prose=(
         "The branch `proof-stage-demo`, the file `proof-stage/demo.md`, on "
         "`dreadnought-foundry/agent-bureau-demo` and `dreadnought-foundry/bureau-pipeline`.")))
-    assert any(r.startswith("stage: op 1 branch-create:") and other in r
-               and "dreadnought-foundry/agent-bureau-demo" in r for r in refusals), refusals
-    assert not any(r.startswith("stage: op 2") for r in refusals), refusals
+    both = [r for r in refusals if other in r and DEMO in r]
+    assert len(both) == 1, refusals
+    assert both[0].startswith("proof-stage: "), both
+    assert len(refusals) == 1, refusals
+
+
+def _on(repo: str, ops: list) -> list:
+    return [dict(op, repo=repo) for op in ops]
+
+
+def _trial_card(**kw) -> str:
+    return _card(stage=_on(TRIAL, STAGE), cleanup=_on(TRIAL, CLEANUP), prose=(
+        "The staging block makes the branch `proof-stage-demo` and the file "
+        "`proof-stage/demo.md` on `dreadnought-foundry/proof-trial-sandbox`."), **kw)
+
+
+def test_check_with_no_sandbox_passes_one_repository_of_the_repo_map():
+    assert _check(_trial_card()) == []
+    assert _check(_card()) == []
+
+
+def test_check_still_refuses_a_repository_not_in_the_repo_map():
+    nowhere = "dreadnought-foundry/no-such-sandbox"
+    refusals = _check(_card(stage=_on(nowhere, STAGE), cleanup=_on(nowhere, CLEANUP), prose=(
+        "The branch `proof-stage-demo` and the file `proof-stage/demo.md` on "
+        f"`{nowhere}`.")))
+    assert any(r.startswith("stage: op 1 branch-create:") and nowhere in r
+               for r in refusals), refusals
+
+
+def test_check_with_a_sandbox_refuses_an_op_on_another_naming_both():
+    refusals = proof_stage.check_card(_card(), REPO_MAP, "bureau-pipeline",
+                                      proof_stage.PLAN_TIME_SHA, sandbox=TRIAL)
+    for head in ("stage: op 1 branch-create:", "stage: op 2 file-put:",
+                 "cleanup: op 1 branch-delete:"):
+        assert any(r.startswith(head) and DEMO in r and TRIAL in r for r in refusals), \
+            (head, refusals)
+
+
+def test_check_with_its_own_sandbox_passes():
+    assert proof_stage.check_card(_trial_card(), REPO_MAP, "bureau-pipeline",
+                                  proof_stage.PLAN_TIME_SHA, sandbox=TRIAL) == []
 
 
 def test_check_refuses_an_op_not_in_the_file():
@@ -269,6 +333,10 @@ def test_the_proof_cards_real_block_passes_with_no_command_or_network(monkeypatc
     assert found["stage"] and found["cleanup"]
     assert proof_stage.check_card(text, REPO_MAP, "bureau-pipeline",
                                   proof_stage.PLAN_TIME_SHA, card="DRE-9736") == []
+    assert proof_stage.check_card(text, REPO_MAP, "bureau-pipeline",
+                                  proof_stage.PLAN_TIME_SHA, card="DRE-9736",
+                                  sandbox=DEMO) == []
+    seen = seen[:2]
     assert [p["step"] for p, _ in seen] == ["proof-stage stage for DRE-9736",
                                              "proof-stage cleanup for DRE-9736"]
     assert all(kw == {"row": True} for _, kw in seen)
@@ -307,12 +375,13 @@ def test_the_cli_exits_three_on_a_card_with_no_block(tmp_path):
 # --- apply ------------------------------------------------------------------
 
 
-def _apply(tmp_path, runner, *, text=None, slot="3", held=None, token="ghs_stage"):
+def _apply(tmp_path, runner, *, text=None, slot="3", held=None, token="ghs_stage",
+           sandbox=DEMO):
     out = tmp_path / "proof-stage.json"
     handoff = proof_stage.apply(text or _card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                 token=token, read_slot=slot, held=HELD if held is None else held,
                                 identity="agent-bureau-bot", read_identity="agent-bureau-bot-3",
-                                out=str(out), runner=runner)
+                                sandbox=sandbox, out=str(out), runner=runner)
     assert json.loads(out.read_text()) == handoff
     return handoff
 
@@ -343,7 +412,7 @@ def test_apply_reads_main_with_the_staging_token_then_runs_each_op(tmp_path, cap
     assert stage_plans[-1]["ops"][0]["from"] == SHA
     assert handoff == {
         "staged": True, "why": "", "identity": "agent-bureau-bot",
-        "read_identity": "agent-bureau-bot-3", "repo": DEMO,
+        "read_identity": "agent-bureau-bot-3", "repo": DEMO, "of": "",
         "ops": [{"phase": "stage", "op": "branch-create",
                  "command": operator_do_ops.command_line(resolved), "outcome": "ran"},
                 {"phase": "stage", "op": "file-put",
@@ -454,7 +523,8 @@ def _main_apply(tmp_path, monkeypatch, runner) -> tuple:
         "apply", "--card-file", str(card), "--card", "DRE-9736",
         "--repo", "dreadnought-foundry/bureau-pipeline", "--read-slot", "3",
         "--identity", "agent-bureau-bot", "--read-identity", "agent-bureau-bot-3",
-        "--grants", str(grants), "--out", str(out), "--github-output", str(output)])
+        "--grants", str(grants), "--sandbox", DEMO, "--out", str(out),
+        "--github-output", str(output)])
     outputs = dict(l.split("=", 1) for l in output.read_text().splitlines())
     return code, outputs, json.loads(out.read_text())
 
@@ -481,8 +551,8 @@ def test_an_op_with_no_repo_is_refused(tmp_path):
     no_repo = {k: v for k, v in CLEANUP[0].items() if k != "repo"}
     refusals = _check(_card(cleanup=[no_repo]))
     # This script's own rule refuses it, whatever operator-do.json declares.
-    assert (f"cleanup: op 1 branch-delete: names no repo — a proof-stage op writes on "
-            f"the sandbox repository {DEMO} only") in refusals, refusals
+    assert ("cleanup: op 1 branch-delete: names no repo — a proof-stage op writes on "
+            "one declared sandbox only") in refusals, refusals
 
 
 def test_apply_refuses_a_refused_block_before_any_read(tmp_path):
@@ -527,7 +597,8 @@ def test_cleanup_runs_the_cleanup_list_and_appends_it(tmp_path, capsys):
     again = _Runner()
     handoff = proof_stage.cleanup(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                   token="ghs_fresh", identity="agent-bureau-bot",
-                                  read_identity="agent-bureau-bot-3", out=str(out), runner=again)
+                                  read_identity="agent-bureau-bot-3", sandbox=DEMO, out=str(out),
+                                  runner=again)
     # No op of the cleanup list names main, so nothing is read.
     assert [argv for argv, _ in again.calls] == [operator_do_ops.render(CLEANUP[0])]
     assert again.calls[0][1]["GH_TOKEN"] == "ghs_fresh"
@@ -544,7 +615,7 @@ def test_cleanup_after_a_refused_stage_still_clears_the_branch(tmp_path):
     again = _Runner()
     handoff = proof_stage.cleanup(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                   token="ghs_fresh", identity="agent-bureau-bot",
-                                  read_identity="agent-bureau-bot-3",
+                                  read_identity="agent-bureau-bot-3", sandbox=DEMO,
                                   out=str(tmp_path / "proof-stage.json"), runner=again)
     assert [argv for argv, _ in again.calls] == [operator_do_ops.render(CLEANUP[0])]
     assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
@@ -563,7 +634,7 @@ def test_cleanup_reads_main_when_its_list_names_it(tmp_path):
     handoff = proof_stage.cleanup(_card(cleanup=CLEANUP_NAMING_MAIN), REPO_MAP,
                                   "bureau-pipeline", card="DRE-9736", token="ghs_fresh",
                                   identity="agent-bureau-bot",
-                                  read_identity="agent-bureau-bot-3",
+                                  read_identity="agent-bureau-bot-3", sandbox=DEMO,
                                   out=str(tmp_path / "proof-stage.json"), runner=runner)
     resolved = dict(CLEANUP_NAMING_MAIN[1], **{"from": SHA})
     assert [argv for argv, _ in runner.calls] == [
@@ -579,7 +650,7 @@ def test_cleanup_runs_nothing_when_main_it_names_cannot_be_read(tmp_path, runner
     handoff = proof_stage.cleanup(_card(cleanup=CLEANUP_NAMING_MAIN), REPO_MAP,
                                   "bureau-pipeline", card="DRE-9736", token="ghs_fresh",
                                   identity="agent-bureau-bot",
-                                  read_identity="agent-bureau-bot-3",
+                                  read_identity="agent-bureau-bot-3", sandbox=DEMO,
                                   out=str(tmp_path / "proof-stage.json"), runner=runner)
     assert [argv for argv, _ in runner.calls] == [READ_MAIN]
     assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [("cleanup", "skipped")] * 2
@@ -590,7 +661,7 @@ def test_the_cleanup_command_takes_no_github_output(tmp_path):
     card = tmp_path / "card.md"
     card.write_text(_card())
     with pytest.raises(SystemExit) as exc:
-        proof_stage.main(["cleanup", "--card-file", str(card),
+        proof_stage.main(["cleanup", "--card-file", str(card), "--sandbox", DEMO,
                           "--github-output", str(tmp_path / "output")])
     assert exc.value.code == 2
 
@@ -608,8 +679,8 @@ def test_gate_prints_the_grant_line_and_passes_a_full_grant(tmp_path, capsys):
     out = tmp_path / "proof-stage.json"
     go, held = proof_stage.gate(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                 read_slot="2", identity="agent-bureau-bot",
-                                read_identity="agent-bureau-bot-2", out=str(out),
-                                grants_reader=grants)
+                                read_identity="agent-bureau-bot-2", sandbox=DEMO,
+                                out=str(out), grants_reader=grants)
     assert go is True
     assert asked == [[DEMO]]
     assert held[DEMO]["contents"] == "write"
@@ -625,8 +696,8 @@ def test_gate_holds_back_on_slot_one_without_reading_the_grant(tmp_path):
     out = tmp_path / "proof-stage.json"
     go, _held = proof_stage.gate(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                  read_slot="1", identity="agent-bureau-bot",
-                                 read_identity="agent-bureau-bot", out=str(out),
-                                 grants_reader=grants)
+                                 read_identity="agent-bureau-bot", sandbox=DEMO,
+                                 out=str(out), grants_reader=grants)
     assert go is False
     assert json.loads(out.read_text())["why"] == SLOT_ONE
 
@@ -635,7 +706,8 @@ def test_gate_holds_back_on_an_unmet_grant(tmp_path):
     out = tmp_path / "proof-stage.json"
     go, _held = proof_stage.gate(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
                                  read_slot="4", identity="agent-bureau-bot",
-                                 read_identity="agent-bureau-bot-4", out=str(out),
+                                 read_identity="agent-bureau-bot-4", sandbox=DEMO,
+                                 out=str(out),
                                  grants_reader=lambda repos: {DEMO: {"contents": "read"}})
     assert go is False
     handoff = json.loads(out.read_text())
@@ -655,3 +727,261 @@ def test_the_brief_names_the_staging_identity_under_identities():
     assert "not yours" in flat
     assert "GH_READ_TOKEN" in flat
     assert "both identities by their App slugs" in flat
+
+
+# --- the declared sandbox (DRE-9835) ----------------------------------------
+
+DECLARATION_PATH = "config/onboarding/proof-trial-sandbox.json"
+READ_DECLARATION = ["gh", "api",
+                    f"repos/dreadnought-foundry/agent-bureau/contents/{DECLARATION_PATH}",
+                    "-H", "Accept: application/vnd.github.raw"]
+TRIAL_DECLARATION = {"slug": "proof-trial-sandbox", "name": "Proof Trial Sandbox",
+                     "sandbox": {"of": "proof-trial", "workspace": "demo"}}
+NOT_DECLARED = (f"{TRIAL} is not a declared sandbox — {DECLARATION_PATH} carries no "
+                "sandbox block")
+UNREAD_DECLARATION = (f"could not read {DECLARATION_PATH} on dreadnought-foundry/agent-bureau "
+                      "with the proof's read identity")
+TOKENS = ("GH_TOKEN", "GH_READ_TOKEN", "GITHUB_TOKEN", "LINEAR_API_KEY", "GH_ENTERPRISE_TOKEN")
+
+
+class _Declarations:
+    """A command runner answering the declaration read with `answer`."""
+
+    def __init__(self, answer=None, code: int = 0):
+        self.answer = TRIAL_DECLARATION if answer is None else answer
+        self.code = code
+        self.calls = []
+
+    def __call__(self, argv, env):
+        assert isinstance(argv, list), "a command is an argv, never a shell string"
+        self.calls.append((list(argv), dict(env)))
+        if self.code:
+            return self.code, "", "HTTP 404: Not Found"
+        body = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
+        return 0, body, ""
+
+
+def _sandbox(tmp_path, monkeypatch, runner, text=None, token="ghs_reader") -> tuple:
+    """`sandbox` through the CLI: `(exit, outputs, hand-off or None, printed)`."""
+    card = tmp_path / "card.md"
+    card.write_text(text if text is not None else _trial_card())
+    out, output = tmp_path / "proof-stage.json", tmp_path / "output"
+    monkeypatch.setenv("GH_TOKEN", token)
+    monkeypatch.setenv("GH_READ_TOKEN", "ghs_other")
+    monkeypatch.setenv("LINEAR_API_KEY", "lin")
+    monkeypatch.setattr(proof_stage, "run_command", runner)
+    code = proof_stage.main([
+        "sandbox", "--card-file", str(card), "--card", "DRE-9999",
+        "--repo", "dreadnought-foundry/agent-bureau", "--identity", "agent-bureau-bot",
+        "--read-identity", "agent-bureau-bot-3", "--out", str(out),
+        "--github-output", str(output)])
+    outputs = dict(l.split("=", 1) for l in output.read_text().splitlines()) \
+        if output.exists() else {}
+    handoff = json.loads(out.read_text()) if out.exists() else None
+    return code, outputs, handoff
+
+
+def test_sandbox_reads_the_declaration_and_writes_the_outputs(tmp_path, monkeypatch, capsys):
+    runner = _Declarations()
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner)
+    assert code == 0
+    assert outputs == {"sandbox": TRIAL, "owner": "dreadnought-foundry",
+                       "name": "proof-trial-sandbox", "of": "proof-trial"}
+    assert [argv for argv, _ in runner.calls] == [READ_DECLARATION]
+    env = runner.calls[0][1]
+    assert env["GH_TOKEN"] == "ghs_reader"
+    assert [k for k in env if k in TOKENS or "TOKEN" in k or "KEY" in k] == ["GH_TOKEN"]
+    assert (f"proof-stage: sandbox {TRIAL} — declared in {DECLARATION_PATH} as the sandbox "
+            "of proof-trial") in capsys.readouterr().out
+    assert handoff["repo"] == TRIAL and handoff["of"] == "proof-trial"
+    assert handoff["identity"] == "agent-bureau-bot"
+    assert handoff["read_identity"] == "agent-bureau-bot-3"
+
+
+def _refused(handoff, why):
+    assert handoff["staged"] is False
+    assert handoff["why"] == why
+    assert handoff["of"] == ""
+    assert [(e["phase"], e["outcome"]) for e in handoff["ops"]] == [
+        ("stage", "skipped"), ("stage", "skipped"), ("cleanup", "skipped")]
+
+
+def test_a_project_that_declares_no_sandbox_is_refused(tmp_path, monkeypatch, capsys):
+    declaration = {k: v for k, v in TRIAL_DECLARATION.items() if k != "sandbox"}
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(declaration))
+    assert code == 1
+    assert outputs == {"sandbox": ""}
+    _refused(handoff, NOT_DECLARED)
+    assert NOT_DECLARED in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("block", [None, "demo", {"workspace": "demo"}, {"of": 7}])
+def test_a_sandbox_block_with_no_string_of_is_no_declared_sandbox(tmp_path, monkeypatch, block):
+    declaration = dict(TRIAL_DECLARATION, sandbox=block)
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(declaration))
+    assert code == 1
+    assert outputs == {"sandbox": ""}
+    _refused(handoff, NOT_DECLARED)
+
+
+def test_a_read_that_fails_is_refused(tmp_path, monkeypatch):
+    # A caller in another organization: the read token cannot reach agent-bureau.
+    runner = _Declarations(code=1)
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner)
+    assert code == 1
+    assert len(runner.calls) == 1
+    assert outputs == {"sandbox": ""}
+    _refused(handoff, UNREAD_DECLARATION)
+
+
+def test_no_read_token_reads_nothing(tmp_path, monkeypatch):
+    runner = _Declarations()
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner, token="")
+    assert code == 1
+    assert runner.calls == []
+    _refused(handoff, UNREAD_DECLARATION)
+
+
+def test_a_declaration_whose_slug_differs_is_refused(tmp_path, monkeypatch):
+    declaration = dict(TRIAL_DECLARATION, slug="proof-trial")
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(declaration))
+    assert code == 1
+    assert outputs == {"sandbox": ""}
+    assert handoff["of"] == "" and handoff["staged"] is False
+    assert "slug" in handoff["why"] and "proof-trial-sandbox" in handoff["why"]
+    assert handoff["why"] not in (NOT_DECLARED, UNREAD_DECLARATION)
+
+
+@pytest.mark.parametrize("answer", ["[1, 2]", "not json", '"proof-trial-sandbox"'])
+def test_a_declaration_that_is_not_one_object_is_refused(tmp_path, monkeypatch, answer):
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(answer))
+    assert code == 1
+    assert outputs == {"sandbox": ""}
+    assert "not one JSON object" in handoff["why"]
+    assert handoff["of"] == ""
+
+
+def test_sandbox_with_no_block_says_so_and_exits_three(tmp_path, monkeypatch, capsys):
+    runner = _Declarations()
+    code, _outputs, handoff = _sandbox(tmp_path, monkeypatch, runner,
+                                       text="PROOF: x\nnothing staged\n")
+    assert code == 3
+    assert runner.calls == []
+    assert handoff is None
+    assert ("proof-stage: the card carries no proof-stage block — nothing to stage"
+            in capsys.readouterr().out)
+
+
+def test_sandbox_on_a_refused_block_reads_nothing(tmp_path, monkeypatch):
+    runner = _Declarations()
+    text = _card(stage=_on(TRIAL, STAGE), cleanup=CLEANUP, prose=(
+        "The branch `proof-stage-demo` and the file `proof-stage/demo.md` on "
+        f"`{TRIAL}` and `{DEMO}`."))
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner, text=text)
+    assert code == 1
+    assert runner.calls == []
+    assert outputs == {"sandbox": ""}
+    assert TRIAL in handoff["why"] and DEMO in handoff["why"]
+    assert handoff["of"] == ""
+
+
+def test_apply_on_a_declared_sandbox_reads_its_main_and_says_it(tmp_path, capsys):
+    class Trial(_Runner):
+        def __call__(self, argv, env):
+            self.calls.append((list(argv), dict(env)))
+            if argv == READ_TRIAL_MAIN:
+                return 0, SHA + "\n", ""
+            return 0, "{}", ""
+
+    runner = Trial()
+    handoff = _apply(tmp_path, runner, text=_trial_card(), sandbox=TRIAL,
+                     held={TRIAL: {"contents": "write", "pull_requests": "write"}})
+    assert runner.calls[0][0] == READ_TRIAL_MAIN
+    assert handoff["staged"] is True and handoff["repo"] == TRIAL
+    lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("proof-stage: stage ")]
+    assert len(lines) == 2
+    assert all(l.endswith(f"— identity agent-bureau-bot on {TRIAL}") for l in lines), lines
+
+
+def test_apply_on_one_sandbox_refuses_a_block_on_another(tmp_path):
+    runner = _Runner()
+    handoff = _apply(tmp_path, runner, sandbox=TRIAL,
+                     held={TRIAL: {"contents": "write", "pull_requests": "write"}})
+    assert runner.calls == []
+    assert handoff["staged"] is False
+    assert DEMO in handoff["why"] and TRIAL in handoff["why"]
+
+
+def test_apply_keeps_the_of_the_sandbox_step_read(tmp_path, monkeypatch):
+    code, _outputs, _handoff = _sandbox(tmp_path, monkeypatch, _Declarations())
+    assert code == 0
+
+    class Trial(_Runner):
+        def __call__(self, argv, env):
+            self.calls.append((list(argv), dict(env)))
+            return (0, SHA + "\n", "") if argv == READ_TRIAL_MAIN else (0, "{}", "")
+
+    handoff = _apply(tmp_path, Trial(), text=_trial_card(), sandbox=TRIAL,
+                     held={TRIAL: {"contents": "write", "pull_requests": "write"}})
+    assert handoff["staged"] is True
+    assert handoff["of"] == "proof-trial"
+
+
+def test_gate_reads_the_grant_on_the_sandbox_it_is_given(tmp_path, capsys):
+    asked = []
+
+    def grants(repos):
+        asked.append(list(repos))
+        return {TRIAL: {"contents": "write", "pull_requests": "write"}}
+
+    go, _held = proof_stage.gate(_trial_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
+                                 read_slot="2", identity="agent-bureau-bot",
+                                 read_identity="agent-bureau-bot-2", sandbox=TRIAL,
+                                 out=str(tmp_path / "proof-stage.json"), grants_reader=grants)
+    assert go is True
+    assert asked == [[TRIAL]]
+    assert f"proof-stage: grant {TRIAL} — " in capsys.readouterr().out
+
+
+def test_gate_holds_back_a_block_off_its_sandbox(tmp_path):
+    def grants(_repos):
+        raise AssertionError("the grant is not read for a refused block")
+
+    out = tmp_path / "proof-stage.json"
+    go, _held = proof_stage.gate(_card(), REPO_MAP, "bureau-pipeline", card="DRE-9736",
+                                 read_slot="2", identity="agent-bureau-bot",
+                                 read_identity="agent-bureau-bot-2", sandbox=TRIAL,
+                                 out=str(out), grants_reader=grants)
+    assert go is False
+    assert TRIAL in json.loads(out.read_text())["why"]
+
+
+@pytest.mark.parametrize("command", ["gate", "apply", "cleanup"])
+def test_gate_apply_and_cleanup_require_the_sandbox(tmp_path, command):
+    card = tmp_path / "card.md"
+    card.write_text(_card())
+    with pytest.raises(SystemExit) as exc:
+        proof_stage.main([command, "--card-file", str(card)])
+    assert exc.value.code == 2
+
+
+def test_check_takes_the_sandbox(tmp_path, capsys):
+    card = tmp_path / "card.md"
+    card.write_text(_card())
+    assert proof_stage.main(["check", "--card-file", str(card), "--card-repo",
+                             "bureau-pipeline", "--sandbox", DEMO]) == 0
+    assert proof_stage.main(["check", "--card-file", str(card), "--card-repo",
+                             "bureau-pipeline", "--sandbox", TRIAL]) == 1
+    assert TRIAL in capsys.readouterr().out
+
+
+def test_sandbox_on_a_block_naming_no_repository_is_refused(tmp_path, monkeypatch):
+    # Two empty lists name no repository: the plan-time check refuses them
+    # before any declaration is read.
+    runner = _Declarations()
+    code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner,
+                                      text=_card(stage=[], cleanup=[]))
+    assert code == 1
+    assert runner.calls == []
+    assert outputs == {"sandbox": ""}
+    assert handoff["why"] == "stage: plan: it names no op; cleanup: plan: it names no op"

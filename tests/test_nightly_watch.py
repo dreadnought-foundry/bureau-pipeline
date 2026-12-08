@@ -176,7 +176,8 @@ class FakeRepo:
 
     def __init__(self, workflows=None, runs=None, default_branch="main",
                  unreadable=False, unreadable_files=(), listing_unreadable=False,
-                 changed=None, commits_unreadable=False, listed_only=()):
+                 changed=None, commits_unreadable=False, listed_only=(),
+                 archived=False, states=None):
         # path -> (display name, file text)
         self.workflows = dict(workflows or {})
         # workflow file name -> the newest schedule run, or None
@@ -193,14 +194,28 @@ class FakeRepo:
         # on some branch) but NOT a file on the default branch — GitHub answers
         # the contents read with a 404.
         self.listed_only = dict(listed_only or {})
+        # GitHub's `archived` flag on the repository read (DRE-9866).
+        self.archived = archived
+        # path -> the workflow's `state` in the Actions listing; `active`
+        # when not named.
+        self.states = dict(states or {})
+
+
+#: `run_record(created_at=UNDATED)` drops the field: a run GitHub sent with
+#: no creation time at all.
+UNDATED = object()
 
 
 def run_record(*, status="completed", conclusion="success", hours_ago=2.0,
-               head_branch=None):
+               head_branch=None, event=None, created_at=None):
     record = {"status": status, "conclusion": conclusion,
-              "created_at": _ago(hours_ago)}
+              "created_at": _ago(hours_ago) if created_at is None else created_at}
+    if created_at is UNDATED:
+        del record["created_at"]
     if head_branch is not None:
         record["head_branch"] = head_branch
+    if event is not None:
+        record["event"] = event
     return record
 
 
@@ -222,14 +237,16 @@ class FakeGitHub:
         if repo is None or repo.unreadable:
             raise nightly_watch.Unreadable(f"GitHub refused {path}")
         if rest == "":
-            return {"default_branch": repo.default_branch}
+            return {"default_branch": repo.default_branch,
+                    "archived": repo.archived}
         if rest.startswith("/actions/workflows?"):
             if repo.listing_unreadable:
                 raise nightly_watch.Unreadable(f"GitHub refused {path}")
             listed = {p: name for p, (name, _) in repo.workflows.items()}
             listed.update(repo.listed_only)
             return {"workflows": [
-                {"path": p, "name": name, "state": "active"}
+                {"path": p, "name": name,
+                 "state": repo.states.get(p, "active")}
                 for p, name in sorted(listed.items())
             ]}
         contents = re.match(r"^/contents/(?P<file>[^?]+)", rest)
@@ -1659,7 +1676,8 @@ def _resolve_step() -> dict:
 
 #: A fake `scripts/pipeline_notice.py` and `scripts/linear_ops.py`: each call
 #: is one JSON line in $FAKE_CALLS, the body file's text read at call time, and
-#: `linear_ops.py find-open` answers $FAKE_FIND_OPEN.
+#: `linear_ops.py find-open` answers $FAKE_FIND_OPEN — for every title, or for
+#: $FAKE_FIND_OPEN_TITLE alone when that is set.
 FAKE_SCRIPT = r'''
 import json, os, sys
 argv = sys.argv[1:]
@@ -1669,7 +1687,8 @@ if "--body-file" in argv:
         call["body"] = fh.read()
 with open(os.environ["FAKE_CALLS"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(call) + "\n")
-if argv[:1] == ["find-open"] and os.environ.get("FAKE_FIND_OPEN"):
+if argv[:1] == ["find-open"] and os.environ.get("FAKE_FIND_OPEN") \
+        and os.environ.get("FAKE_FIND_OPEN_TITLE", argv[-1]) == argv[-1]:
     print(os.environ["FAKE_FIND_OPEN"])
 '''
 
@@ -1691,7 +1710,8 @@ class _FakeClient:
         self.log = self.root / "calls.jsonl"
         self.log.write_text("")
 
-    def run(self, step: dict, env: dict, find_open: str = ""):
+    def run(self, step: dict, env: dict, find_open: str = "",
+            find_open_title: str = ""):
         import subprocess  # noqa: PLC0415 — only these tests run a shell
         script = self.root / "step.sh"
         script.write_text("set -eo pipefail\n" + step["run"])
@@ -1701,6 +1721,8 @@ class _FakeClient:
                      "GITHUB_REPOSITORY": "dreadnought-foundry/bureau-pipeline",
                      "FAKE_CALLS": str(self.log),
                      "FAKE_FIND_OPEN": find_open})
+        if find_open_title:
+            full["FAKE_FIND_OPEN_TITLE"] = find_open_title
         full.update(env)
         proc = subprocess.run(["bash", str(script)], cwd=self.root, env=full,
                               capture_output=True, text=True)
@@ -1724,7 +1746,8 @@ def _watch_outputs(readings, *, owner="EveryBite", now=NOW, temp: Path):
             mock.patch("sys.stdout"):
         nightly_watch.main(["watch", "--owner", owner, "--now", now,
                             "--title-file", str(temp / "alarm-title.txt"),
-                            "--body-file", str(temp / "alarm-body.md")])
+                            "--body-file", str(temp / "alarm-body.md"),
+                            "--sweep-dir", str(temp / "sweep")])
     return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
 
@@ -1760,7 +1783,7 @@ class NoticeDecisionTest(unittest.TestCase):
 
     def test_a_missed_nightly_raises_did_not_run(self):
         raised, resolved = self._plan(_readings(nightly_watch.LATE))
-        self.assertEqual(raised, nightly_watch.DID_NOT_RUN)
+        self.assertEqual(raised, (nightly_watch.DID_NOT_RUN,))
         self.assertEqual(resolved, (nightly_watch.CANNOT_READ,),
                          "everything was read, so nothing is unreadable")
 
@@ -1768,12 +1791,12 @@ class NoticeDecisionTest(unittest.TestCase):
         for state in (nightly_watch.STUCK, nightly_watch.NEVER):
             with self.subTest(state=state):
                 raised, _ = self._plan(_readings(state, nightly_watch.OK))
-                self.assertEqual(raised, nightly_watch.DID_NOT_RUN)
+                self.assertEqual(raised, (nightly_watch.DID_NOT_RUN,))
 
     def test_an_unreadable_repo_raises_cannot_read(self):
         raised, resolved = self._plan(_readings(nightly_watch.UNKNOWN,
                                                 nightly_watch.OK))
-        self.assertEqual(raised, nightly_watch.CANNOT_READ)
+        self.assertEqual(raised, (nightly_watch.CANNOT_READ,))
         self.assertEqual(resolved, (), "a missing nightly may hide in the "
                                        "repo that could not be read")
 
@@ -1783,18 +1806,18 @@ class NoticeDecisionTest(unittest.TestCase):
         stands — it still holds, so it is not resolved."""
         raised, resolved = self._plan(_readings(nightly_watch.LATE,
                                                 nightly_watch.UNKNOWN))
-        self.assertEqual(raised, nightly_watch.DID_NOT_RUN)
+        self.assertEqual(raised, (nightly_watch.DID_NOT_RUN,))
         self.assertEqual(resolved, ())
 
     def test_everything_ran_resolves_both(self):
         raised, resolved = self._plan(_readings(nightly_watch.OK,
                                                 nightly_watch.WAITING))
-        self.assertIsNone(raised)
+        self.assertEqual(raised, ())
         self.assertEqual(resolved, (nightly_watch.DID_NOT_RUN,
                                     nightly_watch.CANNOT_READ))
 
     def test_nothing_to_watch_resolves_both(self):
-        self.assertEqual(self._plan([]), (None, (nightly_watch.DID_NOT_RUN,
+        self.assertEqual(self._plan([]), ((), (nightly_watch.DID_NOT_RUN,
                                                  nightly_watch.CANNOT_READ)))
 
     def test_a_throttle_alone_on_an_ordinary_hour_touches_nothing(self):
@@ -1802,13 +1825,13 @@ class NoticeDecisionTest(unittest.TestCase):
         could not see, and a throttle alone is not said this hour."""
         self.assertEqual(self._plan(_readings(nightly_watch.OK,
                                               nightly_watch.THROTTLED)),
-                         (None, ()))
+                         ((), ()))
 
     def test_a_throttle_alone_on_the_re_confirm_hour_raises_cannot_read(self):
         self.assertEqual(
             self._plan(_readings(nightly_watch.OK, nightly_watch.THROTTLED),
                        speak_throttled=True),
-            (nightly_watch.CANNOT_READ, ()))
+            ((nightly_watch.CANNOT_READ,), ()))
 
     def test_the_raised_key_is_always_the_verdicts_title(self):
         """The key and the fallback card's title are one condition."""
@@ -1818,7 +1841,7 @@ class NoticeDecisionTest(unittest.TestCase):
                        (nightly_watch.NEVER, nightly_watch.UNKNOWN)):
             readings = _readings(*states)
             verdict = nightly_watch.evaluate(readings, owner="EveryBite")
-            raised, _ = nightly_watch.notice_actions(readings, verdict)
+            (raised,), _ = nightly_watch.notice_actions(readings, verdict)
             self.assertEqual(verdict.title,
                              nightly_watch.title_for(titles[raised], "EveryBite"))
 
@@ -2107,6 +2130,657 @@ class WiringTest(unittest.TestCase):
 
     def test_it_runs_the_decision_module(self):
         self.assertIn("nightly_watch.py watch", WATCH_WORKFLOW.read_text())
+
+
+# --------------------------------------------------------------------------- #
+# 4b. a repo whose sweep stops running (DRE-9866)                              #
+# --------------------------------------------------------------------------- #
+#
+# DeltaSolv's `Reconcile` — scheduled every 15 minutes — did not run between
+# 05:39Z and 17:03Z on 2026-12-08, and nothing said so: a pull request whose
+# review was cut off waited 11 hours for the sweep to come back and re-run it.
+# Nightly Watch already reads every workflow file of every roster repo, so it
+# finds each repo's sweep by derivation — a scheduled workflow whose job calls
+# bureau-pipeline's reusable `reconcile.yml`, at any ref — reads its newest
+# run, and raises one console alert per repository,
+# `nightly_watch:<roster-slug>:sweep_silent`, once that run is older than
+# `silent_after_minutes` in `config/sweep-watch.json`.
+
+SELF_RECONCILE = ROOT / ".github" / "workflows" / "self-reconcile.yml"
+REUSABLE_RECONCILE = ROOT / ".github" / "workflows" / "reconcile.yml"
+SWEEP_WATCH_CONFIG = ROOT / "config" / "sweep-watch.json"
+NOTICE_WRITERS = ROOT / "config" / "notice-writers.json"
+
+#: A fleet repo's sweep stub: a schedule, and one job calling the reusable
+#: sweep. The shape every onboarded repo carries.
+SWEEP_STUB = """
+name: Reconcile
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  repository_dispatch:
+    types: [bureau-sweep]
+  workflow_dispatch:
+jobs:
+  reconcile:
+    uses: dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml@stable
+    secrets: inherit
+"""
+
+#: The same caller with no schedule: dispatched by hand only, so not a sweep.
+UNSCHEDULED_CALLER = """
+name: Reconcile by hand
+on:
+  workflow_dispatch:
+jobs:
+  reconcile:
+    uses: dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml@main
+"""
+
+#: A scheduled workflow calling a reusable `reconcile.yml` that is not
+#: bureau-pipeline's. Not this fleet's sweep.
+SOMEONE_ELSES_SWEEP = """
+name: Reconcile
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+jobs:
+  reconcile:
+    uses: someone-else/other-pipeline/.github/workflows/reconcile.yml@main
+"""
+
+DELTASOLV = "DeltaSolv/deltasolv"
+ATLAS = "EveryBite/atlas"
+BOOKS = "EveryBite/books"
+SWEEP_PATH = ".github/workflows/reconcile.yml"
+
+
+def _sweep_repo(minutes=None, *, event="schedule", conclusion="success",
+                workflows=None, **kw):
+    """A roster repo whose only workflow is its sweep stub, with its newest
+    run `minutes` old (no run at all when None)."""
+    runs = {}
+    if minutes is not None:
+        runs["reconcile.yml"] = run_record(hours_ago=minutes / 60.0, event=event,
+                                           conclusion=conclusion)
+    return FakeRepo(
+        workflows=workflows or {SWEEP_PATH: ("Reconcile", SWEEP_STUB)},
+        runs=runs, **kw)
+
+
+def _sweep_subject(repo, name="Reconcile"):
+    return f"{repo} · {name}"
+
+
+def _plan_for(readings, owner="EveryBite"):
+    verdict = nightly_watch.evaluate(readings, owner=owner)
+    return nightly_watch.notice_actions(readings, verdict)
+
+
+def _key(slug):
+    return f"{nightly_watch.SWEEP_SILENT}:{slug}"
+
+
+class SweepDerivationTest(unittest.TestCase):
+    """A sweep is found from its file, never from its name."""
+
+    def test_a_scheduled_caller_of_the_reusable_sweep_is_a_sweep(self):
+        self.assertIs(nightly_watch.is_sweep(SWEEP_STUB), True)
+
+    def test_any_ref_of_the_reusable_sweep_counts(self):
+        for ref in ("main", "stable", "v3", "3d3c42e5aac5ba805825da76410c181273ba90b1"):
+            with self.subTest(ref=ref):
+                self.assertIs(nightly_watch.is_sweep(
+                    SWEEP_STUB.replace("@stable", f"@{ref}")), True)
+
+    def test_this_repos_own_sweep_is_a_sweep_and_the_reusable_one_is_not(self):
+        """`self-reconcile.yml` is bureau-pipeline's sweep; `reconcile.yml`
+        here is the reusable workflow every sweep calls, with no schedule."""
+        self.assertIs(nightly_watch.is_sweep(SELF_RECONCILE.read_text()), True)
+        self.assertIs(nightly_watch.is_sweep(REUSABLE_RECONCILE.read_text()), False)
+
+    def test_a_caller_without_a_schedule_is_not_a_sweep(self):
+        self.assertIs(nightly_watch.is_sweep(UNSCHEDULED_CALLER), False)
+
+    def test_a_scheduled_workflow_that_calls_something_else_is_not_a_sweep(self):
+        self.assertIs(nightly_watch.is_sweep(SWEEP), False)
+        self.assertIs(nightly_watch.is_sweep(SOMEONE_ELSES_SWEEP), False)
+        self.assertIs(nightly_watch.is_sweep(NIGHTLY_CI), False)
+
+    def test_a_file_that_is_not_yaml_is_unknown(self):
+        self.assertIsNone(nightly_watch.is_sweep(BROKEN))
+
+    def test_a_call_with_no_ref_is_not_a_sweep(self):
+        for uses in ("reconcile.yml", "reconcile.yml@", "reconcile.yml@  "):
+            with self.subTest(uses=uses):
+                self.assertIs(nightly_watch.is_sweep(SWEEP_STUB.replace(
+                    "reconcile.yml@stable", uses)), False)
+
+    def test_the_callee_is_compared_without_regard_to_case(self):
+        """GitHub names repositories without regard to case, and so does
+        `SWEEP_CALLEE`'s compare."""
+        self.assertIs(nightly_watch.is_sweep(SWEEP_STUB.replace(
+            "dreadnought-foundry/bureau-pipeline/.github/workflows/reconcile.yml@stable",
+            "Dreadnought-Foundry/bureau-pipeline/.github/workflows/reconcile.yml@main")),
+            True)
+
+    def test_the_sweep_is_found_by_derivation_not_by_name(self):
+        """The decoy is called `Reconcile` in `reconcile.yml` and is not a
+        sweep; the sweep is `Mover` in `keep-moving.yml`."""
+        repos = {DELTASOLV: FakeRepo(
+            workflows={
+                SWEEP_PATH: ("Reconcile", SWEEP),
+                ".github/workflows/keep-moving.yml": ("Mover", SWEEP_STUB),
+            },
+            runs={"keep-moving.yml": run_record(hours_ago=0.2)})}
+        readings, api = _collect(repos)
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV, "Mover"): nightly_watch.SWEPT})
+
+    def test_finding_the_sweep_costs_no_extra_file_read(self):
+        readings, api = _collect({DELTASOLV: _sweep_repo(10)})
+        contents = [p for p in api.paths if "/contents/" in p]
+        self.assertEqual(contents, [f"repos/{DELTASOLV}/contents/{SWEEP_PATH}?ref=main"])
+
+
+class SweepReadingTest(unittest.TestCase):
+    """The newest run on the default branch, judged against the threshold."""
+
+    def test_a_sweep_older_than_the_threshold_raises_its_repos_key(self):
+        """The first criterion, RED first: a silent sweep raises
+        `nightly_watch:<slug>:sweep_silent`, and the body names the repo and
+        the age of its newest run."""
+        readings, _ = _collect({DELTASOLV: _sweep_repo(90)})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+        raised, resolved = _plan_for(readings, owner="DeltaSolv")
+        self.assertIn(_key("deltasolv"), raised)
+        self.assertNotIn(_key("deltasolv"), resolved)
+        title, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        self.assertEqual(title,
+                         f"A repo's sweep has stopped running — {DELTASOLV}")
+        self.assertIn(DELTASOLV, body)
+        self.assertIn("90 minutes", body)
+
+    def test_a_fresh_sweep_raises_nothing_and_resolves_its_key(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(10)})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SWEPT})
+        raised, resolved = _plan_for(readings, owner="DeltaSolv")
+        self.assertEqual(raised, ())
+        self.assertIn(_key("deltasolv"), resolved)
+
+    def test_the_body_names_the_event_the_threshold_and_a_disabled_state(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(
+            90, event="repository_dispatch",
+            states={SWEEP_PATH: "disabled_inactivity"})})
+        _, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        self.assertIn("repository_dispatch", body)
+        self.assertIn("60 minutes", body)
+        self.assertIn("disabled_inactivity", body)
+
+    def test_an_active_workflow_state_is_not_named(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(90)})
+        _, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        self.assertNotIn("`active`", body)
+
+    def test_the_run_listing_is_one_page_with_no_event_filter(self):
+        _, api = _collect({DELTASOLV: _sweep_repo(10)})
+        runs = [p for p in api.paths if "/runs?" in p]
+        self.assertEqual(runs, [
+            f"repos/{DELTASOLV}/actions/workflows/reconcile.yml/runs"
+            f"?per_page={nightly_watch.RUNS_PAGE}"])
+        self.assertNotIn("event=", runs[0])
+
+    def test_a_repository_dispatch_run_is_a_sweep_that_ran(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(
+            10, event="repository_dispatch")})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SWEPT})
+
+    def test_a_red_run_is_still_a_run(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(10, conclusion="failure")})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SWEPT})
+
+    def test_the_newest_run_on_the_default_branch_is_what_is_read(self):
+        """A dispatch on a working branch five minutes ago is not the sweep
+        running on main."""
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = [
+            run_record(hours_ago=5 / 60, head_branch="probe", event="workflow_dispatch"),
+            run_record(hours_ago=1.5, event="schedule"),
+        ]
+        readings, _ = _collect({DELTASOLV: repo})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+
+    def test_a_sweep_with_no_run_yet_waits_until_its_file_is_older_than_the_threshold(self):
+        young, _ = _collect({DELTASOLV: _sweep_repo(changed={SWEEP_PATH: 0.5})})
+        self.assertEqual(_states(young),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SWEEP_WAITING})
+        self.assertEqual(_plan_for(young)[0], ())
+        self.assertNotIn(_key("deltasolv"), _plan_for(young)[1])
+
+        old, _ = _collect({DELTASOLV: _sweep_repo(changed={SWEEP_PATH: 2.0})})
+        self.assertEqual(_states(old),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+        self.assertIn(_key("deltasolv"), _plan_for(old)[0])
+
+    def test_an_undated_first_run_is_unknown(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(commits_unreadable=True)})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.UNKNOWN})
+        raised, resolved = _plan_for(readings)
+        self.assertNotIn(_key("deltasolv"), raised + resolved)
+
+
+class SweepThresholdTest(unittest.TestCase):
+    """`silent_after_minutes` in `config/sweep-watch.json`, never a literal."""
+
+    def test_the_setting_is_60_minutes_with_a_readme(self):
+        doc = json.loads(SWEEP_WATCH_CONFIG.read_text())
+        self.assertEqual(doc["silent_after_minutes"], 60)
+        self.assertIn("_readme", doc)
+        self.assertEqual(nightly_watch.silent_after_minutes(), 60)
+
+    def test_the_watch_reads_the_setting(self):
+        """Move the setting and the same 90-minute-old run moves with it."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sweep-watch.json"
+            path.write_text(json.dumps({"_readme": "x", "silent_after_minutes": 120}))
+            with mock.patch.object(nightly_watch, "SWEEP_WATCH", path):
+                readings, _ = _collect({DELTASOLV: _sweep_repo(90)})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SWEPT})
+
+    def test_an_unusable_setting_is_refused_not_guessed(self):
+        for value in (None, 0, -5, "60", True):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "sweep-watch.json"
+                path.write_text(json.dumps({"silent_after_minutes": value}))
+                with self.assertRaises(ValueError):
+                    nightly_watch.silent_after_minutes(path)
+
+
+class DeltaSolvNightTest(unittest.TestCase):
+    """The night of 2026-12-08, replayed: the newest run at 05:39Z, nothing
+    until 17:03Z. The 07:23Z watch raises; the first watch after 17:03Z
+    resolves."""
+
+    LAST = "2026-12-08T05:39:03Z"
+    BACK = "2026-12-08T17:03:46Z"
+
+    def _hour(self, now, created_at, event):
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = {"status": "completed",
+                                      "conclusion": "success",
+                                      "event": event, "created_at": created_at}
+        readings, _ = _collect({DELTASOLV: repo}, now=now)
+        return readings, _plan_for(readings, owner="DeltaSolv")
+
+    def test_the_0723_watch_raises(self):
+        readings, (raised, resolved) = self._hour(
+            "2026-12-08T07:23:00Z", self.LAST, "repository_dispatch")
+        self.assertIn(_key("deltasolv"), raised)
+        _, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        self.assertIn("104 minutes", body)
+
+    def test_the_0623_watch_is_still_inside_the_threshold(self):
+        _, (raised, resolved) = self._hour(
+            "2026-12-08T06:23:00Z", self.LAST, "repository_dispatch")
+        self.assertEqual(raised, ())
+
+    def test_every_watch_of_the_gap_keeps_it_raised(self):
+        for hour in range(7, 17):
+            with self.subTest(hour=hour):
+                _, (raised, _) = self._hour(
+                    f"2026-12-08T{hour:02d}:23:00Z", self.LAST, "repository_dispatch")
+                self.assertIn(_key("deltasolv"), raised)
+
+    def test_the_first_watch_after_1703_resolves(self):
+        _, (raised, resolved) = self._hour(
+            "2026-12-08T17:23:00Z", self.BACK, "schedule")
+        self.assertEqual(raised, ())
+        self.assertIn(_key("deltasolv"), resolved)
+
+
+class SweepPerRepoTest(unittest.TestCase):
+    """One alert per repository, never per owner."""
+
+    def test_two_silent_repos_under_one_owner_raise_two_keys(self):
+        readings, _ = _collect({ATLAS: _sweep_repo(90), BOOKS: _sweep_repo(200)})
+        raised, _ = _plan_for(readings)
+        self.assertEqual(raised, (_key("atlas"), _key("books")))
+        self.assertEqual(nightly_watch.sweep_notice(readings, "atlas")[0],
+                         f"A repo's sweep has stopped running — {ATLAS}")
+        self.assertEqual(nightly_watch.sweep_notice(readings, "books")[0],
+                         f"A repo's sweep has stopped running — {BOOKS}")
+        _, body = nightly_watch.sweep_notice(readings, "atlas")
+        self.assertNotIn(BOOKS, body, "each body is its own repo's")
+
+    def test_one_recovering_resolves_only_its_own_key(self):
+        readings, _ = _collect({ATLAS: _sweep_repo(10), BOOKS: _sweep_repo(200)})
+        raised, resolved = _plan_for(readings)
+        self.assertEqual(raised, (_key("books"),))
+        self.assertIn(_key("atlas"), resolved)
+        self.assertNotIn(_key("books"), resolved)
+
+    def test_the_key_uses_the_roster_slug(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(90)},
+                               roster={"delta-slug": DELTASOLV})
+        self.assertEqual(_plan_for(readings)[0], (_key("delta-slug"),))
+
+    def test_the_per_owner_keys_are_unchanged(self):
+        self.assertEqual(nightly_watch.DID_NOT_RUN, "did_not_run")
+        self.assertEqual(nightly_watch.CANNOT_READ, "cannot_read")
+        self.assertEqual(nightly_watch.SWEEP_SILENT, "sweep_silent")
+
+
+class SweepUnknownTest(unittest.TestCase):
+    """Unknown never clears, and a throttle stays a throttle."""
+
+    def _refusing(self, where, throttled=False):
+        class Refuses(FakeGitHub):
+            def __call__(self, path):
+                if where(path):
+                    self.paths.append(path)
+                    raise nightly_watch.Unreadable("GitHub refused",
+                                                   throttled=throttled)
+                return super().__call__(path)
+        return Refuses
+
+    def _assert_untouched(self, readings, state):
+        self.assertEqual(_states(readings), {_sweep_subject(DELTASOLV): state})
+        raised, resolved = _plan_for(readings)
+        self.assertNotIn(_key("deltasolv"), raised)
+        self.assertNotIn(_key("deltasolv"), resolved)
+        return raised
+
+    def test_an_unreadable_run_listing_neither_raises_nor_resolves(self):
+        api = self._refusing(lambda p: "/runs?" in p)({DELTASOLV: _sweep_repo(10)})
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        raised = self._assert_untouched(readings, nightly_watch.UNKNOWN)
+        self.assertEqual(raised, (nightly_watch.CANNOT_READ,),
+                         "an unreadable sweep is the existing cannot_read")
+
+    def test_a_throttled_run_listing_neither_raises_nor_resolves(self):
+        api = _ThrottledAt({DELTASOLV: _sweep_repo(10)}, lambda p: "/runs?" in p)
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self._assert_untouched(readings, nightly_watch.THROTTLED)
+
+    def test_an_unreadable_sweep_file_neither_raises_nor_resolves(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(
+            90, unreadable_files={SWEEP_PATH})})
+        self._assert_untouched(readings, nightly_watch.UNKNOWN)
+
+    def test_a_run_listing_with_no_list_is_unknown(self):
+        class NoList(FakeGitHub):
+            def __call__(self, path):
+                if "/runs?" in path:
+                    return {"message": "?"}
+                return super().__call__(path)
+        api = NoList({DELTASOLV: _sweep_repo(10)})
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self._assert_untouched(readings, nightly_watch.UNKNOWN)
+
+    def test_an_undated_newest_run_neither_raises_nor_resolves(self):
+        """An unreadable creation time is never "it just ran": the reading is
+        UNKNOWN, and the live alert stays as it is (DRE-4867 in reverse)."""
+        for created_at in (UNDATED, "not a date", ""):
+            with self.subTest(created_at=created_at):
+                repo = _sweep_repo()
+                repo.runs["reconcile.yml"] = run_record(created_at=created_at)
+                readings, _ = _collect({DELTASOLV: repo})
+                self._assert_untouched(readings, nightly_watch.UNKNOWN)
+
+    def test_a_fresh_sweep_beside_an_unread_workflow_does_not_resolve(self):
+        """A repo read only in part this hour clears nothing: its sweep ran,
+        but another of its workflows came back unread or throttled. The
+        nightly is `tests.yml`, read after `reconcile.yml`, because a throttle
+        stops every read after it and the sweep must have been read."""
+        def beside_ci(**kw):
+            repo = _sweep_repo(10, workflows={
+                SWEEP_PATH: ("Reconcile", SWEEP_STUB),
+                ".github/workflows/tests.yml": ("Tests", NIGHTLY_CI),
+            }, **kw)
+            repo.runs["tests.yml"] = run_record(hours_ago=2)
+            return {DELTASOLV: repo}
+
+        def nightly_runs(p):
+            return "/tests.yml/runs?" in p
+
+        cases = {
+            "an unreadable nightly file": FakeGitHub(
+                beside_ci(unreadable_files={".github/workflows/tests.yml"})),
+            "an unreadable nightly run listing":
+                self._refusing(nightly_runs)(beside_ci()),
+            "a throttled nightly run listing":
+                self._refusing(nightly_runs, throttled=True)(beside_ci()),
+        }
+        for case, api in cases.items():
+            with self.subTest(case=case):
+                readings = nightly_watch.collect(
+                    api, roster={"deltasolv": DELTASOLV}, now=NOW)
+                states = _states(readings)
+                self.assertEqual(states[_sweep_subject(DELTASOLV)],
+                                 nightly_watch.SWEPT)
+                self.assertTrue(set(states.values())
+                                & {nightly_watch.UNKNOWN, nightly_watch.THROTTLED})
+                raised, resolved = _plan_for(readings, owner="DeltaSolv")
+                self.assertNotIn(_key("deltasolv"), raised)
+                self.assertNotIn(_key("deltasolv"), resolved)
+
+    def test_a_throttled_nightly_stops_the_sweep_read_in_the_same_file(self):
+        """The watcher stops asking at the first refusal: a file that is both
+        a nightly and a sweep, whose nightly read was throttled, does not
+        spend a second refused read on its sweep."""
+        both = SWEEP_STUB.replace("on:\n", "on:\n  pull_request:\n", 1)
+        self.assertIs(nightly_watch.is_nightly(both), True)
+        self.assertIs(nightly_watch.is_sweep(both), True)
+        repo = _sweep_repo(10, workflows={SWEEP_PATH: ("Reconcile", both)})
+        api = _ThrottledAt({DELTASOLV: repo}, lambda p: "/runs?" in p)
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self.assertEqual([r.state for r in readings],
+                         [nightly_watch.THROTTLED, nightly_watch.THROTTLED])
+        self.assertEqual(len([p for p in api.paths if "/runs?" in p]), 1)
+
+    def test_an_unreadable_repo_neither_raises_nor_resolves(self):
+        readings, _ = _collect({DELTASOLV: _sweep_repo(10, unreadable=True)})
+        self.assertEqual(_states(readings), {DELTASOLV: nightly_watch.UNKNOWN})
+        raised, resolved = _plan_for(readings)
+        self.assertNotIn(_key("deltasolv"), raised + resolved)
+
+    def test_a_repo_after_a_throttle_neither_raises_nor_resolves(self):
+        api = _ThrottledAt({ATLAS: _sweep_repo(10), BOOKS: _sweep_repo(10)},
+                           lambda p: p == f"repos/{ATLAS}")
+        readings = nightly_watch.collect(
+            api, roster={"atlas": ATLAS, "books": BOOKS}, now=NOW)
+        raised, resolved = _plan_for(readings)
+        for slug in ("atlas", "books"):
+            self.assertNotIn(_key(slug), raised + resolved)
+
+
+class SweepBesideNightlyTest(unittest.TestCase):
+    """A silent nightly and a silent sweep in the same hour are both raised."""
+
+    def test_both_are_raised(self):
+        repo = _sweep_repo(90, workflows={
+            SWEEP_PATH: ("Reconcile", SWEEP_STUB),
+            ".github/workflows/ci.yml": ("CI", NIGHTLY_CI),
+        })
+        repo.runs["ci.yml"] = run_record(hours_ago=30)
+        readings, _ = _collect({DELTASOLV: repo})
+        raised, _ = _plan_for(readings, owner="DeltaSolv")
+        self.assertEqual(raised, (nightly_watch.DID_NOT_RUN, _key("deltasolv")))
+
+    def test_a_fresh_sweep_does_not_resolve_a_missing_nightly(self):
+        repo = _sweep_repo(10, workflows={
+            SWEEP_PATH: ("Reconcile", SWEEP_STUB),
+            ".github/workflows/ci.yml": ("CI", NIGHTLY_CI),
+        })
+        repo.runs["ci.yml"] = run_record(hours_ago=30)
+        readings, _ = _collect({DELTASOLV: repo})
+        raised, resolved = _plan_for(readings, owner="DeltaSolv")
+        self.assertEqual(raised, (nightly_watch.DID_NOT_RUN,))
+        self.assertNotIn(nightly_watch.DID_NOT_RUN, resolved)
+        self.assertIn(_key("deltasolv"), resolved)
+
+
+class SweepHeadlineTest(unittest.TestCase):
+    """The verdict's headline counts sweeps as sweeps, never as nightlies."""
+
+    def _reading(self, state, name="Reconcile"):
+        return nightly_watch.Reading(_sweep_subject(DELTASOLV, name), state,
+                                     "a sentence", slug="deltasolv", repo=DELTASOLV)
+
+    def test_a_roster_of_sweeps_alone_is_not_nothing_to_watch(self):
+        verdict = nightly_watch.evaluate([self._reading(nightly_watch.SWEPT),
+                                          self._reading(nightly_watch.SILENT, "Mover")])
+        self.assertNotIn("nothing to watch", verdict.headline)
+        self.assertIn("2 sweep(s) watched", verdict.headline)
+
+    def test_an_empty_roster_is_still_nothing_to_watch(self):
+        self.assertIn("nothing to watch", nightly_watch.evaluate([]).headline)
+
+    def test_an_unread_hour_with_sweeps_does_not_call_them_nightlies(self):
+        for state in (nightly_watch.UNKNOWN, nightly_watch.THROTTLED):
+            with self.subTest(state=state):
+                verdict = nightly_watch.evaluate(
+                    [self._reading(state), self._reading(nightly_watch.SWEPT, "Mover")])
+                self.assertIn("1 of 2 subject(s)", verdict.headline)
+                self.assertNotIn("nightly ran", verdict.headline)
+
+
+class SweepWhoIsReadTest(unittest.TestCase):
+    """Roster repos only; an archived repo or one with no sweep says nothing."""
+
+    def test_a_repo_not_in_the_roster_is_not_read(self):
+        api = FakeGitHub({DELTASOLV: _sweep_repo(10), ATLAS: _sweep_repo(500)})
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self.assertFalse([p for p in api.paths if ATLAS in p])
+        self.assertEqual(_plan_for(readings)[0], ())
+
+    def test_an_archived_repo_produces_no_sweep_reading(self):
+        readings, api = _collect({DELTASOLV: _sweep_repo(500, archived=True)})
+        self.assertEqual(readings, [])
+        self.assertFalse([p for p in api.paths if "/runs?" in p])
+        self.assertEqual(_plan_for(readings)[0], ())
+
+    def test_a_repo_with_no_sweep_produces_no_sweep_reading(self):
+        readings, _ = _collect({DELTASOLV: FakeRepo(
+            workflows={SWEEP_PATH: ("Reconcile", SWEEP),
+                       ".github/workflows/manual.yml": ("Manual", UNSCHEDULED_CALLER)})})
+        self.assertEqual(readings, [])
+        self.assertEqual(_plan_for(readings), ((), (nightly_watch.DID_NOT_RUN,
+                                                    nightly_watch.CANNOT_READ)))
+
+
+class SweepNoticeStepsTest(unittest.TestCase):
+    """The workflow's own two notice steps, run as written, for a sweep."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.client = _FakeClient(self._dir.name)
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def _hour(self, repos, *, owner="EveryBite", now=ORDINARY, find_open="",
+              find_open_title=""):
+        readings, _ = _collect(repos)
+        outputs = _watch_outputs(readings, owner=owner, now=now,
+                                 temp=self.client.temp)
+        env = {"OWNER": owner, "RUN_URL": RUN_URL,
+               "RAISE": outputs["raise"], "RESOLVE": outputs["resolve"],
+               "RECONFIRM": outputs["reconfirm"]}
+        if outputs["raise"]:
+            self.client.run(_raise_step(), env, find_open=find_open,
+                            find_open_title=find_open_title)
+        if outputs["resolve"]:
+            self.client.run(_resolve_step(), env, find_open=find_open,
+                            find_open_title=find_open_title)
+        return outputs
+
+    def _raises(self):
+        return [c for c in self.client.calls("pipeline_notice.py")
+                if c["argv"][0] == "raise"]
+
+    def test_a_silent_sweep_raises_its_repos_key_at_warn(self):
+        self._hour({DELTASOLV: _sweep_repo(90)}, owner="DeltaSolv")
+        [call] = self._raises()
+        title = f"A repo's sweep has stopped running — {DELTASOLV}"
+        self.assertEqual(_flag(call["argv"], "--notice"),
+                         ["nightly_watch:deltasolv:sweep_silent"])
+        self.assertEqual(_flag(call["argv"], "--severity"), ["WARN"])
+        self.assertEqual(_flag(call["argv"], "--title"), [title])
+        self.assertEqual(_flag(call["argv"], "--fallback-title"), [title])
+        self.assertEqual(_flag(call["argv"], "--fallback-lane"), ["Planning"])
+        self.assertIn(DELTASOLV, call["body"])
+        self.assertIn("90 minutes", call["body"])
+        self.assertTrue(call["body"].endswith("Watch run: " + RUN_URL + "\n"))
+
+    def test_a_fresh_sweep_resolves_its_repos_key(self):
+        self._hour({DELTASOLV: _sweep_repo(10)}, owner="DeltaSolv")
+        self.assertEqual(self._raises(), [])
+        resolves = [c["argv"] for c in self.client.calls("pipeline_notice.py")
+                    if c["argv"][0] == "resolve"]
+        self.assertIn(["resolve", "--notice", "nightly_watch:deltasolv:sweep_silent"],
+                      resolves)
+
+    def test_two_silent_repos_raise_two_alerts(self):
+        self._hour({ATLAS: _sweep_repo(90), BOOKS: _sweep_repo(90)})
+        self.assertEqual(sorted(_flag(c["argv"], "--notice")[0] for c in self._raises()),
+                         ["nightly_watch:atlas:sweep_silent",
+                          "nightly_watch:books:sweep_silent"])
+
+    def test_a_silent_nightly_and_a_silent_sweep_are_both_raised(self):
+        repo = _sweep_repo(90, workflows={
+            SWEEP_PATH: ("Reconcile", SWEEP_STUB),
+            ".github/workflows/ci.yml": ("CI", NIGHTLY_CI),
+        })
+        repo.runs["ci.yml"] = run_record(hours_ago=30)
+        self._hour({DELTASOLV: repo}, owner="DeltaSolv")
+        self.assertEqual([_flag(c["argv"], "--notice")[0] for c in self._raises()],
+                         ["nightly_watch:DeltaSolv:did_not_run",
+                          "nightly_watch:deltasolv:sweep_silent"])
+
+    def test_an_open_fallback_card_skips_only_its_own_raise(self):
+        """Off the re-confirm hour an open fallback card is not said again —
+        and that card no longer ends the step for every other key: atlas's
+        card is open, books is raised all the same."""
+        self._hour({ATLAS: _sweep_repo(90), BOOKS: _sweep_repo(90)},
+                   find_open="DRE-41",
+                   find_open_title=f"A repo's sweep has stopped running — {ATLAS}")
+        self.assertEqual([_flag(c["argv"], "--notice")[0] for c in self._raises()],
+                         ["nightly_watch:books:sweep_silent"])
+
+    def test_the_re_confirm_hour_raises_it_again_beside_an_open_card(self):
+        self._hour({DELTASOLV: _sweep_repo(90)}, owner="DeltaSolv",
+                   now=SPEAKING, find_open="DRE-41")
+        self.assertEqual([_flag(c["argv"], "--notice")[0] for c in self._raises()],
+                         ["nightly_watch:deltasolv:sweep_silent"])
+
+
+class SweepWiringTest(unittest.TestCase):
+    """Still two notice steps, still read-only, and the writer is declared."""
+
+    def test_still_exactly_two_notice_steps(self):
+        steps = _notice_steps(WATCH_WORKFLOW, "raise") \
+            + _notice_steps(WATCH_WORKFLOW, "resolve")
+        self.assertEqual(len(steps), 2)
+
+    def test_the_decide_step_hands_the_sweep_files_over(self):
+        decide = next(s for s in _steps(WATCH_WORKFLOW) if s.get("id") == "decide")
+        self.assertIn('--sweep-dir "$RUNNER_TEMP/sweep"', decide["run"])
+
+    def test_the_notice_writers_row_names_the_new_key_and_title(self):
+        rows = json.loads(NOTICE_WRITERS.read_text())["writers"]
+        row = next(r for r in rows if r["id"] == "nightly-watch")
+        self.assertIn("nightly_watch:<roster-slug>:sweep_silent", row["notice_key"])
+        self.assertIn("A repo's sweep has stopped running — <owner/repo>", row["title"])
+        self.assertEqual(nightly_watch.SWEEP_SILENT_TITLE,
+                         "A repo's sweep has stopped running")
 
 
 # --------------------------------------------------------------------------- #

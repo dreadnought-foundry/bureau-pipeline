@@ -293,17 +293,34 @@ class TheCommentsPostFromAFile(_Walk):
 
 
 class TheTitlesAreReadBounded(unittest.TestCase):
+    #: Each step's title files, every one read literally (DRE-9866): the
+    #: nightly key's title and each repo's sweep title. A read of anything
+    #: else — a variable standing in for a path — names no file at all.
     SITES = {
-        "groom-week.yml": ("Open or update the week's pull request", '"$TITLE_FILE"'),
+        "groom-week.yml": ("Open or update the week's pull request",
+                           ('"$TITLE_FILE"',)),
         "nightly-watch.yml": ("Raise the alarm on the console",
-                              '"$RUNNER_TEMP/alarm-title.txt"'),
+                              ('"$RUNNER_TEMP/alarm-title.txt"',
+                               '"$RUNNER_TEMP/sweep/$SLUG.title"')),
     }
 
     def test_each_title_is_read_with_head_c_256(self):
-        for wf, (name, path) in self.SITES.items():
+        for wf, (name, paths) in self.SITES.items():
+            run = _run(os.path.join(WORKFLOWS, wf), name)
+            for path in paths:
+                with self.subTest(workflow=wf, path=path):
+                    self.assertIn(f"$(head -c {TITLE_BOUND} {path})", run)
+
+    def test_every_title_read_names_one_of_the_title_files(self):
+        """No third source reaches the title unseen: every bounded read in
+        the step reads one of `SITES`' files by name."""
+        for wf, (name, paths) in self.SITES.items():
             with self.subTest(workflow=wf):
                 run = _run(os.path.join(WORKFLOWS, wf), name)
-                self.assertIn(f"$(head -c {TITLE_BOUND} {path})", run)
+                reads = re.findall(r"\$\(head -c \d+ ([^)]*)\)", run)
+                self.assertTrue(reads)
+                for read in reads:
+                    self.assertIn(read, paths)
 
     def test_no_run_block_holds_an_unbounded_file_read(self):
         for wf in self.SITES:
