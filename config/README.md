@@ -1098,8 +1098,9 @@ file a product repo carries is never read:
 No file means no sweep. DRE-9758 committed the file, declaring the window
 2026-12-22..2027-01-11, and wired six `Select model` steps to pass `--card`
 (none on a shadow run) — `docs/effort-sweep.md` says which, why the window
-opens when it does, and how it ends. A cohort is an `effort_agents` key when the agent is one, its group otherwise;
-the coin is `sha256("<CARD>:<cohort>")`, odd for `swept`. The checks refuse a
+opens when it does, and how it ends. A cohort is an `effort_agents` key when
+the agent is one, its group otherwise; the coin is `sha256("<CARD>:<cohort>")`,
+odd for `swept`. The checks refuse a
 level outside the CLI's set, a cohort neither `effort_groups` nor
 `effort_agents` names, any held role or the `judgement` and `advisory` groups
 as a cohort, and dates that are not `YYYY-MM-DD` or run backwards.

@@ -17,8 +17,10 @@ to the selector. The census that reads the result is DRE-9759's.
 {"level": "medium", "cohorts": ["workhorse", "proof", "medic", "verifier"], "from": "2026-12-22", "until": "2027-01-11"}
 ```
 
-The sweep runs from **2026-12-22 to 2027-01-11**. Both dates are inclusive, so
-that is 21 days, read in Pacific time (`effort_sweep.TIMEZONE`). Inside the
+The sweep was declared to run from **2026-12-22 to 2027-01-11**. Both dates
+are inclusive, so that is 21 days, read in Pacific time
+(`effort_sweep.TIMEZONE`). `config/effort-sweep.json` is the live window: if
+an early stop has shortened it there, the file wins over this note. Inside the
 window, each run in a swept group is assigned by a fixed coin for its card and
 group (`effort_sweep.arm`). About half the cards run that group at `medium`
 (`swept`) and half at `high` (`held`). Every run on the same card gets the same
@@ -130,8 +132,13 @@ card, so the census can add them to its cost. It never sets a level.
 `config/effort-sweep.json` stops the `window=closed` lines. The follow-on epic
 that puts the result to the CEO deletes it.
 
-**To end the sweep early**, open a one-line pull request that sets `until` to
-yesterday's date. The next run after it merges is back at its own level. If
-that is before `from`, set `from` to yesterday too: `effort_sweep.load`
-refuses a `from` later than `until`. A refused file sweeps nothing either, but
-every run then logs a warning about it.
+**To end the sweep early**, open a one-line pull request that changes only
+`config/effort-sweep.json`: set `until` to yesterday's date. The next run
+after it merges is back at its own level. If that is before `from`, set `from`
+to yesterday too: `effort_sweep.load` refuses a `from` later than `until`. A
+refused file sweeps nothing either, but every run then logs a warning about
+it. Nothing else has to change with it. The dates in this note stay as the
+window was declared, and `tests/test_effort_sweep_wiring.py` holds the file
+to at most 21 days, opening no earlier than 2026-12-22 unless the window has
+already closed before that day. Every stop described here passes those checks
+(`EarlyStopTest`).
