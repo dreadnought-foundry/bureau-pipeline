@@ -131,6 +131,14 @@ already spent or running (exit 3). A comment Linear did not take prints
   expect=(<its lane>,))`. Either prints `operator-agent: <CARD> closed —
   <rule> · <console|state>`.
 
+The close itself, once the receipt is found, is `close_by_rule(card, issue,
+rule, step, receipt_url, receipt_at, pull_request=None) -> (word, what)`
+(DRE-9782), which the rows applier (DRE-9783) calls too, under its own
+receipt: it writes nothing but the close and posts no comment, and
+`do_close` turns its answer into the lines and exits below. `do_close`
+hands it `lambda: _receipt_url(card, receipt)`, so the receipt's URL is read
+only for a `no-code` close, after the `own-pr-merge` wait, as before.
+
 A close that may land on a later pass — the door unreachable, no
 `BUREAU_READ_URL` or OIDC token, a 401, 403, 404 or 5xx, a pull request read
 that failed, a `cmd_state` that answered False — writes nothing and exits 4:
@@ -721,34 +729,72 @@ def _close_failed(card: str, decision, what: str) -> int:
     return EXIT_OK
 
 
-def _close_through_console(card: str, rule: str, decision, receipt: dict) -> int:
-    try:
-        url = _receipt_url(card, receipt)
-    except Exception as exc:  # noqa: BLE001 — a read that failed may answer next pass
-        return _refused(card, operator_decide.DO, f"the receipt's URL ({exc})")
-    if not url:
-        return _refused(card, operator_decide.DO, "the receipt's URL — Linear named none")
-    answer = console_outcome.record(card, f"{rule}: {decision.step}", url)
-    if answer.recorded:
-        _say(card, f"closed — {rule} · console")
-        return EXIT_OK
-    if answer.never:
-        return _close_failed(card, decision, f"the console refused the outcome "
-                                             f"({answer.status}: {answer.detail or 'no body'})")
-    return _refused(card, operator_decide.DO, f"the outcome through the console "
-                                              f"({answer.reason})")
+#: The four words `close_by_rule` answers (DRE-9782).
+CLOSE_CLOSED, CLOSE_WAITS, CLOSE_LATER, CLOSE_NEVER = "closed", "waits", "later", "never"
 
 
-def _close_by_state(card: str, rule: str, lane: str) -> int:
+def close_by_rule(card: str, issue: dict, rule: str, step: str, receipt_url, receipt_at,
+                  pull_request: str | None = None) -> tuple:
+    """`(word, what)`: the close a receipt names, made — what `do_close` does
+    once it has found its receipt, and what the rows applier (DRE-9783) does
+    once its own receipt lands (DRE-9782). It writes nothing but the close
+    itself and posts no comment.
+
+    `own-pr-merge` first waits on `pull_request`. Then a `no-code` card
+    closes through the console's outcome door, `console_outcome.record(card,
+    "<rule>: <step>", <receipt URL>)`, and any other card by
+    `linear_ops.cmd_state(card, "Done", expect=(<its lane>,))`.
+    `receipt_url` is the receipt comment's URL, or a zero-argument callable
+    answering it, called only on the `no-code` path after the `own-pr-merge`
+    wait; one that raises, or a URL that is empty, answers `later`.
+    `receipt_at` is the receipt's time, or None, which never runs out
+    `pr_wait_days`.
+
+    `word` is `closed` (`what` is `<rule> · console|state`), `waits` (the
+    pull request is open), `later` for a close a later pass may land — the
+    door unreachable, no OIDC token, a 401, 403, 404 or 5xx, a failed read, a
+    `cmd_state` that answered False — and `never` for one that never can: the
+    door's 400 or 409, a pull request closed unmerged or open past
+    `pr_wait_days`, no pull request named."""
+    lane = _lane(issue)
+    if rule == "own-pr-merge":
+        if not pull_request:
+            return CLOSE_NEVER, "the receipt names no pull request to wait on"
+        try:
+            said = _pull_request(pull_request)
+        except Exception as exc:  # noqa: BLE001 — a read that failed may answer next pass
+            return CLOSE_LATER, f"the read of pull request {pull_request} ({exc})"
+        state = str(said.get("state") or "").upper()
+        if not (said.get("mergedAt") or state == "MERGED"):
+            if state == "CLOSED":
+                return CLOSE_NEVER, f"pull request {pull_request} was closed unmerged"
+            days = operator_do_ops.load()["pr_wait_days"]
+            if receipt_at is not None and _now() - receipt_at >= timedelta(days=days):
+                return CLOSE_NEVER, (f"pull request {pull_request} is still open "
+                                     f"{days} days after the receipt")
+            return CLOSE_WAITS, f"pull request {pull_request} is open"
+    if NO_CODE in _labels(issue):
+        try:
+            url = receipt_url() if callable(receipt_url) else receipt_url
+        except Exception as exc:  # noqa: BLE001 — a read that failed may answer next pass
+            return CLOSE_LATER, f"the receipt's URL ({exc})"
+        if not url:
+            return CLOSE_LATER, "the receipt's URL — Linear named none"
+        answer = console_outcome.record(card, f"{rule}: {step}", url)
+        if answer.recorded:
+            return CLOSE_CLOSED, f"{rule} · console"
+        if answer.never:
+            return CLOSE_NEVER, (f"the console refused the outcome "
+                                 f"({answer.status}: {answer.detail or 'no body'})")
+        return CLOSE_LATER, f"the outcome through the console ({answer.reason})"
     what = f"the move to {DONE_LANE}"
     try:
         moved = linear_ops.cmd_state(card, DONE_LANE, expect=(lane,))
     except Exception as exc:  # noqa: BLE001 — a write that raised did not land
-        return _refused(card, operator_decide.DO, f"{what} ({exc})")
+        return CLOSE_LATER, f"{what} ({exc})"
     if not moved:
-        return _refused(card, operator_decide.DO, what)
-    _say(card, f"closed — {rule} · state")
-    return EXIT_OK
+        return CLOSE_LATER, what
+    return CLOSE_CLOSED, f"{rule} · state"
 
 
 def do_close(card: str) -> int:
@@ -760,28 +806,19 @@ def do_close(card: str) -> int:
     receipt, ending = owed
     rule, lane = ending["rule"], _lane(issue)
     decision = operator_decide.do_decision_from_receipt({"card": card, "lane": lane}, receipt)
-    if rule == "own-pr-merge":
-        url = ending.get("pull_request")
-        if not url:
-            return _close_failed(card, decision, "the receipt names no pull request to wait on")
-        try:
-            said = _pull_request(url)
-        except Exception as exc:  # noqa: BLE001 — a read that failed may answer next pass
-            return _refused(card, operator_decide.DO, f"the read of pull request {url} ({exc})")
-        state = str(said.get("state") or "").upper()
-        if not (said.get("mergedAt") or state == "MERGED"):
-            if state == "CLOSED":
-                return _close_failed(card, decision, f"pull request {url} was closed unmerged")
-            days = operator_do_ops.load()["pr_wait_days"]
-            at = operator_agent._when(receipt.get("created_at"))
-            if at is not None and _now() - at >= timedelta(days=days):
-                return _close_failed(card, decision, f"pull request {url} is still open "
-                                                     f"{days} days after the receipt")
-            _say(card, f"close waits — pull request {url} is open")
-            return EXIT_OK
-    if NO_CODE in _labels(issue):
-        return _close_through_console(card, rule, decision, receipt)
-    return _close_by_state(card, rule, lane)
+    word, what = close_by_rule(card, issue, rule, decision.step,
+                               lambda: _receipt_url(card, receipt),
+                               operator_agent._when(receipt.get("created_at")),
+                               ending.get("pull_request"))
+    if word == CLOSE_CLOSED:
+        _say(card, f"closed — {what}")
+        return EXIT_OK
+    if word == CLOSE_WAITS:
+        _say(card, f"close waits — {what}")
+        return EXIT_OK
+    if word == CLOSE_NEVER:
+        return _close_failed(card, decision, what)
+    return _refused(card, operator_decide.DO, what)
 
 
 # --------------------------------------------------------------------------- #

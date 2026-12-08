@@ -55,7 +55,9 @@ one variable `operator_do_ops.credential(kind)` names, and nothing else — a
 stops at the first command that exits non-zero, or cannot start, and marks
 the transcript `failed: true`. A plan that does not render, or was written
 for another card, runs nothing and is one failed `run` entry. Each command
-prints `operator-agent: DRE-<n> ran: <command line> — exit <n>` and records
+prints `operator-agent: DRE-<n> ran: <command line> — exit <n>` — or, under
+`run(..., tag="machine-step:")`, the rows applier's `machine-step: DRE-<n>
+ran: …` (DRE-9782), every line of the call opening that tag — and records
 `writes` from `operator_do_ops.writes(op)`. A `pr-open` that exits 0 names
 the `html_url` of its JSON output as the transcript's `pull_request`, read
 before the output is cut. Under `--dry-run` nothing runs: each op prints
@@ -262,8 +264,8 @@ def clean(output) -> str:
     return text
 
 
-def _say(card: str, what: str) -> None:
-    print(f"{TAG} {card} {what}")
+def _say(card: str, what: str, tag: str = TAG) -> None:
+    print(f"{tag} {card} {what}")
 
 
 def _write_json(path: str, data) -> None:
@@ -405,9 +407,11 @@ def _one(argv: list, env: dict) -> tuple:
     return done.returncode, stdout, "\n".join(part for part in (stdout, stderr) if part)
 
 
-def run(card: str, plan, dry_run: bool = False) -> dict:
+def run(card: str, plan, dry_run: bool = False, tag: str = TAG) -> dict:
     """The transcript of one plan's commands, run in order or, `dry_run`,
-    only printed. Prints one line per command."""
+    only printed. Prints one line per command, each opening `tag` —
+    `operator-agent:` unless a caller names its own, as the rows applier
+    names `machine-step:` (DRE-9782, DRE-9783)."""
     kind = plan.get("kind") if isinstance(plan, dict) else None
     try:
         if not isinstance(plan, dict) or plan.get("card") != card:
@@ -417,19 +421,19 @@ def run(card: str, plan, dry_run: bool = False) -> dict:
         steps = [(operator_do_ops.render(op, doc), operator_do_ops.command_line(op, doc),
                   operator_do_ops.writes(op, doc), op.get("op")) for op in plan["ops"]]
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        _say(card, f"do refused — run · {exc}")
+        _say(card, f"do refused — run · {exc}", tag)
         return _transcript(card, kind, [_refusal_entry("run", exc)], failed=True)
 
     if dry_run:
         for _argv, line, _writes, _name in steps:
-            _say(card, f"would run: {line}")
+            _say(card, f"would run: {line}", tag)
         return _transcript(card, kind, [{"command": line, "writes": writes}
                                         for _argv, line, writes, _name in steps], dry_run=True)
 
     commands, pull_request = [], None
     for argv, line, writes, name in steps:
         code, stdout, output = _one(argv, env)
-        _say(card, f"ran: {line} — exit {code}")
+        _say(card, f"ran: {line} — exit {code}", tag)
         commands.append({"command": line, "writes": writes, "exit": code,
                          "output": clean(output)})
         if code != 0:
