@@ -360,7 +360,54 @@ class TheFenceReader(CliCase):
         self.assertEqual(1, len(lines), run.structural_text())
         self.assertTrue(lines[0].startswith("machine-step: DRE-9261 — "), lines[0])
         self.assertIn("inside another fenced block", lines[0])
+        self.assertIn("an unclosed fence above", lines[0])
+        self.assertNotIn("inside a closed", lines[0])
         self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9261)", run.note_text())
+
+    def assert_named_as_an_example(self, line: str, fence: str):
+        """The finding for an opener inside a CLOSED fence names that fence
+        and a remedy the planner can perform — never "close that fence"."""
+        self.assertTrue(line.startswith("machine-step: DRE-9261 — 1 "), line)
+        self.assertIn(f"inside a closed fenced block ({fence})", line)
+        self.assertIn("give the example another info string", line)
+        self.assertNotIn("unclosed", line)
+        self.assertNotIn("close that fence", line)
+
+    def test_a_closed_example_beside_a_real_block_is_named_as_an_example(self):
+        """A real block, read and checked, and an illustrative block shown
+        inside a closed outer fence: one finding, naming the example — and the
+        real block's own rows are still checked."""
+        example = ("The shape, for reference:\n\n"
+                   "````markdown\n```machine-steps\n[ ... one row per step ... ]\n```\n"
+                   "````\n")
+        for real, refused in ((_row("dreadnought-foundry/bureau-pipeline"), False),
+                              (_bad_row(), True)):
+            with self.subTest(refused=refused):
+                body = _body(SET_FOO, [real]) + "\n" + example
+                run = self.run_cli([self.bp(body)])
+                lines = run.lines()
+                self.assertEqual(2 if refused else 1, len(lines), run.structural_text())
+                self.assert_named_as_an_example(lines[0], "```markdown")
+                self.assertEqual(refused, any("not an op in config/operator-do.json" in x
+                                              for x in lines), lines)
+                self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9261)",
+                              run.note_text())
+
+    def test_a_closed_example_alone_is_named_as_an_example(self):
+        """No real block at all, only one shown inside a closed fence: still
+        one finding (never "nothing to check"), and it names the example."""
+        raw = json.dumps([_row("dreadnought-foundry/bureau-pipeline")], indent=2)
+        for outer, close, named in (("````markdown", "````", "```markdown"),
+                                    ("~~~", "~~~", "no info string")):
+            with self.subTest(outer=outer):
+                body = (f"## Problem\n\n{SET_FOO}\n\n{outer}\n```machine-steps\n{raw}\n"
+                        f"```\n{close}\n")
+                run = self.run_cli([self.bp(body)])
+                lines = run.lines()
+                self.assertEqual(1, len(lines), run.structural_text())
+                self.assert_named_as_an_example(lines[0], named)
+                self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9261)",
+                              run.note_text())
 
     def test_there_is_one_fence_reader(self):
         """`plan_artifact.fenced_blocks` is the reader; this check keeps none."""

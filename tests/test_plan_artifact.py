@@ -1020,6 +1020,23 @@ class TheSharedFenceReader(unittest.TestCase):
     def test_an_unclosed_fence_runs_to_the_end(self):
         self.assertEqual(["[1]\n"], _pa().fenced_blocks("```kpis\n[1]\n", "kpis"))
 
+    def test_a_fence_says_whether_it_closed(self):
+        pa = _pa()
+        self.assertEqual([True], [f.closed for f in pa.fences("```kpis\n[1]\n```\n")])
+        self.assertEqual([False], [f.closed for f in pa.fences("```kpis\n[1]\n")])
+        self.assertEqual([True, False],
+                         [f.closed for f in pa.fences("~~~\na\n~~~\n```\nb\n")])
+
+    def test_an_unclosed_mockup_fence_is_no_mockup(self):
+        """The mockup is the one block the page publishes as markup, so a fence
+        that never closes is no mockup — the section's trailing prose is never
+        published as live markup."""
+        pa = _pa()
+        visual = "## Visual model\n\nHere it is.\n\n```mockup\n<div>a</div>\n"
+        self.assertEqual("<div>a</div>\n", pa.mockup(visual + "```\n"))
+        self.assertIsNone(pa.mockup(visual + "\nSome trailing prose.\n\n"
+                                    "## Proof and demo\n\nWe watch it.\n"))
+
     def test_an_opener_line_names_its_info_word(self):
         pa = _pa()
         self.assertEqual(("```", "kpis"), pa.fence_opener("```KPIS extra"))
