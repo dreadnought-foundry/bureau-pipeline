@@ -753,6 +753,8 @@ class TestTheContext:
         scripts = temp / "pipeline-trusted" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(ROOT / "scripts" / "sanitize_untrusted.py", scripts)
+        # The sanitizer reads the tag switch from its sibling (DRE-9847).
+        shutil.copy(ROOT / "scripts" / "untrusted_tags.py", scripts)
         (scripts / "linear_ops.py").write_text(_FAKE_LINEAR_OPS, encoding="utf-8")
         (scripts / "door_reads.py").write_text(_FAKE_DOOR_READS, encoding="utf-8")
         (scripts / "bureau_read.py").write_text(_FAKE_BUREAU_READ, encoding="utf-8")

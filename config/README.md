@@ -465,6 +465,25 @@ mints (see `models.yaml` below).
   `LINEAR_API_KEY_SANDBOX` and `LINEAR_API_KEY` in the environment:
   `python3 scripts/check_linear_identities.py check`. A key that
   is absent is `UNKNOWN` and exits non-zero, never OK.
+- **`untrusted-tags.json`** — the switch for the untrusted-text tags
+  (DRE-9847): `{"from": null}` (off) or `{"from": "YYYY-MM-DD"}`, on from that
+  date in America/Los_Angeles. Read only through `scripts/untrusted_tags.py`,
+  whose `TAGS_PATH` resolves against the script's location like
+  `effort_sweep.SWEEP_PATH` — never the working directory. A missing file is
+  off; a present, malformed one is refused (`ValueError`, exit 2), never read
+  as off. While off, the tag helper and the sanitizer's `tags` mode return
+  empty tags and `sanitize_untrusted.py` defangs exactly what it did before,
+  so every prompt renders byte for byte as it did. While on, each fence's
+  text sits between `<untrusted-text id="<ID>" source="<SOURCE>">` and
+  `</untrusted-text id="<ID>">`, the ID one per job, and a card line opening
+  with that shape is defanged. `python3 scripts/untrusted_tags.py check
+  [--log] FILE...` says whether every fence in a rendered prompt is tagged,
+  prints `files=<read>/<given>` on its line, and exits 2 naming every file
+  it could not read or that yielded no prompt — a partial read is never a
+  pass.
+  It ships off: a later card of the epic sets the date, once the effort levels
+  have settled, so the pass rate before and after the tags is read at one
+  effort (agent-bureau's ADR `adr-prompting-opus-5-5-and-fable-5-2.md`, D5).
 
 ---
 
