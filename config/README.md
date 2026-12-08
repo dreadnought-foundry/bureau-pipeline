@@ -484,6 +484,11 @@ mints (see `models.yaml` below).
   It ships off: a later card of the epic sets the date, once the effort levels
   have settled, so the pass rate before and after the tags is read at one
   effort (agent-bureau's ADR `adr-prompting-opus-5-5-and-fable-5-2.md`, D5).
+  Every `model_fallback.py select … --card <DRE-N>` prints one stderr line
+  after its `effort-level:` line, `untrusted-tags: card=<DRE-N> state=<on|off>`
+  (DRE-9851), and `scripts/untrusted_tags_census.py count` reads those lines
+  into the build pass rate and cost per finished card for the 14 days before
+  `from` and the 14 days from it (`docs/untrusted-tags-census.md`).
 
 ---
 

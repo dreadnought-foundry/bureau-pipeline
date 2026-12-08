@@ -402,16 +402,18 @@ def test_dispatch_proof_runs_receives_the_sibling_token_under_its_own_name():
 
 
 def test_no_step_receives_the_sibling_token_as_gh_token_or_gh_read_token():
-    """The sibling token is `GH_SIBLING_READ_TOKEN` on `Dispatch proof runs`
-    and nowhere else: never the identity a write or the sweep's own read
-    goes out as."""
+    """The sibling token is `GH_SIBLING_READ_TOKEN` on `Sweep` — its one read
+    of the repository's own sandbox declaration in agent-bureau (DRE-9922) —
+    and on `Dispatch proof runs`, and nowhere else: never the identity a
+    write or the sweep's own read goes out as."""
     doc = _doc("reconcile.yml")
     carriers = []
     for job_id, i, step in check_wip_cap._steps(doc):
         for variable, value in (check_wip_cap._env(step) or {}).items():
             if "steps.sibling_reader" in str(value):
                 carriers.append((step.get("name"), variable))
-    assert carriers == [(DISPATCH_STEP, "GH_SIBLING_READ_TOKEN")]
+    assert sorted(carriers) == sorted([(DISPATCH_STEP, "GH_SIBLING_READ_TOKEN"),
+                                       (SWEEP_STEP, "GH_SIBLING_READ_TOKEN")])
     for variable in ("GH_TOKEN", "GH_READ_TOKEN"):
         for where, value in _assignments(doc, "reconcile.yml", variable):
             assert "sibling_reader" not in str(value), where
