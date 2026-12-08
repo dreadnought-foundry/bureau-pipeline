@@ -3269,7 +3269,7 @@
     },
     {
       "file": ".github/workflows/plan.yml",
-      "anchor": "linear_ops.py comment \"$CARD\" \"$LINE\"",
+      "anchor": "linear_ops.py comment \"$CARD\" --body-file=\"$OUT\"",
       "step": "Planner-cost receipt — what planning cost, on the card",
       "kind": "not-an-act",
       "means": "What one plan run spent on planning — the planner's tokens and dollars, the plan critics' dollars, the models the planner steps were given and the models that answered, and how many model steps ran but could not be read — posted alone on the card so the planning census can read cost per planned epic off Linear (DRE-9857).",

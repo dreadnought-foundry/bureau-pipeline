@@ -6387,13 +6387,14 @@ jobs:
             echo "::warning::planner-cost: the receipt could not be composed — nothing posted on $CARD"
             exit 0
           fi
-          LINE="$(cat "$OUT")"
-          if [ -z "$LINE" ]; then
+          # The receipt goes to linear_ops.py by path, never as one argv
+          # string (scripts/check_argv_bodies.py).
+          if [ ! -s "$OUT" ]; then
             echo "planner-cost: no model step ran — nothing to post"
             exit 0
           fi
-          echo "$LINE" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          if ! python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" "$LINE"; then
+          cat "$OUT" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if ! python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file="$OUT"; then
             echo "::warning::planner-cost: the receipt could not be posted on $CARD"
           fi
 
