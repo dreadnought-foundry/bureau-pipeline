@@ -1359,6 +1359,17 @@ class TestArmCount:
         assert len(gh.did("variable", "set")) == 1
         assert lines[0].startswith(f"switch-arm: armed {ARM_SWITCH} in {ARM_SLUG} after 5")
 
+    @pytest.mark.parametrize("extra", [" note=skipped", " (dry)", " refused=1 held=1",
+                                       " items=3 — two held back"])
+    def test_any_text_after_would_write_is_ignored(self, capsys, checkout, grants, states,
+                                                   extra):
+        runs = [(100 + i, "success", _clean(2, extra)) for i in range(5)]
+        gh = FakeGh(runs)
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: armed {ARM_SWITCH} in {ARM_SLUG} after 5 clean "
+                         "shadow runs — runs 100, 101, 102, 103, 104"]
+        assert len(gh.did("variable", "set")) == 1
+
     def test_the_tokens_are_split(self, capsys, checkout, grants, states):
         gh = FakeGh(_clean_runs(5))
         _arm(capsys, checkout, gh)
@@ -1391,6 +1402,16 @@ class TestArmCount:
         assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 2 of 5 clean shadow runs"]
         assert gh.did("variable", "set") == []
 
+    @pytest.mark.parametrize("log", [_clean() + REFUSED_LOG, REFUSED_LOG + _clean()])
+    def test_a_refused_line_beside_a_clean_line_ends_the_walk(self, capsys, checkout,
+                                                              grants, states, log):
+        # The clean line alone would count: the refused line is what ends the walk.
+        gh = FakeGh(_clean_runs(2) + [(50, "success", log)] + _clean_runs(5, 200))
+        _, lines = _arm(capsys, checkout, gh)
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — 2 of 5 clean shadow runs"]
+        assert gh.did("variable", "set") == []
+        assert ["run", "view", "200", "--log", "-R", ARM_REPO] not in gh.did("run", "view")
+
     def test_the_count_stops_at_clean_runs(self, capsys, checkout, grants, states):
         gh = FakeGh(_clean_runs(8))
         _, lines = _arm(capsys, checkout, gh)
@@ -1399,7 +1420,17 @@ class TestArmCount:
 
 
 class TestArmable:
-    @pytest.mark.parametrize("value", ["false", "true", "False", "yes"])
+    def test_a_switch_already_on_reads_nothing_more(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(15), variables={ARM_SWITCH: "true"})
+        code, lines = _arm(capsys, checkout, gh)
+        assert code == 0
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — already on — nothing to arm"]
+        assert gh.did("variable", "get") == [["variable", "get", ARM_SWITCH, "-R", ARM_REPO]]
+        assert gh.did("run", "list") == [] and gh.did("run", "view") == []
+        assert gh.did("variable", "set") == []
+        assert grants.calls == [] and states.calls == []
+
+    @pytest.mark.parametrize("value", ["false", "False", "TRUE", "yes"])
     def test_a_value_other_than_unset_empty_or_shadow_is_never_armed(
             self, capsys, checkout, grants, states, value):
         gh = FakeGh(_clean_runs(15), variables={ARM_SWITCH: value})
@@ -1408,7 +1439,9 @@ class TestArmable:
         assert gh.did("variable", "set") == []
         assert gh.did("run", "list") == []
         assert grants.calls == []
-        assert len(lines) == 1 and not lines[0].startswith("switch-arm: armed"), lines
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: it reads "
+                         f"{value!r}, a person's hard off — only unset, empty or shadow "
+                         "is armable"]
 
     @pytest.mark.parametrize("value", ["", "shadow"])
     def test_empty_and_shadow_are_armable(self, capsys, checkout, grants, states, value):
@@ -1624,6 +1657,30 @@ class TestArmCatalog:
             switch_reason.load(self._write(tmp_path, {"clean_runs": 5,
                                                       "runs_of": [ARM_FILE]}, name))
 
+    def test_a_refused_catalog_arms_nothing_and_says_so(self, capsys, checkout,
+                                                         monkeypatch):
+        def refuse(path=None):
+            raise ValueError("config/switches.json: arm.clean_runs must be positive")
+
+        monkeypatch.setattr(switch_reason, "load", refuse)
+        gh = FakeGh(_clean_runs(5))
+        code = switch_reason.main(["arm", "--root", str(checkout)], env=ARM_ENV, gh=gh,
+                                  gql=FakeGql())
+        lines = [l for l in capsys.readouterr().out.splitlines()
+                 if l.startswith("switch-arm:")]
+        assert code == 0
+        assert lines == ["switch-arm: nothing armed — the catalog was refused: "
+                         "config/switches.json: arm.clean_runs must be positive"]
+        assert gh.calls == []
+
+    def test_a_catalog_with_no_arm_block_prints_nothing(self, capsys, checkout):
+        doc = _arm_catalog()
+        doc["switches"] = [{k: v for k, v in row.items() if k != "arm"}
+                           for row in doc["switches"]]
+        gh = FakeGh(_clean_runs(5))
+        code, lines = _arm(capsys, checkout, gh, catalog=doc)
+        assert code == 0 and lines == [] and gh.calls == []
+
     def test_the_check_reports_a_bad_arm_block(self, tmp_path):
         root = _copy_tree(tmp_path)
         doc = json.loads((root / "config" / "switches.json").read_text())
@@ -1652,6 +1709,22 @@ class TestArmRecords:
             assert expected in text, expected
         readme = switch_reason.load()["_readme"]
         assert "arm" in readme and "clean_runs" in readme
+
+    def test_the_records_name_every_line_the_pass_prints(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text())
+        when = [r for r in doc["log_lines"] if r["tag"] == "switch-arm:"][0]["when"]
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        for record in (when, text):
+            assert "switch-arm: nothing armed — the catalog was refused: <why>" in record
+            assert "already on — nothing to arm" in record
+            assert "a pass with no `arm` row prints nothing" in record
+        assert "one line per `config/switches.json` row" not in when
+
+    def test_the_records_say_any_text_after_the_count_is_ignored(self):
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        assert "Anything after `would-write=<n>` is ignored by the count" in text
+        assert "anything after it is ignored" in switch_reason.__doc__
+        assert "Anything after `would-write=<n>` is ignored" in switch_reason.shadow_reading.__doc__
 
     def test_the_docstring_names_the_one_exception(self):
         doc = switch_reason.__doc__
