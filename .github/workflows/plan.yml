@@ -2980,6 +2980,14 @@ jobs:
               --detail-file "$DETAIL" \
               --structural-file "${{ runner.temp }}/plan-structural.txt" \
               --note-file "$NOTE" < "$CHILDREN"
+          # A machine step written as an OPERATOR card, or a machine-steps
+          # block no operation covers or on a product repository's card
+          # (DRE-9728), APPENDED to the same structural file. Its
+          # `Machine steps:` line lands in the note either way.
+          python3 .bureau-pipeline/scripts/plan_machine_steps.py findings \
+              --detail-file "$DETAIL" \
+              --structural-file "${{ runner.temp }}/plan-structural.txt" \
+              --note-file "$NOTE" < "$CHILDREN"
           # A child whose title takes a mechanism away and whose
           # `**Replaced by:**` line is missing, malformed, or names a card
           # that is neither Done nor a blockedBy relation of it (DRE-9725),
@@ -3502,6 +3510,12 @@ jobs:
           # the held-repo check, on the same two board reads.
           python3 .bureau-pipeline/scripts/plan_ceo_steps.py findings \
               --artifact "${{ runner.temp }}/plan-artifact.md" \
+              --detail-file "$DETAIL" \
+              --structural-file "${{ runner.temp }}/plan-structural.txt" \
+              --note-file "$NOTE" < "$CHILDREN"
+          # The machine-step check against the revision (DRE-9728), appended
+          # after the CEO-step check, on the same two board reads.
+          python3 .bureau-pipeline/scripts/plan_machine_steps.py findings \
               --detail-file "$DETAIL" \
               --structural-file "${{ runner.temp }}/plan-structural.txt" \
               --note-file "$NOTE" < "$CHILDREN"
@@ -5243,6 +5257,14 @@ jobs:
           # the children on stdin.
           python3 .bureau-pipeline/scripts/plan_ceo_steps.py findings \
               --artifact "${{ runner.temp }}/plan-artifact.md" \
+              --detail-file "$DETAIL" \
+              --note-file "$NOTE" < "$CHILDREN"
+          # The machine-step check (DRE-9728), on the note only, for the same
+          # reason: the revision the second critic reads still carries its
+          # `Machine steps:` line, so an operator card a machine could do,
+          # or a machine-steps block no operation covers, that this revision
+          # brings back is named to that critic.
+          python3 .bureau-pipeline/scripts/plan_machine_steps.py findings \
               --detail-file "$DETAIL" \
               --note-file "$NOTE" < "$CHILDREN"
           # The blocker-footprint check (DRE-8688), on the note only, for the

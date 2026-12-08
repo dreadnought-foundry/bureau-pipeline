@@ -239,6 +239,14 @@ to `Triage`, and stamps no verdict on it: the refusal names the fix, and a
 | **PARKED** | Well-formed and deliberately not to be built | `Queued` — landed there by the planning-exit writer, and nobody picks it up. Never promoted, and **never reported as stalled** by any sweep. |
 | **NEEDS WORK** | Not buildable as written | `Planning` — the planner, with the specific missing thing named. |
 
+**A machine step is never an OPERATOR card (DRE-9728).** A step after merge
+that an operation covers is a ```` ```machine-steps ```` block on the card
+whose pull request carries it, and an OPERATOR card for it sends the plan back
+at the first critic (`scripts/plan_machine_steps.py`), as does a row no
+operation covers. Where the block goes, and what a repository outside the
+operation table's org gets instead, is `briefs/planner.md`,
+"A machine step is a row, never an operator card".
+
 **The rule is mechanical:** route on whether an unattended agent can SATISFY
 the acceptance criteria — not on whether it could write the code. Read in strict
 precedence: an explicit role label (`agent:ops`, `no-code`), then the title
