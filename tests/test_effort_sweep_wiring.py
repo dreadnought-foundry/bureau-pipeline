@@ -9,19 +9,23 @@ pins:
 
 * the six `Select model` steps whose runs land on a card — agent-task.yml,
   agent-fix.yml, medic.yml (`diagnose`), verify.yml, proof-task.yml and
-  qa-review.yml (the critic) — each carry a `SWEEP_CARD` env entry and pass
-  `--card` from it, built as `SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"`
+  qa-review.yml (the critic) — each carry an `EFFORT_SWEEP_CARD` env entry
+  and pass `--card` from it, built as
+  `EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"`
   and passed unquoted beside `--effort-file`; no other `select` call in
   `.github/workflows/` passes `--card`; verify.yml's and qa-review.yml's
-  `CARD` entry, which `--built-on` reads, is unchanged;
+  `CARD` entry, which `--built-on` reads, is unchanged. The name is not
+  reconcile.yml's `SWEEP_CARD`, the sweep-scope input that
+  tests/test_reconcile_workflow_spend_and_scope.py reserves;
 * a shadow run passes no card: verify.yml's, proof-task.yml's and
-  qa-review.yml's `SWEEP_CARD` renders empty under `inputs.shadow` and as the
-  card on a live run, and each of the six `run:` blocks, run under bash with
-  `model_fallback.py` replaced by a stub that logs its arguments, calls
-  `select` with no `--card` when `SWEEP_CARD` is empty and with
-  `--card <the card>` when it is set;
-* the medic's `SWEEP_CARD` is the card the failed run names, read from the
-  `target` step that runs before `Select model` in the `diagnose` job;
+  qa-review.yml's `EFFORT_SWEEP_CARD` renders empty under `inputs.shadow`
+  and as the card on a live run, and each of the six `run:` blocks, run
+  under bash with `model_fallback.py` replaced by a stub that logs its
+  arguments, calls `select` with no `--card` when `EFFORT_SWEEP_CARD` is
+  empty and with `--card <the card>` when it is set;
+* the medic's `EFFORT_SWEEP_CARD` is the card the failed run names, read
+  from the `target` step that runs before `Select model` in the `diagnose`
+  job;
 * `config/effort-sweep.json`, loaded through `effort_sweep.load()` (so through
   `effort_sweep.SWEEP_PATH`), passes its checks, names exactly the four
   cohorts, spans 21 days inclusive and opens no earlier than 2026-12-22 — the
@@ -59,13 +63,13 @@ import effort_sweep  # noqa: E402
 import test_qa_review_shadow as qa  # noqa: E402
 
 CARD = "DRE-4242"
-SWEEP_ARG_LINE = 'SWEEP_ARG="${SWEEP_CARD:+--card $SWEEP_CARD}"'
-SELECT_TAIL = '--effort-file "$EFFORT_FILE" $SWEEP_ARG)'
+SWEEP_ARG_LINE = 'EFFORT_SWEEP_ARG="${EFFORT_SWEEP_CARD:+--card $EFFORT_SWEEP_CARD}"'
+SELECT_TAIL = '--effort-file "$EFFORT_FILE" $EFFORT_SWEEP_ARG)'
 CARD_ENTRY = "${{ steps.pr.outputs.card }}"
 MEDIC_SWEEP_CARD = ("${{ steps.target.outputs.kind == 'card' && "
                     "steps.target.outputs.target || '' }}")
 
-# workflow file → (job, the `select` call's role argument, SWEEP_CARD).
+# workflow file → (job, the `select` call's role argument, EFFORT_SWEEP_CARD).
 SIX = {
     "agent-task.yml": (None, '"$ROLE"', "${{ github.event.client_payload.identifier }}"),
     "agent-fix.yml": (None, "fixer", CARD_ENTRY),
@@ -110,7 +114,7 @@ def _model_step(name: str) -> tuple[str, dict]:
 
 
 # --------------------------------------------------------------------------- #
-# 1. The six steps pass `--card` from `SWEEP_CARD`                             #
+# 1. The six steps pass `--card` from `EFFORT_SWEEP_CARD`                      #
 # --------------------------------------------------------------------------- #
 
 class SixStepsTest(unittest.TestCase):
@@ -118,7 +122,7 @@ class SixStepsTest(unittest.TestCase):
         for name, (_, _, expr) in SIX.items():
             with self.subTest(workflow=name):
                 _, step = _model_step(name)
-                self.assertEqual(expr, step["env"].get("SWEEP_CARD"))
+                self.assertEqual(expr, step["env"].get("EFFORT_SWEEP_CARD"))
 
     def test_each_select_call_passes_card_from_sweep_card(self):
         for name in SIX:
@@ -144,7 +148,7 @@ class SixStepsTest(unittest.TestCase):
                     if not calls:
                         continue
                     if any("--card" in c or "SWEEP" in c for c in calls) \
-                            or "SWEEP_CARD" in (step.get("env") or {}):
+                            or "EFFORT_SWEEP_CARD" in (step.get("env") or {}):
                         sweeping.append((path.name, job_id, step.get("name")))
         expected = sorted((name, _model_step(name)[0], "Select model") for name in SIX)
         self.assertEqual(expected, sorted(sweeping))
@@ -178,7 +182,7 @@ class MedicTest(unittest.TestCase):
     def test_the_diagnose_steps_sweep_card_is_the_target_card(self):
         steps = _doc("medic.yml")["jobs"]["diagnose"]["steps"]
         model = next(s for s in steps if s.get("name") == "Select model")
-        self.assertEqual(MEDIC_SWEEP_CARD, model["env"]["SWEEP_CARD"])
+        self.assertEqual(MEDIC_SWEEP_CARD, model["env"]["EFFORT_SWEEP_CARD"])
         ids = [s.get("id") for s in steps]
         self.assertIn("target", ids)
         self.assertLess(ids.index("target"), steps.index(model))
@@ -276,7 +280,8 @@ class RunBlockTest(unittest.TestCase):
         self._td.cleanup()
 
     def run_block(self, name: str, sweep_card: str) -> list[str]:
-        """The `select` call's arguments when the block runs with `SWEEP_CARD`."""
+        """The `select` call's arguments when the block runs with
+        `EFFORT_SWEEP_CARD`."""
         _, step = _model_step(name)
         for f in ("stub.log", "output", "summary"):
             (self.dir / f).write_text("", encoding="utf-8")
@@ -288,7 +293,7 @@ class RunBlockTest(unittest.TestCase):
             GITHUB_STEP_SUMMARY=str(self.dir / "summary"),
             GITHUB_REPOSITORY="dreadnought-foundry/portico",
             PIPELINE_DIR=str(self.dir / ".bureau-pipeline"), STUB_LOG=str(self.log),
-            CARD=CARD, MODE="fix", PR="4903", SWEEP_CARD=sweep_card)
+            CARD=CARD, MODE="fix", PR="4903", EFFORT_SWEEP_CARD=sweep_card)
         proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
                               cwd=self.dir, capture_output=True, text=True, env=env,
                               timeout=120)

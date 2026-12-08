@@ -140,11 +140,12 @@ MAIN_STEPS = [
 
 # sha256 of the Select model step's `run:` and of its `env:` (json, sorted
 # keys) on `main` at afa91e9f. The step "still runs, unchanged". DRE-9758
-# moved both, for its added `SWEEP_CARD` env entry and the `--card` argument
-# built from it (`SWEEP_ARG`); nothing else in the step changed
+# moved both, for its added `EFFORT_SWEEP_CARD` env entry and the `--card`
+# argument built from it (`EFFORT_SWEEP_ARG`); nothing else in the step
+# changed
 # (tests/test_effort_sweep_wiring.py). Any other edit still fails here.
-SELECT_MODEL_RUN_SHA256 = "0276adf04b0eee93f707c54736763d9f3e95c11e47a969192f8e9c1a0ed41c89"
-SELECT_MODEL_ENV_SHA256 = "9daf082b7d0a2d7b9ed8a593cac2ed8e3fe0a6da7ca34e0adf357d5c266d0a78"
+SELECT_MODEL_RUN_SHA256 = "d31843c7859a95c6bac5cb73b75104737602b44b976dbb464e577e455a278c20"
+SELECT_MODEL_ENV_SHA256 = "e58cb1e8f1e1d3e5d10dbb79ec309eecf0d480ac630934387b25905653f54dd4"
 
 # The writing calls a step can make, read off its shell (continuation lines
 # joined). A step is a WRITER when its `run:` matches any of them.
