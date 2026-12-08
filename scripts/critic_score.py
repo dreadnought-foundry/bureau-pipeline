@@ -75,7 +75,10 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bureau_read  # noqa: E402 — a held read's reason
+import door_reads  # noqa: E402 — the card and its children, off the door first (DRE-9558)
 import lane_contract  # noqa: E402
+import linear_ops  # noqa: E402 — the error a card nobody returns raises
 import routing_verdict  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,15 +124,6 @@ OFF_AXIS_VALUES = ("deliberately-not-built",)
 OUTCOMES = ("agree", "disagree", "unclassified", "off-axis", "excluded", "unread")
 
 _CARD_ID = re.compile(r"^[A-Z]+-\d+$")
-
-CARD_QUERY = """query($id: String!) {
-  issue(id: $id) {
-    identifier title description
-    labels { nodes { name } }
-    children { nodes { identifier } }
-  }
-}"""
-
 
 class AuditError(RuntimeError):
     """The reference file is malformed. Raised rather than defaulted: a
@@ -302,29 +296,47 @@ def reference_problems(doc: dict | None = None) -> list:
 def read_card(lops, identifier: str) -> dict:
     """One card, read whole.
 
-    A single-issue query on purpose. The list API returns the first
+    A single-card read on purpose. The list API returns the first
     `LIST_API_CAP` characters of a description and says nothing about it, so
-    every cheap reader in the pipeline has been routing on the top of the card.
-    This is the one place that pays for the rest.
+    every cheap reader in the pipeline has been routing on the top of the
+    card. This is the one place that pays for the rest.
 
-    Off the read door first (`linear_ops.card_via_door`, DRE-8903), in a step
-    that opts in, when the door's node has no children: `children` is then
-    `[]`, and the answer exact. A card the door shows with children reads
-    Linear, because the door lists them by internal id, not identifier, and so
-    does a door that does not answer or a `lops` with no door seam.
+    Two reads through `door_reads` (DRE-9558), each falling back to Linear
+    only through its `door_reads.linear_*` copy over `lops`, named by its
+    `read-fallback:` line: the card's identifier, title, description and
+    labels (`door_reads.cards`, at the step's `BUREAU_READ_CARD_MAX_AGE`),
+    and — only when its node shows a child — its children
+    (`door_reads.children`, at repo scope, archived children left out as
+    Linear's `children { … }` left them), which answer `has_children`.
+
+    A card read has no phase of its own to skip, so a `linear-hold` is named
+    (`reason=linear-hold`) and the copy is read, as `linear_ops.card_via_door`
+    reads it (DRE-9565). A card neither the door nor Linear returns raises
+    `LinearError`.
     """
-    via_door = getattr(lops, "card_via_door", None)
-    served = via_door(identifier, comments=1) if via_door is not None else None
-    if served is not None and not (served[0].get("children") or {}).get("nodes"):
-        issue = served[0]
-    else:
-        issue = lops.gql(CARD_QUERY, {"id": identifier})["issue"]
+    try:
+        found = door_reads.cards([identifier], max_age=None, comments=1, lops=lops)
+    except bureau_read.ReadUnknown as held:  # a skip: this read has no phase
+        bureau_read.note_fallback("cards", held.reason)
+        found = door_reads.linear_cards([identifier], comments=1, lops=lops)
+    if not found:
+        raise linear_ops.LinearError(f"Linear returned no issue for {identifier}")
+    issue = found[0]
+    has_children = False
+    if ((issue.get("children") or {}).get("nodes")):
+        try:
+            kids = door_reads.children(identifier, scope="repo", include_archived=False,
+                                       lops=lops)
+        except bureau_read.ReadUnknown as held:  # a skip: this read has no phase
+            bureau_read.note_fallback("children", held.reason)
+            kids = door_reads.linear_children(identifier, include_archived=False, lops=lops)
+        has_children = bool(kids)
     return {
         "identifier": issue.get("identifier") or identifier,
         "title": issue.get("title") or "",
         "description": issue.get("description") or "",
         "labels": [n["name"] for n in (issue.get("labels") or {}).get("nodes", [])],
-        "has_children": bool((issue.get("children") or {}).get("nodes")),
+        "has_children": has_children,
         "read": FULL_READ,
     }
 
