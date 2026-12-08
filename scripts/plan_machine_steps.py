@@ -66,7 +66,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import machine_steps  # noqa: E402
 import operator_do_ops  # noqa: E402
 import operator_step_kind  # noqa: E402
 import plan_artifact  # noqa: E402
@@ -76,6 +75,10 @@ import plan_seam  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_MAP_PATH = os.path.join(ROOT, "config", "repo-map.json")
+#: Read directly, never through `machine_steps`: that module imports
+#: `door_reads`, which a plan step's reduced `linear_ops` cannot satisfy, and
+#: an import that fails there ends the whole `bash -e` step.
+MACHINE_STEPS_PATH = os.path.join(ROOT, "config", "machine-steps.json")
 
 #: The fenced block's info-string.
 INFO = "machine-steps"
@@ -90,8 +93,8 @@ NOTE_PREFIX = "Machine steps:"
 #: card is not this check's.
 NOT_A_ROW = ("script",)
 
-#: The legal shape for a product repository's step — the contract text,
-#: word for word, shared with DRE-9734's refusal of a person's card.
+#: The legal shape for a product repository's step — the contract text, word
+#: for word, which `config/machine-steps.json`'s `_readme` paraphrases.
 PRODUCT_SHAPE = ("a machine-steps block rides on a repo:bureau-pipeline card, whose "
                  "merge the Machine Steps workflow applies; move it to a "
                  "repo:bureau-pipeline sibling blocked by this card, quoting {repo} "
@@ -135,6 +138,16 @@ def load_repo_map(path: str | None = None) -> dict:
             if not k.startswith("_") and isinstance(v, str)}
 
 
+def load_applied_in(path: str | None = None) -> list[str]:
+    """`applied_in` off `config/machine-steps.json` — the repositories whose
+    merge the Machine Steps workflow applies. Refused unless a list of slugs."""
+    with open(path or MACHINE_STEPS_PATH, encoding="utf-8") as fh:
+        applied = json.load(fh).get("applied_in")
+    if not isinstance(applied, list) or not all(isinstance(s, str) for s in applied):
+        raise ValueError("applied_in must be a list of repo slugs")
+    return list(applied)
+
+
 def row_kinds(ops: dict) -> tuple:
     """The operator-card kinds an operation covers, so the step is a row:
     every kind of the operation table but `NOT_A_ROW`, in its order."""
@@ -145,7 +158,7 @@ def load_rules() -> dict:
     """The four files this check reads, once for the plan."""
     ops = operator_do_ops.load()
     return {"repo_map": load_repo_map(),
-            "applied_in": list(machine_steps.load_config()["applied_in"]),
+            "applied_in": load_applied_in(),
             "ops": ops,
             "row_kinds": row_kinds(ops),
             "step_kinds": operator_step_kind.load()}
