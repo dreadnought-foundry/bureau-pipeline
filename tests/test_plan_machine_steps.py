@@ -586,6 +586,51 @@ class EveryCeoStepStepRunsTheMachineStepCheck(unittest.TestCase):
                             _index_of(lines, "linear_ops.py comment"), step.get("name"))
 
 
+#: The reduced `linear_ops.py` a plan-step harness installs: the one board read
+#: `plan_proof_reach` makes, and nothing else (`tests/test_ledger_context_wiring.py`).
+REDUCED_LINEAR_OPS = """\
+def gql_paged(query, variables=None):
+    return []
+"""
+
+
+class TheCheckRunsWhereThePlanStepRuns(unittest.TestCase):
+    """The step's TEXT is proved above; this proves the script RUNS in a
+    checkout whose `linear_ops` is reduced. A `bash -e` step ends at a
+    non-zero exit, so an import that fails there stops the plan step and every
+    check behind it (the round-3 review of DRE-9728)."""
+
+    def test_it_exits_zero_and_writes_its_note_beside_a_reduced_linear_ops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = os.path.join(tmp, "scripts")
+            os.makedirs(scripts)
+            for entry in os.listdir(SCRIPTS):
+                if entry != "linear_ops.py":
+                    os.symlink(SCRIPTS / entry, os.path.join(scripts, entry))
+            with open(os.path.join(scripts, "linear_ops.py"), "w", encoding="utf-8") as fh:
+                fh.write(REDUCED_LINEAR_OPS)
+            os.symlink(ROOT / "config", os.path.join(tmp, "config"))
+            cards, details = split([operator()])
+            detail = os.path.join(tmp, "detail.json")
+            with open(detail, "w", encoding="utf-8") as fh:
+                json.dump(details, fh)
+            note = os.path.join(tmp, "note.md")
+            done = subprocess.run(  # nosec B603 — this repo's own script
+                [sys.executable, os.path.join(scripts, "plan_machine_steps.py"),
+                 "findings", "--detail-file", detail, "--note-file", note],
+                input=json.dumps(cards), capture_output=True, text=True, timeout=60,
+                cwd=tmp)
+            self.assertEqual(0, done.returncode, done.stderr)
+            text = open(note, encoding="utf-8").read()
+        self.assertIn("Machine steps: 1 checked, 1 refused (DRE-9201)", text)
+        self.assertNotIn("UNKNOWN", text)
+
+    def test_it_reads_the_same_applied_in_the_applier_reads(self):
+        import machine_steps
+        self.assertEqual(list(machine_steps.load_config()["applied_in"]),
+                         plan_machine_steps.load_rules()["applied_in"])
+
+
 # --- The rule is stated once, in the brief and the standard -----------------
 
 class TheRuleIsWrittenDown(unittest.TestCase):
