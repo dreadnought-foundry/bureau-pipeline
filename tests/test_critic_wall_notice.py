@@ -133,7 +133,10 @@ def _gates(first, second=None) -> tuple[dict, dict]:
 
 
 def notice(first, second=None) -> str:
-    gate1, gate2 = _gates(first, second)
+    return notice_from_gates(*_gates(first, second))
+
+
+def notice_from_gates(gate1: dict, gate2: dict) -> str:
     env = _gate_env(_step("Post verdict or neutral status"), gate1, gate2)
     with tempfile.TemporaryDirectory() as raw:
         proc, body = harness.run_post(Path(raw), gate2, gate1=gate1, extra_env=env)
@@ -142,9 +145,14 @@ def notice(first, second=None) -> str:
 
 
 def error_line(first, second=None) -> str:
-    gate1, gate2 = _gates(first, second)
+    return error_line_from_gates(*_gates(first, second))
+
+
+def error_line_from_gates(gate1: dict, gate2: dict) -> str:
     step = _step("Fail if critic never really ran")
-    env = dict(os.environ, A1_OUTCOME="", A2_OUTCOME="")
+    # PIPELINE_DIR: the job-wide path the workflow exports to every step
+    # (`Resolve pipeline checkout`), which this repo is.
+    env = dict(os.environ, A1_OUTCOME="", A2_OUTCOME="", PIPELINE_DIR=str(ROOT))
     env.update(_gate_env(step, gate1, gate2))
     env["RUN_URL"] = "https://github.com/dreadnought-foundry/agent-bureau/actions/runs/37713749781"
     run = step_shell.step_shell(step)
@@ -328,6 +336,215 @@ class TheRedLineAgreesWithTheNoticeTest(unittest.TestCase):
 
     def test_the_capped_reset_reaches_the_red_line(self):
         self.assertRegex(error_line(CAPPED), r"\d{4}-\d{2}-\d{2} 20:30 UTC")
+
+
+# DRE-9865 — a token renewed mid-review. DeltaSolv/deltasolv QA review run
+# 47993838531 (job 147232355334, pull request #57, commit 2b6dac5b), as its
+# log recorded it. Attempt 1 finished cleanly after 60 turns and wrote a
+# verdict, which the evidence gate held. Attempt 2 was cut off after 56 turns
+# on `api_error_status: 401` and "OAuth token revoked". The log printed the
+# right reading, and the comment and the red line said "crashed on both
+# attempts", "no inference" and "a new credential is the only remedy".
+# Nothing else from those records was saved, so nothing else is invented:
+# neither record carries a cost.
+DELTASOLV_ATTEMPT_1 = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "num_turns": 60,
+    "result": "The review is written.",
+}
+DELTASOLV_VERDICT = (
+    "VERDICT: REQUEST_CHANGES\n\n## Summary\n\nThe review the evidence gate held.\n"
+)
+DELTASOLV_ATTEMPT_2 = {
+    "type": "result",
+    "subtype": "error_during_execution",
+    "is_error": True,
+    "num_turns": 56,
+    "api_error_status": 401,
+    "result": "Failed to authenticate: OAuth token revoked.",
+}
+
+# The comment's first line, byte for byte, on every could-not-run branch:
+# the medic's back-off, the merge hold and the alert's count all match on it.
+NEUTRAL_LINE = (
+    "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT "
+    "a code rejection."
+)
+
+# What the old notice said that the run's own log contradicts.
+FALSE_CLAIMS = (
+    "crashed on both attempts",
+    "crashed twice",
+    "no inference",
+    "a new credential is the only remedy",
+)
+
+
+def _deltasolv_gates() -> tuple[dict, dict]:
+    """The two gates' outputs for run 47993838531: the REAL gate over each
+    record, and on attempt 1 the two words verdict_evidence.py's own
+    --github-output writes for a verdict it held."""
+    with tempfile.TemporaryDirectory() as raw:
+        gate1 = harness.gate_outputs(Path(raw), DELTASOLV_ATTEMPT_1, DELTASOLV_VERDICT)
+    gate1.update(evidence="defective", evidence_rules="command-output")
+    with tempfile.TemporaryDirectory() as raw:
+        gate2 = harness.gate_outputs(Path(raw), DELTASOLV_ATTEMPT_2)
+    return gate1, gate2
+
+
+class TheReplayOfRun47993838531Test(unittest.TestCase):
+    """DRE-9865 AC 1–2: a review whose Claude token was renewed while it ran
+    is told so, and told a re-run is the remedy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gate1, cls.gate2 = _deltasolv_gates()
+        cls.body = notice_from_gates(cls.gate1, cls.gate2)
+        cls.line = error_line_from_gates(cls.gate1, cls.gate2)
+
+    def test_the_recorded_shape_reaches_the_gates_as_the_run_had_it(self):
+        self.assertEqual(self.gate1.get("outcome"), "ok")
+        self.assertEqual(self.gate1.get("turns"), "60")
+        self.assertEqual(self.gate2.get("outcome"), "crash")
+        self.assertEqual(self.gate2.get("wall"), death_cause.REVOKED)
+        self.assertEqual(self.gate2.get("rotation"), "true")
+        self.assertEqual(self.gate2.get("turns"), "56")
+
+    def test_the_comment_names_the_renewal_and_the_re_run(self):
+        self.assertIn("renewed while it ran", self.body)
+        self.assertIn("a re-run on the renewed sign-in is the remedy", self.body)
+
+    def test_the_red_line_names_the_renewal_and_the_re_run(self):
+        self.assertTrue(self.line.startswith("::error::QA critic"), self.line)
+        self.assertIn("renewed while", self.line)
+        self.assertIn("a re-run on the renewed sign-in is the remedy", self.line)
+
+    def test_neither_carries_a_claim_the_log_contradicts(self):
+        for claim in FALSE_CLAIMS:
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, self.body)
+                self.assertNotIn(claim, self.line)
+
+    def test_attempt_1_is_a_held_verdict_never_a_crash(self):
+        self.assertIn(
+            "the first attempt wrote a verdict the evidence gate held, after 60 turns",
+            self.body)
+        self.assertNotIn("first attempt crashed", self.body)
+        self.assertIn("attempt 1 wrote a verdict the evidence gate held, after 60 turns",
+                      self.line)
+        self.assertNotIn("attempt 1 crashed", self.line)
+
+    def test_attempt_2_states_its_56_turns(self):
+        self.assertIn("the retry was cut off after 56 turns", self.body)
+        self.assertIn("attempt 2 was cut off after 56 turns", self.line)
+
+    def test_the_first_line_is_the_neutral_marker_byte_for_byte(self):
+        self.assertEqual(self.body.splitlines()[0], NEUTRAL_LINE)
+
+    def test_the_class_line_stands_on_a_line_of_its_own(self):
+        import reviewer_down  # noqa: E402
+
+        self.assertIn(reviewer_down.RENEWED_MID_REVIEW_LINE, self.body.splitlines())
+        self.assertNotIn("VERDICT:", self.body)
+
+
+class TheOtherAttemptProvesTheTokenWorkedTest(unittest.TestCase):
+    """The likelier shape of a renewal: attempt 1 cut off mid-review, and the
+    retry, handed the same revoked token, refused on its first call. The
+    retry is in the class because attempt 1 did more than one turn."""
+
+    CUT_OFF = dict(DELTASOLV_ATTEMPT_2, num_turns=40)
+    REFUSED = dict(DELTASOLV_ATTEMPT_2, num_turns=1, total_cost_usd=0)
+
+    def test_it_reads_as_a_renewal_and_counts_each_attempt(self):
+        body = notice(self.CUT_OFF, self.REFUSED)
+        line = error_line(self.CUT_OFF, self.REFUSED)
+        self.assertIn("a re-run on the renewed sign-in is the remedy", body)
+        self.assertIn("a re-run on the renewed sign-in is the remedy", line)
+        self.assertIn("the first attempt was cut off after 40 turns", body)
+        self.assertIn("the retry was refused on its first call", body)
+        for claim in FALSE_CLAIMS:
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, body)
+                self.assertNotIn(claim, line)
+        self.assertEqual(body.splitlines()[0], NEUTRAL_LINE)
+
+
+class ATokenThatNeverWorkedKeepsTheStaleCredentialWordingTest(unittest.TestCase):
+    """DRE-9865 AC 3: two attempts that each died on a 401 saying "revoked"
+    at one turn and $0. Neither did more than one turn, so the token is not
+    proven to have worked: today's stale-credential wording, no class line."""
+
+    def setUp(self):
+        self.assertEqual(REVOKED["num_turns"], 1)
+        self.assertEqual(_gates(REVOKED)[0].get("rotation"), "true")
+        self.body = notice(REVOKED, REVOKED)
+        self.line = error_line(REVOKED, REVOKED)
+
+    def test_both_keep_the_stale_credential_remedy(self):
+        self.assertIn("a new credential is the only remedy", self.body)
+        self.assertIn("a new credential is the only remedy", self.line)
+
+    def test_neither_carries_the_class(self):
+        import reviewer_down  # noqa: E402
+
+        self.assertNotIn(reviewer_down.RENEWED_MID_REVIEW_LINE, self.body)
+        self.assertNotIn("renewed", self.body)
+        self.assertNotIn("renewed", self.line)
+
+    def test_the_first_line_is_the_neutral_marker_byte_for_byte(self):
+        self.assertEqual(self.body.splitlines()[0], NEUTRAL_LINE)
+
+
+class TheFirstLineHoldsInEveryCaseTest(unittest.TestCase):
+    """DRE-9865 AC 4: the shared opening words stay byte for byte."""
+
+    def test_every_crash_shape_opens_with_the_neutral_line(self):
+        cases = {
+            "throttled": (RATE_LIMITED,),
+            "capped": (CAPPED,),
+            "revoked at one turn": (REVOKED,),
+            "unreadable": (UNREADABLE,),
+            "no record": (None,),
+            "renewed mid-review": (DELTASOLV_ATTEMPT_2,),
+        }
+        for name, records in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(notice(*records).splitlines()[0], NEUTRAL_LINE)
+
+
+class TheClassLineIsOneConstantTest(unittest.TestCase):
+    """The class line is defined once, in reviewer_down.py, and the notice
+    writes those bytes; it is not the medic's re-run mark."""
+
+    def test_post_verdict_writes_the_constant_byte_for_byte(self):
+        import credential_rotation  # noqa: E402
+        import reviewer_down  # noqa: E402
+
+        mark = reviewer_down.RENEWED_MID_REVIEW_LINE
+        text = (ROOT / "scripts" / "post_verdict.sh").read_text()
+        self.assertIn(f'"{mark}"', text)
+        self.assertFalse(mark.startswith(credential_rotation.LOG_MARK))
+        self.assertFalse(mark.startswith(credential_rotation.ROTATION_TAG))
+
+    def test_both_steps_ask_the_one_class_test(self):
+        post = (ROOT / "scripts" / "post_verdict.sh").read_text()
+        fail = step_shell.step_shell(_step("Fail if critic never really ran"))
+        for where, text in (("post_verdict.sh", post), ("fail step", fail)):
+            with self.subTest(where=where):
+                self.assertIn("check_critic_result.py --renewed-mid-review", text)
+
+    def test_both_steps_are_handed_the_rotation_and_the_turns(self):
+        for name in ("Post verdict or neutral status", "Fail if critic never really ran"):
+            env = _step(name).get("env") or {}
+            for key, output in (("A1_ROTATION", "gate1.outputs.rotation"),
+                                ("A2_ROTATION", "gate2.outputs.rotation"),
+                                ("A1_TURNS", "gate1.outputs.turns"),
+                                ("A2_TURNS", "gate2.outputs.turns")):
+                with self.subTest(step=name, key=key):
+                    self.assertIn(output, str(env.get(key, "")))
 
 
 class OneReaderTest(unittest.TestCase):
