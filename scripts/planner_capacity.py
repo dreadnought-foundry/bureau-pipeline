@@ -8,7 +8,8 @@ steps in plan.yml are claude-code-action steps, so the same guarantee is built
 from steps, and this module is their two decisions:
 
     python3 planner_capacity.py decide <execution-file> --model <m> \\
-        [--role planner] [--repo <slug-or-owner/name>] [--github-output <path>]
+        [--role planner] [--repo <slug-or-owner/name>] [--fallback-file <path>] \\
+        [--github-output <path>]
 
 writes `retry=true|false`, `model=<next rung>`, `effort_arg=<--effort level>`
 (the role's level on that rung — `high` for the held planner, DRE-9756 — and
@@ -18,6 +19,16 @@ says `true` only for a model refused for CAPACITY — read by the one detector,
 more than one turn, any spend) never satisfies — and only when the ladder has a
 rung below. `--repo` reads that rung off the project's walk (DRE-6634), the walk
 the planner's model was chosen from.
+
+`--fallback-file` (DRE-9856) is the file the `Select model` step wrote. It is
+read only when the refused model is on no rung of the walk — a planner-sweep
+arm's declared model, such as Claude Fable 5.2 — and the file names another
+model: on a sweep arm that file holds the ladder's own choice, so the retry
+runs on today's planner, at `model_fallback.effort_for(<that model>, role)`.
+In every other case the file is not read and the answer is exactly today's: a
+model on the walk falls to its own next rung, the last rung has nowhere to
+fall, and a missing, unreadable or empty file, or one naming the refused model
+itself, is no retry.
 
     python3 planner_capacity.py finish --first-outcome <o> --second-outcome <o> \\
         --first-execution-file <f> --second-execution-file <f> --asked <m> \\
@@ -66,7 +77,21 @@ def _text(record: dict) -> str:
     return "\n".join(parts)
 
 
-def decide(record, model: str, role: str = ROLE, repo: str | None = None) -> dict:
+def _named(path: str | None) -> str | None:
+    """The model id the `Select model` step's fallback file names, or None
+    for no path, a missing or unreadable file, or an empty one."""
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            words = fh.read().split()
+    except (OSError, ValueError):
+        return None
+    return words[0] if words else None
+
+
+def decide(record, model: str, role: str = ROLE, repo: str | None = None,
+           fallback_file: str | None = None) -> dict:
     """`retry`/`model`/`effort_arg`/`because` for one failed planner attempt.
 
     `effort_arg` is the `--effort` argument for `role` on the rung being
@@ -79,12 +104,22 @@ def decide(record, model: str, role: str = ROLE, repo: str | None = None) -> dic
     `repo` is a slug or an `owner/name`: the rung below is read off that
     project's walk (DRE-6634), so a `judgement` exception that leads with the
     fleet's last rung still has somewhere to fall.
+
+    `fallback_file` (DRE-9856) is read only when `model` is on no rung of the
+    walk — a planner-sweep arm's declared model — and then names the rung to
+    retry on when it holds a model other than `model`. See the module
+    docstring.
     """
     no = {"retry": "false", "model": "", "effort_arg": "", "because": ""}
     if not isinstance(record, dict) or record.get("is_error") is not True:
         return no
     because = model_fallback.capacity_refusal(_text(record), record=record)
     below = model_fallback.fallback_for(role, model, repo=repo) if because else None
+    if because and not below and fallback_file \
+            and model not in model_fallback.ladder_for(role, repo):
+        named = _named(fallback_file)
+        if named and named != model:
+            below = named
     if not below:
         return no
     level = model_fallback.effort_for(below, role)
@@ -169,6 +204,7 @@ def main(argv=None) -> int:
     d.add_argument("--model", required=True)
     d.add_argument("--role", default=ROLE)
     d.add_argument("--repo", default=None)
+    d.add_argument("--fallback-file", default=None)
     d.add_argument("--github-output", default=None)
 
     f = sub.add_parser("finish")
@@ -185,7 +221,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "decide":
         got = decide(load_execution(args.execution_file), args.model, args.role,
-                     repo=args.repo)
+                     repo=args.repo, fallback_file=args.fallback_file)
         _write(args.github_output, got)
         if got["retry"] == "true":
             print(f"::warning::{args.model} is out of capacity ({got['because']}) — "
