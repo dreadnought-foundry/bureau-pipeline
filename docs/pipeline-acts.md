@@ -269,7 +269,11 @@ still sees a crash in the window but not the threshold does neither, because
 another repository's sweep may still be raising. A repository whose newest
 crash already has a later verdict there does not count toward the
 two-repository rule, so the alarm stays quiet when the reviewer is back before
-it is raised. When the console door cannot take the raise, the client files
+it is raised. A review cut off because the console renewed its Claude token
+while it ran is not counted at all (DRE-9865): its notice carries
+`reviewer_down.RENEWED_MID_REVIEW_LINE` on a line of its own, and only a token
+proven to have worked in that run gets the line, so a token that fails every
+review on its first call is still counted. When the console door cannot take the raise, the client files
 the card the sweep used to file — its title, CREATED in `Triage`, `repo:<slug>`
 and `no-code` with no `agent:*` role, so it never passes through `Planning`
 (DRE-5292) — and a person closes that card.
