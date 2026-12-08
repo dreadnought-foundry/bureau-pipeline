@@ -1080,6 +1080,76 @@ _stale_defects: list[str] = []
 #: exit. Cleared at the top of `main`.
 _ledger_unread: list[str] = []
 
+#: This pass's reading of its own repository as a declared sandbox
+#: (DRE-9922): empty until a stall entry first asks, then one `(of, why)`.
+#: Cleared at the top of `main`, so the declaration is read at most once a pass.
+_sandbox_reading: list[tuple[str, str]] = []
+#: The token the sandbox read goes out as: the organization-wide, read-only
+#: mint `reconcile.yml` makes (step `sibling_reader`, DRE-9468), handed to the
+#: `Sweep` step under this same name. The sweep's own `GH_TOKEN` and
+#: `GH_READ_TOKEN` reach this repository alone, and agent-bureau holds the
+#: declarations.
+SANDBOX_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
+#: Who made the read, as the unread line names it.
+SANDBOX_READ_IDENTITY = f"the sweep's {SANDBOX_READ_TOKEN}"
+
+
+def _declaration_runner(argv: list, env: dict) -> tuple:
+    """Run the declaration read: `proof_stage`'s runner, no shell."""
+    import proof_stage  # noqa: PLC0415 — only a pass with a stall to file reads
+
+    return proof_stage.run_command(argv, env)
+
+
+def sandbox_of() -> str:
+    """The project this sweep's repository is the declared sandbox of, or ""
+    (DRE-9922). One reader and one rule: `proof_stage.declared` reads
+    `config/onboarding/<name>.json` on agent-bureau as `GH_SIBLING_READ_TOKEN`,
+    and the repository is a sandbox for this pass if and only if that read
+    returns a non-empty `of`. No slug is named here: a repository is a sandbox
+    because its declaration says so.
+
+    Read at most once a pass, and only when a stall entry asks. Any failure —
+    an empty token (a refused mint, or the `--promote-only` gate, which holds
+    none), a non-zero `gh` exit, a body that is not one declaration of this
+    repository with a `sandbox` block — answers "" and says one line why: an
+    unread declaration is never read as a sandbox, so the pass counts its
+    stalls exactly as before."""
+    if not _sandbox_reading:
+        import proof_stage  # noqa: PLC0415
+
+        of, why = proof_stage.declared(
+            REPO, validate_card._REPO_MAP, os.environ.get(SANDBOX_READ_TOKEN, ""),
+            _declaration_runner, identity=SANDBOX_READ_IDENTITY)
+        _sandbox_reading.append((of, why))
+        name = REPO.split("/", 1)[-1]
+        if of:
+            print(f"sandbox: {name} read as the sandbox of {of}")
+        else:
+            print(f"sandbox: {name} not read as a sandbox — {why}")
+    return _sandbox_reading[0][0]
+
+
+def _file_stall(entry: str) -> None:
+    """File a Queued card's `promotion-stalled` or the idle-board entry
+    (DRE-9922). A Planning epic's stall is never filed here: its plan run is
+    dead or absent, a breakage on any board, so it stays on the ledger.
+
+    On a declared sandbox — demo cards proofs press on — the entry is said
+    once more, opening `sandbox: `, and left off `_stale_defects`: it neither
+    turns the run red nor raises a standing-defect alert, and the alert a
+    stall raised before is resolved by `standing_defect_alert.settle` as for
+    any card that left the ledger. Anywhere else, and on a sandbox whose
+    declaration could not be read, it is a ledger entry with its `ERROR:`
+    line, as it always was. Only these two entries are filed here: every
+    other defect on a sandbox still fails its sweep."""
+    if sandbox_of():
+        print(f"sandbox: {entry}")
+        return
+    _stale_defects.append(entry)
+    print(f"ERROR: {entry}", file=sys.stderr)
+
+
 #: What this sweep could not read and HANDLED (DRE-4214): the step that owns
 #: the read said so, reported nothing for it, and the rest of the sweep went
 #: on. A FOURTH ledger, and the one that does NOT decide the exit. On
@@ -9216,6 +9286,8 @@ def clock_planning_epics(candidates: list[dict], now: str) -> None:
             promotion_stall.epic_once_key(record),
             pipeline_act.receipt("promotion-stalled", promotion_stall.epic_notice(record, now)),
         )
+        # A dead plan run is a breakage on any board, a declared sandbox's too
+        # (DRE-9922): never `_file_stall`, so it reds the run and raises.
         entry = promotion_stall.epic_ledger_line(record, age)
         _stale_defects.append(entry)
         print(f"ERROR: {entry}", file=sys.stderr)
@@ -10132,9 +10204,8 @@ def promote_ready(
                     promotion_stall.notice(record, age, active_count, MAX_WIP),
                 ),
             )
-            entry = promotion_stall.ledger_line(record, age)
-            _stale_defects.append(entry)
-            print(f"ERROR: {entry}", file=sys.stderr)
+            # A declared sandbox's stall is said and never counted (DRE-9922).
+            _file_stall(promotion_stall.ledger_line(record, age))
     # The epics its children wait on in Planning (DRE-8815): one record per
     # epic, apart from `refused`, so the idle-board line still counts only
     # cards standing in the queue.
@@ -10147,8 +10218,7 @@ def promote_ready(
     if line is not None:
         print(line)
     if entry is not None:
-        _stale_defects.append(entry)
-        print(f"ERROR: {entry}", file=sys.stderr)
+        _file_stall(entry)
     if _card_skips:
         # A red pattern the run log can't miss (DRE-2035) — pairs with the
         # per-card ERROR lines above; the sweep itself stays alive and green.
@@ -19650,6 +19720,7 @@ def main(
     # including the two event-driven ones above.
     reset_sweep_cards()
     _ledger_unread.clear()  # DRE-8632: what this pass's ledger is short of
+    _sandbox_reading.clear()  # DRE-9922: the declaration is read afresh each pass
     # The read door's mode, read ONCE per process and said (Stage 2 item 35):
     # a pass keeps the mode it started in, whatever the variable does next.
     bureau_read.mode()
