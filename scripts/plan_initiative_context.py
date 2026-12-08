@@ -74,6 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import linear_ops  # noqa: E402
 import sanitize_untrusted  # noqa: E402
+import untrusted_tags  # noqa: E402
 
 #: The status line every block opens with; `plan.yml` greps it into the log.
 STATUS = "INITIATIVE CONTEXT:"
@@ -286,8 +287,10 @@ def render(issue: dict, workspace: str) -> str:
         f"design(s), {len(documents)} document(s), {skipped} skipped",
         "",
         f"The initiative's \"{SECTION_HEADING}\" section, as the console wrote it:",
+        # The job's untrusted tags go inside the fence, never in its place;
+        # while the switch is off `wrap` returns the line alone (DRE-9849).
         BEGIN,
-        _defang(found),
+        *untrusted_tags.wrap([_defang(found)], "initiative"),
         END,
     ] + listing)
 
