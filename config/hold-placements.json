@@ -5,36 +5,36 @@
       "kind": "hyg-hand-step",
       "group": "machine, kind variable",
       "bucket": "pipeline",
-      "who": "the Operator Agent's `do` (`variable-set`, `variable-delete`)",
-      "why": "A repository variable is set with the bureau App's own token, and a card the Operator Agent refuses stands with the refusal as its reason."
+      "who": "the Machine Steps rows applied after merge (`variable-set`, `variable-delete`)",
+      "why": "A repository variable is set with the bureau App's own token, and a rows file the Machine Steps run refuses stands with the refusal as its reason."
     },
     {
       "kind": "hyg-hand-step",
       "group": "machine, kind bot-pr",
       "bucket": "pipeline",
-      "who": "the Operator Agent's `do` (`branch-create`, `file-put`, `pr-open`)",
-      "why": "The branch, the file and the pull request are each an op the Operator Agent runs with the bureau App's own token, so no person's hand is needed."
+      "who": "the Machine Steps rows applied after merge (`branch-create`, `file-put`, `pr-open`)",
+      "why": "The branch, the file and the pull request are each an op a Machine Steps row runs with the bureau App's own token, so no person's hand is needed."
     },
     {
       "kind": "hyg-hand-step",
       "group": "machine, kind linear-admin",
       "bucket": "pipeline",
-      "who": "the Operator Agent's `do` (`project-status`, `sandbox-card-file`, `sandbox-card-cancel`)",
-      "why": "A project's status and a sandbox fixture card are ops the Operator Agent runs, and filing any other card has no op, so such a card is refused and stands with the refusal as its reason."
+      "who": "the Machine Steps rows applied after merge (`project-status`, `sandbox-card-file`, `sandbox-card-cancel`)",
+      "why": "A project's status and a sandbox fixture card are ops a Machine Steps row runs, and filing any other card has no op, so such a row is refused and stands with the refusal as its reason."
     },
     {
       "kind": "hyg-hand-step",
       "group": "machine, kind script",
       "bucket": "operator",
       "who": "the operator",
-      "why": "A script run from a checkout reaches an AWS account, a production store or a machine the pipeline holds no credential for, and the Operator Agent runs only the read-only scripts `config/operator-do.json` allows."
+      "why": "A script run from a checkout reaches an AWS account, a production store or a machine the pipeline holds no credential for, and a Machine Steps row runs only the read-only scripts `config/operator-do.json` allows."
     },
     {
       "kind": "hyg-hand-step",
       "group": "machine, kind workflow",
       "bucket": "operator",
       "who": "the operator",
-      "why": "A listed workflow is dispatched on the calling workflow's own token, which the Operator Agent's do job does not hold, so a person dispatches it until the applying workflow passes that token."
+      "why": "A listed workflow is dispatched on the calling workflow's own token, which reaches the calling repository alone, so a Machine Steps row dispatches only in the repository its run is in and a person dispatches any other."
     },
     {
       "kind": "hyg-hand-step",
@@ -83,14 +83,14 @@
       "group": "the operator's card, labeled '<mark>'",
       "bucket": "operator",
       "who": "the operator",
-      "why": "It is the 24-hour chase on a step that is still a person's: the card's hand-step group says why, and a step the Operator Agent does closes the card first."
+      "why": "It is the 24-hour chase on a step that is still a person's: the card's hand-step group says why, and a step a Machine Steps row does closes the card first."
     },
     {
       "kind": "hand-work-overdue",
       "group": "the operator's card, routed <VERDICT> to <lane>",
       "bucket": "operator",
       "who": "the operator",
-      "why": "It is the 24-hour chase on a step that is still a person's: the card's hand-step group says why, and a step the Operator Agent does closes the card first."
+      "why": "It is the 24-hour chase on a step that is still a person's: the card's hand-step group says why, and a step a Machine Steps row does closes the card first."
     },
     {
       "kind": "hand-work-overdue",

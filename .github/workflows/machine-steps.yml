@@ -29,9 +29,8 @@
 # Vendor boundary (standards/vendor-boundaries.md):
 #   Q1 actor — a push to `main`, the hourly clock, or a person at Actions, in
 #      the calling repository. GitHub writes are made by `apply` alone, each
-#      kind on its own bureau App token, minted as operator-agent.yml's
-#      `do` mints are and with the subset config/operator-do.json's `mint`
-#      names for it: `variable` with no subset (DRE-7230), `bot-pr` with
+#      kind on its own bureau App token, minted with the subset
+#      config/operator-do.json's `kinds` names for it: `variable` with no subset (DRE-7230), `bot-pr` with
 #      contents and pull requests write, `script` and the closes' pull
 #      request reads with contents and pull requests read. Each is minted for
 #      its own kind's repositories alone, and the two write tokens only in a
@@ -83,7 +82,7 @@ on:
 jobs:
   apply:
     name: Apply the machine steps
-    # The `close` job of operator-agent.yml: the short lane, no model.
+    # The short lane: scripts only, no model.
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     # Above `apply`'s budget (Q4): 210 minutes for the plans, the rest for the
     # checkouts, the reads and the closes.
@@ -194,11 +193,11 @@ jobs:
           cat outputs.txt >> "$GITHUB_OUTPUT"
 
       # One mint per kind, each with the subset config/operator-do.json's
-      # `mint` names for that kind, as operator-agent.yml's `do` mints are.
+      # `kinds` names for that kind.
       # `repositories:` takes names under `owner:`, never `owner/name`.
       #
-      # The read token: contents and pull requests read, operator-agent.yml's
-      # `script` mint, for every pending repository — the `script` kind's
+      # The read token: contents and pull requests read, the `script` kind's
+      # subset, for every pending repository — the `script` kind's
       # commands and the closes' `gh pr view`. Nothing pending, no mint.
       - name: Mint the read token
         id: app
@@ -214,8 +213,7 @@ jobs:
 
       # The `variable` kind's token, for its own repositories, in a live run
       # alone. No `permission-*` subset: the action declares no input for
-      # repository variables (DRE-7230), as operator-agent.yml's variable
-      # token is minted.
+      # repository variables (DRE-7230).
       - name: Mint the variable token
         id: variable_token
         if: steps.mode.outputs.dry_run == 'false' && steps.pending.outputs.variable_repo_names != ''

@@ -918,8 +918,20 @@ The console must learn this act before this row merges, as for every row.
 | act name | `operator-agent` |
 | kind · state · next actor | `recovery` · `unchanged` · `operator` |
 | discharges | nothing |
-| cadence | `null` — the receipt is followed in the same Operator Agent run by its apply, and after it the card is a person's: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one. A pass that died between the receipt and its apply is finished by the next pass a person starts, which reads the card back as `apply-only` |
+| subscriber | `none` — no workflow runs `claim` or `apply` since DRE-9729 |
+| cadence | `null` — since DRE-9729 no run posts this receipt or applies after it, so nothing waits on its silence. Each receipt already on the board left its card with a person: the CEO's in Green Light, the studio host's go-live for a blocked card, or a person's for a closed one |
 | emitted by | `scripts/operator_agent_apply.py`, at the `pipeline_act.receipt("operator-agent", …)` call in `_post` |
+
+**Retired with its workflow (DRE-9729).** The CEO's decision of 2026-11-14
+retired the run in which a model plans a card's step: a machine step a card
+owes after merge is a row in its own pull request, applied by the Machine
+Steps run with no model (`🧾 machine-step`, below). DRE-9729 deleted the
+Operator Agent's workflow, the one run that called the commands this section
+describes, so nothing posts the receipt now. The row stays, its subscriber
+`none`, because `scripts/operator_agent_apply.py` still emits it until the
+next card of epic DRE-9716 retires the module, and the receipts already on
+the board still carry its trailer. The rest of this section is what the act
+recorded while the run existed.
 
 The operator agent decides a card waiting on a person (epic DRE-8738), and a
 card it decides `studio`, `ceo` or `done-already` spends its pass under one
