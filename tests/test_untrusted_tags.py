@@ -131,12 +131,35 @@ class _Reset(unittest.TestCase):
 # ----- the switch ships off, and off changes nothing --------------------------
 
 class OffChangesNothingTest(_Reset):
+    """`test_the_switch_ships_off` is the one test here that reads the live
+    switch: it goes red the moment the config changes, so the switch card
+    revisits this class. Every other test pins the switch off through
+    `FORCE_ENV`, so a declared date arriving never turns `main` red with no
+    commit behind it."""
+
+    def setUp(self):
+        super().setUp()
+        self.forced_off = mock.patch.dict(os.environ, {ut.FORCE_ENV: "off"})
 
     def test_the_switch_ships_off(self):
         self.assertEqual(json.loads(CONFIG.read_text(encoding="utf-8")), {"from": None})
         self.assertFalse(ut.active())
 
+    def test_off_holds_whatever_date_the_live_switch_declares(self):
+        # A date in the past would turn the live switch on; the tests below
+        # still see it off, because they force it.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "untrusted-tags.json"
+            path.write_text('{"from": "2020-01-01"}')
+            with mock.patch.object(ut, "TAGS_PATH", path):
+                with self.forced_off:
+                    self.assertEqual(ut.open_tag("card"), "")
+                    self.assertEqual(su.sanitize_body(TAGGY_BODY), _main_sanitize_body(TAGGY_BODY))
+                self.assertNotEqual(ut.open_tag("card"), "")
+
     def test_off_the_tags_are_empty_and_wrap_returns_the_lines(self):
+        self.forced_off.start()
+        self.addCleanup(self.forced_off.stop)
         lines = ["one", "two"]
         self.assertEqual(ut.open_tag("card"), "")
         self.assertEqual(ut.close_tag(), "")
@@ -144,6 +167,8 @@ class OffChangesNothingTest(_Reset):
         self.assertEqual(lines, ["one", "two"])
 
     def test_off_sanitize_body_is_byte_for_byte_main(self):
+        self.forced_off.start()
+        self.addCleanup(self.forced_off.stop)
         for body in (HOSTILE_BODY, PLAIN_BODY, TAGGY_BODY):
             with self.subTest(body=body[:20]):
                 self.assertEqual(su.sanitize_body(body), _main_sanitize_body(body))
@@ -157,6 +182,8 @@ class OffChangesNothingTest(_Reset):
                          "Build the widget.\n\nAcceptance:\n  - it renders\n  - it  saves\n")
 
     def test_off_sanitize_line_is_byte_for_byte_main(self):
+        self.forced_off.start()
+        self.addCleanup(self.forced_off.stop)
         for text in (HOSTILE_BODY, PLAIN_BODY, TAGGY_BODY, FORGED_INDENTED):
             with self.subTest(text=text[:20]):
                 self.assertEqual(su.sanitize_line(text), _main_sanitize_line(text))
@@ -177,7 +204,8 @@ class OffChangesNothingTest(_Reset):
             done = subprocess.run(
                 [sys.executable, str(SANITIZER), "tags", "card", "tag",
                  "body", "RAW", "description"],
-                env=_clean_env(GITHUB_OUTPUT=str(out), RAW=HOSTILE_BODY),
+                env=_clean_env(**{ut.FORCE_ENV: "off"}, GITHUB_OUTPUT=str(out),
+                               RAW=HOSTILE_BODY),
                 capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             found = _outputs(out)
@@ -550,6 +578,67 @@ class CheckTest(unittest.TestCase):
                                str(self.tmp / "absent.txt")], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn("absent.txt", done.stderr)
+
+    # ----- nothing read is never a pass (the check that never ran) -----------
+
+    def _check_raw(self, *texts, log=False):
+        files = []
+        for n, text in enumerate(texts):
+            path = self.tmp / f"raw{n}.txt"
+            path.write_text(text, encoding="utf-8")
+            files.append(str(path))
+        argv = [sys.executable, str(TAGS_SCRIPT), "check"] + (["--log"] if log else []) + files
+        return subprocess.run(argv, capture_output=True, text=True, env=_clean_env())
+
+    def _assert_nothing_read(self, done):
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        line = CHECK_RE.match(done.stdout.strip())
+        self.assertTrue(line, done.stdout + done.stderr)
+        self.assertEqual(line.group("prompts"), "0")
+        self.assertIn("untrusted-tags: no prompt was read from", done.stderr)
+
+    def test_an_empty_log_reads_no_prompt_and_exits_2(self):
+        done = self._check_raw("", log=True)
+        self._assert_nothing_read(done)
+        self.assertIn("raw0.txt", done.stderr)
+
+    def test_a_log_with_no_prompt_echo_exits_2(self):
+        stamp = "2026-12-08T18:00:00.0000000Z"
+        done = self._check_raw(f"build\tSet up job\t{stamp} Starting\n"
+                               f"build\tSanitize\t{stamp} {BEGIN_CARD}\n", log=True)
+        self._assert_nothing_read(done)
+
+    def test_several_logs_none_with_an_echo_exit_2(self):
+        stamp = "2026-12-08T18:00:00.0000000Z"
+        done = self._check_raw(f"a\tb\t{stamp} x\n", "", log=True)
+        self._assert_nothing_read(done)
+        self.assertIn("raw0.txt", done.stderr)
+        self.assertIn("raw1.txt", done.stderr)
+
+    def test_an_empty_prompt_file_is_no_prompt_and_exits_2(self):
+        self._assert_nothing_read(self._check_raw(""))
+        self._assert_nothing_read(self._check_raw(" \n\n\t\n"))
+
+    def test_an_empty_file_beside_a_real_prompt_is_skipped(self):
+        done = self._check_raw("\n".join(_fence(["x"])) + "\n", "")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(CHECK_RE.match(done.stdout.strip()).group("prompts"), "1")
+
+    def test_nothing_read_stays_2_beside_an_unreadable_file(self):
+        empty = self.tmp / "empty.txt"
+        empty.write_text("", encoding="utf-8")
+        done = subprocess.run([sys.executable, str(TAGS_SCRIPT), "check", "--log",
+                               str(empty), str(self.tmp / "absent.txt")],
+                              capture_output=True, text=True, env=_clean_env())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("absent.txt", done.stderr)
+        self.assertIn("untrusted-tags: no prompt was read from", done.stderr)
+
+    def test_a_prompt_with_no_fence_still_passes(self):
+        done = self._check_raw("Just instructions, no card text.\n")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        line = CHECK_RE.match(done.stdout.strip())
+        self.assertEqual((line.group("prompts"), line.group("fences")), ("1", "0"))
 
     def test_the_log_mode_reads_only_the_prompt_echo(self):
         stamp = "2026-12-08T18:00:00.1234567Z"
