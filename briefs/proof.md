@@ -88,8 +88,9 @@ press: its `Sandbox press:` rows read
 <mutation> (proof-overdue of <YYYY-MM-DD>)` — is the overdue step's action on
 a proof that has waited more than seven days on that press (DRE-8627). You
 make that one press yourself, as the console proof-reader on the declared
-sandbox the criterion names, with `scripts/console_proof_reader.py press
---project <slug>`, exactly as you would for a criterion opening
+sandbox the criterion names (such as `agent-bureau-demo`, agent-bureau's), with
+`scripts/console_proof_reader.py press --project <slug>`, exactly as you would
+for a criterion opening
 `Sandbox press:`, under the same rule and the same one list in
 `standards/card-quality.md`, and list every id you make in the record. The
 step sends this reason only for a press on that list, on a PROOF labeled
