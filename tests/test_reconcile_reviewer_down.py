@@ -1283,3 +1283,16 @@ def test_an_unreadable_closed_listing_clears_nothing_and_raises_nothing(answer):
         closed_answer=answer)
     assert written.resolves == [] and written.raises == []
     assert "nothing is cleared" in out
+
+
+def test_with_no_crash_in_sight_the_closed_pull_requests_are_never_read():
+    """No crash this sweep can see means no last-crash time to bound the read
+    by, so the quiet sweep — every fifteen minutes, idle passes included —
+    spends nothing on closed pull requests and stays as it is today."""
+    written, calls, out = _closed_run(
+        [_pr(141, comments=[])],
+        [{"number": 57, "comments": [_merged_verdict(57, _iso(5))]}],
+        cards=[_card(bodies=[("ordinary chatter", _iso(5))])])
+    assert _closed_listings(calls) == []
+    assert written.resolves == []
+    assert "nothing is cleared" in out
