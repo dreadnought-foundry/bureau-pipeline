@@ -212,9 +212,10 @@ shadow-run: <SWITCH> clean would-write=<n> refused=<n> held=<n>
 shadow-run: <SWITCH> refused — <reason>
 ```
 
-Fields after `would-write=<n>` are ignored by the count. `refused` is a
-run-level failure (the capability could not read what it applies), never one
-item it refused: an item it refused is a field on the clean line.
+Anything after `would-write=<n>` is ignored by the count, field or not.
+`refused` is a run-level failure (the capability could not read what it
+applies), never one item it refused: an item it refused is a field on the
+clean line.
 
 ### The job: `arm`, apart from `sweep`
 
@@ -268,7 +269,13 @@ switch-arm: <SWITCH> in <repo-slug> — <n> of <clean_runs> clean shadow runs
 switch-arm: <SWITCH> in <repo-slug> — skipped: no runs_of workflow in this repository
 switch-arm: <SWITCH> in <repo-slug> — already on — nothing to arm
 switch-arm: <SWITCH> in <repo-slug> — not armed: <what failed or held it>
+switch-arm: nothing armed — the catalog was refused: <why>
 ```
+
+Each switch with an `arm` block prints one of the first five, and
+a pass with no `arm` row prints nothing. The last is the one line a pass
+prints when `config/switches.json` itself is refused, and then no switch is
+read.
 
 A run list or log the token cannot read — a stub that grants no `actions`
 read, as no product repository's stub is assumed to — prints `not armed: the

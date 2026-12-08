@@ -104,7 +104,7 @@ with an `arm` block, in this order:
    on the default branch, at most `clean_runs * 3`, are walked newest first
    on `GH_RUNS_TOKEN`: a `cancelled` run and a run logging
    `shadow-run: <SWITCH> clean would-write=0` are skipped; a run logging
-   `clean would-write=<n>`, `n` >= 1, counts (fields after it are ignored);
+   `clean would-write=<n>`, `n` >= 1, counts (anything after it is ignored);
    any other conclusion than `success`, a `refused` line or no
    `shadow-run: <SWITCH>` line ends the walk. A run list or log that cannot
    be read prints `not armed: the runs of <file> could not be read (<why>)`.
@@ -750,6 +750,9 @@ class LinearWrites:
 
 def _read_pass(env: Mapping | None, gql, now, linear=None, dry: bool = False,
                notices=None, catalog: dict | None = None) -> int:
+    """The sweep's read. A catalog `load()` refuses raises here, where
+    `_arm_pass` prints one line instead: `switch_reason.py check` runs in the
+    suite, so a bad `arm` block does not reach the default branch."""
     import linear_ops  # noqa: PLC0415 — the import stays off the pure path
 
     env = os.environ if env is None else env
@@ -814,10 +817,10 @@ def shadow_reading(log: str, name: str):
     `would-write` count, or None when it holds no `shadow-run: <name>` line.
 
     A `refused` line anywhere wins; otherwise the last clean line counts.
-    Fields after `would-write=<n>` are ignored.
+    Anything after `would-write=<n>` is ignored.
     """
     tag = rf"(?<![\w-]){re.escape(SHADOW_PREFIX)} {re.escape(name)} "
-    clean = re.compile(tag + r"clean would-write=(\d+)(?: [A-Za-z_][\w-]*=\d+)*\s*$")
+    clean = re.compile(tag + r"clean would-write=(\d+)(?:\s|$)")
     refused = re.compile(tag + REFUSED + r"(?:\s|$)")
     found = None
     for line in str(log or "").splitlines():
@@ -947,7 +950,8 @@ def arm_switch(row: dict, env: Mapping, *, root, gh, gql, live: bool) -> str:
 
 def _arm_pass(env: Mapping | None, gql, *, root, gh=None, dry: bool = False,
               catalog: dict | None = None) -> int:
-    """One line per row with an `arm` block; exits 0 whatever happened."""
+    """One line per row with an `arm` block, none when no row carries one, or
+    one `nothing armed` line for a refused catalog; exits 0 whatever happened."""
     env = os.environ if env is None else env
     live = not dry and env.get("GITHUB_ACTIONS") == "true"
     try:
