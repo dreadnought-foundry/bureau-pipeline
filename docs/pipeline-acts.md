@@ -1165,9 +1165,16 @@ lines. None of the three runs anything. A close the receipt names that can
 never land gets one more comment, `🧾 machine-step: <path> @ <sha> — close
 failed`.
 
+Before a checked file's first command runs, its claim stands on the card:
+`🧾 machine-step: <path> @ <sha> — claimed`, a `step:` line and a `claimed:`
+line. A claim with no receipt after it — the receipt did not land, or the run
+died mid-plan — means the commands ran and their outcome is unknown: `pending`
+lists that file under `claimed`, never as pending, and nothing runs it again.
+
 **The receipt key is live**: `pending` lists a rows file only while its card
 carries no pipeline-authored comment whose first line opens `🧾 machine-step:
-<path> `, so the receipt is what keeps a step from running twice, and a receipt
+<path> ` — a receipt or a claim — so those two are what keep a step from
+running twice, and a receipt
 ending `close: <rule>` with no close-failure comment or lane-guard return after
 it is a close still owed. The close itself is `operator_agent_apply.close_by_rule`,
 the same one `do-close` makes (DRE-9782).

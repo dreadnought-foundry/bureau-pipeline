@@ -41,7 +41,8 @@ Offline, no network. Every file under `dir` must be so named, hold one such
 plan with every key, and have every op render with `operator_do_ops.render`,
 be an op of `config/operator-do.json` of the plan's own `kind`, carry exactly
 its op's fields, each of its field type's JSON type (a `status` one of its
-choices), name no `never` switch in any letter case, and stay within
+choices), name no `never` switch and not this applier's own `switch`
+(`config/machine-steps.json`) in any letter case, and stay within
 `max_ops` and `max_repos`; and `operator_do_ops.plan_repos` must read the
 plan. What needs the card's text — a value quoted in it — is judged by
 `apply`, which reads the card. `--root` is the repository whose `dir` is
@@ -89,13 +90,18 @@ read itself; a receipt is the pipeline's only when this key's user
 ## pending --out F
 
 Every rows file at HEAD whose card carries no receipt for it yet — a
-pipeline-authored comment whose first line opens `🧾 machine-step: <path> `.
-Each gets `added_at`, the committer time of the commit that added it (`git
-log --diff-filter=A -1 --format=%cI -- <path>`). It also lists the closes
-still owed. It writes
+pipeline-authored comment whose first line opens `🧾 machine-step: <path> `
+and is neither a claim nor a close failure — and no claim either. Each gets
+`added_at`, the committer time of the commit that added it (`git log
+--diff-filter=A -1 --format=%cI -- <path>`). It also lists the closes still
+owed, and under `claimed` each file whose claim stands with no receipt after
+it, printing `machine-step: <card> claimed, no receipt — <path>: ran,
+outcome unknown — left for the operator; nothing runs it again` for each:
+such a file is never pending again. It writes
 
     {"files": [{"path", "card", "added_at"}, ...],
      "closes": [{"path", "card", "rule", "pull_request"}, ...],
+     "claimed": [{"path", "card"}, ...],
      "repos": [<owner/name>, ...], "repo_names": "<name>,<name>"}
 
 where `repos` is the union of `operator_do_ops.plan_repos` over the files
@@ -112,7 +118,9 @@ each owed close again; then, for each pending file in order, reads its card
 again and decides one of four outcomes:
 
 * **already done** — the card now carries the file's receipt: `machine-step:
-  <card> already applied — <path>`, nothing else.
+  <card> already applied — <path>`, nothing else. A card that now carries the
+  file's claim and no receipt prints the `claimed, no receipt` line `pending`
+  prints, and nothing runs.
 * **skipped** — the card is `Canceled` or `Duplicate`, or `Done` and its
   history's newest entry is a move into `Done` earlier than the file's
   `added_at`: closed before the rows existed. Nothing runs; the receipt says
@@ -131,9 +139,10 @@ again and decides one of four outcomes:
   a hold `HISTORY_WAIT` never ends.
 * **checked** — `operator_do_ops.check(plan, text, repo_map, card_repo,
   row=True)` over the card's title, description and `repo:` label. A refused
-  plan's receipt lists its refusals and nothing runs; a passing one runs
-  through `operator_do.run(card, plan, tag=TAG)`, each command printing
-  `machine-step: <card> ran: <command line> — exit <n>`.
+  plan's receipt lists its refusals and nothing runs; a passing one first
+  posts its claim (below), then runs through `operator_do.run(card, plan,
+  tag=TAG)`, each command printing `machine-step: <card> ran: <command line>
+  — exit <n>`.
 
 ## The receipt
 
@@ -147,7 +156,7 @@ reason, the card's repo and lane). Its ending, the first that applies:
 2. `continues: after <after> — <remains>`, the file's own `continues`;
 3. `continues: after <now> — still to run: <path>, …`, every other rows file
    of the card at HEAD with no receipt yet;
-4. `continues: after <now> — not done: <path> (failed|refused|skipped|continues), …`
+4. `continues: after <now> — not done: <path> (failed|refused|skipped|continues|claimed), …`
    when one of the card's other files is not clean;
 5. `close: <rule>` (`operator_do_ops.close_rule`), or `close: none named —
    …`, on the card's last file when every file ran clean.
@@ -171,9 +180,25 @@ or `shadow-run: MACHINE_STEPS_LIVE refused — <reason>` only when the run
 itself failed: the rows directory fails `check` at HEAD, or the pending,
 grant or card read failed.
 
-A receipt Linear does not take stops the run (exit 1), after its commands
-ran: no claim stands before a file runs, so a person reads the run's log
-and posts the receipt, or the next run applies the file again.
+## The claim
+
+Before a checked file's first command runs, `apply` posts its claim, through
+the same act: `🧾 machine-step: <path> @ <sha> — claimed`, then `step:
+<step>` and one `claimed:` line. The receipt follows the commands. The claim
+is what keeps a step from running twice when the run stops between the two:
+
+* a claim Linear does not take stops the run (exit 1, `machine-step: run
+  refused — the comment on <card> did not land (…)`) before any command
+  runs, so the next run applies the file again;
+* a receipt Linear does not take stops the run the same way, after its
+  commands ran, and a run that dies mid-plan stops after some of them: either
+  way the claim stands with no receipt, so the next run reads the file as
+  `claimed, no receipt` and runs none of it. A person reads the run's log and
+  posts the receipt on the pipeline's key, or writes a new rows file in a new
+  pull request for what is still owed.
+
+A claim counts only when this key's user wrote it, as a receipt does
+(operator_agent_apply's `claim` before `do_post` is the same shape).
 
 Every line this script prints opens `machine-step:` (or `shadow-run:`), and
 no credential value reaches a line or a receipt. `apply` holds `GH_TOKEN`,
@@ -219,6 +244,13 @@ SHADOW = "shadow-run:"
 #: What every receipt's first line opens.
 RECEIPT_OPENS = f"🧾 {TAG}"
 CLOSE_FAILED = " — close failed"
+#: What a claim's first line ends: it stands before a file's first command.
+CLAIMED = " — claimed"
+CLAIM_LINE = ("claimed: its commands run next and its receipt follows; with no receipt "
+              "after this comment they ran and their outcome is unknown, and nothing runs "
+              "this file again — left for the operator")
+#: What `pending` and `apply` say of a file whose claim stands with no receipt.
+CLAIM_LEFT = "ran, outcome unknown — left for the operator; nothing runs it again"
 DONE = "Done"
 #: The lanes a card closed before its rows is skipped from, besides Done.
 CLOSED_LANES = ("Canceled", "Duplicate")
@@ -240,7 +272,7 @@ EXIT_FAILED = 1
 
 _FILE = re.compile(r"^DRE-(?P<n>[0-9]+)-[a-z0-9]+(?:-[a-z0-9]+)*\.json$")
 _FIRST = re.compile(r"^🧾 machine-step: (?P<path>\S+) @ (?P<sha>[0-9a-f]{7,40})"
-                    r"(?P<failed> — close failed)?$")
+                    r"(?:(?P<failed> — close failed)|(?P<claimed> — claimed))?$")
 _AFTER = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ")
 _PULL = re.compile(r"^https://github\.com/(?P<repo>[^/\s]+/[^/\s]+)/pull/\d+$")
 _TRAILER = f"{pipeline_act.TRAILER_MARK} {pipeline_act.TRAILER_TAG}:"
@@ -370,8 +402,18 @@ def _field_problems(op, ops_doc: dict, want) -> list:
     return why
 
 
-def _plan_problems(name: str, plan, ops_doc: dict) -> list:
+def own_switches(ops_doc: dict, doc: dict | None = None) -> dict:
+    """`{switch: whose}` for every switch a rows file may never name: the
+    operator agent's `never` list and this applier's own `switch`, so a row
+    can turn neither off. Read from the two configs, never restated."""
+    out = {switch: "the agent's own switch" for switch in ops_doc["never"]}
+    out[(doc or load_config())["switch"]] = "the rows applier's own switch"
+    return out
+
+
+def _plan_problems(name: str, plan, ops_doc: dict, switches: dict | None = None) -> list:
     """Everything offline that is wrong with one file's plan."""
+    switches = switches if switches is not None else own_switches(ops_doc)
     if not isinstance(plan, dict):
         return ["holds no plan object"]
     why = [f"missing key {key}" for key in PLAN_KEYS if key not in plan]
@@ -398,12 +440,12 @@ def _plan_problems(name: str, plan, ops_doc: dict) -> list:
             why.append(f"op {index}: {exc}")
         why += [f"op {index}: {reason}"
                 for reason in _field_problems(op, ops_doc, plan.get("kind"))]
-        for switch in ops_doc["never"]:
+        for switch, whose in switches.items():
             pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(switch)}(?![A-Za-z0-9_])",
                                  re.IGNORECASE)
             if isinstance(op, dict) and any(pattern.search(s) for f, v in op.items()
                                             if f != "op" for s in _strings(v)):
-                why.append(f"op {index}: `{switch}` is the agent's own switch")
+                why.append(f"op {index}: `{switch}` is {whose}")
     repos = list(dict.fromkeys(op["repo"] for op in ops
                                if isinstance(op, dict) and isinstance(op.get("repo"), str)))
     if len(repos) > ops_doc["max_repos"]:
@@ -420,6 +462,7 @@ def check_rows(root: str = ROOT) -> tuple:
     """`(plans, problems)`: `{path: plan}` for every good file under `dir`,
     and `<path>: <reason>` for each thing wrong with the rest."""
     doc, ops_doc = load_config(), operator_do_ops.load()
+    switches = own_switches(ops_doc, doc)
     paths, problems = _files(root, doc)
     plans = {}
     for path in paths:
@@ -433,7 +476,7 @@ def check_rows(root: str = ROOT) -> tuple:
         except (OSError, ValueError) as exc:
             problems.append(f"{path}: is not readable JSON ({exc.__class__.__name__})")
             continue
-        why = _plan_problems(name, plan, ops_doc)
+        why = _plan_problems(name, plan, ops_doc, switches)
         if why:
             problems += [f"{path}: {reason}" for reason in why]
         else:
@@ -549,12 +592,21 @@ class Thread:
         return out
 
     def has(self, path: str) -> bool:
-        return bool(self.mine(path))
+        """`path` carries its receipt: it ran, or was skipped or refused."""
+        return self.receipt(path) is not None
+
+    def claimed(self, path: str) -> bool:
+        """A claim stands for `path` with no receipt: its commands ran, or
+        began to, and their outcome is unknown."""
+        return not self.has(path) and any(_first(r["body"]).group("claimed")
+                                          for r in self.mine(path))
 
     def receipt(self, path: str) -> dict | None:
-        """The newest receipt for `path` that is not a close-failure line."""
+        """The newest receipt for `path` that is not a close-failure line or
+        a claim."""
         return next((r for r in reversed(self.mine(path))
-                     if not _first(r["body"]).group("failed")), None)
+                     if not _first(r["body"]).group("failed")
+                     and not _first(r["body"]).group("claimed")), None)
 
 
 def _as_do(body) -> str:
@@ -619,9 +671,12 @@ def survey(root: str, start: datetime) -> dict:
     cards = list(dict.fromkeys(plan["card"] for plan in plans.values()))
     me = _viewer() if cards else None
     threads = {card: Thread(*_read_card(card, start), me) for card in cards}
-    files, closes = [], []
+    files, closes, claimed = [], [], []
     for path, plan in plans.items():
         thread = threads[plan["card"]]
+        if thread.claimed(path):
+            claimed.append({"path": path, "card": plan["card"]})
+            continue
         if not thread.has(path):
             files.append({"path": path, "card": plan["card"], "added_at": _added_at(root, path)})
             continue
@@ -642,7 +697,8 @@ def survey(root: str, start: datetime) -> dict:
     org = operator_do_ops.load()["org"]
     names = [repo[len(org):] if repo.startswith(org) else repo.split("/", 1)[-1]
              for repo in repos]
-    return {"files": files, "closes": closes, "repos": repos, "repo_names": ",".join(names)}
+    return {"files": files, "closes": closes, "claimed": claimed, "repos": repos,
+            "repo_names": ",".join(names)}
 
 
 def pending(root: str | None, out: str) -> int:
@@ -656,6 +712,8 @@ def pending(root: str | None, out: str) -> int:
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(said, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
+    for left in said["claimed"]:
+        _say(left["card"], f"claimed, no receipt — {left['path']}: {CLAIM_LEFT}")
     print(f"{TAG} pending — {len(said['files'])} file(s), {len(said['closes'])} close(s) owed, "
           f"repositories {said['repo_names'] or 'none'}", flush=True)
     return EXIT_OK
@@ -768,6 +826,8 @@ class Run:
 
     def unclean(self, thread: Thread, path: str) -> str | None:
         """Why another file of the card is not clean, or None."""
+        if thread.claimed(path):
+            return "claimed"
         receipt = thread.receipt(path)
         kind = _kind(receipt)
         if kind is not None:
@@ -786,7 +846,7 @@ class Run:
         if own is not None:
             return own
         others = [p for p, other in self.plans.items() if other["card"] == card and p != path]
-        waiting = [p for p in others if not thread.has(p)]
+        waiting = [p for p in others if not thread.has(p) and not thread.claimed(p)]
         if waiting:
             return {"ending": operator_decide.CONTINUES, "after": _now(),
                     "remains": f"still to run: {', '.join(waiting)}"}
@@ -851,6 +911,9 @@ class Run:
         if thread.has(path):
             _say(card, f"already applied — {path}")
             return
+        if thread.claimed(path):
+            _say(card, f"claimed, no receipt — {path}: {CLAIM_LEFT}")
+            return
         node = thread.node
         lane = operator_agent._lane(node)
         if any(operator_agent_apply._same_lane(lane, closed) for closed in CLOSED_LANES):
@@ -884,6 +947,9 @@ class Run:
             transcript = operator_do.run(card, plan, dry_run=True, tag=TAG)
             self.would_write += sum(1 for c in transcript.get("commands") or [] if c.get("writes"))
             return
+        # The claim stands before the first command, so a run that dies, or
+        # whose receipt Linear does not take, never runs this file again.
+        self.post(card, f"{self.head(path)}{CLAIMED}\nstep: {_flat(plan['step'])}\n{CLAIM_LINE}")
         transcript = operator_do.run(card, plan, tag=TAG)
         ending = self.ending(card, path, plan, transcript, thread)
         composed = operator_decide.do_receipt_text(self.decision(card, node, plan), transcript,
