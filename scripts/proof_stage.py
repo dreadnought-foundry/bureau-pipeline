@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A proof's setup on the sandbox, staged by a separate write identity (DRE-9733).
+"""A proof's setup on a declared sandbox, staged by a separate write identity (DRE-9733).
 
 A proof run observes, holding only the read-only identity
 `config/proof-reach.json` declares: a run that could write could make its own
@@ -13,27 +13,47 @@ A PROOF card may carry one fenced block with the info-string `proof-stage`,
 holding one JSON object: `{"stage": [<op>, …], "cleanup": [<op>, …]}`. Each op
 is `{"op": <a bot-pr op of config/operator-do.json>, …its fields}`, the shape
 `operator_do_ops` reads in a plan's `ops`. The planner writes it with the
-plan; nothing at run time writes or edits it.
+plan; nothing at run time writes or edits it. Every op names one repository,
+a declared sandbox (DRE-9835).
 
     block(card_text) -> dict | None
-    check_card(card_text, repo_map, card_repo, main_sha, *, card=None) -> list[str]
+    check_card(card_text, repo_map, card_repo, main_sha, *, card=None, sandbox=None) -> list[str]
+    declared(repo, repo_map, token, runner) -> (of, why)   the declaration, read
     gate(...) -> (go, held)        the read pool's slot and the App's grant, before the mint
     apply(...) -> hand-off         reads main with the staging token, then runs `stage`
     cleanup(...) -> hand-off       runs `cleanup` after the proof agent
+
+## The declared sandbox
+
+A declared sandbox is a repository whose declaration in agent-bureau,
+`config/onboarding/<name>.json` on `repo_map[DECLARATIONS_SLUG]`, is one JSON
+object whose `slug` is the repository's name and which carries a `sandbox`
+object with a string `of`, the project it is the sandbox of — whatever its
+`state` (DRE-9795). A retired sandbox is still one: its repository is
+archived, so GitHub refuses a write there and the stage list stops with
+GitHub's reason. The `sandbox` command reads it before anything is minted,
+once, with the proof's read-only token in `GH_TOKEN` and nothing else, and
+every later command is handed the result as `--sandbox <owner/name>`.
 
 ## The check
 
 The `stage` list and the `cleanup` list are each wrapped as their own plan,
 `{"card", "kind": "bot-pr", "step": "proof-stage <phase> for <card>",
-"reason": REASON, "ops": <the list>}`, and handed to
+"reason": reason(<sandbox>), "ops": <the list>}`, and handed to
 `operator_do_ops.check(plan, card_text, repo_map, card_repo, row=True)` — the
 row call, which reads the plan's `kind` as declared. Its refusals hold: every
-name an op writes to is quoted in the card's prose, outside fenced code. Four
-rules of this script's own come on top, each naming the op: a kind other than
-`bot-pr`, a `repo` other than `SANDBOX`, a `branch` opening `agent/` (that
-prefix ties a branch to a card), and a block that is not one JSON object with
-the two lists. Each refusal opens with its list, `stage: ` or `cleanup: `, or
-with `proof-stage: ` for the block itself.
+`repo` is a value of `config/repo-map.json` in the App's one organization,
+and every name an op writes to is quoted in the card's prose, outside fenced
+code. Four rules of this script's own come on top: a kind other than
+`bot-pr`; the repository rule; a `branch` opening `agent/` (that prefix ties
+a branch to a card); and a block that is not one JSON object with the two
+lists. The repository rule has two forms. With no `sandbox` — the plan check,
+which makes no network read and cannot read agent-bureau's declarations —
+every op of both lists names one and the same `repo`, and a block naming two
+is refused once, naming both. With `sandbox` — every run-time call — every
+op's `repo` is that sandbox, and an op naming another is refused, naming
+both. Each refusal opens with its list, `stage: ` or `cleanup: `, or with
+`proof-stage: ` for the block itself.
 
 The check makes no network read and needs no token: a `sha` field a block
 writes `main` is checked as `PLAN_TIME_SHA`. Only `apply` (and `cleanup`, for
@@ -44,25 +64,45 @@ checks the resolved lists again before the first op.
 ## The run
 
 Each op's argv is `operator_do_ops.render`'s, run with no shell by
-`run_command`, in an environment holding the staging token and nothing else.
-The first op GitHub refuses stops the list, and nothing after it runs. One
-line per op:
+`run_command`, in an environment holding the one token it was handed and
+nothing else. The first op GitHub refuses stops the list, and nothing after
+it runs. One line per op:
 
-    proof-stage: <phase> <n>/<total> <op> — <ran|refused|skipped> — <command_line> — identity <slug> on <SANDBOX>
+    proof-stage: <phase> <n>/<total> <op> — <ran|refused|skipped> — <command_line> — identity <slug> on <sandbox>
 
 ## The hand-off
 
 `$RUNNER_TEMP/proof-stage.json`, which the proof agent reads and copies into
-its record: `{"staged", "why", "identity", "read_identity", "repo", "ops":
-[{"phase", "op", "command", "outcome"}]}`. `apply` lists the stage ops only:
-the cleanup step runs whenever the stage step did, whatever it wrote — a
-branch-create refused because an earlier run left the branch behind is then
-cleared — and appends the cleanup ops itself. A hold before the stage step
-(`check`, `gate`) lists both, the cleanup ops `skipped`, since the cleanup
-step will not run.
+its record: `{"staged", "why", "identity", "read_identity", "repo", "of",
+"ops": [{"phase", "op", "command", "outcome"}]}`. `repo` is the declared
+sandbox and `of` the project its declaration names, each empty when nothing
+was read. `sandbox` writes it first, and `apply` keeps the `of` it wrote for
+the same sandbox. `apply` lists the stage ops only: the cleanup step runs
+whenever the stage step did, whatever it wrote — a branch-create refused
+because an earlier run left the branch behind is then cleared — and appends
+the cleanup ops itself. A hold before the stage step (`sandbox`, `check`,
+`gate`) lists both, the cleanup ops `skipped`, since the cleanup step will
+not run.
 
-Exit codes: `check` 0 passes, 1 refused, 3 no block; `gate` 0 go, 1 held
-back; `apply` and `cleanup` 0 every op ran, 1 not; 2 a file that cannot be read.
+## The commands
+
+    sandbox --card-file F --card C --repo R --identity S --read-identity RI --out HANDOFF --github-output GO
+    check   … [--sandbox <owner/name>]
+    gate    … --sandbox <owner/name> --read-slot N --grants-out G
+    apply   … --sandbox <owner/name> --read-slot N --grants G --github-output GO
+    cleanup … --sandbox <owner/name>
+
+`sandbox` runs the plan-time check, takes the one repository the ops name and
+reads its declaration. It prints `proof-stage: sandbox <owner/name> —
+declared in <path> as the sandbox of <of>` and appends `sandbox=`, `owner=`,
+`name=` and `of=` to the GitHub output; on any refusal it appends `sandbox=`
+empty and writes the hold, every op `skipped` (or `refused`, where the check
+names it).
+
+Exit codes: `sandbox` 0 a declared sandbox, 1 refused, 3 no block; `check` 0
+passes, 1 refused, 3 no block; `gate` 0 go, 1 held back; `apply` and
+`cleanup` 0 every op ran, 1 not; every command 2 for a file that cannot be
+read (or a `--sandbox` that is not `owner/name`).
 """
 
 from __future__ import annotations
@@ -81,8 +121,12 @@ import operator_do_ops  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 REPO_MAP_PATH = ROOT / "config" / "repo-map.json"
 
-#: The one repository a proof-stage op writes on.
-SANDBOX = "dreadnought-foundry/agent-bureau-demo"
+#: Where a sandbox is declared: agent-bureau's onboarding declarations, one
+#: `<name>.json` per repository, read from `repo_map[DECLARATIONS_SLUG]`. A
+#: declaration carrying a `sandbox` object marks its repository a declared
+#: sandbox, whatever its `state` (DRE-9795).
+DECLARATIONS_SLUG = "agent-bureau"
+DECLARATIONS_DIR = "config/onboarding"
 #: The one kind a proof-stage block holds.
 KIND = "bot-pr"
 PHASES = ("stage", "cleanup")
@@ -96,14 +140,12 @@ PLAN_TIME_SHA = "0000000000000000000000000000000000000000"
 #: for the `agent/<card>-` branch allowance, and this script refuses that
 #: prefix before it.
 UNNAMED_CARD = "DRE-0"
-REASON = ("a proof's setup on the sandbox repository dreadnought-foundry/agent-bureau-demo, "
-          "staged before the proof run observes it")
 #: The read pool's slots that are not the staging App's.
 READ_SLOTS = ("2", "3", "4")
 SLOT_ONE = ("the read pool picked slot 1, the staging App, so the two identities would "
             "be one App")
 UNREAD_MAIN = "could not read the sandbox's main head with the staging identity"
-READ_MAIN = ["gh", "api", f"repos/{SANDBOX}/git/ref/heads/main", "--jq", ".object.sha"]
+NO_BLOCK = "proof-stage: the card carries no proof-stage block — nothing to stage"
 COMMAND_SECONDS = 300
 INFO_STRING = "proof-stage"
 SHAPE = "the block is not one JSON object with the two lists stage and cleanup"
@@ -113,6 +155,17 @@ EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_NO_BLOCK = 0, 1, 2, 3
 _FENCE = re.compile(r"(`{3,}|~{3,})\s*(.*)$")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _OP_REFUSAL = re.compile(r"(stage|cleanup): op (\d+) ")
+_SANDBOX = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*")
+
+
+def reason(sandbox: str) -> str:
+    """The plan's `reason`, naming the sandbox it writes on."""
+    return f"a proof's setup on the declared sandbox {sandbox}, staged before the proof run observes it"
+
+
+def read_main(sandbox: str) -> list:
+    """The argv that reads `sandbox`'s `main` head."""
+    return ["gh", "api", f"repos/{sandbox}/git/ref/heads/main", "--jq", ".object.sha"]
 
 
 # --- the block --------------------------------------------------------------
@@ -199,14 +252,37 @@ def _resolve(ops: list, main_sha: str, doc: dict) -> list:
     return out
 
 
-def _plan(phase: str, ops: list, card: str | None) -> dict:
+def _plan(phase: str, ops: list, card: str | None, sandbox: str) -> dict:
     card = card or UNNAMED_CARD
     return {"card": card, "kind": KIND, "step": f"proof-stage {phase} for {card}",
-            "reason": REASON, "ops": ops}
+            "reason": reason(sandbox), "ops": ops}
 
 
-def _own_refusals(ops: list, doc: dict) -> list:
-    """This script's rules, on top of `operator_do_ops.check`'s."""
+def _repos(found: dict) -> list:
+    """Every text `repo` the ops of both lists name, once each, in order."""
+    out = []
+    for phase in PHASES:
+        for op in found[phase]:
+            repo = op.get("repo") if isinstance(op, dict) else None
+            if isinstance(repo, str) and repo not in out:
+                out.append(repo)
+    return out
+
+
+def _one_repository(found: dict) -> list:
+    """The plan-time rule: every op of both lists names one and the same
+    repository. A block naming more is refused once, naming each."""
+    repos = _repos(found)
+    if len(repos) < 2:
+        return []
+    named = ", ".join(f"`{r}`" for r in repos)
+    return [f"proof-stage: the block names {len(repos)} repositories, {named} — every op of "
+            "both lists names one and the same declared sandbox"]
+
+
+def _own_refusals(ops: list, doc: dict, sandbox: str | None) -> list:
+    """This script's rules, on top of `operator_do_ops.check`'s. With
+    `sandbox`, every op's `repo` is it."""
     why = []
     for n, op in enumerate(ops, start=1):
         if not isinstance(op, dict):
@@ -216,11 +292,11 @@ def _own_refusals(ops: list, doc: dict) -> list:
         if kind is not None and kind != KIND:
             why.append(f"{head}: a {kind} op — a proof-stage block holds {KIND} ops only")
         if "repo" not in op:
-            why.append(f"{head}: names no repo — a proof-stage op writes on the sandbox "
-                       f"repository {SANDBOX} only")
-        elif op["repo"] != SANDBOX:
-            why.append(f"{head}: repo `{op['repo']}` is not {SANDBOX} — a proof-stage op "
-                       "writes on the sandbox repository only")
+            why.append(f"{head}: names no repo — a proof-stage op writes on one declared "
+                       "sandbox only")
+        elif sandbox is not None and op["repo"] != sandbox:
+            why.append(f"{head}: repo `{op['repo']}` is not the declared sandbox {sandbox} — "
+                       "a proof-stage op writes on the declared sandbox only")
         branch = op.get("branch")
         if isinstance(branch, str) and branch.startswith("agent/"):
             why.append(f"{head}: branch `{branch}` opens agent/ — that prefix ties a branch "
@@ -229,12 +305,14 @@ def _own_refusals(ops: list, doc: dict) -> list:
 
 
 def check_card(card_text: str | None, repo_map: dict, card_repo: str | None, main_sha: str,
-               *, card: str | None = None) -> list:
+               *, card: str | None = None, sandbox: str | None = None) -> list:
     """One refusal sentence per refused op or malformed block, naming the op;
     empty when both lists pass or the card carries no block. `card_text` is
     the PROOF card's title and description as one text, `card_repo` the slug
     of its `repo:` label, `main_sha` what a `main` the block writes is
-    checked as. No network read: nothing here runs a command."""
+    checked as. With no `sandbox` (the plan check) every op names one and the
+    same repository; with `sandbox` (every run-time call) every op names it.
+    No network read: nothing here runs a command."""
     try:
         found = block(card_text)
     except ValueError as exc:
@@ -245,11 +323,12 @@ def check_card(card_text: str | None, repo_map: dict, card_repo: str | None, mai
     if shape:
         return [shape]
     doc = operator_do_ops.load()
-    refusals = []
+    refusals = [] if sandbox is not None else _one_repository(found)
+    target = sandbox or next(iter(_repos(found)), "")
     for phase in PHASES:
         ops = _resolve(found[phase], main_sha, doc)
-        refusals += [f"{phase}: {why}" for why in _own_refusals(ops, doc)]
-        _ok, why = operator_do_ops.check(_plan(phase, ops, card), card_text, repo_map,
+        refusals += [f"{phase}: {why}" for why in _own_refusals(ops, doc, sandbox)]
+        _ok, why = operator_do_ops.check(_plan(phase, ops, card, target), card_text, repo_map,
                                          card_repo, row=True)
         refusals += [f"{phase}: {w}" for w in why]
     return refusals
@@ -269,17 +348,40 @@ def _entry(phase: str, op, outcome: str, doc: dict) -> dict:
     return {"phase": phase, "op": _label(op), "command": _command(op, doc), "outcome": outcome}
 
 
-def _say(entries: list, identity: str, counts: dict) -> None:
+def _say(entries: list, identity: str, counts: dict, sandbox: str | None) -> None:
     seen = {}
     for e in entries:
         seen[e["phase"]] = seen.get(e["phase"], 0) + 1
         print(f"proof-stage: {e['phase']} {seen[e['phase']]}/{counts[e['phase']]} {e['op']} — "
-              f"{e['outcome']} — {e['command']} — identity {identity or '<none>'} on {SANDBOX}")
+              f"{e['outcome']} — {e['command']} — identity {identity or '<none>'} on "
+              f"{sandbox or '<none>'}")
 
 
-def _handoff(staged: bool, why: str, identity: str, read_identity: str, ops: list) -> dict:
+def _handoff(staged: bool, why: str, identity: str, read_identity: str, ops: list,
+             sandbox: str | None, of: str = "") -> dict:
     return {"staged": staged, "why": why, "identity": identity or "",
-            "read_identity": read_identity or "", "repo": SANDBOX, "ops": ops}
+            "read_identity": read_identity or "", "repo": sandbox or "", "of": of or "",
+            "ops": ops}
+
+
+def _read_handoff(out: str | None) -> dict | None:
+    if not out or not Path(out).exists():
+        return None
+    try:
+        handoff = json.loads(Path(out).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return handoff if isinstance(handoff, dict) else None
+
+
+def _declared_of(out: str | None, sandbox: str | None) -> str:
+    """The project the `sandbox` step read `sandbox` as the sandbox of, off
+    the hand-off it wrote at `out`; empty when it wrote none for `sandbox`."""
+    handoff = _read_handoff(out)
+    if not sandbox or not handoff or handoff.get("repo") != sandbox:
+        return ""
+    of = handoff.get("of")
+    return of if isinstance(of, str) else ""
 
 
 def _write(path: str | None, handoff: dict) -> None:
@@ -302,12 +404,14 @@ def _entries(found: dict | None, phases, refused: set, doc: dict, lists=None) ->
 
 
 def _hold(found, why: str, refusals: list, identity: str, read_identity: str,
-          out: str | None, doc: dict, lists=None, phases=PHASES) -> dict:
+          out: str | None, doc: dict, lists=None, phases=PHASES, sandbox: str | None = None,
+          of: str | None = None) -> dict:
     """Nothing staged: every op of `phases` listed, the refused ones named,
-    and said."""
+    and said. `of` is read off the hand-off at `out` when not given."""
     entries = _entries(found, phases, _refused_ops(refusals), doc, lists)
-    handoff = _handoff(False, why, identity, read_identity, entries)
-    _say(entries, identity, {p: len(found[p]) for p in PHASES} if entries else {})
+    of = _declared_of(out, sandbox) if of is None else of
+    handoff = _handoff(False, why, identity, read_identity, entries, sandbox, of)
+    _say(entries, identity, {p: len(found[p]) for p in PHASES} if entries else {}, sandbox)
     print(f"proof-stage: staged nothing — {why}")
     _write(out, handoff)
     return handoff
@@ -317,7 +421,8 @@ def _hold(found, why: str, refusals: list, identity: str, read_identity: str,
 
 
 def command_env(token: str) -> dict:
-    """The one environment every command gets: the staging token as
+    """The one environment every command gets: the one token it was handed
+    (the staging token, or the proof's read token for `sandbox`) as
     `GH_TOKEN`, and nothing else the run holds."""
     return {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.environ.get("HOME", ""),
             "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"}
@@ -335,11 +440,11 @@ def run_command(argv: list, env: dict) -> tuple:
     return done.returncode, done.stdout, done.stderr
 
 
-def _read_main(token: str, runner) -> str | None:
+def _read_main(token: str, runner, sandbox: str) -> str | None:
     """The sandbox's `main` head as the staging identity reads it, or None."""
     if not token:
         return None
-    code, stdout, _stderr = runner(list(READ_MAIN), command_env(token))
+    code, stdout, _stderr = runner(read_main(sandbox), command_env(token))
     sha = (stdout or "").strip()
     return sha if code == 0 and _SHA.fullmatch(sha) else None
 
@@ -370,11 +475,11 @@ def _slot_ok(read_slot) -> bool:
     return str(read_slot if read_slot is not None else "").strip() in READ_SLOTS
 
 
-def _short(held, found: dict, card, doc: dict) -> str:
+def _short(held, found: dict, card, doc: dict, sandbox: str) -> str:
     """Why the staging App's grant falls short of the stage list, or empty."""
-    stage = _plan("stage", _resolve(found["stage"], PLAN_TIME_SHA, doc), card)
+    stage = _plan("stage", _resolve(found["stage"], PLAN_TIME_SHA, doc), card, sandbox)
     short = operator_do_ops.unmet(operator_do_ops.needs(stage, doc), held)
-    return f"the staging App's grant on {SANDBOX} falls short: {'; '.join(short)}" if short else ""
+    return f"the staging App's grant on {sandbox} falls short: {'; '.join(short)}" if short else ""
 
 
 def _grants(repos) -> dict:
@@ -383,94 +488,97 @@ def _grants(repos) -> dict:
 
 
 def gate(card_text: str, repo_map: dict, card_repo: str | None, *, read_slot, identity: str,
-         read_identity: str, card: str | None = None, out: str | None = None,
+         read_identity: str, sandbox: str, card: str | None = None, out: str | None = None,
          grants_reader=None) -> tuple:
-    """`(go, held)`, before anything is minted: held back when the read pool
-    picked any slot but 2, 3 or 4 (the grant is then not read), or when the
-    staging App's grant on the sandbox, read with `operator_do.grants`, falls
-    short of the stage list's needs. A hold writes the hand-off."""
+    """`(go, held)`, before anything is minted: held back when the block is
+    refused on `sandbox`, when the read pool picked any slot but 2, 3 or 4
+    (the grant is then not read), or when the staging App's grant on
+    `sandbox`, read with `operator_do.grants`, falls short of the stage
+    list's needs. A hold writes the hand-off."""
     doc = operator_do_ops.load()
-    found = block(card_text)
+    try:
+        found = block(card_text)
+    except ValueError:
+        return False, {}
     if not found or _shape(found):
         return False, {}
-    if not _slot_ok(read_slot):
-        _hold(found, SLOT_ONE, [], identity, read_identity, out, doc)
+    refusals = check_card(card_text, repo_map, card_repo, PLAN_TIME_SHA, card=card,
+                          sandbox=sandbox)
+    if refusals:
+        _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc,
+              sandbox=sandbox)
         return False, {}
-    held = (grants_reader or _grants)([SANDBOX])
-    mine = held.get(SANDBOX) if isinstance(held, dict) else None
+    if not _slot_ok(read_slot):
+        _hold(found, SLOT_ONE, [], identity, read_identity, out, doc, sandbox=sandbox)
+        return False, {}
+    held = (grants_reader or _grants)([sandbox])
+    mine = held.get(sandbox) if isinstance(held, dict) else None
     said = (mine if isinstance(mine, str) else
             " ".join(f"{k}={v}" for k, v in (mine or {}).items()) or "nothing")
-    print(f"proof-stage: grant {SANDBOX} — {said}")
-    short = _short(held, found, card, doc)
+    print(f"proof-stage: grant {sandbox} — {said}")
+    short = _short(held, found, card, doc, sandbox)
     if short:
-        _hold(found, short, [], identity, read_identity, out, doc)
+        _hold(found, short, [], identity, read_identity, out, doc, sandbox=sandbox)
         return False, held
     return True, held
 
 
 def apply(card_text: str, repo_map: dict, card_repo: str | None, *, token: str, read_slot,
-          held, identity: str, read_identity: str, card: str | None = None,
+          held, identity: str, read_identity: str, sandbox: str, card: str | None = None,
           out: str | None = None, runner=None) -> dict:
-    """Stage the block's `stage` list and return the hand-off, written to
-    `out`. In order: the plan-time check, the read pool's slot, the grant,
-    the one read of the sandbox's `main` with `token`, the check over the
-    resolved lists, then each op — and the first refusal stops it. Only the
-    stage ops are listed: the cleanup step, which runs whenever this one did,
-    appends its own."""
+    """Stage the block's `stage` list on `sandbox` and return the hand-off,
+    written to `out`. In order: the check on `sandbox`, the read pool's
+    slot, the grant, the one read of the sandbox's `main` with `token`, the
+    check over the resolved lists, then each op — and the first refusal
+    stops it. Only the stage ops are listed: the cleanup step, which runs
+    whenever this one did, appends its own. The hand-off keeps the `of` the
+    `sandbox` step wrote at `out` for the same sandbox."""
     runner = runner or run_command
     doc = operator_do_ops.load()
+    of = _declared_of(out, sandbox)
+    hold = dict(identity=identity, read_identity=read_identity, out=out, doc=doc,
+                phases=STAGE_ONLY, sandbox=sandbox, of=of)
     try:
         found = block(card_text)
     except ValueError as exc:
-        return _hold(None, str(exc), [], identity, read_identity, out, doc,
-                     phases=STAGE_ONLY)
+        return _hold(None, str(exc), [], **hold)
     if found is None:
-        return _hold(None, "the card carries no proof-stage block", [], identity,
-                     read_identity, out, doc, phases=STAGE_ONLY)
-    refusals = check_card(card_text, repo_map, card_repo, PLAN_TIME_SHA, card=card)
+        return _hold(None, "the card carries no proof-stage block", [], **hold)
+    refusals = check_card(card_text, repo_map, card_repo, PLAN_TIME_SHA, card=card,
+                          sandbox=sandbox)
     if refusals:
-        return _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc,
-                     phases=STAGE_ONLY)
+        return _hold(found, "; ".join(refusals), refusals, **hold)
     if not _slot_ok(read_slot):
-        return _hold(found, SLOT_ONE, [], identity, read_identity, out, doc,
-                     phases=STAGE_ONLY)
-    short = _short(held, found, card, doc)
+        return _hold(found, SLOT_ONE, [], **hold)
+    short = _short(held, found, card, doc, sandbox)
     if short:
-        return _hold(found, short, [], identity, read_identity, out, doc,
-                     phases=STAGE_ONLY)
-    sha = _read_main(token, runner)
+        return _hold(found, short, [], **hold)
+    sha = _read_main(token, runner, sandbox)
     if sha is None:
-        return _hold(found, UNREAD_MAIN, [], identity, read_identity, out, doc,
-                     phases=STAGE_ONLY)
+        return _hold(found, UNREAD_MAIN, [], **hold)
     resolved = {p: _resolve(found[p], sha, doc) for p in PHASES}
-    refusals = check_card(card_text, repo_map, card_repo, sha, card=card)
+    refusals = check_card(card_text, repo_map, card_repo, sha, card=card, sandbox=sandbox)
     if refusals:
-        return _hold(found, "; ".join(refusals), refusals, identity, read_identity, out, doc,
-                     lists=resolved, phases=STAGE_ONLY)
+        return _hold(found, "; ".join(refusals), refusals, lists=resolved, **hold)
     entries, why = _run_list("stage", resolved["stage"], token, runner, doc)
-    _say(entries, identity, {p: len(found[p]) for p in PHASES})
+    _say(entries, identity, {p: len(found[p]) for p in PHASES}, sandbox)
     if why:
         print(f"proof-stage: staged nothing whole — {why}")
-    handoff = _handoff(not why, why, identity, read_identity, entries)
+    handoff = _handoff(not why, why, identity, read_identity, entries, sandbox, of)
     _write(out, handoff)
     return handoff
 
 
 def cleanup(card_text: str, repo_map: dict, card_repo: str | None, *, token: str,
-            identity: str, read_identity: str, card: str | None = None,
+            identity: str, read_identity: str, sandbox: str, card: str | None = None,
             out: str | None = None, runner=None) -> dict:
-    """Run the block's `cleanup` list with `token` and append it to the
-    hand-off at `out`. `main` is read only when the list names it."""
+    """Run the block's `cleanup` list on `sandbox` with `token` and append it
+    to the hand-off at `out`. `main` is read only when the list names it."""
     runner = runner or run_command
     doc = operator_do_ops.load()
-    handoff = None
-    if out and Path(out).exists():
-        try:
-            handoff = json.loads(Path(out).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            handoff = None
-    if not isinstance(handoff, dict):
-        handoff = _handoff(False, "", identity, read_identity, [])
+    handoff = _read_handoff(out)
+    if handoff is None:
+        handoff = _handoff(False, "", identity, read_identity, [], sandbox)
     handoff.setdefault("ops", [])
     try:
         found = block(card_text)
@@ -482,12 +590,13 @@ def cleanup(card_text: str, repo_map: dict, card_repo: str | None, *, token: str
     else:
         sha = PLAN_TIME_SHA
         if _names_main(found["cleanup"], doc):
-            sha = _read_main(token, runner)
+            sha = _read_main(token, runner, sandbox)
         if sha is None:
             why = UNREAD_MAIN
             entries = _entries(found, ("cleanup",), set(), doc)
         else:
-            refusals = check_card(card_text, repo_map, card_repo, sha, card=card)
+            refusals = check_card(card_text, repo_map, card_repo, sha, card=card,
+                                  sandbox=sandbox)
             ops = _resolve(found["cleanup"], sha, doc)
             if refusals:
                 why = "; ".join(refusals)
@@ -495,12 +604,101 @@ def cleanup(card_text: str, repo_map: dict, card_repo: str | None, *, token: str
                                    {"cleanup": ops})
             else:
                 entries, why = _run_list("cleanup", ops, token, runner, doc)
-        _say(entries, identity, {"cleanup": len(found["cleanup"])})
+        _say(entries, identity, {"cleanup": len(found["cleanup"])}, sandbox)
     if why:
         print(f"proof-stage: the cleanup did not finish — {why}")
     handoff["ops"] = list(handoff["ops"]) + entries
     _write(out, handoff)
     return handoff
+
+
+# --- sandbox: the declaration, read before anything is minted ---------------
+
+
+def declaration_path(name: str) -> str:
+    """Where agent-bureau declares the repository `name`."""
+    return f"{DECLARATIONS_DIR}/{name}.json"
+
+
+def read_declaration(declarations: str, name: str) -> list:
+    """The argv that reads `name`'s declaration, raw, from `declarations`."""
+    return ["gh", "api", f"repos/{declarations}/contents/{declaration_path(name)}",
+            "-H", "Accept: application/vnd.github.raw"]
+
+
+def declared(repo: str, repo_map: dict, token: str, runner) -> tuple:
+    """`(of, why)` for the repository `repo` (`owner/name`): the project its
+    declaration names it the sandbox of, and an empty `why`; or an empty
+    `of` and why it is not read as a declared sandbox. One read, with
+    `token` as `GH_TOKEN` and nothing else."""
+    name = repo.split("/", 1)[1]
+    path = declaration_path(name)
+    declarations = repo_map.get(DECLARATIONS_SLUG) if isinstance(repo_map, dict) else None
+    unread = (f"could not read {path} on {declarations or DECLARATIONS_SLUG} "
+              "with the proof's read identity")
+    if not token or not isinstance(declarations, str):
+        return "", unread
+    code, stdout, _stderr = runner(read_declaration(declarations, name), command_env(token))
+    if code != 0:
+        return "", unread
+    try:
+        doc = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        doc = None
+    if not isinstance(doc, dict):
+        return "", f"{path} on {declarations} is not one JSON object"
+    if doc.get("slug") != name:
+        return "", (f"{path} on {declarations} declares the slug `{doc.get('slug')}`, "
+                    f"not the repository's name {name}")
+    sandbox = doc.get("sandbox")
+    of = sandbox.get("of") if isinstance(sandbox, dict) else None
+    if not isinstance(of, str) or not of:
+        return "", f"{repo} is not a declared sandbox — {path} carries no sandbox block"
+    return of, ""
+
+
+def _outputs(path: str | None, pairs: dict) -> None:
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{k}={v}\n" for k, v in pairs.items())
+
+
+def _cmd_sandbox(args, text: str, repo_map: dict, card_repo, runner=None) -> int:
+    """The block's one repository, read from its declaration with the
+    proof's read token in `GH_TOKEN`: 0 a declared sandbox, 1 refused, 3 no
+    block. Only a declared sandbox sets the `sandbox` output."""
+    runner = runner or run_command
+    doc = operator_do_ops.load()
+    try:
+        found = block(text)
+    except ValueError:
+        found = {}
+    if found is None:
+        print(NO_BLOCK)
+        _outputs(args.github_output, {"sandbox": ""})
+        return EXIT_NO_BLOCK
+    refusals = check_card(text, repo_map, card_repo, PLAN_TIME_SHA, card=args.card)
+    if refusals:
+        for refusal in refusals:
+            print(f"proof-stage: refused — {refusal}")
+        _hold(found or None, "; ".join(refusals), refusals, args.identity, args.read_identity,
+              args.out, doc, of="")
+        _outputs(args.github_output, {"sandbox": ""})
+        return EXIT_REFUSED
+    repo = _repos(found)[0]  # the check refuses a block that names none
+    of, why = declared(repo, repo_map, os.environ.get("GH_TOKEN", ""), runner)
+    if why:
+        _hold(found, why, [], args.identity, args.read_identity, args.out, doc, of="")
+        _outputs(args.github_output, {"sandbox": ""})
+        return EXIT_REFUSED
+    owner, name = repo.split("/", 1)
+    print(f"proof-stage: sandbox {repo} — declared in {declaration_path(name)} as the "
+          f"sandbox of {of}")
+    _write(args.out, _handoff(False, f"not staged yet — {repo} is read as a declared "
+                              "sandbox, and the check, the gate and the stage step come next",
+                              args.identity, args.read_identity, [], repo, of))
+    _outputs(args.github_output, {"sandbox": repo, "owner": owner, "name": name, "of": of})
+    return EXIT_OK
 
 
 # --- the CLI ----------------------------------------------------------------
@@ -520,9 +718,10 @@ def _cmd_check(args, text: str, repo_map: dict, card_repo) -> int:
     except ValueError:
         found = {}
     if found is None:
-        print("proof-stage: the card carries no proof-stage block — nothing to stage")
+        print(NO_BLOCK)
         return EXIT_NO_BLOCK
-    refusals = check_card(text, repo_map, card_repo, PLAN_TIME_SHA, card=args.card)
+    refusals = check_card(text, repo_map, card_repo, PLAN_TIME_SHA, card=args.card,
+                          sandbox=args.sandbox)
     if not refusals:
         print("proof-stage: check passes — the stage and cleanup lists, main checked as "
               "PLAN_TIME_SHA")
@@ -531,7 +730,7 @@ def _cmd_check(args, text: str, repo_map: dict, card_repo) -> int:
         print(f"proof-stage: refused — {refusal}")
     if args.out:
         _hold(found or None, "; ".join(refusals), refusals, args.identity, args.read_identity,
-              args.out, operator_do_ops.load())
+              args.out, operator_do_ops.load(), sandbox=args.sandbox)
     return EXIT_REFUSED
 
 
@@ -546,7 +745,7 @@ def _read_grants(path: str | None) -> dict:
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "gate", "apply", "cleanup"):
+    for name in ("sandbox", "check", "gate", "apply", "cleanup"):
         p = sub.add_parser(name)
         p.add_argument("--card-file", required=True,
                        help="the PROOF card's title on the first line, its description below")
@@ -556,28 +755,39 @@ def main(argv: list | None = None) -> int:
         p.add_argument("--identity", default="", help="the staging App's slug")
         p.add_argument("--read-identity", default="", help="the read identity's App slug")
         p.add_argument("--out", help="the hand-off file, $RUNNER_TEMP/proof-stage.json")
+        if name != "sandbox":
+            p.add_argument("--sandbox", required=name != "check",
+                           help="the declared sandbox, owner/name, as `sandbox` read it")
         if name in ("gate", "apply"):
             p.add_argument("--read-slot", default="", help="steps.readpool.outputs.n")
         if name == "gate":
             p.add_argument("--grants-out", help="where the grant read is kept for apply")
         if name == "apply":
             p.add_argument("--grants", help="the grant gate read")
-        if name == "apply":
-            p.add_argument("--github-output", help="where staged= and wrote= are appended")
+        if name in ("apply", "sandbox"):
+            p.add_argument("--github-output", help="where staged= and wrote= (apply), or "
+                           "sandbox=, owner=, name= and of= (sandbox) are appended")
     args = parser.parse_args(argv)
     try:
         text = Path(args.card_file).read_text(encoding="utf-8")
         repo_map = json.loads(REPO_MAP_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         print(f"proof-stage: could not read the card or the repo map — {exc}", file=sys.stderr)
+        if args.command == "sandbox":
+            _outputs(args.github_output, {"sandbox": ""})
         return EXIT_UNREADABLE
     card_repo = _card_repo(args, repo_map)
+    if args.command == "sandbox":
+        return _cmd_sandbox(args, text, repo_map, card_repo)
+    if args.sandbox is not None and not _SANDBOX.fullmatch(args.sandbox):
+        print(f"proof-stage: --sandbox `{args.sandbox}` is not owner/name", file=sys.stderr)
+        return EXIT_UNREADABLE
     if args.command == "check":
         return _cmd_check(args, text, repo_map, card_repo)
     if args.command == "gate":
         go, held = gate(text, repo_map, card_repo, read_slot=args.read_slot,
                         identity=args.identity, read_identity=args.read_identity,
-                        card=args.card, out=args.out)
+                        sandbox=args.sandbox, card=args.card, out=args.out)
         if args.grants_out:
             Path(args.grants_out).write_text(json.dumps(held) + "\n", encoding="utf-8")
         return EXIT_OK if go else EXIT_REFUSED
@@ -585,7 +795,8 @@ def main(argv: list | None = None) -> int:
     if args.command == "apply":
         handoff = apply(text, repo_map, card_repo, token=token, read_slot=args.read_slot,
                         held=_read_grants(args.grants), identity=args.identity,
-                        read_identity=args.read_identity, card=args.card, out=args.out)
+                        read_identity=args.read_identity, sandbox=args.sandbox,
+                        card=args.card, out=args.out)
         wrote = any(e["phase"] == "stage" and e["outcome"] == "ran" for e in handoff["ops"])
         if args.github_output:
             with open(args.github_output, "a", encoding="utf-8") as fh:
@@ -593,7 +804,8 @@ def main(argv: list | None = None) -> int:
                          f"wrote={'true' if wrote else 'false'}\n")
         return EXIT_OK if handoff["staged"] else EXIT_REFUSED
     handoff = cleanup(text, repo_map, card_repo, token=token, identity=args.identity,
-                      read_identity=args.read_identity, card=args.card, out=args.out)
+                      read_identity=args.read_identity, sandbox=args.sandbox, card=args.card,
+                      out=args.out)
     ran = [e for e in handoff["ops"] if e["phase"] == "cleanup"]
     return EXIT_OK if ran and all(e["outcome"] == "ran" for e in ran) else EXIT_REFUSED
 

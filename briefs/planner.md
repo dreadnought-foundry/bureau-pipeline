@@ -446,10 +446,12 @@ and the paragraphs after it. A press that is the CEO's, a business decision of
 his, is its own criterion opening `needs the CEO's press:`, naming the press, so
 the run can name it back and park the card once in `Green Light`. A press on
 that list, on a PROOF labeled `repo:agent-bureau`, the run makes itself as the
-console proof-reader on `agent-bureau-demo`, so it is a criterion opening
-`Sandbox press:` — the run's own step, never an operator's row:
+console proof-reader on the declared sandbox the criterion names. Which
+sandbox that is, and why a press that makes a card is written on
+`agent-bureau-demo`, is the standard's sandbox-press paragraph. Such a press is
+a criterion opening `Sandbox press:` — the run's own step, never an operator's row:
 
-    - [ ] Sandbox press: on `agent-bureau-demo`, the run records one loop titled
+    - [ ] Sandbox press: on the declared sandbox `<slug>`, the run records one loop titled
           `SANDBOX FIXTURE (proof DRE-<n>)` (`recordLoop`); the record quotes
           the command's JSON object, its `outcome` `ok` and the loop's id in
           `ids`, reads the loop back on the project's Loops page, and the run
@@ -465,7 +467,7 @@ for a card for a person (DRE-9734), never an operator card in front of the
 PROOF, and the PROOF criterion is the reading of its result. A press outside
 the sandbox, or one made under the operator's standing permission of
 2026-10-07, is such a step, and that rule for a card for a person decides
-where it goes. What a proof needs written on the sandbox repository first is
+where it goes. What a proof needs written on its declared sandbox first is
 that card's own `proof-stage` block, as [`standards/card-quality.md`](../standards/card-quality.md)
 states it (DRE-9733). A sandbox press not on the list, such as DRE-6638's
 model setting, has no line in the rule for a card for a person, so no card is

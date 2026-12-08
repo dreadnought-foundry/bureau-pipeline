@@ -1174,6 +1174,23 @@ class TheSandboxPressRuleReadsTheDeclaration(unittest.TestCase):
         lines = read([fixture()], caller_slug=False).lines
         self.assertEqual(4, len(sandbox_lines(lines)), lines)
 
+    def test_a_declared_sandbox_slug_is_a_sandbox_name(self):
+        """DRE-9835: a press on `proof-trial-sandbox` is a sandbox press, so the
+        operator's row there gets the `Sandbox press:` advice."""
+        criterion = (f"{ppr.PERSON_ROWS[0]} on proof-trial-sandbox, record one loop "
+                     "(recordLoop)")
+        lines = read([proof("DRE-7902", criterion)]).lines
+        self.assertEqual(1, len(sandbox_lines(lines)), lines)
+        self.assertEqual([], press_lines(lines), lines)
+
+    def test_the_slug_pattern(self):
+        for text in ("on proof-trial-sandbox, x", "on onboard-sandbox-6.", "`handover-sandbox`",
+                     "Proof-Trial-Sandbox"):
+            self.assertTrue(ppr._sandbox_name(text), text)
+        for text in ("on sandboxes", "on proof-trial-sandboxed", "on -sandbox", "sandbox-6",
+                     "on proof-trial-sandbox-x", "a/proof-trial-sandbox_2"):
+            self.assertFalse(ppr._sandbox_name(text), text)
+
     def test_a_criterion_with_no_row_is_not_read(self):
         text = "on the sandbox, close the fixture loop"
         self.assertEqual([], sandbox_lines(read([proof("DRE-7901", text)]).lines))
@@ -1259,7 +1276,7 @@ class TheProofStageRule(_Cli):
                 if "a variable op — a proof-stage block holds bot-pr ops only" in l]
         self.assertEqual(1, len(kind), staged)
 
-    def test_a_repo_other_than_the_sandbox_is_one_line_naming_it(self):
+    def test_a_block_naming_two_repositories_is_one_line_naming_both(self):
         other = "dreadnought-foundry/agent-bureau"
         block = {"stage": [{"op": "branch-create", "repo": other,
                             "branch": "proof-stage-x", "from": "main"}],
@@ -1268,11 +1285,37 @@ class TheProofStageRule(_Cli):
         prose = (f"Makes the branch `proof-stage-x` on `{other}` and deletes it from "
                  f"`{SANDBOX_REPO}`.")
         lines = self.structural([staged_proof("DRE-9802", block, prose=prose)])
-        named = [l for l in stage_lines(lines)
-                 if f"repo `{other}` is not {SANDBOX_REPO}" in l]
-        self.assertEqual(1, len(named), lines)
-        self.assertTrue(named[0].startswith("DRE-9802: proof-stage block — stage: op 1 "
-                                            "branch-create"), named[0])
+        staged = stage_lines(lines)
+        self.assertEqual(1, len(staged), lines)
+        self.assertIn(other, staged[0])
+        self.assertIn(SANDBOX_REPO, staged[0])
+        self.assertTrue(staged[0].startswith("DRE-9802: proof-stage block — proof-stage: "),
+                        staged[0])
+
+    def test_a_block_on_one_repository_of_the_map_appends_nothing(self):
+        """DRE-9835: the plan check cannot read agent-bureau's declarations,
+        so it reads the one repository as a value of the repo map; the
+        staging step reads its declaration before anything is minted."""
+        trial = "dreadnought-foundry/proof-trial-sandbox"
+        with open(os.path.join(ROOT, "config", "repo-map.json"), encoding="utf-8") as fh:
+            self.assertIn(trial, json.load(fh).values())
+        block = {"stage": [{"op": "branch-create", "repo": trial,
+                            "branch": "proof-stage-x", "from": "main"}],
+                 "cleanup": [{"op": "branch-delete", "repo": trial,
+                              "branch": "proof-stage-x"}]}
+        prose = f"Makes the branch `proof-stage-x` on `{trial}` and deletes it after."
+        lines = self.structural([staged_proof("DRE-9808", block, prose=prose)])
+        self.assertEqual([], stage_lines(lines), lines)
+
+    def test_a_block_on_a_repository_off_the_map_is_still_refused(self):
+        nowhere = "dreadnought-foundry/no-such-sandbox"
+        block = {"stage": [{"op": "branch-create", "repo": nowhere,
+                            "branch": "proof-stage-x", "from": "main"}],
+                 "cleanup": [{"op": "branch-delete", "repo": nowhere,
+                              "branch": "proof-stage-x"}]}
+        prose = f"Makes the branch `proof-stage-x` on `{nowhere}` and deletes it after."
+        lines = self.structural([staged_proof("DRE-9809", block, prose=prose)])
+        self.assertTrue(any(nowhere in l for l in stage_lines(lines)), lines)
 
     def test_dre_9736s_block_appends_nothing(self):
         lines = self.structural([fixture_proof()])

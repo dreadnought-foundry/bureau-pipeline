@@ -605,12 +605,21 @@ press, and nobody chases it. Every other press a person makes after merge is
 never his and never a row: it goes where the rule for a card for a person,
 below, sends it.
 
-The third kind is a **sandbox press**: a press on the sandbox project
-`agent-bureau-demo`, inside the Demo tenant, that is on the list below. The
-proof run makes it itself, as the console proof-reader, through agent-bureau's
-`scripts/console_proof_reader.py press`, and lists the ids it made in the
-record. A PROOF criterion writes it opening `Sandbox press:`, as a step the run
-does. The CEO decided this on 2026-10-22, in the operator session, restoring
+The third kind is a **sandbox press**: a press on the list below, on a
+declared sandbox project, inside its sandbox workspace (the Demo tenant for
+every sandbox today). A declared sandbox is a project whose declaration in
+agent-bureau's `config/onboarding/` carries a `sandbox` block, and which
+projects are sandboxes is read from those declarations, never from a list
+written here (DRE-9835); `agent-bureau-demo` is agent-bureau's sandbox. The
+criterion names the sandbox project by its slug. The proof run makes the
+press itself, as the console proof-reader, through agent-bureau's
+`scripts/console_proof_reader.py press`, naming the project with
+`--project <slug>`, which reads the declared sandboxes from the declarations
+(DRE-9838), and lists the ids it made in the record. A press that makes a card
+is written on `agent-bureau-demo`, because the groomer leaves a
+`SANDBOX FIXTURE (proof DRE-` card where it is only under the label
+`repo:agent-bureau-demo` (DRE-7783). A PROOF criterion writes it opening
+`Sandbox press:`, as a step the run does. The CEO decided this on 2026-10-22, in the operator session, restoring
 his intent of 2026-10-04 for DRE-5809 — "make sure you never need me" — when 10
 of the 15 open agent-bureau proof records were waiting on such a press, the
 oldest since 2026-10-08 (DRE-7772). This is the one full statement of the rule.
@@ -694,14 +703,23 @@ holds the console proof-reader. `needs the CEO's press:` stays only for a
 business decision of his. Those are the only two rows a press gets.
 
 **A proof's setup on the sandbox repository is a `proof-stage` block on the PROOF card (DRE-9733).**
-When a proof needs something written on the sandbox repository before it can
+When a proof needs something written on a sandbox repository before it can
 observe — a branch, a file — the planner writes that write when the plan is
 written, as at most one fenced block with the info-string `proof-stage` on the
 PROOF card. The block holds one JSON object, `{"stage": [...], "cleanup":
 [...]}`. Every op in both lists is a `bot-pr` op of the operation table,
 [`config/operator-do.json`](../config/operator-do.json), with that op's
-fields. Every `repo` field is exactly `dreadnought-foundry/agent-bureau-demo`,
-no `branch` opens `agent/` (that prefix ties a branch to a card), and the
+fields. Every `repo` field names one and the same repository, a declared
+sandbox: a repository whose declaration in agent-bureau,
+`config/onboarding/<name>.json`, carries a `sandbox` block (DRE-9835). A
+planner names the sandbox of the project the proof is about: the declaration
+whose `sandbox.of` is that project, so agent-bureau's proofs stage on
+`dreadnought-foundry/agent-bureau-demo`. The plan check reads that repository
+as a value of `config/repo-map.json` in the App's one organization, and the
+staging step reads its declaration, with the proof's read identity, before
+anything is minted (`scripts/proof_stage.py sandbox`); a repository whose
+declaration carries no `sandbox` block stages nothing, and the hand-off says
+why. No `branch` opens `agent/` (that prefix ties a branch to a card), and the
 branch, the path and the repository each op names are quoted in the card's
 prose, outside fenced code. A `branch-create` may write `from` as `main`: the
 staging identity reads the sandbox's `main` and puts its sha in place just

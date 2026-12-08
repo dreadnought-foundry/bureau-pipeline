@@ -266,7 +266,8 @@ class TestTheProofStageParagraph:
 
     def test_it_names_the_contract(self):
         para = self.paragraph()
-        for needle in ("`bot-pr`", "`dreadnought-foundry/agent-bureau-demo`", "`agent/`",
+        for needle in ("`bot-pr`", "declared sandbox", "`config/onboarding/<name>.json`",
+                       "`sandbox.of`", "`config/repo-map.json`", "`agent/`",
                        '"stage"', '"cleanup"', "`FINDING_PROOF_STAGE`",
                        "`$RUNNER_TEMP/proof-stage.json`", "`Sandbox press:`",
                        "machine-step row", "DRE-9736"):
@@ -283,6 +284,76 @@ class TestTheProofStageParagraph:
         assert _says_together(brief, "`proof-stage` block", "DRE-9733",
                               "[`standards/card-quality.md`](../standards/card-quality.md)")
         assert '"stage"' not in brief and '"cleanup"' not in brief
+
+
+# --- DRE-9835: a declared sandbox, read from its declaration ----------------
+
+#: What the standard and the planner brief said while agent-bureau-demo was the
+#: one sandbox, and must not say now that a sandbox is declared (DRE-9835).
+ONE_SANDBOX = (
+    "the sandbox project `agent-bureau-demo`",
+    "`agent-bureau-demo`, and only there",
+    "only on the sandbox project",
+    "exactly `dreadnought-foundry/agent-bureau-demo`",
+    "the sandbox repository `dreadnought-foundry/agent-bureau-demo`",
+)
+
+#: The sandbox-press paragraph's opening.
+PRESS_OPENING = "The third kind is a **sandbox press**"
+
+
+def _kept(text: str) -> str:
+    """Backticks kept, any letter case, whitespace and line breaks collapsed."""
+    return " ".join(text.split()).casefold()
+
+
+@pytest.mark.parametrize("path", (STANDARD, PLANNER), ids=_name)
+@pytest.mark.parametrize("phrase", ONE_SANDBOX)
+def test_no_text_names_one_sandbox(path, phrase):
+    assert _kept(phrase) not in _kept(_read(path)), (
+        f"{_name(path)} still says {phrase!r} — the sandbox is a declared sandbox, read "
+        "from its declaration in agent-bureau (DRE-9835)")
+
+
+def test_the_one_sandbox_reading_catches_a_phrase_split_across_lines():
+    split = "a press on the Sandbox Project\n   `agent-bureau-demo`, inside"
+    assert _kept(ONE_SANDBOX[0]) in _kept(split)
+
+
+class TestADeclaredSandbox:
+    """The `proof-stage` paragraph and the sandbox-press paragraph each say a
+    declared sandbox, read from its declaration (DRE-9835)."""
+
+    def _one(self, opening: str) -> str:
+        found = [p for p in _paragraphs(_read(STANDARD)) if p.startswith(opening)]
+        assert len(found) == 1, f"{len(found)} paragraphs open {opening!r}"
+        return found[0]
+
+    @pytest.mark.parametrize("opening", (STAGE_OPENING, PRESS_OPENING))
+    def test_each_paragraph_says_a_declared_sandbox_read_from_its_declaration(self, opening):
+        para = self._one(opening)
+        assert "declared sandbox" in para, opening
+        assert "declaration" in para.replace("declared sandbox", ""), opening
+        assert "DRE-9835" in para, opening
+
+    def test_the_stage_paragraph_names_what_reads_it_and_when(self):
+        para = self._one(STAGE_OPENING)
+        for needle in ("before anything is minted", "`scripts/proof_stage.py sandbox`",
+                       "the App's one organization"):
+            assert needle in para, needle
+
+    def test_the_press_paragraph_names_the_project_flag_and_the_card_making_press(self):
+        para = self._one(PRESS_OPENING)
+        for needle in ("`--project <slug>`", "DRE-9838", "sandbox workspace", "Demo tenant",
+                       "agent-bureau's sandbox", "`repo:agent-bureau-demo`", "DRE-7783",
+                       "`SANDBOX FIXTURE (proof DRE-`"):
+            assert needle in para, needle
+
+    def test_the_planner_example_names_a_declared_sandbox(self):
+        section = _section(PLANNER, PROOF_CARD_HEADING)
+        assert "- [ ] Sandbox press: on the declared sandbox `<slug>`," in section
+        assert _says_together(section, "**Write a press by the row the standard gives it.**",
+                              "declared sandbox the criterion names")
 
 
 @pytest.mark.parametrize("path", (STANDARD, PLAN_CRITIC), ids=_name)
