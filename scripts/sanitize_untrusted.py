@@ -24,18 +24,31 @@ address the agent "outside" it. This script makes the fence mechanical:
   * Results append to $GITHUB_OUTPUT as heredoc blocks under a random
     collision-checked delimiter, so attacker content cannot terminate the
     block early or define extra outputs.
+  * tags mode (DRE-9847) — `tags <source> <prefix>`, whose middle word is the
+    source rather than an env var name, writes `<prefix>_open` (the open tag
+    of `untrusted_tags.py` and a newline) and `<prefix>_close` (a newline and
+    the close tag), both carrying the job's ID, while the tags are on, and
+    two empty outputs while they are off. A workflow writes the first in
+    front of the first interpolated line inside a fence and the second after
+    the last, so the rendered prompt is unchanged while the switch is off.
+  * While the tags are on, body and line mode also defang a line that OPENS
+    with a tag shape (`untrusted_tags.DEFANG_RE`), so card text cannot carry
+    a tag line of its own. While they are off, nothing changes.
 
 Usage (repeatable MODE ENV_VAR OUTPUT_NAME triples, one step per workflow):
 
     python3 sanitize_untrusted.py \
         line RAW_TITLE title \
-        body RAW_DESCRIPTION description
+        body RAW_DESCRIPTION description \
+        tags card tag
 """
 
 import os
 import re
 import sys
 import uuid
+
+import untrusted_tags
 
 # Broad on purpose: exact-match defanging is a bypass — extra equals signs,
 # different casing, or a bare "END UNTRUSTED CARD TEXT" still READS as a
@@ -46,26 +59,31 @@ SENTINEL_RE = re.compile(r"UNTRUSTED\s+CARD\s+TEXT", re.IGNORECASE)
 
 DEFANG_PREFIX = "[defanged] "
 
-MODES = ("body", "line")
+MODES = ("body", "line", "tags")
 
 
-def _defang(line: str) -> str:
-    return DEFANG_PREFIX + line if SENTINEL_RE.search(line) else line
+def _defang(line: str, tags: bool = False) -> str:
+    """Prefix a sentinel-lookalike line — and, while the untrusted tags are
+    on (`tags`), a line opening with a tag shape."""
+    if SENTINEL_RE.search(line) or (tags and untrusted_tags.DEFANG_RE.match(line)):
+        return DEFANG_PREFIX + line
+    return line
 
 
 def sanitize_body(text: str) -> str:
     """Multi-line card/epic body: defang sentinel-lookalike lines, keep
     everything else verbatim (the fence declares it data; auditability
     demands the original text survive)."""
+    tags = untrusted_tags.active()
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return "\n".join(_defang(line) for line in normalized.split("\n"))
+    return "\n".join(_defang(line, tags) for line in normalized.split("\n"))
 
 
 def sanitize_line(text: str) -> str:
     """Single-line field (title, branch name, escalation preamble): collapse
     ALL whitespace runs — including newlines — to single spaces so the value
     cannot span or create prompt lines, then defang."""
-    return _defang(" ".join(text.split()))
+    return _defang(" ".join(text.split()), untrusted_tags.active())
 
 
 def _write_output(fh, name: str, value: str) -> None:
@@ -83,7 +101,7 @@ def main(argv: list[str]) -> int:
     if not args or len(args) % 3 != 0:
         print(
             "usage: sanitize_untrusted.py (body|line) ENV_VAR OUTPUT_NAME "
-            "[(body|line) ENV_VAR OUTPUT_NAME ...]",
+            "[(body|line) ENV_VAR OUTPUT_NAME | tags SOURCE PREFIX ...]",
             file=sys.stderr,
         )
         return 2
@@ -93,12 +111,33 @@ def main(argv: list[str]) -> int:
         print("GITHUB_OUTPUT is not set", file=sys.stderr)
         return 2
 
+    triples = [args[i : i + 3] for i in range(0, len(args), 3)]
+    for mode, word, _ in triples:
+        if mode not in MODES:
+            print(f"unknown mode {mode!r} (want body|line|tags)", file=sys.stderr)
+            return 2
+        if mode == "tags" and word not in untrusted_tags.SOURCES:
+            print(f"unknown source {word!r} (want one of "
+                  f"{', '.join(untrusted_tags.SOURCES)})", file=sys.stderr)
+            return 2
+    try:
+        tags_on = untrusted_tags.active()
+    except ValueError as exc:
+        print(f"untrusted-tags: {exc}", file=sys.stderr)
+        return 2
+
     with open(out_path, "a", encoding="utf-8") as fh:
-        for i in range(0, len(args), 3):
-            mode, env_var, out_name = args[i : i + 3]
-            if mode not in MODES:
-                print(f"unknown mode {mode!r} (want body|line)", file=sys.stderr)
-                return 2
+        for mode, env_var, out_name in triples:
+            if mode == "tags":
+                source, prefix = env_var, out_name
+                opened = untrusted_tags.open_tag(source)
+                closed = untrusted_tags.close_tag()
+                _write_output(fh, f"{prefix}_open", opened + "\n" if opened else "")
+                _write_output(fh, f"{prefix}_close", "\n" + closed if closed else "")
+                # The ID is not echoed: the log says only whether tags were cut.
+                print(f"{prefix}_open/{prefix}_close: untrusted tags "
+                      f"{'on' if tags_on else 'off'} (source {source})")
+                continue
             raw = os.environ.get(env_var, "")
             value = sanitize_body(raw) if mode == "body" else sanitize_line(raw)
             _write_output(fh, out_name, value)
