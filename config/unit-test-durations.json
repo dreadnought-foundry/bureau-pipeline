@@ -959,7 +959,7 @@
     "tests/test_unpark_restarts_build.py": 0.02,
     "tests/test_untrusted_content_wiring.py": 1.86,
     "tests/test_untrusted_tags.py": 1.79,
-    "tests/test_untrusted_tags_build.py": 1.26,,
+    "tests/test_untrusted_tags_build.py": 1.26,
     "tests/test_untrusted_tags_census.py": 69.01,
     "tests/test_usage_reading.py": 1.56,
     "tests/test_validate_card.py": 0.02,
