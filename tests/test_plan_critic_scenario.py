@@ -415,10 +415,12 @@ class CriticWalk(unittest.TestCase):
         # lane_contract.py and the contract it reads: plan_critic takes its
         # in-flight lanes and its charter's to-build lanes off the start lanes
         # (DRE-7113), imported at the top.
+        # untrusted_tags.py: sanitize_untrusted reads the tag switch through
+        # it (DRE-9847), imported at the top.
         for name in ("plan_critic.py", "design_parity.py", "plan_footprint.py",
                      "checkbox_marks.py", "execution_result.py",
                      "review_rerun.py", "plan_run.py", "sanitize_untrusted.py",
-                     "bureau_read.py",
+                     "untrusted_tags.py", "bureau_read.py",
                      "plan_seam_gate.py", "console_escalation.py",
                      "send_back_class.py", "lane_contract.py"):
             shutil.copy(os.path.join(SCRIPTS, name),
