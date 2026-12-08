@@ -423,7 +423,7 @@ class TheLiveRead(unittest.TestCase):
         self.assertEqual([int(CARD.split("-")[1])], gql.call_args[0][1]["numbers"])
         self.assertEqual([expected_finding()], got["items"])
 
-    def test_it_is_read_through_critic_scores_single_issue_read(self):
+    def test_it_is_read_through_critic_scores_whole_card_read(self):
         with mock.patch.object(critic_score, "read_card",
                                return_value=card()) as read:
             got = self.run(pass_text(), read_card=True)

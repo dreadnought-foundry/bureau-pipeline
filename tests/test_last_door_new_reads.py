@@ -552,3 +552,68 @@ def test_the_gate_reads_no_children_of_a_closed_parent(monkeypatch, no_linear):
         assert _gate() == [PROMOTE]
         assert door.asked("/children") == []
     assert no_linear.sent == []
+
+
+# ── 7. the gate's children read when it misses, breaks, or finds no card ───
+
+
+def _siblings_only(cards: dict):
+    """`door_reads.children` as a copy that predates the merged card's
+    creation: every child of the epic but the merged card."""
+    def children(parent, **_kw):
+        return [{"identifier": i, "state": c["state"]} for i, c in sorted(cards.items())
+                if (c.get("parent") or {}).get("identifier") == parent and i != MERGED]
+    return children
+
+
+def test_the_gate_adds_the_merged_card_its_parents_children_read_missed(monkeypatch):
+    """The merged card is its parent's child even when the children read
+    predates it: it is added, at `own_lane` of the lane read for it."""
+    cards = world()
+    monkeypatch.setattr(door_reads, "children", _siblings_only(cards))
+    merged = {"identifier": MERGED, "state": {"name": "In Review"},
+              "parent": {"identifier": EPIC, "state": {"name": "In Progress"},
+                         "children": {"pageInfo": {"hasNextPage": True}, "nodes": []}}}
+    got = merge_sweep_gate.with_children(merged, lambda lane: f"own {lane}")["parent"]
+    assert got["children"]["pageInfo"] == {"hasNextPage": False}
+    assert got["children"]["nodes"] == [
+        {"identifier": "DRE-61", "state": {"name": "Done"}},
+        {"identifier": "DRE-62", "state": {"name": "Canceled"}},
+        {"identifier": MERGED, "state": {"name": "own In Review"}},
+    ]
+
+
+def test_a_merged_card_the_children_read_missed_still_holds_its_epic_open(monkeypatch):
+    """Off Linear the merged card's own lane is the lane read. A card still
+    In Review that the children read missed keeps its epic open: every
+    sibling closed is not every child closed."""
+    cards = world(merged="In Review")
+    fake = _family(cards)
+    monkeypatch.setattr(linear_ops, "gql", fake.gql)
+    monkeypatch.setattr(door_reads, "children", _siblings_only(cards))
+    monkeypatch.setenv("BUREAU_READ", "off")
+    assert CLOSE not in _gate()
+
+
+def test_an_unreadable_children_read_off_the_door_runs_the_close_pass(monkeypatch,
+                                                                       no_linear, capsys):
+    """A children read that fails with anything but a hold or a spent quota
+    leaves the epic's children unknown, so the close pass runs — on an epic
+    whose read would have shown a child still open."""
+    def broken(*_a, **_kw):
+        raise RuntimeError("the socket closed")
+
+    monkeypatch.setattr(door_reads, "children", broken)
+    with door_at(monkeypatch, cards=world(siblings=("In Progress",))):
+        assert _gate() == [PROMOTE, CLOSE]
+    assert "parent's children unreadable (the socket closed)" in capsys.readouterr().err
+    assert no_linear.sent == []
+
+
+def test_a_merged_card_linear_does_not_return_runs_both_sweeps(monkeypatch, capsys):
+    cards = {i: c for i, c in world().items() if i != MERGED}
+    monkeypatch.setattr(linear_ops, "gql", _family(cards).gql)
+    monkeypatch.setenv("BUREAU_READ", "off")
+    assert merge_sweep_gate.linear_card(MERGED) is None
+    assert _gate() == [PROMOTE, CLOSE]
+    assert f"Linear returned no issue for {MERGED}" in capsys.readouterr().err
