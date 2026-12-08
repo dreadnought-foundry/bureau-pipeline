@@ -316,8 +316,13 @@ def _live_running_steps(doc: dict | None = None) -> list[dict]:
 
 
 # The prompt as a live run renders it: the shadow instructions' output is
-# empty, because the step that writes it is skipped.
-LIVE_PROMPT = dict(LIVE, **{"steps.shadow_prompt.outputs.text": ""})
+# empty, because the step that writes it is skipped. The card fence's
+# per-run tags (DRE-9848) are empty too while config/untrusted-tags.json
+# names no start date — the sanitizer writes "" for both — so the prompt a
+# live run gets is still main's, byte for byte.
+LIVE_PROMPT = dict(LIVE, **{"steps.shadow_prompt.outputs.text": "",
+                            "steps.card.outputs.tag_open": "",
+                            "steps.card.outputs.tag_close": ""})
 
 
 class LiveRunUnchangedTest(unittest.TestCase):
