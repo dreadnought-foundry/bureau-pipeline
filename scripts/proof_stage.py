@@ -685,13 +685,7 @@ def _cmd_sandbox(args, text: str, repo_map: dict, card_repo, runner=None) -> int
               args.out, doc, of="")
         _outputs(args.github_output, {"sandbox": ""})
         return EXIT_REFUSED
-    repos = _repos(found)
-    if not repos:
-        why = "the block names no repository — no declared sandbox to read"
-        _hold(found, why, [], args.identity, args.read_identity, args.out, doc, of="")
-        _outputs(args.github_output, {"sandbox": ""})
-        return EXIT_REFUSED
-    repo = repos[0]
+    repo = _repos(found)[0]  # the check refuses a block that names none
     of, why = declared(repo, repo_map, os.environ.get("GH_TOKEN", ""), runner)
     if why:
         _hold(found, why, [], args.identity, args.read_identity, args.out, doc, of="")
