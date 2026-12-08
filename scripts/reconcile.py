@@ -19031,7 +19031,7 @@ class MergeScope(NamedTuple):
 
 
 def _door_dependents(merged: str) -> dict | None:
-    """The merged card, rebuilt from the read door in `merge_sweep_gate.QUERY`'s
+    """The merged card, rebuilt from the read door in `merge_sweep_gate.rebuild`'s
     shape — or None (mode off, door unavailable, or unknown: Linear answers).
     Raises BoardHeld on `linear-hold` in `on`: no Linear fallback (item 34).
 
@@ -19050,22 +19050,18 @@ def _door_dependents(merged: str) -> dict | None:
 
 def _linear_merged_card(merged: str) -> dict | None:
     """The merged card from the read door's Linear copies, rebuilt in
-    `merge_sweep_gate.QUERY`'s shape the way `merge_sweep_gate.door_card`
+    `merge_sweep_gate.rebuild`'s shape the way `merge_sweep_gate.door_card`
     rebuilds the door's answer (DRE-9308) — or None when Linear returns no
     such card.
 
-    Two copy reads: `door_reads.linear_cards` for its own lane and its
+    The gate's own read, `merge_sweep_gate.linear_card`, so the merge path
+    has ONE (DRE-9558): `door_reads.linear_cards` for its own lane and its
     parent's identifier and lane, and `door_reads.linear_dependents`, with no
     lanes, for every card it blocks, in any lane, as its forward relations
-    gave them. The rebuild is the door's own (`merge_sweep_gate.rebuild`):
-    the copy reads every dependent, so the relations say `hasNextPage` false,
-    and a relation page it could not read to the end raises — the caller
-    runs the whole pass."""
-    found = door_reads.linear_cards([merged], relations=False, lops=linear_ops)
-    if not found:
-        return None
-    return merge_sweep_gate.rebuild(
-        found[0], door_reads.linear_dependents(merged, lops=linear_ops))
+    gave them. The copy reads every dependent, so the relations say
+    `hasNextPage` false, and a relation page it could not read to the end
+    raises — the caller runs the whole pass."""
+    return merge_sweep_gate.linear_card(merged)
 
 
 def merged_card_scope() -> MergeScope | None:
@@ -19084,7 +19080,7 @@ def merged_card_scope() -> MergeScope | None:
 
     The card is the read door's first in `on` (`_door_dependents`); an
     UNKNOWN, and `off` and `shadow`, read it from the door's Linear copies
-    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.QUERY`'s shape.
+    (`_linear_merged_card`, DRE-9308), in `merge_sweep_gate.rebuild`'s shape.
     The relation is read by `merge_sweep_gate.dependents` — one reading of
     which side of a `blocks` relation is the dependent, because getting it
     backwards here would make every merge promote nothing, silently and

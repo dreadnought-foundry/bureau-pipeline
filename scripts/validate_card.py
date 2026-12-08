@@ -886,14 +886,26 @@ def child_problems(title: str, description: str, labels: list[str]) -> list[str]
 
 
 def cmd_check_children(epic_identifier: str) -> None:
-    import linear_ops
+    """The plan's card check: every child of the epic passes `child_problems`,
+    or the check exits 1 naming each one that does not.
 
-    data = linear_ops.gql(
-        """query($id: String!) { issue(id: $id) { children { nodes {
-             identifier title description labels { nodes { name } } } } } }""",
-        {"id": epic_identifier},
-    )
-    children = (((data or {}).get("issue") or {}).get("children") or {}).get("nodes", [])
+    The children are read through `door_reads.children` (DRE-9558) — off the
+    door at repo scope, archived children left out as Linear's
+    `children { … }` left them — and fall back to Linear only through its
+    `door_reads.linear_children` copy, named by its `read-fallback:` line. A
+    `linear-hold` asks Linear nothing: the children are unread, so the check
+    fails, as it fails on any read it could not make — never a pass on cards
+    it did not see."""
+    import bureau_read
+    import door_reads
+
+    try:
+        children = door_reads.children(epic_identifier, scope="repo", include_archived=False)
+    except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+        bureau_read.note_skip(f"the child card check of {epic_identifier}", held.reason)
+        print(f"❌ the child cards of {epic_identifier} were not read — the read door says "
+              f"{held.reason}, and Linear was not asked", file=sys.stderr)
+        raise SystemExit(1) from held
     broken: list[str] = []
     for c in children:
         labels = [n["name"].lower() for n in (c.get("labels") or {}).get("nodes", [])]

@@ -108,7 +108,7 @@ class Linear:
                      and (numbers is None or int(c["identifier"].split("-")[1]) in numbers)]
             return {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-        if "relatedIssue" in q:  # merge_sweep_gate.QUERY
+        if "relatedIssue" in q:  # a card's forward relations: `door_reads.linear_dependents`' copy
             return {"issue": FakeDoor(self.cards).dependents_node(v["id"])}
         raise AssertionError(f"unexpected Linear query: {q[:160]}")
 

@@ -132,9 +132,10 @@ classifier's and router's whole-thread reads, `spoken_thread.py thread`,
 `plan_bound`, `escalation_answers` and `answer_into_card`'s thread among them.
 Two of the classifier's own reads ask too: `planning_classify.roll_up_parent`
 reads the card's `parent.identifier` off `card_via_door(card, comments=1)`, and
-`critic_score.read_card` reads a card off it when the door's node has no
-children (one with children still reads Linear, because the door lists them by
-internal id). In the `publish` job only the `Plan artifact — announce` step
+`critic_score.read_card` reads a card through `door_reads.cards` and, when the
+door's node shows a child, its children through `door_reads.children`
+(DRE-9558; until then a card with children read Linear, because the door's
+node lists them by internal id). In the `publish` job only the `Plan artifact — announce` step
 sets the five, for its `linear_ops.py comment` pre-read. Sixty seconds, because
 the planner needs its card as it is now. The planner's reads that stay on
 Linear — the card-validation gate's read, the review re-dispatch's read, the
@@ -532,7 +533,7 @@ them: `operator_agent_apply.blockers`, `operator_do.read_card`,
 `operator_agent_apply._linear_card` and `repair_card.repair_cards` are kept.
 DRE-9306 left `merge_sweep_gate.decide` waiting for the console to serve a
 card's children by identifier; DRE-9551 marked it as moving onto the door's
-`children` read under DRE-9558, which removes its row. The tests are
+`children` read under DRE-9558, which removed its row (below). The tests are
 `tests/test_repair_door_served_reads.py`.
 
 ## The morning groom's reads (DRE-9313)
@@ -625,3 +626,48 @@ fast path's receipt search, `reconcile._recent_urgent_moves`, does not move:
 it searches the whole workspace's comments, which the door refuses this
 repo, and DRE-9551 keeps it on Linear by name. No reader calls the door's
 comment search yet. The tests are `tests/test_reconcile_door_new_reads.py`.
+
+## The last four children reads (DRE-9558)
+
+Four more readers send Linear no read of their own; their rows left
+`config/linear-direct-reads.json` with the code, and after them no row there
+is marked `move`. `planner_allowance.held_line` does not move: it searches the
+whole workspace's comments, which the door refuses this repo, and its row
+stays `kept` on DRE-9551.
+
+* `critic_score.read_card` reads the card through `door_reads.cards` (the
+  step's `BUREAU_READ_CARD_MAX_AGE`) and, when its node shows a child, its
+  children through `door_reads.children`, so `has_children` counts what
+  Linear's `children { … }` counted. The copy's description is whole: on
+  2026-12-08 DRE-9558's 8,114 characters came back the same off Linear's
+  `issues(filter: {number: …})` as off `issue(id:)`;
+* `groom_readiness.read_epics` reads each named In Progress epic's children
+  through `door_reads.children` and its own fields through
+  `door_reads.cards` (`BOARD_MAX_AGE`), rebuilt into
+  `epic_cap.IN_MOTION_NODE`'s shape (`_epic_record`);
+* `merge_sweep_gate.decide` reads the merged card and the cards it blocks off
+  the door as before (`door_card`), else through `door_reads.linear_cards`
+  and `door_reads.linear_dependents` (`linear_card`), and an open parent's
+  children through `door_reads.children` (`with_children`). The door used to
+  serve no child states, so in `on` a live parent always ran the close pass;
+  now `finished_an_epic` decides it on the children, from the door as from
+  Linear. The merged card's own entry among them is read as `Done` unless the
+  door already shows it closed, since the door's copy can predate the write
+  `card-done` just made;
+* `validate_card.cmd_check_children` reads the epic's children through
+  `door_reads.children`.
+
+Every children read passes `scope="repo"` and `include_archived=False`, the
+set Linear's `children { … }` had. A door `UNKNOWN` reads the Linear copy
+under one `read-fallback:` line naming the read. With the door off the gate
+costs four requests where its one query was — the card, its relations, the
+cards they name and the parent's children — so the card-done and merge-sync
+request budgets in `tests/test_sweep_dispatch_scope.py` and
+`tests/test_sweep_request_cuts.py` rose by three; with the door on, none of
+them is a Linear request.
+
+A `linear-hold` asks Linear nothing. The readiness read leaves the epic
+unread, as the light read leaves a named card; the gate runs no pass; the card
+check fails, unread, as it fails on any read it could not make. The critic's
+card read has no phase to skip, so it names the hold and reads the copy, as
+`card_via_door` does. The tests are `tests/test_last_door_new_reads.py`.

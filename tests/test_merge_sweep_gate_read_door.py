@@ -2,14 +2,15 @@
 
 On every merge, `linear-sync.yml` asks `merge_sweep_gate.py` which scoped
 passes the merge can have made worth running. Before this card that question
-was always one Linear read (`merge_sweep_gate.QUERY`). In `on` it is answered
+was always one Linear read; since DRE-9558 it is read through `door_reads`'
+copies when the door does not answer. In `on` it is answered
 by the console's read door — the SAME rebuild Reconcile's merge path makes
 (`/cards?ids=<merged>` + `/cards/<merged>/dependents?lanes=<the queue>`, BP-2) —
 and costs no Linear request.
 
 The bar each test holds:
-  * `off` is the gate before the door: one Linear read, the same flags, the
-    door never asked (E-O7);
+  * `off` is the gate without the door: the read door's Linear copies, the
+    same flags, the door never asked (E-O7);
   * `on` decides from the door with no Linear request; a door that cannot
     answer whole falls back to the Linear read; `linear-hold` runs no pass and
     makes no Linear call (item 34);
@@ -18,9 +19,8 @@ The bar each test holds:
     (`door-older`). A queued dependent — under either name the queue carries
     (DRE-6748) — still runs the promotion pass, whose
     live re-check (item 45) is the gate on every promotion;
-  * the epic half cannot be decided from the door (it serves no child
-    states), so a live parent falls open to the close pass, as an unknown
-    always has here;
+  * the epic half is decided on the parent's children off the door's
+    children read (DRE-9558), as it is on Linear's;
   * `shadow` reads both, prints `read-door-diff:` lines, decides on Linear;
   * one rebuild, shared: Reconcile's merge path asks the gate's.
 """
@@ -76,22 +76,24 @@ def _gate_reads(linear: Linear) -> list[str]:
 # ── off: the gate before the door (E-O7) ────────────────────────────────────
 
 
-def test_off_reads_linear_once_and_never_asks_the_door(monkeypatch):
+def test_off_reads_the_copies_and_never_asks_the_door(monkeypatch):
+    """The card, its relations, and the cards they name: the read door's
+    Linear copies (DRE-9558), and no query of the gate's own."""
     merged = _c("DRE-801", "Done")
     dep = _c("DRE-802", "Backlog", blockers=(("DRE-801", "Done"),))
     linear = Linear(merged, dep)
     with door_at(monkeypatch, merged, dep, mode="off") as door, wired(linear):
         assert gate.decide("DRE-801") == [PROMOTE]
     assert door.requests == []
-    assert linear.requests == 1 and len(_gate_reads(linear)) == 1
+    assert linear.requests == 3 and len(_gate_reads(linear)) == 1
 
 
-def test_off_with_nothing_unblocked_is_still_one_read_and_no_pass(monkeypatch):
+def test_off_with_nothing_unblocked_reads_no_dependent_and_runs_no_pass(monkeypatch):
     merged = _c("DRE-801", "Done")
     linear = Linear(merged)
     with door_at(monkeypatch, merged, mode="off") as door, wired(linear):
         assert gate.decide("DRE-801") == []
-    assert door.requests == [] and linear.requests == 1
+    assert door.requests == [] and linear.requests == 2
 
 
 # ── on: decided from the door, no Linear request ────────────────────────────
@@ -144,14 +146,19 @@ def test_on_no_backlog_dependent_and_no_parent_runs_no_pass_for_free(monkeypatch
     assert linear.requests == 0
 
 
-def test_on_a_live_parent_falls_open_to_the_close_pass(monkeypatch):
-    """The door serves no child states, so whether this merge finished the epic
-    is unknown — and unknown has always run the pass here. The pass reads the
-    epic's children live before it closes anything."""
+@pytest.mark.parametrize("sibling,want", [("Canceled", [CLOSE]), ("In Progress", [])])
+def test_on_a_live_parent_is_decided_on_its_children_off_the_door(monkeypatch, sibling,
+                                                                   want):
+    """The door's children read (DRE-9558) answers whether this merge
+    finished the epic: every child closed, one Done, runs the close pass; an
+    open sibling runs none. No Linear request either way."""
+    epic = _c("DRE-800", "In Progress", children=True)
     merged = _c("DRE-801", "Done", parent="DRE-800", parent_lane="In Progress")
+    other = _c("DRE-803", sibling, parent="DRE-800", parent_lane="In Progress")
     linear = Linear(merged)
-    with door_at(monkeypatch, merged), wired(linear):
-        assert gate.decide("DRE-801") == [CLOSE]
+    with door_at(monkeypatch, epic, merged, other) as door, wired(linear):
+        assert gate.decide("DRE-801") == want
+        assert [r["path"].split("/")[-2] for r in door.asked("/children")] == ["DRE-800"]
     assert linear.requests == 0
 
 

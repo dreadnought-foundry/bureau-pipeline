@@ -39,8 +39,11 @@ conditional on something this merge actually made true.
   become all-terminal from this merge; a parentless card, an already-closed
   parent, or a parent with an open sibling closes nothing.
 
-Both answers come out of ONE Linear read, so the gate costs one request and
-replaces up to two full-board passes.
+Both answers come out of the merged card, the cards it blocks and its open
+parent's children — read through `door_reads` (DRE-9558), off the read door
+first — so the gate costs a few small reads and replaces up to two
+full-board passes. A parent already closed, or no parent at all, costs no
+children read.
 
 ## What it deliberately does NOT gate on
 
@@ -73,12 +76,17 @@ merge path stays in `reconcile.py`, which owns them.
 
 ## The read door (Stage 2 #15)
 
-With `BUREAU_READ=on` the one read above comes from the console's read door
+With `BUREAU_READ=on` the merged card comes from the console's read door
 instead of Linear: `/cards?ids=<merged>` for its parent and
 `/cards/<merged>/dependents?lanes=<the queue>` for the cards it blocks, rebuilt
-into `QUERY`'s shape by `door_card` — the same rebuild Reconcile's merge path
-scopes its passes with (`reconcile.merged_card_scope`), so the gate and the
-pass it starts read one answer. Two facts in it are deliberately not facts:
+into the gate's one card shape by `door_card` (`rebuild`) — the same rebuild
+Reconcile's merge path scopes its passes with (`reconcile.merged_card_scope`),
+so the gate and the pass it starts read one answer. An open parent's children
+come from the door's children read (`door_reads.children`, at repo scope,
+archived children left out as Linear's `children { … }` left them, DRE-9558),
+and `finished_an_epic` decides on them exactly as it decides on Linear's —
+every child terminal, one of them Done, a Canceled one counting as closed.
+One fact is deliberately not a fact:
 
 * **The merged card's own lane.** `card-done` wrote it seconds before this
   runs, and the door's copy can predate that write (`door-older`). Read as a
@@ -87,20 +95,25 @@ pass it starts read one answer. Two facts in it are deliberately not facts:
   whether the door lists a Queued dependent; a card `card-done` refused (the
   no-code / `DEMO:` / epic guard) costs one promotion pass that promotes
   nothing, because every promotion re-reads its whole predicate live first
-  (Stage 2 item 45).
-* **The parent's children.** The door serves no child states, so whether the
-  merge finished the epic is unknown — and unknown runs the pass, which reads
-  the epic's children live before it closes anything.
+  (Stage 2 item 45). Among its parent's children the same lane is read as
+  `Done` — the lane `card-done` wrote — unless the door already shows it
+  closed; a refused card then costs one close pass that closes nothing, since
+  the pass reads the epic's children live before it closes anything.
 
 Only a Queued dependent counts in `on`: the promotion moves cards out of the
 queue and nowhere else, so a dependent in another lane is a pass that could
 not have promoted it. The queue is read under every name it carries,
 `lane_contract.QUEUE_LANES` (DRE-6748), so a dependent waiting under either
-name of the cutover is one. A door that cannot answer whole — unknown, closed,
-throttled, a card it does not hold — falls back to the Linear read above; a
-door that says Linear is held (`linear-hold`) runs no pass and makes no Linear
-call, the same fall-closed as a rate-limited read. In `shadow` both are read,
-the difference is printed as `read-door-diff:` lines, and Linear decides.
+name of the cutover is one. A door that cannot answer the card whole —
+unknown, closed, throttled, a card it does not hold — falls back to the read
+door's Linear copies (`linear_card`: `door_reads.linear_cards` and
+`door_reads.linear_dependents`), named by the run's `read-fallback:` line; a
+children read the door cannot answer falls back to `door_reads.linear_children`
+the same way. A door that says Linear is held (`linear-hold`) — for the card,
+the cards it blocks or the parent's children — runs no pass and makes no
+Linear call, the same fall-closed as a rate-limited read. In `shadow` both are
+read, the difference is printed as `read-door-diff:` lines, and Linear
+decides.
 
 STDOUT IS THE FLAGS AND NOTHING ELSE: a caller word-splits it into
 `reconcile.py` arguments, as `linear-sync.yml` did until DRE-9254. Every door
@@ -116,6 +129,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bureau_read  # noqa: E402 — the read door (Stage 2 #5/#15)
+import door_reads  # noqa: E402 — the children read, and the Linear copies (DRE-9558)
 import linear_ops  # noqa: E402
 from lane_contract import QUEUE_LANES  # noqa: E402 — the queue's names (DRE-6741)
 import prose_blockers  # noqa: E402 — ONE definition of "terminal" (DRE-2676)
@@ -133,26 +147,9 @@ TERMINAL = prose_blockers.TERMINAL
 #: The one lane the promotion moves cards out of, under every name it carries
 #: (`QUEUE_LANES`, DRE-6748) — the only lane the door is asked for dependents in.
 
-#: How deep the two pages are read. A card that FILLS either page is reported
-#: as unknown (and sweeps) rather than counted clean — the same rule
-#: `check_prose_blockers` applies to its own relation page.
-RELATION_PAGE = 50
-CHILD_PAGE = 100
-
-QUERY = """query($id: String!) { issue(id: $id) {
-     identifier state { name }
-     relations(first: %d) {
-       pageInfo { hasNextPage }
-       nodes { type issue { identifier } relatedIssue { identifier state { name } } }
-     }
-     parent {
-       identifier state { name }
-       children(first: %d) {
-         pageInfo { hasNextPage }
-         nodes { identifier state { name } }
-       }
-     }
-   } }""" % (RELATION_PAGE, CHILD_PAGE)
+#: The lane `card-done` writes: the merged card's own entry among its parent's
+#: children in `on`, where the door's copy can predate that write.
+DONE = "Done"
 
 
 def _state(node) -> str:
@@ -227,7 +224,7 @@ def sweeps(card: dict) -> list[str]:
 
 
 def door_card(merged: str) -> dict | None:
-    """The merged card, rebuilt from the read door in `QUERY`'s shape — or
+    """The merged card, rebuilt from the read door in `rebuild`'s shape — or
     None (mode off, the door unavailable, or unknown: Linear answers).
 
     Raises `bureau_read.ReadUnknown` only when the door says Linear is held
@@ -237,8 +234,9 @@ def door_card(merged: str) -> dict | None:
     its parent, and `/cards/<merged>/dependents?lanes=<every name in
     QUEUE_LANES>` for the cards it blocks. Only the queue's: the promotion
     moves a card out of Queued alone (`backlog_children(only=…)` keeps exactly
-    those). The parent's children are
-    not read, and say so (`hasNextPage`): the door serves no child states.
+    those). The parent's children are not read here, and say so
+    (`hasNextPage`): `decide` reads them (`with_children`) only when it needs
+    them, and Reconcile's scope never does.
 
     ONE rebuild for the merge path (Stage 2 #15): this gate and
     `reconcile.merged_card_scope` both read it. Its lines go to stderr — this
@@ -267,7 +265,9 @@ def door_card(merged: str) -> dict | None:
 
 def rebuild(card: dict, deps: list) -> dict:
     """`card` — a door node, or the read door's Linear copy of one — and the
-    cards it blocks, as ONE card in `QUERY`'s shape: `door_card`'s rebuild,
+    cards it blocks, as ONE card in the shape `sweeps` reads — the merged
+    card's lane, its forward `blocks` relations with each dependent's lane,
+    and its parent's lane and children: `door_card`'s rebuild,
     and `reconcile.merged_card_scope`'s off the copies (DRE-9308). Every
     dependent was read, so the relations say `hasNextPage` false; the
     parent's children were not, and say so."""
@@ -331,6 +331,54 @@ def door_sweeps(card: dict) -> list[str]:
     return chosen
 
 
+def linear_card(identifier: str) -> dict | None:
+    """The merged card from the read door's Linear copies, in `rebuild`'s
+    shape — or None when Linear returns no such card. `door_reads.linear_cards`
+    for its own lane and its parent's, and `door_reads.linear_dependents`, with
+    no lanes, for every card it blocks in any lane, as its forward relations
+    gave them; each copy reads its page to the end, or raises."""
+    found = door_reads.linear_cards([identifier], comments=1, relations=False,
+                                    lops=linear_ops)
+    if not found:
+        return None
+    return rebuild(found[0], door_reads.linear_dependents(identifier, lops=linear_ops))
+
+
+def _door_own_lane(lane: str) -> str:
+    """The merged card's lane among its parent's children, off the door: the
+    door's when it already shows the card closed, else the `Done` `card-done`
+    wrote, which the door's copy can predate (the module docstring)."""
+    return lane if lane in TERMINAL else DONE
+
+
+def with_children(card: dict, own_lane) -> dict:
+    """`card` with its open parent's children read whole through
+    `door_reads.children` (DRE-9558): off the door at repo scope, archived
+    children left out as Linear's `children { … }` left them, else its Linear
+    copy, named. Each child is its identifier and lane, closed ones included;
+    the merged card's own entry is read as `own_lane(<the lane read>)`, and
+    added if the read missed it — it is its parent's child.
+
+    A card with no parent, or whose parent is already closed, is handed back
+    as it came and costs no read: `finished_an_epic` answers it without the
+    children. A `linear-hold` is raised (`bureau_read.ReadUnknown`)."""
+    parent = card.get("parent")
+    if not parent or _state(parent) in TERMINAL:
+        return card
+    mine = card.get("identifier")
+    nodes, seen = [], False
+    for kid in door_reads.children(parent["identifier"], scope="repo",
+                                   include_archived=False):
+        lane = _state(kid)
+        if kid.get("identifier") == mine:
+            seen, lane = True, own_lane(lane)
+        nodes.append({"identifier": kid.get("identifier"), "state": {"name": lane}})
+    if not seen:
+        nodes.append({"identifier": mine, "state": {"name": own_lane(_state(card))}})
+    return {**card, "parent": {**parent, "children": {"pageInfo": {"hasNextPage": False},
+                                                      "nodes": nodes}}}
+
+
 def _say(identifier: str, state: str, chosen: list[str], source: str = "") -> None:
     print(
         f"merge-sweep gate: {identifier} ({state}{source}) — "
@@ -341,43 +389,74 @@ def _say(identifier: str, state: str, chosen: list[str], source: str = "") -> No
     )
 
 
+def _held(identifier: str, e: bureau_read.ReadUnknown) -> list[str]:
+    """`linear-hold` in `on`: the fall-closed of a rate-limited read."""
+    bureau_read.note_skip("the merge-sweep gate", e.reason)
+    print(
+        f"merge-sweep gate: {identifier} unread — the read door says Linear "
+        f"is held ({e.reason}); running NO board-wide sweep and no further "
+        f"Linear read. The cron sweep picks this up once the hold lifts.",
+        file=sys.stderr,
+    )
+    return []
+
+
+def _spent(identifier: str, e: Exception) -> list[str]:
+    """The one unknown that falls CLOSED. See the module docstring."""
+    print(
+        f"merge-sweep gate: {identifier} unreadable — the Linear quota is "
+        f"exhausted ({e}); running NO board-wide sweep, because a sweep "
+        f"against an exhausted limit cannot succeed and deepens it. The "
+        f"cron sweep picks this up once the quota refills.",
+        file=sys.stderr,
+    )
+    return []
+
+
 def decide(identifier: str) -> list[str]:
     """Read the merged card and answer. Never raises — the merge path must
-    not go red because the gate could not decide; it falls back instead."""
+    not go red because the gate could not decide; it falls back instead.
+
+    Every read goes through the read door's own functions (DRE-9558): the
+    card and the cards it blocks off the door (`door_card`), else off
+    `door_reads.linear_cards` and `door_reads.linear_dependents`
+    (`linear_card`), and an open parent's children through
+    `door_reads.children` (`with_children`). `finished_an_epic` decides the
+    close pass on those children, from the door as from Linear. A
+    `linear-hold` on any of them runs no pass and asks Linear nothing."""
     door = None
     try:
         door = door_card(identifier)
     except bureau_read.ReadUnknown as e:
         # `linear-hold` in `on`: the fall-closed below, for the same reason.
-        bureau_read.note_skip("the merge-sweep gate", e.reason)
-        print(
-            f"merge-sweep gate: {identifier} unread — the read door says Linear "
-            f"is held ({e.reason}); running NO board-wide sweep and no Linear "
-            f"read. The cron sweep picks this up once the hold lifts.",
-            file=sys.stderr,
-        )
-        return []
+        return _held(identifier, e)
     except Exception as e:  # noqa: BLE001 — a door fault is a door fallback
         print(f"read-door: {identifier}'s dependents unreadable ({e}) — read from Linear",
               file=sys.stderr)
         door = None
     if door is not None and bureau_read.mode() == "on":
+        try:
+            door = with_children(door, _door_own_lane)
+        except bureau_read.ReadUnknown as e:
+            return _held(identifier, e)
+        except linear_ops.LinearRateLimited as e:
+            return _spent(identifier, e)
+        except Exception as e:  # noqa: BLE001 — unknown children run the close pass
+            print(f"merge-sweep gate: {identifier}'s parent's children unreadable ({e}) — "
+                  "whether this merge finished it is unknown, so the close pass runs",
+                  file=sys.stderr)
         chosen = door_sweeps(door)
         _say(identifier, "lane not read: card-done just wrote it", chosen,
              ", from the read door")
         return chosen
     try:
-        card = (linear_ops.gql(QUERY, {"id": identifier}) or {}).get("issue")
+        card = linear_card(identifier)
+        if card:
+            card = with_children(card, lambda _lane: _state(card))
+    except bureau_read.ReadUnknown as e:
+        return _held(identifier, e)
     except linear_ops.LinearRateLimited as e:
-        # The one unknown that falls CLOSED. See the module docstring.
-        print(
-            f"merge-sweep gate: {identifier} unreadable — the Linear quota is "
-            f"exhausted ({e}); running NO board-wide sweep, because a sweep "
-            f"against an exhausted limit cannot succeed and deepens it. The "
-            f"cron sweep picks this up once the quota refills.",
-            file=sys.stderr,
-        )
-        return []
+        return _spent(identifier, e)
     except Exception as e:  # noqa: BLE001 — any other unknown falls OPEN
         print(
             f"merge-sweep gate: could not read {identifier} ({e}) — running "

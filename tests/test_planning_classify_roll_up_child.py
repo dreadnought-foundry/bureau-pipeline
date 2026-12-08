@@ -112,21 +112,18 @@ class _Lops:
         self.labels: list[str] = []
 
     def gql(self, query, variables=None):
-        if "numbers" in (variables or {}):
-            # `roll_up_parent`'s read, through the read door's Linear copy
-            # (DRE-9311): the card's node, naming its parent.
-            return {"issues": {"nodes": [{
-                "identifier": f"DRE-{variables['numbers'][0]}",
-                "parent": {"identifier": self.parent} if self.parent else None}]}}
-        return {
-            "issue": {
-                "identifier": self.card["card"],
-                "title": self.card["title"],
-                "description": self.card["body"],
-                "labels": {"nodes": [{"name": n} for n in self.card["labels"]]},
-                "children": {"nodes": []},
-            }
-        }
+        # Both card reads go through the read door's Linear copy, by number:
+        # `roll_up_parent`'s (DRE-9311) and `critic_score.read_card`'s
+        # (DRE-9558). Each is answered the whole node — the card, its labels
+        # and the parent it names — so whichever read asks gets a full card.
+        return {"issues": {"nodes": [{
+            "identifier": f"DRE-{number}",
+            "title": self.card["title"],
+            "description": self.card["body"],
+            "labels": {"nodes": [{"name": n} for n in self.card["labels"]]},
+            "children": {"nodes": []},
+            "parent": {"identifier": self.parent} if self.parent else None,
+        } for number in (variables or {}).get("numbers") or ()]}}
 
     def comment_bodies(self, identifier, *, whole_thread=False):
         return list(self.threads.get(identifier, []))

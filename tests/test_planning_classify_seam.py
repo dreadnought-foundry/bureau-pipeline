@@ -80,6 +80,13 @@ def _fixture(card_id: str) -> dict:
     return next(c for c in cards if c["card"] == card_id)
 
 
+def _linear_id(card: dict) -> str:
+    """The fixture card's identifier as Linear could be asked for it. The
+    synthetic control `DRE-3394-EIGHT` carries no card number, and the card
+    read asks Linear by number (DRE-9558), so it is run as `DRE-3394`."""
+    return re.match(r"[A-Z]+-[0-9]+", card["card"]).group(0)
+
+
 def _probe_bodies() -> list[str]:
     with open(PROBES, encoding="utf-8") as fh:
         return [p["body"] for p in json.load(fh)["probes"]]
@@ -108,16 +115,17 @@ class _Lops:
         self.labels: list[str] = []
         self.states: list[str] = []
 
+    # critic_score.read_card, through the read door's Linear copy of a card
+    # read (`door_reads.linear_cards`, DRE-9558): by number, one node per
+    # number asked
     def gql(self, query, variables=None):
-        return {
-            "issue": {
-                "identifier": self.card["card"],
-                "title": self.card["title"],
-                "description": self.card["body"],
-                "labels": {"nodes": [{"name": n} for n in self.card["labels"]]},
-                "children": {"nodes": []},
-            }
-        }
+        return {"issues": {"nodes": [{
+            "identifier": f"DRE-{number}",
+            "title": self.card["title"],
+            "description": self.card["body"],
+            "labels": {"nodes": [{"name": n} for n in self.card["labels"]]},
+            "children": {"nodes": []},
+        } for number in (variables or {}).get("numbers") or ()]}}
 
     def comment_bodies(self, identifier, *, whole_thread=False):
         return list(self.bodies)
@@ -433,7 +441,7 @@ class TestTheStamp:
         assert card["expect"] == "epic"
         lops = _Lops(card)
         decision = planning_classify.run(
-            lops, card["card"],
+            lops, _linear_id(card),
             call=_caller(_answer(shape="epic", why="eight cards, each shippable",
                                  tells=(1, 4))),
             model=MODEL,

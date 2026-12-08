@@ -78,7 +78,7 @@ import reconcile  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# Card shapes — exactly what the gate's own query returns.
+# Card shapes — exactly what the gate decides on (`merge_sweep_gate.rebuild`).
 # ---------------------------------------------------------------------------
 def _rel(kind, identifier, state, *, of="DRE-1"):
     """One relation node as Linear returns it on the FORWARD `relations` edge:
@@ -357,6 +357,24 @@ def _flag(kwargs: dict) -> str:
     return "full"
 
 
+def _copies(board: dict) -> dict:
+    """The read door's Linear copies the gate reads through (DRE-9558),
+    answering from one card in the gate's own shape: the card itself
+    (`linear_cards`), the cards its forward `blocks` relations name
+    (`linear_dependents`) and its parent's children (`linear_children`)."""
+    parent = board.get("parent")
+    node = {"identifier": board["identifier"], "state": dict(board["state"]),
+            "parent": None if not parent else {"identifier": parent["identifier"],
+                                               "state": dict(parent["state"])}}
+    deps = [{"identifier": r["relatedIssue"]["identifier"],
+             "state": dict(r["relatedIssue"]["state"])}
+            for r in board["relations"]["nodes"] if r["type"] == "blocks"]
+    kids = [] if not parent else [dict(k) for k in parent["children"]["nodes"]]
+    return {"linear_cards": lambda ids, **_k: [dict(node)],
+            "linear_dependents": lambda ident, **_k: list(deps),
+            "linear_children": lambda ident, **_k: list(kids)}
+
+
 class RelayPassTest(unittest.TestCase):
     """The relay fires `repository_dispatch: reconcile` with `{reason:
     "card-done", identifier: "DRE-…"}` when a card reaches Done, and the
@@ -384,9 +402,8 @@ class RelayPassTest(unittest.TestCase):
                     mock.patch.object(reconcile.merge_sweep_gate, "decide", side_effect=decide)
                 )
             if board is not None:
-                stack.enter_context(mock.patch.object(
-                    gate.linear_ops, "gql", side_effect=lambda *_a, **_k: {"issue": board}
-                ))
+                for name, read in _copies(board).items():
+                    stack.enter_context(mock.patch.object(gate.door_reads, name, read))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             reconcile.run([])

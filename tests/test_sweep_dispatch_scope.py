@@ -85,7 +85,11 @@ EPIC = "DRE-100"
 #: the door — the epics' cards, their lane moves, and one children read per
 #: epic — where one paged read carried all three (measured 2026-12-03: 15
 #: before, 19 after). With the door on, none of the three is a Linear request.
-CARD_DONE_BUDGET = 19
+#: Since DRE-9558 the gate's own read is the read door's copies too, off the
+#: door — the card, its relations, the cards they name, and its open parent's
+#: children — four requests where its one query was (measured 2026-12-08: 19
+#: before, 22 after). With the door on, none of the four is a Linear request.
+CARD_DONE_BUDGET = 22
 assert CARD_DONE_BUDGET <= MERGE_SYNC_BUDGET
 
 #: The full pass's work that a card-done pass must never do. The backstops are
@@ -270,9 +274,9 @@ def test_an_unreadable_card_falls_open_exactly_as_the_gate_does(monkeypatch):
     real = fake.gql
 
     def flaky(query, variables=None):
-        # The gate's read of the card (`merge_sweep_gate.QUERY`), and each
-        # pass's scope read of its dependents — the read door's copy of its
-        # relations since DRE-9308.
+        # The gate's read of the card's relations — the read door's copy
+        # since DRE-9558 — and each pass's scope read of its dependents, the
+        # same copy since DRE-9308.
         if (("relations(first: 50)" in query or "relations(first: 100, after" in query)
                 and (variables or {}).get("id") == MERGED):
             fake.queries.append((query, variables or {}))

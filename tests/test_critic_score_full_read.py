@@ -19,6 +19,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -55,7 +56,9 @@ def list_row(identifier="DRE-1"):
 
 
 class FakeLinear:
-    """Counts queries and records what was asked for."""
+    """Counts queries and records what was asked for. Answers the read door's
+    Linear copy of a card read, `door_reads.linear_cards` (DRE-9558): every
+    card asked is `issue`, under its own identifier."""
 
     def __init__(self, issue):
         self.issue = issue
@@ -63,7 +66,9 @@ class FakeLinear:
 
     def gql(self, query, variables=None):
         self.queries.append((query, dict(variables or {})))
-        return {"issue": dict(self.issue)}
+        return {"issues": {"nodes": [
+            {**self.issue, "identifier": f"DRE-{int(n)}"}
+            for n in (variables or {}).get("numbers", ())]}}
 
 
 class TruncationTest(unittest.TestCase):
@@ -103,20 +108,30 @@ class TruncationTest(unittest.TestCase):
         self.assertFalse(card["has_children"])
 
     def test_read_card_asks_for_one_card_at_a_time(self):
-        """A full read per card, and only the critic pays for it. A list query
-        would be cheaper and would return the truncated body this exists to
-        avoid — so the query is asserted, not assumed."""
+        """A full read per card, through the read door's card read
+        (`door_reads.cards`, DRE-9558) — one card asked, its description whole,
+        and no children read for a card whose node shows none. Asserted, not
+        assumed."""
         lops = FakeLinear({
             "identifier": "DRE-1", "title": "t", "description": LONG_BODY,
             "labels": {"nodes": []}, "children": {"nodes": []},
         })
-        critic_score.read_card(lops, "DRE-1")
+        asked = []
+        real = critic_score.door_reads.cards
+
+        def cards(ids, **kw):
+            asked.append((list(ids), kw.get("max_age"), kw.get("lops")))
+            return real(ids, **kw)
+        with mock.patch.object(critic_score.door_reads, "cards", cards), \
+                mock.patch.object(critic_score.door_reads, "children") as children:
+            card = critic_score.read_card(lops, "DRE-1")
+        self.assertEqual(asked, [(["DRE-1"], None, lops)])
+        children.assert_not_called()
+        self.assertEqual(card["description"], LONG_BODY)
         self.assertEqual(len(lops.queries), 1)
         query, variables = lops.queries[0]
-        self.assertIn("issue(id:", query.replace(" ", ""))
         self.assertIn("description", query)
-        self.assertNotIn("issues(", query)
-        self.assertEqual(variables, {"id": "DRE-1"})
+        self.assertEqual(variables, {"numbers": [1]})
 
     def test_the_population_is_read_one_card_at_a_time(self):
         lops = FakeLinear({

@@ -56,12 +56,6 @@
       "card": "DRE-9306"
     },
     {
-      "caller": "critic_score.read_card",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
-    },
-    {
       "caller": "door_reads.linear_board",
       "class": "kept",
       "reason": "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `board` read, which a reader moved onto the door reads when the door cannot answer, and its run names that in a read-fallback: line. DRE-9179 removes it with the fallback.",
@@ -132,12 +126,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve a card's priority history; a comment's bot author, which DRE-9258 does not add.",
       "card": "DRE-9551"
-    },
-    {
-      "caller": "groom_readiness.read_epics",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "groom_verify.read_card",
@@ -324,12 +312,6 @@
       "class": "kept",
       "reason": "It stays on Linear (DRE-8898): authorship is judged against this process's own key, and the door's viewer is the console's. Kept on Linear by name: only Linear can say who a key is, and the console's store holds the console's own key, never this process's, so the pipeline tells its own comments from everyone else's by asking Linear, at most once per key. A new caller of this function is not a new read site.",
       "card": "DRE-9172"
-    },
-    {
-      "caller": "merge_sweep_gate.decide",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "name_roster._linear_users",
@@ -558,12 +540,6 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
-    },
-    {
-      "caller": "validate_card.cmd_check_children",
-      "class": "move",
-      "reason": "Moves onto the read door under DRE-9558: the door's `children` read answers it whole.",
-      "card": null
     },
     {
       "caller": "verify_scope.read_card",
