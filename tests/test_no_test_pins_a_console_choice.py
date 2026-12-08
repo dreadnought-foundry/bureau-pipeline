@@ -195,6 +195,8 @@ ALLOWED: dict[str, str] = {
         _OWN_INPUT,
     "tests/test_turn_exhaustion_not_outage.py::BuildRunTurnExhaustionTest.test_requeue_records_no_model_error_marker":
         _ABSENT,
+    "tests/test_untrusted_tags_census.py::EffortTest.test_one_after_run_at_another_level_moves_the_pair":
+        _OWN_INPUT,
 }
 
 

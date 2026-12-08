@@ -153,6 +153,8 @@ PRE_CHANGE_STEPS = [
     ('Mint the read-only proof identity without variables', "steps.reader.outcome != 'success'"),
     ('Hand the read-only proof identity to the agent', None),
     ('Record the read-only proof identity', None),
+    # DRE-9836: the sandbox read from its declaration, before the staging gate.
+    ("Read the proof's declared sandbox", None),
     # DRE-9733: a proof's setup staged on the sandbox by the staging identity.
     ("Check the proof's staging block", None),
     ("Mint the proof's staging identity", "steps.stage_gate.outputs.stage == 'true'"),

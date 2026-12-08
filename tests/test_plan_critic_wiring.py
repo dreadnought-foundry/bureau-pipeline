@@ -1047,7 +1047,11 @@ class TheReviewSaysWhatItSpent(unittest.TestCase):
     review's outcome."""
 
     def test_it_sits_immediately_after_the_review(self):
-        self.assertEqual(index_of(RECEIPT), index_of(SECOND) + 1)
+        # Only the step that copies the review's transcript out of the shared
+        # path sits between them (DRE-9857); it copies, so the receipt still
+        # reads the review's own file.
+        self.assertEqual(steps()[index_of(SECOND) + 1].get("id"), "capture_posta")
+        self.assertEqual(index_of(RECEIPT), index_of(SECOND) + 2)
         self.assertEqual(step_named(RECEIPT).get("id"), "postreceipt")
 
     def test_it_runs_on_both_the_verdict_path_and_the_death_path(self):

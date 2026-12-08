@@ -99,13 +99,15 @@ Process (mandatory):
    decision of his, and only its row reads
    `Not observed. needs the CEO's press: <the press>`. A criterion
    the card writes opening `Sandbox press:` is your own step, on the
-   sandbox project `agent-bureau-demo`: make it through agent-bureau's
-   `scripts/console_proof_reader.py press`, list the ids you made in
-   the record, and close or list them as briefs/proof.md says. A run
-   whose checkout holds no `scripts/console_proof_reader.py` (any repo
-   but agent-bureau today) makes no press and writes the row as the
-   console proof-reader bullet under Identities in briefs/proof.md
-   says, `Not observed. cause: out-of-reach — …`. A press the live
+   sandbox project the criterion names, a declared sandbox: make it
+   through agent-bureau's
+   `scripts/console_proof_reader.py press --project <slug>`, list the
+   ids you made in the record, and close or list them as
+   briefs/proof.md says. A press on a project no declaration marks as
+   a sandbox (the command answers `outcome` `refused`), and a run
+   whose checkout holds no `scripts/console_proof_reader.py`, read
+   `Not observed. cause: out-of-reach — …`, the row such a run writes
+   today. A press the live
    console refuses is the same cause row with the console's reason,
    as briefs/proof.md's "When the console is not ready" says. A
    press outside the sandbox is never a row of yours: it is an

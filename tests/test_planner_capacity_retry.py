@@ -354,11 +354,14 @@ def _by_id(step_id: str) -> dict:
 def test_the_five_steps_sit_in_order_right_after_the_planner_step(site):
     # The capacity read selects a model, so the model-home token is minted
     # again between it and the planner step that may have aged the first one
-    # past its hour (DRE-6940), and only when the capacity read runs.
+    # past its hour (DRE-6940), and only when the capacity read runs. Each of
+    # the two model steps is followed by the step that keeps its transcript
+    # before the next model step overwrites it (DRE-9857).
     name, orig, cap, mint, retry, done, _mint0, _coe = site
     at = _index(orig)
     home = f"model_home_{cap}"
-    assert [_steps()[at + k].get("id") for k in range(6)] == [orig, home, cap, mint, retry, done]
+    assert [_steps()[at + k].get("id") for k in range(8)] == [
+        orig, f"capture_{orig}", home, cap, mint, retry, f"capture_{retry}", done]
     assert _by_id(home).get("if") == _by_id(cap).get("if")
 
 

@@ -21,7 +21,8 @@ standing `do` receipt names, which `machine_steps.py` calls directly through
 `bureau_read.cards([card], max_age=DISPATCH_CARDS_MAX_AGE, comments="all",
 relations=False)`, as `agent_task_snapshot.py` does, and from Linear
 (`_linear_card`) in any other mode or on a `ReadUnknown` (the client prints
-its `read-fallback:` line). It acts only when the newest `do` comment the
+its `read-fallback:` line, and `_read_close` prints it for a `linear-hold`,
+DRE-9823). It acts only when the newest `do` comment the
 pipeline wrote over the card's current fingerprint is a receipt ending
 `close: record-outcome`, `card-done` or `own-pr-merge`, with no
 `GUARD_RETURN_TAG` comment after it, and the card is not in Done; otherwise
@@ -178,20 +179,22 @@ def _read_close(card: str) -> tuple:
     """`(issue, records)`: the card and its whole thread — through the read
     door in mode `on`, else, and on a `ReadUnknown`, from Linear. The door's
     client names every UNKNOWN it falls back on with a `read-fallback:` line
-    but a skip: a `linear-hold` here reads Linear under no line at all
-    (DRE-9565 found it, and left it outside its three readers)."""
+    but a skip, so a `linear-hold` — the close has no phase to skip — is
+    named here, `read=cards`, before Linear is read (DRE-9823; DRE-9565 found
+    it silent, and left it outside its three readers)."""
     if bureau_read.mode() == "on":
         try:
             read = bureau_read.cards([card], max_age=bureau_read.DISPATCH_CARDS_MAX_AGE,
                                      comments="all", relations=False)
-        except bureau_read.ReadUnknown:
-            pass
-        else:
-            node = read.nodes[0]
-            # The authorship fact is this key's, never the door's (the
-            # console's key): `linear_ops.comment_records`' rule.
-            return node, _records(linear_ops.window_nodes(node.get("comments")),
-                                  linear_ops.viewer_id())
+        except bureau_read.ReadUnknown as held:
+            if held.skip:
+                bureau_read.note_fallback("cards", held.reason)
+            return _linear_card(card), linear_ops.comment_records(card, whole_thread=True)
+        node = read.nodes[0]
+        # The authorship fact is this key's, never the door's (the
+        # console's key): `linear_ops.comment_records`' rule.
+        return node, _records(linear_ops.window_nodes(node.get("comments")),
+                              linear_ops.viewer_id())
     return _linear_card(card), linear_ops.comment_records(card, whole_thread=True)
 
 

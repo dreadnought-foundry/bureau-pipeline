@@ -832,13 +832,51 @@ jobs:
 
       # ---- THE STAGING IDENTITY (DRE-9733): a proof's setup on the sandbox ----
       # A PROOF card may carry one fenced `proof-stage` block of `bot-pr` ops on
-      # `dreadnought-foundry/agent-bureau-demo` (scripts/proof_stage.py). Its
+      # one repository, a declared sandbox (scripts/proof_stage.py). Its
       # `stage` list is applied HERE, before the agent, by a write identity that
       # is not the proof's — the bureau App of slot 1 — in steps no model runs,
       # and its `cleanup` list after the agent. The proof identities above are
       # unchanged and gain no write; the agent reads what was staged from
       # `$RUNNER_TEMP/proof-stage.json` and observes it with GH_READ_TOKEN.
       #
+      # The sandbox is read from its declaration, never named here (DRE-9836):
+      # `proof_stage.py sandbox` takes the one repository the block's ops name
+      # and reads its declaration in agent-bureau with the proof's read-only
+      # token, and nothing else. Its `sandbox`, `owner` and `name` outputs are
+      # empty unless that repository is a declared sandbox; every later step is
+      # handed them, and the staging mints are scoped to that one repository.
+      # Exit 0 (a declared sandbox), 1 (refused, the hold in the hand-off file)
+      # and 3 (no block, no hand-off file) end the step green; any other exit
+      # warns and leaves `sandbox` empty. The step never fails the job.
+      # Every `${{ }}` in env:, none in the script. Never in a shadow.
+      - name: Read the proof's declared sandbox
+        id: sandbox
+        if: ${{ !inputs.shadow }}
+        env:
+          # The read-only proof token, the step's one credential.
+          GH_TOKEN: ${{ steps.readtoken.outputs.token }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          CARD_TITLE: ${{ steps.card.outputs.title }}
+          CARD_DESCRIPTION: ${{ steps.card.outputs.description }}
+          REPO: ${{ github.repository }}
+          STAGING_IDENTITY: ${{ steps.app.outputs.app-slug }}
+          READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+        run: |
+          CARD_FILE="$RUNNER_TEMP/proof-stage-card.md"
+          printf '%s\n%s\n' "$CARD_TITLE" "$CARD_DESCRIPTION" > "$CARD_FILE"
+          READ=0
+          python3 .bureau-pipeline/scripts/proof_stage.py sandbox \
+            --card-file "$CARD_FILE" --card "$CARD" --repo "$REPO" \
+            --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
+            --out "$RUNNER_TEMP/proof-stage.json" --github-output "$GITHUB_OUTPUT" || READ=$?
+          case "$READ" in
+            0|1|3) ;;
+            *)
+              echo "::warning::proof-stage: the sandbox could not be read (exit $READ) — nothing is staged"
+              echo "sandbox=" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       # This step mints nothing and reads nothing on the sandbox: `check` runs
       # with no token and reads `main` as PLAN_TIME_SHA, and `gate` holds the
       # run back when the read pool picked slot 1 (the staging App, so the two
@@ -847,31 +885,34 @@ jobs:
       # stage list's needs. A card with no block writes `stage=false` and no
       # hand-off file, and the run goes on exactly as before. A refused block or
       # a hold writes `"staged": false` and its reason into the hand-off file.
-      # `proof_stage.py` takes the sandbox as `--sandbox` (DRE-9835): until
-      # DRE-9836 reads it from its declaration with `proof_stage.py sandbox`,
-      # these steps pass agent-bureau's sandbox, the one they mint for.
+      # An empty `sandbox` — no block, a refused block, or a repository that is
+      # not a declared sandbox, each already written by the step above — writes
+      # `stage=false` and runs nothing. Otherwise `check` and `gate` are handed
+      # it as `--sandbox`, and so are `apply` and `cleanup` below.
       # Every `${{ }}` in env:, none in the script. Never in a shadow.
       - name: Check the proof's staging block
         id: stage_gate
         if: ${{ !inputs.shadow }}
         env:
           CARD: ${{ github.event.client_payload.identifier }}
-          CARD_TITLE: ${{ steps.card.outputs.title }}
-          CARD_DESCRIPTION: ${{ steps.card.outputs.description }}
           REPO: ${{ github.repository }}
           READ_SLOT: ${{ steps.readpool.outputs.n }}
           STAGING_IDENTITY: ${{ steps.app.outputs.app-slug }}
           READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+          SANDBOX: ${{ steps.sandbox.outputs.sandbox }}
           # For the grant read only (operator_do.grants signs an App JWT): the
           # staging App's own pair, never a token.
           BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
           BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
         run: |
+          if [ -z "$SANDBOX" ]; then
+            echo "stage=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           CARD_FILE="$RUNNER_TEMP/proof-stage-card.md"
-          printf '%s\n%s\n' "$CARD_TITLE" "$CARD_DESCRIPTION" > "$CARD_FILE"
           set -- --card-file "$CARD_FILE" --card "$CARD" --repo "$REPO" \
             --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
-            --out "$RUNNER_TEMP/proof-stage.json" --sandbox dreadnought-foundry/agent-bureau-demo
+            --out "$RUNNER_TEMP/proof-stage.json" --sandbox "$SANDBOX"
           CHECKED=0
           python3 .bureau-pipeline/scripts/proof_stage.py check "$@" || CHECKED=$?
           if [ "$CHECKED" != 0 ]; then
@@ -891,10 +932,12 @@ jobs:
           fi
 
       # The staging identity: the bureau App of slot 1 (BUREAU_APP_ID /
-      # BUREAU_APP_PRIVATE_KEY, installation 123249480), whose grant on the
-      # sandbox was read on 2026-12-01 in Operator Agent run 46562758382 as
-      # `contents=write pull_requests=write`. Scoped to that one repository and
-      # those two permissions, nothing else. continue-on-error: a refused mint
+      # BUREAU_APP_PRIVATE_KEY, installation 123249480), scoped to the one
+      # repository the sandbox step read from its declaration and to those two
+      # permissions, nothing else. The live grant on the declared sandbox is
+      # what `gate` reads before every mint. History: agent-bureau's sandbox's
+      # grant was read on 2026-12-01 in Operator Agent run 46562758382 as
+      # `contents=write pull_requests=write`. continue-on-error: a refused mint
       # leaves the token empty, and `apply` then reads nothing and stages
       # nothing, with its reason in the hand-off file.
       - name: Mint the proof's staging identity
@@ -905,8 +948,8 @@ jobs:
         with:
           app-id: ${{ secrets.BUREAU_APP_ID }}
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
-          owner: dreadnought-foundry
-          repositories: agent-bureau-demo
+          owner: ${{ steps.sandbox.outputs.owner }}
+          repositories: ${{ steps.sandbox.outputs.name }}
           permission-contents: write
           permission-pull-requests: write
 
@@ -925,13 +968,14 @@ jobs:
           READ_SLOT: ${{ steps.readpool.outputs.n }}
           STAGING_IDENTITY: ${{ steps.stager.outputs.app-slug || steps.app.outputs.app-slug }}
           READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+          SANDBOX: ${{ steps.sandbox.outputs.sandbox }}
         run: |
           STAGED=0
           python3 .bureau-pipeline/scripts/proof_stage.py apply \
             --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
             --read-slot "$READ_SLOT" --identity "$STAGING_IDENTITY" \
             --read-identity "$READ_IDENTITY" --grants "$RUNNER_TEMP/proof-stage-grants.json" \
-            --sandbox dreadnought-foundry/agent-bureau-demo \
+            --sandbox "$SANDBOX" \
             --out "$RUNNER_TEMP/proof-stage.json" --github-output "$GITHUB_OUTPUT" || STAGED=$?
           if [ "$STAGED" != 0 ]; then
             echo "::warning::proof-stage: nothing was staged whole — the proof agent reads why from proof-stage.json"
@@ -1481,13 +1525,15 @@ jobs:
                decision of his, and only its row reads
                `Not observed. needs the CEO's press: <the press>`. A criterion
                the card writes opening `Sandbox press:` is your own step, on the
-               sandbox project `agent-bureau-demo`: make it through agent-bureau's
-               `scripts/console_proof_reader.py press`, list the ids you made in
-               the record, and close or list them as briefs/proof.md says. A run
-               whose checkout holds no `scripts/console_proof_reader.py` (any repo
-               but agent-bureau today) makes no press and writes the row as the
-               console proof-reader bullet under Identities in briefs/proof.md
-               says, `Not observed. cause: out-of-reach — …`. A press the live
+               sandbox project the criterion names, a declared sandbox: make it
+               through agent-bureau's
+               `scripts/console_proof_reader.py press --project <slug>`, list the
+               ids you made in the record, and close or list them as
+               briefs/proof.md says. A press on a project no declaration marks as
+               a sandbox (the command answers `outcome` `refused`), and a run
+               whose checkout holds no `scripts/console_proof_reader.py`, read
+               `Not observed. cause: out-of-reach — …`, the row such a run writes
+               today. A press the live
                console refuses is the same cause row with the console's reason,
                as briefs/proof.md's "When the console is not ready" says. A
                press outside the sandbox is never a row of yours: it is an
@@ -1824,8 +1870,8 @@ jobs:
         with:
           app-id: ${{ secrets.BUREAU_APP_ID }}
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
-          owner: dreadnought-foundry
-          repositories: agent-bureau-demo
+          owner: ${{ steps.sandbox.outputs.owner }}
+          repositories: ${{ steps.sandbox.outputs.name }}
           permission-contents: write
           permission-pull-requests: write
 
@@ -1839,11 +1885,12 @@ jobs:
           REPO: ${{ github.repository }}
           STAGING_IDENTITY: ${{ steps.stager_cleanup.outputs.app-slug || steps.app.outputs.app-slug }}
           READ_IDENTITY: ${{ steps.reader.outputs.app-slug || steps.reader_narrow.outputs.app-slug }}
+          SANDBOX: ${{ steps.sandbox.outputs.sandbox }}
         run: |
           python3 .bureau-pipeline/scripts/proof_stage.py cleanup \
             --card-file "$RUNNER_TEMP/proof-stage-card.md" --card "$CARD" --repo "$REPO" \
             --identity "$STAGING_IDENTITY" --read-identity "$READ_IDENTITY" \
-            --sandbox dreadnought-foundry/agent-bureau-demo --out "$RUNNER_TEMP/proof-stage.json" \
+            --sandbox "$SANDBOX" --out "$RUNNER_TEMP/proof-stage.json" \
             || echo "::warning::proof-stage: the cleanup did not finish — see the proof-stage: lines above"
 
       - name: Read token broker — print the sessions' read lines, and stop
