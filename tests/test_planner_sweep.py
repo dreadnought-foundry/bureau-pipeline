@@ -105,12 +105,14 @@ def _env(available=None, home=None) -> dict:
 
 
 def product_layout(dest: Path) -> Path:
-    """A throwaway product repo with bureau-pipeline's `scripts/` and
-    `config/` under `.bureau-pipeline/`, neither sweep declared."""
+    """A throwaway product repo with bureau-pipeline's `scripts/`, `config/`
+    and `agents.yaml` under `.bureau-pipeline/`, neither sweep declared."""
     pipeline = dest / ".bureau-pipeline"
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(ROOT / "scripts", pipeline / "scripts", ignore=ignore)
     shutil.copytree(ROOT / "config", pipeline / "config", ignore=ignore)
+    # The home reader checks the agents a home names against this file.
+    shutil.copy2(ROOT / "agents.yaml", pipeline / "agents.yaml")
     (pipeline / "config" / "planner-sweep.json").unlink(missing_ok=True)
     (pipeline / "config" / "effort-sweep.json").unlink(missing_ok=True)
     (dest / "config").mkdir(parents=True, exist_ok=True)

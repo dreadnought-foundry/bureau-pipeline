@@ -1577,6 +1577,37 @@ def _effort_sweep(role: str, model: str, card: str):
         return None
 
 
+def _planner_sweep(epic: str, ladder_model: str, repo, passed_over):
+    """What this planner run gets under the planner sweep (DRE-9856,
+    `scripts/planner_sweep.py` — its `decide`), or None when there is no
+    sweep to apply: no `planner_sweep.py` beside this file (the console keeps
+    a copy of this file alone, and selects exactly as if there were no
+    sweep), no declaration in this checkout, a window that is not open, or a
+    declaration the checks refuse. A refused one is named on stderr as a
+    `::warning::` and sweeps nothing — never fails the selection.
+
+    `ladder_model` is the ladder's own choice and `passed_over` every model
+    `--avoid` or `--out-of-capacity` named; the walk printed on the
+    `planner-sweep:` line is `ladder_for("planner", repo)`, the walk that
+    choice was made from."""
+    try:
+        import planner_sweep
+    except ImportError:
+        return None
+    me = sys.modules[__name__]
+    try:
+        declaration = planner_sweep.load(selector=me)
+        if declaration is None:
+            return None
+        return planner_sweep.decide(
+            declaration, epic, ladder_model, ladder_for(planner_sweep.ROLE, repo),
+            passed_over=passed_over, selector=me)
+    except Exception as exc:  # a bad declaration must not kill a run
+        print(f"::warning::model_fallback: no planner sweep applied — {exc}",
+              file=sys.stderr)
+        return None
+
+
 def _replace(target, value):
     """`value`, put in `target` in place when both are a dict or both a list,
     so a name imported before the change sees it."""
@@ -2429,9 +2460,19 @@ def select_with_reasons(
     }
 
 
-def selection_note(decision: Mapping) -> str:
+def selection_note(decision: Mapping, *, sweep_model: str | None = None,
+                   sweep_line: str | None = None) -> str:
     """The one-line, human-readable record of a decision: which model ran and
     why anything above it was skipped.
+
+    The planner sweep (DRE-9856) adds two things, and only through these
+    keywords. `sweep_model` is the declared model a sweep arm runs instead of
+    the ladder's choice: the note opens `model-policy: <sweep_model> chosen
+    for <role> (<kind> kind) by the planner sweep — the ladder's own choice
+    was <decision's model>` and goes on as the ladder's own note would, its
+    `DEGRADED` prefix included — the prefix follows the ladder's choice, never
+    the arm. `sweep_line` is the `planner-sweep:` line, appended as
+    ` · <line>` before the home's clause.
 
     ONE line, always — it rides a `$GITHUB_OUTPUT` assignment and a Linear
     heartbeat comment, and a second line would break both.
@@ -2452,7 +2493,11 @@ def selection_note(decision: Mapping) -> str:
     role = decision.get("role") or "agent"
     kind = decision.get("kind") or WORKHORSE_KIND
     head = "DEGRADED " if decision.get("degraded") or _home_unreadable() else ""
-    note = f"{head}model-policy: {model} chosen for {role} ({kind} kind)"
+    if sweep_model:
+        note = (f"{head}model-policy: {sweep_model} chosen for {role} ({kind} kind) "
+                f"by the planner sweep — the ladder's own choice was {model}")
+    else:
+        note = f"{head}model-policy: {model} chosen for {role} ({kind} kind)"
     # The separation is recorded but is NOT a degradation (DRE-3880): it is
     # named here so a verdict can be traced to the model that wrote it, and it
     # never adds the DEGRADED prefix — see `select_with_reasons`.
@@ -2495,6 +2540,8 @@ def selection_note(decision: Mapping) -> str:
     if decision.get("exhausted"):
         note += " — no rung probed available; fell through to the lowest rung"
     note += _project_fragment(decision, kind)
+    if sweep_line:
+        note += f" · {sweep_line}"
     note += _home_clause()
     return " ".join(note.split())
 
@@ -2771,7 +2818,7 @@ def main(argv: list[str]) -> int:
       select [<agent>] [--explain-file <path>] [--avoid <model>]...
              [--out-of-capacity <model>]... [--fallback-file <path>]
              [--effort-file <path>] [--built-on <model>] [--built-on-unknown]
-             [--repo <slug-or-owner/name>] [--card <DRE-N>]
+             [--repo <slug-or-owner/name>] [--card <DRE-N>] [--epic <DRE-N>]
                                    print the model the next attempt should use
                                    (reads the home once, DRE-6939, then walks
                                    that agent's ladder from the home or the
@@ -2800,6 +2847,20 @@ def main(argv: list[str]) -> int:
                                    level=… model=… window=…` line goes to
                                    stderr after the `effort-level:` line, on
                                    any date (`scripts/effort_sweep.py`);
+                                   --epic <DRE-N> names the epic a `planner`
+                                   run is for (DRE-9856), and is read for no
+                                   other agent: while bureau-pipeline's own
+                                   config/planner-sweep.json declares an open
+                                   window, the epic's arm decides the run —
+                                   `held` selects as today, any other arm
+                                   runs the declared model at the arm's level
+                                   (source `planner-sweep`) and writes the
+                                   ladder's own choice as the fallback — and
+                                   one `planner-sweep: epic=… arm=…
+                                   sweep_model=… model=… level=… walk=…
+                                   window=open` line goes to stderr after the
+                                   `effort-level:` line and rides the note
+                                   (`scripts/planner_sweep.py`);
                                    --built-on names the models the pull request
                                    under review was BUILT on, joined with
                                    commas (DRE-7303), and every one is barred;
@@ -2898,6 +2959,7 @@ def main(argv: list[str]) -> int:
         built_on_unknown = False
         repo = None
         card = None
+        epic = None
         args: list[str] = []
         pending = list(rest)
         while pending:
@@ -2920,6 +2982,8 @@ def main(argv: list[str]) -> int:
                 repo = pending.pop(0) if pending else ""
             elif arg == "--card":
                 card = (pending.pop(0) if pending else "").strip() or None
+            elif arg == "--epic":
+                epic = (pending.pop(0) if pending else "").strip() or None
             else:
                 args.append(arg)
         # Ignore a legacy comments-file 2nd arg if the workflow still passes one
@@ -2937,8 +3001,16 @@ def main(argv: list[str]) -> int:
             # non-zero exit and fails, and this line is its annotation.
             print(f"::error::{exc}", file=sys.stderr)
             return 1
-        note = selection_note(decision)
-        print(decision["model"])
+        # The planner sweep (DRE-9856): only for the planner, only with
+        # --epic, never --card; imported only there — see `_planner_sweep`.
+        planner = (_planner_sweep(epic, decision["model"], repo, [*avoid, *refused])
+                   if epic and role == "planner" else None)
+        swept = bool(planner and planner["swept"])
+        model = planner["model"] if planner else decision["model"]
+        note = selection_note(
+            decision, sweep_model=model if swept else None,
+            sweep_line=planner["line"] if planner else None)
+        print(model)
         print(note, file=sys.stderr)
         if explain_path:
             try:
@@ -2950,30 +3022,44 @@ def main(argv: list[str]) -> int:
         if fallback_path:
             try:
                 with open(fallback_path, "w") as fh:
-                    fh.write((fallback_for(role, decision["model"], repo) or "") + "\n")
+                    # A sweep arm's fallback is the ladder's own choice, so
+                    # a refusal falls to today's planner (DRE-9856).
+                    below = (planner["fallback"] if swept
+                             else fallback_for(role, model, repo))
+                    fh.write((below or "") + "\n")
             except OSError as exc:  # same rule as the note
                 print(f"model_fallback: could not write {fallback_path} ({exc})",
                       file=sys.stderr)
         # The effort sweep (DRE-9757): only with --card, and imported only
         # there, as `model_home` is — see `_effort_sweep`.
-        sweep = _effort_sweep(role, decision["model"], card) if card else None
+        sweep = _effort_sweep(role, model, card) if card else None
         if effort_path:
             # The level of the model actually CHOSEN, never the ladder's top:
             # a run that fell to another rung takes that rung's level, which
             # is none for a model `effort` does not name (DRE-4836). The
             # level itself is this agent's group's, its own, or `high` for a
             # held role (DRE-9756), and the one `effort-level:` line says
-            # which answered — `sweep` when the effort sweep set it (DRE-9757).
-            resolved = sweep[:2] if sweep else effort_resolution(decision["model"], role)
+            # which answered — `sweep` when the effort sweep set it (DRE-9757),
+            # `planner-sweep` when a planner-sweep arm did (DRE-9856): the
+            # arm's level, written even when it is `high`, and no second
+            # level for the fallback model.
+            if swept:
+                resolved = (planner["level"], planner["source"])
+            elif sweep:
+                resolved = sweep[:2]
+            else:
+                resolved = effort_resolution(model, role)
             try:
                 with open(effort_path, "w") as fh:
                     fh.write((resolved[0] or "") + "\n")
             except OSError as exc:  # same rule as the note
                 print(f"model_fallback: could not write {effort_path} ({exc})",
                       file=sys.stderr)
-            print(effort_level_line(role, decision["model"], resolved), file=sys.stderr)
+            print(effort_level_line(role, model, resolved), file=sys.stderr)
         if sweep:
             print(sweep[2], file=sys.stderr)
+        if planner:
+            print(planner["line"], file=sys.stderr)
         return 0
     print(f"unknown command {cmd!r}")
     return 2

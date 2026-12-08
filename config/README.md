@@ -1130,6 +1130,35 @@ card. A declaration the checks refuse sweeps nothing and says why in a
 `::warning::`; a checkout with no `scripts/effort_sweep.py` selects as if
 there were no sweep.
 
+### The planner sweep (DRE-9856)
+
+During a declared window, each epic is planned on one arm, chosen by a fixed
+coin per epic: `arms[int(sha256("<EPIC>:planner-sweep"), 16) % len(arms)]`.
+The declaration is `config/planner-sweep.json` in bureau-pipeline's own
+checkout, read through `planner_sweep.SWEEP_PATH` exactly as the effort
+sweep's is. No file means no sweep, and none is committed yet — DRE-9859
+declares the window and wires the planner's steps:
+
+    {"model": "<model id>", "arms": ["held", "<level>", …],
+     "from": "YYYY-MM-DD", "until": "YYYY-MM-DD"}
+
+Only `select planner --epic <DRE-N>` applies it, never `--card` and never
+another agent. Inside the window (both dates inclusive, in
+America/Los_Angeles) the `held` arm selects exactly as today. Any other arm
+runs the declared model at the arm's level, source `planner-sweep`, and writes
+the ladder's own choice as the fallback, so a capacity refusal falls to
+today's planner — the in-step `--fallback-model` and, through
+`planner_capacity.py decide --fallback-file`, the same-job retry. A model
+passed in `--avoid` or `--out-of-capacity` selects as today. The note's
+`DEGRADED` prefix follows the ladder's own choice, never the arm, and one
+stderr line follows the `effort-level:` one, also appended to the note:
+`planner-sweep: epic=… arm=… sweep_model=… model=… level=… walk=… window=open`.
+The checks refuse a missing or extra key, an unpriced model, a `retired` or
+`excluded` one, an arm that is neither `held` nor a level, a repeated arm,
+fewer than two arms, and dates that run backwards; a refused declaration
+sweeps nothing and says why in a `::warning::`. `scripts/planner_sweep.py`'s
+docstring says why an in-step fall on a level arm runs at the arm's level.
+
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;
 version 2.1.280 or newer is required`, because the pinned installer predated it.
