@@ -131,6 +131,23 @@ asks for a reading the declaration does not hold is a cause row, below.
   that could not — and never for a pull request: the workflow opens the record's
   pull request, and the pull request opens only when the record can merge
   (DRE-8441).
+- **The staging identity: not yours.** When your card carries a `proof-stage`
+  block, the workflow staged its setup on the sandbox repository
+  `dreadnought-foundry/agent-bureau-demo` before you started, as the staging
+  identity — the bureau App of slot 1, minted for that one repository with
+  `contents: write` and `pull-requests: write` — in a step no model runs
+  (`scripts/proof_stage.py`, DRE-9733), and cleans it up after you finish. You
+  never hold its token and never run the block. What it did is in
+  `$RUNNER_TEMP/proof-stage.json`: whether it staged (`staged`) and why not
+  (`why`), each op with its command line and outcome, the staging App's slug
+  (`identity`) and your read identity's App slug (`read_identity`). Read that
+  file as your input and copy it into the record, then observe what it made
+  yourself, with `GH_READ_TOKEN` — the file says what was done, your read shows
+  it is there. When `staged` is `false`, every row that needs the staged setup
+  is `Not observed.` with the file's `why`. The record's `## Identities` section
+  names both identities by their App slugs, the staging identity's and the
+  proof identity's, which differ whenever `staged` is `true`: the stage step
+  stages nothing when the read pool picked slot 1.
 - **Linear: `LINEAR_API_KEY`, the fleet key.** Linear issues one key per
   identity and does not scope it, so nothing stops this key writing anything.
   The rule is yours to keep: **your Linear writes are the heartbeats, the
@@ -324,7 +341,9 @@ shape is the one `scripts/hygiene_done.py` reads, in this order:
    never UTC.
 4. **`## Identities`** — each identity above, what you used it for in this run,
    and the one refused write (the command and GitHub's answer). `aws: none`
-   when no role was provided. Beside the AWS identity, when you signed in: the
+   when no role was provided. When the card carries a `proof-stage` block, the
+   staging identity too, by the App slug `proof-stage.json` names, beside the
+   proof identity's App slug — the two quoted side by side. Beside the AWS identity, when you signed in: the
    ration counter's reservation, named as the run's one live write, and how
    many hosted sign-ins were spent and how many remained, by quoting the
    script's status line,
