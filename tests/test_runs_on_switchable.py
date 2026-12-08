@@ -87,6 +87,8 @@ SHORT_LANE = {
     "reconcile.yml",
     "medic.yml",
     "release-train.yml",
+    # DRE-9722: the Machine Steps run, no model, the `close` job's lane.
+    "machine-steps.yml",
 }
 # The jobs INSIDE a short-lane file that stay on the long chain, by name: a
 # job that spends a Claude run for minutes belongs with the agent, critic and

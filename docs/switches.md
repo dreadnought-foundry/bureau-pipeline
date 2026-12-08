@@ -25,6 +25,7 @@ This page is the version of that file a person reads.
 | `OPERATOR_AGENT_LIVE` | `operator-agent.yml`, `Decide dry run` | For the Operator Agent run that started every hour until DRE-9417, it posted a receipt on each card the run routed studio, ceo or done-already and made that outcome's write. The run has had no schedule since DRE-9417, so setting it to `true` now changes nothing, and a hand start is live only through its own `dry_run` input. |
 | `OPERATOR_AGENT_DO_LIVE` | `operator-agent.yml`, `Decide do dry run` | For the Operator Agent run that started every hour until DRE-9417, when that run was live itself, the agent claimed each do card it handed on (at most three a pass), ran the step's checked commands with a token for the one repository the plan names, posted the receipt, and closed each card whose receipt owed a close (DRE-8928). Off, the model still plans and the plan is still checked, and the run prints `would run:` lines. The run has had no schedule since DRE-9417, so setting it to `true` now changes nothing: a hand dispatch is do live only with both its `dry_run` and `do_dry_run` inputs unchecked. |
 | `NAME_GUARD_LIVE` | `proof-task.yml`, `Install the name guard` | Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster. The proof run's `Push the shadow record` and `Refresh the record pull request's body` steps read it too. `Report proof result to Linear` carries it for the proof run's escalation comment, which nothing guards until its reporter reads the switch (DRE-8170); `qa-review.yml`'s `Post verdict or neutral status` reads it too: the critic's comment goes through the name redaction seam and guard before it posts, and a comment the guard still refuses is held behind a neutral status. `reconcile.yml`'s `Dispatch proof runs` reads it too (DRE-9603): the pull request it opens for a finished run's record that can merge carries the record's body, through the name redaction seam when the switch is on. |
+| `MACHINE_STEPS_LIVE` | `machine-steps.yml`, `Decide dry run` | The Machine Steps run (`self-machine-steps.yml`, after every merge to `main` and once an hour) applies each merged rows file under `.github/bureau/machine-steps/` whose card carries no receipt yet: it runs the rows' commands and posts the receipt on the card (DRE-9722). Off, it prints `would run:` lines and the `shadow-run:` line, and posts nothing. No model is in the run. The first switch with an `arm` block: the sweep turns it on after five clean shadow runs ([The arm](#the-arm)). |
 
 `OPERATOR_AGENT_LIVE`'s companion, `OPERATOR_AGENT_LIVE_OFF_UNTIL`, is not set, so the sweep reads `OPERATOR_AGENT_LIVE is off — no reason given` and raises nothing. It once named DRE-8747 (DRE-8830 set it), and DRE-8748, the card that was to turn the switch on and delete the companion, was canceled on 2026-11-30. Leave it unset (DRE-9417): a companion naming only `Done` or `Canceled` cards reads as cleared, and the sweep would ask for the switch to be turned on, which changes nothing now the run has no schedule.
 
@@ -198,8 +199,8 @@ and a switch opts in with an `arm` block on its row in `config/switches.json`:
 workflow file names. The catalog is refused when either is wrong, and when the
 `arm` is on a switch that `config/operator-do.json`'s `never` list names
 (`OPERATOR_AGENT_LIVE`, `OPERATOR_AGENT_DO_LIVE`): no machine turns those on.
-No switch carries an `arm` block yet; the applying workflow's card adds the
-first.
+`MACHINE_STEPS_LIVE` carries the first, the block above, added with the
+Machine Steps run (DRE-9722).
 
 ### The shadow line
 

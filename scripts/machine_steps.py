@@ -102,14 +102,18 @@ such a file is never pending again. It writes
     {"files": [{"path", "card", "added_at"}, ...],
      "closes": [{"path", "card", "rule", "pull_request"}, ...],
      "claimed": [{"path", "card"}, ...],
-     "repos": [<owner/name>, ...], "repo_names": "<name>,<name>"}
+     "repos": [<owner/name>, ...], "repo_names": "<name>,<name>",
+     "kind_repo_names": {<kind>: "<name>,<name>", ...}}
 
 where `repos` is the union of `operator_do_ops.plan_repos` over the files
 and the repository of each owed close's pull request, and `repo_names` the
 same names without the owner, comma-joined — what `create-github-app-token`'s
-`repositories:` takes. A read that fails exits 1 and writes nothing.
+`repositories:` takes. `kind_repo_names` holds the same for each kind among
+the pending files alone, so the workflow mints each App-token kind's token
+for its own repositories and nothing wider (DRE-9722). A read that fails
+exits 1 and writes nothing.
 
-## apply --pending F [--dry-run]
+## apply --pending F [--dry-run] [--budget-minutes N]
 
 Reads the grants once, `operator_do.grants(repos)`, printing one
 `machine-step: grant <owner/name> — actions=<l> actions_variables=<l>
@@ -136,7 +140,15 @@ again and decides one of four outcomes:
   history showed no move into Done by <T>; nothing ran, and the step is
   still owed: a new rows file in a new pull request runs it`. Or
   `operator_do_ops.unmet(operator_do_ops.needs(plan), grants)` is not empty,
-  a hold `HISTORY_WAIT` never ends.
+  a hold `HISTORY_WAIT` never ends. A live run holds two more, before any
+  claim, so it never claims what it cannot finish: `no <name> in reach`
+  when the kind's token (`KIND_TOKENS`) is not set, and `its <n>
+  command(s) could take <m> minutes, past this run's budget; the next run
+  applies it` when `--budget-minutes` is given and the plan's worst case,
+  `worst_seconds(<n>)` — each command up to `operator_do.COMMAND_SECONDS`
+  and `POST_SECONDS` for its posts — would end past the run's start plus
+  the budget. The workflow's job timeout sits above the budget, so GitHub
+  never stops the job in the middle of a claimed plan.
 * **checked** — `operator_do_ops.check(plan, text, repo_map, card_repo,
   row=True)` over the card's title, description and `repo:` label. A refused
   plan's receipt lists its refusals and nothing runs; a passing one first
@@ -177,8 +189,8 @@ Nothing runs and nothing is posted. A checked file prints `machine-step:
 `would` before the verb. The run ends with one line, `shadow-run:
 MACHINE_STEPS_LIVE clean would-write=<n> refused=<r> skipped=<s> held=<h>`,
 or `shadow-run: MACHINE_STEPS_LIVE refused — <reason>` only when the run
-itself failed: the rows directory fails `check` at HEAD, or the pending,
-grant or card read failed.
+itself failed: the rows directory fails `check` at HEAD, the pending,
+grant or card read failed, or a claim stands with no receipt (below).
 
 ## The claim
 
@@ -197,21 +209,37 @@ is what keeps a step from running twice when the run stops between the two:
   posts the receipt on the pipeline's key, or writes a new rows file in a new
   pull request for what is still owed.
 
+Such a file is **stranded**, and every run that finds one stays red until a
+person settles it (DRE-9722, vendor-boundaries Q5): `apply` reads `pending`'s
+`claimed` list, and any file it finds claimed itself, prints the `claimed, no
+receipt` line for each, applies every other file as usual, and then exits 1
+with `machine-step: run failed — <n> file(s) claimed with no receipt:
+<path>, …; <STRANDED>` (a dry run ends `shadow-run: <switch> refused — …`
+instead, so it is never counted clean). A retry of that run finds the same
+claim and is red again, so the medic's retry never clears the alarm it was
+woken by.
+
 A claim counts only when this key's user wrote it, as a receipt does
 (operator_agent_apply's `claim` before `do_post` is the same shape).
 
 Every line this script prints opens `machine-step:` (or `shadow-run:`), and
-no credential value reaches a line or a receipt. `apply` holds `GH_TOKEN`,
-`GH_DISPATCH_TOKEN`, `LINEAR_API_KEY`, the App JWT pair for the grant read,
-and the console door's variables for `console_outcome.record`; each command
-still gets only its kind's credential (`operator_do.command_env`).
+no credential value reaches a line or a receipt. `apply` holds `GH_TOKEN`
+(the read-only token: the `script` kind's, and the closes' `gh pr view`),
+`GH_TOKEN_VARIABLE` and `GH_TOKEN_BOT_PR` (each its kind's write token, set
+only in a live run), `GH_DISPATCH_TOKEN`, `LINEAR_API_KEY`, the App JWT pair
+for the grant read, and the console door's variables for
+`console_outcome.record`. While a plan runs, `GH_TOKEN` is its kind's own
+token (`KIND_TOKENS`), so `operator_do.command_env` hands each command the
+token minted with its kind's subset of config/operator-do.json, never a
+wider one.
 
 ## CLI
 
     machine_steps.py check [--root DIR]                    exit 1: a bad rows file
     machine_steps.py pending --out F [--root DIR]          exit 1: a read failed
-    machine_steps.py apply --pending F [--dry-run] [--root DIR]
-                                                           exit 1: the run failed
+    machine_steps.py apply --pending F [--dry-run] [--budget-minutes N] [--root DIR]
+                                                           exit 1: the run failed, or a
+                                                           claim stands with no receipt
 """
 
 from __future__ import annotations
@@ -256,8 +284,22 @@ DONE = "Done"
 CLOSED_LANES = ("Canceled", "Duplicate")
 #: The grant line's keys, in order.
 GRANT_KEYS = ("actions", "actions_variables", "contents", "pull_requests")
+#: The token each App-token kind's commands are handed as `GH_TOKEN`, by the
+#: env name the workflow gives it (DRE-9722): one mint per kind, each with
+#: the permission subset config/operator-do.json's `mint` names for it.
+#: `GH_TOKEN` itself is the read-only token, the `script` kind's and the
+#: closes' `gh pr view`.
+KIND_TOKENS = {"variable": "GH_TOKEN_VARIABLE", "bot-pr": "GH_TOKEN_BOT_PR",
+               "script": "GH_TOKEN"}
 #: The variables whose values never reach a line or a receipt.
-SECRETS = tuple(operator_decide.SECRET_ENV) + ("BUREAU_APP_PRIVATE_KEY",)
+SECRETS = tuple(operator_decide.SECRET_ENV) + tuple(
+    name for name in dict.fromkeys(KIND_TOKENS.values())
+    if name not in operator_decide.SECRET_ENV) + ("BUREAU_APP_PRIVATE_KEY",)
+#: What a run that found a claim standing with no receipt says of it, last.
+STRANDED = ("a person reads the run that claimed it and posts the receipt on the "
+            "pipeline's key, or a new rows file in a new pull request runs what is still owed")
+#: Room after a plan's commands for its receipt, its close and the claim before them.
+POST_SECONDS = 300
 PLAN_KEYS = ("card", "kind", "step", "reason", "ops", "continues")
 SKIPPED = "skipped"
 REFUSED = "refused"
@@ -280,6 +322,43 @@ _TRAILER = f"{pipeline_act.TRAILER_MARK} {pipeline_act.TRAILER_TAG}:"
 
 class Unread(Exception):
     """A read the run decides on could not be made: the run stops."""
+
+
+class Stranded(Exception):
+    """A file's claim stands with no receipt: the run ran every other file
+    and fails."""
+
+
+def worst_seconds(ops: int) -> int:
+    """The longest a plan of `ops` commands may hold a live run: each command
+    up to `operator_do.COMMAND_SECONDS`, and `POST_SECONDS` for its posts."""
+    return ops * operator_do.COMMAND_SECONDS + POST_SECONDS
+
+
+class _kind_token:
+    """While a plan runs, `GH_TOKEN` is its kind's own token, or absent when
+    that is not in reach; the read token is back afterwards. A kind outside
+    `KIND_TOKENS` holds no App token and is left as it is."""
+
+    def __init__(self, kind: str):
+        self.name = KIND_TOKENS.get(kind)
+
+    def __enter__(self):
+        self.saved = os.environ.get("GH_TOKEN")
+        if self.name is not None and self.name != "GH_TOKEN":
+            value = os.environ.get(self.name)
+            if value:
+                os.environ["GH_TOKEN"] = value
+            else:
+                os.environ.pop("GH_TOKEN", None)
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            os.environ.pop("GH_TOKEN", None)
+        else:
+            os.environ["GH_TOKEN"] = self.saved
+        return False
 
 
 def _now() -> datetime:
@@ -683,22 +762,30 @@ def survey(root: str, start: datetime) -> dict:
         owed = _owed_close(thread, plan["card"], path)
         if owed is not None:
             closes.append(owed)
-    repos = []
+    repos, by_kind = [], {}
     for f in files:
+        plan = plans[f["path"]]
         try:
-            repos += operator_do_ops.plan_repos(plans[f["path"]])
+            found = operator_do_ops.plan_repos(plan)
         except ValueError as exc:
             raise Unread(f"{f['path']}: {exc}") from exc
+        repos += found
+        by_kind.setdefault(plan["kind"], [])
+        by_kind[plan["kind"]] += found
     for close in closes:
         found = _PULL.match(close["pull_request"] or "")
         if found:
             repos.append(found.group("repo"))
     repos = list(dict.fromkeys(repos))
     org = operator_do_ops.load()["org"]
-    names = [repo[len(org):] if repo.startswith(org) else repo.split("/", 1)[-1]
-             for repo in repos]
+
+    def names(found: list) -> str:
+        return ",".join(repo[len(org):] if repo.startswith(org) else repo.split("/", 1)[-1]
+                        for repo in dict.fromkeys(found))
+
     return {"files": files, "closes": closes, "claimed": claimed, "repos": repos,
-            "repo_names": ",".join(names)}
+            "repo_names": names(repos),
+            "kind_repo_names": {kind: names(found) for kind, found in by_kind.items()}}
 
 
 def pending(root: str | None, out: str) -> int:
@@ -737,8 +824,13 @@ def _post(card: str, body: str) -> str:
 class Run:
     """One `apply` over a pending file."""
 
-    def __init__(self, root: str, dry_run: bool, start: datetime):
+    def __init__(self, root: str, dry_run: bool, start: datetime,
+                 budget: timedelta | None = None):
         self.root, self.dry_run, self.start = root, dry_run, start
+        #: When a live file's worst case must end by; None is no budget.
+        self.deadline = start + budget if budget is not None else None
+        #: `(card, path)` of every file found claimed with no receipt.
+        self.stranded: list = []
         self.plans: dict = {}
         self.grants: dict = {}
         self.sha = ""
@@ -885,6 +977,10 @@ class Run:
         self.post(card, f"{self.head(path)}\n{SKIPPED} — {line}")
         _say(card, f"skipped — {path}: {said}")
 
+    def strand(self, card: str, path: str) -> None:
+        self.stranded.append((card, path))
+        _say(card, f"claimed, no receipt — {path}: {CLAIM_LEFT}")
+
     def hold(self, card: str, path: str, why: str) -> None:
         self.held += 1
         _say(card, f"{'would be held' if self.dry_run else 'held'} — {path}: {why}")
@@ -912,7 +1008,7 @@ class Run:
             _say(card, f"already applied — {path}")
             return
         if thread.claimed(path):
-            _say(card, f"claimed, no receipt — {path}: {CLAIM_LEFT}")
+            self.strand(card, path)
             return
         node = thread.node
         lane = operator_agent._lane(node)
@@ -947,10 +1043,25 @@ class Run:
             transcript = operator_do.run(card, plan, dry_run=True, tag=TAG)
             self.would_write += sum(1 for c in transcript.get("commands") or [] if c.get("writes"))
             return
+        # Nothing is claimed that this run cannot finish: a kind whose token
+        # is not in reach, or a plan whose worst case would outlast the run,
+        # is held and stays pending for the next run.
+        token = KIND_TOKENS.get(plan["kind"])
+        if token is not None and not os.environ.get(token):
+            self.hold(card, path, f"no {token} in reach")
+            return
+        if self.deadline is not None:
+            worst = worst_seconds(len(plan["ops"]))
+            if _now() + timedelta(seconds=worst) > self.deadline:
+                self.hold(card, path, f"its {len(plan['ops'])} command(s) could take "
+                                      f"{-(-worst // 60)} minutes, past this run's budget; "
+                                      "the next run applies it")
+                return
         # The claim stands before the first command, so a run that dies, or
         # whose receipt Linear does not take, never runs this file again.
         self.post(card, f"{self.head(path)}{CLAIMED}\nstep: {_flat(plan['step'])}\n{CLAIM_LINE}")
-        transcript = operator_do.run(card, plan, tag=TAG)
+        with _kind_token(plan["kind"]):
+            transcript = operator_do.run(card, plan, tag=TAG)
         ending = self.ending(card, path, plan, transcript, thread)
         composed = operator_decide.do_receipt_text(self.decision(card, node, plan), transcript,
                                                    ending, _now())
@@ -973,8 +1084,9 @@ class Run:
             with open(pending_path, encoding="utf-8") as fh:
                 said = json.load(fh)
             files, closes, repos = said["files"], said["closes"], said["repos"]
-            if not all(isinstance(v, list) for v in (files, closes, repos)):
-                raise ValueError("files, closes and repos must be lists")
+            claimed = said.get("claimed") or []
+            if not all(isinstance(v, list) for v in (files, closes, repos, claimed)):
+                raise ValueError("files, closes, claimed and repos must be lists")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise Unread(f"the pending file {pending_path} does not read "
                          f"({exc.__class__.__name__})") from exc
@@ -995,8 +1107,17 @@ class Run:
             self.me = _viewer()
         for close in closes:
             self.retry_close(close)
+        for entry in claimed:
+            if isinstance(entry, dict):
+                self.strand(str(entry.get("card")), str(entry.get("path")))
         for entry in files:
             self.one_file(entry)
+        if self.stranded:
+            # A claim with no receipt is never run again, so the run stays
+            # red while one stands: a retry cannot clear the alarm
+            # (vendor-boundaries Q5, DRE-9722).
+            raise Stranded(f"{len(self.stranded)} file(s) claimed with no receipt: "
+                           f"{', '.join(path for _card, path in self.stranded)}; {STRANDED}")
         if self.dry_run:
             print(f"{SHADOW} {load_config()['switch']} clean would-write={self.would_write} "
                   f"refused={self.refused} skipped={self.skipped} held={self.held}", flush=True)
@@ -1006,10 +1127,18 @@ class Run:
         return EXIT_OK
 
 
-def apply(pending_path: str, root: str | None = None, dry_run: bool = False) -> int:
-    run = Run(root or os.getcwd(), dry_run, _now())
+def apply(pending_path: str, root: str | None = None, dry_run: bool = False,
+          budget_minutes: int | None = None) -> int:
+    budget = timedelta(minutes=budget_minutes) if budget_minutes is not None else None
+    run = Run(root or os.getcwd(), dry_run, _now(), budget)
     try:
         return run.go(pending_path)
+    except Stranded as exc:
+        if dry_run:
+            print(_scrub(f"{SHADOW} {load_config()['switch']} refused — {_flat(exc)}"), flush=True)
+        else:
+            print(_scrub(f"{TAG} run failed — {_flat(exc)}"), flush=True)
+        return EXIT_FAILED
     except Unread as exc:
         if dry_run:
             print(_scrub(f"{SHADOW} {load_config()['switch']} refused — {_flat(exc)}"), flush=True)
@@ -1039,7 +1168,8 @@ def _cmd_pending(args) -> int:
 
 
 def _cmd_apply(args) -> int:
-    return apply(args.pending, args.root, dry_run=args.dry_run)
+    return apply(args.pending, args.root, dry_run=args.dry_run,
+                 budget_minutes=args.budget_minutes)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1059,6 +1189,9 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("apply", help="apply the pending rows files and post their receipts")
     a.add_argument("--pending", required=True)
     a.add_argument("--dry-run", action="store_true")
+    a.add_argument("--budget-minutes", type=int, default=None,
+                   help="a live file starts only when its worst case ends within this many "
+                        "minutes of the run's start (default: no budget)")
     a.add_argument("--root", default=None,
                    help="the caller's full-history checkout (default: the working directory)")
     a.set_defaults(fn=_cmd_apply)

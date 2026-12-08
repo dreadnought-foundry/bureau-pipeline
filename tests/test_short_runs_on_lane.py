@@ -25,7 +25,7 @@ it is a SLEEP, and it can hold a slot for seventy minutes doing nothing at all.
 
 The lane this file pins:
 
-* Every SHORT job of the five reusables below reads
+* Every SHORT job of the six reusables below reads
   `BUREAU_SHORT_RUNS_ON || BUREAU_RUNS_ON || '["ubuntu-latest"]'`. That is
   the long expression with ONE variable in front of it, so a repo that has not
   set the new variable renders byte-identically to what it rendered before —
@@ -40,7 +40,7 @@ The lane this file pins:
   `release` assumes the caller's OIDC role and cuts the release, sixty minutes
   of it, and is pinned BY NAME to the long chain the same way (DRE-4606).
 
-The scope is exactly these five files, and inside them every job is named:
+The scope is exactly these six files, and inside them every job is named:
 short ones in `SHORT_JOBS`, long ones in `LONG_JOBS`. A job added to any of
 them without a runner decision fails here rather than inheriting one, and
 widening the lane to another file is a card, not a tidy-up.
@@ -72,7 +72,7 @@ from test_runs_on_switchable import (  # noqa: E402
 
 SHORT_VAR = "BUREAU_SHORT_RUNS_ON"
 
-# Every short job of the five files, named. DRE-3887's criterion was "a test
+# Every short job of the six files, named. DRE-3887's criterion was "a test
 # pins that list"; DRE-4276 adds the two sweeps to it and DRE-4606 the release
 # train's two decision jobs. The medic's eleven script jobs — the classifier,
 # the one retry, and the nine that write a note or a receipt and end (DRE-6467
@@ -104,6 +104,9 @@ SHORT_JOBS = {
         "environment_hold",
     },
     "release-train.yml": {"wait", "plan"},
+    # DRE-9722: the Machine Steps run's one job, `machine_steps.py` and
+    # nothing else, no model, the `close` job of operator-agent.yml's lane.
+    "machine-steps.yml": {"apply"},
 }
 
 # The whole-file long Claude jobs the DRE-3887 card named — none of them may
@@ -196,11 +199,12 @@ def test_the_trains_release_job_stays_in_the_long_lane() -> None:
     )
 
 
-def test_the_short_lane_is_exactly_five_files() -> None:
+def test_the_short_lane_is_exactly_six_files() -> None:
     """The scope the CEO signed on 2026-09-14 (merge-gate and linear-sync), the
-    two sweeps DRE-4276 added on 2026-09-18, and the release train DRE-4606
-    added on 2026-09-22 — and nothing else. Widening the lane again is a
-    decision, not a refactor."""
+    two sweeps DRE-4276 added on 2026-09-18, the release train DRE-4606
+    added on 2026-09-22, and the Machine Steps run DRE-9722 added, whose card
+    names the `close` job's lane — and nothing else. Widening the lane again
+    is a decision, not a refactor."""
     assert SHORT_LANE == set(SHORT_JOBS)
     assert SHORT_LANE == {
         "merge-gate.yml",
@@ -208,6 +212,7 @@ def test_the_short_lane_is_exactly_five_files() -> None:
         "reconcile.yml",
         "medic.yml",
         "release-train.yml",
+        "machine-steps.yml",
     }
     # Among the reusables only: this repo's own workflows read the same
     # chains from its own variables (DRE-5948), pinned in
