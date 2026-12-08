@@ -29,11 +29,13 @@ name a card write it there, two behind one tag word, which is read past:
 An entry that names no card that way — the idle board's — raises nothing and
 is counted on one line.
 
-A declared sandbox's stall never reaches the ledger (DRE-9922): on a repo
-whose declaration in agent-bureau carries a `sandbox` block, the sweep says
-its `promotion-stalled` and idle-board entries with `sandbox: ` in front and
-files neither. So the first pass under that rule resolves the sandbox's open
-standing-defect alerts here, as for any card that left the ledger.
+A declared sandbox's card stall never reaches the ledger (DRE-9922): on a
+repo whose declaration in agent-bureau carries a `sandbox` block, the sweep
+says a Queued card's `promotion-stalled` entry and the idle-board entry with
+`sandbox: ` in front and files neither. So the first pass under that rule
+resolves the sandbox's open card alerts here, as for any card that left the
+ledger. A Planning epic's entry — its plan run dead or absent — is filed on
+a sandbox as anywhere, and raises its alert here.
 
 ## The alert
 

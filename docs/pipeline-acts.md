@@ -757,8 +757,12 @@ adds an `idle board — WIP 0/<cap>: …` ledger entry once the oldest dated
 receipt is `IDLE_BOARD_MINUTES` (60) old. An undated record counts toward the
 line and never toward the red.
 
-A declared sandbox is the one exception to the red (DRE-9922). Before filing
-either ledger entry, the full sweep reads its own repository's declaration in
+A declared sandbox is the one exception to the red (DRE-9922), and it covers
+two entries only: a Queued card's own `promotion-stalled <card>: …` and the
+idle board. A Planning epic's `promotion-stalled <epic>: …` is never excepted
+— its plan run is dead or absent, a breakage on any board — so it reds a
+sandbox's sweep and raises its alert as above. Before filing either of the
+two, the full sweep reads its own repository's declaration in
 agent-bureau (`config/onboarding/<name>.json`, through
 `proof_stage.declared`, as `GH_SIBLING_READ_TOKEN`), once a pass at most. When
 it carries a `sandbox` block, each entry prints once more opening `sandbox: `

@@ -1131,7 +1131,9 @@ def sandbox_of() -> str:
 
 
 def _file_stall(entry: str) -> None:
-    """File a `promotion-stalled` or idle-board entry (DRE-9922).
+    """File a Queued card's `promotion-stalled` or the idle-board entry
+    (DRE-9922). A Planning epic's stall is never filed here: its plan run is
+    dead or absent, a breakage on any board, so it stays on the ledger.
 
     On a declared sandbox — demo cards proofs press on — the entry is said
     once more, opening `sandbox: `, and left off `_stale_defects`: it neither
@@ -9284,7 +9286,11 @@ def clock_planning_epics(candidates: list[dict], now: str) -> None:
             promotion_stall.epic_once_key(record),
             pipeline_act.receipt("promotion-stalled", promotion_stall.epic_notice(record, now)),
         )
-        _file_stall(promotion_stall.epic_ledger_line(record, age))
+        # A dead plan run is a breakage on any board, a declared sandbox's too
+        # (DRE-9922): never `_file_stall`, so it reds the run and raises.
+        entry = promotion_stall.epic_ledger_line(record, age)
+        _stale_defects.append(entry)
+        print(f"ERROR: {entry}", file=sys.stderr)
 
 
 def promote_ready(
