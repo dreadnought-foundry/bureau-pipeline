@@ -6171,6 +6171,7 @@ def _drafts_to_post(lops, proposal: dict) -> list[dict]:
         except bureau_read.ReadUnknown as held:
             print(f"read-door: {row['identifier']} unknown ({held.reason}) — read from "
                   "Linear: the draft read has no phase to skip", file=sys.stderr)
+            bureau_read.note_fallback("cards", held.reason)
             found = door_reads.linear_cards([row["identifier"]], comments=1, lops=lops)
         issue = found[0] if found else {}
         standing = standing_draft(lops.comment_records(row["identifier"]),

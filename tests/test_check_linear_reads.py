@@ -14,7 +14,11 @@ tests pin, in order:
   * the last sort, of the 58 `move` rows left at `76c935e` (DRE-9551): 24
     moving onto the read door's children and lane-history reads under a named
     reader card, each held only while its row stands, and the rest kept by
-    name — the read door's seven Linear copies until DRE-9179;
+    name — the read door's seven Linear copies until DRE-9828 removes the
+    fallback;
+  * the rows kept by name after both sorts, each a table of its own: the
+    planning census's two (DRE-9688) and the sweep's four named reads
+    (DRE-9915), each pending until a later card lands its function;
   * each transport the scanner recognizes, on throwaway `scripts/` trees — and
     the shapes that are not sites (a mutation, a request to another host,
     `linear_ops`'s own plumbing, a new caller of a listed site);
@@ -259,9 +263,11 @@ WAITING_OPENING = "Waits for the console to serve "
 DOOR_KEPT_SENTENCE = ("Kept on Linear by name: the console does not serve {what}, which "
                       "DRE-9258 does not add.")
 COPY_SENTENCE = (
-    "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `{read}` "
-    "read, which a reader moved onto the door reads when the door cannot answer, and its "
-    "run names that in a read-fallback: line. DRE-9179 removes it with the fallback.")
+    "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `{read}` "
+    "read. A reader moved onto the door reads it when the door cannot answer, and its run "
+    "names that in a read-fallback: line. A reader may also read it on purpose, where it "
+    "needs Linear's own answer, and names no fallback. DRE-9828 removes the fallback, and "
+    "names each read made on purpose before the copy goes.")
 SHADOW_ROW = "shadow_replay.linear_critic_comments"
 SHADOW_SENTENCE = (
     "Kept on Linear by name: it asks for every comment holding a model id on the cards "
@@ -382,8 +388,9 @@ UNSERVED_HERE = ("planner_allowance.held_line", "reconcile._recent_urgent_moves"
                  "epic_cap._paged")
 
 #: The seven rows of the read door's Linear copy, each kept by name until
-#: DRE-9179 removes the fallback: the five `door_reads` holds and the two
-#: DRE-9553 adds, pending until their functions land.
+#: DRE-9828 removes the fallback and names each read made on purpose, such as
+#: the four children commands' `--fresh` read: the five `door_reads` holds and
+#: the two DRE-9553 adds, pending until their functions land.
 COPY_ROWS = {
     "door_reads.linear_board": "board",
     "door_reads.linear_cards": "cards",
@@ -416,6 +423,51 @@ CENSUS_KEPT = {
         "run and by hand."),
 }
 
+#: The four named direct reads the sweep and the merge follow-up need, kept
+#: on Linear by name on DRE-9915 ahead of the code that makes them: each
+#: pending until one of the two reader cards cut from DRE-9825 lands the
+#: function its row names. Each row's cause, the door's UNKNOWN reason that
+#: sends its read to Linear, and each reason, word for word. None of the four
+#: functions carries a docstring reason, so each row opens with the sort's
+#: kept opening.
+SWEEP_CARD = "DRE-9915"
+SWEEP_CAUSES = {
+    "proof_overdue._linear_named_lanes": "not-found",
+    "reconcile._epic_lane_moves": "history-unproved",
+    "reconcile._busy_threads": "thread-incomplete",
+    "reconcile._pull_request_card": "pull-request",
+}
+SWEEP_KEPT = {
+    "proof_overdue._linear_named_lanes": (
+        "Kept on Linear by name: the read door answers `not-found` for a card of another "
+        "repository, because it answers a card only at this repo's scope. In Reconcile run "
+        "47926682788 on 2026-12-07, proof card DRE-8357's states read named four cards and "
+        "the door answered three of them not-found (DRE-8336 is portico's). A hold or a row "
+        "needs Linear's own lane for those cards, so they are read by name, and only the "
+        "cards the door answered not-found are read here."),
+    "reconcile._epic_lane_moves": (
+        "Kept on Linear by name: the read door answers `history-unproved` for these epics' "
+        "lane moves, because the console's store has never proved their lane history whole "
+        "(DRE-9768's alarm shows the console's standing proof refusing every card it tried "
+        "on 2026-12-06 and 2026-12-07). The store proves a card's history all at once or "
+        "not at all, so asking for fewer moves would not help. This is the console's to "
+        "fix."),
+    "reconcile._busy_threads": (
+        "Kept on Linear by name: the read door answers `thread-incomplete` for the sweep's "
+        "look-ahead read of busy threads (`_door_busy_threads`, the `comments=\"all\"` "
+        "read), which needs whole threads. The door serves a thread whole only after the "
+        "console has marked it so, and some threads the console can never mark, by its own "
+        "design. A smaller window would not serve the readers in a sweep pass. This is the "
+        "console's to fix."),
+    "reconcile._pull_request_card": (
+        "Kept on Linear by name: the read door answers `pull-request` for a conflicted pull "
+        "request's card. `reconcile.py --conflicts-only` runs in "
+        "`.github/workflows/linear-sync.yml`'s `conflict-sweep` job on the merged pull "
+        "request's own `pull_request` event, and on that event the door serves only the "
+        "card the head branch names (`bureau_read`'s `CARD_BRANCH`), so every other "
+        "conflicted pull request's card falls back. The job has to stay on that event."),
+}
+
 #: Every row DRE-9551 names with its own identifier: 28 + 1 + 7.
 LAST_SORT_KEPT = frozenset({*DOOR_KEPT, SHADOW_ROW, *COPY_ROWS})
 #: The 53 rows DRE-9306 left waiting, which DRE-9551 sorted.
@@ -425,10 +477,12 @@ WAITING = frozenset({*DOOR_MOVING, *DOOR_KEPT, SHADOW_ROW})
 #: pending) until a later card lands its read: `_comment_look` reads through
 #: `_fetch_thread` today (DRE-9310), DRE-9308 named the sweep's two kept
 #: reads, DRE-9297's second card wrote the door's first five Linear copies,
-#: DRE-9553 writes its last two, and DRE-9681 lands the planning census's two
-#: reads (DRE-9688). Each is asserted pending only while the scan finds no
-#: site of its name.
-PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS, *CENSUS_KEPT)
+#: DRE-9553 writes its last two, DRE-9681 lands the planning census's two
+#: reads (DRE-9688), and the two reader cards cut from DRE-9825 land the
+#: sweep's four (DRE-9915). Each is asserted pending only while the scan finds
+#: no site of its name, so no reader card edits this file.
+PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS, *CENSUS_KEPT,
+                *SWEEP_KEPT)
 #: The sentence `_comment_look`'s reason carries while it is pending, and the
 #: one DRE-9310 writes in its place when the look sends its own read.
 LOOK_PENDING_SENTENCE = (
@@ -707,35 +761,43 @@ def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
 
 def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
     sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
-    # The census's two rows came after both sorts, a table of their own.
-    assert set(CENSUS_KEPT) <= set(rows)
-    assert not set(CENSUS_KEPT) & (sorted_rows | KEPT_BEFORE_THE_SORT)
-    assert set(rows) - sorted_rows - set(CENSUS_KEPT) == KEPT_BEFORE_THE_SORT
+    # The census's two rows and the sweep's four came after both sorts, each
+    # a table of its own.
+    for table in (CENSUS_KEPT, SWEEP_KEPT):
+        assert set(table) <= set(rows)
+        assert not set(table) & (sorted_rows | KEPT_BEFORE_THE_SORT)
+    assert not set(CENSUS_KEPT) & set(SWEEP_KEPT)
+    assert (set(rows) - sorted_rows - set(CENSUS_KEPT) - set(SWEEP_KEPT)
+            == KEPT_BEFORE_THE_SORT)
     assert len(KEPT_BEFORE_THE_SORT) == 11
     for caller in KEPT_BEFORE_THE_SORT:
         assert rows[caller]["class"] == "kept", caller
         assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
 
 
-def test_the_ledger_holds_114_rows_24_moving_and_90_kept_until_a_reader_removes_one(rows):
+def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_one(rows):
     # The 112 rows at `76c935e` and the two new copy rows, less the two kept
     # rows DRE-9730 removed with their functions; each reader card of DRE-9299
     # removes the moving rows it moves, and no other row. The census's two
-    # kept rows (DRE-9688) are counted on top, a table of their own.
-    assert len(set(rows) | set(DOOR_MOVING)) == 112 + len(CENSUS_KEPT)
+    # kept rows (DRE-9688) and the sweep's four (DRE-9915) are counted on top,
+    # each a table of its own.
+    assert len(SWEEP_KEPT) == 4
+    assert len(set(rows) | set(DOOR_MOVING)) == 112 + len(CENSUS_KEPT) + len(SWEEP_KEPT)
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
     assert moving == (set(DOOR_MOVING) - set(READER_KEPT)) & set(rows)
     kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
-    assert len(kept) == 88 + len(READER_KEPT) + len(CENSUS_KEPT)
+    assert len(kept) == 88 + len(READER_KEPT) + len(CENSUS_KEPT) + len(SWEEP_KEPT)
     assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
     assert {c for c in kept if rows[c]["card"] == CENSUS_CARD} == set(CENSUS_KEPT)
+    assert {c for c in kept if rows[c]["card"] == SWEEP_CARD} == set(SWEEP_KEPT)
     # The 54 kept at `76c935e` less DRE-9730's two, which the last sort leaves
-    # as they were, the moving rows a reader card kept by name, and the
-    # census's two.
+    # as they were, the moving rows a reader card kept by name, the census's
+    # two and the sweep's four.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
-                                     *READER_KEPT, *CENSUS_KEPT}
-    assert len(kept - LAST_SORT_KEPT) == 52 + len(READER_KEPT) + len(CENSUS_KEPT)
+                                     *READER_KEPT, *CENSUS_KEPT, *SWEEP_KEPT}
+    assert len(kept - LAST_SORT_KEPT) == (
+        52 + len(READER_KEPT) + len(CENSUS_KEPT) + len(SWEEP_KEPT))
 
 
 def test_every_kept_row_of_the_sort_names_this_card_and_opens_kept_on_linear(rows):
@@ -800,14 +862,41 @@ def test_the_three_reads_the_door_does_not_serve_this_repo_are_kept_word_for_wor
         assert (rows[caller]["class"], rows[caller]["card"]) == ("kept", LAST_SORT_CARD)
 
 
-def test_the_door_copy_rows_are_kept_until_dre_9179_in_the_cards_words(rows):
+def test_the_door_copy_rows_are_kept_until_dre_9828_in_the_cards_words(rows):
+    # DRE-9915: the epic brings the fallbacks to zero and removes nothing, and
+    # some readers read a copy on purpose — DRE-9828 removes the fallback.
     for caller, read in COPY_ROWS.items():
         assert rows[caller] == {"caller": caller, "class": "kept", "card": LAST_SORT_CARD,
                                 "reason": COPY_SENTENCE.format(read=read)}, caller
     assert COPY_SENTENCE.format(read="cards") == (
-        "Kept on Linear by name until DRE-9179: the read door's Linear copy of its `cards` "
-        "read, which a reader moved onto the door reads when the door cannot answer, and its "
-        "run names that in a read-fallback: line. DRE-9179 removes it with the fallback.")
+        "Kept on Linear by name until DRE-9828: the read door's Linear copy of its `cards` "
+        "read. A reader moved onto the door reads it when the door cannot answer, and its "
+        "run names that in a read-fallback: line. A reader may also read it on purpose, "
+        "where it needs Linear's own answer, and names no fallback. DRE-9828 removes the "
+        "fallback, and names each read made on purpose before the copy goes.")
+    for caller, row in rows.items():
+        assert "DRE-9179" not in json.dumps(row), caller
+
+
+def test_the_sweeps_four_named_reads_are_kept_by_name_word_for_word(rows):
+    # DRE-9915 lands the rows alone; the two reader cards cut from DRE-9825
+    # then land the four functions they name and touch no row, so each reads
+    # pending until then.
+    assert set(SWEEP_KEPT) == set(SWEEP_CAUSES)
+    sites = clr.scan(ROOT)
+    for caller, reason in SWEEP_KEPT.items():
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": SWEEP_CARD,
+                                "reason": reason}, caller
+        assert reason.startswith(SORT_OPENINGS[1]), caller
+        assert f"`{SWEEP_CAUSES[caller]}`" in reason, caller
+        assert caller in PENDING_ROWS, caller
+        site = _site_or_pending(sites, caller)
+        if site:
+            # A function that lands carries no docstring reason of its own.
+            assert clr.stays_reason(ROOT, site) is None, caller
+    assert not any(row["class"] == "move" for row in _rows().values())
+    callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
+    assert callers == sorted(callers)
 
 
 def test_the_planning_censuss_two_reads_are_kept_by_name_word_for_word(rows):
@@ -852,6 +941,8 @@ def test_every_row_carries_the_class_and_card_it_was_sorted_or_kept_with(rows):
             assert (row["class"], row["card"]) == ("kept", VIEWER_CARD), caller
         elif caller in CENSUS_KEPT:
             assert (row["class"], row["card"]) == ("kept", CENSUS_CARD), caller
+        elif caller in SWEEP_KEPT:
+            assert (row["class"], row["card"]) == ("kept", SWEEP_CARD), caller
         else:
             expected = _sorted_row(caller)
             assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller
@@ -941,7 +1032,7 @@ def test_kept_fetch_reason_is_the_cards_words():
 
 #: The openings a row with no docstring reason may carry.
 SORT_OPENINGS = ("Moves onto the read door under ", "Kept on Linear by name: ",
-                 "Kept on Linear by name until DRE-9179: ")
+                 "Kept on Linear by name until DRE-9828: ")
 
 
 def test_every_reason_opens_with_its_docstring_reason_or_one_of_the_sorts(rows):

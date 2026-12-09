@@ -5,7 +5,8 @@ the door off: on 2026-11-01 the planner sent 2,718 Linear requests on its own
 bucket (DRE-8783). Now:
 
 * the `plan` job's job-level `env:` carries the door's four variables, set
-  exactly as `reconcile.yml` sets them, and `BUREAU_READ_CARD_MAX_AGE: 60`;
+  exactly as `reconcile.yml` sets them, and `BUREAU_READ_CARD_MAX_AGE: 120`
+  (60 until DRE-9824, an age the store's freshness does not meet);
   in `publish` only the `Plan artifact — announce` step does, because its
   `linear_ops.py comment` pre-read is the one Linear read that job makes;
 * `planning_classify.roll_up_parent` reads the card's parent off
@@ -103,7 +104,7 @@ def test_the_plan_job_carries_the_five_at_job_level():
     env = _jobs()["plan"]["env"]
     assert env["LINEAR_KEY_HOME"] == "planner-oauth"
     assert {k: env.get(k) for k in DOOR_VARS} == DOOR_VARS
-    assert str(env.get(MAX_AGE)) == "60"
+    assert str(env.get(MAX_AGE)) == "120"
 
 
 def test_only_the_announce_step_of_publish_carries_them():
@@ -112,7 +113,7 @@ def test_only_the_announce_step_of_publish_carries_them():
     assert "permissions" not in publish, "the caller's id-token: write must reach it"
     env = _announce().get("env") or {}
     assert {k: env.get(k) for k in DOOR_VARS} == DOOR_VARS
-    assert str(env.get(MAX_AGE)) == "60"
+    assert str(env.get(MAX_AGE)) == "120"
     for step in publish["steps"]:
         if step.get("name") == ANNOUNCE:
             continue
@@ -229,7 +230,7 @@ def test_the_announce_comment_sends_only_its_comment_create(linear, monkeypatch)
     assert linear.sent[0][1]["input"]["issueId"] == "uuid-DRE-7"
     (asked,) = door.asked("/cards")
     assert asked["query"]["ids"] == "DRE-7"
-    assert asked["headers"]["x-bureau-max-age"] == "60"
+    assert asked["headers"]["x-bureau-max-age"] == "120"
 
 
 # ── 2. the classifier's own reads ───────────────────────────────────────────

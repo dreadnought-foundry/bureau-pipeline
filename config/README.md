@@ -484,6 +484,11 @@ mints (see `models.yaml` below).
   It ships off: a later card of the epic sets the date, once the effort levels
   have settled, so the pass rate before and after the tags is read at one
   effort (agent-bureau's ADR `adr-prompting-opus-5-5-and-fable-5-2.md`, D5).
+  Every `model_fallback.py select … --card <DRE-N>` prints one stderr line
+  after its `effort-level:` line, `untrusted-tags: card=<DRE-N> state=<on|off>`
+  (DRE-9851), and `scripts/untrusted_tags_census.py count` reads those lines
+  into the build pass rate and cost per finished card for the 14 days before
+  `from` and the 14 days from it (`docs/untrusted-tags-census.md`).
 
 ---
 
@@ -1177,6 +1182,19 @@ The checks refuse a missing or extra key, an unpriced model, a `retired` or
 fewer than two arms, and dates that run backwards; a refused declaration
 sweeps nothing and says why in a `::warning::`. `scripts/planner_sweep.py`'s
 docstring says why an in-step fall on a level arm runs at the arm's level.
+
+### Whether the untrusted-text tags were on (DRE-9851, placed by DRE-9930)
+
+`select <agent> --card <DRE-N>` prints one more stderr line, always the LAST
+line `select` prints — after `effort-level:`, `effort-sweep:` and
+`planner-sweep:` when those print, and with or without `--effort-file`:
+`untrusted-tags: card=<DRE-N> state=<on|off>`. `state` is
+`untrusted_tags.active()` for the run (`config/untrusted-tags.json`, or
+`UNTRUSTED_TAGS_FORCE`), and `scripts/untrusted_tags_census.py` reads the
+line out of the job logs. No `--card` prints none. A switch `active()` refuses prints
+one `::warning::model_fallback: no untrusted-tags line — <error>` instead,
+and a checkout with no `scripts/untrusted_tags.py` prints neither. Stdout, the
+files `select` writes and its exit code never depend on the switch.
 
 **A model also needs a Claude Code new enough to run it.** On 2026-09-25 every
 run on Opus 5.5 died with `400 Claude Code 2.1.263 does not support this model;
