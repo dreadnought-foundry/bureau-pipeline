@@ -11490,13 +11490,24 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tupl
     initiatives = _shadow_read("initiatives", epic_initiative.read, ids + moving)
     found = {a.id: a for a in initiatives.values()
              if isinstance(a, epic_initiative.Initiative)}
-    on_record = _shadow_read("mandates", mandate.read, list(found))
+    # EVERY initiative's comments, not only the ones these epics reach:
+    # `epic_cap.split` is defined over every live mandate, and a dated one
+    # with no epic in motion still holds its slots, which a standing
+    # initiative may not borrow (`epic_cap.room_for`). Still one paged read;
+    # each comment names its initiative, so no other read is needed.
+    on_record = _shadow_read("mandates", mandate.read)
     ceo = _shadow_read("CEO ids", green_light_reply.ceo_user_ids)
     today = mandate.pt_day(datetime.now(UTC))
-    lives = {iid: mandate.live(init, on_record.get(iid) or [], ceo_ids=ceo, on=today)
-             for iid, init in found.items()}
-    mandates = {found[iid].name: m for iid, m in lives.items()
-                if isinstance(m, mandate.Mandate)}
+    names = {iid: ((comments[0].get("initiative") or {}).get("name") or "")
+             for iid, comments in on_record.items() if comments}
+    names.update({iid: init.name for iid, init in found.items()})
+    lives = {iid: mandate.live(name, on_record.get(iid) or [], ceo_ids=ceo, on=today)
+             for iid, name in names.items() if name}
+    mandates = {names[iid]: m for iid, m in lives.items()
+                if isinstance(m, mandate.Mandate) and iid not in found}
+    # An initiative these epics sit under wins its name over any namesake.
+    mandates.update({names[iid]: m for iid, m in lives.items()
+                     if isinstance(m, mandate.Mandate) and iid in found})
     # Every epic in motion under exactly one key: its initiative's name, or
     # None when it has none. One under a name `mandates` does not hold still
     # counts toward the fleet and holds no slot (`epic_cap.split`).
@@ -11505,10 +11516,16 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tupl
         answer = initiatives.get(ident)
         key = answer.name if isinstance(answer, epic_initiative.Initiative) else None
         by_initiative.setdefault(key, []).append(ident)
-    split = epic_cap.split(fleet["cap"], mandates, by_initiative)
 
+    # In the line's order, each epic decided on the board the ones before it
+    # leave: one that would start is put in motion under its initiative and
+    # the split re-derived, so the summary never counts more starts than
+    # the slots allow. The admission count is not advanced: a start adds
+    # neither a person-step nor an unproven epic (`admission.count`) — the
+    # epic's children are open cards on the board it was read from already.
     decisions = []
-    for card in green:
+    for card in epic_cap.queue_order(green):
+        split = epic_cap.split(fleet["cap"], mandates, by_initiative)
         ident = card["identifier"]
         node = threads[ident.upper()]
         initiative = initiatives.get(ident) or epic_initiative.NoInitiative("not read")
@@ -11524,7 +11541,12 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tupl
             initiative=initiative,
             mandate=the_mandate or mandate.NoMandate(mandate.NO_COMMENT),
             split=split, count=count, cap=admission_cap)
-        decisions.append((ident, auto_start.decide(inputs)))
+        decision = auto_start.decide(inputs)
+        if decision.answer == auto_start.START:
+            # A new dict, never the one the last split was handed.
+            by_initiative = {**by_initiative, initiative.name: [
+                *by_initiative.get(initiative.name, ()), ident]}
+        decisions.append((ident, decision))
     return decisions
 
 
