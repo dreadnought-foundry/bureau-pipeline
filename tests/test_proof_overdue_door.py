@@ -920,19 +920,19 @@ THERE = {"DRE-8336": "Done", "DRE-8338": "In Review"}
 class CardsDoor:
     """`bureau_read.cards`, faked as the door answered in that reading: a
     list naming any card it does not hold is `not-found`, and so is that card
-    asked alone; a list of cards it holds is served. Every ask is recorded."""
+    asked alone; a list of cards it holds is served. Every ask is recorded.
+    It is its own `__wrapped__`, as the client's read is the wrapped one, so
+    `door_reads._or_kept` asks it past the naming wrapper as it asks the
+    client's (DRE-9929)."""
 
     def __init__(self, held: dict):
         self.held = held
         self.asked: list[list] = []
-        #: Each ask's `not_found_named` (DRE-9929).
-        self.named: list[bool] = []
+        self.__wrapped__ = self
 
-    def __call__(self, ids, *, max_age, comments=50, relations=True, relations_max_age=None,
-                 not_found_named=True):
+    def __call__(self, ids, *, max_age, comments=50, relations=True, relations_max_age=None):
         ids = list(ids)
         self.asked.append(ids)
-        self.named.append(not_found_named)
         if any(i not in self.held for i in ids):
             raise bureau_read.ReadUnknown("not-found", "/cards: 404", status=404)
         return bureau_read.DoorRead(
@@ -977,10 +977,10 @@ def test_another_repos_cards_the_door_answers_not_found_are_read_by_name(
     this repo is served on its own ask, the two of another repo are
     `not-found` one by one — and those two, and only those, are read through
     `_linear_named_lanes`, with no `door_reads.linear_*` copy and no
-    `read-fallback:` line of the states read's own. The client still names
-    each `not-found` answer it raises, as the tests above pin with the door
-    on 127.0.0.1; this fake stands in for the client, so every line here is
-    the states read's."""
+    `read-fallback:` line: each `not-found` is asked through
+    `door_reads._or_kept`, past the client's naming wrapper, so none is
+    named (DRE-9929). The localhost case below drives the same reading
+    through the real client."""
     monkeypatch.setenv("BUREAU_READ", "on")
     door = CardsDoor(HERE)
     monkeypatch.setattr(bureau_read, "cards", door)
@@ -1002,8 +1002,6 @@ def test_another_repos_cards_the_door_answers_not_found_are_read_by_name(
     assert got == {**HERE, **THERE}
     # The list, then each card alone: the served card's lane is the door's.
     assert door.asked == [asked, ["DRE-8357"], ["DRE-8336"], ["DRE-8338"]]
-    # No ask here names its `not-found` as a fallback (DRE-9929).
-    assert door.named == [False] * 4
     assert named == [["DRE-8336", "DRE-8338"]]
     # One Linear request, naming the two cards and not the served one.
     assert linear.requests == [[8336, 8338]]
