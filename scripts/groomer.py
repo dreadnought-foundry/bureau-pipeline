@@ -730,13 +730,12 @@ BAND_LABELS = {BAND_URGENT: "Urgent", BAND_HIGH: "High"}
 # P5 in one repo is ONE unit, keyed `bugs:<repo>` with `<repo>` as `repo_of`
 # returns it, and a Bug card with no confirmed level waits off the Planning
 # list for the triage pass, which rates it within 15 minutes. The levels are
-# read from each Bug card's comment window, `BUG_WINDOW` comments deep — the
-# window `door_reads.cards` serves by default.
+# read from each Bug card's comment window, `linear_ops.COMMENT_WINDOW`
+# comments deep — the window `door_reads.cards` serves by default.
 BUG_UNIT_PREFIX = "bugs:"
 BUG_LEVEL_WAITING = "waiting for its bug level"
 #: What a held card's row says first: the CEO's Hold on an earlier proposal.
 HELD_BEFORE_WORDS = "held on an earlier proposal"
-BUG_WINDOW = 50
 
 # The epic states that put a card's work in flight for the order (DRE-6664,
 # the CEO's decision of 2026-10-10 on DRE-6643): inside a band, a unit serving
@@ -967,8 +966,8 @@ def read_bug_levels(cards: list[dict], *, lops=linear_ops) -> dict:
 
     The population read carries no comments, so the Bug cards are read once
     more, together, for their comment windows: `door_reads.cards` at the
-    board's own bound, `BUG_WINDOW` deep — off the read door, else
-    `door_reads.linear_cards` over `lops`. `viewer` is `lops.viewer_id()`, the
+    board's own bound, `linear_ops.COMMENT_WINDOW` deep — off the read
+    door, else `door_reads.linear_cards` over `lops`. `viewer` is `lops.viewer_id()`, the
     fleet user the groomer runs as, whose voice a receipt must be in. Nothing
     is read, and no viewer asked, when `cards` hold no Bug card.
 
@@ -992,7 +991,8 @@ def read_bug_levels(cards: list[dict], *, lops=linear_ops) -> dict:
     nodes, read = [], False
     try:
         nodes = door_reads.cards(ids, max_age=bureau_read.BOARD_MAX_AGE,
-                                 comments=BUG_WINDOW, lops=lops)
+                                 comments=linear_ops.COMMENT_WINDOW,
+                                 lops=lops)
         read = True
     except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
         bureau_read.note_skip("the groom's bug levels", held.reason)
