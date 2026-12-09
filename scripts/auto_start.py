@@ -126,6 +126,9 @@ class Inputs:
     comments: list  # `comment_records` rows, oldest first — never plain strings
     initiative: object  # `epic_initiative.Initiative` or `NoInitiative`
     mandate: object  # `mandate.Mandate` or `NoMandate`
+    #: `epic_cap.split` over the LIVE mandates, this initiative's among them:
+    #: a split built without it reads "has no live mandate" at condition 3,
+    #: one condition after condition 2 found it.
     split: epic_cap.Split
     count: admission.Count
     cap: int
@@ -162,6 +165,9 @@ def _when(node: dict) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+#: Not `linear_ops.comment_records`, which reads a card by its identifier: this
+#: one builds the same three-key record from nodes already read, because this
+#: module may not import the Linear client.
 def comment_records(nodes, me: str | None) -> list[dict]:
     """The epic's thread as the records condition 1 reads, oldest first.
 
@@ -220,8 +226,11 @@ def _counted(inputs: Inputs) -> list[Child]:
 
 
 def _repos(labels) -> list[str]:
-    return [str(label)[len(REPO_PREFIX):].strip() for label in labels or ()
-            if str(label).startswith(REPO_PREFIX)]
+    """The repos the `repo:` labels name, lowercased like the repo-map keys a
+    mandate's `repos` holds. The prefix is matched whatever its case: a
+    `Repo:` label read as no label would pass an outside repo."""
+    return [str(label)[len(REPO_PREFIX):].strip().lower() for label in labels or ()
+            if str(label).lower().startswith(REPO_PREFIX)]
 
 
 def _fits(inputs: Inputs, counted: list[Child]) -> Decision | None:
@@ -295,9 +304,9 @@ def decide(inputs: Inputs) -> Decision:
 
 def shadow_line(identifier: str, decision: Decision) -> str:
     """The one line the shadow and the replay print for a decision."""
+    if decision.answer not in ANSWERS:
+        raise ValueError(f"shadow_line: unknown answer {decision.answer!r}")
     if decision.answer == START:
         return f"{TAG} {identifier} would start — all five hold: {decision.reason}"
-    if decision.answer not in _WAIT:
-        raise ValueError(f"shadow_line: unknown answer {decision.answer!r}")
     return (f"{TAG} {identifier} {_WAIT[decision.answer]} — condition "
             f"{decision.condition} {decision.name}: {decision.reason}")
