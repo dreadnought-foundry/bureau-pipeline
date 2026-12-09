@@ -538,3 +538,63 @@ class CriticStillReadsTheFailingLogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BugFilersLaneTest(unittest.TestCase):
+    """DRE-9970: a bug that waits for work is filed into Intake, the
+    groomer's lane, so its confirmed level routes it. The red-main repair
+    card is not waiting — its own repair run is building the fix — and stays
+    in `In Progress`."""
+
+    FLAKY = "tests/test_heartbeat.py::test_a_stale_stamp_reads_as_stale"
+
+    class FlakyFake(FakeOps):
+        """`FakeOps` plus the earlier-cards read the fix card needs."""
+
+        def __init__(self, history, **kw):
+            super().__init__(**kw)
+            self.history = history
+
+        def repair_card_history(self, repo_slug, since):
+            return self.history
+
+    def _row(self, identifier, sha, state, filed):
+        body = repair_card.card_body(
+            workflow_name=WF_NAME, run_url=RUN_URL, head_sha=sha,
+            repo_slug=SLUG, attempt=1, failing_tests=[self.FLAKY])
+        return {"identifier": identifier, "description": body,
+                "state": state, "createdAt": filed}
+
+    def test_the_flaky_test_fix_card_is_filed_into_intake(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
+        earlier = self._row("DRE-6880", "1a2b3c4d5e6f" + "2" * 28,
+                            "Canceled", "2026-12-07T15:00:00.000Z")
+        this = self._row("DRE-6900", SHA, "In Progress",
+                         "2026-12-09T14:00:00.000Z")
+        ops = self.FlakyFake([earlier, this])
+        fix = repair_card._flaky_fix(this, "DRE-6900", SHA, [self.FLAKY], SLUG,
+                                     ops, now, ())
+        self.assertIsInstance(fix, repair_card.FlakyFix)
+        (made,) = ops.created
+        self.assertEqual("Intake", made["lane"])
+        self.assertEqual(repair_card.fix_card_title(SLUG, self.FLAKY),
+                         made["title"])
+        self.assertIn("Bug", made["labels"])
+
+    def test_the_red_main_repair_card_is_still_created_in_progress(self):
+        ops = FakeOps()
+        repair_card.open_card(
+            repo_slug=SLUG, workflow_name=WF_NAME, head_sha=SHA,
+            run_url=RUN_URL, attempt=1,
+            fallback_branch=red_main_repair.repair_branch(SHA, 1), ops=ops)
+        (made,) = ops.created
+        self.assertEqual("In Progress", made["lane"])
+        self.assertEqual(repair_card.LANE, made["lane"])
+
+    def test_no_card_is_filed_with_a_bug_level_label(self):
+        for labels in (repair_card.card_labels(SLUG),
+                       repair_card.fix_card_labels(SLUG)):
+            self.assertFalse([n for n in labels
+                              if n.lower().startswith("bug-level:")])

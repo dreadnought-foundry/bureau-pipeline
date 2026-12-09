@@ -1380,10 +1380,11 @@ class TheSecondTimeFilesAFixCardTest(unittest.TestCase):
         self.ops = second_time_ops()
         self.report, self.log = settle_at_now(self.ops)
 
-    def test_exactly_one_fix_card_in_the_create_lane(self):
+    def test_exactly_one_fix_card_in_intake(self):
         self.assertEqual(1, len(self.ops.created), self.log)
         made = self.ops.created[0]
-        self.assertEqual(linear_ops.CREATE_LANE, made["lane"])
+        # DRE-9970: a bug that waits for work is filed into Intake.
+        self.assertEqual("Intake", made["lane"])
         self.assertEqual("bureau-pipeline", made["repo_slug"])
         self.assertEqual({"repo:bureau-pipeline", "agent:engineer", "Bug"},
                          set(made["labels"]))
