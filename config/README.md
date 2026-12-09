@@ -328,6 +328,20 @@ mints (see `models.yaml` below).
   repository's CI runs it without that flag (`tests/test_notice_writers.py`).
   `report` reads each notice row as `repointed`, `still-files-cards` or
   `unread`, and always exits 0.
+- **`decided-for-you.json`** — the decisions the pipeline already makes for
+  the CEO, declared once as the table his emailed "decided for you" list is
+  read from (DRE-9963): `schema` (`decided-for-you/1`), then `kinds`, one row
+  per kind with `id`, `opener`, `requires` and `words`, the sentence the email
+  shows. A comment body is of a kind when its first non-blank line starts with
+  the `opener` and every `requires` string starts one of its lines — exact,
+  case-sensitive line prefixes, first match in table order wins. Today's kinds
+  are `one-off`, `parked`, `mid-epic-addition` and `alarm-repaired`, each read
+  from a receipt a pipeline writer already posts. `scripts/decided_for_you.py`
+  reads it (`kinds()`, `kind_of(body)`); only pipeline-authored comments count,
+  and telling who wrote one is the caller's job. agent-bureau's morning
+  briefing reads its copy (DRE-9966). `tests/test_decided_for_you.py` holds
+  every opener and requires string to what its writer prints, so a writer that
+  rewords its receipt turns the suite red. It names no person.
 - **`proof-reach.json`** — what a dispatched proof run can read, declared once
   (DRE-6605). Four keys, in order: `github` (the proof workflow, its two mint
   steps, the `owner` they are scoped by with no `repositories`, the
