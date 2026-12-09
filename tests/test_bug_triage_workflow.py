@@ -185,8 +185,9 @@ def _run_step_argv(tmp_path: Path, dry_run: str) -> list[str]:
     job_id, step = _step(_doc(), RUN_STEP)
     script = step["run"]
     assert "${{" not in script, "every value reaches the shell through env:"
+    tmp_path = tmp_path / f"dry-run-{dry_run or 'unset'}"
     bindir = tmp_path / "bin"
-    bindir.mkdir()
+    bindir.mkdir(parents=True)
     record = tmp_path / "argv"
     stub = bindir / "python3"
     stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\n')
