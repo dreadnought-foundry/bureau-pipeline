@@ -113,11 +113,18 @@
 # alarm: a run that finds one applies every other file and then fails naming
 # it (`machine-step: run failed — … claimed with no receipt`), so the retry is
 # red too and the diagnosis goes ahead, until a person posts the receipt.
+#
+# Bug Triage (DRE-9967) is the 15-minute triage pass, watched on the same
+# terms. Retrying it is safe because a pass decides each bug from its own
+# thread: a card that already carries a `bug-level:` receipt is restored or
+# left alone with no model call, and a card with none is triaged as the next
+# scheduled pass would triage it. The pass goes red only when it could not
+# read the board, and then it wrote nothing.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage]
     types: [completed]
 
 permissions:
