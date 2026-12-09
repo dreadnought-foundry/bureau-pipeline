@@ -185,6 +185,10 @@ def fixture_module(tree: Path, name: str = "model_fallback", doc: dict | None = 
         return module.split(".")[0] in siblings
 
     saved = {m: sys.modules.pop(m) for m in list(sys.modules) if is_sibling(m)}
+    # The whole path is put back, not just this entry: the tree's `model_home`
+    # inserts its own directory when it is imported, and an entry left behind
+    # makes a later plain import load a sibling from this tree (DRE-9985).
+    saved_path = list(sys.path)
     sys.path.insert(0, str(scripts))
     try:
         spec = importlib.util.spec_from_file_location(unique, scripts / f"{name}.py")
@@ -194,7 +198,7 @@ def fixture_module(tree: Path, name: str = "model_fallback", doc: dict | None = 
         if doc is not None:
             _read_home(module, tree, doc)
     finally:
-        sys.path.remove(str(scripts))
+        sys.path[:] = saved_path
         for m in [m for m in sys.modules if is_sibling(m)]:
             del sys.modules[m]
         sys.modules.update(saved)
