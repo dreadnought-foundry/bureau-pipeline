@@ -38,7 +38,10 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import linear_ops  # noqa: E402
 import mid_epic  # noqa: E402
+import planner_score  # noqa: E402
+import planning_route  # noqa: E402
 import planning_shape  # noqa: E402
+import split_ledger  # noqa: E402
 import test_triage_repair as base  # noqa: E402
 import test_triage_repair_workflow as wiring  # noqa: E402
 import triage_repair  # noqa: E402
@@ -383,6 +386,8 @@ class TestReshape:
         kinds = _kinds(board, before)
         assert kinds == ["comment", "add-label", "remove-label", "comment", "state", "comment"]
         assert board.events[before][2].startswith("🧩 planning-shape: **epic**")
+        assert "**Replaces:**" not in board.events[before][2]
+        assert len([b for b in bodies if planning_shape._SHAPE_LINE.match(b)]) == 1
         assert board.lane("DRE-2994") == "Planning"
         assert "needs-human" not in board.labels("DRE-2994")
         assert board.description("DRE-2994") == base.DESCRIPTION
@@ -430,22 +435,149 @@ class TestReshape:
         assert newest.startswith("🩹 triage-repair: unfinished")
         assert "reshape.txt" in newest and "sibling-" in newest
 
-    def test_a_card_the_classifier_already_stamped_stays_held_in_triage(
+    # ------------------------------------------------------------------- #
+    # DRE-9993: the card's shape is read before anything is written         #
+    # ------------------------------------------------------------------- #
+
+    def _parked_stamped(self, board, *stamps):
+        """The card as DRE-9244 stood: its stamps came first, from planning,
+        then the park in Triage and the repair's claim."""
+        board.add("DRE-2994", description=base.DESCRIPTION, labels=LABELS,
+                  comments=[*stamps, NOTE_2994, base.STAMP])
+        assert base._claim(board, "DRE-2994") == 0
+        return len(board.events)
+
+    @staticmethod
+    def _stamps_after(board, before: int) -> list[str]:
+        return [detail for kind, _card, detail in board.events[before:]
+                if kind == "comment" and planning_shape._SHAPE_LINE.match(detail)]
+
+    @staticmethod
+    def _no_return(bodies) -> None:
+        marks = planning_shape.return_marks()
+        assert not [b for b in bodies if (b or "").lstrip().startswith(marks)]
+        assert planner_score.needed_a_person(bodies) is False
+        assert split_ledger.handed_back(bodies) is False
+
+    def test_dre_9244_a_planner_one_off_is_restamped_epic_and_moved_to_planning(
+            self, board, seams, tmp_path, capsys):
+        """DRE-9244 (2026-12-08): a planner `one-off` stamp, then a repair
+        that reshapes the card to `epic`. The restamp voids the planner's
+        own stamp, and no run is said to have gone and come back."""
+        one_off = planning_shape.shape_comment("one-off", "label-routed",
+                                               by="planner", model="label")
+        before = self._parked_stamped(board, one_off)
+        out = _write(tmp_path / "out", revised=base.REVISED,
+                     answers=base._answers(2), reshape="epic\n")
+        assert _apply(board, "DRE-2994", out) == 0
+        bodies = board.bodies("DRE-2994")
+        assert planning_shape.shape_on(bodies) == "epic"
+        assert one_off not in planning_shape.live(bodies)
+        stamps = self._stamps_after(board, before)
+        assert len(stamps) == 1
+        assert "**Replaces:** the planner's `one-off` stamp" in stamps[0].splitlines()
+        assert planning_shape.stamped_by(bodies) == ("planner", MODEL)
+        assert _kinds(board, before) == ["description", "decisions-block", "comment",
+                                         "add-label", "remove-label", "comment",
+                                         "state", "comment"]
+        assert board.description("DRE-2994") == base.REVISED
+        assert board.lane("DRE-2994") == "Planning"
+        assert "needs-human" not in board.labels("DRE-2994")
+        assert board.newest("DRE-2994").startswith("🩹 triage-repair: split")
+        self._no_return(bodies)
+        assert "triage-repair: DRE-2994 → split" in capsys.readouterr().out
+
+    def test_dre_9244_under_an_epic_parent_is_never_read_as_returned(
             self, board, seams, tmp_path):
-        """One shape per card (`planning_shape.stamp_refusal`): a planner stamp
-        already standing refuses the second, and the refusal is a failed write
-        like any other — the card is not moved with its shape unsettled."""
-        stamp = planning_shape.shape_comment("one-off", "label-routed",
-                                             by="planner", model="label")
-        before = self._parked(board, stamp)
+        """The route plans the restamped card as an epic of its own: the
+        restamp is no return receipt, so `returned_child` never cuts it."""
+        one_off = planning_shape.shape_comment("one-off", "label-routed",
+                                               by="planner", model="label")
+        self._parked_stamped(board, one_off)
         out = _write(tmp_path / "out", answers=base._answers(2), reshape="epic")
+        assert _apply(board, "DRE-2994", out) == 0
+        parent = {"identifier": "DRE-9000", "title": "[EPIC] DeltaSolv: releases",
+                  "has_children": True, "shape": "epic"}
+        answer = planning_route.returned_child(board.bodies("DRE-2994"), parent,
+                                               has_children=False)
+        assert answer.returned is False
+        assert answer.reason == "it was never sent back to Planning"
+
+    def test_a_card_the_planner_already_stamped_epic_is_reshaped_with_no_new_stamp(
+            self, board, seams, tmp_path):
+        epic = planning_shape.shape_comment("epic", "a set of cards",
+                                            by="planner", model="label")
+        before = self._parked_stamped(board, epic)
+        out = _write(tmp_path / "out", answers=base._answers(2), reshape="epic")
+        assert _apply(board, "DRE-2994", out) == 0
+        assert self._stamps_after(board, before) == []
+        assert _kinds(board, before) == ["remove-label", "comment", "state", "comment"]
+        assert board.lane("DRE-2994") == "Planning"
+        assert board.newest("DRE-2994").startswith("🩹 triage-repair: split")
+        assert planning_shape.shape_on(board.bodies("DRE-2994")) == "epic"
+
+    def test_a_card_a_person_hand_stamped_epic_is_reshaped_with_no_new_stamp(
+            self, board, seams, tmp_path):
+        """A hand `epic` beside an older planner `one-off`: the hand stamp is
+        the override and already agrees with the reshape."""
+        one_off = planning_shape.shape_comment("one-off", "label-routed",
+                                               by="planner", model="label")
+        hand = planning_shape.shape_comment("epic", "the operator's call", by="hand")
+        before = self._parked_stamped(board, one_off, hand)
+        out = _write(tmp_path / "out", revised=base.REVISED,
+                     answers=base._answers(2), reshape="epic")
+        assert _apply(board, "DRE-2994", out) == 0
+        assert self._stamps_after(board, before) == []
+        assert board.description("DRE-2994") == base.REVISED
+        assert board.lane("DRE-2994") == "Planning"
+        assert board.newest("DRE-2994").startswith("🩹 triage-repair: split")
+        assert planning_shape.shape_on(board.bodies("DRE-2994")) == "epic"
+
+    def test_a_hand_stamp_of_another_shape_is_refused_before_any_write(
+            self, board, seams, tmp_path, capsys):
+        hand = planning_shape.shape_comment("one-off", "the operator's call", by="hand")
+        before = self._parked_stamped(board, hand)
+        out = _write(tmp_path / "out", revised=base.REVISED,
+                     answers=base._answers(2), reshape="epic")
         assert _apply(board, "DRE-2994", out) != 0
-        assert board.lane("DRE-2994") == "Triage"
-        assert "needs-human" in board.labels("DRE-2994")
-        assert "state" not in _kinds(board, before)
+        # The one write is the `unfinished` receipt itself.
+        assert _kinds(board, before) == ["comment"]
         newest = board.newest("DRE-2994")
         assert newest.startswith("🩹 triage-repair: unfinished")
-        assert "already stamped one-off" in newest
+        assert "hand" in newest and "`one-off`" in newest
+        assert "Writes already made: none" in newest
+        assert board.description("DRE-2994") == base.DESCRIPTION
+        assert seams.calls == []
+        bodies = board.bodies("DRE-2994")
+        assert "**Replaces:**" not in "\n".join(bodies)
+        assert planning_shape.shape_on(bodies) == "one-off"
+        self._no_return(bodies)
+        assert board.lane("DRE-2994") == "Triage"
+        assert "needs-human" in board.labels("DRE-2994")
+        assert "triage-repair: DRE-2994 → unfinished" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("stamps, words", [
+        (("one-off", "roll-up"), "one-off and roll-up"),
+        (("saga",), "saga"),
+    ], ids=["two-shapes", "unknown-word"])
+    def test_a_shape_that_cannot_be_read_is_refused_before_any_write(
+            self, board, seams, tmp_path, stamps, words):
+        bodies = [planning_shape.shape_comment(s, "the classifier's read",
+                                               by="planner", model="label")
+                  if s in planning_shape.shapes()
+                  else f"🧩 planning-shape: **{s}** — a word nobody declared"
+                  for s in stamps]
+        before = self._parked_stamped(board, *bodies)
+        out = _write(tmp_path / "out", revised=base.REVISED,
+                     answers=base._answers(2), reshape="epic")
+        assert _apply(board, "DRE-2994", out) != 0
+        assert _kinds(board, before) == ["comment"]
+        newest = board.newest("DRE-2994")
+        assert newest.startswith("🩹 triage-repair: unfinished")
+        assert words in newest
+        assert board.description("DRE-2994") == base.DESCRIPTION
+        assert board.lane("DRE-2994") == "Triage"
+        assert "needs-human" in board.labels("DRE-2994")
 
 
 # --------------------------------------------------------------------------- #
