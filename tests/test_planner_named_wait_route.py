@@ -537,6 +537,12 @@ def _return_pass(fake, epic):
 PROOF_CARD = {"identifier": PROOF, **INCIDENT_CARDS[PROOF],
               "state": {"name": "Hand-work"}}
 
+#: An ordinary open card that also blocks the epic, which the planner did not name.
+UNNAMED = "DRE-9630"
+UNNAMED_RELATION = {"type": "blocks", "identifier": UNNAMED, "state": "Todo"}
+UNNAMED_CARD = {"identifier": UNNAMED, "title": "a build card", "parent": None,
+                "state": {"name": "Todo"}}
+
 
 # --------------------------------------------------------------------------
 # 1: the DRE-9616 replay
@@ -657,6 +663,27 @@ class TestEverythingElseEscalatesAsToday:
         proc, entries, after = run_escalation(tmp_path, waits_on=_waits(named))
         _assert_parked_for_the_operator(proc, entries, after)
 
+    def test_a_strict_subset_of_the_open_blockers_takes_the_recheck(
+            self, tmp_path, fresh_pass, capsys):
+        """The planner names DRE-9626 and not DRE-9630, an ordinary open card
+        that also blocks the epic. The route receipt would say the epic is
+        planned once DRE-9626 is Done, and it is not — DRE-9630 still holds
+        it. So the route stands aside and the recheck posts the wait it has
+        always posted, naming the blocker that actually holds the epic."""
+        relations = [*INCIDENT_RELATIONS, UNNAMED_RELATION]
+        proc, entries, after = run_escalation(tmp_path, waits_on=_waits(PROOF),
+                                              relations=relations)
+        _assert_held_with(proc, entries, after,
+                          todays_receipt(E, f"{UNNAMED} (Todo)"))
+        assert "planner-named:" not in _comments(entries)[0]
+
+        fake = FakeLinear(_waiting(E, relations), cards=[PROOF_CARD, UNNAMED_CARD],
+                          thread=after["posted"])
+        advance, comment = _return_pass(fake, E)
+        out = capsys.readouterr().out
+        advance.assert_not_called()
+        assert [c for c in comment.call_args_list if c.args[0] == E] == [], out
+
     @pytest.mark.parametrize("text", [
         "not json", "[]", '{"blockers": []}', '{"blockers": "DRE-9626"}',
         '{"blockers": ["DRE-9626", "DRE-9626"]}', '{"blockers": ["dre-9626"]}',
@@ -765,6 +792,15 @@ class TestTheScript:
         assert written["waits_on"] == f"{PROOF} (Hand-work), DRE-9630 (In Review)"
         assert written["named"] == f"{PROOF}, DRE-9630"
 
+    def test_a_strict_subset_of_the_open_blockers_does_not_wait(self, tmp_path,
+                                                                 monkeypatch):
+        relations = [*INCIDENT_RELATIONS, UNNAMED_RELATION]
+        code, written, _ = _check(tmp_path, monkeypatch, text=_waits(PROOF),
+                                  card=_card(relations))
+        assert code == 0 and written["wait"] == "false", written
+        assert written["waits_on"] == "" and written["named"] == ""
+        assert UNNAMED in written["reason"], written
+
     def test_a_missing_file_reads_nothing(self, tmp_path, monkeypatch):
         code, written, calls = _check(tmp_path, monkeypatch, text=None)
         assert code == 0 and written["wait"] == "false" and calls == []
@@ -838,6 +874,8 @@ class TestTheWiring:
         paragraph = " ".join(section[choices_end:fallback].split())
         assert "blockedBy" in paragraph and "no choices file" in paragraph
         assert '{"blockers": [' in paragraph
+        assert "every open formal blocker the epic has" in paragraph, (
+            "a partial list is set aside, so the brief says to name them all")
 
     def test_the_plan_epic_prompt_names_the_path_and_points_to_the_brief(self):
         prompt = _step("Plan epic")["with"]["prompt"]
