@@ -1,0 +1,101 @@
+# Bug levels — P0 to P5, one label on the card (DRE-9962)
+
+A bug's level is one label on its Linear card: `bug-level:P0` through
+`bug-level:P5`. **The `bug-level:` label is the one source of a bug's level.**
+It sits beside Linear's own priority field and never in it. Linear's priority
+has five values with "none" among them, so it cannot hold six levels, and on
+this board Urgent has meant "important" (DRE-4150). A Bug card's Linear
+priority is left untouched.
+
+The scale is agent-bureau's
+[`adr-bug-priority-scale.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-bug-priority-scale.md)
+(DRE-9315). Its six definitions — P0 Emergency, P1 Critical, P2 Major, P3
+Minor, P4 Cosmetic, P5 Wish — are copied word for word into
+`config/bug-levels.json`, with the commit they were read at, and
+`bug_level.definitions()` returns them. This page restates none of them: read
+the file or the ADR.
+
+The config also says what each level does:
+
+- `critic_confirms` — P0, P1 and P2: a critic confirms the level before it
+  counts.
+- `front_of_queue` — P0, P1 and P2: a confirmed Bug card at one of these goes
+  ahead of planned work.
+- `groomer_batches` — P3, P4 and P5: a confirmed Bug card at one of these goes
+  to the groomer, which batches related bugs together.
+
+## Only a confirmed level routes
+
+Anyone can put a `bug-level:` label on a card — `linear_ops` refuses no such
+label and creates one on demand — so the label alone routes nothing. A level is
+**confirmed** when the newest bug-level receipt in the card's comment window,
+posted on the pipeline's own Linear key (the `PIPELINE` voice of
+`spoken_thread.voices`), names the same level as the card's one label.
+
+**The sweep and the groomer act only on the confirmed level, read through
+`scripts/bug_level.py`:** `confirmed_level`, `front_of_queue` and
+`batched_by_groomer`. They never act on `level_of`, which is the label as it
+stands, confirmed or not. A filer's own label, or one typed by hand, routes
+nothing. The pass that decides a level, the sweep and the groomer read and
+write only through this module.
+
+Every doubt reads as "no level":
+
+- a card with no `bug-level:` label, or two or more, has no level;
+- a card read with no comment window is unconfirmed;
+- a receipt older than the newest `linear_ops.COMMENT_WINDOW` comments is out
+  of the window, so the card is unconfirmed until the triage pass carries the
+  receipt forward;
+- a receipt from a person's Linear account, an integration, or a key Linear
+  would not name is not a receipt.
+
+**The console's data reads the same `bug-level:` label** from its synced copy
+of Linear's labels. It does not import `bug_level`.
+
+## The receipt
+
+`bug_level.set_level` is the one writer of a level. It leaves the card carrying
+exactly the label it was given, takes every other `bug-level:` label off, and
+posts one receipt:
+
+```
+🐞 bug-level: P<n> · <how> · run <run url>
+```
+
+`<how>` is exactly one of six (`bug_level.HOWS`):
+
+| `<how>` | When |
+|---|---|
+| `set by triage` | the triage pass set the level |
+| `confirmed by the critic` | the critic confirmed a P0, P1 or P2 |
+| `lowered by the critic from P<m>: <reason>` | the critic lowered a rating, and said why |
+| `re-rated by the CEO` | the CEO's signed re-rating, below |
+| `restored` | a level put back — the triage pass (DRE-9965) says when |
+| `carried forward` | the level of a receipt that has fallen out of the comment window, re-posted with the label unchanged |
+
+A caller writes a lowering as `set_level(card, "P3", "lowered by the critic
+from P1", reason="…")`. A `how` outside the six, or a lowering with no reason,
+is refused before any request. Outside an Actions run there is no run to name,
+and the ` · run <url>` part is left off.
+
+`bug_level.clear_level` takes every `bug-level:` label off a card and posts no
+receipt.
+
+## The CEO's re-rating
+
+The CEO re-rates a bug by answering on the card from the console. The console
+signs his words, and the comment's own first line is its heading — `Answer from
+… PT:` or `Comment from … PT:` — so the level is read from **the first line of
+his words under that heading**, which opens:
+
+```
+bug-level: P<n>
+```
+
+`bug_level.ceo_rerating` returns his newest level and when he said it. Only the
+console-signed voice (`CEO_VIA_CONSOLE`) counts. The same words from a person's
+Linear account, the pipeline or an integration are not his re-rating: a
+re-rating overrides the critic, and a person's account is not verified as him
+(DRE-3785). A console answer whose signature could not be checked, opening
+`bug-level:` under its heading, means "cannot tell" (`bug_level.CannotTell`)
+and never counts.
