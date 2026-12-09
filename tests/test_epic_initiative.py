@@ -102,18 +102,22 @@ def test_the_fragment_selects_the_project_and_its_initiatives():
 
 class FakeLinear:
     """Answers the epic read the way Linear does: it returns the issues of the
-    DRE team whose number is in the filter, at most `first` of them, and
-    nothing it does not hold."""
+    teams in `$teams` whose number is in the filter, at most `first` of them,
+    and nothing it does not hold. `board` is keyed by number for the DRE team;
+    `others` holds any other team's issues, keyed by identifier."""
 
-    def __init__(self, board: dict[int, dict]):
-        self.board = board
+    def __init__(self, board: dict[int, dict], others: dict[str, dict] | None = None):
+        self.board = {f"DRE-{n}": record for n, record in board.items()}
+        self.board.update(others or {})
         self.calls: list[tuple[str, dict]] = []
 
     def gql(self, query, variables=None, **_):
         self.calls.append((query, dict(variables or {})))
         numbers = variables["numbers"]
+        teams = variables["teams"]
         first = int(re.search(r"issues\(\s*first:\s*(\d+)", query).group(1))
-        nodes = [self.board[n] for n in numbers if n in self.board][:first]
+        nodes = [self.board[f"{t}-{n}"] for t in teams for n in numbers
+                 if f"{t}-{n}" in self.board][:first]
         return {"issues": {"nodes": nodes}}
 
 
@@ -148,11 +152,35 @@ def test_the_query_is_the_filter_the_plan_ran():
     (query, variables), = fake.calls
     flat = " ".join(query.split())
     assert "issues(first: 50, includeArchived: true," in flat
-    assert 'filter: {team: {key: {eq: "DRE"}}, number: {in: $numbers}}' in flat
+    assert "filter: {team: {key: {in: $teams}}, number: {in: $numbers}}" in flat
+    assert "$teams: [String!]!" in flat
     assert "identifier" in flat
     assert " ".join(ei.PROJECT_FIELDS.split()) in flat
     assert not flat.lstrip().startswith("mutation")
-    assert variables == {"numbers": [7]}
+    assert variables == {"numbers": [7], "teams": ["DRE"]}
+
+
+def test_the_team_is_read_off_the_setting_not_written_into_the_query():
+    """DRE-7162: the team key comes from `linear_teams.team_keys()` and is
+    sent as `$teams` at call time, never formatted into the query string."""
+    assert not re.search(r'''(["'])DRE\1''', ei.QUERY)
+    assert "$teams" in ei.QUERY
+
+
+def test_each_team_the_setting_names_is_read_and_its_reason_names_them():
+    """With a second team in the setting, its epics are read in a request of
+    their own — one team per request, so fifty numbers never ask for more
+    than fifty issues — and an identifier of neither team is never sent."""
+    fake = FakeLinear(_board([9]), others={"ABC-9": _record("ABC-9", [TASKS])})
+    with mock.patch.object(ei.linear_teams, "team_keys", return_value=["DRE", "ABC"]), \
+            mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
+        got = ei.read(["ABC-9", "DRE-9", "XYZ-9"])
+    assert [v for _, v in fake.calls] == [{"numbers": [9], "teams": ["DRE"]},
+                                          {"numbers": [9], "teams": ["ABC"]}]
+    assert list(got) == ["ABC-9", "DRE-9", "XYZ-9"]
+    assert got["ABC-9"] == ei.Initiative("init-tasks", "Demo · Tasks", "Planned", None)
+    assert isinstance(got["DRE-9"], ei.Initiative) and got["DRE-9"].id == "init-forge"
+    assert got["XYZ-9"] == ei.NoInitiative("not a DRE or ABC identifier")
 
 
 def test_read_of_nothing_sends_nothing():
