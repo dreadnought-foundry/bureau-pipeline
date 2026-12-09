@@ -551,6 +551,33 @@ def test_read_between_refuses_an_end_without_its_zone(monkeypatch):
     assert paged.calls == []
 
 
+def test_read_between_asks_linear_in_utc_whatever_zone_it_is_given(monkeypatch):
+    """A Pacific-time pair is converted, never stamped `Z` on the local wall
+    clock — which would shift the window by the offset."""
+    from datetime import datetime, timedelta, timezone
+    pt = timezone(timedelta(hours=-8))
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    admission.read_between(datetime(2026, 10, 25, 0, tzinfo=pt),
+                           "2026-11-15T00:00:00.000-08:00")
+    variables = paged.calls[0][1]
+    assert variables["start"] == "2026-10-25T08:00:00.000Z"
+    assert variables["end"] == "2026-11-15T08:00:00.000Z"
+
+
+@pytest.mark.parametrize("start,end", [
+    (None, "2026-11-15T08:00:00.000Z"),
+    ("2026-10-25T07:00:00.000Z", None),
+    ("", "2026-11-15T08:00:00.000Z"),
+])
+def test_read_between_refuses_a_window_missing_an_end(monkeypatch, start, end):
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    with pytest.raises(ValueError, match="both its ends"):
+        admission.read_between(start, end)
+    assert paged.calls == []
+
+
 def test_a_card_open_at_t_and_closed_since_is_counted_from_the_window_read(monkeypatch):
     closed_since = card("DRE-1", labels=("hand-built",), created=BEFORE,
                         state="Done", completed=AFTER)
