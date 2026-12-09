@@ -11,13 +11,18 @@ What this file proves:
 * the four writers' REAL output for a sample card is each read as its kind —
   the planner's one-off stamp, the PARKED routing verdict, the mid-epic
   addition verdict and the Alarm Repair's `repaired` receipt;
-* their near neighbours are not: a hand stamp, an epic stamp, a FLEET verdict,
+* their near neighbors are not: a hand stamp, an epic stamp, a FLEET verdict,
   a mid-epic amendment and the other three Alarm Repair receipts;
 * every opener and requires string in the table is a line prefix of what its
   writer prints NOW. Nothing here restates those strings: each is derived
   from the writer's own output, so a writer that changes its words turns this
   file red instead of silently emptying the CEO's list;
 * the matching rule — line-prefix, first non-blank line, never mid-line;
+* `decisions_on` reads a whole thread: only pipeline-authored receipts are
+  entries, and a receipt whose decision no longer stands is not — a PARKED
+  verdict a retirement note names, a planner one-off a person's hand stamp
+  overrode, or a planner one-off on a card whose shape cannot be read;
+* the module refuses a malformed table, one test per shape check;
 * the table and the module name no person: no email address, no UUID, and the
   module does not import `green_light_reply`.
 
@@ -29,6 +34,7 @@ import ast
 import json
 import re
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -71,7 +77,8 @@ def _addition() -> str:
 
 def _repaired() -> str:
     return alarm_repair.finished_line(
-        alarm_repair.REPAIRED, "red-main", "2026-12-09T08:00:00-08:00", "rerun")
+        alarm_repair.REPAIRED, "red-main", "2026-12-09T08:00:00-08:00",
+        alarm_repair.PIPELINE)
 
 
 #: Each kind's writer, by kind id — the outputs the table is held to.
@@ -193,7 +200,7 @@ class TestKindOf:
     def test_the_repaired_receipts_full_body_is_alarm_repaired(self):
         body = alarm_repair.finished_body(
             alarm_repair.REPAIRED, "red-main", "2026-12-09T08:00:00-08:00",
-            "rerun", title="main is red", classes=["flaky"],
+            alarm_repair.PIPELINE, title="main is red", classes=["flaky"],
             done=["reran the job"], why="the test was flaky")
         assert decided_for_you.kind_of(body) == "alarm-repaired"
 
@@ -264,6 +271,219 @@ class TestTheMatchingRule:
 
     def test_matching_is_case_sensitive(self):
         assert decided_for_you.kind_of(_parked().replace("PARKED", "parked", 1)) is None
+
+
+# --------------------------------------------------------------------------- #
+# decisions_on — is the decision a receipt records still the card's decision   #
+# --------------------------------------------------------------------------- #
+
+
+def _pipeline(body: str) -> dict:
+    return {"body": body, "authored_by_pipeline": True}
+
+
+def _person(body: str) -> dict:
+    return {"body": body, "authored_by_pipeline": False}
+
+
+def _words(kind: str) -> str:
+    return next(k["words"] for k in decided_for_you.kinds() if k["id"] == kind)
+
+
+def _retired_parked_thread() -> list[dict]:
+    """A PARKED card revived: Planning's exit retired the verdict and wrote
+    FLEET (DRE-4884). The old comment stays on the card as the record."""
+    parked = _parked()
+    nodes = [{"body": parked, "createdAt": "2026-12-01T00:00:00Z"}]
+    retire = routing_verdict.retirement_comment(
+        nodes, "2026-12-02T00:00:00Z", now=datetime(2026, 12, 3, tzinfo=UTC))
+    fresh = routing_verdict.verdict_comment(
+        "FLEET", "Now worth building.", replaces=routing_verdict.retired_pairs(nodes))
+    return [_pipeline(parked), _pipeline(retire), _pipeline(fresh)]
+
+
+class TestDecisionsOn:
+    @pytest.mark.parametrize("kind", list(WRITERS))
+    def test_each_live_receipt_is_an_entry_with_its_words(self, kind):
+        thread = [_person("Looks fine to me."), _pipeline(WRITERS[kind]())]
+        assert decided_for_you.decisions_on(thread) == [(kind, _words(kind))]
+
+    def test_entries_come_in_thread_order(self):
+        thread = [_pipeline(_repaired()), _pipeline(_addition()), _pipeline(_parked())]
+        assert [k for k, _ in decided_for_you.decisions_on(thread)] == [
+            "alarm-repaired", "mid-epic-addition", "parked"]
+
+    def test_an_empty_thread_has_no_entries(self):
+        assert decided_for_you.decisions_on([]) == []
+        assert decided_for_you.decisions_on(None) == []
+
+    @pytest.mark.parametrize("kind", list(WRITERS))
+    def test_a_persons_comment_carrying_a_receipt_is_never_an_entry(self, kind):
+        assert decided_for_you.decisions_on([_person(WRITERS[kind]())]) == []
+
+    def test_a_record_with_no_authorship_is_not_an_entry(self):
+        assert decided_for_you.decisions_on([{"body": _parked()}]) == []
+
+    def test_a_retired_parked_verdict_is_not_an_entry(self):
+        thread = _retired_parked_thread()
+        # The card's one live verdict is FLEET: it is being built.
+        assert routing_verdict.verdict_on([c["body"] for c in thread]) == "FLEET"
+        assert decided_for_you.kind_of(thread[0]["body"]) == "parked"
+        assert decided_for_you.decisions_on(thread) == []
+
+    def test_a_parked_verdict_written_after_a_retirement_is_an_entry(self):
+        thread = _retired_parked_thread()[:2]
+        again = routing_verdict.verdict_comment(
+            "PARKED", "Still not this quarter.",
+            replaces=routing_verdict.retired_pairs(
+                [{"body": thread[0]["body"], "createdAt": "2026-12-01T00:00:00Z"}]))
+        thread.append(_pipeline(again))
+        assert decided_for_you.decisions_on(thread) == [("parked", _words("parked"))]
+
+    def test_a_retirement_naming_another_verdict_leaves_this_one_live(self):
+        # Retirement is read off the thread the way routing_verdict reads it:
+        # a note naming a different verdict leaves this one live.
+        other = routing_verdict.verdict_comment("PARKED", "An older reason.")
+        nodes = [{"body": other, "createdAt": "2026-12-01T00:00:00Z"}]
+        retire = routing_verdict.retirement_comment(
+            nodes, "2026-12-02T00:00:00Z", now=datetime(2026, 12, 3, tzinfo=UTC))
+        thread = [_pipeline(retire), _pipeline(_parked())]
+        assert decided_for_you.decisions_on(thread) == [("parked", _words("parked"))]
+
+    def test_a_planner_one_off_a_person_overrode_is_not_an_entry(self):
+        machine = _one_off()
+        hand = planning_shape.shape_comment(
+            "epic", "A person saw three pull requests in it.", by=planning_shape.BY_HAND)
+        thread = [_pipeline(machine), _person(hand)]
+        assert planning_shape.shape_on([c["body"] for c in thread]) == "epic"
+        assert decided_for_you.kind_of(machine) == "one-off"
+        assert decided_for_you.decisions_on(thread) == []
+
+    def test_a_hand_stamp_agreeing_with_the_planner_keeps_the_entry(self):
+        hand = planning_shape.shape_comment(
+            "one-off", "Agreed.", by=planning_shape.BY_HAND)
+        thread = [_pipeline(_one_off()), _person(hand)]
+        assert decided_for_you.decisions_on(thread) == [("one-off", _words("one-off"))]
+
+    def test_a_planner_one_off_on_a_card_whose_shape_cannot_be_read_is_not_an_entry(self):
+        # Two machine stamps that disagree: planning_shape refuses to pick, so
+        # nothing says the one-off still stands.
+        epic = planning_shape.shape_comment(
+            "epic", "Three PRs.", by=planning_shape.BY_PLANNER, model=MODEL)
+        thread = [_pipeline(_one_off()), _pipeline(epic)]
+        with pytest.raises(planning_shape.ConflictingShapes):
+            planning_shape.shape_on([c["body"] for c in thread])
+        assert decided_for_you.decisions_on(thread) == []
+
+    def test_events_have_no_liveness_question(self):
+        # A filed addition and a finished repair happened; a later receipt on
+        # the card does not un-happen them.
+        thread = [_pipeline(_addition()), _pipeline(_repaired()),
+                  *_retired_parked_thread()]
+        assert [k for k, _ in decided_for_you.decisions_on(thread)] == [
+            "mid-epic-addition", "alarm-repaired"]
+
+    def test_the_docstring_names_the_kinds_with_no_liveness_question(self):
+        doc = decided_for_you.decisions_on.__doc__
+        for name in ("routing_verdict.retired_fingerprints",
+                     "planning_shape.shape_on", "mid-epic-addition", "alarm-repaired"):
+            assert name in doc
+
+    def test_every_kind_has_a_declared_liveness_rule(self):
+        assert set(decided_for_you.LIVENESS) == {
+            k["id"] for k in decided_for_you.kinds()}
+
+
+# --------------------------------------------------------------------------- #
+# a malformed table is refused, never read                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _row(**over) -> dict:
+    row = {"id": "x", "opener": "🧭 x —", "requires": [], "words": "A sentence."}
+    row.update(over)
+    return row
+
+
+@pytest.fixture
+def table(tmp_path, monkeypatch):
+    """Point the module at a temporary table; the cached load is cleared on
+    the way in and out so neither the real table nor a bad one leaks."""
+    path = tmp_path / "t.json"
+
+    def write(doc) -> None:
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc),
+                        encoding="utf-8")
+
+    decided_for_you._load.cache_clear()
+    monkeypatch.setattr(decided_for_you, "CONFIG", str(path))
+    yield write
+    decided_for_you._load.cache_clear()
+
+
+class TestTableShapeIsEnforced:
+    def test_a_well_formed_table_loads(self, table):
+        table({"schema": "decided-for-you/1", "kinds": [_row()]})
+        assert [k["id"] for k in decided_for_you.kinds()] == ["x"]
+
+    @pytest.mark.parametrize("doc", [
+        [],
+        {"kinds": [_row()]},
+        {"schema": "decided-for-you/2", "kinds": [_row()]},
+    ], ids=["not-an-object", "no-schema", "wrong-schema"])
+    def test_a_wrong_schema_is_refused(self, table, doc):
+        table(doc)
+        with pytest.raises(decided_for_you.TableError, match="schema is not"):
+            decided_for_you.kinds()
+
+    @pytest.mark.parametrize("kinds", [None, {"x": 1}, []],
+                             ids=["absent", "not-a-list", "empty"])
+    def test_kinds_must_be_a_non_empty_list(self, table, kinds):
+        doc = {"schema": "decided-for-you/1"}
+        if kinds is not None:
+            doc["kinds"] = kinds
+        table(doc)
+        with pytest.raises(decided_for_you.TableError, match="non-empty list"):
+            decided_for_you.kinds()
+
+    @pytest.mark.parametrize("row", [
+        "x",
+        {"id": "x", "opener": "o", "words": "w"},
+        _row(extra="field"),
+    ], ids=["not-an-object", "missing-field", "extra-field"])
+    def test_every_kind_has_exactly_the_four_fields(self, table, row):
+        table({"schema": "decided-for-you/1", "kinds": [row]})
+        with pytest.raises(decided_for_you.TableError, match="exactly id, opener"):
+            decided_for_you.kinds()
+
+    @pytest.mark.parametrize("field", ["id", "opener", "words"])
+    @pytest.mark.parametrize("value", ["", "   ", 3])
+    def test_id_opener_and_words_must_be_text(self, table, field, value):
+        table({"schema": "decided-for-you/1", "kinds": [_row(**{field: value})]})
+        with pytest.raises(decided_for_you.TableError, match="needs an id, opener and words"):
+            decided_for_you.kinds()
+
+    @pytest.mark.parametrize("requires", ["one", [""], ["ok", 3], None],
+                             ids=["string", "blank", "non-string", "null"])
+    def test_requires_must_be_a_list_of_strings(self, table, requires):
+        table({"schema": "decided-for-you/1", "kinds": [_row(requires=requires)]})
+        with pytest.raises(decided_for_you.TableError, match="requires must be a list"):
+            decided_for_you.kinds()
+
+    def test_a_kind_declared_twice_is_refused(self, table):
+        table({"schema": "decided-for-you/1",
+               "kinds": [_row(id="dup"), _row(id="other"), _row(id="dup", opener="🧭 y —")]})
+        with pytest.raises(decided_for_you.TableError, match="'dup' is declared twice"):
+            decided_for_you.kinds()
+
+    def test_kind_of_refuses_a_malformed_table_too(self, table):
+        table({"schema": "decided-for-you/1", "kinds": []})
+        with pytest.raises(decided_for_you.TableError):
+            decided_for_you.kind_of(_parked())
+
+    def test_the_real_table_loads_again_afterwards(self):
+        assert decided_for_you.CONFIG == str(CONFIG)
+        assert len(decided_for_you.kinds()) == 4
 
 
 # --------------------------------------------------------------------------- #
