@@ -5736,9 +5736,14 @@ jobs:
             # children must not wait for the cron sweep (GitHub delivers
             # "*/15" 78-100 min apart in practice; DRE-1260 activated 9s after
             # a sweep checked and faced an ~80-minute wait, 2026-06-12).
+            # `--activate-route` is this step's marker, and no other workflow
+            # passes it (DRE-10044): the epic is activated by now, so a pass
+            # that finds only a standing card defect — on any card — stays
+            # green and leaves the alarm to the Reconcile sweep. A write
+            # failure still turns this run red.
             REPO="$GITHUB_REPOSITORY" \
               REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]') \
-              python3 .bureau-pipeline/scripts/reconcile.py --promote-only
+              python3 .bureau-pipeline/scripts/reconcile.py --promote-only --activate-route
           else
             if python3 .bureau-pipeline/scripts/review_rerun.py dispatch \
                  --epic "$EPIC" \
