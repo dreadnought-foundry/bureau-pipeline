@@ -56,6 +56,8 @@ from test_intake_urgent_fast_path import (  # noqa: E402,F401 — `console_key` 
 FLEET = "fleet"
 SOMEONE = "user-a-person"
 RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/1"
+#: The workflow that runs the triage pass every 15 minutes (DRE-9967).
+TRIAGE_WORKFLOW = "bug-triage.yml"
 
 
 @pytest.fixture(autouse=True)
@@ -270,7 +272,49 @@ def test_an_unrated_bug_at_urgent_waits_for_its_level(capsys):
     assert board.posted == []
     lines = _fast_path_lines(capsys.readouterr().out)
     assert any("DRE-602" in ln and "waits for its level" in ln
-               and "15 minutes" in ln for ln in lines), lines
+               and "15 minutes" in ln and TRIAGE_WORKFLOW in ln
+               for ln in lines), lines
+
+
+def test_the_workflow_the_wait_line_names_runs_the_triage_pass():
+    """The line's "within 15 minutes" is a fact about a file in this repo,
+    never an intention: the workflow it names exists and runs the pass
+    (its schedule is pinned by tests/test_bug_triage_workflow.py)."""
+    text = (ROOT / ".github" / "workflows" / TRIAGE_WORKFLOW).read_text()
+    assert "scripts/bug_triage.py run" in text
+
+
+def test_a_viewer_read_that_fails_says_the_level_could_not_be_read(
+        monkeypatch, capsys):
+    """Who the sweep runs as could not be read: a confirmed P2 is not moved,
+    the failure is on the read-failure ledger, and the bug's line says its
+    level could not be read this pass — not that it waits for triage."""
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    board = Board([bug("DRE-604", "P2", priority=reconcile.URGENT_PRIORITY,
+                       created=_ship() + timedelta(hours=1))])
+    with wired(board), mock.patch.object(
+            reconcile.linear_ops, "viewer_id",
+            side_effect=reconcile.linear_ops.LinearError("boom")):
+        assert reconcile.advance_urgent_intake() == set()
+    assert board.lane("DRE-604") == "Intake"
+    assert board.posted == []
+    assert reconcile._read_failures == ["bug level viewer: boom"]
+    lines = [ln for ln in _fast_path_lines(capsys.readouterr().out)
+             if "DRE-604" in ln]
+    assert lines and all("could not be read this pass" in ln
+                         and "15 minutes" not in ln for ln in lines), lines
+
+
+def test_a_viewer_read_that_is_rate_limited_ends_the_fast_path(monkeypatch):
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    board = Board([bug("DRE-605", "P2")])
+    with wired(board), mock.patch.object(
+            reconcile.linear_ops, "viewer_id",
+            side_effect=reconcile.linear_ops.LinearRateLimited("quota")):
+        with pytest.raises(reconcile.linear_ops.LinearRateLimited):
+            reconcile.advance_urgent_intake()
+    assert board.lane("DRE-605") == "Intake"
+    assert reconcile._read_failures == []
 
 
 @pytest.mark.parametrize("by", [None, SOMEONE], ids=["no-receipt", "person-receipt"])

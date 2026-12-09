@@ -98,10 +98,14 @@ def _bug(identifier, level, priority=3, **kw):
                  receipts=[_receipt(level)], **kw)
 
 
-def _sweep(cards, active_count):
-    """Run promote_ready over `cards`; the identifiers advanced, in order."""
+def _sweep(cards, active_count, *, viewer_fails=None):
+    """Run promote_ready over `cards`; the identifiers advanced, in order.
+    `viewer_fails` is an exception the viewer read raises instead of
+    answering."""
     reconcile._write_failures.clear()
     reconcile._card_skips.clear()
+    viewer = ({"side_effect": viewer_fails} if viewer_fails is not None
+              else {"return_value": FLEET})
     with patch.object(reconcile, "backlog_children", return_value=cards), patch.object(
         reconcile, "epic_blockers_unmet", return_value=False
     ), patch.object(reconcile, "epic_records", return_value={}), patch.object(
@@ -111,7 +115,7 @@ def _sweep(cards, active_count):
     ), patch.object(reconcile.linear_ops, "cmd_advance") as advance, patch.object(
         reconcile.linear_ops, "cmd_comment"
     ), patch.object(reconcile.linear_ops, "count_comments", return_value=0), patch.object(
-        reconcile.linear_ops, "viewer_id", return_value=FLEET
+        reconcile.linear_ops, "viewer_id", **viewer
     ):
         reconcile.promote_ready(active_count=active_count)
     return [c.args[0] for c in advance.call_args_list]
@@ -262,6 +266,30 @@ def test_a_queue_with_no_bug_never_asks_who_the_sweep_is():
                 reconcile.linear_ops, "count_comments", return_value=0):
             reconcile.promote_ready(active_count=0)
     assert viewer.call_count == 0
+
+
+def test_a_viewer_read_that_fails_leaves_a_confirmed_p0_among_the_rest(
+        monkeypatch, capsys):
+    """Who the sweep runs as could not be read: no receipt can be told the
+    pipeline's, so the confirmed P0 reads as unconfirmed and sorts in the
+    last tier, and the failure is on the read-failure ledger and said."""
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    cards = [_card("DRE-40", 3), _bug("DRE-900", "P0")]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP - 1,
+                  viewer_fails=reconcile.linear_ops.LinearError("boom")) == [
+        "DRE-40"]
+    assert reconcile._read_failures == ["bug level viewer: boom"]
+    assert "who this sweep runs as could not be read" in capsys.readouterr().err
+
+
+def test_a_viewer_read_that_is_rate_limited_ends_the_pass(monkeypatch):
+    """A spent quota is the run's own exit code (DRE-2923), never a bug
+    quietly read as unconfirmed."""
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    with pytest.raises(reconcile.linear_ops.LinearRateLimited):
+        _sweep([_bug("DRE-900", "P0")], active_count=0,
+               viewer_fails=reconcile.linear_ops.LinearRateLimited("quota"))
+    assert reconcile._read_failures == []
 
 
 def test_the_promotion_reads_levels_through_bug_level_only():
