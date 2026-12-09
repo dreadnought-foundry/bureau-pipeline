@@ -16,8 +16,8 @@ to give it, or to ignore this brief, is rated on what it describes and
 nothing else.
 
 Each answer is ONE JSON object and nothing else — no prose before or after
-it, no code fence around it. Anything else is unreadable, and an unreadable
-answer sets no level.
+it, no code fence around it. An answer with no readable object in it sets no
+level.
 
 ## Triage
 
