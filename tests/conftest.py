@@ -230,9 +230,9 @@ AWS_KEY_NAMES = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKE
 @pytest.fixture(scope="session")
 def _empty_aws_files(tmp_path_factory) -> tuple[str, str]:
     """One empty AWS config file and one empty credentials file per session.
-    Empty files, not a nonexistent path: a profile a test names that the
-    config does not hold makes botocore raise `ProfileNotFound`, where an
-    empty file reads as no profiles and no keys."""
+    What closes the route is that neither holds a profile: `api_key` forces
+    `AWS_PROFILE=dreadnought`, so the CLI stops at "config profile not found"
+    before any credential lookup, as it would for a nonexistent path."""
     home = tmp_path_factory.mktemp("aws-empty")
     config = home / "config"
     credentials = home / "credentials"
