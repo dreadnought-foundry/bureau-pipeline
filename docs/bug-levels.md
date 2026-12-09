@@ -55,6 +55,35 @@ Every doubt reads as "no level":
 **The console's data reads the same `bug-level:` label** from its synced copy
 of Linear's labels. It does not import `bug_level`.
 
+## What the sweep does with a level (DRE-9969)
+
+The sweep (`scripts/reconcile.py`) routes a Bug card by its confirmed level
+along two paths. **A Bug card's own Linear priority is not read by either,
+so Urgent on a Bug card moves nothing.**
+
+- **The promotion order** (`promote_ready`). Queued cards sort by tier, then
+  card number: a confirmed P0, then P1, then P2; then Urgent cards that are
+  not bugs; then everything else. So a bug with no confirmed level, or one at
+  a confirmed P3 to P5, sorts in the last tier **even at Urgent**, behind
+  every non-bug Urgent card. A front bug is still one ordinary candidate: it
+  takes one `MAX_WIP` slot and waits at a full cap, and the sweep names it on
+  `promotion: bug level P<n> card(s) held at the cap, gates not yet asked:`.
+- **The Urgent fast path out of Intake** (`advance_urgent_intake`). A Bug card
+  at a confirmed P0, P1 or P2 is moved to Planning under the same rules,
+  receipt opener (`urgent-fast-path:`), attempts and fleet-wide cap as an
+  Urgent card, ahead of the Urgent cards. A Bug card at a confirmed P3 to P5
+  is **not** moved, even at Urgent, and is left for the groomer. A Bug card
+  with **no confirmed level is not moved either, even at Urgent**: it waits
+  for the triage pass, which `.github/workflows/bug-triage.yml` (DRE-9967)
+  runs every 15 minutes.
+
+Every doubt in the list above therefore also keeps a bug out of both front
+routes until its level is confirmed (or carried forward). When the sweep
+cannot read who it runs as (`linear_ops.viewer_id()`), no receipt can be told
+the pipeline's: every bug reads as unconfirmed for that pass, the failure goes
+on the sweep's read-failure ledger, and the fast path's line for the bug says
+its level could not be read this pass. A rate limit ends the pass instead.
+
 ## The receipt
 
 `bug_level.set_level` is the one writer of a level. It leaves the card carrying

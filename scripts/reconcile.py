@@ -4939,6 +4939,12 @@ def urgent_bug_fast_path_note(identifier: str, level: str, confirmed: datetime,
 # bug-level receipt in the card's comment window, in the PIPELINE voice,
 # names the same level, so a label a filer added routes nothing.
 
+#: The workflow that runs the triage pass, every 15 minutes (DRE-9967) — the
+#: one producer of the confirmed level both routes read. The Intake line for an
+#: unrated bug names it, so "within 15 minutes" points at a file, not a hope.
+BUG_TRIAGE_WORKFLOW = "bug-triage.yml"
+
+
 def bug_viewer(cards) -> str | None:
     """Who this sweep runs as (`linear_ops.viewer_id()`), the PIPELINE voice
     `bug_level` reads a receipt in — asked only when `cards` hold a Bug card,
@@ -5083,7 +5089,15 @@ def advance_urgent_intake() -> set[str]:
         if bug_level.is_bug(card):
             level = front_bug_level(card, viewer)
             if level is None:
-                if card.get("priority") == URGENT_PRIORITY:
+                if viewer is None:
+                    # The viewer read failed (`bug_viewer` said so and kept it
+                    # on the read-failure ledger): no receipt can be told the
+                    # pipeline's, so the level is unknown this pass — said as
+                    # unknown, never as a wait on the triage pass.
+                    print(f"{tag}: {ident} is a bug whose level could not be "
+                          "read this pass — not moved; it is read again on the "
+                          "next sweep")
+                elif card.get("priority") == URGENT_PRIORITY:
                     confirmed = bug_level.confirmed_level(card, viewer)
                     print(
                         f"{tag}: {ident} is a bug at a confirmed {confirmed} "
@@ -5091,7 +5105,8 @@ def advance_urgent_intake() -> set[str]:
                         "groomer" if confirmed else
                         f"{tag}: {ident} is a bug with no confirmed level — not "
                         "moved by its Urgent priority; it waits for its level, "
-                        "which the triage pass sets within 15 minutes")
+                        f"which the triage pass ({BUG_TRIAGE_WORKFLOW}, DRE-9967) "
+                        "sets within 15 minutes")
                 continue
             levels[ident] = level
         else:
@@ -10118,7 +10133,8 @@ def promote_ready(
                 # A confirmed P0 to P2 bug the cap held is named the same way,
                 # one line per level, ahead of it (DRE-9969); a Bug card is
                 # never named as Urgent, since its priority is not read.
-                for level in bug_level.LEVELS:
+                for level in sorted(set(front_levels.values()),
+                                    key=bug_level.rank):
                     held = [c["identifier"] for c in unconsidered
                             if front_levels.get(c["identifier"]) == level]
                     if held:
