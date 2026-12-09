@@ -117,6 +117,13 @@ class TestSentBackAt:
         assert routing_verdict.sent_back_at(
             SENT_BACK, VERDICT_AT, approved_at="2026-12-07T00:00:00.000Z") is None
 
+    def test_a_send_back_after_the_epic_s_green_light_is_one(self):
+        """A child whose epic was green-lit after its verdict, then sent back
+        from Green Light: the approval is older than the send-back, so the
+        send-back is the card's state."""
+        assert routing_verdict.sent_back_at(
+            SENT_BACK, VERDICT_AT, approved_at="2026-12-02T00:00:00.000Z") == SENT_BACK_AT
+
     def test_a_send_back_before_the_verdict_is_not(self):
         assert routing_verdict.sent_back_at(SENT_BACK, "2026-12-07T00:00:00.000Z") is None
 
@@ -143,6 +150,11 @@ class TestSentBackNotice:
 # ===========================================================================
 # The sweep
 # ===========================================================================
+#: The card's epic, approved and building.
+EPIC = "DRE-9980"
+ACTIVE_EPIC = {"identifier": EPIC, "state": {"name": "In Progress"}}
+
+
 def _queued_card(nodes, parent=None):
     return {
         "id": f"uuid-{CARD}",
@@ -163,12 +175,26 @@ def _queued_card(nodes, parent=None):
 class _Sweep:
     """`reconcile.promote_ready` over one Queued card with every other gate
     open, its lane history served from `moves` (None: Linear could not say).
-    Writes land on lists; `events` keeps the comment and the move in order."""
+    Writes land on lists; `events` keeps the comment and the move in order.
 
-    def __init__(self, moves, *, verdict="FLEET", fail_moves=0):
-        self.card = _queued_card(_nodes(verdict))
+    The earlier gates can be closed one at a time: `parent` gives the card an
+    epic, `blocker_state` an open `blockedBy` relation, `epic_gate` an epic
+    held by an unfinished prerequisite, `green_light` the epic's approval.
+    `reads` records every card the lane history was bought for."""
+
+    def __init__(self, moves, *, verdict="FLEET", fail_moves=0, parent=None,
+                 blocker_state=None, epic_gate=False, green_light=None):
+        self.card = _queued_card(_nodes(verdict), parent=parent)
+        if blocker_state is not None:
+            self.card["inverseRelations"]["nodes"] = [{
+                "type": "blocks",
+                "issue": {"identifier": "DRE-9989", "state": {"name": blocker_state}},
+            }]
         self.moves = moves
         self.fail_moves = fail_moves
+        self.epic_gate = epic_gate
+        self.green_light = green_light
+        self.reads: list[str] = []
         self.advanced: list[tuple] = []
         self.posted: list[tuple[str, str]] = []
         self.events: list[str] = []
@@ -186,6 +212,10 @@ class _Sweep:
         self.events.append("comment")
         self.posted.append((identifier, body))
 
+    def _read(self, identifier, **kw):
+        self.reads.append(identifier)
+        return None if self.moves is None else list(self.moves)
+
     def _refused(self, *args, **kwargs):
         row = _REAL_REFUSED(*args, **kwargs)
         self.stood.append((row.identifier, row.tag))
@@ -196,9 +226,9 @@ class _Sweep:
         with patch.object(reconcile, "REPO_SLUG", "bureau-pipeline"), patch.object(
             reconcile, "backlog_children", return_value=[self.card]
         ), patch.object(
-            reconcile, "epic_blockers_unmet", return_value=False
+            reconcile, "epic_blockers_unmet", side_effect=lambda e: self.epic_gate
         ), patch.object(
-            reconcile.mid_epic, "last_green_light", return_value=None
+            reconcile.mid_epic, "last_green_light", return_value=self.green_light
         ), patch.object(
             reconcile.plan_critic, "promotion_refusal", return_value=None
         ), patch.object(
@@ -206,8 +236,7 @@ class _Sweep:
         ), patch.object(
             reconcile, "epic_thread", return_value=[]
         ), patch.object(
-            reconcile.routing_verdict, "lane_moves",
-            side_effect=lambda i, **kw: None if self.moves is None else list(self.moves),
+            reconcile.routing_verdict, "lane_moves", side_effect=self._read,
         ), patch.object(
             reconcile.linear_ops, "add_label", return_value=None
         ), patch.object(
@@ -278,6 +307,79 @@ class TestASentBackCardIsParkedInIntake:
         sweep = _Sweep(SENT_BACK, verdict="WORKBENCH")
         sweep.promote()
         assert [a[1] for a in sweep.advanced] == ["Intake"]
+
+
+    def test_a_child_sent_back_after_its_epic_s_approval_is_parked(self):
+        """The epic was green-lit after the child's verdict, and the child was
+        sent back from Green Light after that: the send-back is newer than
+        every approval, so the child is parked like a one-off."""
+        sweep = _Sweep(SENT_BACK, parent=ACTIVE_EPIC,
+                       green_light="2026-12-02T00:00:00.000Z")
+        assert sweep.promote() == 0
+        assert [a[1] for a in sweep.advanced] == ["Intake"]
+        assert len(sweep.notices(routing_verdict.SENT_BACK_NEEDLE)) == 1
+        assert sweep.notices(routing_verdict.STALE_VERDICT_NEEDLE) == []
+        assert sweep.stood == []
+
+    def test_a_child_whose_epic_was_approved_after_the_send_back_is_not(self):
+        """The epic's green light after the send-back is a fresh approval: the
+        card is neither parked nor stale, and it is promoted."""
+        sweep = _Sweep(SENT_BACK, parent=ACTIVE_EPIC,
+                       green_light="2026-12-07T00:00:00.000Z")
+        assert sweep.promote() == 1
+        assert [a[1] for a in sweep.advanced] == ["In Progress"]
+        assert sweep.notices(routing_verdict.SENT_BACK_NEEDLE) == []
+
+
+class TestASentBackCardAnEarlierGateHoldsIsParkedOnceItClears:
+    """The park rides on the stale-verdict check, and that check is the LAST
+    gate (DRE-4962): it buys the card's lane history, a read on the quota every
+    sweep shares, so only a card every other gate has passed pays for it.
+
+    So a sent-back card an earlier gate holds — an open blocker, an epic not
+    yet approved, an epic still held by its prerequisite — waits under that
+    hold, as every held card does: not moved, nothing said, no history read,
+    and not stood as a stale verdict. On the first pass after the hold clears
+    it reaches the check and is parked, before it can be promoted."""
+
+    @staticmethod
+    def _held_quietly(sweep):
+        assert sweep.promote() == 0
+        assert sweep.advanced == []
+        assert sweep.reads == []
+        assert sweep.notices(routing_verdict.SENT_BACK_NEEDLE) == []
+        assert sweep.notices(routing_verdict.STALE_VERDICT_NEEDLE) == []
+        assert sweep.stood_as("stale-verdict") == []
+        assert sweep.to_planning == []
+
+    @staticmethod
+    def _parked(sweep):
+        assert sweep.promote() == 0
+        assert [a[1] for a in sweep.advanced] == ["Intake"]
+        assert sweep.reads == [CARD]
+        assert len(sweep.notices(routing_verdict.SENT_BACK_NEEDLE)) == 1
+        assert sweep.notices(routing_verdict.STALE_VERDICT_NEEDLE) == []
+        assert sweep.stood_as("stale-verdict") == []
+        assert sweep.to_planning == []
+
+    def test_an_open_blocked_by_relation_holds_it_until_the_blocker_is_done(self):
+        sweep = _Sweep(SENT_BACK, blocker_state="Todo")
+        self._held_quietly(sweep)
+        sweep.card["inverseRelations"]["nodes"][0]["issue"]["state"]["name"] = "Done"
+        self._parked(sweep)
+
+    def test_an_epic_held_by_its_prerequisite_holds_it_until_the_epic_is_released(self):
+        sweep = _Sweep(SENT_BACK, parent=ACTIVE_EPIC, epic_gate=True)
+        self._held_quietly(sweep)
+        sweep.epic_gate = False
+        self._parked(sweep)
+
+    def test_an_epic_not_yet_approved_holds_it_until_the_epic_is_approved(self):
+        sweep = _Sweep(SENT_BACK, parent={"identifier": EPIC,
+                                          "state": {"name": "Planning"}})
+        self._held_quietly(sweep)
+        sweep.card["parent"]["state"]["name"] = "In Progress"
+        self._parked(sweep)
 
 
 class TestEveryOtherCardKeepsTodaysBehavior:
@@ -356,6 +458,13 @@ class TestTheContractSaysSo:
         assert "`sent-back-parked`" in text
         assert "to Intake" in text
         assert "`stale-verdict`" in text
+
+    def test_queued_s_exit_says_an_earlier_hold_comes_first(self):
+        """The park is asked where the stale-verdict check is, last: a
+        sent-back card an earlier gate holds is parked once that hold clears,
+        and the contract says so rather than promising the next pass."""
+        text = lane_contract.lane("Queued")["clauses"]["exit"]["text"]
+        assert "parked on the first pass after that hold clears" in text
 
     def test_intake_s_entrance_names_the_park(self):
         text = lane_contract.lane("Intake")["clauses"]["entrance"]["text"]
