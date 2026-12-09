@@ -390,6 +390,18 @@ def test_fixture_module_with_a_document_leaves_the_repo_modules_alone(tree):
     assert repo_mf.HOME_STATUS == ""
 
 
+def test_fixture_module_with_a_document_leaves_the_import_path_as_it_found_it(tree):
+    """The tree's `model_home` puts its own directory on `sys.path` when it is
+    imported, which a document's read does. Left there, a later test's plain
+    `import machine_steps` loads the tree's copy and reads the tree's config,
+    which is gone once its tmp directory is: the part-4 failure on PR #1692."""
+    before = list(sys.path)
+    m = _demoted_rung(tree)
+    fixture_module(tree, doc=lead_with(fixture_home(), "workhorse", m))
+    assert sys.path == before
+    assert str((tree / "scripts").resolve()) not in sys.path
+
+
 def test_fixture_module_without_a_document_reads_nothing_and_runs_on_the_tree(tree):
     """`doc=None` loads the module exactly as before: its first choice call
     finds no home named, reads `not set`, and selects on the tree's own
