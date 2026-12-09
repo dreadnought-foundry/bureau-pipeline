@@ -11523,8 +11523,19 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tupl
     # the slots allow. The admission count is not advanced: a start adds
     # neither a person-step nor an unproven epic (`admission.count`) — the
     # epic's children are open cards on the board it was read from already.
+    #
+    # The line is `epic_cap`'s: priority, then approval time, then identifier.
+    # The Green Light read carries no `history`, so each epic is ranked on its
+    # node from the fleet read's waiting line (`epic_cap.WAITING_QUERY`, which
+    # does) where it has one; an epic not in that line is ranked on its own
+    # card, whose approval time is then its `createdAt` — `epic_cap`'s own
+    # answer for an epic with no approval entry.
+    waiting = {str(e.get("identifier") or ""): e for e in fleet["waiting"]}
+    by_ident = {c["identifier"]: c for c in green}
+    line = epic_cap.queue_order([waiting.get(ident, card)
+                                 for ident, card in by_ident.items()])
     decisions = []
-    for card in epic_cap.queue_order(green):
+    for card in (by_ident[e["identifier"]] for e in line):
         split = epic_cap.split(fleet["cap"], mandates, by_initiative)
         ident = card["identifier"]
         node = threads[ident.upper()]
