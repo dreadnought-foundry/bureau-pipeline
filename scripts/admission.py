@@ -6,25 +6,40 @@ under a cap. This module is the count and the cap's one reader. Nothing here
 acts on them: it posts no comment and moves no card.
 
   * **an open person-step** is an open card (not Done, Canceled or Duplicate)
-    that is not an epic (`mid_epic.is_epic`), not a proof
-    (`proof_and_demo.is_proof`), and carries a person mark
-    (`routing_verdict.person_marks()`): `epic_cap.follow_on(card)` and not a
-    proof. The rules are `epic_cap`'s, reused and never restated.
+    that is not an epic (`mid_epic.is_epic`) and not a proof
+    (`proof_and_demo.is_proof`), and that is a person's work in either of two
+    ways: it carries a person mark (`routing_verdict.person_marks()`), which
+    is `epic_cap.follow_on(card)` and not a proof; or it sits in a person
+    lane (`person_lanes()`, the lane a WORKBENCH or OPERATOR verdict sends a
+    card to: `Hand-work`).
   * **an unproven epic** is a parent with an open PROOF child and no open
-    `epic_cap.buildable` child. The parent itself is not read: since DRE-7948
-    an epic closes once its last build card is Done while its PROOF carries
-    on, so most unproven epics are Done epics with an open PROOF, which the
-    epic cap's In Progress read never sees. Each one is found through its
-    open proof instead.
+    child an agent builds: `epic_cap.buildable` and not in a person lane. The
+    parent itself is not read: since DRE-7948 an epic closes once its last
+    build card is Done while its PROOF carries on, so most unproven epics are
+    Done epics with an open PROOF, which the epic cap's In Progress read
+    never sees. Each one is found through its open proof instead.
+
+The mark rules are `epic_cap`'s, reused and never restated. The lane rule is
+this module's own, and it is there because the marks miss a whole class: a
+WORKBENCH card carries no mark at all (`marks: []` in
+`config/routing-verdicts.json`, and since DRE-6227 nothing automatic writes
+`hand-built`), so `epic_cap.buildable` reads it as an agent's build. Counted
+by its marks alone, every WORKBENCH card would drop out of the person-steps
+and would prove the parent it sits under, both in the direction that reads as
+room when there is none.
 
 `count(records, at=T)` asks what the count was at a past time T. Every record
 is first copied as of T, and only the copies reach the rules, because the
-rules read a card's lane TODAY (`epic_cap._is_open`): a build child open at T
-and Done today would otherwise read as not buildable. The copy follows three
-rules. A record created after T is dropped. A record completed or canceled at
-or before T is `Done` (a Duplicate closes at its `canceledAt`). A record open
-at T keeps its lane today when that lane is open, and is otherwise `Queued`,
-since the rules read only whether a lane is closed.
+rules read a card's lane TODAY: a build child open at T and Done today would
+otherwise read as not buildable. The copy follows three rules. A record
+created after T is dropped. A record completed or canceled at or before T is
+`Done` (a Duplicate closes at its `canceledAt`). A record open at T keeps its
+lane today when that lane is open, so a card in a person lane today was a
+person's at T; a record open at T and closed today has lost the lane it held
+then, and no read here carries a lane's history, so it is `Queued` and only
+its marks can make it a person-step. Most closed unmarked cards are an
+agent's builds, so the queue is the likelier lane; a WORKBENCH card closed
+since T is the one case the replay reads as agent work.
 
 The cap is `config/admission.json` (`cap`, `decided` in PT, `decided_by`,
 `why`), in the shape of `config/epic-cap.json`. A file not in that shape
@@ -69,6 +84,7 @@ import lane_contract  # noqa: E402 — the lanes there are
 import linear_ops  # noqa: E402
 import linear_teams  # noqa: E402 — the teams every read asks for (DRE-7162)
 import proof_and_demo  # noqa: E402 — ONE rule for "a card is a proof"
+import routing_verdict  # noqa: E402 — the lane a person's work lands in
 
 ROOT = os.path.dirname(_HERE)
 #: Resolved off this script's own directory, as `epic_cap.CAP_PATH` is.
@@ -79,8 +95,8 @@ CAP_PATH = os.path.join(ROOT, "config", "admission.json")
 TAG = "admission:"
 
 #: The lane a record open at T is given when its lane today is closed: the
-#: rules read only whether a lane is closed, so any open lane would do.
-OPEN_AT_T = "Queued"
+#: queue, where an agent's build waits, since its lane at T is not read.
+OPEN_AT_T = lane_contract.QUEUE_LANE
 #: The lane a record closed at or before T is given.
 CLOSED_AT_T = "Done"
 
@@ -173,6 +189,10 @@ def _iso(value) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
+def _lane(record: dict) -> str:
+    return ((record or {}).get("state") or {}).get("name") or ""
+
+
 def _as_of(record: dict, at: datetime) -> dict | None:
     """A copy of `record` with its lane as of `at`, or None when it did not
     exist yet. The record itself is not changed."""
@@ -187,7 +207,7 @@ def _as_of(record: dict, at: datetime) -> dict | None:
     if closes and min(closes) <= at:
         lane = CLOSED_AT_T
     else:
-        today = epic_cap._state(record)
+        today = _lane(record)
         lane = today if today and today not in epic_cap.CLOSED_STATES else OPEN_AT_T
     copy = dict(record)
     copy["state"] = {**(record.get("state") or {}), "name": lane}
@@ -202,6 +222,30 @@ def _parent(record: dict) -> str:
     return str(((record.get("parent") or {}).get("identifier")) or "").strip().upper()
 
 
+def person_lanes() -> tuple:
+    """The lanes a person's work lands in: the destination of every routing
+    verdict a person acts on (`routing_verdict.is_person_verdict`), read off
+    the routing vocabulary, which takes its lanes from the lane contract.
+    `('Hand-work',)` since DRE-5321."""
+    return tuple(dict.fromkeys(
+        routing_verdict.destination(name) for name in routing_verdict.verdicts()
+        if routing_verdict.is_person_verdict(name)))
+
+
+def _agent_builds(record: dict, lanes: tuple) -> bool:
+    """Open, not an epic, not a proof, unmarked, and not in a person lane."""
+    return epic_cap.buildable(record) and _lane(record) not in lanes
+
+
+def _person_step(record: dict, lanes: tuple) -> bool:
+    """Marked for a person (`epic_cap.follow_on` and not a proof), or open,
+    not an epic, not a proof and in a person lane. `buildable` already holds
+    every one of those but the lane."""
+    if epic_cap.follow_on(record) and not _is_proof(record):
+        return True
+    return epic_cap.buildable(record) and _lane(record) in lanes
+
+
 def count(records, *, at=None) -> Count:
     """The open person-steps and the unproven epics among `records`. With
     `at`, each record is read as of that time (the module docstring's three
@@ -210,31 +254,32 @@ def count(records, *, at=None) -> Count:
     if at is not None:
         moment = _when(at)
         cards = [c for c in (_as_of(r, moment) for r in cards) if c is not None]
-    person_steps = sum(1 for c in cards if epic_cap.follow_on(c) and not _is_proof(c))
+    lanes = person_lanes()
+    person_steps = sum(1 for c in cards if _person_step(c, lanes))
     proven, waiting = set(), set()
     for c in cards:
         parent = _parent(c)
         if not parent:
             continue
-        if epic_cap.buildable(c):
+        if _agent_builds(c, lanes):
             proven.add(parent)
-        elif _is_proof(c) and epic_cap._is_open(c):
+        elif _is_proof(c) and _lane(c) not in epic_cap.CLOSED_STATES:
             waiting.add(parent)
     unproven = len(waiting - proven)
     return Count(person_steps, unproven, person_steps + unproven)
 
 
-def room(count: Count, cap: int) -> tuple[bool, str]:
+def room(counted: Count, cap: int) -> tuple[bool, str]:
     """Room only while the total is under the cap."""
-    if count.total < cap:
-        return True, f"{count.total} open is under the cap of {cap}"
-    return False, f"{count.total} open is at or over the cap of {cap}"
+    if counted.total < cap:
+        return True, f"{counted.total} open is under the cap of {cap}"
+    return False, f"{counted.total} open is at or over the cap of {cap}"
 
 
-def line(count: Count, cap: int) -> str:
-    ok, _ = room(count, cap)
-    return (f"{TAG} {count.total} open — {count.person_steps} person-steps + "
-            f"{count.unproven_epics} unproven epics; cap {cap}; "
+def line(counted: Count, cap: int) -> str:
+    ok, _ = room(counted, cap)
+    return (f"{TAG} {counted.total} open — {counted.person_steps} person-steps + "
+            f"{counted.unproven_epics} unproven epics; cap {cap}; "
             f"{'room' if ok else 'no room'}")
 
 
@@ -243,7 +288,13 @@ def line(count: Count, cap: int) -> str:
 # --------------------------------------------------------------------------- #
 
 def open_lanes() -> list[str]:
-    """Every live lane of the lane contract that is not closed."""
+    """Every live lane of the lane contract that is not closed.
+
+    Live only, deliberately: `Backlog`, the queue's retiring name
+    (`lane_contract.QUEUE_LANES`), is not asked for. It is drained, and the
+    door must affirm every lane it is asked for (`bureau_read.board`), so
+    naming a retiring lane buys a refusal and nothing to count — the same
+    choice `bug_triage.LANES` makes for the same board."""
     return [name for name in lane_contract.lane_names()
             if name not in epic_cap.CLOSED_STATES]
 
