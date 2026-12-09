@@ -888,6 +888,7 @@ class TestBornWithItsRoutingVerdict:
             ("subissue", ident),
             ("comment", ident),
             ("description", "DRE-2700"),
+            ("advance", ident),  # DRE-10054: then to Planning for its routing verdict
         ]
 
     # --- refused before anything is created --------------------------------
