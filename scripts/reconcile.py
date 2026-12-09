@@ -8516,7 +8516,10 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
         one single-issue read per distinct blocker per pass). Every other
         blocker waits for Done, and the line says `waits for Done`; a proof
         or epic that still holds is named with its reason. What it released
-        is kept for the return pass's receipt (`_waiting_releases`).
+        is kept for the return pass's receipt (`_waiting_releases`). Both of
+        its callers then hold a released blocker the planner named as the
+        reason it could not plan until Done (`_held_by_planner_named`,
+        DRE-10019); this function does not read the thread.
 
     Fails SAFE: if the epic's relation data can't be read, returns True (treat
     as blocked, do not promote).
@@ -8712,7 +8715,9 @@ def advance_unblocked_epics(done_epic: str) -> None:
 
     For each epic that `done_epic` `blocks` (its forward `relations`): if NO
     blocker still holds it — each one closed, or a built-out epic or a proof
-    of one (DRE-7831) — AND it is still in Queued, return it to **Planning**,
+    of one (DRE-7831) that the planner did not name as the reason it could
+    not plan (`_held_by_planner_named`, DRE-10019: one it named waits for
+    Done) — AND it is still in Queued, return it to **Planning**,
     whose arrival dispatches the planner (DRE-6653). Triage was the planner's
     trigger once; it is the broken-card lane now, and the
     relay's dispatch on entering it is refused by the plan gate (DRE-5277).
@@ -8770,6 +8775,8 @@ def advance_unblocked_epics(done_epic: str) -> None:
         # epic or a proof of one, which never hold a waiting epic (DRE-7831).
         if epic_blockers_unmet(dep, release_at_build_done=False):
             continue  # another blocker still holds it
+        if _held_by_planner_named(dep):
+            continue  # a released blocker the planner named waits for Done (DRE-10019)
         _return_epic_to_planning(dep, f"blocker epic {done_epic} is Done")
 
 
@@ -8841,6 +8848,73 @@ _EPIC_HOLD_ACT = "epic-waits-on-blocker"
 #: The blockers the hold names: `… on its formal blocker(s) <id> (<state>), …. It is planned …`.
 _EPIC_HOLD_BLOCKERS = re.compile(r"formal blocker\(s\) (.*?)\. It is planned")
 _CARD_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+#: The marker a hold carries when the planner named the blockers it could not
+#: plan past (DRE-10019, DRE-10020): `(planner-named: <ID>[, <ID>…])`.
+_PLANNER_NAMED = re.compile(r"\(planner-named: ([^)]*)\)")
+#: Why a released blocker the planner named still holds a waiting epic, in the
+#: sweep's `epic-gate:` line and in `planning_route.strict_blockers`'s reading.
+PLANNER_NAMED_WHY = "the planner named it as the reason it could not plan, so it waits for Done"
+
+
+def _is_epic_hold(body: str) -> bool:
+    """Is `body` an `⏸️ epic-waits:` hold — opening with the hold's words and
+    carrying the act's trailer?"""
+    return (body.lstrip().startswith(_EPIC_HOLD_OPENER)
+            and (pipeline_act.read_trailer(body) or {}).get("act") == _EPIC_HOLD_ACT)
+
+
+def planner_named_blockers(epic: str) -> frozenset[str]:
+    """The blockers the planner named as the reason it could not plan `epic`
+    (DRE-10019): the card ids inside the `(planner-named: …)` marker of the
+    epic's NEWEST `⏸️ epic-waits:` receipt, or the empty set.
+
+    A newer receipt without the marker ends the planner-named wait: `decide`
+    and `wait` write one only when no blocker they hold is planner-named. Read
+    off the thread `linear_ops.comment_timeline` serves, the read
+    `_standing_hold` makes. Raises on a thread that cannot be read; the caller
+    decides what that means.
+    """
+    receipt = ""
+    for node in linear_ops.comment_timeline(epic):  # oldest -> newest
+        body = node.get("body") or ""
+        if _is_epic_hold(body):
+            receipt = body
+    match = _PLANNER_NAMED.search(receipt)
+    return frozenset(_CARD_ID.findall(match.group(1))) if match else frozenset()
+
+
+def _held_by_planner_named(epic: str) -> bool:
+    """True when a blocker the strict rule just released (`_waiting_releases`)
+    is one the planner named (`planner_named_blockers`), so the waiting epic
+    stays in Queued this pass (DRE-10019). Prints one `epic-gate:` line per
+    such blocker.
+
+    The thread is read only when the rule released a blocker, so an epic whose
+    blockers are all closed costs no read. A thread that cannot be read holds
+    the epic too, and says why: unknown is not released.
+    """
+    released = set(_waiting_releases.get(epic) or ())
+    if not released:
+        return False
+    # The relations off the pass's epic record, which the gate just read: the
+    # states for the line, and only blockers still open on it count.
+    relations = _fetch_epic_relations(epic) or {}
+    states = prose_blockers.blocker_states(relations)
+    released &= prose_blockers.relation_blockers(relations)
+    if not released:
+        return False
+    try:
+        named = planner_named_blockers(epic)
+    except Exception as exc:  # noqa: BLE001 — unknown is not released
+        print(f"epic-return: {epic}'s thread could not be read to tell whether the "
+              f"planner named {', '.join(sorted(released))} ({exc}) — left in "
+              f"{QUEUE_LANE} this sweep")
+        return True
+    holding = sorted(released & named)
+    for blocker in holding:
+        print(f"epic-gate: {epic} is held by a formal blockedBy relation on {blocker} "
+              f"({states.get(blocker, 'unknown')}) — {PLANNER_NAMED_WHY}")
+    return bool(holding)
 
 
 def _standing_hold(epic: str, record: dict) -> set[str] | None:
@@ -8862,9 +8936,7 @@ def _standing_hold(epic: str, record: dict) -> set[str] | None:
     """
     hold = None
     for node in linear_ops.comment_timeline(epic):  # oldest -> newest
-        body = node.get("body") or ""
-        if (body.lstrip().startswith(_EPIC_HOLD_OPENER)
-                and (pipeline_act.read_trailer(body) or {}).get("act") == _EPIC_HOLD_ACT):
+        if _is_epic_hold(node.get("body") or ""):
             hold = node
     if hold is None:
         return None
@@ -8888,9 +8960,9 @@ def return_waiting_epics(epics: set[str]) -> None:
     blocker EPIC. A blocker that is an ordinary card, an epic a person closed
     by hand, or a blocker that was Canceled never fires it, and the dependent
     waited in Queued forever. This pass reads the lane and the formal
-    `blockedBy` relations and nothing else — never whether an `⏸️ epic-waits:`
-    receipt stands — so it covers DRE-6591's placement, DRE-6651's wait and
-    every one of those blockers alike.
+    `blockedBy` relations — and the epic's thread only where a condition below
+    says so — so it covers DRE-6591's placement, DRE-6651's wait and every one
+    of those blockers alike.
 
     `epics` is this repo's Queued epics off the promotion phase's read, the
     set `closable_epics(cards, QUEUE_LANE)` hands `close_finished_epics`.
@@ -8911,7 +8983,14 @@ def return_waiting_epics(epics: set[str]) -> None:
         released blocker as released (`_released_by`), never as In Progress,
         a closed one by its state, and a blocker the hold named whose
         relation is gone as removed. The release is the live relations'
-        alone: the hold only says the epic was held, and on what.
+        alone: the hold only says the epic was held, and on what;
+      * no blocker that rule released is one the planner named as the reason
+        it could not plan (DRE-10019): the marker `(planner-named: …)` on the
+        epic's newest `⏸️ epic-waits:` receipt (`planner_named_blockers`).
+        Such a blocker waits for Done, built-out epic or proof alike, and the
+        `epic-gate:` line says so. The thread is read only when a release is
+        about to return the epic, and one that cannot be read leaves the
+        epic in Queued this pass.
 
     Per-epic isolation, as `close_finished_epics` has it (DRE-3148): one epic
     that cannot be read or moved is logged and skipped, and the rest are swept.
@@ -8945,6 +9024,8 @@ def return_waiting_epics(epics: set[str]) -> None:
                     continue  # nothing blocks it, and no epic-waits hold of its stands
             if epic_blockers_unmet(epic, release_at_build_done=False):
                 continue  # the gate's own `epic-gate:` line says which holds
+            if states and _held_by_planner_named(epic):
+                continue  # a released blocker the planner named waits for Done
             if states:
                 try:
                     hold = _standing_hold(epic, record)  # only to name a removed relation

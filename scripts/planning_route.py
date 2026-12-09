@@ -133,6 +133,20 @@ The planner can add the blocker itself, after `decide` read none (DRE-7283,
 escalation, and `plan.yml`'s escalation step parks the epic in Queued under
 the same receipt instead of asking (DRE-8001).
 
+One exception to that rule is the planner's own (DRE-10019). On 2026-12-08 the
+return pass released DRE-9616's open design-approval proof, DRE-9626, and the
+planner ran and found it could not plan behind it. A blocker the planner names
+as the reason it could not plan is carried in the epic's `⏸️ epic-waits:`
+receipt as `(planner-named: <ID>, …)`, and it waits for Done even when it is a
+built-out epic or a proof. The sweep reads the marker off the epic's NEWEST
+receipt (`reconcile.planner_named_blockers`) — a newer receipt without it ends
+that wait — and so do `decide` and `wait`: `epic_wait` reads it only when the
+strict rule released a blocker, passes it to `strict_blockers`, and both
+commands write the held ones as `named`. A thread that cannot be read names
+none here, and the planner names the blocker again. The epic's own reads are
+`read_epic_for_wait`'s and its planned-before guard is `planned_before`, the
+two seams the route card reads through (DRE-10020).
+
 ## A card with no repo never leaves for the build queue (DRE-8145)
 
 DRE-7961 and DRE-7962 reached Planning with no labels at all. The relay sent
@@ -160,6 +174,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -569,15 +584,24 @@ def _read_returned_child(lops, identifier: str, comment_bodies,
 @dataclass(frozen=True)
 class EpicWait:
     """Does this epic wait in Queued on its formal blockers (DRE-6651)?
-    `waits_on` names each open blocker with its state when it does, else ""."""
+    `waits_on` names each open blocker with its state when it does, else "".
+    `named` is the sorted ids, `, `-joined, of the blockers it holds because
+    the planner named them as the reason it could not plan (DRE-10019), else
+    ""."""
 
     wait: bool
     waits_on: str
     reason: str
+    named: str = ""
 
 
 def _no_wait(reason: str) -> EpicWait:
     return EpicWait(wait=False, waits_on="", reason=reason)
+
+
+class EpicUnread(Exception):
+    """The epic's own relations, children or lane history could not be read
+    (`read_epic_for_wait`). Carries the reason the wait states."""
 
 
 def _reconcile():
@@ -593,7 +617,8 @@ def _reconcile():
     return reconcile
 
 
-def strict_blockers(card: dict) -> tuple[dict[str, str | None], dict[str, str]]:
+def strict_blockers(card: dict, *, planner_named: frozenset[str] = frozenset()
+                    ) -> tuple[dict[str, str | None], dict[str, str]]:
     """The sweep's strict reading of `card`'s open formal blockers (DRE-7962):
     `(held, released)`.
 
@@ -605,18 +630,30 @@ def strict_blockers(card: dict) -> tuple[dict[str, str | None], dict[str, str]]:
     for Done, else to why it holds, a read that failed included: the sweep
     holds a blocker it cannot read. `released` names why each was cleared, in
     the return pass's own words.
+
+    `planner_named` is the blockers the planner named as the reason it could
+    not plan (`reconcile.planner_named_blockers`, DRE-10019). One of them that
+    either rule would release is `held` instead, to
+    `reconcile.PLANNER_NAMED_WHY`: it waits for Done, as the sweep holds it.
+    The default names none, and the reading is today's.
     """
     reconcile = _reconcile()
     unbuilt, built_out = reconcile.card_relation_blockers(card)
     held: dict[str, str | None] = {}
-    released = {blocker: f"is built out (open: {open_children})"
-                for blocker, open_children in built_out.items()}
+    released: dict[str, str] = {}
+    for blocker, open_children in built_out.items():
+        if blocker in planner_named:
+            held[blocker] = reconcile.PLANNER_NAMED_WHY
+        else:
+            released[blocker] = f"is built out (open: {open_children})"
     for blocker, why in unbuilt.items():
         if why is not None:
             held[blocker] = f"not built out: {why}"
             continue
         parent, why = reconcile._proof_blocker(blocker)
-        if parent is not None:
+        if parent is not None and blocker in planner_named:
+            held[blocker] = reconcile.PLANNER_NAMED_WHY
+        elif parent is not None:
             released[blocker] = f"is a proof of built-out epic {parent}"
         else:
             held[blocker] = why
@@ -629,7 +666,31 @@ RELEASE_RULE = ("once every one is Done, an In Progress epic that is built out, 
                 "or the proof of an epic that is Done or built out")
 
 
-def epic_wait(card: dict, history) -> EpicWait:
+def planned_before(card: dict, history) -> str:
+    """Why an epic was planned before, or "" when it was not: it has no
+    children and no row of its lane history (`linear_ops.lane_history`'s
+    list) moves it to `In Progress`, its green light. `epic_wait`'s guard, and
+    the route card's (DRE-10020)."""
+    import prose_blockers
+
+    planned = []
+    if card.get("has_children"):
+        planned.append("it has children")
+    if any(((row.get("toState") or {}).get("name")) == "In Progress"
+           for row in history or ()):
+        planned.append("its lane history moves it to In Progress (an earlier green light)")
+    if not planned:
+        return ""
+    states = prose_blockers.blocker_states(card)
+    open_ids = sorted(prose_blockers.relation_blockers(card))
+    return (
+        f"{' and '.join(planned)}, so it was planned before and is re-planned "
+        f"rather than held on {', '.join(f'{i} ({states[i]})' for i in open_ids)}"
+    )
+
+
+def epic_wait(card: dict, history, *,
+              planner_named: Callable[[], frozenset[str]] | None = None) -> EpicWait:
     """Does an epic still to be PLANNED wait on an open formal blocker?
 
     `card` carries the epic's `inverseRelations` and `has_children`; `history`
@@ -651,8 +712,15 @@ def epic_wait(card: dict, history) -> EpicWait:
     An epic with children or an earlier green light is one DRE-6407 released
     at its blocker's build-done and `mid_epic.py discovery --kind amendment`
     sent back to be re-planned. Holding it in Queued would park running work
-    with nothing to bring it back, so it is planned and the reason says why —
-    and none of its blockers is read.
+    with nothing to bring it back, so it is planned and the reason says why
+    (`planned_before`) — and none of its blockers is read.
+
+    `planner_named` reads the blockers the planner named as the reason it
+    could not plan (DRE-10019). It is called at most once, only once every
+    guard above has passed and the strict rule has released a blocker, and
+    the set it returns goes to `strict_blockers`: a released blocker in it
+    holds until Done, and `named` lists the ones that do. None, the default,
+    reads nothing and holds as today.
     """
     import prose_blockers
 
@@ -665,18 +733,15 @@ def epic_wait(card: dict, history) -> EpicWait:
     open_ids = sorted(prose_blockers.relation_blockers(card))
     if not open_ids:
         return _no_wait("it has no open formal blocker")
-    planned = []
-    if card.get("has_children"):
-        planned.append("it has children")
-    if any(((row.get("toState") or {}).get("name")) == "In Progress"
-           for row in history or ()):
-        planned.append("its lane history moves it to In Progress (an earlier green light)")
+    planned = planned_before(card, history)
     if planned:
-        return _no_wait(
-            f"{' and '.join(planned)}, so it was planned before and is re-planned "
-            f"rather than held on {', '.join(f'{i} ({states[i]})' for i in open_ids)}"
-        )
+        return _no_wait(planned)
     held, released = strict_blockers(card)
+    named: frozenset[str] = frozenset()
+    if released and planner_named is not None:
+        named = frozenset(planner_named())
+        if named & set(released):
+            held, released = strict_blockers(card, planner_named=named)
     if not held:
         cleared = "; ".join(f"{b} {why}" for b, why in sorted(released.items()))
         return _no_wait(
@@ -689,6 +754,7 @@ def epic_wait(card: dict, history) -> EpicWait:
         wait=True,
         waits_on=waits_on,
         reason=f"it waits on {waits_on} and is planned {RELEASE_RULE}{whys}",
+        named=", ".join(sorted(b for b in held if b in named)),
     )
 
 
@@ -715,15 +781,16 @@ def _door_wait(lops, identifier: str) -> dict | None:
             "inverseRelations": relations}
 
 
-def _read_epic_wait(lops, identifier: str) -> EpicWait:
-    """`epic_wait` for a live epic. Fails open on the epic's own reads: a
-    relation, children or history read that fails holds nothing, so an
-    unreadable board never parks an epic the planner could plan. A blocker's
-    reads are the sweep's (`strict_blockers`, through `linear_ops`), and those
-    fail closed for that one blocker, as the sweep's do (DRE-7962). The
-    epic's own read is off the read door first (`_door_wait`), else the
-    door's Linear copy, `door_reads.linear_cards` with its relations
-    (DRE-9311), which reads a full relation page to the end."""
+def read_epic_for_wait(lops, identifier: str) -> tuple[dict, list]:
+    """`(card, history)`: what the epic wait reads of a live epic — its
+    `identifier`, `inverseRelations` and `has_children`, and its lane history,
+    newest first. The epic's own read is off the read door first
+    (`_door_wait`), else the door's Linear copy, `door_reads.linear_cards`
+    with its relations (DRE-9311), which reads a full relation page to the
+    end; this is that copy's one epic-wait call site in the module, and the
+    route card's `planner_waits_on.py` reads through it (DRE-10020).
+
+    Raises `EpicUnread` with the reason when either read fails."""
     import door_reads
 
     try:
@@ -732,8 +799,8 @@ def _read_epic_wait(lops, identifier: str) -> EpicWait:
             found = door_reads.linear_cards([identifier], comments=1, relations=True,
                                             lops=lops)
             issue = found[0] if found else {}
-    except Exception as exc:  # noqa: BLE001 — an unread board holds nothing
-        return _no_wait(f"its relations and children could not be read ({exc})")
+    except Exception as exc:  # noqa: BLE001 — the caller says what unread means
+        raise EpicUnread(f"its relations and children could not be read ({exc})") from exc
     card = {
         "identifier": issue.get("identifier") or identifier,
         "inverseRelations": issue.get("inverseRelations"),
@@ -741,9 +808,41 @@ def _read_epic_wait(lops, identifier: str) -> EpicWait:
     }
     try:
         history = lops.lane_history(identifier)
-    except Exception as exc:  # noqa: BLE001 — an unread board holds nothing
-        return _no_wait(f"its lane history could not be read ({exc})")
-    return epic_wait(card, history)
+    except Exception as exc:  # noqa: BLE001 — the caller says what unread means
+        raise EpicUnread(f"its lane history could not be read ({exc})") from exc
+    return card, history
+
+
+def _planner_named_reader(identifier: str) -> Callable[[], frozenset[str]]:
+    """`epic_wait`'s `planner_named` for a live epic: the blockers the planner
+    named in its newest `⏸️ epic-waits:` receipt
+    (`reconcile.planner_named_blockers`, DRE-10019). A thread that cannot be
+    read names none, so the wait falls back to the strict rule and the planner
+    names the blocker again: `decide` fails open on the epic's own reads."""
+    def read() -> frozenset[str]:
+        try:
+            return _reconcile().planner_named_blockers(identifier)
+        except Exception as exc:  # noqa: BLE001 — an unread thread names nothing
+            print(f"planning route: {identifier}'s thread could not be read, so no "
+                  f"blocker is held as the planner's ({exc})", file=sys.stderr)
+            return frozenset()
+    return read
+
+
+def _read_epic_wait(lops, identifier: str) -> EpicWait:
+    """`epic_wait` for a live epic. Fails open on the epic's own reads: a
+    relation, children or history read that fails holds nothing, so an
+    unreadable board never parks an epic the planner could plan. A blocker's
+    reads are the sweep's (`strict_blockers`, through `linear_ops`), and those
+    fail closed for that one blocker, as the sweep's do (DRE-7962). The
+    epic's own reads are `read_epic_for_wait`'s, and its thread is read for
+    the blockers the planner named (DRE-10019) only when the strict rule
+    releases one."""
+    try:
+        card, history = read_epic_for_wait(lops, identifier)
+    except EpicUnread as exc:  # an unread board holds nothing
+        return _no_wait(str(exc))
+    return epic_wait(card, history, planner_named=_planner_named_reader(identifier))
 
 
 # --------------------------------------------------------------------------- #
@@ -1145,7 +1244,7 @@ def _cmd_decide(identifier: str, github_output: str | None) -> int:
             ("refused", "true"), ("route", ""),
             ("returned_child", "false"), ("parent", ""),
             (PERSON_OUTPUT, ""),
-            ("wait", "false"), ("waits_on", ""),
+            ("wait", "false"), ("waits_on", ""), ("named", ""),
         ])
         print(refusal.notice, file=sys.stderr)
         return 0
@@ -1177,6 +1276,8 @@ def _cmd_decide(identifier: str, github_output: str | None) -> int:
         # DRE-6651: plan.yml's wait step parks the epic in the queue on this.
         ("wait", "true" if waiting.wait else "false"),
         ("waits_on", waiting.waits_on),
+        # DRE-10019: the blockers held because the planner named them.
+        ("named", waiting.named),
     ])
     print(json.dumps({
         "shape": route.shape,
@@ -1192,6 +1293,7 @@ def _cmd_decide(identifier: str, github_output: str | None) -> int:
         PERSON_OUTPUT: person,
         "wait": waiting.wait,
         "waits_on": waiting.waits_on,
+        "named": waiting.named,
         "wait_reason": waiting.reason,
     }, indent=2))
     return 0
@@ -1206,7 +1308,8 @@ def _cmd_wait(identifier: str, github_output: str | None) -> int:
     later. `plan.yml`'s escalation step calls this only on the epic route — a
     one-off never waits — and parks the epic in Queued on `wait=true` instead
     of asking. Same reading, same guard and same fail-open as `decide`: it is
-    `_read_epic_wait`, and it writes the same two outputs.
+    `_read_epic_wait`, and it writes the same three outputs, `named` among
+    them (DRE-10019).
     """
     import linear_ops
 
@@ -1216,6 +1319,7 @@ def _cmd_wait(identifier: str, github_output: str | None) -> int:
     _write_outputs(github_output, [
         ("wait", "true" if waiting.wait else "false"),
         ("waits_on", waiting.waits_on),
+        ("named", waiting.named),
     ])
     return 0
 
