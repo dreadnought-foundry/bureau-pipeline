@@ -110,8 +110,12 @@ class Epic:
     initiative (`None` for an epic in no project)."""
 
     def __init__(self, ident, *, initiative=DELTA, thread=None, kids=2,
-                 queued=False, title=None):
+                 queued=False, title=None, approved=None):
         self.ident = ident
+        self.queued = queued
+        #: When the CEO moved it to In Progress, as the history read answers
+        #: it (`epic_cap.WAITING_NODE`), or None for an epic never pressed.
+        self.approved = approved
         self.initiative = initiative
         self.thread = _passed() if thread is None else thread
         self.kids = [_child(ident, n) for n in range(1, kids + 1)]
@@ -125,6 +129,14 @@ class Epic:
             "parent": None,
             "children": {"nodes": [{"id": k["id"]} for k in self.kids[:1]]},
         }
+
+    def waiting_node(self) -> dict:
+        """The epic as `epic_cap.WAITING_QUERY` answers it: with its history."""
+        entries = ([{"createdAt": self.approved, "toState": {"name": "In Progress"}}]
+                   if self.approved else [])
+        return {key: copy.deepcopy(self.card[key])
+                for key in ("identifier", "title", "priority", "createdAt", "state")
+                } | {"history": {"nodes": entries}}
 
     def window(self) -> dict:
         return {"nodes": copy.deepcopy(self.thread[:50]),
@@ -217,8 +229,10 @@ class Linear:
                           if c["initiative"]["id"] in v["ids"]], key="comments")
         if "$teams" in query:
             self._ask("fleet")
-            moving = [_in_progress(i) for i in self.moving] if 'eq: "In Progress"' in query else []
-            return _page(moving)
+            if 'eq: "In Progress"' in query:
+                return _page([_in_progress(i) for i in self.moving])
+            # The line: the queued epics waiting in Green Light, history and all.
+            return _page([e.waiting_node() for e in self.epics.values() if e.queued])
         if "id" in v and "children(" in query:
             self._ask("children")
             epic = self.epics[v["id"]]
@@ -392,6 +406,40 @@ def test_room_for_one_starts_one_and_queues_the_rest_in_line_order(capsys):
                "DeltaSolv MVP — 2 of 2 DeltaSolv MVP epics in motion" in line
     assert ("auto-start: shadow — 3 in Green Light, 1 would start, 2 queued, "
             "0 left for the CEO; moved 0") in lines
+
+
+def test_the_earlier_approved_epic_takes_the_last_slot_not_the_earlier_filed(capsys):
+    """The line's second key is the approval time, as `epic_cap` reads it off
+    the waiting epics' history — not the epic's own filing time. DRE-101 was
+    filed first and approved second; DRE-102 filed second and approved first.
+    With one slot, DRE-102 is the one that would start (round 2's finding)."""
+    older = Epic("DRE-101", queued=True, approved="2026-12-09T00:00:00.000Z")
+    older.card["createdAt"] = "2026-01-01T00:00:00.000Z"
+    newer = Epic("DRE-102", queued=True, approved="2026-12-01T00:00:00.000Z")
+    newer.card["createdAt"] = "2026-11-01T00:00:00.000Z"
+    linear = Linear([older, newer], mandates=[_mandate_comment(DELTA, epics=1)])
+    lines = _tagged(_shadow(linear, capsys))
+    epics = _epic_lines(lines)
+    assert [l.split()[1] for l in epics] == ["DRE-102", "DRE-101"]
+    assert epics[0].startswith("auto-start: DRE-102 would start — all five hold: ")
+    assert epics[1].startswith("auto-start: DRE-101 would wait (queued) — "
+                               "condition 3 fits-mandate: no slot for DeltaSolv MVP")
+    assert ("auto-start: shadow — 2 in Green Light, 1 would start, 1 queued, "
+            "0 left for the CEO; moved 0") in lines
+
+
+def test_an_epic_not_in_the_line_falls_back_to_its_filing_time(capsys):
+    """An epic in Green Light the waiting read does not return — one with no
+    `epic-queued` label — is ranked on its own card: `epic_cap.approval_time`
+    then answers its `createdAt`, as `epic_cap` itself would."""
+    fresh = Epic("DRE-102")
+    fresh.card["createdAt"] = "2026-01-01T00:00:00.000Z"
+    queued = Epic("DRE-101", queued=True, approved="2026-12-01T00:00:00.000Z")
+    queued.card["createdAt"] = "2025-06-01T00:00:00.000Z"
+    linear = Linear([queued, fresh], mandates=[_mandate_comment(DELTA, epics=1)])
+    epics = _epic_lines(_tagged(_shadow(linear, capsys)))
+    assert [l.split()[1] for l in epics] == ["DRE-102", "DRE-101"]
+    assert epics[0].startswith("auto-start: DRE-102 would start — ")
 
 
 def test_a_start_takes_a_fleet_slot_another_initiative_then_lacks(capsys):
