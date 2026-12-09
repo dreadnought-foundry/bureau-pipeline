@@ -489,13 +489,16 @@ def test_unknown_epic_children_read_the_copy_named_once(monkeypatch, linear, cop
 
 def test_unknown_epic_lane_history_reads_the_copy_named_once(monkeypatch, linear, copies,
                                                               capsys):
+    """Any UNKNOWN but `history-unproved`, which since DRE-9917 is read by
+    name through `reconcile._epic_lane_moves` and is no fallback
+    (`tests/test_sweep_unvouched_reads.py`)."""
     with door_at(monkeypatch) as door:
-        _unknown(door, "lane-history", "history-unproved")
+        _unknown(door, "lane-history", "stale")
         got = _records("DRE-100")
     assert got == {"DRE-100": _want_record("DRE-100")}
     assert copies.calls == [("lane-history", ("DRE-100",))]
     (line,) = _fallbacks(capsys)
-    assert "read=lane-history" in line and "reason=history-unproved" in line
+    assert "read=lane-history" in line and "reason=stale" in line
 
 
 def test_unknown_epic_cards_read_the_copy_named_once(monkeypatch, linear, copies, capsys):

@@ -313,11 +313,15 @@ jobs:
       # alone — a private sibling's pull request listing read as "not
       # merged". The same selected pool App, the caller's whole organization
       # (no `repositories`, so no repo is named here and none in another
-      # organization is reached), three reads and nothing that writes. Only
-      # `Dispatch proof runs` holds it, as GH_SIBLING_READ_TOKEN, for a fix
-      # outside this repo. A refused mint leaves it empty and such a fix
-      # reads as unread — never a failed sweep, and never GH_READ_TOKEN
-      # swapped in for it (tests/test_reconcile_workflow_spend_and_scope.py).
+      # organization is reached), three reads and nothing that writes. Two
+      # steps hold it, each as GH_SIBLING_READ_TOKEN: `Dispatch proof runs`,
+      # for a fix outside this repo, and `Sweep`, for its one read of this
+      # repo's own declaration in agent-bureau — is it a declared sandbox,
+      # whose stalled cards are said and never turn the run red (DRE-9922).
+      # A refused mint leaves it empty: such a fix reads as unread and the
+      # sandbox's stalls count as before — never a failed sweep of its own,
+      # and never GH_READ_TOKEN swapped in for it
+      # (tests/test_reconcile_workflow_spend_and_scope.py).
       - name: Mint sibling read token (selected pool app, organization)
         id: sibling_reader
         continue-on-error: true
@@ -392,6 +396,11 @@ jobs:
           # posts are counted by the worker's login, so the App that writes
           # them must be the App that login names.
           GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          # The sibling reader (DRE-9922), for one read a pass at most: this
+          # repo's declaration in agent-bureau, which says whether it is a
+          # declared sandbox. Only reconcile.py's `sandbox_of` reads it, and
+          # only when a stall entry is to be filed.
+          GH_SIBLING_READ_TOKEN: ${{ steps.sibling_reader.outputs.token }}
           # Workflow-dispatch needs actions:write, which the calling stub
           # grants to the workflow's own token — the App token gets HTTP 403
           # on the dispatch API (the silent DRE-1254 stall, 2026-06-12).

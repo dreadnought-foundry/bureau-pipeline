@@ -396,9 +396,10 @@ jobs:
           # The read door, as `Card → Done` above has it (DRE-8899). The sweep
           # reads each conflicted pull request's card for its park state, and
           # the door serves this `pull_request` run no card but the merged one,
-          # so those reads stay on Linear. With the mode set they say so —
-          # `read-fallback: … reason=pull-request` — where they used to read
-          # Linear in silence, and the proof can count them.
+          # so those reads stay on Linear: read by name through
+          # `reconcile._pull_request_card`, never asking the door, and printing
+          # no `read-fallback:` line — a door answer by design is no fallback
+          # (DRE-9917). The head branch's own card is still read through the door.
           BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
