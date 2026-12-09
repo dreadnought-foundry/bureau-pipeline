@@ -545,6 +545,11 @@ class _FakeOps:
         if identifier == EPIC:
             self.epic_state = state
 
+    def cmd_advance(self, identifier, to_state, from_states_csv, *flags):
+        """The Planning move a verdict-less addition makes (DRE-10054)."""
+        self.order.append(f"advance:{identifier}")
+        return True
+
     def set_description(self, identifier, body):
         self.descriptions.append((identifier, body))
         self.epic_description = body

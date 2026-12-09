@@ -994,7 +994,13 @@ still describe what we are doing?**
 - **Addition** — the plan holds, there is just more of it (a second call site
   needs the same fix). A sibling card lands in Queued carrying a **verdict**
   and promotes normally. **No new green light**: that decision was already made
-  for this epic.
+  for this epic. Pass `--verdict FLEET` (or another verdict the sweep carries)
+  and the card is born with its routing verdict. An addition filed without
+  `--verdict` goes to `Planning` for its verdict (DRE-10054): the card is filed,
+  then moved there no sooner than 30 seconds after its create, so the relay
+  sees the move. If that move fails, discovery prints the card and exits
+  non-zero, and the card is in Queued with no routing verdict until a person
+  moves it.
 - **Amendment** — the plan no longer describes the work (the fix must be split
   and its order reversed). No card is created; the epic goes back to `Planning`
   and is re-green-lit.

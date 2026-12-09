@@ -254,6 +254,29 @@ class TestSiblings:
         assert board.lane("DRE-7164") == "Planning"
         assert board.newest("DRE-7164").startswith("🩹 triage-repair: split")
 
+    def test_a_sibling_whose_planning_move_failed_is_still_filed(
+            self, board, seams, tmp_path, monkeypatch, capsys):
+        """DRE-10054: a discovery filed with no routing verdict moves itself
+        to Planning after its create. When that move fails the card EXISTS —
+        the split counts it filed and says the move failed, rather than
+        reading it as not filed and filing it a second time."""
+        board.add("DRE-7000", lane="In Progress", labels=("repo:agent-bureau", "agent:planner"),
+                  children=["DRE-7164"], comments=[])
+        _parked_7164(board, parent="DRE-7000")
+
+        def filed_but_not_moved(lops, epic, **kw):
+            seams.discovery(lops, epic, **kw)
+            raise mid_epic.PlanningMoveFailed("DRE-9001", "Linear answered 503")
+
+        monkeypatch.setattr(mid_epic, "discovery", filed_but_not_moved)
+        out = _write(tmp_path / "out", revised=NARROWED, answers=base._answers(7),
+                     siblings=[_sibling(SIBLING_TITLE, SIBLING_BODY)])
+        assert _apply(board, "DRE-7164", out) == 0
+        assert seams.filed == ["DRE-9001"]
+        assert board.lane("DRE-7164") == "Planning"
+        assert "DRE-9001" in board.newest("DRE-7164")
+        assert "Linear answered 503" in capsys.readouterr().err
+
     def test_a_card_under_any_other_parent_files_through_subissue(
             self, board, seams, tmp_path):
         board.add("DRE-7000", lane="Green Light", labels=("repo:agent-bureau", "agent:planner"),

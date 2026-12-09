@@ -888,6 +888,7 @@ class TestBornWithItsRoutingVerdict:
             ("subissue", ident),
             ("comment", ident),
             ("description", "DRE-2700"),
+            ("advance", ident),  # DRE-10054: then to Planning for its routing verdict
         ]
 
     # --- refused before anything is created --------------------------------
@@ -1010,6 +1011,179 @@ class TestTheSiblingLandsInTheQueueLane:
         assert f"back in {lane} with that verdict" in text, text
 
 
+# ===========================================================================
+# DRE-10054: an addition filed without a routing verdict goes to Planning
+# ===========================================================================
+EPIC_9179 = "DRE-9179"
+TITLE_9918 = ("agent-bureau: the read door answers a one-card /cards read "
+              "within the client's eight seconds")
+BECAUSE_9918 = "the read door's one-card read outlasts the client's timeout"
+BODY_9918 = "The read door answers a one-card read.\n\n## Acceptance criteria\n- [ ] it answers"
+
+
+class TestAnAdditionWithoutAVerdictGoesToPlanning:
+    """DRE-9824's build filed DRE-9918 into epic DRE-9179 with no `--verdict`.
+    It stood in Queued carrying `🔎 mid-epic-verdict` and no `🧭
+    routing-verdict`: the sweep refused it `routing-no-verdict` on every pass,
+    and the 🔎 comment signs it off as far as the mid-epic gate goes
+    (DRE-5900), so the sweep's own Planning move never fired. A person moved it
+    21 hours later.
+
+    Now discovery itself sends such a card to Planning, with the same
+    from-lane-guarded move the sweep's `_send_to_planning` makes — as its own
+    lane write, no sooner than 30 seconds after the create, because a move
+    five seconds after a create never reached the relay (DRE-8390)."""
+
+    def _replay(self, monkeypatch, tmp_path, ops, clock, *extra):
+        """`discovery DRE-9179 --kind addition …` typed at the CLI, with the
+        fake `linear_ops` and the injected clock standing in for Linear and
+        for time."""
+        body = tmp_path / "DRE-9918.md"
+        body.write_text(BODY_9918)
+        real = mid_epic.discovery
+        monkeypatch.setattr(mid_epic, "discovery",
+                            lambda _lops, epic, **kw: real(ops, epic, **kw))
+        # raising=False: on a tree with no wait the replay still runs, and
+        # fails on the move it never made rather than on a missing name.
+        monkeypatch.setattr(mid_epic, "_clock", clock, raising=False)
+        monkeypatch.setattr(mid_epic, "_sleep", clock.sleep, raising=False)
+        mid_epic.cmd_discovery(
+            EPIC_9179, "--kind", "addition", "--because", BECAUSE_9918,
+            "--title", TITLE_9918, "--body", str(body),
+            "--label", "repo:agent-bureau", *extra,
+        )
+
+    def _ops(self, clock):
+        return _FakeOps(epic_description="The epic.", epic=EPIC_9179,
+                        children=[("DRE-9180", BEFORE)], clock=clock)
+
+    def test_dre_9918_s_filing_is_created_judged_recorded_then_sent_to_planning(
+            self, monkeypatch, tmp_path, capsys):
+        clock = _Clock()
+        ops = self._ops(clock)
+        self._replay(monkeypatch, tmp_path, ops, clock)
+
+        ident = ops.created[0]["identifier"]
+        assert capsys.readouterr().out.strip().splitlines()[-1] == ident
+        assert (ops.created[0]["parent"], ops.created[0]["title"]) == (EPIC_9179, TITLE_9918)
+        assert ops.flags[ident] == ("--label", "repo:agent-bureau")
+        # 🔎 posted, no 🧭 — the filer passed no --verdict.
+        assert mid_epic.VERDICT_TAG in "\n".join(ops.comments_on(ident))
+        assert _routing_stamps(ops, ident) == []
+        # The growth record is written on the epic.
+        recorded = mid_epic.parse_artifact(ops.epic_description)["additions"]
+        assert [a["id"] for a in recorded] == [ident]
+        # Then the card is advanced from the queue to Planning — the sweep's
+        # own move, guarded on every name the queue carries.
+        assert mid_epic.SIGN_OFF_STATE == "Planning"
+        assert ops.advanced == [(ident, "Planning", reconcile.QUEUE_FROM)]
+        created = ops.first("subissue", ident)
+        judged = ops.first("comment", ident, mid_epic.VERDICT_TAG)
+        grown = ops.first("description", EPIC_9179)
+        moved = ops.first("advance", ident)
+        assert created < judged < grown < moved, ops.log
+        # At least 30 seconds after the create, read off the injected clock.
+        waited = ops.at[("advance", ident)] - ops.at[("subissue", ident)]
+        assert waited >= 30, waited
+        assert mid_epic.PLANNING_MOVE_DELAY_S == 30
+
+    def test_the_wait_is_measured_from_the_create(self, monkeypatch, tmp_path):
+        """The writes between the create and the move count toward the 30
+        seconds: twelve spent on the epic's growth leave eighteen to wait."""
+        clock = _Clock()
+        ops = self._ops(clock)
+        grow = ops.set_description
+
+        def slow_growth(identifier, body):
+            clock.now += 12
+            grow(identifier, body)
+
+        ops.set_description = slow_growth
+        self._replay(monkeypatch, tmp_path, ops, clock)
+        assert clock.slept == [pytest.approx(18)]
+        ident = ops.created[0]["identifier"]
+        assert ops.at[("advance", ident)] - ops.at[("subissue", ident)] == pytest.approx(30)
+
+    def test_writes_that_already_took_thirty_seconds_wait_no_more(self, monkeypatch, tmp_path):
+        clock = _Clock()
+        ops = self._ops(clock)
+        grow = ops.set_description
+
+        def slow_growth(identifier, body):
+            clock.now += 45
+            grow(identifier, body)
+
+        ops.set_description = slow_growth
+        self._replay(monkeypatch, tmp_path, ops, clock)
+        assert clock.slept == []
+        assert [a[1] for a in ops.advanced] == ["Planning"]
+
+    def test_the_same_filing_with_a_verdict_is_stamped_and_not_moved(
+            self, monkeypatch, tmp_path):
+        clock = _Clock()
+        ops = self._ops(clock)
+        with _stamping_into(ops):
+            self._replay(monkeypatch, tmp_path, ops, clock, "--verdict", "FLEET")
+        ident = ops.created[0]["identifier"]
+        assert routing_verdict.verdict_on(ops.comments_on(ident)) == "FLEET"
+        assert ops.advanced == []
+        assert clock.slept == []
+
+    @pytest.mark.parametrize("failure", [
+        linear_ops.LinearError("Linear answered 503"), False,
+    ], ids=["raised", "refused"])
+    def test_a_failed_move_prints_the_card_and_exits_non_zero(
+            self, monkeypatch, tmp_path, capsys, failure):
+        clock = _Clock()
+        ops = self._ops(clock)
+        ops.advance_fails = failure
+        with pytest.raises(SystemExit) as exit_:
+            self._replay(monkeypatch, tmp_path, ops, clock)
+        ident = ops.created[0]["identifier"]
+        # The new card's identifier is still printed for the filer.
+        assert capsys.readouterr().out.strip().splitlines()[-1] == ident
+        assert exit_.value.code not in (0, None)
+        error = str(exit_.value.code)
+        assert ident in error
+        assert f"in {mid_epic.QUEUE_LANE} with no routing verdict" in error, error
+        assert "Planning" in error and "person" in error, error
+        # Everything before the move still happened.
+        assert mid_epic.VERDICT_TAG in "\n".join(ops.comments_on(ident))
+        assert [a["id"] for a in mid_epic.parse_artifact(ops.epic_description)["additions"]] == [ident]
+
+    def test_the_route_raises_the_failed_move_naming_the_card(self):
+        """`discovery()` callers other than the CLI learn the card EXISTS: the
+        failure carries its identifier, so nobody files it a second time."""
+        ops = _FakeOps(epic_description="The epic.")
+        ops.advance_fails = linear_ops.LinearError("Linear answered 503")
+        with pytest.raises(mid_epic.PlanningMoveFailed) as err:
+            mid_epic.discovery(ops, "DRE-2700", kind=mid_epic.ADDITION,
+                               because="a second call site needs the same fix",
+                               title="fix the second call site", body="- work")
+        assert err.value.identifier == "DRE-2740"
+        assert "DRE-2740" in str(err.value)
+
+    @staticmethod
+    def _says_planning(text: str) -> bool:
+        flat = " ".join(text.replace("`", "").split()).lower()
+        return "without --verdict goes to planning for its" in flat
+
+    def test_the_module_docstring_says_it(self):
+        doc = mid_epic.__doc__ or ""
+        assert self._says_planning(doc.split("CLI:")[0])
+        assert "Without the flag nothing changes" not in " ".join(doc.split())
+
+    def test_the_cli_help_says_it(self):
+        doc = mid_epic.__doc__ or ""
+        assert self._says_planning(doc.split("CLI:", 1)[1])
+
+    def test_the_card_standard_says_it(self):
+        text = (ROOT / "standards" / "card-quality.md").read_text()
+        section = text.split("## Mid-epic discovery", 1)[1].split("\n## ", 1)[0]
+        assert self._says_planning(section)
+        assert "DRE-10054" in section
+
+
 def _routing_stamps(ops, identifier) -> list:
     """Every 🧭 routing-verdict comment on `identifier`. The marker must OPEN
     the body — `routing_verdict.verdicts_on` reads it the same way, because a
@@ -1090,7 +1264,9 @@ class _FakeOps:
     validate_card._bounce). Only the verbs mid_epic actually uses."""
 
     def __init__(self, epic_description="The epic.", epic_state="In Progress",
-                 children=(), green_lit_at=GREEN_LIGHT):
+                 children=(), green_lit_at=GREEN_LIGHT, clock=None,
+                 epic="DRE-2700"):
+        self.epic = epic
         self.epic_description = epic_description
         self.epic_state = epic_state
         self.children = list(children)
@@ -1100,11 +1276,26 @@ class _FakeOps:
         self.states: list[tuple[str, str]] = []
         self.descriptions: list[tuple[str, str]] = []
         self.labels: list[tuple[str, str]] = []
+        self.flags: dict[str, tuple] = {}
+        # The from-lane-guarded moves (`cmd_advance`), apart from `states`:
+        # the Planning move a verdict-less addition makes (DRE-10054).
+        self.advanced: list[tuple[str, str, str]] = []
+        # What `cmd_advance` does instead of moving: an exception to raise,
+        # or False — the refusal the real seam answers with.
+        self.advance_fails = None
+        # The injected clock (`_Clock`), read at the create and at the move,
+        # so the wait between them is read off it (DRE-10054).
+        self.clock = clock
+        self.at: dict[tuple[str, str], float] = {}
         # Every write, in the order it happened — the order of the motion is
         # load-bearing (DRE-3342) and the per-verb lists above cannot show it.
         self.log: list[tuple[str, str, str]] = []
         self._next = 2740
         self.LinearError = linear_ops.LinearError
+
+    def _stamp(self, kind, identifier):
+        if self.clock is not None:
+            self.at.setdefault((kind, identifier), self.clock())
 
     # --- the verbs --------------------------------------------------------
     def cmd_subissue(self, parent, title, body, *flags):
@@ -1117,8 +1308,20 @@ class _FakeOps:
                  "parent": parent, "title": title}
         self.created.append(issue)
         self.children.append((ident, AFTER))
+        self.flags[ident] = flags
         self.log.append(("subissue", ident, title))
+        self._stamp("subissue", ident)
         return issue
+
+    def cmd_advance(self, identifier, to_state, from_states_csv, *flags):
+        if isinstance(self.advance_fails, BaseException):
+            raise self.advance_fails
+        if self.advance_fails is False:
+            return False
+        self.advanced.append((identifier, to_state, from_states_csv))
+        self.log.append(("advance", identifier, to_state))
+        self._stamp("advance", identifier)
+        return True
 
     def cmd_comment(self, identifier, body):
         self.comments.append((identifier, body))
@@ -1127,7 +1330,7 @@ class _FakeOps:
     def cmd_state(self, identifier, state, *flags):
         self.states.append((identifier, state))
         self.log.append(("state", identifier, state))
-        if identifier == "DRE-2700":
+        if identifier == self.epic:
             self.epic_state = state
 
     def set_description(self, identifier, body):
@@ -1173,7 +1376,7 @@ class _FakeOps:
         )
         return {
             "issue": {
-                "identifier": "DRE-2700",
+                "identifier": self.epic,
                 "description": self.epic_description,
                 "state": {"name": self.epic_state},
                 "children": {
@@ -1201,6 +1404,23 @@ class _FakeOps:
 
     def created_state(self, identifier):
         return next(c["state"] for c in self.created if c["identifier"] == identifier)
+
+
+class _Clock:
+    """The injected clock and its wait: `mid_epic._clock` reads `now`, and
+    `mid_epic._sleep` advances it — so a test reads how long the motion
+    waited without waiting (DRE-10054)."""
+
+    def __init__(self, start=1_000.0):
+        self.now = start
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
 
 
 class _CreatingOps(_FakeOps):

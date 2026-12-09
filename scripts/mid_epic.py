@@ -105,12 +105,35 @@ So `--verdict` makes the two writes ONE motion, through
 verdict's own `marks()` come with it, so the caller cannot half-stamp the card.
 Only a verdict whose destination is the lane a sibling is picked up in may be
 carried (`fileable_verdicts()`): PARKED files a card nobody comes for and NEEDS
-WORK one the plan does not describe yet. Without the flag nothing changes.
+WORK one the plan does not describe yet.
+
+## An addition without `--verdict` goes to Planning for its verdict (DRE-10054)
+
+Without the flag the card is still filed — created, judged 🔎, recorded on the
+epic — and then MOVED from Queued to Planning, the lane whose exit stamps the
+routing verdict it lacks (`SIGN_OFF_STATE`). Left in Queued it could never
+leave: the sweep refuses a card with no 🧭 routing verdict on every pass, and
+the 🔎 comment signs it off as far as the mid-epic gate goes (DRE-5900), so the
+sweep's own Planning move (`reconcile._send_to_planning`) never fires either.
+DRE-9918 stood that way for 21 hours. Refusing to file instead was rejected:
+Planning's critic catches real defects a forced `--verdict FLEET` would
+dispatch, and a build agent refused mid-run may exit without filing at all.
+
+The move is the sweep's own — `cmd_advance(card, SIGN_OFF_STATE, SIGN_OFF_FROM)`,
+guarded on every name the queue carries — and it is its own lane write, made no
+sooner than `PLANNING_MOVE_DELAY_S` after the create: DRE-8390, moved five
+seconds after it was created, never reached the relay, and no plan run started
+for an hour. The wait is `_clock`/`_sleep`, which tests inject. A move that
+fails raises `PlanningMoveFailed`, naming the card, which exists and stands in
+Queued with no routing verdict until a person moves it; the CLI still prints
+its identifier and exits non-zero.
 
 CLI:
   discovery <EPIC> --kind addition --because "<one line>" \\
                    --title "<title>" --body <file> [--label <name>] \\
                    [--verdict FLEET|WORKBENCH|OPERATOR] [--why "<one line>"]
+                   An addition without --verdict goes to Planning for its
+                   routing verdict, 30 seconds after it is created.
   discovery <EPIC> --kind amendment --because "<one line>"
   audit <EPIC>     refresh the epic's growth artifact and report what it found
 """
@@ -120,11 +143,13 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lane_scope  # noqa: E402 — the ONE place the retired lane name survives
 from lane_contract import QUEUE_LANE  # noqa: E402 — the lane a sibling waits in (DRE-6746)
+from lane_contract import QUEUE_LANES  # noqa: E402 — every name the queue carries (DRE-6743)
 
 # The two kinds, and the question that tells them apart.
 ADDITION = "addition"
@@ -157,6 +182,20 @@ AMENDMENT_STATE = "Planning"
 # lane as an amendment's, for a different reason — here the CARD is unread,
 # the plan is not in question.
 SIGN_OFF_STATE = "Planning"
+
+# The lanes that move is guarded on — every name the queue carries, the same
+# string as `reconcile.QUEUE_FROM` — so a card a person already moved is left
+# where they put it (DRE-10054).
+SIGN_OFF_FROM = ",".join(QUEUE_LANES)
+
+# How long after its create an addition with no routing verdict waits before
+# its Planning move (DRE-10054). A move five seconds after a create (DRE-8390)
+# was recorded by Linear and never reached the relay; one 45 seconds after
+# (DRE-8392) dispatched normally. The clock and the wait are module names so a
+# test injects them instead of sleeping.
+PLANNING_MOVE_DELAY_S = 30
+_clock = time.monotonic
+_sleep = time.sleep
 
 # The planning shape (DRE-2843) that means "this card is an epic". Named here
 # rather than derived: the vocabulary carries no "which of these is the epic"
@@ -259,6 +298,27 @@ class DiscoveryRefused(Exception):
     and then questioned is already in Queued, already promotable, and already
     the silent-accretion problem it was supposed to avoid.
     """
+
+
+class PlanningMoveFailed(Exception):
+    """An addition with no routing verdict was FILED, and its move to Planning
+    failed (DRE-10054).
+
+    Not a refusal: the card exists, carries its 🔎 verdict and its growth
+    record, and stands in Queued with no routing verdict, where the sweep can
+    neither promote nor move it. `identifier` names it, so a caller never
+    reads the failure as "not filed" and files it twice.
+    """
+
+    def __init__(self, identifier: str, reason: str):
+        self.identifier = identifier
+        self.reason = reason
+        super().__init__(
+            f"{identifier} was filed, but its move to {SIGN_OFF_STATE} failed "
+            f"({reason}). It is in {QUEUE_LANE} with no routing verdict, and "
+            "the sweep can neither promote it nor move it: a person must move "
+            f"it to {SIGN_OFF_STATE}, where it gets one."
+        )
 
 
 # --- the classification: one line, required at creation ----------------------
@@ -832,8 +892,9 @@ def discovery(linear_ops, epic: str, *, kind, because, title=None, body=None,
 
     `verdict` is the ROUTING verdict the new sibling is born carrying (DRE-3342)
     — who builds it — with `why` the one line that stamp states, defaulting to
-    the classification justification. Absent it nothing is stamped and the motion
-    is what it always was.
+    the classification justification. Absent it nothing is stamped, and the
+    filed card is moved to Planning for its routing verdict (DRE-10054); a move
+    that fails raises `PlanningMoveFailed` naming the card it filed.
 
     Refuses BEFORE touching Linear when the classification is missing, or when
     the verdict is one this route cannot file: a sibling created and then
@@ -885,11 +946,16 @@ def _add(linear_ops, epic, because, title, body, labels, verdict, why) -> str:
     cannot promote without. Both orders leave a verdict-less card on a crash;
     only this one leaves a promotable card when the EPIC is the thing that is
     broken, and the growth it could not write is recorded on the sibling below.
+
+    A card filed with no routing verdict is then moved to Planning (DRE-10054),
+    LAST: every write before it is one the card needs wherever it stands, and
+    the move waits out `PLANNING_MOVE_DELAY_S` from the create.
     """
     flags: list[str] = []
     for label in labels or []:
         flags += ["--label", label]
     issue = linear_ops.cmd_subissue(epic, title, body, *flags)
+    created_at = _clock()
     identifier = issue["identifier"]
 
     if verdict:
@@ -920,11 +986,32 @@ def _add(linear_ops, epic, because, title, body, labels, verdict, why) -> str:
         growth = f"growth record refused ({report['capped']}) and recorded on the card"
     else:
         growth = "growth recorded"
+    if not verdict:
+        _send_to_sign_off(linear_ops, identifier, created_at)
+        growth += f", sent to {SIGN_OFF_STATE} for its routing verdict"
     print(
         f"mid-epic: {identifier} joined {epic} as an {ADDITION} — verdict "
         f"recorded, {growth}, no new green light needed"
     )
     return identifier
+
+
+def _send_to_sign_off(linear_ops, identifier: str, created_at: float) -> None:
+    """Move a just-filed addition with no routing verdict to Planning
+    (DRE-10054) — the sweep's own move (`reconcile._send_to_planning`),
+    guarded on every queue name, as its own lane write no sooner than
+    `PLANNING_MOVE_DELAY_S` after the create so the relay receives it."""
+    remaining = PLANNING_MOVE_DELAY_S - (_clock() - created_at)
+    if remaining > 0:
+        _sleep(remaining)
+    try:
+        moved = linear_ops.cmd_advance(identifier, SIGN_OFF_STATE, SIGN_OFF_FROM)
+    except Exception as exc:  # noqa: BLE001 — the card exists; say so, whatever failed
+        raise PlanningMoveFailed(identifier, str(exc) or type(exc).__name__) from exc
+    if not moved:
+        raise PlanningMoveFailed(
+            identifier, f"the move was refused — the card was not read in {SIGN_OFF_FROM}, "
+            "or the lane write was refused")
 
 
 def _amend(linear_ops, epic, because) -> None:
@@ -1348,6 +1435,10 @@ def cmd_discovery(epic: str, *argv) -> None:
         )
     except DiscoveryRefused as exc:
         raise SystemExit(f"❌ discovery REFUSED: {exc}")
+    except PlanningMoveFailed as exc:
+        # Filed, not moved: the filer still gets the card it made (DRE-10054).
+        print(exc.identifier)
+        raise SystemExit(f"❌ discovery: {exc}")
     if ident:
         print(ident)
 
