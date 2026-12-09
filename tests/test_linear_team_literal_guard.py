@@ -6,11 +6,14 @@ A quoted `"DRE"` or `'DRE'` in a script is the team key written in by hand: a
 reader that sees one team however many the setting names.
 
 On `main` at 211f4cc, 31 lines in 19 files held one. DRE-7162 converts the
-epic cap and the groom context; the other 27 lines in 17 files belong to the
+epic cap and the groom context; the other lines — 28 in 17 files once `main`
+at 454b5736 (DRE-9916) added a third to `proof_overdue.py` — belong to the
 cards after it, and each is listed below with the exact number of lines it may
-hold. The list only shrinks: a file holding MORE lines than its entry fails,
-and so does a file holding FEWER, so the card that converts a file must lower
-or remove its entry in the same pull request.
+hold. A file holding MORE lines than its entry fails, and so does a file
+holding FEWER, so the card that converts a file must lower or remove its entry
+in the same pull request. An entry tracks what `main` holds today, so it rises
+when another card adds a line to a file still on the list; what never happens
+is a file off the list gaining one, or a converted file getting one back.
 
 Card numbers written as `DRE-<digits>` are a separate gap (the identifier, not
 the team) and are not matched: the pattern wants the quote right after `DRE`.
@@ -48,7 +51,7 @@ EXEMPT: dict[str, int] = {
     "repo_held_epics.py": 1,
     # proof and board
     "proof_dispatch.py": 1,
-    "proof_overdue.py": 2,
+    "proof_overdue.py": 3,
     "proof_shadow.py": 1,
     "board_snapshot.py": 2,
     "ready_lane_writers.py": 1,
