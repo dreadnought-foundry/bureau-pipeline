@@ -227,6 +227,137 @@ def test_complete_returns_a_marked_body_unchanged_and_never_adds_a_mark():
 
 
 # --------------------------------------------------------------------------- #
+# 4b. the mark is read only in its place — after the Recommendation line,     #
+#     outside a fence — and the last one there wins (review of PR #1695)      #
+# --------------------------------------------------------------------------- #
+
+OUT_OF_PLACE = "the Reversible line is not after the Recommendation line"
+FINDING_LINE, QUESTION_LINE, RECOMMENDATION_LINE = THREE_LINES.split("\n")
+
+
+@pytest.mark.parametrize("body", [
+    f"{_mark('agreed')}\n{THREE_LINES}",
+    f"{FINDING_LINE}\n{QUESTION_LINE}\n{_mark('agreed')}\n{RECOMMENDATION_LINE}",
+], ids=["above-finding", "between-question-and-recommendation"])
+def test_a_mark_before_the_recommendation_line_is_not_read(body):
+    assert ce.reversible(body) is False
+    assert ce.parse(body).reversible == ""
+    assert ce.problems(body) == [OUT_OF_PLACE]
+
+
+@pytest.mark.parametrize("body", [
+    f"{_mark('agreed')}\n{THREE_LINES}",
+    f"{FINDING_LINE}\n{QUESTION_LINE}\n{_mark('agreed')}\n{RECOMMENDATION_LINE}",
+], ids=["above-finding", "between-question-and-recommendation"])
+def test_split_leaves_an_out_of_place_mark_in_the_reason(body):
+    reason, esc = ce.split(body)
+    assert reason == _mark("agreed")
+    assert esc.reversible == ""
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_a_mark_inside_a_fence_is_a_quoted_example_not_a_mark(fence):
+    body = f"{THREE_LINES}\n\n{fence}\n{_mark('agreed')}\n{fence}"
+    assert ce.reversible(body) is False
+    assert ce.parse(body).reversible == ""
+    assert ce.problems(body) == []
+    reason, esc = ce.split(body)
+    assert reason == f"{fence}\n{_mark('agreed')}\n{fence}"
+    assert esc.reversible == ""
+
+
+def test_a_mark_with_no_three_lines_is_not_read():
+    assert ce.reversible(f"{RECOMMENDATION_LINE}\n{_mark('agreed')}") is False
+    assert ce.reversible(_mark("agreed")) is False
+
+
+def test_the_asker_then_the_critic_reads_as_agreed():
+    body = f"{THREE_LINES}\n{_mark('asked', 'undoable.')}\n{_mark('agreed')}"
+    assert ce.reversible(body) is True
+    assert ce.problems(body) == []
+    reason, esc = ce.split(body)
+    assert reason == ""
+    assert esc.reversible == "agreed"
+    assert esc.reversible_why == REVERSIBLE_WHY
+
+
+def test_a_later_asked_line_supersedes_an_earlier_agreed_one():
+    body = f"{THREE_LINES}\n{_mark('agreed')}\n{_mark('asked', 'undoable.')}"
+    assert ce.reversible(body) is False
+    assert ce.problems(body) == []
+    reason, esc = ce.split(body)
+    assert reason == ""
+    assert esc.reversible == "asked"
+    assert esc.reversible_why == "undoable."
+
+
+@pytest.mark.parametrize("first", ["asked", "agreed"])
+def test_a_second_malformed_mark_line_is_named_and_reads_as_no_mark(first):
+    body = f"{THREE_LINES}\n{_mark(first)}\n⏪ Reversible: nonsense"
+    assert ce.reversible(body) is False
+    found = ce.problems(body)
+    assert len(found) == 2
+    assert any("'nonsense'" in p for p in found)
+    assert any(f"no{ce.SEPARATOR}<why>" in p for p in found)
+    reason, esc = ce.split(body)
+    # Nothing was read, so nothing is lifted: both lines stay in sight.
+    assert reason == f"{_mark(first)}\n⏪ Reversible: nonsense"
+    assert esc.reversible == ""
+
+
+def test_an_earlier_malformed_mark_line_is_named_and_kept_in_the_reason():
+    body = f"{THREE_LINES}\n{_mark('approved')}\n{_mark('agreed')}"
+    assert ce.reversible(body) is True
+    found = ce.problems(body)
+    assert len(found) == 1
+    assert "'approved'" in found[0]
+    reason, esc = ce.split(body)
+    assert reason == _mark("approved")
+    assert esc.reversible == "agreed"
+
+
+def test_split_keeps_an_unknown_state_mark_line_in_the_reason():
+    body = f"{THREE_LINES}\n{_mark('approved')}"
+    reason, esc = ce.split(body)
+    assert reason == _mark("approved")
+    assert esc.reversible == ""
+
+
+# --------------------------------------------------------------------------- #
+# 4c. render writes only a mark its own check accepts                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("state,why", [
+    ("maybe", REVERSIBLE_WHY),
+    ("AGREED", REVERSIBLE_WHY),
+    ("approved", REVERSIBLE_WHY),
+    ("asked", ""),
+    ("agreed", "   \n "),
+], ids=["unknown", "wrong-case", "approved", "asked-no-why", "agreed-blank-why"])
+def test_render_refuses_a_mark_check_would_refuse(state, why):
+    with pytest.raises(ValueError):
+        ce.render(_esc(reversible=state, reversible_why=why))
+
+
+@pytest.mark.parametrize("esc", [
+    _esc(),
+    _esc(reversible_why=REVERSIBLE_WHY),
+    _esc(reversible="asked", reversible_why=REVERSIBLE_WHY),
+    _esc(reversible="agreed", reversible_why="one\ntwo — three"),
+    ce.Escalation(FINDING, QUESTION, None, WHY, reversible="agreed",
+                  reversible_why=REVERSIBLE_WHY),
+], ids=["no-mark", "why-only", "asked", "agreed-dash-in-why", "none-given"])
+def test_every_mark_render_accepts_passes_check_and_reads_back(esc):
+    body = ce.render(esc)
+    assert ce.problems(body) == []
+    back = ce.parse(body)
+    assert back.reversible == esc.reversible
+    if esc.reversible:
+        assert back.reversible_why == " ".join(esc.reversible_why.split())
+
+
+# --------------------------------------------------------------------------- #
 # 5. the CLI                                                                   #
 # --------------------------------------------------------------------------- #
 
