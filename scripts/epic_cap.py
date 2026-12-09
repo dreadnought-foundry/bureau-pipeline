@@ -75,6 +75,7 @@ import bureau_read  # noqa: E402 — the read door (DRE-9557)
 import door_reads  # noqa: E402 — the asked epic, its children and its lane moves (DRE-9557)
 import lane_contract  # noqa: E402 — the queue's names (DRE-6749)
 import linear_ops  # noqa: E402
+import linear_teams  # noqa: E402 — the teams every read asks for (DRE-7162)
 import mid_epic  # noqa: E402 — ONE rule for "a child is an epic"
 import proof_and_demo  # noqa: E402 — ONE rule for "a child is a proof"
 import review_rerun  # noqa: E402 — the act that asks the cap again (DRE-6493)
@@ -194,19 +195,23 @@ WAITING_NODE = """
 # oldest In Progress entry among them. Each says so: `fleet_state` reads a
 # waiting epic's window whole, and `read_epic` prints a line when the door
 # says the epic made more moves than it served. The whole-team page stays on
-# Linear (DRE-7162 owns its filter), and moving it onto the newest end would
-# re-rank every waiting epic, which is not this card's change.
+# Linear, and moving it onto the newest end would re-rank every waiting epic,
+# which is not this card's change.
+#
+# Each of the three reads asks for every team `config/linear-teams.json` names
+# (DRE-7162), sent as `$teams` by `_paged` at call time: a second company's
+# In Progress epic counts against the same fleet-wide cap as a `DRE` one.
 
-IN_MOTION_QUERY = """query($after: String) {
+IN_MOTION_QUERY = """query($after: String, $teams: [String!]!) {
            issues(first: %d, after: $after, filter: {
-             team: {key: {eq: "DRE"}},
+             team: {key: {in: $teams}},
              state: {name: {eq: "In Progress"}}
            }) { nodes {%s
            } pageInfo { hasNextPage endCursor } } }""" % (IN_MOTION_PAGE, IN_MOTION_NODE)
 
-WAITING_QUERY = """query($after: String) {
+WAITING_QUERY = """query($after: String, $teams: [String!]!) {
            issues(first: %d, after: $after, filter: {
-             team: {key: {eq: "DRE"}},
+             team: {key: {in: $teams}},
              state: {name: {eq: "Green Light"}},
              labels: {name: {eq: "%s"}}
            }) { nodes {%s
@@ -214,9 +219,9 @@ WAITING_QUERY = """query($after: String) {
     WAITING_PAGE, QUEUED_LABEL, WAITING_NODE,
 )
 
-LABELED_QUERY = """query($after: String) {
+LABELED_QUERY = """query($after: String, $teams: [String!]!) {
            issues(first: %d, after: $after, filter: {
-             team: {key: {eq: "DRE"}},
+             team: {key: {in: $teams}},
              labels: {name: {eq: "%s"}},
              state: {name: {neq: "Green Light"}}
            }) { nodes {
@@ -678,11 +683,20 @@ def started_receipt(place_was: int, in_motion: int, cap: int) -> str:
 # --------------------------------------------------------------------------- #
 
 def _paged(query: str) -> tuple[list, int]:
-    """`linear_ops.gql_paged`, and how many requests it made.
+    """`linear_ops.gql_paged` over every configured team
+    (`linear_teams.team_keys`, DRE-7162), and how many requests it made.
 
     The count is measured, not derived from the node count: `gql_paged` stops
     on `hasNextPage`, and a page count computed from the rows would be a claim
-    about Linear's paging rather than a record of it."""
+    about Linear's paging rather than a record of it.
+
+    An unreadable teams setting is the cap's own config defect, raised as
+    `EpicCapError` before any request: `decide` exits 2 on it and the sweep's
+    two epic phases skip with their named notice, as for `config/epic-cap.json`."""
+    try:
+        teams = linear_teams.team_keys()
+    except linear_teams.LinearTeamsError as e:
+        raise EpicCapError(str(e)) from e
     real = linear_ops.gql
     made = [0]
 
@@ -692,7 +706,7 @@ def _paged(query: str) -> tuple[list, int]:
 
     linear_ops.gql = counted
     try:
-        nodes = linear_ops.gql_paged(query)
+        nodes = linear_ops.gql_paged(query, {"teams": teams})
     finally:
         linear_ops.gql = real
     return nodes, made[0]
@@ -735,7 +749,7 @@ def fleet_state() -> dict:
 
 
 def labeled_elsewhere() -> list:
-    """Every DRE issue carrying `epic-queued` whose state is not Green Light —
+    """Every issue of a configured team carrying `epic-queued` whose state is not Green Light —
     labeled, and not in the line. The sweep (DRE-5152) strips the label from
     the ones outside In Progress, and confirms the activation of the In
     Progress ones it started."""
@@ -841,7 +855,8 @@ def _unreadable(e: BaseException) -> str | None:
 
 def _cmd_decide(args) -> int:
     identifier = args.epic
-    load()  # exit 2 before any Linear read when the cap is unreadable
+    load()  # exit 2 before any Linear read when the cap is unreadable (and `_paged`
+    # does the same for an unreadable teams setting)
     try:
         fleet = fleet_state()
         epic = read_epic(identifier)

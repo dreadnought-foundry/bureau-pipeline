@@ -81,6 +81,24 @@ mints (see `models.yaml` below).
   `counts_against_cap`. Read on the pipeline side only through
   `scripts/epic_cap.py`, and by the console over the GitHub contents API —
   no second copy of the number lives anywhere else.
+- **`linear-teams.json`** — which Linear teams the pipeline reads
+  (DRE-7162): `default`, the team every repo's cards are filed in unless
+  named otherwise, and `repos`, a repo slug (a key of `repo-map.json`) to the
+  team that repo's cards are filed in. Per repo, not per company: each company
+  reaches the pipeline through its repo, and the CEO's decision of Oct. 9
+  gives each company its own Linear team. It ships with `repos` empty, so
+  only `DRE` is read. Read only through `scripts/linear_teams.py`:
+  `team_keys()` is the `default` then each other team once, and
+  `team_for_repo(slug)` is a repo's team or the `default`. A missing or
+  malformed file, a team key that is not capital letters and digits, or a
+  slug not in `repo-map.json` raises, never defaults;
+  `python3 scripts/linear_teams.py check` validates it. A reader asks Linear
+  for every team named, as `team: {key: {in: $teams}}`. Converted so far:
+  the epic cap's three reads and the groom pack's closed cards. The other
+  scripts still filter on `DRE` written in, each listed with its line count
+  in `tests/test_linear_team_literal_guard.py` until the card that converts
+  it takes it off — so a company on its own team is not yet promoted,
+  WIP-capped or created into by the sweep.
 - **`epic-growth.json`** — when an epic has grown far enough past the size
   the CEO approved that the sweep asks him about it again (DRE-6414):
   `ratio` and `minimum_added`. An epic has crossed when its cards still open
