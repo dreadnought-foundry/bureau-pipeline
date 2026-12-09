@@ -26,7 +26,8 @@ that. This module is the reader that sees the set.
   2. **Groups into units.** An epic and its children are ONE unit. Classifying
      eleven children of one Forms epic in three separate batches spreads one
      deliverable across three cycles for no reason, so the epic — not the
-     card — is the atom of cycle assignment.
+     card — is the atom of cycle assignment. So are a repo's bugs at a
+     confirmed P3 to P5, one `bugs:<repo>` unit (DRE-9970).
   3. **Finds the collisions.** Two cards citing the same file become an ORDER
      between those two cards, reported with the file that caused it.
   4. **Sequences.** Urgent first, then High, then everything else — NEWEST
@@ -83,6 +84,15 @@ the epic and its children — one Urgent child pulls the whole unit into the
 batch — and its age for ordering is its NEWEST card, so one new child brings
 its old epic forward with it. Inside the unit the children still go oldest
 child first: that is the order they are built in, not the order of the pile.
+
+A Bug card is placed by its CONFIRMED level, never its Linear priority
+(DRE-9970, `docs/groomer.md`'s *A bug's confirmed level, and the bug unit*):
+a confirmed P0, P1 or P2 ranks in the Urgent band, and a confirmed P3, P4 or
+P5 in the rest. Every parentless Bug card at a confirmed P3 to P5 in one repo
+is ONE unit, `bugs:<repo>` — P3, then P4, then P5, the oldest card ahead
+inside each level — aged by its newest member like an epic's unit. A Bug card
+with no confirmed level takes no slot and is named `waiting for its bug
+level` among the cards that could not be ranked.
 
 ## Three outcomes, and only what the CEO agreed moves
 
@@ -1608,7 +1618,7 @@ def sequence(cards: list[dict], *, collisions: dict | None = None,
         # constraints on top, whatever order the pile is worked in (DRE-4965
         # left this alone). The band is a property of the unit, so it has
         # nothing left to say here. A bug unit's order is `units`' own — P3
-        # first, then P4, then P5, oldest first inside each (DRE-9970).
+        # first, then P4, then P5, the oldest card ahead inside each (DRE-9970).
         place = ({cid: i for i, cid in enumerate(unit["cards"])}
                  if unit.get("bug_batch") else None)
 
@@ -4324,6 +4334,10 @@ def _render_unranked(proposal: dict) -> list:
     printing every batched card under a heading that says nobody could place
     it is the contradiction this section exists to report. The line above the
     batch says what happened to that run instead.
+
+    A Bug card with no confirmed level (DRE-9970, `bug_level_waiting`) is
+    named here on every run, the read's or the rules' alone, as `waiting for
+    its bug level` and once only, whatever the read said about it.
     """
     block = proposal.get("judgement") or {}
     waiting = list(proposal.get("bug_level_waiting") or ())
