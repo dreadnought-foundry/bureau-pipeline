@@ -734,6 +734,8 @@ BAND_LABELS = {BAND_URGENT: "Urgent", BAND_HIGH: "High"}
 # window `door_reads.cards` serves by default.
 BUG_UNIT_PREFIX = "bugs:"
 BUG_LEVEL_WAITING = "waiting for its bug level"
+#: What a held card's row says first: the CEO's Hold on an earlier proposal.
+HELD_BEFORE_WORDS = "held on an earlier proposal"
 BUG_WINDOW = 50
 
 # The epic states that put a card's work in flight for the order (DRE-6664,
@@ -1059,10 +1061,38 @@ def _bug_mark(card: dict) -> dict:
     return card.get("bug_level") or {}
 
 
-def waits_for_level(card: dict) -> bool:
-    """A Bug card with no confirmed level: left off the Planning list until
-    the triage pass rates it."""
-    return bug_level.is_bug(card) and not _bug_mark(card).get("level")
+def _parents(cards: list[dict]) -> set:
+    """The identifiers `cards` name as a parent."""
+    return {(c.get("parent") or {}).get("identifier") for c in cards}
+
+
+def _bug_unit_kind(card: dict, parents: set) -> bool:
+    """Is this the kind of card the bug unit places (DRE-9970)? A Bug card
+    with no parent that is not itself the parent of a card in the population
+    — `parents`, `_parents` over it. A bug inside an epic, or one that is an
+    epic's own card, moves with its epic's unit instead, whatever its level.
+    `units` and `waits_for_level` both ask this, so the two cannot drift."""
+    return (bug_level.is_bug(card)
+            and (card.get("parent") or {}).get("identifier") is None
+            and card["identifier"] not in parents)
+
+
+def waits_for_level(card: dict, cards: list[dict]) -> bool:
+    """A card the bug unit would place (`_bug_unit_kind`) with no confirmed
+    level: left off the Planning list until the triage pass rates it.
+
+    `cards` is the population the card sits in, because the question is about
+    it: a Bug card inside an epic's unit, or the epic card itself, does not
+    wait — its unit never splits, so it goes with its siblings."""
+    return card["identifier"] in waiting_for_level(cards)
+
+
+def waiting_for_level(cards: list[dict]) -> set:
+    """The identifiers in `cards` that `waits_for_level`, the parents read
+    once for the whole population."""
+    parents = _parents(cards)
+    return {c["identifier"] for c in cards
+            if _bug_unit_kind(c, parents) and not _bug_mark(c).get("level")}
 
 
 def _batched_bug(card: dict) -> bool:
@@ -1302,12 +1332,11 @@ def units(cards: list[dict]) -> list[dict]:
     the parent of a card here stays with its children. The unit carries
     `bug_batch: True`, and only it does.
     """
-    parents = {(c.get("parent") or {}).get("identifier") for c in cards}
+    parents = _parents(cards)
     grouped: dict[str, list[dict]] = {}
     for card in sorted(cards, key=lambda c: _card_sort_key(c["identifier"])):
         parent = (card.get("parent") or {}).get("identifier")
-        if parent is None and _batched_bug(card) \
-                and card["identifier"] not in parents:
+        if _bug_unit_kind(card, parents) and _batched_bug(card):
             key = BUG_UNIT_PREFIX + repo_of(card)
         else:
             key = parent or card["identifier"]
@@ -1366,7 +1395,11 @@ def _priority(card: dict) -> int:
     as Urgent — the sweep's fast path normally has it in Planning already, so
     this is one on the CEO's exclusion list — and every other Bug card reads
     as 0: a confirmed P3 to P5 ranks in the rest, and one with no confirmed
-    level is left off the Planning list in `propose`.
+    level is left off the Planning list in `propose`. That holds for a Bug
+    card inside an epic's unit too, on purpose: the level, not Linear's
+    priority, is what a bug's urgency is, so a bug child pulls its epic into
+    the Urgent band only at a confirmed P0 to P2, and one with no confirmed
+    level lends its epic no band at all.
     """
     if bug_level.is_bug(card):
         return URGENT if _bug_mark(card).get("front") else 0
@@ -2107,8 +2140,12 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
     # the walk goes on without it as it does without a declined card: it is
     # named under the cards that could not be ranked, `waiting for its bug
     # level`, because the triage pass rates it within 15 minutes. A Cancel or
-    # a Not ready row says what it says about it first.
-    waiting_level = {c["identifier"] for c in cards if waits_for_level(c)} \
+    # a Not ready row says what it says about it first. Only a card the bug
+    # unit would place waits (`waits_for_level`): a bug inside an epic, or an
+    # epic's own Bug card, goes with its epic's unit, which never splits. A
+    # card the CEO held keeps the hold's words on its row, with the wait
+    # after them.
+    waiting_level = waiting_for_level(cards) \
         - set(to_cancel) - set(check_cancel) - set(not_ready) - set(recorded)
     declined |= waiting_level
     walk = [r for r in ordered if r["identifier"] not in declined
@@ -2376,7 +2413,9 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
     for rows in (proposal["outcomes"]["not-now"], proposal["sequence"]):
         for row in rows:
             if row["identifier"] in waiting_level:
-                row["reason"] = BUG_LEVEL_WAITING
+                row["reason"] = (f"{HELD_BEFORE_WORDS} — {BUG_LEVEL_WAITING}"
+                                 if row["identifier"] in held_cards
+                                 else BUG_LEVEL_WAITING)
     # `proposed ∩ unranked = ∅`, checked on the thing that was actually built
     # rather than trusted from the filter above (DRE-3544).
     assert_disjoint(proposal)
@@ -2515,7 +2554,7 @@ def _rules_reason(outcome: str, row: dict) -> str:
         return f"superseded by {row.get('superseded_by')}"
     if outcome == "now":
         if row.get("held"):
-            return (f"held on an earlier proposal, so it is ranked after every "
+            return (f"{HELD_BEFORE_WORDS}, so it is ranked after every "
                     f"card that was not — position {row['position']}")
         band = BAND_LABELS.get(row.get("band"))
         if row.get("serves"):

@@ -407,13 +407,19 @@ by that person's choice. The sweep still orders it by its confirmed level.
 - **The level replaces Linear's priority** (`_priority`). A confirmed P0, P1 or
   P2 ranks in the Urgent band. The fast path normally has it in Planning
   already, so this covers one on the CEO's exclusion list. A confirmed P3 to
-  P5 ranks in the rest, even when its Linear priority is Urgent.
+  P5 ranks in the rest, even when its Linear priority is Urgent. That holds
+  for a bug inside an epic too: it lends its epic's unit the Urgent band only
+  at a confirmed P0 to P2, never through its Linear priority.
 - **A bug with no confirmed level waits.** It is left off the morning's
   Planning list and takes no slot, and the next card in order fills it. The
   page names it under **Could not rank — needs a person** as `DRE-N · <title>
   — waiting for its bug level`, because the triage pass rates it within 15
   minutes and the next proposal places it. A Cancel or a Not ready decision
-  about the card is said first.
+  about the card is said first, and a card the CEO held on an earlier
+  proposal reads `held on an earlier proposal — waiting for its bug level`.
+  Only a bug the bug unit would place waits: a bug inside an epic, or a Bug
+  card that is itself the parent of a card here, goes with its epic's unit
+  whatever its level, because a unit never splits.
 - **The bug unit.** The batch already had two kinds of unit, an epic with its
   children and a parentless card on its own. A third kind joins them: every
   parentless Bug card at a confirmed P3, P4 or P5 in one repo is one unit,
@@ -427,6 +433,10 @@ by that person's choice. The sweep still orders it by its confirmed level.
   <repo> — <n> bugs, P3 first, then P4, then P5`, before the rest of its
   reason. A bug inside an epic stays in its epic's unit. The batch is not a new
   card or an epic: each bug stays its own card and is planned and built as one.
+  The unit has no cap of its own. Like an epic's unit, it never splits, so a
+  repo with more P3 to P5 bugs than the capacity fills the whole batch with
+  them and every other card goes to a later cycle. The page names the unit
+  and its size, so the CEO can exclude it on the morning it happens.
 
 ## Not ready — the readiness rules (DRE-6665)
 
