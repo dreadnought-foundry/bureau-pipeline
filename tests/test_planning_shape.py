@@ -742,3 +742,223 @@ class TestARestampReplacesThePlannersStamp:
         """`config/pipeline-acts.json`'s `not-an-act` row pins this call, once."""
         source = (ROOT / "scripts" / "planning_shape.py").read_text(encoding="utf-8")
         assert source.count("shape_comment(name, reason, doc, by=by, model=model)") == 1
+
+
+# ===========================================================================
+# DRE-10015: a person retires a shape stamp that no longer holds
+# ===========================================================================
+RETIRE_WHY = "the Triage repair rewrote it into an epic"
+
+
+def _retire(thread: _Thread, why: str = RETIRE_WHY) -> str | None:
+    return planning_shape.retire(thread, "DRE-9244", why)
+
+
+def _retired(*shape_names: str, why: str = RETIRE_WHY) -> str:
+    """A retirement comment, written by the module's own composer."""
+    return planning_shape.retirement_comment(shape_names, why)
+
+
+class TestARetirementVoidsTheStampsBeforeIt:
+    def test_the_mark_is_in_the_verdict_retired_family(self):
+        assert planning_shape.RETIRE_MARK == "🪦 shape-retired:"
+
+    def test_a_planner_stamp_then_a_retirement_reads_no_shape(self):
+        bodies = [_planner("one-off"), _retired("one-off")]
+        assert planning_shape.shape_on(bodies) is None
+        notice = planning_shape.fault("DRE-1", bodies)
+        assert planning_shape.fault_tag(notice) == planning_shape.NO_SHAPE_TAG
+
+    def test_a_hand_stamp_then_a_retirement_reads_no_shape(self):
+        """A retirement is a person's own recorded decision, so unlike a
+        return receipt or a restamp it voids a hand stamp too."""
+        bodies = [_hand("roll-up"), _retired("roll-up")]
+        assert planning_shape.shape_on(bodies) is None
+        assert planning_shape.stamped_by(bodies) == (None, None)
+
+    def test_two_hand_stamps_then_a_retirement_have_no_two_shapes_fault(self):
+        two = [_hand("one-off"), _hand("roll-up")]
+        assert planning_shape.fault_tag(
+            planning_shape.fault("DRE-1", two)) == planning_shape.TWO_SHAPES_TAG
+        bodies = two + [_retired("one-off", "roll-up")]
+        assert planning_shape.shape_on(bodies) is None
+        notice = planning_shape.fault("DRE-1", bodies)
+        assert planning_shape.fault_tag(notice) == planning_shape.NO_SHAPE_TAG
+
+    @pytest.mark.parametrize("writer", ["planner", "hand"])
+    def test_a_stamp_written_after_the_retirement_is_the_shape(self, writer):
+        after = _planner("epic") if writer == "planner" else _hand("epic")
+        bodies = [_hand("one-off"), _planner("roll-up"), _retired("one-off", "roll-up"),
+                  after]
+        assert planning_shape.shape_on(bodies) == "epic"
+        assert planning_shape.fault("DRE-1", bodies) is None
+
+    def test_the_newest_retirement_is_the_cut(self):
+        bodies = [_planner("one-off"), _retired("one-off"), _hand("roll-up"),
+                  _retired("roll-up"), _planner("epic")]
+        assert planning_shape.shape_on(bodies) == "epic"
+        assert planning_shape.live(bodies)[0] == bodies[3]
+
+    def test_a_comment_quoting_the_mark_voids_nothing(self):
+        quoting = ("Should we post a `🪦 shape-retired:` here? "
+                   + planning_shape.RETIRE_MARK + " one-off")
+        bodies = [_hand("one-off"), quoting]
+        assert planning_shape.shape_on(bodies) == "one-off"
+        assert _hand("one-off") in planning_shape.live(bodies)
+
+    def test_a_return_receipt_still_keeps_an_older_hand_stamp(self):
+        """Unchanged by this card: only a retirement voids a hand stamp."""
+        import planner_score
+
+        bodies = [_hand("one-off"),
+                  f"{planner_score.HANDBACK_RECEIPT_PREFIX} an epic's worth."]
+        assert planning_shape.shape_on(bodies) == "one-off"
+
+
+class TestARetirementIsNeverAReturn:
+    def test_the_mark_is_not_a_return_mark(self):
+        marks = planning_shape.return_marks()
+        assert not planning_shape.RETIRE_MARK.startswith(marks)
+        assert not _retired("one-off").startswith(marks)
+
+    def test_a_thread_whose_only_cut_is_a_retirement_has_no_return_receipt(self):
+        bodies = [_planner("one-off"), _retired("one-off")]
+        assert planning_shape.return_receipt(bodies) is None
+
+    def test_a_return_receipt_older_than_the_retirement_is_still_the_receipt(self):
+        import planner_score
+
+        receipt = f"{planner_score.HANDBACK_RECEIPT_PREFIX} an epic's worth."
+        bodies = [_planner("one-off"), receipt, _retired("one-off")]
+        assert planning_shape.return_receipt(bodies) is receipt
+
+
+class TestTheRetireFunction:
+    def test_a_card_with_no_stamp_is_refused_and_nothing_is_written(self):
+        thread = _Thread(["🤖 dispatched", "looks like an epic to me"])
+        refusal = _retire(thread)
+        assert refusal is not None
+        assert thread.posted == [] and thread.labelled == []
+
+    def test_a_card_whose_only_stamp_is_already_retired_is_refused(self):
+        thread = _Thread([_planner("one-off"), _retired("one-off")])
+        assert _retire(thread) is not None
+        assert thread.posted == []
+
+    def test_an_unrecognised_stamp_can_be_retired(self):
+        thread = _Thread([SAGA])
+        assert _retire(thread) is None
+        assert len(thread.posted) == 1 and "saga" in thread.posted[0]
+        assert planning_shape.fault_tag(
+            planning_shape.fault("DRE-1", thread.comments)) == planning_shape.NO_SHAPE_TAG
+
+    def test_a_stamped_card_gets_exactly_one_retirement(self):
+        thread = _Thread([_planner("one-off")])
+        assert _retire(thread) is None
+        assert len(thread.posted) == 1
+        body = thread.posted[0]
+        assert body.startswith("🪦 shape-retired:")
+        assert "one-off" in body and RETIRE_WHY in body
+        assert "**Retired by:** hand" in body.splitlines()
+        assert thread.labelled == []
+        assert planning_shape.shape_on(thread.comments) is None
+
+    def test_no_label_is_removed_either(self):
+        removed = []
+
+        class _Lops(_Thread):
+            def remove_label(self, identifier, label):
+                removed.append(label)
+
+        thread = _Lops([_planner("epic")])
+        assert _retire(thread) is None
+        assert removed == [] and thread.labelled == []
+
+    def test_it_reads_the_whole_thread(self):
+        seen = []
+
+        class _Lops(_Thread):
+            def comment_bodies(self, identifier, *, whole_thread=False):
+                seen.append(whole_thread)
+                return list(self.comments)
+
+        _retire(_Lops([_planner("one-off")]))
+        assert seen == [True]
+
+    def test_a_retirement_owes_a_reason(self):
+        thread = _Thread([_planner("one-off")])
+        with pytest.raises(planning_shape.ShapeError):
+            _retire(thread, why="   ")
+        assert thread.posted == []
+
+    def test_two_shapes_are_both_named(self):
+        thread = _Thread([_hand("one-off"), _hand("roll-up")])
+        assert _retire(thread) is None
+        assert "one-off" in thread.posted[0] and "roll-up" in thread.posted[0]
+
+
+class TestTheRetireCommand:
+    def test_retire_reaches_the_command_and_writes_the_retirement(self, capsys):
+        card = _Card([_planner("one-off")])
+        assert card.run(lambda: planning_shape.main(
+            ["retire", "DRE-1", "--why", RETIRE_WHY])) == 0
+        assert len(card.posted) == 1
+        assert card.posted[0][1].startswith(planning_shape.RETIRE_MARK)
+        assert card.labelled == []
+
+    def test_retire_refuses_an_unstamped_card(self, capsys):
+        card = _Card([])
+        assert card.run(lambda: planning_shape.main(
+            ["retire", "DRE-1", "--why", RETIRE_WHY])) == 1
+        assert card.posted == []
+        assert "DRE-1" in capsys.readouterr().err
+
+    def test_retire_without_a_reason_fails(self):
+        card = _Card([_planner("one-off")])
+        with pytest.raises(SystemExit):
+            card.run(lambda: planning_shape.main(["retire", "DRE-1"]))
+        assert card.posted == []
+
+    def test_the_docstring_lists_the_retire_command(self):
+        assert ("python3 scripts/planning_shape.py retire DRE-N --why"
+                in planning_shape.__doc__)
+
+
+class TestTheMessagesNameTheCommand:
+    def test_the_two_shapes_notice_names_the_command(self):
+        notice = planning_shape.fault("DRE-1", [_hand("one-off"), _hand("roll-up")])
+        assert "python3 scripts/planning_shape.py retire" in notice
+        assert "let a human retire" not in notice
+
+    def test_the_stamp_refusal_names_the_command(self):
+        refusal = planning_shape.stamp_refusal("epic", [_planner("one-off")])
+        assert "python3 scripts/planning_shape.py retire" in refusal
+        assert "let a human retire" not in refusal
+
+
+class TestTheDRE9244Replay:
+    """The live case: a planner `one-off` stamp, the Triage repair's epic
+    stamp refused with the old wording and its run ending `unfinished`, then
+    the operator's retirement — after which the planner stamps `epic`."""
+
+    UNFINISHED = (
+        "🧰 triage-repair: unfinished — the repair could not stamp the card "
+        "`epic`: this card is already stamped one-off; refusing to add epic. "
+        "Exactly one shape is stamped per card. If the classification changed, "
+        "say so on the card and let a human retire the old one."
+    )
+
+    def test_after_the_retirement_the_planner_stamps_epic(self):
+        thread = _Thread([_planner("one-off"), self.UNFINISHED])
+        # Before: the plain stamp is refused, as it was on 2026-12-08.
+        assert planning_shape.stamp(
+            thread, "DRE-9244", "epic", "the repair's read",
+            by=planning_shape.BY_PLANNER, model=RESTAMP_MODEL) is not None
+        assert _retire(thread) is None
+        refusal = planning_shape.stamp(
+            thread, "DRE-9244", "epic", "the repair's read",
+            by=planning_shape.BY_PLANNER, model=RESTAMP_MODEL)
+        assert refusal is None
+        assert thread.posted[-1].startswith("🧩 planning-shape: **epic**")
+        assert planning_shape.shape_on(thread.comments) == "epic"
+        assert planning_shape.return_receipt(thread.comments) is None
