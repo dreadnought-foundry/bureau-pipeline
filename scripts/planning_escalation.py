@@ -527,8 +527,9 @@ def _why_lines(heading: str, reason: str | None,
 # a reason that declares them; completed from the choices block in hand;
 # otherwise completed from the reason's first sentence, the question it asks
 # past that sentence or the fixed `SETTLE_QUESTION` (`fallback_question`; the
-# rewrite route keeps its fixed one) and the recommendation the reason states in its own prose — read
-# the way the Green Light lane reads it — or `none given` when it states none.
+# rewrite route keeps its fixed one) and the recommendation the reason states
+# in its own prose — read the way the Green Light lane reads it — or `none
+# given` when it states none.
 # The completed question is used only in that last case, so a note never
 # carries two asks.
 
@@ -671,10 +672,33 @@ def fallback_question(shown: str) -> str:
     said what was being asked. The flattening stays — it is what keeps the
     text off a line of its own."""
     flat = console_escalation._flat(shown or "")
-    asked = [sentence for sentence in
-             console_escalation._SENTENCE_END.split(flat)[1:]
-             if sentence.endswith("?")]
+    asked = [sentence for sentence in _sentences(flat)[1:]
+             if sentence.endswith("?") and not sentence[:1].islower()]
     return asked[-1] if asked else SETTLE_QUESTION
+
+
+#: The full stops `_sentences` never ends a sentence at (DRE-10034): a reason
+#: is business prose, where these are ordinary, and on a cut after one the
+#: Question line read "team or the London team own it?". Initials count only
+#: as a run (`U.S.`), so "we chose plan A." still ends its sentence.
+_ABBREVIATION = re.compile(r"(?:e\.g|i\.e|etc|vs|cf|approx|(?:[a-z]\.)+[a-z])\.",
+                           re.I)
+
+
+def _sentences(flat: str) -> list[str]:
+    """`flat` split into sentences at `console_escalation._SENTENCE_END`, with
+    a piece that ends in a known abbreviation (`e.g.`, `i.e.`, `U.S.` …) joined
+    back onto the one after it. A full stop the list does not know still cuts;
+    `fallback_question` then refuses the piece that starts mid-clause."""
+    pieces: list[str] = []
+    for piece in console_escalation._SENTENCE_END.split(flat):
+        last = (pieces[-1].split() or [""])[-1] if pieces else ""
+        last = last.lstrip("([{\"'")
+        if _ABBREVIATION.fullmatch(last):
+            pieces[-1] = f"{pieces[-1]} {piece}"
+        else:
+            pieces.append(piece)
+    return pieces
 
 
 def _three_lines(shown: str | None,
