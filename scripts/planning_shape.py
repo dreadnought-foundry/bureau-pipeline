@@ -69,6 +69,17 @@ every planner stamp older than it is void, every hand stamp is kept. A restamp
 over a hand stamp of another shape is refused. `return_marks` and
 `return_receipt` never see a restamp.
 
+## A person retires a stamp that no longer holds (DRE-10015)
+
+Neither cut above voids a hand stamp, and Linear refuses the bot an edit to a
+stamp comment, so a card whose shape is wrong needs one more way out. The
+`retire` command posts a comment that OPENS with `RETIRE_MARK`, naming the
+shapes it retires, the reason, and `**Retired by:** hand`. `live` reads the
+newest retirement as a cut that voids EVERY stamp older than it, hand stamps
+included: it is a person's own recorded decision, not a run's evidence. The
+card is then unstamped, and Planning classifies it afresh; a stamp written
+after the retirement stands. Like a restamp, a retirement is never a return.
+
 ## One shape, and three ways a card can fail to carry one
 
 Exactly one shape is stamped per card. The three faults are separate on purpose,
@@ -87,9 +98,15 @@ CLI:
     python3 scripts/planning_shape.py check          # validate the file
     python3 scripts/planning_shape.py read DRE-N     # the shape on a card
     python3 scripts/planning_shape.py stamp DRE-N <shape> --why "…"
+    python3 scripts/planning_shape.py retire DRE-N --why "…"
 
 The stamp command is the OVERRIDE, not the normal path: the planner run
 classifies a card it finds unstamped (`planning_classify.py`, DRE-3029).
+
+The retire command voids every stamp on the card, hand stamps included, by
+posting one recorded retirement comment; nothing is edited or deleted, and no
+label is touched. It refuses a card that carries no stamp. Afterwards the card
+reads as unclassified, so Planning stamps it afresh, or a person stamps it.
 """
 
 from __future__ import annotations
@@ -149,6 +166,12 @@ _BY_LINE = re.compile(
 # and nowhere else; `live` reads the newest one as a cut.
 REPLACES_LINE = "**Replaces:** the planner's `{old}` stamp"
 _REPLACES_LINE = re.compile(r"^\*\*Replaces:\*\* the planner's `[^`]+` stamp", re.M)
+
+# A person's retirement (DRE-10015), the same family as `🪦 verdict-retired`.
+# It must OPEN the comment: one that only quotes the mark retires nothing.
+RETIRE_MARK = "🪦 shape-retired:"
+RETIRED_BY_LINE = f"**Retired by:** {BY_HAND}"
+RETIRE_COMMAND = "python3 scripts/planning_shape.py retire"
 
 # The effort axis, and the one prefix a shape may never wear.
 SIZE_PREFIX = "size:"
@@ -463,19 +486,31 @@ def return_receipt(comment_bodies) -> str | None:
     return None
 
 
+def _is_retirement(body) -> bool:
+    """A comment that OPENS with `RETIRE_MARK` (DRE-10015). Never a return."""
+    return (body or "").lstrip().startswith(RETIRE_MARK)
+
+
 def live(comment_bodies) -> list:
     """The thread a shape is read from: every HAND stamp, then everything from
     the newest cut on — or the whole thread when there is none. A cut is a
-    return receipt or a planner restamp, whichever is newer.
+    return receipt or a planner restamp, whichever is newer. All of it reads
+    from the newest retirement on, when there is one.
 
     A classifier stamp before that receipt read the card as it was sent in, and
     the receipt says that reading did not survive a run (DRE-4370). A restamp
     says the planner itself replaced that reading (DRE-9993). A hand
     stamp is not a reading, it is the override: a person already decided the
     shape, and neither a run handing the card back nor a restamp takes that
-    decision away.
+    decision away. A retirement does (DRE-10015): it is a person's own
+    recorded decision that the stamps before it no longer hold, hand stamps
+    included.
     """
     bodies = list(comment_bodies or ())
+    for i in range(len(bodies) - 1, -1, -1):
+        if _is_retirement(bodies[i]):
+            bodies = bodies[i:]
+            break
     marks = return_marks()
     for i in range(len(bodies) - 1, -1, -1):
         if (bodies[i] or "").lstrip().startswith(marks) or _is_restamp(bodies[i]):
@@ -605,8 +640,9 @@ def fault(identifier: str, comment_bodies, doc: dict | None = None) -> str | Non
             + " and ".join(f"**{name}**" for name in found)
             + ". Exactly one shape is stamped per card — picking between two "
             "would be inventing the decision rather than reading it.\n\n"
-            "If the classification changed, say so on the card and let a human "
-            "retire the one that no longer holds."
+            "If the classification changed, retire the stamps that no longer "
+            f'hold with `{RETIRE_COMMAND} {identifier} --why "<one line>"`, '
+            "then stamp the one that does."
         )
 
     if strange:
@@ -668,7 +704,8 @@ def stamp_refusal(name: str, comment_bodies, doc: dict | None = None) -> str | N
     return (
         f"this card is already stamped {' and '.join(found)}; refusing to add "
         f"{name}. Exactly one shape is stamped per card. If the classification "
-        "changed, say so on the card and let a human retire the old one."
+        f'changed, retire the old one first with `{RETIRE_COMMAND} <card> --why '
+        '"<one line>"`.'
     )
 
 
@@ -762,6 +799,51 @@ def stamp(
     return None
 
 
+def retirement_comment(names, reason: str) -> str:
+    """The comment that retires the stamps `names` (DRE-10015). It is the
+    record: nothing is edited or deleted, and `live` reads it as a cut."""
+    names = list(dict.fromkeys(names or ()))
+    if not names:
+        raise ShapeError("a retirement must name the shape it retires")
+    if not (reason or "").strip():
+        raise ShapeError(
+            "a retirement must say why. A shape voided with no reason cannot be "
+            "argued with, and the next reader inherits a gap with nothing behind it."
+        )
+    return "\n".join([
+        f"{RETIRE_MARK} " + " and ".join(f"**{name}**" for name in names)
+        + " — " + ("this stamp no longer holds" if len(names) == 1
+                   else "these stamps no longer hold")
+        + ", so every shape stamped before this comment is void.",
+        "",
+        f"**Why:** {reason.strip()}",
+        "",
+        RETIRED_BY_LINE,
+        "",
+        "The card now carries no shape: Planning classifies it afresh, and a "
+        "stamp written after this comment is the card's shape. No label was "
+        "changed.",
+    ])
+
+
+def retire(lops, identifier: str, reason: str) -> str | None:
+    """Retire every stamp on the card's live thread (DRE-10015). Returns the
+    refusal, or None when the retirement was written.
+
+    Reads the whole thread, as `stamp` does. Refuses, writing nothing, when
+    the live thread carries no stamp at all, recognised or not. Adds and
+    removes no label: a card's labels are its own.
+    """
+    if not (reason or "").strip():
+        raise ShapeError("a retirement must say why")
+    bodies = lops.comment_bodies(identifier, whole_thread=True)
+    names = [name for name, _ in _stamped(bodies)]
+    if not names:
+        return "this card carries no planning shape stamp, so there is nothing to retire"
+    lops.cmd_comment(identifier, retirement_comment(names, reason))
+    return None
+
+
 def _with_replaces(body: str, old: str | None) -> str:
     """`body` with the restamp's one extra line, right under who stamped it —
     or `body` as it is when nothing is replaced."""
@@ -784,6 +866,17 @@ def _cmd_stamp(identifier: str, name: str, reason: str) -> int:
         f"stamped {identifier} {name} → {destination(name)} "
         f"(handled there by {actor(name)})"
     )
+    return 0
+
+
+def _cmd_retire(identifier: str, reason: str) -> int:
+    import linear_ops
+
+    refusal = retire(linear_ops, identifier, reason)
+    if refusal is not None:
+        print(f"refusing to retire {identifier}'s shape: {refusal}", file=sys.stderr)
+        return 1
+    print(f"retired {identifier}'s shape — Planning classifies it afresh")
     return 0
 
 
@@ -833,6 +926,10 @@ def main(argv=None) -> int:
     stamp.add_argument("shape")
     stamp.add_argument("--why", required=True)
 
+    retire_cmd = sub.add_parser("retire")
+    retire_cmd.add_argument("identifier")
+    retire_cmd.add_argument("--why", required=True)
+
     args = parser.parse_args(argv)
     command = args.command or "check"
 
@@ -851,6 +948,9 @@ def main(argv=None) -> int:
 
     if command == "stamp":
         return _cmd_stamp(args.identifier, args.shape, args.why)
+
+    if command == "retire":
+        return _cmd_retire(args.identifier, args.why)
 
     parser.print_usage(sys.stderr)
     return 2

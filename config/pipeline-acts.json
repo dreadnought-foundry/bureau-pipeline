@@ -2006,6 +2006,13 @@
       "why": "A judgement in another registry's vocabulary, with its own single writer and its own readers — the same shape this file is, for a different question. A verdict says where the work goes or what it is; an act says what the pipeline did on its own. One line carrying both grammars would let two registries answer for the same comment, and the reader could not tell which one was speaking."
     },
     {
+      "file": "scripts/planning_shape.py",
+      "anchor": "lops.cmd_comment(identifier, retirement_comment(names, reason))",
+      "kind": "not-an-act",
+      "means": "A person's retirement of the plan-shape stamps on a card, posted by `planning_shape.py retire` (DRE-10015).",
+      "why": "Part of the plan-shape stamp's own record, not an act: `planning_shape.live` reads it as the cut that voids every stamp before it, and its one writer is a person at the CLI, never the pipeline on its own. A trailer from a second registry on the same comment would let two vocabularies answer for it — the reason the stamp itself and the routing verdict's retirement are declared here."
+    },
+    {
       "file": "scripts/reconcile.py",
       "anchor": "lane is being retired",
       "kind": "undeclared-act",
