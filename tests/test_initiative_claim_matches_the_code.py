@@ -26,13 +26,25 @@ label, and what it reads instead) and the corrected wording. If a future change
 makes reconcile initiative-aware, the first test fails and the docs get
 revisited — which is the point.
 
+DRE-9951 was that change, and the docs were revisited. The sweep's shadow of
+the automatic epic start (`reconcile._shadow_decisions`) reads an epic's Linear
+INITIATIVE — the one its project sits in, through `epic_initiative.read`, which
+reads no label — to weigh the epic against that initiative's mandate. It
+decides nothing and promotes nothing. So the premise is now exactly what the
+docs rest on: no code in `reconcile.py` names the `initiative:*` label, and
+outside that one shadow function and its module's import no code names an
+initiative at all — `promote_ready` among it.
+
 Run: cd bureau-pipeline && python3 -m pytest tests/test_initiative_claim_matches_the_code.py -v
 """
 from __future__ import annotations
 
+import ast
+import io
 import os
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -55,10 +67,45 @@ def _linear_ops_doc(func: str) -> str:
     return _flat("linear_ops.py").split(f"def {func}", 1)[1].split('"""')[1]
 
 
+#: The one function in `reconcile.py` that names an initiative (DRE-9951):
+#: the shadow of the automatic epic start, which prints and never acts.
+_SHADOW = "_shadow_decisions"
+
+
+def _reconcile_code_tokens() -> list[tokenize.TokenInfo]:
+    """Every NAME and STRING token in `reconcile.py` — code and docstrings,
+    never a `#` comment, which reads nothing."""
+    source = (SCRIPTS / "reconcile.py").read_text()
+    return [t for t in tokenize.generate_tokens(io.StringIO(source).readline)
+            if t.type in (tokenize.NAME, tokenize.STRING)]
+
+
+def _shadow_lines() -> range:
+    tree = ast.parse((SCRIPTS / "reconcile.py").read_text())
+    spans = [range(n.lineno, n.end_lineno + 1) for n in ast.walk(tree)
+             if isinstance(n, ast.FunctionDef) and n.name == _SHADOW]
+    assert len(spans) == 1, f"reconcile.{_SHADOW} is not one function"
+    return spans[0]
+
+
 def test_reconcile_never_reads_the_initiative_label():
     """The premise. Every claim about the reconcile dependency-gate scoping
-    promotion to an initiative rests on this being false."""
-    assert "initiative" not in (SCRIPTS / "reconcile.py").read_text().lower()
+    promotion to an initiative rests on this being false: no string in
+    `reconcile.py` names the `initiative:*` label, the shadow's included."""
+    named = [t for t in _reconcile_code_tokens()
+             if t.type == tokenize.STRING and "initiative:" in t.string.lower()]
+    assert named == []
+
+
+def test_only_the_shadow_names_an_initiative_in_reconcile():
+    """Outside the shadow (and the import of the module it reads through), no
+    code in `reconcile.py` names an initiative — so no gate scopes to one."""
+    shadow = _shadow_lines()
+    stray = [(t.start[0], t.string) for t in _reconcile_code_tokens()
+             if "initiative" in t.string.lower()
+             and t.start[0] not in shadow
+             and not t.line.strip() == "import epic_initiative  # noqa: E402"]
+    assert stray == []
 
 
 def test_no_script_attributes_the_initiative_contract_to_the_reconcile_gate():

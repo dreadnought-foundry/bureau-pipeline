@@ -277,8 +277,9 @@ def missing(
     and the planner's create seam, on the belief that promotion is scoped to an
     initiative. It is not: `reconcile.promote_ready` gates on a card's
     `blockedBy` relations, its `repo:` label and its parent epic's state (or, for
-    a parentless card, its routing verdict) — the word `initiative` appears
-    nowhere in `reconcile.py`. What the switch actually did was RAISE at the
+    a parentless card, its routing verdict) — `reconcile.py` never reads the
+    label, and names an initiative only in the shadow of the automatic epic
+    start, which promotes nothing (DRE-9951). What the switch actually did was RAISE at the
     create seam and refuse the child, so it would have failed every
     `cmd_subissue` call the day the `initiative:*` labels were culled. The label
     is still read, in exactly one place: `infer_repo`, as the one route to a repo

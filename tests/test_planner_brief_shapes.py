@@ -351,9 +351,11 @@ PROOF_HEADING = "## Every epic ends with a proof card (DRE-2746, halved by DRE-3
 
 #: The classification section at 74ee2b8, by length and sha256: it is the
 #: classifier's prompt (`scripts/planning_classify.py`) and must not change by
-#: one byte when the brief around it is rewritten.
-CLASSIFY_LEN = 4247
-CLASSIFY_SHA256 = "0ddefdf7710a20f82809732a1d121d64b1dde4b30ad90345fcb493f81972cbb4"
+#: one byte when the brief around it is rewritten. Re-pinned deliberately by
+#: DRE-10034, which adds the `recommendation` answer key to the prompt — a
+#: change to the prompt itself, not a rewrite around it.
+CLASSIFY_LEN = 4544
+CLASSIFY_SHA256 = "f489ce05eb7e849c51d8e26f0657ce86bf38ffd4ef75e7c77cd79283186a4fe6"
 
 #: Each story the first half told, by the heading key the brief cites it by,
 #: and a phrase only the telling carried — so a story told again fails here.

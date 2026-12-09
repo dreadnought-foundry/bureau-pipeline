@@ -123,11 +123,14 @@ def _card(probe: dict) -> dict:
 
 
 def _answer(shape=None, why="one file, one pull request, and no decision in it",
-            tells=(1, 2), decision=False, question=None) -> str:
+            tells=(1, 2), decision=False, question=None,
+            recommendation=None) -> str:
     """A model answer in the format the brief asks for."""
     payload = {"shape": shape, "why": why, "tells": list(tells), "decision": decision}
     if question is not None:
         payload["question"] = question
+    if recommendation is not None:
+        payload["recommendation"] = recommendation
     return json.dumps(payload)
 
 
@@ -324,6 +327,13 @@ class TestThePromptIsDerived:
             "the heading is the locator, not part of the prompt"
         )
         assert len(prompt.split()) > 60, "the brief section is too thin to be a prompt"
+
+    def test_the_recommendation_key_is_part_of_the_contract(self):
+        """DRE-10034: the classifier states the option a decision card
+        proposes, and the brief and the parser both name it."""
+        assert "recommendation" in planning_classify.ANSWER_KEYS
+        assert "`recommendation`" in planning_classify.brief_prompt()
+        assert planning_classify.problems() == []
 
     def test_the_brief_names_every_key_the_parser_reads(self):
         """The answer format is the brief's, and the parser reads exactly it."""
@@ -685,6 +695,51 @@ class TestWhatTheCeoReads:
         reason = planning_classify.escalation_reason(probe["card"], decision)
         assert "planning_shape" not in reason
         assert planning_escalation.refusal(reason) is None
+
+    def test_a_decision_carries_the_recommendation_it_states(self):
+        """DRE-10034: the option the card proposes reaches the CEO on its own
+        `Recommendation:` line, after the question, where the Green Light lane
+        and the note's Recommendation line both read it."""
+        decision = planning_classify.parse(_answer(
+            shape=None, decision=True,
+            question="Do you approve all five, or only some of them?",
+            recommendation="Approve all five."))
+        assert decision.recommendation == "Approve all five."
+        reason = planning_classify.escalation_reason("DRE-9936", decision)
+        assert reason.split("\n") == [
+            "This card asks for a decision rather than for work: there is "
+            "nothing to build until somebody chooses, so no amount of planning "
+            "moves it. Do you approve all five, or only some of them?",
+            "Recommendation: Approve all five.",
+        ]
+        assert planning_escalation.refusal(reason) is None
+
+    def test_an_answer_without_the_key_still_parses(self):
+        decision = planning_classify.parse(_answer(
+            shape=None, decision=True, question="Public or private?"))
+        assert decision.escalates
+        assert decision.recommendation is None
+        reason = planning_classify.escalation_reason("DRE-1", decision)
+        assert "Recommendation" not in reason
+        assert reason.endswith("Public or private?")
+
+    def test_a_technical_recommendation_is_dropped(self):
+        decision = planning_classify.parse(_answer(
+            shape=None, decision=True, question="Public or private?",
+            recommendation="run scripts/planning_shape.py stamp DRE-1 one-off"))
+        assert decision.recommendation is None
+        reason = planning_classify.escalation_reason("DRE-1", decision)
+        assert "planning_shape" not in reason
+        assert planning_escalation.refusal(reason) is None
+
+    def test_a_technical_recommendation_built_by_hand_is_not_written(self):
+        decision = planning_classify.Decision(
+            refusal="This card asks for a decision rather than for work.",
+            question="Public or private?",
+            recommendation="patch scripts/planning_shape.py")
+        reason = planning_classify.escalation_reason("DRE-1", decision)
+        assert "planning_shape" not in reason
+        assert "Recommendation" not in reason
 
     def test_an_unrecognised_word_is_not_echoed_raw(self):
         probe = _probe("DRE-3018")
