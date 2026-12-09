@@ -626,16 +626,23 @@ def read_declaration(declarations: str, name: str) -> list:
             "-H", "Accept: application/vnd.github.raw"]
 
 
-def declared(repo: str, repo_map: dict, token: str, runner) -> tuple:
+#: Who makes the declaration read, as `declared`'s unread reason names it.
+#: The proof's by default; the sweep names its own token (DRE-9922).
+READ_IDENTITY = "the proof's read identity"
+
+
+def declared(repo: str, repo_map: dict, token: str, runner, *,
+             identity: str = READ_IDENTITY) -> tuple:
     """`(of, why)` for the repository `repo` (`owner/name`): the project its
     declaration names it the sandbox of, and an empty `why`; or an empty
     `of` and why it is not read as a declared sandbox. One read, with
-    `token` as `GH_TOKEN` and nothing else."""
+    `token` as `GH_TOKEN` and nothing else. `identity` names who read it in
+    the unread reason."""
     name = repo.split("/", 1)[1]
     path = declaration_path(name)
     declarations = repo_map.get(DECLARATIONS_SLUG) if isinstance(repo_map, dict) else None
     unread = (f"could not read {path} on {declarations or DECLARATIONS_SLUG} "
-              "with the proof's read identity")
+              f"with {identity}")
     if not token or not isinstance(declarations, str):
         return "", unread
     code, stdout, _stderr = runner(read_declaration(declarations, name), command_env(token))

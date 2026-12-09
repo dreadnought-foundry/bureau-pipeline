@@ -146,6 +146,12 @@
       "when": "every `model_fallback.py select … --card <DRE-N>` since DRE-9757 while bureau-pipeline's own `config/effort-sweep.json` declares a sweep, inside its window or not: one line on stderr after the `effort-level:` line, built from `effort_sweep.SWEEP_TAG` in `scripts/effort_sweep.py`, `effort-sweep: card=<DRE-N> cohort=<cohort or none> arm=<swept|held|none> level=<level or none> model=<model id> window=<open|closed>` — a card belongs to a cohort and an arm only through its `window=open` lines, and its `window=closed` lines tie the run's cost to the card and nothing else. No declaration, or no `--card`, prints none"
     },
     {
+      "tag": "untrusted-tags:",
+      "printed_by": "scripts/model_fallback.py",
+      "constant": "UNTRUSTED_TAGS_TAG",
+      "when": "every `model_fallback.py select … --card <DRE-N>` since DRE-9851, in the `Select model` step of the six workflows a card passes through (agent-task, agent-fix, medic, verify, proof-task and qa-review): one line on stderr after the `effort-level:` line, and after the `effort-sweep:` line while a sweep is declared, `untrusted-tags: card=<DRE-N> state=<on|off>`, `state` being `untrusted_tags.active()` for that run — whether the untrusted-text tags of DRE-9847 were on. `scripts/untrusted_tags_census.py` reads it. No `--card`, or a switch file the helper refuses (named in a `::warning::`), prints none"
+    },
+    {
       "tag": "planner-sweep:",
       "printed_by": "scripts/model_fallback.py",
       "constant": null,
