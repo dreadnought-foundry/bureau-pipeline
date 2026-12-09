@@ -157,6 +157,9 @@ import blocker_class  # noqa: E402 — DRE-6448: ONE reader of an open blocker a
 import blocker_resolve  # noqa: E402 — DRE-6448: the class's action, behind one call
 import break_glass  # noqa: E402 — ONE source for the sanctioned gate bypass (DRE-2737)
 import bureau_read  # noqa: E402 — the read door: the board from our database (Stage 2 #5/#6a)
+# DRE-9969: a bug's CONFIRMED P0 to P5 level, the one reader of it (DRE-9962) —
+# the promotion order and the Intake fast path ask it, never the label.
+import bug_level  # noqa: E402
 import canceled_check  # noqa: E402 — DRE-3072: a canceled check is re-run once, never sent a fix agent
 import card_pr  # noqa: E402 — ONE source for "does this card have a PR?" (DRE-2316)
 import console_receipt  # noqa: E402 — an unchecked receipt is not a refused one (DRE-4153)
@@ -4875,15 +4878,20 @@ def urgent_reached_planning(issue: dict, since: datetime | None) -> bool:
     return False
 
 
-def urgent_fast_path_note(identifier: str, raised: datetime,
-                          attempt: int = 1) -> str:
-    """What the card carries, posted just BEFORE the move — so a claim, never
-    a report that the move happened. A retry says which attempt it is."""
-    retry = (
+def _urgent_retry(attempt: int) -> str:
+    """The sentence a retried fast-path receipt carries, or nothing."""
+    return (
         f" This is attempt {attempt} of {URGENT_MAX_ATTEMPTS} — the earlier "
         "move did not land, and the card was still in Intake."
         if attempt > 1 else ""
     )
+
+
+def urgent_fast_path_note(identifier: str, raised: datetime,
+                          attempt: int = 1) -> str:
+    """What the card carries, posted just BEFORE the move — so a claim, never
+    a report that the move happened. A retry says which attempt it is."""
+    retry = _urgent_retry(attempt)
     return (
         f"{URGENT_FAST_PATH_OPENER}: {identifier} was raised to Urgent at "
         f"{dead_run.pacific(raised)}, after the Urgent fast path shipped "
@@ -4896,6 +4904,82 @@ def urgent_fast_path_note(identifier: str, raised: datetime,
         "recorded on DRE-4141. It takes a card out of Intake once: a card that "
         "reached Planning and is put back is left where it is put."
     )
+
+
+def urgent_bug_fast_path_note(identifier: str, level: str, confirmed: datetime,
+                              attempt: int = 1) -> str:
+    """The same receipt for a Bug card the fast path moves on its confirmed
+    level (DRE-9969). It opens exactly as `urgent_fast_path_note` does —
+    `URGENT_FAST_PATH_OPENER`, then `:` and the card — because that opener is
+    what `_is_urgent_receipt` counts toward URGENT_MAX_ATTEMPTS and what
+    `_URGENT_RECEIPTS_QUERY` counts toward the fleet-wide URGENT_SWEEP_CAP: a
+    bug move spends the same attempts and the same cap as an Urgent one. Only
+    then does it name the level and when it was confirmed, in place of the
+    raise to Urgent."""
+    return (
+        f"{URGENT_FAST_PATH_OPENER}: {identifier} is a bug whose level "
+        f"{level} the pipeline confirmed at {dead_run.pacific(confirmed)}, so "
+        "it skips the groom queue and the sweep is moving it from Intake to "
+        f"Planning (DRE-9969).{_urgent_retry(attempt)}"
+        "\n\n"
+        "A confirmed P0, P1 or P2 skips the queue, not the checks — Planning's "
+        "classifier and critic read this card exactly as they read any other. "
+        "The move is the Urgent fast path's (DRE-4150) and spends its "
+        "per-sweep cap and its attempts. It takes a card out of Intake once: a "
+        "card that reached Planning and is put back is left where it is put."
+    )
+
+
+# --- a bug's confirmed level, for the sweep's two routes (DRE-9969) --------
+#
+# The promotion order (`promote_ready`) and the Intake fast path
+# (`advance_urgent_intake`) both read a Bug card's level through `bug_level`
+# and never through Linear's priority: `front_of_queue` and `confirmed_level`,
+# never `level_of`. A `bug-level:` label counts only when the newest
+# bug-level receipt in the card's comment window, in the PIPELINE voice,
+# names the same level, so a label a filer added routes nothing.
+
+#: The workflow that runs the triage pass, every 15 minutes (DRE-9967) — the
+#: one producer of the confirmed level both routes read. The Intake line for an
+#: unrated bug names it, so "within 15 minutes" points at a file, not a hope.
+BUG_TRIAGE_WORKFLOW = "bug-triage.yml"
+
+
+def bug_viewer(cards) -> str | None:
+    """Who this sweep runs as (`linear_ops.viewer_id()`), the PIPELINE voice
+    `bug_level` reads a receipt in — asked only when `cards` hold a Bug card,
+    so a pass with none spends no read. A read that fails is said and kept
+    on the read-failure ledger, and reads as no viewer: every bug is then
+    unconfirmed and routes nothing, the side every doubt reads to."""
+    if not any(bug_level.is_bug(card) for card in cards):
+        return None
+    try:
+        return linear_ops.viewer_id()
+    except linear_ops.LinearRateLimited:
+        raise  # the run's own exit code (DRE-2923)
+    except linear_ops.LinearError as e:
+        _read_failures.append(f"bug level viewer: {e}")
+        print("ERROR: bug-level: who this sweep runs as could not be read, so "
+              f"no bug's level counts as confirmed this pass: {e}",
+              file=sys.stderr)
+        return None
+
+
+def front_bug_level(card: dict, viewer: str | None) -> str | None:
+    """P0, P1 or P2 for a Bug card whose level is confirmed at one of them
+    (`bug_level.front_of_queue`); None for every other card."""
+    if not bug_level.front_of_queue(card, viewer):
+        return None
+    return bug_level.confirmed_level(card, viewer)
+
+
+def _confirmed_at(card: dict, viewer: str | None) -> datetime | None:
+    """When the receipt that confirmed the card's level was posted — the
+    newest PIPELINE receipt in its window, which `confirmed_level` just
+    matched — read with `bug_level`'s own receipt reader."""
+    found = bug_level.receipts(linear_ops.window_nodes(card.get("comments")),
+                               viewer, card=card.get("identifier") or "")
+    return _moment(found[-1].created_at) if found else None
 
 
 def _urgent_exclusions() -> tuple[set[str] | None, str]:
@@ -4957,6 +5041,14 @@ def advance_urgent_intake() -> set[str]:
     """Move Intake cards raised to Urgent after the rule shipped to Planning,
     at most URGENT_SWEEP_CAP per sweep across the fleet (DRE-4150).
 
+    A Bug card goes by its CONFIRMED level and never by its priority
+    (DRE-9969): one at a confirmed P0, P1 or P2 is a candidate with no
+    shipped-at or raised-at test, timed by the receipt that confirmed its
+    level; one at a confirmed P3 to P5, or with none, is not moved even at
+    Urgent, and the log says which. Every other rule below applies to a bug
+    unchanged, its receipt opens with the same `URGENT_FAST_PATH_OPENER`, and
+    bugs go first under the shared cap — P0, P1, P2, oldest-confirmed first.
+
     Does NOT read `INTAKE_HOLD` — the signed answer says so: the hold pauses
     the groomer's drain, and an Urgent card waiting behind a pause is the
     opposite of the rule.
@@ -4985,15 +5077,44 @@ def advance_urgent_intake() -> set[str]:
     candidates = []
     attempts: dict[str, int] = {}
     first_receipt: dict[str, datetime | None] = {}
-    for card in active_cards(INTAKE_LANE):
-        if card["state"]["name"] != "Intake":
-            continue
-        if card.get("priority") != URGENT_PRIORITY:
-            continue
-        touched = _moment(card.get("updatedAt"))
-        if touched is not None and touched <= ship:
-            continue  # untouched since the rule shipped, so never raised since
+    # A Bug card goes by its CONFIRMED level and never by its Linear priority
+    # (DRE-9969): a confirmed P0, P1 or P2 is a candidate whatever its
+    # priority and whenever it was touched — the level was confirmed after
+    # this rule shipped — and every other Bug card is not one, even at Urgent.
+    intake = [c for c in active_cards(INTAKE_LANE) if c["state"]["name"] == "Intake"]
+    viewer = bug_viewer(intake)
+    levels: dict[str, str] = {}
+    for card in intake:
         ident = card["identifier"]
+        if bug_level.is_bug(card):
+            level = front_bug_level(card, viewer)
+            if level is None:
+                if viewer is None:
+                    # The viewer read failed (`bug_viewer` said so and kept it
+                    # on the read-failure ledger): no receipt can be told the
+                    # pipeline's, so the level is unknown this pass — said as
+                    # unknown, never as a wait on the triage pass.
+                    print(f"{tag}: {ident} is a bug whose level could not be "
+                          "read this pass — not moved; it is read again on the "
+                          "next sweep")
+                elif card.get("priority") == URGENT_PRIORITY:
+                    confirmed = bug_level.confirmed_level(card, viewer)
+                    print(
+                        f"{tag}: {ident} is a bug at a confirmed {confirmed} "
+                        "— not moved by its Urgent priority; it is left for the "
+                        "groomer" if confirmed else
+                        f"{tag}: {ident} is a bug with no confirmed level — not "
+                        "moved by its Urgent priority; it waits for its level, "
+                        f"which the triage pass ({BUG_TRIAGE_WORKFLOW}, DRE-9967) "
+                        "sets within 15 minutes")
+                continue
+            levels[ident] = level
+        else:
+            if card.get("priority") != URGENT_PRIORITY:
+                continue
+            touched = _moment(card.get("updatedAt"))
+            if touched is not None and touched <= ship:
+                continue  # untouched since the rule shipped, so never raised since
         bodies = card_comment_bodies(card)
         if card_is_epic(card, bodies):
             print(f"{tag}: {ident} is an epic — an epic is never fast-pathed; "
@@ -5021,7 +5142,8 @@ def advance_urgent_intake() -> set[str]:
         candidates.append(card)
     if not candidates:
         print(f"{tag}: no card in Intake has been raised to Urgent since "
-              f"{dead_run.pacific(ship)} — nothing to move")
+              f"{dead_run.pacific(ship)}, and no bug there has a confirmed P0, "
+              "P1 or P2 — nothing to move")
         return moved
 
     issues = {
@@ -5029,6 +5151,8 @@ def advance_urgent_intake() -> set[str]:
         for issue in linear_ops.gql_paged(
             _URGENT_HISTORY_QUERY, {"ids": [c["id"] for c in candidates]})
     }
+    # `raised` is a bug's confirming receipt's time (DRE-9969): its moment,
+    # in the order under the cap, and in its receipt.
     eligible: list[tuple[datetime, str]] = []
     for card in candidates:
         ident = card["identifier"]
@@ -5037,11 +5161,20 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident}'s history did not come back — not moved "
                   "on a raise nobody read")
             continue
-        raised = urgent_raised_at(issue)
-        if raised is None or raised <= ship:
-            print(f"{tag}: {ident} was already Urgent before "
-                  f"{dead_run.pacific(ship)} — it goes through the groomer")
-            continue
+        if ident in levels:
+            # Neither the shipped-at nor the raised-at test: the level was
+            # confirmed after this rule shipped, and its priority is not read.
+            raised = _confirmed_at(card, viewer)
+            if raised is None:
+                print(f"{tag}: {ident}'s {levels[ident]} receipt carries no "
+                      "readable time — not moved on a moment nobody read")
+                continue
+        else:
+            raised = urgent_raised_at(issue)
+            if raised is None or raised <= ship:
+                print(f"{tag}: {ident} was already Urgent before "
+                      f"{dead_run.pacific(ship)} — it goes through the groomer")
+                continue
         if attempts[ident] > 1 and urgent_reached_planning(
                 issue, first_receipt.get(ident)):
             print(f"{tag}: {ident} already carries this rule's receipt and "
@@ -5057,7 +5190,8 @@ def advance_urgent_intake() -> set[str]:
                 continue
         eligible.append((raised, ident))
     if not eligible:
-        print(f"{tag}: no Urgent card in Intake is eligible this sweep")
+        print(f"{tag}: no Urgent card or confirmed bug in Intake is eligible "
+              "this sweep")
         return moved
 
     excluded, why = _urgent_exclusions()
@@ -5069,7 +5203,12 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident} was excluded by the CEO on the groomer's "
                   "standing card — left in Intake")
     eligible = [e for e in eligible if e[1] not in excluded]
-    eligible.sort(key=lambda e: (e[0], _card_number(e[1])))
+    # THE ORDER under the one budget (DRE-9969), the promotion order's own:
+    # bugs first, P0 then P1 then P2, each level oldest-confirmed first; then
+    # the Urgent cards oldest-raised first, as before. Then card number.
+    eligible.sort(key=lambda e: (
+        bug_level.rank(levels[e[1]]) if e[1] in levels else len(bug_level.LEVELS),
+        e[0], _card_number(e[1])))
 
     recent = _recent_urgent_moves(datetime.now(UTC))
     eligible = [e for e in eligible if e[1] not in recent]
@@ -5085,7 +5224,9 @@ def advance_urgent_intake() -> set[str]:
         try:
             # The receipt first: it is the claim the cross-repo cap counts,
             # and a move that then fails still leaves the reason on the card.
-            linear_ops.cmd_comment(ident, urgent_fast_path_note(ident, raised, attempts[ident]))
+            linear_ops.cmd_comment(ident, (
+                urgent_fast_path_note(ident, raised, attempts[ident]) if ident not in levels
+                else urgent_bug_fast_path_note(ident, levels[ident], raised, attempts[ident])))
             linear_ops.cmd_advance(ident, "Planning", "Intake", "--not-epic")
             # Read back: `cmd_advance` returns normally when it stands down.
             lane = linear_ops.get_issue(ident)["state"]["name"]
@@ -5107,7 +5248,9 @@ def advance_urgent_intake() -> set[str]:
                   "moved it — not moved by this rule")
             continue
         moved.add(ident)
-        print(f"{tag}: {ident} raised to Urgent {dead_run.pacific(raised)} — "
+        why = (f"bug level {levels[ident]} confirmed" if ident in levels
+               else "raised to Urgent")
+        print(f"{tag}: {ident} {why} {dead_run.pacific(raised)} — "
               "moved Intake → Planning")
     if waiting:
         print(
@@ -9864,20 +10007,43 @@ def promote_ready(
     # means the pass has not asked — and, after the loop, had no build to.
     sign_in: sign_in_health.Answer | None = None
     sign_in_reported = False  # the held builds' line is ONE per sweep (DRE-2918)
-    # THE ORDER, and the only rule that decides it (DRE-6567): Urgent first,
-    # then card number ascending within each. Every gate below decides
+    # THE ORDER, and the only rule that decides it (DRE-6567, DRE-9969): a
+    # tier, then card number ascending within each. Every gate below decides
     # WHETHER a card goes, never in what order. By number alone, an Urgent
     # fix filed today waited behind every older ready card — on 2026-10-09
     # DRE-6560 was the 31st of 31 at a full cap, and the fix the cap was
-    # waiting on. A card read with no `priority` sorts among the rest.
+    # waiting on. The tiers:
+    #   1. P0, then P1, then P2 — a Bug card whose CONFIRMED level is that one
+    #      (`bug_level.front_of_queue`), never its label alone;
+    #   2. Urgent cards that are not bugs;
+    #   3. the rest — a card read with no `priority`, and every Bug card with
+    #      a confirmed P3 to P5 or no confirmed level. A Bug card's own Linear
+    #      priority is not read.
+    # A front-of-queue bug is still one ordinary candidate: it takes one slot
+    # from MAX_WIP like any build, waits at a full cap like any build, and
+    # every gate below still decides whether it goes. P0 and P1 are handled
+    # exactly as P2, ordered ahead of it, until DRE-9958 lets them skip limits.
     if candidates is None:
         # The whole lane, kept for the proof-waiting late list (DRE-7965),
         # which reads it after this pass at no request of its own.
         candidates = _queued_cards = backlog_children()
+    viewer = bug_viewer(candidates)
+    front_levels = {
+        c["identifier"]: level for c in candidates
+        if (level := front_bug_level(c, viewer)) is not None
+    }
+
+    def tier(card: dict) -> int:
+        level = front_levels.get(card["identifier"])
+        if level is not None:
+            return bug_level.rank(level)
+        if not bug_level.is_bug(card) and card.get("priority") == URGENT_PRIORITY:
+            return len(bug_level.LEVELS)
+        return len(bug_level.LEVELS) + 1
+
     candidates = sorted(
         candidates,
-        key=lambda c: (c.get("priority") != URGENT_PRIORITY,
-                       int(c["identifier"].split("-")[1])),
+        key=lambda c: (tier(c), int(c["identifier"].split("-")[1])),
     )
     if close_epics:
         backlog_epics = closable_epics(candidates, QUEUE_LANE)
@@ -9940,7 +10106,7 @@ def promote_ready(
             # the count is already exact there, because `spent` never falls and
             # a hand-built promotion never raises it, so every later card of
             # this repo's that needs a slot is held too. `candidates` is in
-            # promotion order — Urgent first, then by number (DRE-6567) — so
+            # promotion order — a tier, then by number (DRE-6567, DRE-9969) — so
             # the first card left waiting is not always the lowest-numbered,
             # and the line asks for that by number rather than by position.
             if not waiting_reported:
@@ -9964,8 +10130,20 @@ def promote_ready(
                 # Every Urgent card the cap held, not only the ready ones: the
                 # cap stops a card before any gate below is asked, and asking
                 # them here would spend reads on a sweep with no room to act.
+                # A confirmed P0 to P2 bug the cap held is named the same way,
+                # one line per level, ahead of it (DRE-9969); a Bug card is
+                # never named as Urgent, since its priority is not read.
+                for level in sorted(set(front_levels.values()),
+                                    key=bug_level.rank):
+                    held = [c["identifier"] for c in unconsidered
+                            if front_levels.get(c["identifier"]) == level]
+                    if held:
+                        print(
+                            f"promotion: bug level {level} card(s) held at the "
+                            f"cap, gates not yet asked: {', '.join(held)}"
+                        )
                 urgent = [c["identifier"] for c in unconsidered
-                          if c.get("priority") == URGENT_PRIORITY]
+                          if tier(c) == len(bug_level.LEVELS)]
                 if urgent:
                     print(
                         "promotion: Urgent card(s) held at the cap, gates not "

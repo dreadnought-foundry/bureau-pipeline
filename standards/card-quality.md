@@ -315,15 +315,20 @@ applied on the CEO's explicit words, never by automation reading text: the
 standard already recognizes a `hand-built` no verdict applied as "a person's
 own" (DRE-4884).
 
-**The one route out of Intake: Urgent.** The sweep's Urgent fast path
-(`reconcile.advance_urgent_intake`, DRE-4150) moves an Intake card raised to
-Urgent, or filed at it, to Planning, and it does not read the `hand-built`
-label. In Planning the card is classified like any other and can be routed
-FLEET, which dispatches an agent onto work the session is already building. So
-a `hand-built` card is never filed at Urgent or raised to it. If the fast path
-moves one anyway, move it back to Intake: the fast path moves a card once and
-leaves one a person put back where they put it. This rule is guidance only;
-no code checks it.
+**The one route out of Intake: Urgent, and a confirmed bug beside it.** The
+sweep's Urgent fast path (`reconcile.advance_urgent_intake`, DRE-4150) moves an
+Intake card raised to Urgent, or filed at it, to Planning. Beside it, the same
+fast path moves a Bug card whose P0, P1 or P2 level the pipeline confirmed
+(DRE-9969), whatever its Linear priority. A bug at a confirmed P3 to P5, or
+with no confirmed level, is not moved even at Urgent. A bug's move posts the
+same receipt opener, `urgent-fast-path: <card>`, and spends the same cap
+(`URGENT_SWEEP_CAP` per sweep across the fleet) and the same attempts. Neither
+route reads the `hand-built` label. In Planning the card is classified like
+any other and can be routed FLEET, which dispatches an agent onto work the
+session is already building. So a `hand-built` card is never filed at Urgent
+or raised to it. If the fast path moves one anyway, move it back to Intake:
+the fast path moves a card once and leaves one a person put back where they
+put it. This rule is guidance only; no code checks it.
 
 **What is guidance and what is checked.** Building it now, in a
 worktree-isolated helper, and shipping it through the normal pull request path
