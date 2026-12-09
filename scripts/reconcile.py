@@ -246,6 +246,12 @@ import planner_allowance  # noqa: E402
 # DRE-5152: the repo that starts waiting epics, named once there; its two
 # phases read the epic line and the count of epics in motion through it.
 import epic_cap  # noqa: E402
+# DRE-9951: the automatic epic start in shadow — the decision, the admission
+# count, an epic's initiative and its mandate, each read and printed, never acted on.
+import admission  # noqa: E402
+import auto_start  # noqa: E402
+import epic_initiative  # noqa: E402
+import mandate  # noqa: E402
 # DRE-5152: the lane the activate route is asked for in, when the sweep
 # re-dispatches a start the relay never activated.
 import review_rerun  # noqa: E402
@@ -11411,6 +11417,153 @@ def start_queued_epics(close_pass: bool = False) -> None:
               f"{in_motion} of {cap} in motion)")
 
 
+# ── The automatic epic start, in shadow (DRE-9951) ──────────────────────────
+# The owner's pass prints what the automatic start (DRE-9942) would do with
+# each epic waiting in Green Light, and moves nothing: the start stays the
+# CEO's press until he switches it on after reading the replay. Every read
+# below is a listed read site or calls one, so this phase adds none of its own
+# (`scripts/check_linear_reads.py`). It is NOT in `OFF_RAIL_SKIPPED`: it
+# writes nothing, and the owner gate already keeps it off a sandbox sweep.
+
+
+class _ShadowReadFailed(Exception):
+    """One of the shadow's reads failed; `read` names it."""
+
+    def __init__(self, read: str, error: BaseException):
+        super().__init__(f"{read}: {error}")
+        self.read = read
+        self.error = error
+
+
+def _shadow_read(read: str, fn, *args, **kwargs):
+    """`fn(*args, **kwargs)`, any failure raised as `_ShadowReadFailed(read)`."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001 — any read that fails is named, never acted on
+        raise _ShadowReadFailed(read, e) from e
+
+
+def _label_names(card: dict) -> tuple:
+    return tuple(label.get("name") or ""
+                 for label in ((card or {}).get("labels") or {}).get("nodes") or [])
+
+
+def _shadow_child(node: dict) -> auto_start.Child:
+    return auto_start.Child(
+        identifier=node.get("identifier") or "", title=node.get("title") or "",
+        description=node.get("description") or "", labels=_label_names(node),
+        state=((node.get("state") or {}).get("name")) or "")
+
+
+def _shadow_summary(n: int, answers: list[str]) -> str:
+    return (f"{auto_start.TAG} shadow — {n} in Green Light, "
+            f"{answers.count(auto_start.START)} would start, "
+            f"{answers.count(auto_start.QUEUE)} queued, "
+            f"{answers.count(auto_start.CEO)} left for the CEO; moved 0")
+
+
+def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tuple]:
+    """`(identifier, Decision)` for each epic in `green`, every read made
+    first, once a pass: no line is printed until all of them answered."""
+    import green_light_reply  # noqa: PLC0415 — the CEO's declared Linear ids
+
+    ids = [c["identifier"] for c in green]
+    # Linear's copy of the whole threads, read ON PURPOSE (DRE-9975 lists it
+    # for DRE-9828): the critic records are read over the whole thread, and
+    # the door answers `thread-incomplete` for a thread the console has not
+    # marked whole — the reason `_busy_threads` is kept on Linear (DRE-9915).
+    threads = {str(n.get("identifier") or "").upper(): n for n in _shadow_read(
+        "whole threads", door_reads.linear_cards, ids, comments="all")}
+    for ident in ids:
+        thread = (threads.get(ident.upper()) or {}).get("comments")
+        if thread is None or (thread.get("pageInfo") or {}).get("hasNextPage"):
+            raise _ShadowReadFailed("whole threads", linear_ops.LinearError(
+                f"{ident}'s thread was not read whole"))
+    me = _shadow_read("viewer", linear_ops.viewer_id)
+    # `fleet`: an epic waiting in Green Light, and its children, can sit in
+    # any repo, and this sweep is bureau-pipeline's own.
+    children = {ident: _shadow_read(f"children of {ident}", door_reads.children, ident,
+                                    max_age=epic_cap.EPIC_MAX_AGE, scope="fleet")
+                for ident in ids}
+    fleet = _shadow_read("fleet", epic_cap.fleet_state)
+    moving = [str(e.get("identifier") or "") for e in fleet["in_motion"]]
+    initiatives = _shadow_read("initiatives", epic_initiative.read, ids + moving)
+    found = {a.id: a for a in initiatives.values()
+             if isinstance(a, epic_initiative.Initiative)}
+    on_record = _shadow_read("mandates", mandate.read, list(found))
+    ceo = _shadow_read("CEO ids", green_light_reply.ceo_user_ids)
+    today = mandate.pt_day(datetime.now(UTC))
+    lives = {iid: mandate.live(init, on_record.get(iid) or [], ceo_ids=ceo, on=today)
+             for iid, init in found.items()}
+    mandates = {found[iid].name: m for iid, m in lives.items()
+                if isinstance(m, mandate.Mandate)}
+    # Every epic in motion under exactly one key: its initiative's name, or
+    # None when it has none. One under a name `mandates` does not hold still
+    # counts toward the fleet and holds no slot (`epic_cap.split`).
+    by_initiative: dict[str | None, list[str]] = {}
+    for ident in moving:
+        answer = initiatives.get(ident)
+        key = answer.name if isinstance(answer, epic_initiative.Initiative) else None
+        by_initiative.setdefault(key, []).append(ident)
+    split = epic_cap.split(fleet["cap"], mandates, by_initiative)
+
+    decisions = []
+    for card in green:
+        ident = card["identifier"]
+        node = threads[ident.upper()]
+        initiative = initiatives.get(ident) or epic_initiative.NoInitiative("not read")
+        the_mandate = (lives.get(initiative.id)
+                       if isinstance(initiative, epic_initiative.Initiative) else None)
+        inputs = auto_start.Inputs(
+            identifier=ident,
+            title=node.get("title") or card.get("title") or "",
+            description=node.get("description") or card.get("description") or "",
+            labels=_label_names(node) or _label_names(card),
+            children=tuple(_shadow_child(c) for c in children[ident]),
+            comments=auto_start.comment_records(node["comments"].get("nodes"), me),
+            initiative=initiative,
+            mandate=the_mandate or mandate.NoMandate(mandate.NO_COMMENT),
+            split=split, count=count, cap=admission_cap)
+        decisions.append((ident, auto_start.decide(inputs)))
+    return decisions
+
+
+def _shadow_auto_start() -> None:
+    records = _shadow_read("admission board", admission.read)
+    cap = _shadow_read("admission cap", admission.load)["cap"]
+    count = admission.count(records)
+    print(admission.line(count, cap))
+    green = [c for c in _shadow_read("Green Light", active_cards, (epic_cap.GREEN_LIGHT,))
+             if card_is_epic(c)]
+    decisions = _shadow_decisions(green, count, cap) if green else []
+    for ident, decision in decisions:
+        print(auto_start.shadow_line(ident, decision))
+    print(_shadow_summary(len(green), [d.answer for _, d in decisions]))
+
+
+def shadow_auto_start() -> None:
+    """What the automatic epic start would do with each epic in Green Light.
+
+    The owner's pass only (`epic_cap.START_OWNER_SLUG`). In order: the
+    admission line, one `auto_start.shadow_line` per epic in Green Light (any
+    label, `epic-queued` too), one summary line, and last the Linear requests
+    the phase made. It moves no card, posts no comment and changes no label.
+    A read that fails prints one line naming it and no shadow lines: it is
+    not a write failure and does not turn the sweep red."""
+    if REPO_SLUG != epic_cap.START_OWNER_SLUG:
+        return
+    before = linear_ops.requests_made()
+    try:
+        _shadow_auto_start()
+    except _ShadowReadFailed as failed:
+        why = str(failed.error) or type(failed.error).__name__
+        print(f"{auto_start.TAG} shadow skipped — the {failed.read} read failed "
+              f"({why}); no shadow lines this pass")
+    finally:
+        print(f"{auto_start.TAG} shadow read made "
+              f"{linear_ops.requests_made() - before} Linear request(s)")
+
+
 # UNKNOWN-mergeable polling bounds (DRE-2121). GitHub computes a PR's
 # mergeable state LAZILY, so the merge-triggered sweep must wait out the
 # recompute — but bounded, so linear-sync stays fast. 3 × 20s covers the
@@ -20837,6 +20990,15 @@ def main(
             except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
                 _write_failures.append(f"epic start: {e}")
                 print(f"ERROR: start_queued_epics: {e}", file=sys.stderr)
+        # The automatic epic start in shadow (DRE-9951): the owner's pass
+        # only, after the start. It writes nothing, so it is not in
+        # OFF_RAIL_SKIPPED, and a failure here is no write failure.
+        if REPO_SLUG == epic_cap.START_OWNER_SLUG:
+            try:
+                with _phase("shadow_auto_start"):
+                    shadow_auto_start()
+            except Exception as e:  # noqa: BLE001 — a shadow must not stop the sweep
+                print(f"ERROR: shadow_auto_start: {e}", file=sys.stderr)
         # BEFORE promote_ready reads its candidates, and that order is
         # load-bearing (DRE-5347): a child's parent lane is read after the
         # carry, never before it, so an approved epic dragged into Todo is back
