@@ -1731,12 +1731,11 @@ class TestTheLinesAreCompletedWhenNothingDeclaredThem:
         assert _value(note, console_escalation.FINDING_PREFIX) == (
             "This one is a judgement call about who we are selling to, not a "
             "piece of work an agent can finish.")
-        # The completed Question names the Finding (DRE-6358), so two findings
-        # never read as one question asked twice.
+        # A reason that asks nothing gets the fixed Question, which points at
+        # the Finding line above it rather than pasting it in (DRE-10034).
         assert _value(note, console_escalation.QUESTION_PREFIX) == (
-            "Do you want to settle this yourself — This one is a judgement call "
-            "about who we are selling to, not a piece of work an agent can "
-            "finish — or should we put the card back in the queue as it stands?")
+            "Do you want to settle the finding above yourself, or should we put "
+            "the card back in the queue as it stands?")
         assert _line(note, console_escalation.RECOMMENDATION_PREFIX) == NONE_GIVEN_LINE
         assert console_escalation.problems(note) == []
         assert note.split("\n")[-1] == CLOSING_ASK

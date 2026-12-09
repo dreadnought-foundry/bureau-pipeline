@@ -615,35 +615,64 @@ OTHER_REASON = (
 )
 
 
-class TestTheCompletedQuestionNamesTheFinding:
+#: The Question a reason that asks nothing gets (DRE-10034). It never pastes
+#: the Finding: the Finding line sits directly above it on every note.
+FALLBACK = ("Do you want to settle the finding above yourself, or should we put "
+            "the card back in the queue as it stands?")
+
+
+class TestTheCompletedQuestionIsTheReasonsOwn:
     @pytest.mark.parametrize("reason", [REASON, OTHER_REASON])
-    def test_the_question_names_the_finding(self, reason):
+    def test_a_reason_that_asks_nothing_gets_the_fixed_fallback(self, reason):
         note = planning_escalation.escalation_comment(CARD, reason)
-        finding = _finding(note)
-        assert finding.endswith(".")
-        assert _question(note) == (
-            f"Do you want to settle this yourself — {finding[:-1]} — or should "
-            "we put the card back in the queue as it stands?")
+        assert _question(note) == FALLBACK
+        assert _finding(note)[:-1] not in _question(note)
         assert console_escalation.problems(note) == []
 
-    def test_two_findings_ask_two_questions(self):
+    def test_two_findings_render_two_different_finding_lines(self):
+        """DRE-6358 pasted the Finding into the Question so two parks never
+        read alike; the Finding line above it does that job on its own."""
         one = planning_escalation.escalation_comment(CARD, REASON)
         two = planning_escalation.escalation_comment(CARD, OTHER_REASON)
-        assert _question(one) != _question(two)
+        assert _finding(one) != _finding(two)
         assert console_escalation.problems(one) == []
         assert console_escalation.problems(two) == []
 
-    def test_a_long_finding_is_named_whole(self):
-        """DRE-9715: the question names the whole Finding — no cut at 160
-        characters, and no `…` added."""
+    def test_a_long_finding_is_shown_whole_and_never_asked(self):
+        """DRE-9715: the Finding line shows the whole Finding — no cut at 160
+        characters, and no `…` added — and the Question does not repeat it."""
         long_finding = ("The card asks for " + "one more report and " * 12
                         + "a last summary.")
         assert len(long_finding) > 160
-        question = planning_escalation.fallback_question(long_finding)
-        named = question.split("yourself — ", 1)[1].split(
-            " — or should we put", 1)[0]
-        assert named == long_finding[:-1]
-        assert "…" not in question
+        assert planning_escalation.fallback_question(long_finding) == FALLBACK
+        note = planning_escalation.escalation_comment(CARD, long_finding)
+        assert _finding(note) == long_finding
+        assert _question(note) == FALLBACK
+        assert "…" not in _finding(note)
+
+    def test_a_question_only_in_the_first_sentence_falls_back(self):
+        """The first sentence is the Finding, so a question there is already
+        on the Finding line; asking it twice is the bug this card ends."""
+        reason = ("Should the export ship this week or wait for the new page? "
+                  "Only you can weigh the two teams against each other.")
+        note = planning_escalation.escalation_comment(CARD, reason)
+        assert _finding(note) == (
+            "Should the export ship this week or wait for the new page?")
+        assert _question(note) == FALLBACK
+        assert console_escalation.problems(note) == []
+
+    def test_a_question_before_the_last_sentence_is_found(self):
+        reason = ("This card asks for a decision rather than for work. Should "
+                  "the export ship this week or wait for the new page? Either "
+                  "way the old page stays up until Friday.")
+        assert planning_escalation.fallback_question(reason) == (
+            "Should the export ship this week or wait for the new page?")
+
+    def test_the_last_of_several_questions_is_asked(self):
+        reason = ("We were stuck. Is this one card or two? Do you want both "
+                  "halves this quarter? Nothing else waits on it.")
+        assert planning_escalation.fallback_question(reason) == (
+            "Do you want both halves this quarter?")
 
     def test_a_reason_that_ends_in_a_question_is_asked_as_written(self):
         """The classifier's refusal carries its own question in its prose; it
@@ -683,9 +712,7 @@ class TestTheCompletedQuestionNamesTheFinding:
         reason = f"{first}\nOnly you can say which page comes first."
         note = planning_escalation.escalation_comment(CARD, reason)
         assert _finding(note) == first
-        assert _question(note) == (
-            f"Do you want to settle this yourself — {first[:-1]} — or should "
-            "we put the card back in the queue as it stands?")
+        assert _question(note) == FALLBACK
         assert "…" not in _finding(note) + _question(note)
         assert console_escalation.problems(note) == []
 
@@ -723,6 +750,130 @@ class TestTheRetiredSentenceIsRenderedByNothing:
                 if RETIRED_FRAGMENT in line:
                     found.append((path.name, lines[n - 1].strip()))
         assert found == [("planning_escalation.py", "ORDINARY_QUESTION = (")]
+
+
+# ===========================================================================
+# 6b. DRE-9936's park, replayed (DRE-10034)
+# ===========================================================================
+#: The reason under **Why it needs you:** on DRE-9936's parking note of
+#: 2026-12-09 15:27 UTC (7:27 AM PT), copied verbatim. Its Question line read
+#: "Do you want to settle this yourself — This card asks for a decision …";
+#: the card's own question was in the middle of the reason, not its end.
+DRE_9936_REASON = (
+    "This card asks for a decision rather than for work: there is nothing to "
+    "build until somebody chooses, so no amount of planning moves it. A "
+    "two-week review found routine actions where the agents still stop to ask "
+    "your permission, even though they are the kinds of action you already "
+    "approved. Do you approve all five of these to run without asking, or only "
+    "some of them? (1) Looking up or updating work cards when the command also "
+    "includes harmless steps, like moving to the project folder first or "
+    "trimming the output. (2) Re-running a failed automated check in our own "
+    "company's projects. (3) Opening a page of our own console without naming "
+    "a specific browser tab. (4) A bundle of browser actions where every action "
+    "is already allowed on our console. (5) Closing, listing or switching "
+    "browser tabs without clicking anything on a page. Either way, these keep "
+    "asking: deploys, deletions, sending messages, anything involving money, "
+    "and anything on another company's site."
+)
+DRE_9936 = "DRE-9936"
+DRE_9936_QUESTION = ("Do you approve all five of these to run without asking, "
+                     "or only some of them?")
+DRE_9936_RECOMMENDATION = "Approve all five to run without asking."
+#: The classifier's own refusal on a `decision: true` answer.
+DECISION_FINDING = (
+    "This card asks for a decision rather than for work: there is nothing to "
+    "build until somebody chooses, so no amount of planning moves it.")
+
+
+def _recommendation(note: str) -> str:
+    [line] = [line for line in note.split("\n")
+              if line.startswith(console_escalation.RECOMMENDATION_PREFIX)]
+    return line[len(console_escalation.RECOMMENDATION_PREFIX):].strip()
+
+
+def _decision_answer(recommendation) -> str:
+    import json
+
+    payload = {"shape": None, "why": "", "tells": [], "seam": None,
+               "decision": True, "question": DRE_9936_QUESTION}
+    if recommendation is not _OMIT:
+        payload["recommendation"] = recommendation
+    return json.dumps(payload)
+
+
+_OMIT = object()
+
+
+class TestDre9936IsAskedItsOwnQuestion:
+    def test_the_replayed_park_asks_the_cards_question(self):
+        note = planning_escalation.escalation_comment(DRE_9936, DRE_9936_REASON)
+        assert _finding(note) == DECISION_FINDING
+        assert _question(note) == DRE_9936_QUESTION
+        assert DECISION_FINDING[:-1] not in _question(note)
+        assert "settle this yourself" not in note
+        assert console_escalation.problems(note) == []
+
+    def test_the_classifiers_recommendation_reaches_the_line(self):
+        decision = planning_classify.parse(
+            _decision_answer(DRE_9936_RECOMMENDATION))
+        assert decision.escalates
+        assert decision.question == DRE_9936_QUESTION
+        assert decision.recommendation == DRE_9936_RECOMMENDATION
+        reason = planning_classify.escalation_reason(DRE_9936, decision)
+        note = planning_escalation.escalation_comment(DRE_9936, reason)
+        assert _question(note) == DRE_9936_QUESTION
+        assert _recommendation(note) == (
+            f"{DRE_9936_RECOMMENDATION}{console_escalation.SEPARATOR}"
+            f"{planning_escalation.RECOMMENDED_IN_REASON}")
+        assert console_escalation.NONE_GIVEN not in _recommendation(note)
+        assert console_escalation.problems(note) == []
+
+    @pytest.mark.parametrize("recommendation", [_OMIT, None, ""])
+    def test_no_recommendation_in_any_form_is_none_given(self, recommendation):
+        decision = planning_classify.parse(_decision_answer(recommendation))
+        assert decision.recommendation is None
+        reason = planning_classify.escalation_reason(DRE_9936, decision)
+        assert "recommend" not in reason.lower()
+        note = planning_escalation.escalation_comment(DRE_9936, reason)
+        assert _question(note) == DRE_9936_QUESTION
+        assert _recommendation(note) == (
+            f"{console_escalation.NONE_GIVEN}{console_escalation.SEPARATOR}"
+            f"{planning_escalation.NO_RECOMMENDATION}")
+        assert console_escalation.problems(note) == []
+
+
+def _reason_constants() -> list:
+    """Every reason constant in the two escalation test files: a module-level
+    string named `REASON`, or ending `_REASON` or `_WHY`."""
+    import test_planning_escalation as tpe
+
+    found = []
+    for module in (tpe, sys.modules[__name__]):
+        for name, value in sorted(vars(module).items()):
+            if (isinstance(value, str)
+                    and re.fullmatch(r"(?:[A-Z0-9_]+_)?(?:REASON|WHY)", name)):
+                found.append(pytest.param(value, id=f"{module.__name__}.{name}"))
+    return found
+
+
+@pytest.mark.parametrize("reason", _reason_constants())
+def test_no_question_line_carries_its_finding(reason):
+    note = planning_escalation.escalation_comment(CARD, reason)
+    finding = _finding(note)
+    if finding.endswith("."):
+        finding = finding[:-1]
+    assert finding not in _question(note), note
+    assert console_escalation.problems(note) == []
+
+
+def test_every_reason_constant_is_rendered():
+    """The sweep above reads the constants by name; this pins that it found
+    the ones this card was written over, so a rename cannot empty it."""
+    ids = {p.id for p in _reason_constants()}
+    assert {"test_planning_escalation.REASON",
+            "test_planning_escalation.CONSENT_WHY",
+            f"{__name__}.REASON", f"{__name__}.OTHER_REASON",
+            f"{__name__}.DRE_9936_REASON"} <= ids
 
 
 # ===========================================================================
