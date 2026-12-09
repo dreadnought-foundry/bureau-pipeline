@@ -212,7 +212,8 @@ def critic_says(verdict, level, reason="the critic's reason"):
 
 
 def unreachable():
-    return planning_classify.TransportError("the model could not be reached")
+    return planning_classify.TransportError("the model could not be reached",
+                                           "unreachable")
 
 
 @pytest.fixture
