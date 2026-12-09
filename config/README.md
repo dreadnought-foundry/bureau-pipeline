@@ -256,7 +256,9 @@ mints (see `models.yaml` below).
   `docs/blocker-classes.md` is the page a person reads.
 - **`bug-levels.json`** — a bug's P0 to P5 level (DRE-9962): `source`, the
   agent-bureau ADR and the commit its six definitions were copied from word
-  for word, then `levels` (`level`, `name`, `definition`), `critic_confirms`,
+  for word, then `levels` (`level`, `name`, `definition`), `critic_confirms`
+  (the levels the triage pass takes to the critic before it writes a receipt
+  — a rule for the writer, never checked when a level is read),
   `front_of_queue` and `groomer_batches`. Read only through
   `scripts/bug_level.py`. `docs/bug-levels.md` is the page a person reads.
 - **`operator-step-kinds.json`** — which operator steps in Hand-work a machine

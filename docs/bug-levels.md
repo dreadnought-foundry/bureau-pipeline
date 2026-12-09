@@ -9,7 +9,7 @@ priority is left untouched.
 
 The scale is agent-bureau's
 [`adr-bug-priority-scale.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-bug-priority-scale.md)
-(DRE-9315). Its six definitions — P0 Emergency, P1 Critical, P2 Major, P3
+(one of the five ADRs DRE-9315 recorded). Its six definitions — P0 Emergency, P1 Critical, P2 Major, P3
 Minor, P4 Cosmetic, P5 Wish — are copied word for word into
 `config/bug-levels.json`, with the commit they were read at, and
 `bug_level.definitions()` returns them. This page restates none of them: read
@@ -17,8 +17,11 @@ the file or the ADR.
 
 The config also says what each level does:
 
-- `critic_confirms` — P0, P1 and P2: a critic confirms the level before it
-  counts.
+- `critic_confirms` — P0, P1 and P2: the levels the triage pass (DRE-9965)
+  takes to the critic before it posts a receipt, read through
+  `bug_level.critic_confirms`. This is the writer's rule, not a check on the
+  read: `confirmed_level` does not look at how a receipt came to be, so any
+  pipeline receipt naming the label's level confirms it.
 - `front_of_queue` — P0, P1 and P2: a confirmed Bug card at one of these goes
   ahead of planned work.
 - `groomer_batches` — P3, P4 and P5: a confirmed Bug card at one of these goes
@@ -62,7 +65,9 @@ posts one receipt:
 🐞 bug-level: P<n> · <how> · run <run url>
 ```
 
-`<how>` is exactly one of six (`bug_level.HOWS`):
+`<how>` is exactly one of six (`bug_level.HOWS`). `HOWS` holds `lowered by
+the critic` as a stem: `set_level` refuses it bare, and a lowering is always
+written with the level it came from.
 
 | `<how>` | When |
 |---|---|

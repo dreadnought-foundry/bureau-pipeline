@@ -3,7 +3,7 @@
 nowhere else (DRE-9962).
 
 THE SCALE. agent-bureau's `architecture/decisions/adr-bug-priority-scale.md`
-(DRE-9315) defines six levels, P0 Emergency to P5 Wish. Each definition is
+(one of the five ADRs DRE-9315 recorded) defines six levels, P0 Emergency to P5 Wish. Each definition is
 copied word for word into `config/bug-levels.json`, with the commit it was
 read at, and `definitions()` returns them. Nothing here restates one.
 
@@ -21,6 +21,12 @@ when the newest bug-level receipt in the card's comment window, in the
 comment window is unconfirmed, and so is one whose receipt has fallen out of
 the newest `linear_ops.COMMENT_WINDOW` comments until the triage pass carries
 it forward (`carried forward`). Every doubt reads as "no level".
+
+`confirmed_level` does not look at a receipt's `<how>`. The critic's part is
+enforced where the receipt is written: the triage pass (DRE-9965) posts a
+receipt for a level `critic_confirms` names only after the critic confirmed
+or lowered it, or the CEO re-rated it. Read here, any PIPELINE receipt naming
+the label's level confirms it.
 
 THE RECEIPT. `🐞 bug-level: P<n> · <how> · run <run url>`, posted by
 `set_level` and by nothing else, where `<how>` is one of `HOWS`. A lowering
@@ -60,6 +66,11 @@ CONFIG = Path(__file__).resolve().parent.parent / "config" / "bug-levels.json"
 BUG_LABEL = "Bug"
 LABEL_PREFIX = "bug-level:"
 LEVELS = ("P0", "P1", "P2", "P3", "P4", "P5")
+#: The label of each level, spelled out so the label-writer guard
+#: (`scripts/label_writers.py`) can read every label `set_level` writes.
+LEVEL_LABEL = {"P0": "bug-level:P0", "P1": "bug-level:P1",
+               "P2": "bug-level:P2", "P3": "bug-level:P3",
+               "P4": "bug-level:P4", "P5": "bug-level:P5"}
 #: The opening of every receipt's first line.
 RECEIPT = "🐞 bug-level:"
 SET_BY_TRIAGE = "set by triage"
@@ -68,8 +79,10 @@ LOWERED_BY_CRITIC = "lowered by the critic"
 RERATED_BY_CEO = "re-rated by the CEO"
 RESTORED = "restored"
 CARRIED_FORWARD = "carried forward"
-#: How a level came to be, the six and no other. A lowering is written
-#: `lowered by the critic from P<m>`, with a reason beside it.
+#: How a level came to be, the six and no other. `LOWERED_BY_CRITIC` is a
+#: stem, never a complete `how`: `set_level` refuses it bare, and a lowering
+#: is written `lowered by the critic from P<m>`, with a reason beside it. A
+#: caller checking a `how` against this tuple checks the stem.
 HOWS = (SET_BY_TRIAGE, CONFIRMED_BY_CRITIC, LOWERED_BY_CRITIC, RERATED_BY_CEO,
         RESTORED, CARRIED_FORWARD)
 
@@ -112,6 +125,13 @@ def definitions() -> list[dict]:
     """The six levels, `{"level", "name", "definition"}`, P0 first — copies, so
     a caller cannot edit the data."""
     return [dict(row) for row in _config()["levels"]]
+
+
+def critic_confirms(level: str) -> bool:
+    """Whether the triage pass waits for the critic before it posts a
+    receipt for `level` (P0, P1, P2). A question for the writer:
+    `confirmed_level` never asks it."""
+    return level in _config()["critic_confirms"]
 
 
 def rank(level: str) -> int:
@@ -207,7 +227,8 @@ def receipts(nodes, viewer: str | None, *, card: str,
 def confirmed_level(card: dict, viewer: str | None) -> str | None:
     """`level_of(card)` when the newest receipt in the card's comment window,
     in the PIPELINE voice, names that same level; else None — and None for a
-    card read with no comment window."""
+    card read with no comment window. The receipt's `how` is not read: the
+    critic's confirmation is the writer's to wait for (`critic_confirms`)."""
     level = level_of(card)
     comments = (card or {}).get("comments")
     if level is None or comments is None:
@@ -305,7 +326,7 @@ def set_level(identifier: str, level: str, how: str, *,
     run_url = run_url or agent_marker.run_url()
     if run_url:
         body += f" · run {run_url}"
-    wanted = f"{LABEL_PREFIX}{level}"
+    wanted = LEVEL_LABEL[level]
     names = _level_labels(_card_labels(identifier, lops))
     if not any(n.lower() == wanted.lower() for n in names):
         lops.add_label(identifier, wanted)
