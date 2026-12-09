@@ -449,10 +449,14 @@ def test_the_new_kind_is_distinct_from_every_other():
 #: read the CEO's answer after a Green Light park (DRE-9048), went with the
 #: Operator Agent's model path (DRE-9730). `parts_weekly.py` counts only the
 #: pipeline's own comment as the week's list already posted, and an unchecked
-#: one, its text withheld, never stands for it (DRE-9055).
+#: one, its text withheld, never stands for it (DRE-9055). `bug_level.py`
+#: reads the CEO's re-rating of a bug's level, and an unchecked one opening
+#: `bug-level:` raises `CannotTell` — never a count (DRE-9962).
 OTHER_READERS = {
     "answer_into_card.py": "tests/test_answer_into_card.py::"
     "test_an_unchecked_receipt_is_never_transcribed_and_says_could_not_check",
+    "bug_level.py": "tests/test_bug_level.py::"
+    "test_an_unchecked_rerating_raises_cannot_tell",
     "design_answer.py": "tests/test_design_answer.py::"
     "test_an_unchecked_answer_is_unknown_never_asked",
     "epic_growth.py": "tests/test_epic_growth.py::"

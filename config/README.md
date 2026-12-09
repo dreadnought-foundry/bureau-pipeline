@@ -254,6 +254,13 @@ mints (see `models.yaml` below).
   non-default class with no phrase, a phrase under two classes, a `default`
   that is not a class, and an `action` missing or not a `[a-z_]+` module name.
   `docs/blocker-classes.md` is the page a person reads.
+- **`bug-levels.json`** — a bug's P0 to P5 level (DRE-9962): `source`, the
+  agent-bureau ADR and the commit its six definitions were copied from word
+  for word, then `levels` (`level`, `name`, `definition`), `critic_confirms`
+  (the levels the triage pass takes to the critic before it writes a receipt
+  — a rule for the writer, never checked when a level is read),
+  `front_of_queue` and `groomer_batches`. Read only through
+  `scripts/bug_level.py`. `docs/bug-levels.md` is the page a person reads.
 - **`operator-step-kinds.json`** — which operator steps in Hand-work a machine
   could do and which a person must (DRE-8650): a `_readme`, `person.phrases`
   (the phrases that name a person acting — a bare `sign-in` is not one), then
