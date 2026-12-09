@@ -546,8 +546,25 @@ Observe after: <event>
 
 The plan check (`scripts/proof_and_demo.py`) refuses a PROOF card whose line
 fits none of the forms, or that carries two, naming the card and quoting the
-line. Only the PROOF card's line is read. A card with no `Observe after:` line
-is dispatched as before, as soon as its release is live. The proof
+line. The plan check reads only a PROOF card's line.
+A card with no `Observe after:` line is promoted and dispatched as before, as
+soon as its blockers close and its release is live.
+
+**Promotion waits for the line too (DRE-9882).** A card with an `Observe
+after:` line enters Hand-work only once that time has come. The sweep's
+promotion (`promote_ready`, `scripts/reconcile.py`) reads the line through the
+same `observe_after` and `observable_at` on every card bound for Hand-work, a
+PROOF or an operator card. Before the time, the card stays in Queued, and the
+card gets one `🧾 promotion-wait: observe-after` comment naming the time in PT.
+It is a declared wait, so no stall or overdue alarm is raised for it. The
+first pass at or after the time promotes the card. A line that does not parse
+never holds a card: it is promoted as before, with the dispatcher's one plain
+comment. A release time the pass could not read leaves the card in Queued for
+the next sweep rather than promoting it early. A release that has not happened
+yet — no build card of the epic has merged on this repo — leaves it in Queued
+too, and the card is told, not only the log: one
+`🧾 promotion-wait: observe-after-release` comment quoting the line. If the
+epic's builds ship on another repo, write the line with an absolute time. The proof
 dispatcher (`scripts/proof_dispatch.py`) waits on the line as condition 8 of a
 first run (DRE-8439), reading it through `observe_after` and `observable_at`.
 Before the time it names, the card gets one time-only `🔬 proof-waiting` hold

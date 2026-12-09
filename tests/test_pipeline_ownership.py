@@ -223,6 +223,15 @@ class UnownedSweepTest(unittest.TestCase):
         self.p_comment.start()
         self.addCleanup(self.p_list.stop)
         self.addCleanup(self.p_comment.stop)
+        # `flag_unowned_prs` records a failed PR in the module-level
+        # `_write_failures`, which `reconcile.main()` turns into a red exit.
+        # Give each test an empty list and put the old one back after, so a
+        # failure recorded here never reaches a later test that runs the
+        # sweep in the same process (`tests/test_promote_only.py` did, once
+        # the parts split put the two files in one runner — DRE-9848).
+        p_failures = mock.patch.object(reconcile, "_write_failures", [])
+        p_failures.start()
+        self.addCleanup(p_failures.stop)
 
     def test_a_stale_unowned_pr_is_reported(self):
         self.list_prs.return_value = [

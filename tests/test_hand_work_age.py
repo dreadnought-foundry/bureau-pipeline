@@ -58,6 +58,8 @@ import test_operator_card_promotion as promo  # noqa: E402
 CONFIG = ROOT / "config" / "hand-work-age.json"
 #: The standing card the Parts Sweep posts the weekly parts list to (DRE-9056).
 PARTS_WEEKLY = "DRE-9421"
+#: The standing notice list of Triage cards the repair could not fix (DRE-9901).
+REPAIR_NOTICES = "DRE-9473"
 ACT = "hand-work-overdue"
 HAND_WORK = "Hand-work"
 OPERATOR_STEP = "operator-step"
@@ -205,7 +207,8 @@ class TestTheConfig:
     def test_hours_and_the_standing_cards(self):
         doc = json.loads(CONFIG.read_text())
         assert doc["hours"] == 24
-        assert [s["card"] for s in doc["standing"]] == ["DRE-4541", "DRE-5774", PARTS_WEEKLY]
+        assert [s["card"] for s in doc["standing"]] == [
+            "DRE-4541", "DRE-5774", PARTS_WEEKLY, REPAIR_NOTICES]
         for entry in doc["standing"]:
             assert entry["why"].strip(), f"{entry['card']}: a standing card says why"
 
@@ -214,13 +217,34 @@ class TestTheConfig:
         `why` never says `groomer` — `tests/test_groom_memory.py` reads a row
         that does as the groomer's own standing card."""
         doc = json.loads(CONFIG.read_text())
-        row = doc["standing"][-1]
+        [row] = [s for s in doc["standing"] if s["card"] == PARTS_WEEKLY]
         assert row == {
             "card": PARTS_WEEKLY,
             "why": ("The weekly parts list: the Parts Sweep posts the week's new "
                     "shared parts to it every Sunday, and the CEO rejects a part on "
                     "it; nobody ever finishes it."),
         }
+        assert "groomer" not in row["why"].lower()
+
+    def test_the_repair_notice_list_stands(self):
+        """DRE-9901: the notice list of Triage cards the repair could not fix
+        is posted to and never finished, so it is declared standing. The
+        console's `STANDING_CARDS` (agent-bureau, epic DRE-9881) holds this
+        same set of ids and its test fails when the two differ — the set is
+        pinned exactly, not as a subset."""
+        doc = json.loads(CONFIG.read_text())
+        assert {s["card"] for s in doc["standing"]} == {
+            "DRE-4541", "DRE-5774", PARTS_WEEKLY, REPAIR_NOTICES}
+        [row] = [s for s in doc["standing"] if s["card"] == REPAIR_NOTICES]
+        assert row == {
+            "card": REPAIR_NOTICES,
+            "why": ("The notice list of Triage cards the repair could not fix: "
+                    "the pipeline posts each such card to it, and nobody ever "
+                    "finishes it."),
+        }
+        assert row["why"].strip()
+        # `tests/test_groom_memory.py` reads a row naming the groomer as the
+        # groomer's own standing card; this one is not.
         assert "groomer" not in row["why"].lower()
 
     def test_the_sweep_reads_the_number_from_the_file(self, tmp_path, monkeypatch, capsys):

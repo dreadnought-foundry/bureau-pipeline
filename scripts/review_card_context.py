@@ -114,6 +114,7 @@ import os
 import re
 import sys
 
+import untrusted_tags
 from sanitize_untrusted import _write_output, sanitize_body
 from whats_new import NoLineError, WhatsNewError, check_wording, enforced_for, parse_line, required_for
 
@@ -160,16 +161,19 @@ def _fenced(text: str) -> list[str]:
     ONE fencing routine for both untrusted blocks (the PR body and, since
     DRE-3084, the refutation): two would be two chances to forget the
     sanitizer, and the sanitizer is what defangs a spoofed sentinel.
+
+    Every block fenced here is pull-request text, so while `untrusted_tags`
+    is on the lines between the sentinels sit inside the per-job tags with
+    source `pull-request`, the truncation note included (DRE-9848).
     """
     excerpt = text[:_MAX_BODY_CHARS]
-    lines = [BEGIN, sanitize_body(excerpt)]
+    inner = [sanitize_body(excerpt)]
     if len(text) > _MAX_BODY_CHARS:
-        lines.append(
+        inner.append(
             f"[truncated: showing the first {_MAX_BODY_CHARS} of "
             f"{len(text)} characters]"
         )
-    lines.append(END)
-    return lines
+    return [BEGIN, *untrusted_tags.wrap(inner, "pull-request"), END]
 
 
 def _fenced_excerpt(pr_body: str) -> list[str]:
