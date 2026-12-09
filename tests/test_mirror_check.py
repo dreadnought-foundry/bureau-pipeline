@@ -446,6 +446,7 @@ class _FakeOps:
         self.comments = list(comments)
         self.fail = fail or set()
         self.created = []
+        self.lanes = []
         self.posted = []
 
     def find_open(self, title):
@@ -459,10 +460,11 @@ class _FakeOps:
             raise RuntimeError("Linear 503")
         return self.comments
 
-    def oneoff(self, title, body, labels):
+    def create_card(self, title, body, *, repo_slug, labels=(), lane="Planning"):
         if "create" in self.fail:
             raise RuntimeError("Linear 503")
         self.created.append((title, body, list(labels)))
+        self.lanes.append((repo_slug, lane))
         return {"identifier": "DRE-9001", "url": "https://linear.app/x/DRE-9001"}
 
     def cmd_comment(self, identifier, body):
@@ -530,6 +532,37 @@ class CardTest(unittest.TestCase):
         self.assertEqual(ops.looked_up, title)
         self.assertIn("repo:agent-bureau", labels)
         self.assertEqual(ops.posted, [])
+
+    def test_the_card_is_filed_into_intake_for_the_groomer(self):
+        # DRE-9970: a bug that waits for work is filed into Intake, the
+        # groomer's lane — never Planning, where a P3 would be promoted by
+        # itself as a one-off.
+        ops = _FakeOps()
+        mirror_check.file_card(_failed(ROUTING_FAIL), RUN_URL, ops=ops)
+        self.assertEqual(ops.lanes, [("agent-bureau", "Intake")])
+
+    def test_the_real_seam_hands_intake_to_linear_ops_create_card(self):
+        # The fake Linear client sits at `linear_ops`, below the module's own
+        # seam, so the lane reaching Linear is the one asserted.
+        made, oneoffs = [], []
+
+        def create_card(title, description, *, repo_slug, labels=(),
+                        lane=linear_ops.CREATE_LANE):
+            made.append({"title": title, "repo_slug": repo_slug,
+                         "labels": list(labels), "lane": lane})
+            return {"identifier": "DRE-9002", "url": "https://linear.app/x/DRE-9002"}
+
+        with mock.patch.object(linear_ops, "find_open", return_value=None), \
+                mock.patch.object(linear_ops, "create_card", create_card), \
+                mock.patch.object(linear_ops, "cmd_oneoff",
+                                  lambda *a, **k: oneoffs.append(a)):
+            got = mirror_check.file_card(_failed(ROUTING_FAIL), RUN_URL)
+        self.assertEqual(got["card"], "DRE-9002")
+        self.assertEqual(oneoffs, [])
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0]["lane"], "Intake")
+        self.assertEqual(made[0]["repo_slug"], "agent-bureau")
+        self.assertEqual(sorted(made[0]["labels"]), sorted(mirror_check.card_labels()))
 
     def test_an_open_card_for_the_same_files_gets_a_comment_not_a_twin(self):
         ops = _FakeOps(open_card="DRE-8000", comments=["filed earlier"])

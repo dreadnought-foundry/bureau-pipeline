@@ -334,7 +334,8 @@ class TheFlakyTestsFixCardTest(unittest.TestCase):
         made = board.created[0]
         self.assertEqual(made["title"], FIX_TITLE)
         self.assertEqual(made["repo_slug"], REPO)
-        self.assertEqual(made["lane"], linear_ops.CREATE_LANE)
+        # DRE-9970: a bug that waits for work is filed into Intake.
+        self.assertEqual(made["lane"], "Intake")
         self.assertEqual(set(made["labels"]),
                          set(repair_card.fix_card_labels(REPO)))
         # The fix card names both failures — the earlier card and this one.

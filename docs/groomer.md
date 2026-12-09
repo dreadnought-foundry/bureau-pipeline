@@ -382,6 +382,62 @@ ready naming the epic, and the epic card is offered as a unit of one. A unit
 leaves Intake epic first; its children follow, by themselves, the first
 morning the epic is In Progress, and the in-flight key then orders them first.
 
+### A bug's confirmed level, and the bug unit (DRE-9970)
+
+A Bug card is placed by its **confirmed** P0 to P5 level (DRE-9962), never by
+its Linear priority. The pipeline files every bug that waits for work into
+Intake (`mirror_check.py`'s mirror card and `repair_card.py`'s flaky-test fix
+card), and its level routes it there. A confirmed P0, P1 or P2 takes the
+sweep's fast path to Planning on its next pass (DRE-9969). A P3, P4 or P5
+waits for this batch. The red-main repair card stays in In Progress, because
+its own repair run is already building the fix. A card a person moves past
+Intake by hand, such as the CEO's "put it into planning", skipped this batch
+by that person's choice. The sweep still orders it by its confirmed level.
+
+- **Only a confirmed level counts.** The population read carries no comments,
+  so after it the groomer reads the population's Bug cards once more, together,
+  for their comment windows (`door_reads.cards`, at the board's own bound,
+  fifty comments deep). It then asks `bug_level.confirmed_level`,
+  `bug_level.front_of_queue` and `bug_level.batched_by_groomer`, as the fleet
+  user it runs as (`linear_ops.viewer_id()`). A `bug-level:` label that no
+  pipeline receipt confirms places nothing, whether a filer added it or a
+  person typed it. A viewer that cannot be read, a window read that fails, or
+  a card the read did not return leaves the bug unconfirmed. The run log says
+  which.
+- **The level replaces Linear's priority** (`_priority`). A confirmed P0, P1 or
+  P2 ranks in the Urgent band. The fast path normally has it in Planning
+  already, so this covers one on the CEO's exclusion list. A confirmed P3 to
+  P5 ranks in the rest, even when its Linear priority is Urgent. That holds
+  for a bug inside an epic too: it lends its epic's unit the Urgent band only
+  at a confirmed P0 to P2, never through its Linear priority.
+- **A bug with no confirmed level waits.** It is left off the morning's
+  Planning list and takes no slot, and the next card in order fills it. The
+  page names it under **Could not rank — needs a person** as `DRE-N · <title>
+  — waiting for its bug level`, because the triage pass rates it within 15
+  minutes and the next proposal places it. A Cancel or a Not ready decision
+  about the card is said first, and a card the CEO held on an earlier
+  proposal reads `held on an earlier proposal — waiting for its bug level`.
+  Only a bug the bug unit would place waits: a bug inside an epic, or a Bug
+  card that is itself the parent of a card here, goes with its epic's unit
+  whatever its level, because a unit never splits.
+- **The bug unit.** The batch already had two kinds of unit, an epic with its
+  children and a parentless card on its own. A third kind joins them: every
+  parentless Bug card at a confirmed P3, P4 or P5 in one repo is one unit,
+  keyed `bugs:<repo>` with the repo as `repo_of` reads it. Related means the
+  same repo, a fact read off every card that needs no judgement. Its members
+  go P3 first, then P4, then P5, and inside each level the oldest card goes
+  ahead of the newer one. The unit sequences in the band for everything that
+  is neither Urgent nor High, its age is its newest member, and it moves
+  through the proposal, its cycle and the drain as one unit, as an epic's unit
+  does. Each of its rows says why it is there: `batched with the other bugs of
+  <repo> — <n> bugs, P3 first, then P4, then P5`, before the rest of its
+  reason. A bug inside an epic stays in its epic's unit. The batch is not a new
+  card or an epic: each bug stays its own card and is planned and built as one.
+  The unit has no cap of its own. Like an epic's unit, it never splits, so a
+  repo with more P3 to P5 bugs than the capacity fills the whole batch with
+  them and every other card goes to a later cycle. The page names the unit
+  and its size, so the CEO can exclude it on the morning it happens.
+
 ## Not ready — the readiness rules (DRE-6665)
 
 The batch used to be the first twenty cards of the order, and nothing in the
