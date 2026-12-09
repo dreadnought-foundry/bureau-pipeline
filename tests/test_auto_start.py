@@ -166,6 +166,23 @@ def test_condition_1_fails_on_markers_another_user_posted_and_holds_on_mine():
     assert auto_start.decide(_inputs(comments=mine)).answer == "start"
 
 
+def test_condition_1_ignores_a_boundary_naming_another_epic():
+    """`post_release` is asked about THIS epic: a trusted `plan-cycle:`
+    boundary naming another epic opens no fresh attempt here, so the second
+    critic's pass before it still releases the plan (DRE-2721's scope)."""
+    nodes = [
+        _node(plan_critic.cycle_marker("DRE-999"), "2026-12-08T11:00:00.000Z"),
+        *_passed_nodes(),
+    ]
+    records = _records(nodes)
+    assert plan_critic.post_release(records)[0] != plan_critic.POST_RELEASED
+    assert auto_start.decide(_inputs(comments=records)).answer == "start"
+    own = [_node(plan_critic.cycle_marker(EPIC), "2026-12-08T11:00:00.000Z"),
+           *_passed_nodes()]
+    decision = auto_start.decide(_inputs(comments=_records(own)))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 1, "critics-passed")
+
+
 def test_inputs_refuse_plain_string_comments():
     bodies = [plan_critic.marker(plan_critic.STAGE_PRE, 1, plan_critic.PASS),
               plan_critic.marker(plan_critic.STAGE_POST, 1, plan_critic.PASS)]
@@ -204,6 +221,17 @@ def test_comment_records_sorts_by_created_at_not_by_position():
     assert [r["body"] for r in auto_start.comment_records(nodes, ME)] == ["a", "b", "c"]
 
 
+def test_comment_records_puts_an_unreadable_created_at_first():
+    nodes = [
+        _node("b", "2026-12-08T11:00:00.000Z"),
+        _node("odd", "not a time"),
+        _node("a", "2026-12-08T10:00:00.000Z"),
+    ]
+    records = auto_start.comment_records(nodes, ME)
+    assert [r["body"] for r in records] == ["odd", "a", "b"]
+    assert records[0]["created_at"] == "not a time"
+
+
 # --------------------------------------------------------------------------- #
 # condition 2 — live-mandate                                                   #
 # --------------------------------------------------------------------------- #
@@ -220,6 +248,17 @@ def test_condition_2_fails_with_no_live_mandate():
         mandate=mandate.NoMandate(mandate.DRAFT), split=_split()))
     assert (decision.answer, decision.condition, decision.name) == ("ceo", 2, "live-mandate")
     assert mandate.DRAFT in decision.reason
+
+
+def test_condition_2_fails_on_a_mandate_for_another_initiative():
+    """A caller that hands in another initiative's mandate gets no start. The
+    split is keyed by that mandate's name, so condition 3 cannot mask it."""
+    theirs = _mandate(initiative="Another Initiative")
+    split = epic_cap.split(15, {theirs.initiative: theirs}, {None: ["DRE-801"]})
+    decision = auto_start.decide(_inputs(mandate=theirs, split=split))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 2, "live-mandate")
+    assert mandate.ANOTHER in decision.reason
+    assert NAME in decision.reason
 
 
 # --------------------------------------------------------------------------- #
@@ -243,6 +282,22 @@ def test_condition_3_fails_on_a_repo_outside_the_mandate():
     decision = auto_start.decide(_inputs(children=children))
     assert (decision.answer, decision.condition, decision.name) == ("ceo", 3, "fits-mandate")
     assert "portico" in decision.reason
+
+
+def test_condition_3_reads_the_epics_own_repo_labels():
+    decision = auto_start.decide(_inputs(labels=("repo:portico",)))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 3, "fits-mandate")
+    assert "portico" in decision.reason
+
+
+def test_condition_3_reads_a_repo_label_whatever_its_case():
+    """A `Repo:` prefix is still a repo label: reading it as no label at all
+    would let an outside repo pass the mandate check."""
+    decision = auto_start.decide(_inputs(labels=("Repo:portico",)))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 3, "fits-mandate")
+    assert "portico" in decision.reason
+    children = (_child(1), _child(2, labels=("REPO:Bureau-Pipeline",)))
+    assert auto_start.decide(_inputs(children=children)).answer == "start"
 
 
 def test_condition_3_queues_when_the_initiative_has_no_slot():
@@ -270,6 +325,15 @@ def test_condition_4_holds_for_a_kept_act_the_mandate_lists():
     decision = auto_start.decide(_inputs(children=children, mandate=the_mandate,
                                          split=_split(the_mandate)))
     assert decision.answer == "start"
+
+
+def test_condition_4_reads_a_childs_title():
+    children = (_child(1), _child(2, title="Set up branch protection on main",
+                                  description="Ordinary work."))
+    decision = auto_start.decide(_inputs(children=children))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 4, "no-kept-act")
+    assert "DRE-602" in decision.reason
+    assert "github-branch-protection" in decision.reason
 
 
 def test_condition_4_reads_the_epic_itself():
@@ -355,6 +419,12 @@ def test_shadow_line_prints_exactly_the_three_forms():
     assert auto_start.shadow_line("DRE-7", ceo) == (
         "auto-start: DRE-7 would wait (left for the CEO) — condition 2 "
         "live-mandate: no mandate comment")
+
+
+def test_shadow_line_refuses_an_unknown_answer():
+    assert auto_start.ANSWERS == ("start", "queue", "ceo")
+    with pytest.raises(ValueError):
+        auto_start.shadow_line("DRE-7", auto_start.Decision("maybe", 0, "x", "y"))
 
 
 def test_shadow_line_over_each_real_answer():
