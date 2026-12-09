@@ -1,0 +1,31 @@
+{
+  "schema": "decided-for-you/1",
+  "kinds": [
+    {
+      "id": "one-off",
+      "opener": "🧩 planning-shape: **one-off** —",
+      "requires": [
+        "**Stamped by:** `planner`"
+      ],
+      "words": "The planning run judged this card a one-off and sent it straight to be built, with no plan for you to approve."
+    },
+    {
+      "id": "parked",
+      "opener": "🧭 routing-verdict: **PARKED** —",
+      "requires": [],
+      "words": "The planning run judged this card well-formed and decided not to build it, so it waits until a person revives it."
+    },
+    {
+      "id": "mid-epic-addition",
+      "opener": "🔎 mid-epic-verdict: filed as an **addition** to",
+      "requires": [],
+      "words": "This card joined an epic you had already approved, without asking you for a new green light."
+    },
+    {
+      "id": "alarm-repaired",
+      "opener": "🔩 alarm-repair: repaired ·",
+      "requires": [],
+      "words": "The Alarm Repair fixed an open alarm by itself."
+    }
+  ]
+}
