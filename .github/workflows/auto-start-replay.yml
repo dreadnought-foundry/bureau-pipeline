@@ -38,9 +38,11 @@
 # posts only by running `auto_start_replay.py post`, whose one comment-writing
 # call DRE-9952 declares in config/pipeline-acts.json.
 #
-# NOT WATCHED. A red run is retried by the next hourly run, which reads again
-# and posts only a new result, so a medic retry or a repair card would add
-# nothing (`NOT_WATCHED` in scripts/check_workflow_watchers.py).
+# WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
+# if it stays red, diagnosed on a card — a retry re-posts nothing, because
+# `post` posts only a fingerprint the parent does not already carry. Without
+# that, a run that fails every hour (the comment refused, the parent closed,
+# the key withdrawn) would look exactly like an unchanged hour: no comment.
 #
 # HOW TO STOP IT: disable the workflow (Actions → Auto-start Replay → Disable
 # workflow, or `gh workflow disable auto-start-replay.yml`).
@@ -60,8 +62,9 @@
 #      the replay calls no model.
 #   Q3 re-run — a re-run reads the fingerprint again and `post` posts only
 #      when it is new, so a retry never posts twice. The concurrency group
-#      queues a run behind the one in flight and never cancels it, so two
-#      runs never read and post at once.
+#      never cancels the run in flight: GitHub holds at most one run pending
+#      behind it and cancels an older pending one when a newer arrives, so
+#      two runs never read and post at once.
 #   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
 #      hourly run covers it. Scheduled workflows in a repository with no
 #      activity for 60 days are disabled, which does not apply here.
@@ -83,7 +86,7 @@ permissions:
   contents: read
   id-token: write
 
-# One run at a time, queued and never canceled.
+# One run at a time; the run in flight is never canceled.
 concurrency:
   group: auto-start-replay
   cancel-in-progress: false
