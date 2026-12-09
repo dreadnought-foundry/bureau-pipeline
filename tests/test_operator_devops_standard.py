@@ -185,3 +185,24 @@ def test_section_names_no_person_account_or_machine():
     section = _section()
     for name in FORBIDDEN:
         assert name not in section, f"the section names {name!r}"
+
+
+def test_point_4_only_a_held_class_needs_the_allow():
+    """DRE-9755: agent-bureau split "held" from "classed" (DRE-9726), so a class
+    whose entry says `"held": false` runs with no Allow. The standard says so
+    without naming a class, and keeps the identity's denies whole."""
+    text = _exception()
+    _assert_says(
+        text,
+        "A command in a held risky class",
+        '"held": false',
+        "the machine runs a command in it with no Allow",
+        "never listed here",
+        "part 5 of the linked record",
+        "widens none of the permissions",
+    )
+    assert not _loose("A command in a risky class").search(text), (
+        "the paragraph still says every risky class needs an Allow"
+    )
+    assert text.count(RECORD) == 1, "the paragraph links the record more than once"
+    assert "variable_write" not in _section(), "the section names a class key"
