@@ -50,7 +50,10 @@ import routing_verdict  # noqa: E402
 
 CONFIG = ROOT / "config" / "decided-for-you.json"
 MODULE = ROOT / "scripts" / "decided_for_you.py"
-MODEL = "claude-opus-5-5"
+# Any string the stamp carries: the reader never looks at which model it was,
+# so this is a placeholder, not a ladder id (a real one would pin a console
+# choice — tests/test_no_test_pins_a_console_choice.py).
+MODEL = "a-model-the-stamp-names"
 EPIC = "DRE-1234"
 
 
