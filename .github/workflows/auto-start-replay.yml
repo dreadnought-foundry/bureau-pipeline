@@ -1,0 +1,133 @@
+# The replay's own clock (DRE-9953).
+#
+# `scripts/auto_start_replay.py` (DRE-9952) replays the automatic epic start
+# over the CEO's past approvals and posts one result comment on its parent,
+# DRE-9938 (`post_on` in config/auto-start-replay.json), once per
+# fingerprint. This file runs it with no person: once an hour, and on a hand
+# dispatch. One job, two commands on one body file: `run` reads the
+# fingerprint first and writes no body when it is unchanged, and `post` posts
+# nothing when there is no body or the newest result on the parent already
+# carries the same fingerprint. So an unchanged hour is a small read and
+# nothing else, and a mandate the CEO signs after the first post reaches the
+# parent on the next hour by itself.
+#
+# WHEN: `53 * * * *`. Off the hour, at a minute no other workflow in this
+# repo fires on at any hour — tests/test_auto_start_replay_workflow.py reads
+# every other `cron:` line in .github/workflows/ for it, never a list.
+#
+# WHY THE READ DOOR'S SETTINGS ARE HERE. The replay reads through
+# `door_reads`, and every one of its Linear copies prints
+# `read-fallback: … reason=mode-unset` before it reads in a process with no
+# `BUREAU_READ`. The replay calls those copies on purpose (DRE-9952, steps 1,
+# 3 and 4), and `post` reads the parent's thread through one too, so a job
+# without the setting would print that line on every hourly run, and
+# DRE-9179 counts exactly those lines toward the zero-fallback hour. So the
+# three settings are at job level, covering both steps, written as
+# hygiene.yml's `read` job writes them. With `BUREAU_READ` off, on or shadow,
+# no copy prints the `mode-unset` line.
+#
+# WHAT IT COSTS LINEAR (estimated by the card, 2026-12-09). An unchanged hour
+# is about 2 requests — the mandates on every initiative, and the parent's
+# thread — about 48 a day of the workspace's 2,500 an hour
+# (scripts/check_linear_budget.py). An hour whose fingerprint changed is at
+# most about 215, the replay's whole read, and that happens once, then again
+# only when a mandate is signed or a cap or draft changes.
+#
+# NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
+# writes in workflows by their shell forms; this file uses none of them. It
+# posts only by running `auto_start_replay.py post`, whose one comment-writing
+# call DRE-9952 declares in config/pipeline-acts.json.
+#
+# NOT WATCHED. A red run is retried by the next hourly run, which reads again
+# and posts only a new result, so a medic retry or a repair card would add
+# nothing (`NOT_WATCHED` in scripts/check_workflow_watchers.py).
+#
+# HOW TO STOP IT: disable the workflow (Actions → Auto-start Replay → Disable
+# workflow, or `gh workflow disable auto-start-replay.yml`).
+#
+# THE VENDOR PREMORTEM (standards/vendor-boundaries.md):
+#   Q1 actor — a `schedule` run initiates as GitHub's scheduler, a dispatch as
+#      the person or `github-actions`. No step gates on the actor, and no
+#      `allowed_bots` list is involved. Nothing is pushed, dispatched or
+#      commented on GitHub.
+#   Q2 secrets — a scheduled or dispatched run in this repository reads its
+#      own secrets store, which holds `LINEAR_API_KEY`, and its variables,
+#      which hold `BUREAU_READ`, `BUREAU_READ_URL` and `BUREAU_READ_AUDIENCE`.
+#      The key reaches Linear's GraphQL API, and `id-token: write` mints the
+#      OIDC token, for the variable's audience, that the console's read door
+#      takes. Those are all it calls. With the variable unset the job reads
+#      `off`, and the door is never called. No model credential is handed in:
+#      the replay calls no model.
+#   Q3 re-run — a re-run reads the fingerprint again and `post` posts only
+#      when it is new, so a retry never posts twice. The concurrency group
+#      queues a run behind the one in flight and never cancels it, so two
+#      runs never read and post at once.
+#   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
+#      hourly run covers it. Scheduled workflows in a repository with no
+#      activity for 60 days are disabled, which does not apply here.
+#   Q5 our crash — `run` writes nothing on Linear; a crash before `post`
+#      leaves no comment and the next run posts; a crash after Linear accepted
+#      the comment is answered by the fingerprint on the next run.
+#
+# tests/test_auto_start_replay_workflow.py pins this file.
+name: Auto-start Replay
+
+on:
+  schedule:
+    - cron: "53 * * * *"
+  workflow_dispatch:
+
+# Read the repo, and the read door's OIDC token. The one write is the
+# replay's comment on Linear, on the fleet key.
+permissions:
+  contents: read
+  id-token: write
+
+# One run at a time, queued and never canceled.
+concurrency:
+  group: auto-start-replay
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: Replay the automatic start
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # An unchanged hour is two reads; a changed one is about 215.
+    timeout-minutes: 15
+    # The read door, covering both steps, as hygiene.yml's `read` job writes
+    # it. A standalone workflow checks out no `pipeline_ref`, so it sets no
+    # BUREAU_PIPELINE_REF and the client makes no ref check.
+    env:
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      # Whose Linear hour both steps spend (DRE-3321): the fleet key's.
+      LINEAR_IDENTITY: fleet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      # The model rules the imports read parse YAML, so PyYAML — from the one
+      # pinned manifest, through the fleet's shared plumbing, cached and
+      # skipped on a hit, as nightly-watch.yml sets it up. NAMED, or
+      # ci_minutes_report.py cannot attribute it.
+      - name: Install Python tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      # Writes the body only when the fingerprint is new.
+      - name: Replay the automatic start
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        run: python3 scripts/auto_start_replay.py run --out "$RUNNER_TEMP/auto-start-replay.md"
+
+      # No `if:` on whether a body was written: `post` posts nothing without
+      # one, and nothing when the parent already carries this fingerprint.
+      - name: Post the result when it is new
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        run: python3 scripts/auto_start_replay.py post --body "$RUNNER_TEMP/auto-start-replay.md"

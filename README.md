@@ -486,7 +486,9 @@ notice door's smoke (DRE-7451), which the operator dispatches and reads, and
 which files no card on any path — a medic watching it would retry it and file
 one — and Proof Shadow (DRE-7287), a proof run repeated on another model as a
 measurement, whose red run the operator reads, where a retry would spend
-another model run on a card nobody owns.
+another model run on a card nobody owns — and Auto-start Replay (DRE-9953),
+whose red run is retried by the next hourly run, which reads again and posts
+only a new result.
 Adding any other workflow with no watcher fails CI instead of adding a silent
 failure surface.
 

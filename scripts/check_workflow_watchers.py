@@ -43,7 +43,8 @@ terminal watcher: a medic that watched itself would rebuild the 2026-06-28
 medic-crash-loop the ADR forbids, so nothing watches it by design. And
 `NOT_WATCHED` names, by workflow name, the few whose red run a person reads
 and an automatic retry would only make dearer — Shadow Replay (DRE-7197),
-the notice door's smoke (DRE-7451), and Proof Shadow (DRE-7287).
+the notice door's smoke (DRE-7451), Proof Shadow (DRE-7287), and the
+hourly Auto-start Replay, whose next run is its retry (DRE-9953).
 
 Deterministic, PyYAML-only. Run from anywhere:
 
@@ -112,6 +113,11 @@ NOT_WATCHED = {
         "runs. A retry would spend another model run on a card nobody owns, "
         "and a model that cannot finish or a rate limit is no pipeline fault "
         "to file a failure card for (DRE-7287)"
+    ),
+    "Auto-start Replay": (
+        "a red run is retried by the next hourly run, which reads again and "
+        "posts only a new result, so a medic retry or a repair card would add "
+        "nothing (DRE-9953)"
     ),
 }
 
