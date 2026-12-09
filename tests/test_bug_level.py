@@ -146,6 +146,36 @@ def test_the_contract_names():
         "re-rated by the CEO", "restored", "carried forward")
 
 
+def test_each_level_label_is_spelled_out_and_matches_the_prefix():
+    """`set_level` writes the label from `LEVEL_LABEL`, spelled out so the
+    label-writer guard (`scripts/label_writers.py`) can read every label it
+    can write; it cannot drift from `LABEL_PREFIX`."""
+    assert tuple(bug_level.LEVEL_LABEL) == bug_level.LEVELS
+    for lv in bug_level.LEVELS:
+        assert bug_level.LEVEL_LABEL[lv] == f"{bug_level.LABEL_PREFIX}{lv}"
+
+
+@pytest.mark.parametrize("level,needs", [
+    ("P0", True), ("P1", True), ("P2", True),
+    ("P3", False), ("P4", False), ("P5", False),
+])
+def test_critic_confirms_reads_the_config_for_the_triage_pass(level, needs):
+    """`critic_confirms` is the writer's question — whether the triage pass
+    waits for the critic before it posts a receipt — read from the config."""
+    assert bug_level.critic_confirms(level) is needs
+
+
+def test_confirmed_level_does_not_read_how_the_receipt_came_to_be():
+    """The critic's confirmation is enforced where the receipt is written
+    (the triage pass), not where it is read: a PIPELINE receipt naming P1
+    confirms P1 whatever its `how`."""
+    row = card("Bug", "bug-level:P1",
+               comments=[receipt("P1", 1, how="set by triage")])
+    assert bug_level.critic_confirms("P1") is True
+    assert bug_level.confirmed_level(row, FLEET) == "P1"
+    assert bug_level.front_of_queue(row, FLEET) is True
+
+
 def test_the_config_holds_the_six_adr_definitions_word_for_word():
     data = json.loads((ROOT / "config" / "bug-levels.json").read_text())
     assert set(data) == {"source", "levels", "critic_confirms",
