@@ -202,12 +202,14 @@ def _opens(comment: str, reason: str, card: str = CARD) -> bool:
 
 
 class TestTheVocabulary:
-    def test_the_six_reasons(self):
+    def test_the_seven_reasons(self):
         # `observe-after` since DRE-9882: a card whose `Observe after:` time
-        # has not come waits in Queued, and says so.
+        # has not come waits in Queued, and says so — and
+        # `observe-after-release` for one whose release has not happened on
+        # this repo, so no time can be read yet.
         assert promotion_wait.REASONS == (
             "wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued",
-            "observe-after")
+            "observe-after", "observe-after-release")
 
     def test_the_opener(self):
         assert promotion_wait.OPENER == "🧾 promotion-wait"
@@ -248,6 +250,15 @@ class TestTheVocabulary:
     def test_the_wip_notice_names_the_count(self):
         text = promotion_wait.notice("wip-cap", CARD, active=9, cap=8)
         assert "9 of 8" in text
+
+    def test_the_no_release_notice_names_the_line_the_epic_and_the_repo(self):
+        line = "Observe after: the census closes — 21 days after release"
+        text = promotion_wait.notice("observe-after-release", CARD, epic=EPIC,
+                                     line=line, repo="bureau-pipeline")
+        assert f"(`{line}`)" in text
+        assert EPIC in text and "bureau-pipeline" in text
+        assert "has not happened" in text.splitlines()[0]
+        assert "Observe after: <YYYY-MM-DD> <HH:MM> PT" in text.split("What releases it:")[1]
 
 
 class TestSaysWhy:

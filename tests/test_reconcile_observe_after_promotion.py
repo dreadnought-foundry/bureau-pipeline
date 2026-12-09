@@ -25,7 +25,9 @@ WHAT IS UNDER TEST, and every one of these fails before the fix:
     sweep, never promotes it: a read that failed (recorded on the run's
     ledgers), a build merge time that cannot be read (told once with
     `RELEASE_UNREAD_COMMENT`), and an epic with no build merge on this repo
-    yet, whose time therefore cannot have come;
+    yet, whose time therefore cannot have come — told once on the card as
+    `🧾 promotion-wait: observe-after-release`, because that one does not
+    clear on the next sweep;
   * the release is read once per epic per pass, however many of its cards
     wait on it;
   * a held card raises no stall, idle-board or proof-waiting alarm;
@@ -81,6 +83,7 @@ DAYS_LINE = ("Observe after: the effort sweep's census window closes — "
              "21 days after release")
 BAD_LINE = "Observe after: soon"
 KEY = "🧾 promotion-wait: observe-after —"
+RELEASE_KEY = "🧾 promotion-wait: observe-after-release —"
 
 
 def pt(when: datetime) -> str:
@@ -179,6 +182,15 @@ class _Board:
 
     def waits(self, identifier=PROOF) -> list[str]:
         return [b for b in self.on(identifier) if b.startswith(KEY)]
+
+    def no_release(self, identifier=PROOF) -> list[str]:
+        return [b for b in self.on(identifier) if b.startswith(RELEASE_KEY)]
+
+    def says_why(self, identifier=PROOF) -> list[str]:
+        """The comments on the card whose first line opens with an entry of
+        `promotion_wait.SAYS_WHY` — the sweep's answer for why it waits."""
+        return [b for b in self.on(identifier)
+                if any(b.splitlines()[0].startswith(o) for o in promotion_wait.SAYS_WHY)]
 
 
 @pytest.fixture(autouse=True)
@@ -447,20 +459,64 @@ class TestAnUnreadReleaseLeavesTheCardInQueued:
         assert board.waits(OPERATOR_CARD) == []
 
     def test_no_build_merge_on_this_repo_stays(self, capsys):
-        """No release yet: the time the line names cannot have come."""
+        """No release yet: the time the line names cannot have come. That
+        does not clear on the next sweep, so the card says why it waits —
+        once, under its own reason — and the run's ledgers stay clean: no
+        read failed."""
         board = _Board(_operator_card(), merges={})
         assert board.promote(RELEASED + timedelta(days=30)) == 0
+        assert board.promote(RELEASED + timedelta(days=31)) == 0
         assert board.moved == []
         assert any("Observe after" in line and "skipping" in line
                    for line in _log(capsys, OPERATOR_CARD))
+        assert len(board.no_release(OPERATOR_CARD)) == 1
+        assert board.says_why(OPERATOR_CARD) == board.no_release(OPERATOR_CARD)
         assert board.waits(OPERATOR_CARD) == []
         assert reconcile._read_failures == [] and reconcile._degraded == []
 
+    def test_the_no_release_comment_says_what_it_waits_on(self):
+        """The line quoted in parentheses, the epic whose build merge it
+        counts from, the repo it must merge on, and the way out for an
+        epic whose builds ship elsewhere: an absolute time on the line."""
+        board = _Board(_operator_card(), merges={})
+        board.promote(RELEASED + timedelta(days=30))
+        [said] = board.no_release(OPERATOR_CARD)
+        first = said.splitlines()[0]
+        assert first.startswith(f"{RELEASE_KEY} {OPERATOR_CARD} ")
+        assert f"(`{DAYS_LINE}`)" in said
+        assert EPIC in said and "bureau-pipeline" in said
+        releases = said.split("What releases it:")[1]
+        assert "Observe after: <YYYY-MM-DD> <HH:MM> PT" in releases
+
+    def test_the_time_is_still_told_once_the_release_happens(self):
+        """The no-release comment and the time's are two reasons, two
+        keys: a build card merging afterwards leaves the card told its
+        time, not silent behind the earlier comment."""
+        board = _Board(_operator_card(), merges={})
+        board.promote(RELEASED - timedelta(days=1))
+        assert len(board.no_release(OPERATOR_CARD)) == 1
+        board.merges = dict(MERGES)
+        assert board.promote(RELEASED + timedelta(days=1)) == 0
+        [said] = board.waits(OPERATOR_CARD)
+        assert pt(RELEASED + timedelta(days=21)) in said
+        assert len(board.no_release(OPERATOR_CARD)) == 1
+
+    def test_the_reading_names_no_release_as_its_own_outcome(self):
+        """`unknown` is a read this pass did not get; no build merge on this
+        repo is a fact the pass did read, and it is answered on the card."""
+        card = _operator_card()
+        with patch.object(reconcile, "build_merges", return_value={}):
+            reading = reconcile.observe_after_reading(card, RELEASED, {})
+        assert reading.outcome == reconcile.OBSERVE_NO_RELEASE
+        assert reading.outcome != reconcile.OBSERVE_UNKNOWN
+        assert reading.line == DAYS_LINE and reading.error is None
+
     def test_a_cross_repo_epic_stays(self):
-        """Every build card of the epic labelled for another repo: the real
+        """Every build card of the epic labeled for another repo: the real
         `build_merges` reads none of them as a release on this one, which is
         the case the dispatcher's condition 8 refuses — so the card is not
-        carried into Hand-work to sit there."""
+        carried into Hand-work to sit there, and it says why, once across
+        two passes."""
         real = reconcile.build_merges
         board = _Board(_operator_card())
         board._merges = real
@@ -470,7 +526,10 @@ class TestAnUnreadReleaseLeavesTheCardInQueued:
                           return_value=children), patch.object(
                 reconcile.card_pr, "find", side_effect=AssertionError("not this repo")):
             assert board.promote(RELEASED + timedelta(days=60)) == 0
+            assert board.promote(RELEASED + timedelta(days=61)) == 0
         assert board.moved == []
+        [said] = board.says_why(OPERATOR_CARD)
+        assert said.startswith(RELEASE_KEY)
 
     def test_a_release_read_that_fails_stays_and_is_recorded(self, capsys):
         board = _Board(_operator_card(),
@@ -482,6 +541,10 @@ class TestAnUnreadReleaseLeavesTheCardInQueued:
         assert "HTTP 502" in reconcile._read_failures[0]
         assert any("could not be read" in line and "skipping" in line
                    for line in _log(capsys, OPERATOR_CARD))
+        # A failed read is the pass's fault, not the card's: it is answered
+        # on the run's ledgers, which turn the sweep red every pass it
+        # lasts, and never posted on the card (DRE-9882, docs/holds.md).
+        assert board.on(OPERATOR_CARD) == []
 
     def test_a_rate_limited_release_read_stays_and_is_degraded(self):
         """A brief GitHub refusal is routine: the card waits for the next
@@ -494,6 +557,7 @@ class TestAnUnreadReleaseLeavesTheCardInQueued:
         assert len(reconcile._degraded) == 1
         assert OPERATOR_CARD in reconcile._degraded[0]
         assert "next sweep" in reconcile._degraded[0]
+        assert board.on(OPERATOR_CARD) == []
 
     def test_a_linear_read_that_fails_stays_and_is_recorded(self):
         board = _Board(_operator_card(),
@@ -532,6 +596,8 @@ class TestAHeldCardRaisesNoAlarm:
     def test_the_reason_is_never_clocked(self):
         assert promotion_wait.OBSERVE_AFTER == "observe-after"
         assert promotion_stall.clocked(promotion_wait.OBSERVE_AFTER) is False
+        assert promotion_wait.OBSERVE_AFTER_RELEASE == "observe-after-release"
+        assert promotion_stall.clocked(promotion_wait.OBSERVE_AFTER_RELEASE) is False
 
     def test_the_proof_waiting_clock_reads_no_hold_on_it(self):
         """The late list (`_proof_wait_clock`) clocks `🔬 proof-waiting`
@@ -645,3 +711,5 @@ def test_the_standard_says_promotion_waits_too():
     section = text.split("**A PROOF card can say when it can first be observed")[1]
     section = section.split("**Proofs never wait on the CEO")[0]
     assert "enters Hand-work only once that time has come" in section
+    # The release that has not happened is said on the card, not only logged.
+    assert "`🧾 promotion-wait: observe-after-release`" in section
