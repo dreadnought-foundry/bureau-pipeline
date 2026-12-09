@@ -73,8 +73,16 @@ def _strings(node, module: str, seen=None) -> set[str]:
     if isinstance(node, ast.Constant):
         return {node.value} if isinstance(node.value, str) else set()
     if isinstance(node, ast.JoinedStr):
-        return {"".join(v.value for v in node.values
-                        if isinstance(v, ast.Constant))}
+        # `f"repo:{CARD_REPO}"` reads whole when its name is a constant, and
+        # as its constant parts (`repo:`) when it is not.
+        parts = []
+        for v in node.values:
+            if isinstance(v, ast.Constant):
+                parts.append(str(v.value))
+            elif isinstance(v, ast.FormattedValue):
+                inner = _strings(v.value, module, seen)
+                parts.append(next(iter(inner)) if len(inner) == 1 else "")
+        return {"".join(parts)}
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         return set().union(*(_strings(e, module, seen) for e in node.elts))
     if isinstance(node, ast.Dict):

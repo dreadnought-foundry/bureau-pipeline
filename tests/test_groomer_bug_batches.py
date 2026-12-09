@@ -459,11 +459,16 @@ def test_build_reads_the_bug_levels_of_the_cards_on_offer(monkeypatch):
              bug("DRE-163", None, days=0), card("DRE-164", days=1)]
     seen = []
 
+    answers = {"DRE-161": window(receipt("P4")),
+               "DRE-162": window(receipt("P3")), "DRE-163": window()}
+
     def door(ids, *, max_age, comments=50, lops=None, **kw):
-        seen.append(list(ids))
-        return [{"identifier": "DRE-161", "comments": window(receipt("P4"))},
-                {"identifier": "DRE-162", "comments": window(receipt("P3"))},
-                {"identifier": "DRE-163", "comments": window()}]
+        # The run reads other cards through the door too (the memory's
+        # standing cards); only the ones answered here are Bug cards.
+        if any(i in answers for i in ids):
+            seen.append((list(ids), comments))
+        return [{"identifier": i, "comments": answers[i]}
+                for i in ids if i in answers]
 
     monkeypatch.setattr(groomer, "_now", lambda: NOW)
     monkeypatch.setattr(groomer, "read_population", lambda lops, l: list(cards))
@@ -479,6 +484,6 @@ def test_build_reads_the_bug_levels_of_the_cards_on_offer(monkeypatch):
         window_days=groomer.WINDOW_DAYS, keep_answer=None, post=None,
         card=None, hold_repo=[], verify=False,
         priority=",".join(groomer.REPO_PRIORITY)))
-    assert seen == [["DRE-161", "DRE-162", "DRE-163"]]
+    assert seen == [(["DRE-161", "DRE-162", "DRE-163"], groomer.BUG_WINDOW)]
     assert positions(proposal) == ["DRE-164", "DRE-162", "DRE-161"]
     assert proposal["bug_level_waiting"] == ["DRE-163"]
