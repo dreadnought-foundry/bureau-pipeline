@@ -223,6 +223,45 @@ def _no_live_linear_key(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+#: The AWS credentials a shell can carry straight in its environment.
+AWS_KEY_NAMES = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+
+
+@pytest.fixture(scope="session")
+def _empty_aws_files(tmp_path_factory) -> tuple[str, str]:
+    """One empty AWS config file and one empty credentials file per session.
+    Empty files, not a nonexistent path: a profile a test names that the
+    config does not hold makes botocore raise `ProfileNotFound`, where an
+    empty file reads as no profiles and no keys."""
+    home = tmp_path_factory.mktemp("aws-empty")
+    config = home / "config"
+    credentials = home / "credentials"
+    config.write_text("", encoding="utf-8")
+    credentials.write_text("", encoding="utf-8")
+    return str(config), str(credentials)
+
+
+def _no_live_aws(monkeypatch, files: tuple[str, str]) -> None:
+    """No test reaches AWS, so no test reaches the operator's Linear key (DRE-9985).
+
+    `linear_ops.api_key` reads the operator's key from Secrets Manager with
+    the `aws` CLI when `LINEAR_API_KEY` is empty and `GITHUB_ACTIONS` is not
+    `true`. `_no_live_linear_key` sets the key, but tests that start a
+    subprocess with the key blanked take that fallback, and on an operator's
+    machine with live AWS credentials one of them wrote to live Linear
+    (2026-10-02). CI never sees it: it sets `GITHUB_ACTIONS=true`. So every
+    test sees empty AWS files, no keys and no instance metadata, and the
+    fallback fails closed with no network call. It is `os.environ`, so a
+    subprocess started with `dict(os.environ, ...)` inherits it. A test that
+    needs AWS sets its own values."""
+    config, credentials = files
+    monkeypatch.setenv("AWS_CONFIG_FILE", config)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
+    for name in AWS_KEY_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+
 def _no_live_sign_in(monkeypatch) -> None:
     """No test probes a real Claude sign-in (DRE-9341).
 
@@ -238,8 +277,9 @@ def _no_live_sign_in(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def fresh_sweep_board(monkeypatch, tmp_path_factory):
+def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_live_linear_key(monkeypatch)
+    _no_live_aws(monkeypatch, _empty_aws_files)
     _no_live_sign_in(monkeypatch)
     _no_ambient_event(monkeypatch)
     _no_model_home(monkeypatch)
