@@ -154,12 +154,17 @@ The planner's files are read first, and exactly one outcome is reached:
         sequence: the card stays in Triage, held, with its description
         untouched, and `unfinished` names the cards already filed, which
         stay, and the files not filed.
-      - an epic: `reshape.txt` reading exactly `epic`. Writes: the description
-        and the Decisions block when a `revised-card.md` stands beside it,
-        then the shape, through `planning_shape.stamp` as `by: planner` with
-        the model the run used (`--model`, the classifier's stamper rule,
-        DRE-3029). A card already stamped another shape refuses it, and the
-        refusal is a failed write.
+      - an epic: `reshape.txt` reading exactly `epic`. The card's shape is
+        read off its whole thread first (DRE-9993). A hand stamp of another
+        shape — the override, never voided — or a shape that cannot be read
+        is `unfinished` with nothing written. Otherwise the writes: the
+        description and the Decisions block when a `revised-card.md` stands
+        beside it, then the shape, through `planning_shape.stamp` as `by:
+        planner` with the model the run used (`--model`, the classifier's
+        stamper rule, DRE-3029) — a plain stamp on an unstamped card, a
+        restamp (`restamp=True`, which voids it) over the planner's own stamp
+        of another shape, and no stamp at all on a card that already reads
+        `epic`. A restamp is no return receipt: no run went and came back.
     Then the lift, the move to Planning — where the plan route plans a
     restamped epic as an epic — and the receipt, naming every finding with
     its answer and every card filed. A split is the planner's only in a live
@@ -334,6 +339,11 @@ RESHAPE = "reshape.txt"
 REPO_FILE = "repo.txt"
 #: The one shape `reshape.txt` may name.
 EPIC_SHAPE = "epic"
+#: How a reshape writes `epic`, read off the card first (DRE-9993): a plain
+#: stamp, a restamp over the planner's own stamp, or none — `epic` stands.
+STAMP_NEW = "stamp"
+STAMP_REPLACE = "restamp"
+STAMP_STANDS = "stands"
 #: The labels a parentless sibling carries from the card it was split out of.
 ONEOFF_LABELS = ("repo:", "agent:", "initiative:")
 
@@ -1079,16 +1089,40 @@ def _file_sibling(lineage: dict, title: str, body: str, because: str) -> str:
     return ident
 
 
-def _stamp_epic(card: str, finding: str, model: str) -> None:
+def _epic_stamp(bodies: list[str]) -> tuple[str | None, str | None]:
+    """How the reshape writes `epic`, read off the card's whole thread before
+    any write (DRE-9993): `(how, None)`, or `(None, refusal)`.
+
+    No shape: a plain stamp. A planner stamp of another shape: a restamp,
+    which voids it. `epic` already, whoever stamped it: no stamp at all. A
+    hand stamp of another shape, or a shape that cannot be read: refused —
+    a hand stamp is the override, and an unreadable one is not guessed at."""
+    try:
+        standing = planning_shape.shape_on(bodies)
+    except (planning_shape.ConflictingShapes, planning_shape.UnknownShape) as exc:
+        return None, (f"the card's shape cannot be read ({exc}), so it is not "
+                      f"reshaped {EPIC_SHAPE}")
+    if standing is None:
+        return STAMP_NEW, None
+    if standing == EPIC_SHAPE:
+        return STAMP_STANDS, None
+    if planning_shape.writer_of(bodies, standing) != planning_shape.BY_PLANNER:
+        return None, (f"a person hand-stamped this card `{standing}`, and a hand "
+                      f"stamp is the override — the reshape to {EPIC_SHAPE} never "
+                      "voids it")
+    return STAMP_REPLACE, None
+
+
+def _stamp_epic(card: str, finding: str, model: str, *, restamp: bool) -> None:
     """`epic`, through the one seam both stampers write by, as the planner
-    with the model it ran on. A refusal — the card already carries a shape —
-    is a failed write."""
+    with the model it ran on — a restamp over the planner's own stamp of
+    another shape. A refusal is a failed write."""
     refusal = planning_shape.stamp(
         linear_ops, card, EPIC_SHAPE,
         f"the Triage repair found this card is more than one job ({finding}), "
         "and the planner read its pieces as one feature whose plan the CEO "
         "approves",
-        by=planning_shape.BY_PLANNER, model=model)
+        by=planning_shape.BY_PLANNER, model=model, restamp=restamp)
     if refusal is not None:
         raise RuntimeError(refusal)
 
@@ -1271,7 +1305,7 @@ def apply(card: str, action: str, directory: str | None,
         if siblings or reshape.strip():
             return _split(card, writes, found(), reason, held, revised=revised,
                           answers=answers, siblings=siblings, reshape=reshape,
-                          model=model)
+                          model=model, bodies=[_body(r) for r in records])
         if missing:
             return _finish(card, writes, "the planner wrote no "
                            + " and no ".join(missing))
@@ -1289,7 +1323,7 @@ def apply(card: str, action: str, directory: str | None,
 
 def _split(card: str, writes: _Writes, found: list[str], reason: str, held: bool, *,
            revised: str, answers: str, siblings: list[tuple[str, str]], reshape: str,
-           model: str | None) -> int:
+           model: str | None, bodies: list[str]) -> int:
     """The `split` outcome (DRE-7182): every file checked before any write,
     then the outcome's own writes, the lift, the move and the receipt. A
     `_Stopped` raised here is `apply`'s to finish."""
@@ -1312,6 +1346,11 @@ def _split(card: str, writes: _Writes, found: list[str], reason: str, held: bool
     if shape and not (model or "").strip():
         return _finish(card, writes, f"no --model was passed, and an {EPIC_SHAPE} "
                        "stamp by the planner must name the model it ran on")
+    how = None
+    if shape:
+        how, refused = _epic_stamp(bodies)
+        if refused is not None:
+            return _finish(card, writes, refused)
     pieces: list[tuple[str, str, str]] = []
     for name, text in siblings:
         piece = parse_sibling(text)
@@ -1342,8 +1381,9 @@ def _split(card: str, writes: _Writes, found: list[str], reason: str, held: bool
     if revised.strip():
         writes.do(W_DESCRIPTION, lambda: linear_ops.set_description(card, revised))
         writes.do(W_DECISIONS, lambda: _decisions_block(card))
-    if shape:
-        writes.do(W_STAMP, lambda: _stamp_epic(card, because, model))
+    if how in (STAMP_NEW, STAMP_REPLACE):
+        writes.do(W_STAMP, lambda: _stamp_epic(card, because, model,
+                                               restamp=how == STAMP_REPLACE))
     _lift(writes, card, reason, held)
     writes.do(W_MOVE, lambda: _move_to_planning(card))
     writes.do(W_RECEIPT, lambda: _post(card, split_body(found, answers, filed,

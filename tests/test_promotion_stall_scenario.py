@@ -508,10 +508,13 @@ def test_a_card_held_as_an_operator_step_but_routed_fleet_is_a_needs_human_recor
 
 def test_a_stale_verdict_is_a_held_record_dated_by_its_receipt(capsys):
     """The stale-verdict refusal: posted once, counted for the idle board from
-    its receipt's time, never clocked per card."""
+    its receipt's time, never clocked per card.
+
+    Returned to the queue from Canceled by hand: a return from Green Light is
+    a send-back, which the sweep parks in Intake instead (DRE-9986)."""
     card = _card(F, comments=[_comment(FLEET, -600)])
-    moves = {F: [{"from": "Backlog", "to": "Green Light", "at": at(-500)},
-                 {"from": "Green Light", "to": "Backlog", "at": at(-400)}]}
+    moves = {F: [{"from": "Backlog", "to": "Canceled", "at": at(-500)},
+                 {"from": "Canceled", "to": "Backlog", "at": at(-400)}]}
     board = _Sweeps(card, moves=moves).run(capsys, sweeps=(0, 60, 135))
     stale = board.posted_on(F, routing_verdict.STALE_VERDICT_NEEDLE)
     assert [t for _, t in stale] == [T0.isoformat()]

@@ -607,3 +607,138 @@ class TestTheCommandLine:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ===========================================================================
+# DRE-9993: a planner restamp replaces the planner's own earlier stamp
+# ===========================================================================
+RESTAMP_MODEL = "restamp-model-under-test"
+
+
+class _Thread:
+    """A card's thread as `stamp` reads and writes it: every comment posted
+    lands on the thread, so a second read sees the first write."""
+
+    def __init__(self, comments=()):
+        self.comments = list(comments)
+        self.posted: list[str] = []
+        self.labelled: list[str] = []
+
+    def comment_bodies(self, identifier, *, whole_thread=False):
+        return list(self.comments)
+
+    def cmd_comment(self, identifier, body):
+        self.posted.append(body)
+        self.comments.append(body)
+
+    def add_label(self, identifier, label):
+        self.labelled.append(label)
+
+
+def _planner(shape: str) -> str:
+    return planning_shape.shape_comment(shape, "the classifier's read",
+                                        by=planning_shape.BY_PLANNER, model="label")
+
+
+def _hand(shape: str) -> str:
+    return planning_shape.shape_comment(shape, "the operator's call",
+                                        by=planning_shape.BY_HAND)
+
+
+def _restamp(thread: _Thread, shape: str = "epic") -> str | None:
+    return planning_shape.stamp(
+        thread, "DRE-9244", shape, "the Triage repair read it as one feature",
+        by=planning_shape.BY_PLANNER, model=RESTAMP_MODEL, restamp=True)
+
+
+class TestARestampReplacesThePlannersStamp:
+    def test_a_restamp_voids_an_older_planner_stamp(self):
+        one_off = _planner("one-off")
+        thread = _Thread([one_off])
+        assert _restamp(thread) is None
+        assert len(thread.posted) == 1
+        assert planning_shape.shape_on(thread.comments) == "epic"
+        assert one_off not in planning_shape.live(thread.comments)
+        assert planning_shape.stamped_by(thread.comments) == ("planner", RESTAMP_MODEL)
+        assert thread.labelled == list(planning_shape.marks("epic"))
+
+    def test_the_restamp_names_the_stamp_it_replaces(self):
+        thread = _Thread([_planner("one-off")])
+        _restamp(thread)
+        assert "**Replaces:** the planner's `one-off` stamp" in thread.posted[0].splitlines()
+        assert thread.posted[0].startswith("🧩 planning-shape: **epic**")
+
+    def test_a_restamp_never_voids_a_hand_stamp(self):
+        hand = _hand("roll-up")
+        one_off = _planner("one-off")
+        restamp = planning_shape.shape_comment(
+            "epic", "the repair's read", by=planning_shape.BY_PLANNER,
+            model=RESTAMP_MODEL)
+        restamp = restamp.replace(
+            "\n\n**Where it goes:**",
+            "\n**Replaces:** the planner's `one-off` stamp\n\n**Where it goes:**", 1)
+        bodies = [hand, one_off, restamp]
+        kept = planning_shape.live(bodies)
+        assert hand in kept and restamp in kept
+        assert one_off not in kept
+        # The hand stamp is the override, so it still answers.
+        assert planning_shape.shape_on(bodies) == "roll-up"
+
+    def test_a_restamp_over_a_hand_stamp_of_another_shape_is_refused(self):
+        thread = _Thread([_hand("one-off")])
+        refusal = _restamp(thread)
+        assert refusal is not None and "one-off" in refusal and "hand" in refusal
+        assert thread.posted == [] and thread.labelled == []
+
+    def test_a_restamp_of_the_shape_already_standing_writes_nothing(self):
+        thread = _Thread([_planner("epic")])
+        assert _restamp(thread) is not None
+        assert thread.posted == []
+
+    def test_a_restamp_with_nothing_to_replace_writes_nothing(self):
+        thread = _Thread([])
+        assert _restamp(thread) is not None
+        assert thread.posted == []
+
+    def test_only_the_planner_restamps(self):
+        thread = _Thread([_planner("one-off")])
+        with pytest.raises(planning_shape.ShapeError):
+            planning_shape.stamp(thread, "DRE-1", "epic", "a person's call",
+                                 by=planning_shape.BY_HAND, restamp=True)
+        assert thread.posted == []
+
+    def test_the_plain_stamp_still_refuses_a_second_shape(self):
+        thread = _Thread([_planner("one-off")])
+        refusal = planning_shape.stamp(
+            thread, "DRE-1", "epic", "the classifier's read",
+            by=planning_shape.BY_PLANNER, model=RESTAMP_MODEL)
+        assert refusal is not None and "one-off" in refusal
+        assert thread.posted == []
+        assert "**Replaces:**" not in "\n".join(thread.comments)
+
+    def test_a_plain_stamp_over_a_restamped_card_is_refused_too(self):
+        thread = _Thread([_planner("one-off")])
+        _restamp(thread)
+        assert planning_shape.stamp(
+            thread, "DRE-1", "one-off", "the classifier's read",
+            by=planning_shape.BY_PLANNER, model=RESTAMP_MODEL) is not None
+
+    def test_a_restamp_is_never_a_return(self):
+        thread = _Thread([_planner("one-off")])
+        _restamp(thread)
+        assert planning_shape.return_receipt(thread.comments) is None
+        marks = planning_shape.return_marks()
+        assert not [b for b in thread.comments if b.lstrip().startswith(marks)]
+
+    def test_a_return_receipt_newer_than_a_restamp_still_cuts(self):
+        import planner_score
+
+        thread = _Thread([_planner("one-off")])
+        _restamp(thread)
+        thread.comments.append(f"{planner_score.HANDBACK_RECEIPT_PREFIX} an epic's worth.")
+        assert planning_shape.shape_on(thread.comments) is None
+
+    def test_the_restamp_posts_through_the_one_shape_comment_call(self):
+        """`config/pipeline-acts.json`'s `not-an-act` row pins this call, once."""
+        source = (ROOT / "scripts" / "planning_shape.py").read_text(encoding="utf-8")
+        assert source.count("shape_comment(name, reason, doc, by=by, model=model)") == 1

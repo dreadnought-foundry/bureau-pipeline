@@ -1125,7 +1125,10 @@ class TestAStaleVerdictIsNotAnApproval:
         assert board.advanced == []
         assert board.surfaced_once(routing_verdict.STALE_VERDICT_NEEDLE)
 
-    def test_a_child_escalated_after_its_verdict_and_sent_back_is_refused(self):
+    def test_a_child_escalated_after_its_verdict_and_sent_back_is_parked(self):
+        """Green Light → Backlog after the verdict is the console's Send back,
+        and a send-back means no: the card leaves the queue for Intake under
+        its own notice, never the stale-verdict refusal (DRE-9986)."""
         moves = [
             _move(EXIT_AT, "Planning", "Backlog"),
             _move("2026-09-10T00:00:00.000Z", "Backlog", "Todo"),
@@ -1139,8 +1142,9 @@ class TestAStaleVerdictIsNotAnApproval:
             green_light="2026-09-01T00:00:00.000Z",
         )
         assert board.promote() == 0
-        assert board.advanced == []
-        assert board.surfaced_once(routing_verdict.STALE_VERDICT_NEEDLE)
+        assert board.advanced == [("DRE-2799", "Intake", reconcile.QUEUE_FROM)]
+        assert board.surfaced_once(routing_verdict.SENT_BACK_NEEDLE)
+        assert not any(routing_verdict.STALE_VERDICT_NEEDLE in b for _, b in board.posted)
 
     def test_a_planning_exit_promotes_as_today(self):
         board = _StaleBoard("FLEET", [_move(EXIT_AT, "Planning", "Backlog")], parent=None)
@@ -1454,7 +1458,7 @@ class _StaleBoard:
             reconcile.linear_ops, "add_label", return_value=None
         ), patch.object(
             reconcile.linear_ops, "cmd_advance",
-            side_effect=lambda i, to, frm: self.advanced.append((i, to, frm)),
+            side_effect=lambda i, to, frm, *flags: self.advanced.append((i, to, frm)),
         ), patch.object(
             reconcile.linear_ops, "cmd_comment",
             side_effect=lambda i, b: self.posted.append((i, b)),
