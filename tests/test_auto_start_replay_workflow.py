@@ -305,11 +305,36 @@ def test_the_jobs_commands_in_its_environment_print_no_mode_unset(board, capsys,
 
 # ── the watcher and the receipts check ──────────────────────────────────── #
 
-def test_it_is_declared_not_watched_with_its_reason():
-    assert NAME in check_workflow_watchers.NOT_WATCHED
-    reason = check_workflow_watchers.NOT_WATCHED[NAME]
-    assert "next hourly run" in reason
-    assert "DRE-9953" in reason
+MEDIC_STUB = WORKFLOWS / "self-medic.yml"
+
+
+def test_the_medic_watches_it():
+    # A red run must reach somebody: the medic classifies it, retries it and
+    # files the diagnosis card. An unwatched hourly job fails in silence, and
+    # silence is what a healthy unchanged hour looks like too.
+    watched = (_on(yaml.safe_load(MEDIC_STUB.read_text(encoding="utf-8")))
+               ["workflow_run"]["workflows"])
+    assert NAME in watched
+    assert NAME not in check_workflow_watchers.NOT_WATCHED
+    violations, _stats = check_workflow_watchers.check_dir(WORKFLOWS, "main")
+    assert not [v for v in violations if WORKFLOW.name in v]
+
+
+def test_the_medic_stub_says_why_a_retry_is_safe():
+    header = MEDIC_STUB.read_text(encoding="utf-8").split("\nname:", 1)[0]
+    found = re.search(r"#\s*Auto-start Replay \(DRE-9953\)(.*?)(?:\n#\s*\n|\Z)", header, re.S)
+    assert found, "the medic stub's header has no Auto-start Replay paragraph"
+    paragraph = found.group(1)
+    for needle in ("Retrying it is safe", "auto-start-replay:", "fingerprint"):
+        assert needle in paragraph, needle
+
+
+def test_no_doc_still_calls_it_unwatched():
+    for path in (WORKFLOW, ROOT / "README.md", ROOT / "scripts" / "check_workflow_watchers.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "NOT WATCHED" not in text, path
+        assert "Auto-start Replay (DRE-9953),\nwhose red run is retried" not in text, path
+        assert "hourly Auto-start Replay, whose next run is its retry" not in text, path
 
 
 def test_the_watcher_check_passes_on_the_live_workflows():
