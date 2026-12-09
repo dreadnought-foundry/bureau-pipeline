@@ -367,6 +367,62 @@ def test_a_population_with_no_bug_carries_no_bug_key():
         assert "bug_batch" not in row
 
 
+def test_an_unconfirmed_bug_child_of_an_epic_stays_with_its_siblings():
+    # Only the cards the bug unit would place wait for a level: a bug inside
+    # an epic is placed by its epic's unit, and the unit never splits.
+    cards = [bug("DRE-1001", None, days=3, parent="DRE-1000"),
+             card("DRE-1002", days=2, parent="DRE-1000"),
+             card("DRE-1003", days=1)]
+    confirmed(cards, {})
+    units = by_key(groomer.units(cards))
+    assert units["DRE-1000"]["cards"] == ["DRE-1001", "DRE-1002"]
+    proposal = groomer.propose(cards, cycles=CYCLES, capacity=20, now=NOW)
+    assert "bug_level_waiting" not in proposal
+    batch = positions(proposal)
+    assert "DRE-1001" in batch and "DRE-1002" in batch
+    for row in proposal["sequence"]:
+        assert row["reason"] != groomer.BUG_LEVEL_WAITING
+    assert not groomer.waits_for_level(cards[0], cards)
+
+
+def test_an_unconfirmed_bug_that_is_a_parent_stays_with_its_children():
+    cards = [bug("DRE-1100", None, days=5),
+             card("DRE-1101", days=2, parent="DRE-1100")]
+    confirmed(cards, {})
+    units = by_key(groomer.units(cards))
+    assert units["DRE-1100"]["cards"] == ["DRE-1100", "DRE-1101"]
+    proposal = groomer.propose(cards, cycles=CYCLES, capacity=20, now=NOW)
+    assert "bug_level_waiting" not in proposal
+    assert sorted(positions(proposal)) == ["DRE-1100", "DRE-1101"]
+    assert not groomer.waits_for_level(cards[0], cards)
+
+
+def test_a_parentless_unconfirmed_bug_still_waits_beside_an_epic():
+    cards = [bug("DRE-1201", None, days=1),
+             bug("DRE-1202", None, days=2, parent="DRE-1200"),
+             card("DRE-1203", days=3, parent="DRE-1200")]
+    confirmed(cards, {})
+    assert groomer.waits_for_level(cards[0], cards)
+    proposal = groomer.propose(cards, cycles=CYCLES, capacity=20, now=NOW)
+    assert proposal["bug_level_waiting"] == ["DRE-1201"]
+    assert sorted(positions(proposal)) == ["DRE-1202", "DRE-1203"]
+
+
+def test_a_held_bug_waiting_for_its_level_keeps_the_holds_words():
+    cards = [bug("DRE-1301", None, days=1), card("DRE-1302", days=2)]
+    confirmed(cards, {})
+    proposal = groomer.propose(cards, cycles=CYCLES, capacity=20, now=NOW,
+                               held_cards=["DRE-1301"])
+    assert proposal["bug_level_waiting"] == ["DRE-1301"]
+    assert positions(proposal) == ["DRE-1302"]
+    seq = {r["identifier"]: r for r in proposal["sequence"]}
+    assert seq["DRE-1301"]["held"] is True
+    for rows in (proposal["sequence"], proposal["outcomes"]["not-now"]):
+        row = {r["identifier"]: r for r in rows}["DRE-1301"]
+        assert row["reason"] == (f"{groomer.HELD_BEFORE_WORDS} — "
+                                 f"{groomer.BUG_LEVEL_WAITING}")
+
+
 # --------------------------------------------------------------------------
 # the read
 # --------------------------------------------------------------------------
