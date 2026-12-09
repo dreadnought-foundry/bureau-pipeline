@@ -5035,6 +5035,14 @@ def advance_urgent_intake() -> set[str]:
     """Move Intake cards raised to Urgent after the rule shipped to Planning,
     at most URGENT_SWEEP_CAP per sweep across the fleet (DRE-4150).
 
+    A Bug card goes by its CONFIRMED level and never by its priority
+    (DRE-9969): one at a confirmed P0, P1 or P2 is a candidate with no
+    shipped-at or raised-at test, timed by the receipt that confirmed its
+    level; one at a confirmed P3 to P5, or with none, is not moved even at
+    Urgent, and the log says which. Every other rule below applies to a bug
+    unchanged, its receipt opens with the same `URGENT_FAST_PATH_OPENER`, and
+    bugs go first under the shared cap — P0, P1, P2, oldest-confirmed first.
+
     Does NOT read `INTAKE_HOLD` — the signed answer says so: the hold pauses
     the groomer's drain, and an Urgent card waiting behind a pause is the
     opposite of the rule.
