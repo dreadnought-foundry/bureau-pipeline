@@ -122,6 +122,7 @@ import planning_classify  # noqa: E402 — which model answered
 import routing_verdict  # noqa: E402 — the person marks (DRE-6226)
 import sanitize_untrusted  # noqa: E402 — the fence, made mechanical
 import spoken_thread  # noqa: E402 — the one reader of who said a comment
+import untrusted_tags  # noqa: E402 — the tags inside each fence (DRE-9850)
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_MAP = ROOT / "config" / "repo-map.json"
@@ -390,8 +391,12 @@ def _fenced(text: str) -> str:
     file was sanitized when it was written, and this holds for one that was
     not without prefixing a caught line twice."""
     out = []
+    # While the untrusted tags are on, a line opening with a tag shape is
+    # caught too, as `sanitize_untrusted` catches it (DRE-9850).
+    tags = untrusted_tags.active()
     for line in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if (sanitize_untrusted.SENTINEL_RE.search(line)
+        if ((sanitize_untrusted.SENTINEL_RE.search(line)
+             or (tags and untrusted_tags.DEFANG_RE.match(line)))
                 and not line.startswith(sanitize_untrusted.DEFANG_PREFIX)):
             line = sanitize_untrusted.DEFANG_PREFIX + line
         out.append(line)
@@ -1093,21 +1098,26 @@ def agent_input(row: dict, brief: str) -> str:
     evidence = row.get("evidence") or []
     # The board context sits inside the card's own fence, after the body:
     # comments are text a person wrote, and none of it is an instruction.
-    lines = [brief.rstrip("\n"), "", "## The card", "", FENCE_BEGIN,
-             f"Card: {card}",
-             f"Title: {_fenced(sanitize_untrusted.sanitize_line(row.get('title') or ''))}",
-             "", _body(row.get("body") or ""), "", CONTEXT_HEADING, ""]
-    lines += _context_lines(row.get("context"))
+    # Each fence's lines go through `untrusted_tags.wrap`, which puts the
+    # job's tags first and last inside it while the switch is on and leaves
+    # them alone while it is off (DRE-9850). Every fence here was opened for
+    # the card, so every one is tagged `card`.
+    lines = [brief.rstrip("\n"), "", "## The card", "", FENCE_BEGIN]
+    lines += untrusted_tags.wrap(
+        [f"Card: {card}",
+         f"Title: {_fenced(sanitize_untrusted.sanitize_line(row.get('title') or ''))}",
+         "", _body(row.get("body") or ""), "", CONTEXT_HEADING, "",
+         *_context_lines(row.get("context"))], "card")
     lines += [FENCE_END, "", "## The Layer A evidence", "", FENCE_BEGIN]
-    lines += ([f"- {_fenced(_one_line(e))}" for e in evidence]
-              or ["None recorded."])
+    lines += untrusted_tags.wrap([f"- {_fenced(_one_line(e))}" for e in evidence]
+                                 or ["None recorded."], "card")
     # The Done work matched to the card's problem, and where jobs ran
     # (DRE-7238): titles, bodies and paths other people wrote, so each sits
     # in a fence of its own.
     lines += [FENCE_END, "", MATCHED_HEADING, "", FENCE_BEGIN]
-    lines += _matched_lines(row)
+    lines += untrusted_tags.wrap(_matched_lines(row), "card")
     lines += [FENCE_END, "", ROUTING_HEADING, "", FENCE_BEGIN]
-    lines += _routing_lines(row)
+    lines += untrusted_tags.wrap(_routing_lines(row), "card")
     lines += [FENCE_END, "", "## The verdict file", "",
               SHAPE.replace("{card}", card), ""]
     return "\n".join(lines)
