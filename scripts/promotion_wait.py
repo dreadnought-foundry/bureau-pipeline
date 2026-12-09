@@ -21,7 +21,11 @@ So this module is two things, both pure — no Linear call, no I/O:
 
 A sixth reason came with DRE-9882: `observe-after`, said once when a card
 bound for Hand-work waits in Queued for its own `Observe after:` time. It is
-a declared wait for a time, never a refusal, so nothing clocks it.
+a declared wait for a time, never a refusal, so nothing clocks it. A seventh
+came with it: `observe-after-release`, said once when the line counts from a
+release that has not happened on this repo — no build card of the card's epic
+has merged here — so no time can be read yet. That one does not clear on the
+next sweep by itself, so the card says what ends it.
 
 `SAYS_WHY` is every opener a Queued card's thread may carry as the sweep's
 answer for why it has not moved: this module's, the hold stamp, the agent
@@ -58,10 +62,18 @@ EPIC_CAP_QUEUED = "epic-cap-queued"
 #: The card's own `Observe after:` time has not come (DRE-9882): a declared
 #: wait for a time, which the first pass at or after it ends.
 OBSERVE_AFTER = "observe-after"
+#: The release the card's relative `Observe after:` line counts from has not
+#: happened on this repo (DRE-9882): no build card of its epic has merged
+#: here, so its time cannot have come. A build card merging here ends it —
+#: or, for an epic whose builds ship on another repo, a person writing an
+#: absolute time on the line. Its own key, so the time is still told once
+#: the release happens.
+OBSERVE_AFTER_RELEASE = "observe-after-release"
 
 #: Every reason the comment may name, in the order `promote_ready` meets them
 #: at the budget exit and after it.
-REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER)
+REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER,
+           OBSERVE_AFTER_RELEASE)
 
 # `reconcile` owns these two, and importing it here would be a cycle — it
 # imports this module. `tests/test_promotion_wait.py` pins both to the
@@ -151,12 +163,13 @@ def budget_reason(labels, bodies, epic_admits: bool) -> str | None:
 def notice(reason: str, card: str, *, epic: str | None = None,
            epic_lane: str | None = None, active: int | None = None,
            cap: int | None = None, at: str | None = None,
-           line: str | None = None) -> str:
+           line: str | None = None, repo: str | None = None) -> str:
     """The comment for `reason`: its first line the contract's, then what the
     card waits on and what releases it, in plain words. `at` and `line` are
     `observe-after`'s: the time in PT and the card's line as written, quoted
     in parentheses as the dispatcher's own hold quotes it — a relative line
-    carries em-dashes of its own.
+    carries em-dashes of its own. `observe-after-release` takes `line`,
+    `epic` and `repo`, the repo whose build merge the line counts from.
 
     `observe-after` is said once per card, with the time read on the pass
     that said it. A relative line's time counts from the epic's newest build
@@ -202,6 +215,18 @@ def notice(reason: str, card: str, *, epic: str | None = None,
                  "rather than standing in Hand-work.")
         releases = (f"the time itself. The first sweep at or after {at} "
                     "promotes it as usual.")
+    elif reason == OBSERVE_AFTER_RELEASE:
+        first = (f"{card} is ready, but the release its `Observe after:` line "
+                 "counts from has not happened yet.")
+        waits = (f"its own `Observe after:` line (`{line}`), which counts from "
+                 f"the newest merge of epic {epic}'s build cards on {repo}. None "
+                 "has merged there yet, so its time cannot have come, and it "
+                 "stays in Queued rather than standing in Hand-work.")
+        releases = (f"a build card of epic {epic} merging on {repo}. The next "
+                    "sweep then reads the time, and says it here if it is still "
+                    "ahead. If the epic's builds ship on another repo, their merges "
+                    "never count here: a person rewrites the line with an "
+                    "absolute time, `Observe after: <YYYY-MM-DD> <HH:MM> PT`.")
     else:  # EPIC_CAP_QUEUED — key() refused anything else above
         first = f"{card} waits on its epic {epic}, which the epic cap has queued in line."
         waits = (f"a place under the epic cap for epic {epic}, which waits its "

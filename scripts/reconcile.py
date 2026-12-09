@@ -9232,15 +9232,19 @@ OBSERVE_AFTER_PR_FIELDS = f"{card_pr.PR_FIELDS},mergedAt"
 #: any pass will ever read — it does not parse, or the card has no epic to
 #: count a release from — and the card is promoted as before, never held on
 #: a line nobody can read. `unknown`: the line is good but the release it
-#: counts from is not read THIS pass — the read failed, a build merge time
-#: cannot be read, or no build card of the epic has merged on this repo yet,
-#: so the time cannot have come — and the card stays in Queued for the next
-#: sweep: leaving Queued cannot be undone, and a pass is fifteen minutes away.
+#: counts from is not read THIS pass — the read failed, or a build merge time
+#: cannot be read — and the card stays in Queued for the next sweep: leaving
+#: Queued cannot be undone, and a pass is fifteen minutes away. `no-release`:
+#: the release WAS read, and no build card of the epic has merged on this
+#: repo yet, so the time cannot have come. The card stays in Queued, and
+#: since that does not clear by itself on the next sweep, it is told so on
+#: the card (`🧾 promotion-wait: observe-after-release`).
 OBSERVE_NONE = "none"
 OBSERVE_DUE = "due"
 OBSERVE_WAITS = "waits"
 OBSERVE_UNREAD = "unread"
 OBSERVE_UNKNOWN = "unknown"
+OBSERVE_NO_RELEASE = "no-release"
 
 #: The faults that mean the release was not READ (DRE-9882): Linear's (the
 #: rate limit is re-raised before this, the run's own exit code), the door's
@@ -9329,11 +9333,13 @@ def observe_after_reading(card: dict, now: datetime,
     `unknown`, and the card stays in Queued: a read that failed carries its
     fault for the run's ledgers; a merge time that cannot be read carries
     the dispatcher's `release_unread_told`, so the card is told once between
-    the two readers; and no build card of the epic merged on this repo yet —
-    an epic whose builds are all on another repo, too — means the release
-    the line counts from has not happened, so its time cannot have come.
-    That is the case the dispatcher's condition 8 refuses, so promoting it
-    would only stand it in Hand-work with nothing to run."""
+    the two readers. A release that was read and is empty — no build card of
+    the epic merged on this repo yet, an epic whose builds are all on
+    another repo too — is `no-release`: the release the line counts from has
+    not happened, so its time cannot have come. That is the case the
+    dispatcher's condition 8 refuses, so promoting it would only stand it in
+    Hand-work with nothing to run; the caller keeps it in Queued and says so
+    on the card, because nothing on the next sweep ends it by itself."""
     import proof_dispatch  # noqa: PLC0415 — it imports this module: the comments' one spelling
 
     try:
@@ -9374,7 +9380,7 @@ def observe_after_reading(card: dict, now: datetime,
                 why=f"the merge time of {', '.join(unread)} cannot be read")
         if not times:
             return ObserveAfterReading(
-                OBSERVE_UNKNOWN, line=found.line,
+                OBSERVE_NO_RELEASE, line=found.line,
                 why=f"no build card of its epic has merged on {REPO_SLUG} yet, so "
                     "the release it counts from has not happened")
         released = max(times.values())
@@ -9474,7 +9480,9 @@ def promote_ready(
     observe-after` and in the log, and never recorded as refused or held: it
     is a declared wait for a time, and the first pass at or after that time
     promotes it. A line that does not parse promotes as before; a release
-    this pass could not read leaves the card in Queued for the next sweep.
+    this pass could not read leaves the card in Queued for the next sweep;
+    a release that has not happened on this repo leaves it in Queued too,
+    said once on the card as `🧾 promotion-wait: observe-after-release`.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -10131,7 +10139,13 @@ def promote_ready(
         # it is no `🔬 proof-waiting` hold the late list clocks. A line nobody
         # can read promotes as before, with the dispatcher's one comment; a
         # release this pass did not read leaves the card here for the next
-        # sweep, as the lane-history gate above does, and says so.
+        # sweep, as the lane-history gate above does, and says so. A read
+        # that FAILED is the pass's fault, not the card's: it is said in the
+        # log and on the run's ledgers, never on the card, and a read that
+        # keeps failing turns every sweep red (a rate limit: a `DEGRADED:`
+        # line each pass) until it reads. A release that was read and has not
+        # happened on this repo is told on the card, once, as
+        # `observe-after-release`: nothing on the next sweep ends it.
         # Every Queued → Hand-work move the pipeline makes runs through this
         # function, the merge path's and the activate route's included.
         # The verdict read is guarded as `promotion_wait._verdict` guards it:
@@ -10170,6 +10184,19 @@ def promote_ready(
                              state="rate-limited")
                 elif reading.error is not None:
                     _read_failures.append(f"observe-after on {ident}: {reading.error}")
+                continue
+            if reading.outcome == OBSERVE_NO_RELEASE:
+                print(
+                    f"promotion: {ident} waits for the release its Observe after line "
+                    f"counts from ({reading.line}) — no build card of its epic has "
+                    f"merged on {REPO_SLUG} yet, so its time cannot have come; left "
+                    "in Queued, a declared wait — skipping"
+                )
+                _surface_once(ident, promotion_wait.key(promotion_wait.OBSERVE_AFTER_RELEASE),
+                              promotion_wait.notice(
+                                  promotion_wait.OBSERVE_AFTER_RELEASE, ident,
+                                  epic=(card.get("parent") or {}).get("identifier"),
+                                  line=reading.line, repo=REPO_SLUG))
                 continue
             if reading.outcome == OBSERVE_DUE:
                 print(f"promotion: {ident}'s Observe after time, {when} "

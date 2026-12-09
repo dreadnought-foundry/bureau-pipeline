@@ -560,7 +560,11 @@ It is a declared wait, so no stall or overdue alarm is raised for it. The
 first pass at or after the time promotes the card. A line that does not parse
 never holds a card: it is promoted as before, with the dispatcher's one plain
 comment. A release time the pass could not read leaves the card in Queued for
-the next sweep rather than promoting it early. The proof
+the next sweep rather than promoting it early. A release that has not happened
+yet — no build card of the epic has merged on this repo — leaves it in Queued
+too, and the card is told, not only the log: one
+`🧾 promotion-wait: observe-after-release` comment quoting the line. If the
+epic's builds ship on another repo, write the line with an absolute time. The proof
 dispatcher (`scripts/proof_dispatch.py`) waits on the line as condition 8 of a
 first run (DRE-8439), reading it through `observe_after` and `observable_at`.
 Before the time it names, the card gets one time-only `🔬 proof-waiting` hold
