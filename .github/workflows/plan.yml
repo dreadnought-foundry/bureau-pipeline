@@ -828,8 +828,15 @@ jobs:
           EPIC: ${{ github.event.client_payload.identifier }}
           # Through env, never interpolated into the shell line.
           WAITS_ON: ${{ steps.shape.outputs.waits_on }}
+          # DRE-10020: the blockers held because the planner named them
+          # (DRE-10019). The receipt carries the marker, or a receipt without
+          # it would end the planner-named wait.
+          NAMED: ${{ steps.shape.outputs.named }}
         run: |
           WAITS="⏸️ epic-waits: $EPIC waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — nothing is asked of anyone until then."
+          if [ -n "$NAMED" ]; then
+            WAITS="⏸️ epic-waits: $EPIC waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — except a blocker the planner named as the reason it could not plan (planner-named: $NAMED), which holds until it is Done. Nothing is asked of anyone until then."
+          fi
           python3 .bureau-pipeline/scripts/linear_ops.py comment "$EPIC" "$WAITS" --act=epic-waits-on-blocker
           python3 .bureau-pipeline/scripts/linear_ops.py state "$EPIC" "Queued"
           echo "$WAITS"
@@ -2456,6 +2463,8 @@ jobs:
                and the choices, when the section says to write them, to
                EXACTLY this path, beside the reason:
                  ${{ runner.temp }}/planner-escalation-choices.json
+               and the waits-on file, when that section says to write it:
+                 ${{ runner.temp }}/planner-waits-on.json
                If you end without creating cards for any reason, your last
                message is posted on the epic as the reason when no reason
                file was written, so make it say why in plain English.
@@ -2821,6 +2830,16 @@ jobs:
       # that blocker — the sweep's strict rule, DRE-7962). On `wait=true` the
       # epic gets the wait step's receipt and moves to Queued, and nothing is
       # asked. A one-off never waits and is never read.
+      #
+      # Before that recheck, an epic the planner declined to plan only because
+      # of open formal blockers it NAMED in its waits-on file (DRE-10020) is
+      # checked by `planner_waits_on.py check`: every named id an open
+      # `blockedBy` relation, the relations read to the end, the epic never
+      # planned. On `wait=true` it parks in Queued under the route receipt,
+      # whose `(planner-named: …)` marker makes the sweep and `decide` hold
+      # each named blocker until it is Done (DRE-10019) — DRE-9616 went to
+      # Triage three times without it. Both receipts go through the step's one
+      # comment-then-Queued pair.
       - name: Planner escalation — hand-planning parks for the CEO
         if: steps.route.outputs.mode == 'plan' && (steps.escalated.outputs.escalated == 'true' || steps.kids.outputs.count == '0')
         env:
@@ -2838,6 +2857,8 @@ jobs:
           REASON="${{ runner.temp }}/planner-escalation.txt"
           # DRE-6168: the planner's question as buttons, beside its reason.
           CHOICES="${{ runner.temp }}/planner-escalation-choices.json"
+          # DRE-10020: the open formal blockers the planner named, beside its reason.
+          WAITS_ON_FILE="${{ runner.temp }}/planner-waits-on.json"
           EXEC_FILE="$EXEC_FILE_USED"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="$RUNNER_TEMP/claude-execution-output.json"
           if [ "$RETURNED_CHILD" = "true" ] && [ ! -s "$REASON" ]; then
@@ -2848,16 +2869,34 @@ jobs:
             fi
             echo "returned child was not split or canceled: it is a child of $PARENT, no escalation reason was written, and it reads '${STATE:-unreadable}' in Linear rather than Canceled" > "$REASON"
             # This step wrote the reason, not the planner, so it is prose only.
-            rm -f "$CHOICES"
+            rm -f "$CHOICES" "$WAITS_ON_FILE"
           fi
           if [ "$ROUTE" = "epic" ]; then
-            RECHECK="$RUNNER_TEMP/epic-wait-recheck.txt"
-            : > "$RECHECK"
-            python3 .bureau-pipeline/scripts/planning_route.py wait "$CARD" --github-output "$RECHECK" \
-              || echo "the epic's blockers could not be re-read — it is escalated as before"
-            if grep -qx 'wait=true' "$RECHECK"; then
-              WAITS_ON=$(sed -n 's/^waits_on=//p' "$RECHECK" | tail -n 1)
-              WAITS="⏸️ epic-waits: $CARD waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — nothing is asked of anyone until then."
+            WAITS=""
+            NAMED_CHECK="$RUNNER_TEMP/planner-waits-on-check.txt"
+            : > "$NAMED_CHECK"
+            python3 .bureau-pipeline/scripts/planner_waits_on.py check "$CARD" \
+              --waits-on-file "$WAITS_ON_FILE" --github-output "$NAMED_CHECK" \
+              || echo "the planner's waits-on file could not be checked — the epic's blockers are re-read as before"
+            if grep -qx 'wait=true' "$NAMED_CHECK"; then
+              WAITS_ON=$(sed -n 's/^waits_on=//p' "$NAMED_CHECK" | tail -n 1)
+              NAMED=$(sed -n 's/^named=//p' "$NAMED_CHECK" | tail -n 1)
+              WAITS="⏸️ epic-waits: $CARD waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one of them is Done — the planner named them as the reason it could not plan (planner-named: $NAMED), so each holds until it is Done, even an epic that is built out or a proof."
+            else
+              RECHECK="$RUNNER_TEMP/epic-wait-recheck.txt"
+              : > "$RECHECK"
+              python3 .bureau-pipeline/scripts/planning_route.py wait "$CARD" --github-output "$RECHECK" \
+                || echo "the epic's blockers could not be re-read — it is escalated as before"
+              if grep -qx 'wait=true' "$RECHECK"; then
+                WAITS_ON=$(sed -n 's/^waits_on=//p' "$RECHECK" | tail -n 1)
+                NAMED=$(sed -n 's/^named=//p' "$RECHECK" | tail -n 1)
+                WAITS="⏸️ epic-waits: $CARD waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — nothing is asked of anyone until then."
+                if [ -n "$NAMED" ]; then
+                  WAITS="⏸️ epic-waits: $CARD waits in Queued on its formal blocker(s) $WAITS_ON. It is planned once every one is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out — except a blocker the planner named as the reason it could not plan (planner-named: $NAMED), which holds until it is Done. Nothing is asked of anyone until then."
+                fi
+              fi
+            fi
+            if [ -n "$WAITS" ]; then
               python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" "$WAITS" --act=epic-waits-on-blocker
               python3 .bureau-pipeline/scripts/linear_ops.py state "$CARD" "Queued"
               echo "$WAITS"

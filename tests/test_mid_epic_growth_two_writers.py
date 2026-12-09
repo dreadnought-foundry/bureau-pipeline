@@ -135,6 +135,11 @@ class _Epic:
     def cmd_comment(self, identifier, body):
         self.comments.append((identifier, body))
 
+    def cmd_advance(self, identifier, to_state, from_states_csv, *flags):
+        """The Planning move a verdict-less addition makes (DRE-10054) — a
+        lane write, not one of the epic's."""
+        return True
+
 
 def with_6157_recorded() -> str:
     """DRE-6059 after the first of the four filings: DRE-6157 recorded."""

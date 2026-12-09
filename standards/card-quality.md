@@ -161,7 +161,9 @@ diff; a reason written as code is not put in front of the CEO at all
 (`scripts/planning_escalation.py`). A planner escalation that fails the screen
 — it names no decision, offers other than two or three options, or says it is
 not a decision — is housekeeping, and parks in `Triage` for the operator, not in
-`Green Light` (DRE-7961, `docs/escalation-choices.md`).
+`Green Light` (DRE-7961, `docs/escalation-choices.md`). A planner no-plan
+whose only reason is open formal blockers it names waits in `Queued` under
+`epic-waits`, not in `Triage` (DRE-10018).
 
 **No label, flag or lane skips `Planning`.** Hand-planning
 is an escalation OUT of Planning, not a way around it, and that distinction is
@@ -992,7 +994,13 @@ still describe what we are doing?**
 - **Addition** — the plan holds, there is just more of it (a second call site
   needs the same fix). A sibling card lands in Queued carrying a **verdict**
   and promotes normally. **No new green light**: that decision was already made
-  for this epic.
+  for this epic. Pass `--verdict FLEET` (or another verdict the sweep carries)
+  and the card is born with its routing verdict. An addition filed without
+  `--verdict` goes to `Planning` for its verdict (DRE-10054): the card is filed,
+  then moved there no sooner than 30 seconds after its create, so the relay
+  sees the move. If that move fails, discovery prints the card and exits
+  non-zero, and the card is in Queued with no routing verdict until a person
+  moves it.
 - **Amendment** — the plan no longer describes the work (the fix must be split
   and its order reversed). No card is created; the epic goes back to `Planning`
   and is re-green-lit.
@@ -1347,7 +1355,9 @@ belongs in each child's own artifact, written when its turn comes.
 An epic still waiting to be planned is not held by a proof (DRE-7831): the
 sweep returns it to Planning once each blocker is Done, or is an In Progress
 epic that is built out, or is a PROOF card whose epic is Done or built out —
-the planner can still read the blocker's proof record when it plans. Any other
+the planner can still read the blocker's proof record when it plans. It is not
+held by a proof or by a built-out epic, except a blocker the planner named as
+the reason it could not plan, which holds it until Done (DRE-10018). Any other
 blocker still `waits for Done`, and the sweep's `epic-gate:` line says
 `released at build-done`, or that a proof of a built-out epic was `released`,
 or why the blocker still holds. An epic the CEO has already approved,
