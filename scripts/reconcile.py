@@ -8726,7 +8726,9 @@ def advance_unblocked_epics(done_epic: str) -> None:
     approval gate stays human-owned. Idempotent and safe:
       * only acts on epics still in Queued (never re-advances one already past
         it, never moves an epic parked in Green Light or Triage, or one already
-        running). It reads the lane and the relations and nothing else, so an
+        running). It reads the lane and the relations — and the epic's thread
+        only when the strict rule released a blocker that is still open, to ask
+        `_held_by_planner_named` whether the planner named it — so an
         epic a person sent to Queued — a rejected plan, a hand park — whose
         blockers are all closed is returned to Planning too: the planner plans
         it again and a person still approves it. Dropping an epic is
