@@ -4999,6 +4999,12 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident} is an epic — an epic is never fast-pathed; "
                   "the CEO moves an epic")
             continue
+        if any(routing_verdict.SENT_BACK_NEEDLE in body for body in bodies):
+            # Parked here by the sweep (DRE-9986): the CEO's send-back means
+            # no, and only a person takes the card on from Intake.
+            print(f"{tag}: {ident} was sent back from Green Light and parked "
+                  "here — it waits for a person, never the fast path")
+            continue
         receipts = [
             _moment(node.get("createdAt"))
             for node in linear_ops.window_nodes(card.get("comments"))
@@ -8950,6 +8956,35 @@ def _route_to_defect_lane(identifier: str) -> None:
         )
 
 
+def _park_in_intake(identifier: str) -> None:
+    """Move a card the CEO sent back from Green Light out of the build queue
+    to Intake (DRE-9986).
+
+    A send-back means no (his signed answer of 2026-12-08), so the card must
+    leave the queue for a lane nothing builds or re-plans from on its own.
+    Not Planning — that would rebuild the card he said no to; not Triage — it
+    is not broken; not Green Light — he just answered it; not Canceled —
+    cancelling stays a person's act. Intake's exits all need a person, and
+    the one automatic exit, the Urgent fast path, skips a card carrying the
+    `sent-back-parked` notice.
+
+    The same from-lane-guarded move `_send_to_planning` makes: a card a
+    person moved mid-sweep is left alone, a card still in the queue is moved
+    again on the next pass, and a write failure lands on the ledger and never
+    blocks the rest of the sweep.
+    """
+    try:
+        linear_ops.cmd_advance(
+            identifier, routing_verdict.SENT_BACK_PARK, QUEUE_FROM, "--not-epic")
+    except linear_ops.LinearError as e:
+        _write_failures.append(f"{identifier} sent-back Intake move: {e}")
+        print(
+            f"ERROR: failed to move {identifier} to "
+            f"{routing_verdict.SENT_BACK_PARK}: {e}",
+            file=sys.stderr,
+        )
+
+
 def _send_to_planning(identifier: str) -> None:
     """Move a mid-epic card nobody has signed off to Planning (DRE-5900).
 
@@ -10380,10 +10415,33 @@ def promote_ready(
                     "unknown — not promoted this sweep"
                 )
                 continue
+            approved_at = green_light.get(epic_id) if epic_id else None
             stale = routing_verdict.stale_verdict_refusal(
-                card["identifier"], nodes, moves,
-                approved_at=green_light.get(epic_id) if epic_id else None,
+                card["identifier"], nodes, moves, approved_at=approved_at,
             )
+            # Sent back from Green Light (DRE-9986): a send-back means no, so
+            # the card leaves the build queue for Intake rather than standing
+            # here refused for good. The notice first, keyed on its own needle,
+            # so every card that reaches Intake this way carries it and a pass
+            # whose move failed moves it again without saying it twice. Not
+            # stood: the card is on its way out, not waiting in this lane.
+            sent_back = (
+                routing_verdict.sent_back_at(
+                    moves, routing_verdict.newest_verdict_at(nodes), approved_at)
+                if stale is not None else None
+            )
+            if sent_back is not None:
+                print(
+                    f"promotion: {card['identifier']} was sent back from Green "
+                    f"Light at {sent_back} — not promoted; parked in "
+                    f"{routing_verdict.SENT_BACK_PARK}"
+                )
+                _surface_once(
+                    card["identifier"], routing_verdict.SENT_BACK_NEEDLE,
+                    routing_verdict.sent_back_notice(card["identifier"], sent_back),
+                )
+                _park_in_intake(card["identifier"])
+                continue
             if stale is not None:
                 print(
                     f"promotion: {card['identifier']} is not being promoted — "
