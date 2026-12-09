@@ -56,6 +56,19 @@ above, and an override one hand-back could cancel is not one: a person who
 stamped the card to be built whole has already decided, so the card keeps that
 shape and the classifier leaves it alone.
 
+## The planner replaces its own stamp (DRE-9993)
+
+The Triage repair can read a card the planner stamped `one-off` as an epic.
+No run went and came back, so it posts no return receipt — every reader of
+those (the scorecard, the split ledger, the classifier's "why it came back",
+`planning_route.returned_child`) would count a hand-back that never happened.
+Instead `stamp(..., restamp=True)`, by the planner only, writes the new stamp
+with one extra line, `**Replaces:** the planner's `<old>` stamp`, and `live`
+reads the newest such restamp as a cut exactly as it reads a return receipt:
+every planner stamp older than it is void, every hand stamp is kept. A restamp
+over a hand stamp of another shape is refused. `return_marks` and
+`return_receipt` never see a restamp.
+
 ## One shape, and three ways a card can fail to carry one
 
 Exactly one shape is stamped per card. The three faults are separate on purpose,
@@ -130,6 +143,12 @@ STAMPERS = (BY_HAND, BY_PLANNER)
 _BY_LINE = re.compile(
     r"^\*\*Stamped by:\*\*\s*`([a-z-]+)`(?:\s*·\s*\*\*model:\*\*\s*`([^`]+)`)?", re.M
 )
+
+# A planner restamp (DRE-9993): the one extra line that makes a planner stamp
+# replace the planner's own earlier one. Written by `stamp(..., restamp=True)`
+# and nowhere else; `live` reads the newest one as a cut.
+REPLACES_LINE = "**Replaces:** the planner's `{old}` stamp"
+_REPLACES_LINE = re.compile(r"^\*\*Replaces:\*\* the planner's `[^`]+` stamp", re.M)
 
 # The effort axis, and the one prefix a shape may never wear.
 SIZE_PREFIX = "size:"
@@ -420,6 +439,17 @@ def return_marks() -> tuple:
             hold.DEAD_SPLIT_MARK)
 
 
+def _is_restamp(body) -> bool:
+    """A PLANNER stamp carrying the `**Replaces:**` line (DRE-9993): the
+    planner replacing its own earlier reading of the card. Never a return —
+    no run went and came back — but a cut in `live`, as a return is."""
+    text = (body or "").lstrip()
+    if not _SHAPE_LINE.match(text) or not _REPLACES_LINE.search(text):
+        return False
+    who = _BY_LINE.search(text)
+    return bool(who) and who.group(1) == BY_PLANNER
+
+
 def return_receipt(comment_bodies) -> str | None:
     """The newest comment that OPENS with a return mark, or None.
 
@@ -435,18 +465,20 @@ def return_receipt(comment_bodies) -> str | None:
 
 def live(comment_bodies) -> list:
     """The thread a shape is read from: every HAND stamp, then everything from
-    the newest return receipt on — or the whole thread when the card was never
-    sent back.
+    the newest cut on — or the whole thread when there is none. A cut is a
+    return receipt or a planner restamp, whichever is newer.
 
     A classifier stamp before that receipt read the card as it was sent in, and
-    the receipt says that reading did not survive a run (DRE-4370). A hand
+    the receipt says that reading did not survive a run (DRE-4370). A restamp
+    says the planner itself replaced that reading (DRE-9993). A hand
     stamp is not a reading, it is the override: a person already decided the
-    shape, and a run handing the card back does not take that decision away.
+    shape, and neither a run handing the card back nor a restamp takes that
+    decision away.
     """
     bodies = list(comment_bodies or ())
     marks = return_marks()
     for i in range(len(bodies) - 1, -1, -1):
-        if (bodies[i] or "").lstrip().startswith(marks):
+        if (bodies[i] or "").lstrip().startswith(marks) or _is_restamp(bodies[i]):
             return [body for body in bodies[:i] if _is_hand_stamp(body)] + bodies[i:]
     return bodies
 
@@ -640,6 +672,46 @@ def stamp_refusal(name: str, comment_bodies, doc: dict | None = None) -> str | N
     )
 
 
+def writer_of(comment_bodies, name: str) -> str | None:
+    """Who stamped `name` on the card's live thread: `hand` when any person
+    did (the override), else `planner` when the planner did, else None."""
+    writers = set()
+    for body in live(comment_bodies):
+        text = (body or "").lstrip()
+        match = _SHAPE_LINE.match(text)
+        if not match or match.group(1).strip().lower() != name:
+            continue
+        who = _BY_LINE.search(text)
+        writers.add(who.group(1) if who else BY_HAND)
+    if BY_HAND in writers:
+        return BY_HAND
+    return BY_PLANNER if BY_PLANNER in writers else None
+
+
+def restamp_refusal(name: str, comment_bodies, doc: dict | None = None) -> tuple:
+    """`(refusal, old)` for a planner restamp to `name` (DRE-9993): the refusal,
+    or None with `old` the planner's shape it replaces.
+
+    Only a standing PLANNER stamp of another shape is replaced. A hand stamp is
+    the override and is never voided; a shape that cannot be read is not
+    guessed at; a card with nothing stamped, or already stamped `name`, has
+    nothing to replace.
+    """
+    record(name, doc)  # raises UnknownShape
+    try:
+        old = shape_on(comment_bodies, doc)
+    except (ConflictingShapes, UnknownShape) as e:
+        return (f"the card's shape cannot be read, so nothing is replaced: {e}", None)
+    if old is None:
+        return ("this card carries no shape, so a restamp has nothing to replace", None)
+    if old == name:
+        return (f"this card is already stamped {name} — nothing to add", None)
+    if writer_of(comment_bodies, old) != BY_PLANNER:
+        return (f"a person hand-stamped this card `{old}`, and a hand stamp is the "
+                f"override — a restamp to {name} never voids it", None)
+    return (None, old)
+
+
 # --------------------------------------------------------------------------- #
 # CLI                                                                          #
 # --------------------------------------------------------------------------- #
@@ -654,22 +726,51 @@ def stamp(
     by: str = BY_HAND,
     model: str | None = None,
     doc: dict | None = None,
+    restamp: bool = False,
 ) -> str | None:
     """Write the shape onto the card. Returns the refusal, or None when written.
 
     One seam for both writers — the CLI below and the classification step
     (`planning_classify.py`, DRE-3029) — so the pre-write refusal, the comment
     and the marks cannot come apart between them.
+
+    `restamp` (DRE-9993, the Triage repair's epic reshape) is the planner
+    replacing its OWN earlier stamp: a standing planner stamp of another shape
+    does not refuse, and the stamp carries a `**Replaces:**` line `live` reads
+    as a cut. Never a return receipt — no run went and came back. Only the
+    planner restamps; every other refusal stands (`restamp_refusal`).
     """
+    if restamp and by != BY_PLANNER:
+        raise ShapeError(
+            f"only the planner restamps — a {by!r} stamp never replaces another, "
+            "and a person overriding the classifier writes a plain hand stamp"
+        )
     # The whole thread (DRE-5644): a stamp past the fifty-comment window is
     # still the card's stamp, and writing a second over it makes two.
-    refusal = stamp_refusal(name, lops.comment_bodies(identifier, whole_thread=True), doc)
+    bodies = lops.comment_bodies(identifier, whole_thread=True)
+    old = None
+    if restamp:
+        refusal, old = restamp_refusal(name, bodies, doc)
+    else:
+        refusal = stamp_refusal(name, bodies, doc)
     if refusal is not None:
         return refusal
-    lops.cmd_comment(identifier, shape_comment(name, reason, doc, by=by, model=model))
+    lops.cmd_comment(identifier, _with_replaces(
+        shape_comment(name, reason, doc, by=by, model=model), old))
     for label in marks(name, doc):
         lops.add_label(identifier, label)
     return None
+
+
+def _with_replaces(body: str, old: str | None) -> str:
+    """`body` with the restamp's one extra line, right under who stamped it —
+    or `body` as it is when nothing is replaced."""
+    if old is None:
+        return body
+    lines = body.split("\n")
+    at = next(i for i, line in enumerate(lines) if _BY_LINE.match(line))
+    lines.insert(at + 1, REPLACES_LINE.format(old=old))
+    return "\n".join(lines)
 
 
 def _cmd_stamp(identifier: str, name: str, reason: str) -> int:
