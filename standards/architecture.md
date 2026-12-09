@@ -55,7 +55,8 @@ Intake → Planning → Green Light → Queued → Hand-work → In Progress →
   trip through Planning (`stale-verdict`, DRE-4962). One sent back from
   Green Light — its newest return to the queue came from there — is not left
   standing: a send-back means no, so the sweep moves it to `Intake` under a
-  `sent-back-parked` notice, where it waits for a person (DRE-9986). It is of type
+  `sent-back-parked` notice, where it waits for a person (DRE-9986) — once
+  any earlier hold on it, a blocker or its epic's, has cleared. It is of type
   `unstarted` because Linear draws a `backlog`-type column first whatever its
   position. It replaced the board's old `backlog`-type queue (DRE-4125): live
   on the board since DRE-6740, the planning exit's lane since DRE-6742, and the

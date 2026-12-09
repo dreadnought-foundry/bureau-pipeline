@@ -10425,6 +10425,9 @@ def promote_ready(
             # so every card that reaches Intake this way carries it and a pass
             # whose move failed moves it again without saying it twice. Not
             # stood: the card is on its way out, not waiting in this lane.
+            # Asked here, last, with the stale check it rides on: a sent-back
+            # card an earlier gate holds waits under that hold, unread, and is
+            # parked on the first pass after the hold clears.
             sent_back = (
                 routing_verdict.sent_back_at(
                     moves, routing_verdict.newest_verdict_at(nodes), approved_at)
