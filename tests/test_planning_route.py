@@ -2146,3 +2146,57 @@ class TestTheRepoIsReadThroughValidateCard:
         for second_reading in ('startswith("repo:', "startswith('repo:",
                                "repo-map.json\")", "_REPO_RE", "rsplit(\"/\""):
             assert second_reading not in source, second_reading
+
+
+# ===========================================================================
+# DRE-9993: a card the Triage repair restamped `epic` was never sent back
+# ===========================================================================
+class _RestampThread:
+    """DRE-9244's thread: a planner `one-off` stamp, then the repair's
+    restamp to `epic`, written through the real `planning_shape.stamp`."""
+
+    def __init__(self):
+        self.comments = [planning_shape.shape_comment(
+            "one-off", "label-routed", by=planning_shape.BY_PLANNER, model="label")]
+
+    def comment_bodies(self, identifier, *, whole_thread=False):
+        return list(self.comments)
+
+    def cmd_comment(self, identifier, body):
+        self.comments.append(body)
+
+    def add_label(self, identifier, label):
+        pass
+
+
+class TestARestampedCardIsNotAReturnedChild:
+    def _thread(self) -> list:
+        thread = _RestampThread()
+        assert planning_shape.stamp(
+            thread, "DRE-9244", "epic", "the Triage repair read one feature",
+            by=planning_shape.BY_PLANNER, model="planner-model", restamp=True) is None
+        return thread.comments
+
+    def _epic_parent(self) -> dict:
+        return {"identifier": "DRE-9000", "title": "[EPIC] DeltaSolv: releases",
+                "has_children": True, "shape": "epic"}
+
+    def test_the_restamped_card_under_an_epic_was_never_sent_back(self):
+        bodies = self._thread()
+        assert planning_shape.shape_on(bodies) == "epic", "precondition"
+        answer = planning_route.returned_child(bodies, self._epic_parent(),
+                                               has_children=False)
+        assert answer.returned is False
+        assert answer.reason == "it was never sent back to Planning"
+
+    def test_a_genuine_older_return_still_reads_as_today(self):
+        import planner_score
+
+        bodies = [planning_shape.shape_comment(
+                      "one-off", "label-routed", by=planning_shape.BY_PLANNER,
+                      model="label"),
+                  f"{planner_score.HANDBACK_RECEIPT_PREFIX} an epic's worth.",
+                  planning_shape.shape_comment(
+                      "epic", "read afresh", by=planning_shape.BY_PLANNER,
+                      model="planner-model")]
+        assert planning_route.returned_child(bodies, self._epic_parent()).returned is True

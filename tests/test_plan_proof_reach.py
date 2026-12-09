@@ -1296,9 +1296,12 @@ class TheProofStageRule(_Cli):
         """DRE-9835: the plan check cannot read agent-bureau's declarations,
         so it reads the one repository as a value of the repo map; the
         staging step reads its declaration before anything is minted."""
-        trial = "dreadnought-foundry/proof-trial-sandbox"
         with open(os.path.join(ROOT, "config", "repo-map.json"), encoding="utf-8") as fh:
-            self.assertIn(trial, json.load(fh).values())
+            sandboxes = sorted(v for v in json.load(fh).values() if v.endswith("-sandbox"))
+        # Read off the map rather than pinned, so retiring one sandbox's route
+        # cannot redden this test; the off-map refusal below keeps it biting.
+        self.assertTrue(sandboxes, "config/repo-map.json maps no `-sandbox` repository")
+        trial = sandboxes[0]
         block = {"stage": [{"op": "branch-create", "repo": trial,
                             "branch": "proof-stage-x", "from": "main"}],
                  "cleanup": [{"op": "branch-delete", "repo": trial,

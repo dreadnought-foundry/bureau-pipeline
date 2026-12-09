@@ -168,6 +168,17 @@ STALE_VERDICT_LANES = ("Intake", "Green Light", "Triage", "Canceled", "Duplicate
 # that comment as this notice and never say anything.
 STALE_VERDICT_NEEDLE = f"🚨 {STALE_VERDICT_TAG}:"
 
+# The stale-verdict card the sweep does NOT leave standing (DRE-9986): one the
+# CEO sent back from Green Light. A send-back means no (his signed answer of
+# 2026-12-08), so the sweep moves it out of the build queue to Intake — where
+# nothing re-plans or builds it on its own — and says so once under this
+# needle. A different needle from the refusal's on purpose: the card hears one
+# or the other, and the Urgent fast path reads this one to leave it in Intake.
+SENT_BACK_TAG = "sent-back-parked"
+SENT_BACK_NEEDLE = f"🛑 {SENT_BACK_TAG}:"
+SENT_BACK_FROM = "Green Light"
+SENT_BACK_PARK = "Intake"
+
 # The lane a second trip leaves from. Since DRE-4884 the planning exit retires
 # the verdict a re-planned card carried and stamps a fresh one, so a second
 # trip leaves a newer verdict behind; the exit itself still counts as the
@@ -1139,15 +1150,9 @@ def lanes_entered_since(moves, verdict_at: str, approved_at: str | None = None) 
 
     Pure: `moves` are `{"at", "from", "to"}`, as `lane_moves` returns them.
     """
-    anchors = [_instant(verdict_at), _instant(approved_at)]
-    anchors += [
-        _instant(m.get("at")) for m in moves or ()
-        if m.get("from") == PLANNING_LANE and m.get("to") not in STALE_VERDICT_LANES
-    ]
-    anchors = [a for a in anchors if a is not None]
-    if not anchors:
+    since = _last_approval(moves, verdict_at, approved_at)
+    if since is None:
         return ()
-    since = max(anchors)
     entered: list[str] = []
     for m in sorted(moves or (), key=lambda m: _instant(m.get("at")) or since):
         at = _instant(m.get("at"))
@@ -1185,6 +1190,64 @@ def stale_verdict_refusal(
         f"**To build it:** it needs {PLANNING_LANE} again — move it to "
         f"{PLANNING_LANE}, and the planning exit routes it afresh. "
         "**To drop it:** leave it here, or cancel it."
+    )
+
+
+def _last_approval(moves, verdict_at: str, approved_at: str | None = None):
+    """The newest of the three approvals `lanes_entered_since` reads — the
+    verdict, a later exit from Planning into an unlisted lane, an epic's green
+    light — as an aware datetime, or None when none can be placed in time."""
+    anchors = [_instant(verdict_at), _instant(approved_at)]
+    anchors += [
+        _instant(m.get("at")) for m in moves or ()
+        if m.get("from") == PLANNING_LANE and m.get("to") not in STALE_VERDICT_LANES
+    ]
+    anchors = [a for a in anchors if a is not None]
+    return max(anchors) if anchors else None
+
+
+def sent_back_at(moves, verdict_at: str, approved_at: str | None = None) -> str | None:
+    """When the card was sent back from Green Light, or None (DRE-9986).
+
+    The card's newest move INTO a queue lane (`lane_contract.QUEUE_LANES`:
+    Queued, or the lane retiring into it), when that move came from Green Light
+    after the last approval — the same anchor `lanes_entered_since` reads.
+    The history records no actor, so the from-lane is the evidence: the lane
+    contract's Queued writers clause names one writer of a Green Light →
+    queue move, a person sending the card back. A newest return from any
+    other lane — Intake, Triage, Canceled, Duplicate, Done, by hand — is None,
+    and so is a send-back older than a later approval.
+
+    Pure: `moves` are `{"at", "from", "to"}`, as `lane_moves` returns them.
+    """
+    since = _last_approval(moves, verdict_at, approved_at)
+    if since is None:
+        return None
+    newest = None
+    for m in moves or ():
+        at = _instant(m.get("at"))
+        if at is None or m.get("to") not in lane_contract.QUEUE_LANES:
+            continue
+        if newest is None or at > newest[0]:
+            newest = (at, m)
+    if newest is None or newest[0] <= since:
+        return None
+    move = newest[1]
+    return move.get("at") if move.get("from") == SENT_BACK_FROM else None
+
+
+def sent_back_notice(identifier: str, sent_back_at: str) -> str:
+    """What the sweep says, once, on a card it parks in Intake because it was
+    sent back from Green Light (DRE-9986). Opens with `SENT_BACK_NEEDLE`."""
+    when = _pacific(sent_back_at, "an unknown time")
+    return (
+        f"{SENT_BACK_NEEDLE} {identifier} was sent back from {SENT_BACK_FROM} on "
+        f"{when}, and a send-back means no, so the sweep has moved it out of the "
+        f"build queue to {SENT_BACK_PARK}. It waits there: nothing re-plans it or "
+        "builds it on its own.\n\n"
+        f"**To build it after all:** move it to {PLANNING_LANE} (or approve it in a "
+        f"groom batch). {PLANNING_LANE} gives it a fresh routing verdict, and it is "
+        "built from there like any other card. **To drop it:** cancel it."
     )
 
 
