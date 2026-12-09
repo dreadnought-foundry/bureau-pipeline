@@ -1072,8 +1072,15 @@ def _file_sibling(lineage: dict, title: str, body: str, because: str) -> str:
     the card it became. The seam decides the lane it lands in."""
     parent = lineage["parent"]
     if parent and lineage["parent_lane"] in mid_epic.EPIC_ACTIVE_LANES:
-        ident = mid_epic.discovery(linear_ops, parent, kind=mid_epic.ADDITION,
-                                   because=because, title=title, body=body)
+        try:
+            ident = mid_epic.discovery(linear_ops, parent, kind=mid_epic.ADDITION,
+                                       because=because, title=title, body=body)
+        except mid_epic.PlanningMoveFailed as unmoved:
+            # Filed, and not moved to Planning (DRE-10054): the card exists,
+            # so it counts as filed — never filed a second time — and the
+            # failure is said where the run's log is read.
+            print(f"ERROR: {unmoved}", file=sys.stderr)
+            ident = unmoved.identifier
     elif parent:
         ident = linear_ops.cmd_subissue(parent, title, body)["identifier"]
     else:

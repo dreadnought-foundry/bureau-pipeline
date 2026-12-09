@@ -1,0 +1,267 @@
+# One weekday working hour of the fleet's Linear reads, read by a machine
+# (DRE-10057).
+#
+# `scripts/check_linear_budget.py` reads who spent the fleet's Linear hour:
+# it lists every run created in the window in each repo it is given, reads
+# each completed run's log and prints the spend tables. A person used to run
+# it, with a token that reached all three organizations (DRE-9830, canceled):
+# the planning rule for a card for a person (DRE-9734) leaves no line for a
+# reading a machine can make, and the bureau App already reads workflow runs
+# in every organization of the map — Nightly Watch mints one token per owner
+# every hour. This workflow does the same, once each weekday.
+#
+# WHEN: in the 23:00 UTC hour, Monday to Friday — 15:00 PST, 16:00 PDT, still
+# a working day — on a minute no other workflow fires on (the test reads every
+# other `cron:` line and fails naming the file and the line that clashes).
+#
+# THE HOUR READ: with no `end` input, the top of the UTC hour five hours
+# before the run's own hour — 18:00 UTC for a run in the 23:00 UTC hour, so
+# the hour read is 17:00 to 18:00 UTC: 09:00 to 10:00 PT in standard time,
+# 10:00 to 11:00 PT in daylight time. Computed ONCE, in the roster job, so
+# every owner's leg reads the same hour.
+#
+# WHY FIVE HOURS: the budget check never reads a run still in progress; it
+# names it on its `runs in progress, not read` line instead. The longest job
+# timeout declared in this repo's workflows is 240 minutes
+# (machine-steps.yml), with Agent Plan and the harness at 180, and Agent Task,
+# Agent Fix and Proof Task at 120 — so a run created at 17:59 UTC has more
+# than the longest timeout plus an hour in the queue before the reading
+# starts. The lag cannot rule out every in-progress run (a job with no
+# declared timeout runs to GitHub's 360-minute default, a run with jobs in
+# sequence can outlast any one timeout, a re-run reopens a run created in the
+# window); those still appear on the `runs in progress, not read` line.
+#
+# WHO IS READ: computed, never listed. One leg per owner of
+# config/repo-map.json, over that owner's slugs in the map's order, so an
+# owner onboarded into the map is read with no edit here.
+#
+# GREEN AND RED: a leg is green when its token was minted and the budget
+# check exits 0, whatever the tables say — a repo a minted token cannot read
+# prints UNKNOWN, which is the reading, not a crash. A failed mint still runs
+# the check with an empty token, so that owner's repos print their UNKNOWN
+# tables rather than going quiet, and then the leg goes RED with one
+# `::error::` line naming the owner: a leg that read nothing must not conclude
+# `success`, because the conclusion is what the medic and the Actions list
+# read (standards/console-honesty.md rule 1). A non-zero exit from the check
+# (a bad `end` input exits 2) is the leg's exit, mint or no mint.
+#
+# READ-ONLY: `contents: read`, no Linear key, no write to GitHub, no comment,
+# no commit. The one `gh api` call is `rate_limit`, which GitHub does not
+# count against the limit.
+#
+# Vendor boundary (standards/vendor-boundaries.md):
+#   Q1 actor — the schedule initiates as `github-actions`; a dispatch as the
+#      person who dispatched it, or `github-actions` when a workflow did. No
+#      step gates on the actor, and nothing is pushed or dispatched, so no
+#      downstream trigger depends on the identity. Each leg checks out
+#      `github.sha` on purpose: on a schedule that is the default branch's
+#      head, on a dispatch the commit dispatched, so the budget check that
+#      runs is the one on the ref the run was started from.
+#   Q2 secrets — a schedule or dispatch in this repo reads this repo's own
+#      secrets store (never the separate Dependabot store). Only the two App
+#      secrets, BUREAU_APP_ID and BUREAU_APP_PRIVATE_KEY, are used, on the
+#      mint step only. `github.token` is scoped to this repository and cannot
+#      list another one's runs, so each leg mints its own owner's token.
+#      The bureau App is installed on all three owners of the map today:
+#      Nightly Watch run 48409145440 (2026-12-09) minted a token on each of
+#      its `Watch dreadnought-foundry`, `Watch EveryBite` and `Watch DeltaSolv`
+#      legs. An owner whose installation is gone or does not grant
+#      `actions: read` fails its mint, and its leg goes red (GREEN AND RED).
+#   Q3 re-run — a re-run reads the same window again (the window is computed
+#      from the run's own hour, or taken from the same `end` input) and writes
+#      nothing, so a retry is safe and changes nothing.
+#   Q4 command limits — an App installation token is scoped to ONE
+#      installation and this fleet spans three owners, so one mint per owner.
+#      `permission-actions: read` is all a leg asks for; an installation that
+#      does not grant `actions: read` fails its mint, the check runs with an
+#      empty token, the tables show that owner's repos as UNKNOWN, and the
+#      leg goes red naming the owner.
+#   Q5 our crash — no receipts, no markers, nothing to unstick: a crashed
+#      check is a red leg with its own log, `fail-fast: false` keeps the other
+#      owners' legs running, and a red run routes through the medic
+#      (self-medic.yml), whose retry is safe by Q3. A hung run is bounded:
+#      `cancel-in-progress: false` means the next weekday's run waits for it
+#      rather than replacing it, and it can hold the group for at most the
+#      roster job's 5 minutes plus a leg's 30 — far short of the day between
+#      two scheduled runs.
+#   Q6 rate-limit cost — the dreadnought-foundry leg's token comes from the
+#      same App (BUREAU_APP_ID) and the same installation that Agent Task,
+#      Nightly Watch and Promote Channel mint from, so it draws on the same
+#      hourly request bucket as the pipeline's own runs. The leg makes one
+#      listing request per 100 runs of each repo and, for each completed run,
+#      one `gh run view --log` read. Measured on 2026-12-09 with
+#      `GH_DEBUG=api` against six completed runs of this repo, that read is
+#      3 to 6 REST requests per run — the run, its workflow, its jobs, the log
+#      archive, and one more per job whose log is fetched on its own (Pipeline
+#      Medic 3, QA Review 4, Groom Replay Gate 4, Merge Gate 5, Agent Plan 5,
+#      Reconcile 6) — about 5 per run, with up to three attempts on a read
+#      that fails. The busiest dreadnought-foundry hour on record listed about
+#      600 runs (the hour to 19:00 UTC on 2026-12-01: bureau-pipeline 354 and
+#      agent-bureau 160), so the leg spends about 3,000 requests in the worst
+#      hour on record (600 runs at 5 per run, plus a few listing pages) and a
+#      few hundred in a usual one, within its 1,500-second deadline. The
+#      installation's hourly limit is at least 5,000. The `rate limit before:`
+#      and `rate limit after:` lines put each run's real spend in its own log.
+name: Fleet Linear Hour
+
+on:
+  schedule:
+    # Weekdays, in the 23:00 UTC hour, at :52 — a minute no other workflow in
+    # .github/workflows/ fires on (tests/test_fleet_linear_hour_workflow.py).
+    - cron: "52 23 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      end:
+        description: >-
+          The hour's end, as ISO-8601 with Z or an offset (e.g.
+          2026-12-08T18:00:00Z). Empty: the top of the UTC hour five hours
+          before this run's own hour.
+        required: false
+        default: ""
+        type: string
+
+# READ ONLY. The App token each leg mints is read-only too.
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-linear-hour
+  cancel-in-progress: false
+
+jobs:
+  # The roster is `config/repo-map.json`, as Nightly Watch reads it: one row
+  # per owner, `{"owner": <owner>, "repos": "<slug> <slug> …"}`, the slugs in
+  # the map's order.
+  owners:
+    name: Read the roster
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    outputs:
+      owners: ${{ steps.read.outputs.owners }}
+      end: ${{ steps.window.outputs.end }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Owners in the roster
+        id: read
+        run: |
+          python3 - <<'PY'
+          import json, os
+          with open("config/repo-map.json", encoding="utf-8") as fh:
+              roster = json.load(fh)
+          slugs = {}
+          for slug, repo in roster.items():
+              slugs.setdefault(repo.split("/")[0], []).append(slug)
+          rows = [{"owner": owner, "repos": " ".join(names)}
+                  for owner, names in sorted(slugs.items())]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"owners={json.dumps(rows)}\n")
+          for row in rows:
+              print(f"fleet-linear-hour: {row['owner']}: {row['repos']}")
+          PY
+
+      # Once, here, so every owner's leg reads the same hour. `NOW` is unset
+      # on the runner; the test sets it to drive the clock.
+      - name: Compute the window
+        id: window
+        env:
+          END_INPUT: ${{ inputs.end }}
+        run: |
+          if [ -n "${END_INPUT:-}" ]; then
+            # One line of a time's characters, or the output file could be
+            # handed a second key. Whether it is a time is the budget
+            # check's to say: a bad one exits 2 on every leg.
+            if ! [[ "$END_INPUT" =~ ^[0-9A-Za-z:.+-]+$ ]]; then
+              echo "::error::end: not an ISO-8601 time: refusing it"
+              exit 2
+            fi
+            END="$END_INPUT"
+          else
+            if [ -n "${NOW:-}" ]; then
+              NOW_EPOCH="$(date -u -d "$NOW" +%s)"
+            else
+              NOW_EPOCH="$(date -u +%s)"
+            fi
+            END="$(date -u -d "@$(( NOW_EPOCH / 3600 * 3600 - 5 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ)"
+          fi
+          echo "end=$END" >> "$GITHUB_OUTPUT"
+          echo "fleet-linear-hour: the hour ending $END"
+
+  read:
+    name: Read ${{ matrix.owner }}
+    needs: owners
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    strategy:
+      # One owner's missing or under-permissioned installation must not stop
+      # the other owners being read.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.owners.outputs.owners) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Per owner, because an App installation token is scoped to ONE
+      # installation. `continue-on-error` so a refused mint gives an empty
+      # token and that owner's repos still print their UNKNOWN tables; the
+      # read step then fails the leg, so it never concludes `success`.
+      - name: Mint bot token (this owner's installation, actions read)
+        id: app
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          permission-actions: read
+
+      # Through env, never interpolated into the shell line — the roster is
+      # repo-controlled data and the end may be a person's input.
+      - name: Read the hour
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+          REPOS: ${{ matrix.repos }}
+          END: ${{ needs.owners.outputs.end }}
+        run: |
+          # The installation's core rate limit, as one line. `rate_limit` is
+          # not counted against the limit; a failed read is UNKNOWN and never
+          # fails the step.
+          rate_limit() {
+            local line=""
+            line="$(gh api rate_limit --jq \
+              '.resources.core | "limit=\(.limit) remaining=\(.remaining) reset=\(.reset | todate)"' \
+              2>/dev/null)" || line=""
+            if [ -z "$line" ]; then
+              line="limit=UNKNOWN remaining=UNKNOWN reset=UNKNOWN"
+            fi
+            echo "rate limit $1: $line"
+          }
+
+          ARGS=()
+          for SLUG in $REPOS; do
+            if ! [[ "$SLUG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::the roster named a slug this step will not pass: $SLUG"
+              exit 1
+            fi
+            ARGS+=(--repo "$SLUG")
+          done
+
+          echo "Reading $OWNER ($REPOS): the hour ending $END, UTC"
+          rate_limit before
+          RC=0
+          python3 scripts/check_linear_budget.py --hours 1 --end "$END" \
+            --by-caller --deadline 1500 "${ARGS[@]}" || RC=$?
+          rate_limit after
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::$OWNER: no token was minted for this owner's installation, so its repos read UNKNOWN above: the leg read nothing"
+            if [ "$RC" -eq 0 ]; then
+              RC=1
+            fi
+          fi
+          exit "$RC"

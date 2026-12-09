@@ -206,6 +206,7 @@ WALKED = {
     ("groom_readiness", "_is_epic"),
     ("dedupe_dispatch", "stamped_one_off"),
     ("reconcile", "card_relation_blockers"),
+    ("auto_start_replay", "_is_epic"),
 }
 
 
@@ -524,6 +525,25 @@ class TestEveryCallerIsWalked:
         light, row = self._named_on_a_depends_on_line(PROBE_TITLE, children=1)
         assert groom_readiness._is_epic(light) is True
         assert row["condition"] == "DRE-3018 is built out or Done"
+
+    def test_the_replay_does_not_read_a_planner_owned_one_off_as_an_epic(self):
+        """`auto_start_replay._is_epic` (DRE-9952) — the replay keeps the epics
+        among the window's cards and looks back over their approvals. Read as
+        an epic, a one-off wearing `agent:planner` would be replayed as an
+        approval it never was."""
+        import auto_start_replay
+
+        record = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                  "labels": {"nodes": [{"name": n} for n in PROBE_LABELS]},
+                  "children": {"nodes": []}}
+        assert auto_start_replay._is_epic(record) is False
+
+    def test_the_replay_still_reads_a_card_with_children_as_an_epic(self):
+        import auto_start_replay
+
+        record = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                  "children": {"nodes": [{"identifier": "DRE-3019"}]}}
+        assert auto_start_replay._is_epic(record) is True
 
     def _card_blocked_by(self, title: str, *, children: int = 0) -> tuple:
         """`reconcile.card_relation_blockers` over a card blocked by DRE-3018,
