@@ -540,6 +540,11 @@ def test_build_reads_the_bug_levels_of_the_cards_on_offer(monkeypatch):
         window_days=groomer.WINDOW_DAYS, keep_answer=None, post=None,
         card=None, hold_repo=[], verify=False,
         priority=",".join(groomer.REPO_PRIORITY)))
-    assert seen == [(["DRE-161", "DRE-162", "DRE-163"], groomer.BUG_WINDOW)]
+    # The window is the shared `linear_ops.COMMENT_WINDOW`, the setting
+    # tests/test_card_read_comment_windows.py resolves; a private copy of
+    # the number is one that scan cannot read (DRE-9704).
+    assert seen == [(["DRE-161", "DRE-162", "DRE-163"],
+                     groomer.linear_ops.COMMENT_WINDOW)]
+    assert not hasattr(groomer, "BUG_WINDOW")
     assert positions(proposal) == ["DRE-164", "DRE-162", "DRE-161"]
     assert proposal["bug_level_waiting"] == ["DRE-163"]
