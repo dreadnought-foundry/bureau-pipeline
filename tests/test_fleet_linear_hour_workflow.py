@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -149,9 +150,24 @@ def test_the_minute_reader_expands_every_cron_form(field, expected):
 
 def _cron_lines(path: Path) -> list[str]:
     """Every `cron:` value in a workflow file, read off the text so a file
-    whose YAML another guard owns is still read."""
-    return re.findall(r"""^\s*-?\s*cron:\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$""",
-                      path.read_text(encoding="utf-8"), flags=re.M)
+    whose YAML another guard owns is still read — a commented-out one too
+    (release-train.yml parks its schedule that way), so a schedule switched
+    back on cannot land on this workflow's minute unseen."""
+    return re.findall(
+        r"""^\s*(?:#\s*)?-?\s*cron:\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$""",
+        path.read_text(encoding="utf-8"), flags=re.M)
+
+
+def _workflow_files() -> list[Path]:
+    """Every workflow file, `.yml` and `.yaml` alike: GitHub runs both."""
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
+def test_the_cron_reader_sees_a_commented_cron_line(tmp_path):
+    path = tmp_path / "parked.yml"
+    path.write_text('on:\n#  schedule:\n#    - cron: "0 13 * * *"\n'
+                    '  schedule:\n    - cron: "4-59/10 * * * *"  # live\n')
+    assert _cron_lines(path) == ["0 13 * * *", "4-59/10 * * * *"]
 
 
 def _cron() -> str:
@@ -182,7 +198,7 @@ def test_the_one_cron_line_is_a_weekday_in_the_23_utc_hour_on_one_minute():
 
 def test_no_other_workflow_fires_on_its_minute():
     mine = minutes(_cron().split()[0])
-    others = sorted(p for p in WORKFLOWS.glob("*.yml") if p != WORKFLOW)
+    others = [p for p in _workflow_files() if p != WORKFLOW]
     read = 0
     clashes = []
     for path in others:
@@ -307,7 +323,10 @@ def test_the_read_job_is_a_matrix_over_the_rows_with_fail_fast_off():
 
 # ── the mint ────────────────────────────────────────────────────────────── #
 
-def test_the_mint_is_per_owner_read_only_and_never_fails_the_leg():
+def test_the_mint_is_per_owner_read_only_and_lets_the_check_run():
+    # `continue-on-error` so a refused mint still runs the check and prints
+    # that owner's UNKNOWN tables; the read step then fails the leg
+    # (test_a_failed_mint_prints_the_tables_and_fails_the_leg).
     _job_id, job = _read_job(_doc())
     step = _step_using(job, MINT)
     w = step["with"]
@@ -357,6 +376,21 @@ def test_the_window_is_the_same_anywhere_in_the_runs_hour(tmp_path):
 def test_a_dispatched_end_is_read_unchanged(tmp_path):
     assert _run_window(tmp_path, NOW="2026-12-09T23:52:00Z",
                        END_INPUT="2026-12-08T18:00:00Z") == "2026-12-08T18:00:00Z"
+
+
+def _end_for(now: datetime) -> str:
+    top = now.replace(minute=0, second=0, microsecond=0)
+    return (top - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_with_no_now_the_window_reads_the_real_clock(tmp_path):
+    # The only way the step runs in production: no NOW, no END_INPUT. The
+    # clock is read on both sides of the run, so an hour turning over while
+    # it runs is one of the two, never a flake.
+    before = datetime.now(timezone.utc)
+    end = _run_window(tmp_path)
+    after = datetime.now(timezone.utc)
+    assert end in {_end_for(before), _end_for(after)}, (end, before, after)
 
 
 def test_the_window_reads_the_input_from_env_and_the_clock_with_date_u():
@@ -488,10 +522,30 @@ def test_a_failed_rate_limit_read_prints_unknown_and_does_not_fail(tmp_path):
         assert not re.search(r"\d{3,}", line[0]), line[0]
 
 
-def test_a_failed_mint_still_runs_the_check(tmp_path):
-    p, calls, _ = _run_read_step(tmp_path, gh_ok=False, token="")
+def test_a_failed_mint_prints_the_tables_and_fails_the_leg(tmp_path):
+    # A leg whose token was never minted read nothing: its tables say
+    # UNKNOWN, and its conclusion must say so too (standards/console-honesty.md
+    # rule 1) — a green leg there is what the medic and the Actions list read.
+    p, calls, row = _run_read_step(tmp_path, gh_ok=False, token="")
+    assert p.returncode != 0, p.stdout
+    assert any(c.startswith("python3") for c in calls), calls
+    lines = p.stdout.splitlines()
+    assert "BUDGET TABLES" in lines
+    assert any(ln.startswith("rate limit after:") for ln in lines), lines
+    errors = [ln for ln in lines if ln.startswith("::error::")]
+    assert len(errors) == 1, lines
+    assert row["owner"] in errors[0] and "token" in errors[0], errors
+
+
+def test_a_failed_mint_and_a_failed_check_keep_the_checks_exit(tmp_path):
+    p, _calls, _ = _run_read_step(tmp_path, gh_ok=False, token="", budget_rc=2)
+    assert p.returncode == 2, p.stdout
+
+
+def test_a_minted_token_and_a_clean_check_are_green(tmp_path):
+    p, _calls, _ = _run_read_step(tmp_path, token="tok", budget_rc=0)
     assert p.returncode == 0, p.stderr
-    assert any(c.startswith("python3") for c in calls)
+    assert not [ln for ln in p.stdout.splitlines() if ln.startswith("::error::")]
 
 
 def test_the_leg_is_red_only_on_a_non_zero_exit_and_still_prints_after(tmp_path):
