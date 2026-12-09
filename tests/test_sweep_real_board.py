@@ -245,9 +245,19 @@ REAL_WAITING_LINE = epic_cap.waiting_line
 #: charged to `close_finished_epics` (+11). With the door on, as the fleet
 #: runs, all three are door reads and no Linear request: 63 + 3 + 11 = 77.
 #:
+#: It is 82 since DRE-9951 (measured 2026-12-09: 77 before, 82 after) printed
+#: the automatic epic start's shadow on the owner's pass, charged to
+#: `shadow_auto_start`. Its admission count reads the open board through
+#: `door_reads.board` — off the door, this replay's mode, the Linear copy in
+#: four pages of this board — and the Green Light lane once,
+#: `_fetch_active_cards`' one page. This board holds no epic in Green Light,
+#: so no thread, children, fleet, initiative or mandate read follows. With
+#: the door on, as the fleet runs, the board is a door read and no Linear
+#: request: 77 + 4 + 1 = 82.
+#:
 #: It is the ONLY place the real-board ceiling lives. Each cut sibling lowers
 #: it to what IT measures, ending at 30.
-REAL_BOARD_SWEEP_BUDGET = 77
+REAL_BOARD_SWEEP_BUDGET = 82
 
 #: The replay is a CI test, not a benchmark: the card's 30 seconds, asserted so
 #: a sweep that starts walking the board per card fails here rather than slowing
