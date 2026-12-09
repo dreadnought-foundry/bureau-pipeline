@@ -208,6 +208,9 @@ class Linear:
                                                "targetDate": None}]}}
                 nodes.append({"identifier": ident, "project": project})
             return {"issues": {"nodes": nodes}}
+        if "MandateCommentsEvery" in query:
+            self._ask("mandates")
+            return _page([c for c in self.mandates if c.get("initiative")], key="comments")
         if "MandateComments" in query:
             self._ask("mandates")
             return _page([c for c in self.mandates
@@ -354,6 +357,61 @@ def test_no_slot_for_the_initiative_is_queued(capsys):
             "0 left for the CEO; moved 0") in lines
 
 
+def test_a_dated_mandate_with_nothing_in_motion_still_holds_its_slots(capsys):
+    """A standing initiative borrows only the slots no dated mandate holds,
+    and a dated mandate with no epic anywhere near the shadow still holds
+    its own (`epic_cap.room_for`'s standing branch is over every mandate)."""
+    cap = epic_cap.load()["cap"]
+    moving = {f"DRE-{200 + n}": None for n in range(cap - 3)}
+    linear = Linear([Epic("DRE-101", initiative=FOUNDRY)], moving=moving,
+                    mandates=[_mandate_comment(FOUNDRY, epics=3, standing=True),
+                              _mandate_comment(DELTA, epics=4)])
+    lines = _tagged(_shadow(linear, capsys))
+    assert _epic_lines(lines) == [
+        "auto-start: DRE-101 would wait (queued) — condition 3 fits-mandate: no slot "
+        f"for Foundry — {cap - 3} in motion + 4 held unused of {cap}"]
+    assert ("auto-start: shadow — 1 in Green Light, 0 would start, 1 queued, "
+            "0 left for the CEO; moved 0") in lines
+
+
+def test_room_for_one_starts_one_and_queues_the_rest_in_line_order(capsys):
+    """Each epic is decided on the board the ones before it in line leave:
+    with one DeltaSolv MVP slot free, one would start and two queue. The line
+    is `epic_cap`'s order — Urgent DRE-103 first — not the board's."""
+    urgent = Epic("DRE-103")
+    urgent.card["priority"] = 1
+    linear = Linear([Epic("DRE-101"), Epic("DRE-102"), urgent],
+                    moving={"DRE-201": DELTA},
+                    mandates=[_mandate_comment(DELTA, epics=2)])
+    lines = _tagged(_shadow(linear, capsys))
+    epics = _epic_lines(lines)
+    assert [l.split()[1] for l in epics] == ["DRE-103", "DRE-101", "DRE-102"]
+    assert epics[0].startswith("auto-start: DRE-103 would start — all five hold: ")
+    for line in epics[1:]:
+        assert " would wait (queued) — condition 3 fits-mandate: no slot for " \
+               "DeltaSolv MVP — 2 of 2 DeltaSolv MVP epics in motion" in line
+    assert ("auto-start: shadow — 3 in Green Light, 1 would start, 2 queued, "
+            "0 left for the CEO; moved 0") in lines
+
+
+def test_a_start_takes_a_fleet_slot_another_initiative_then_lacks(capsys):
+    """Two dated initiatives, each with room of its own, and one slot left
+    in the fleet: the first in line takes it, the second queues on the cap."""
+    cap = epic_cap.load()["cap"]
+    moving = {f"DRE-{200 + n}": None for n in range(cap - 1)}
+    linear = Linear([Epic("DRE-101"), Epic("DRE-102", initiative=FOUNDRY)],
+                    moving=moving,
+                    mandates=[_mandate_comment(DELTA), _mandate_comment(FOUNDRY)])
+    lines = _tagged(_shadow(linear, capsys))
+    epics = _epic_lines(lines)
+    assert epics[0].startswith("auto-start: DRE-101 would start — all five hold: ")
+    assert epics[1] == (
+        "auto-start: DRE-102 would wait (queued) — condition 3 fits-mandate: no slot "
+        f"for Foundry — {cap} in motion of {cap}")
+    assert ("auto-start: shadow — 2 in Green Light, 1 would start, 1 queued, "
+            "0 left for the CEO; moved 0") in lines
+
+
 # --------------------------------------------------------------------------- #
 # the reads, once a pass                                                       #
 # --------------------------------------------------------------------------- #
@@ -370,14 +428,21 @@ def test_one_initiative_read_for_all_seven_and_one_mandate_read(capsys):
     (asked,), _ = initiatives[0]
     assert sorted(asked) == ["DRE-101", "DRE-102", "DRE-103",
                              "DRE-201", "DRE-202", "DRE-203", "DRE-204"]
+    # One read of EVERY initiative's comments: `epic_cap.split` is defined
+    # over every live mandate, not only the ones these epics reach.
     assert len(mandates) == 1
     args, kwargs = mandates[0]
-    ids = args[0] if args else kwargs["initiative_ids"]
-    assert sorted(ids) == sorted([DELTA[0], FOUNDRY[0]])
+    ids = args[0] if args else kwargs.get("initiative_ids")
+    assert ids is None
     assert len(decided) == 3
+    # DRE-101 takes DeltaSolv MVP's third slot, so the two after it are
+    # decided on a board with it in motion.
+    seen = [(inputs.identifier, inputs.split.in_motion, inputs.split.own)
+            for (inputs,), _ in decided]
+    assert seen == [("DRE-101", 4, {DELTA[1]: 2}),
+                    ("DRE-102", 5, {DELTA[1]: 3}),
+                    ("DRE-103", 5, {DELTA[1]: 3})]
     for (inputs,), _ in decided:
-        assert inputs.split.in_motion == 4
-        assert inputs.split.own == {DELTA[1]: 2}
         assert inputs.split.cap == epic_cap.load()["cap"]
 
 
@@ -502,6 +567,26 @@ def test_a_failed_read_prints_one_line_and_no_shadow_lines(read, capsys):
     assert failed[0].startswith("auto-start: shadow skipped — ")
     assert f"the {read} read was refused" in failed[0]
     assert lines[-1].startswith("auto-start: shadow read made ")
+    assert reconcile._write_failures == [] and reconcile._read_failures == []
+
+
+def test_an_unreadable_ceo_ids_file_names_it_and_prints_no_shadow_lines(capsys):
+    """`green_light_reply.ceo_user_ids` reads a config file, not Linear, and
+    raises `ValueError` when it does not say a list of ids."""
+    linear = Linear([Epic("DRE-101")], moving={"DRE-201": DELTA})
+
+    def unreadable(*_a, **_k):
+        raise ValueError("config/green-light-reply.json: ceo_user_ids is not a list")
+
+    capsys.readouterr()
+    with linear.patched(), mock.patch.object(green_light_reply, "ceo_user_ids", unreadable):
+        reconcile.shadow_auto_start()
+    lines = _tagged(capsys.readouterr().out.splitlines())
+    assert _epic_lines(lines) == []
+    assert not any(" in Green Light, " in l for l in lines)
+    (failed,) = [l for l in lines if l.startswith("auto-start: shadow skipped — ")]
+    assert failed.startswith("auto-start: shadow skipped — the CEO ids read failed (")
+    assert "ceo_user_ids is not a list" in failed
     assert reconcile._write_failures == [] and reconcile._read_failures == []
 
 
