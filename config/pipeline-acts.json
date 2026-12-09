@@ -3407,6 +3407,13 @@
       "kind": "undeclared-act",
       "means": "The CEO's verified answer to the critic's design question was handed back as one re-review: `🎨 design-question-answered: `<Name>` at `<path>` — re-review of PR #<n> asked at <sha8>`, posted after the review dispatch and before the card's move from In Progress to In Review (DRE-8722).",
       "why": "Act-shaped — the pipeline started a review by itself and the critic is who has the work next — and the registry has no row for it. Giving it a row is a REGISTRY change (a tag, a kind, a state, a next actor, a subscriber), and since DRE-3081/DRE-3090 a new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own. Meanwhile it carries its own single-definition grammar — `design_answer.HANDBACK_MARK`, read back by its one reader, `design_answer.state_of` — and that line is the hand-back's idempotency key: one hand-back per answer."
+    },
+    {
+      "file": "scripts/bug_level.py",
+      "anchor": "lops.cmd_comment(identifier, body)",
+      "kind": "undeclared-act",
+      "means": "A bug's level was set: `🐞 bug-level: P<n> · <how> · run <run url>`, posted by `bug_level.set_level` after it leaves the card carrying exactly that one `bug-level:` label (DRE-9962).",
+      "why": "Act-shaped — the pipeline decided a bug's level by itself, and the sweep and the groomer route on it — and the registry has no row for it. Giving it a row is a REGISTRY change (a tag, a kind, a state, a next actor, a subscriber), and since DRE-3081/DRE-3090 a new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own. Meanwhile it carries its own single-definition grammar — `bug_level.RECEIPT`, read back by its one reader, `bug_level.receipts` — and that line is the confirmation itself: `bug_level.confirmed_level` counts a level only when the newest such receipt in the pipeline's voice names it."
     }
   ]
 }
