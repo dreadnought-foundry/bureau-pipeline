@@ -487,7 +487,6 @@ def test_a_lowering_reason_on_two_lines_or_with_a_dot_is_one_clean_line(board,
     critic_says("lower", "P0"),                 # a raise
     critic_says("confirm", "P0"),               # a confirm that raises
     "I think this is fine.",                    # not JSON
-    "```json\n{\"verdict\": \"confirm\", \"level\": \"P1\"}\n```",
     json.dumps(["confirm", "P1"]),              # JSON, not one object
     {"verdict": "maybe", "level": "P1", "reason": "x"},
     {"verdict": "lower", "level": "P1", "reason": "the same level"},
@@ -507,6 +506,37 @@ def test_a_raise_an_unreadable_answer_or_no_critic_writes_no_level(board, capsys
     assert out.endswith(" · none")
 
 
+FENCED_CRITIC = "```json\n{\"verdict\": \"confirm\", \"level\": \"P1\"}\n```"
+
+
+@pytest.mark.parametrize("triage, critic", [
+    ("```json\n" + json.dumps(triage_says("P1")) + "\n```",
+     "```json\n" + json.dumps(critic_says("confirm", "P1")) + "\n```"),
+    (json.dumps(triage_says("P1")), FENCED_CRITIC),
+    ("Here is my answer:\n" + json.dumps(triage_says("P1")) + "\nThanks.",
+     "My ruling: " + json.dumps(critic_says("confirm", "P1"))),
+])
+def test_a_fenced_or_prose_wrapped_answer_is_read_like_a_bare_one(board, capsys,
+                                                                  triage, critic):
+    """The object in a model answer is read the way `planning_classify` reads
+    one: a ```json fence or a line of prose around it is not a refusal, so a
+    P0 to P2 is not left unrated over how the answer was wrapped."""
+    board.add("DRE-1", "Bug")
+    model = Model(board.log, triage=triage, critic=critic)
+    run(board, model)
+    assert model.calls() == ["triage", "critic"]
+    assert board.level_labels("DRE-1") == ["bug-level:P1"]
+    assert card_line(lines(capsys), "DRE-1") == [
+        "bug-triage: DRE-1 · confirmed · P1"]
+
+
+def test_parse_answer_is_the_classifiers_payload_reader():
+    for text in ["```json\n{\"level\": \"P0\", \"reason\": \"r\"}\n```",
+                 "prose {\"level\": \"P4\"} prose", "", None, "P3",
+                 json.dumps(["P3"]), "{not json}"]:
+        assert bug_triage.parse_answer(text) == planning_classify._payload(text)
+
+
 def test_a_refused_card_is_triaged_again_on_the_next_pass(board, capsys):
     board.add("DRE-1", "Bug")
     run(board, Model(board.log, triage=triage_says("P1"), critic=unreachable()))
@@ -520,6 +550,8 @@ def test_a_refused_card_is_triaged_again_on_the_next_pass(board, capsys):
 
 @pytest.mark.parametrize("triage", [
     "P3",                                       # not JSON
+    "The level is P3 because it fails.",        # prose, no object
+    json.dumps(["P3", "it fails"]),             # JSON, not one object
     {"level": "P7", "reason": "no such level"},
     {"level": "P3"},                            # no reason
     {"level": "P3", "reason": "   "},
@@ -883,6 +915,49 @@ def test_the_prompts_come_from_the_brief_with_the_definitions_appended(board,
     assert critic not in prompts["triage"]
     for row in bug_level.definitions():
         assert row["definition"] in prompts["triage"]
+
+
+def test_the_brief_and_the_parser_are_one_contract():
+    assert bug_triage.problems() == []
+
+
+@pytest.mark.parametrize("heading, word", [
+    ("## Triage", '"level"'), ("## Triage", '"reason"'),
+    ("## Critic", '"verdict"'), ("## Critic", '"level"'),
+    ("## Critic", '"reason"'), ("## Critic", '"confirm"'),
+    ("## Critic", '"lower"'),
+])
+def test_a_brief_that_stops_naming_a_field_the_parser_reads_is_a_problem(
+        heading, word):
+    brief = (ROOT / "briefs" / "bug-triage.md").read_text()
+    head, _, rest = brief.partition(f"\n{heading}\n")
+    section, nxt, tail = rest.partition("\n## ")
+    broken = head + f"\n{heading}\n" + section.replace(word, "") + nxt + tail
+    found = bug_triage.problems(broken)
+    assert found and any(heading.strip("# ").lower() in p.lower()
+                         for p in found), found
+
+
+@pytest.mark.parametrize("heading", ["## Triage", "## Critic"])
+def test_a_section_that_stops_stating_the_one_object_format_is_a_problem(
+        heading):
+    brief = (ROOT / "briefs" / "bug-triage.md").read_text()
+    head, _, rest = brief.partition(f"\n{heading}\n")
+    section, nxt, tail = rest.partition("\n## ")
+    broken = (head + f"\n{heading}\n"
+              + section.replace("one JSON object", "a reply") + nxt + tail)
+    assert any("one JSON object" in p for p in bug_triage.problems(broken))
+
+
+def test_a_brief_missing_a_section_is_a_problem():
+    brief = (ROOT / "briefs" / "bug-triage.md").read_text()
+    assert bug_triage.problems(brief.replace("\n## Critic\n", "\n## Judge\n"))
+
+
+def test_the_contract_words_are_the_parsers_own_constants():
+    assert bug_triage.CRITIC_FIELDS == ("verdict", "level", "reason")
+    assert bug_triage.TRIAGE_FIELDS == ("level", "reason")
+    assert bug_triage.VERDICTS == (bug_triage.CONFIRM, bug_triage.LOWER)
 
 
 def test_the_model_call_is_the_classifiers_bounded_seam(board, monkeypatch,
