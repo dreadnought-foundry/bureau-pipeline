@@ -161,6 +161,13 @@ def test_a_missing_key_is_malformed():
     assert got.reason.startswith("malformed: ") and "kept_acts" in got.reason
 
 
+def test_an_unknown_eighth_key_is_malformed_and_never_live():
+    obj = {**SIGNED, "approved_by": "x"}
+    refused = mandate.NoMandate("malformed: unknown key approved_by")
+    assert mandate.parse(_body(obj)) == refused
+    assert _live([_comment(_body(obj), user=CEO)]) == refused
+
+
 def test_a_block_that_is_not_one_json_object_is_malformed():
     got = _live([_comment(_body(raw=json.dumps([SIGNED])))])
     assert got.reason.startswith("malformed: ")
