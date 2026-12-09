@@ -130,6 +130,8 @@ class Board:
         self.paged: list[str] = []
         self.writes: list[tuple[str, dict]] = []
         self.viewer = ME
+        #: Cards whose thread Linear claims goes on, with no cursor to read it by.
+        self.not_whole: set[str] = set()
 
     # -- building --------------------------------------------------------- #
 
@@ -204,7 +206,8 @@ class Board:
                 continue
             shaped = {k: v for k, v in card.items() if k != "comments"}
             thread = sorted(card["comments"], key=lambda c: c["createdAt"], reverse=True)
-            shaped["comments"] = {"pageInfo": {"hasNextPage": False, "endCursor": None},
+            more = self._ident(number) in self.not_whole
+            shaped["comments"] = {"pageInfo": {"hasNextPage": more, "endCursor": None},
                                   "nodes": [dict(c) for c in thread]}
             nodes.append(shaped)
         return {"issues": {"nodes": nodes}}
@@ -550,6 +553,48 @@ def test_a_whole_history_reads_none_on_the_cut_short_line(board, capsys):
 
 
 # --------------------------------------------------------------------------- #
+# a thread the card read cannot show whole                                     #
+# --------------------------------------------------------------------------- #
+
+def test_an_epic_whose_card_is_not_returned_counts_no_approval_and_is_named(board, capsys):
+    # Archived: the window's read and its history see it, the card read does not.
+    del board.cards["DRE-100"]
+    _, body, printed = run(board, capsys)
+    assert rows(body) == []
+    assert "read 0 approvals" in body.splitlines()[0]
+    unread = line_of(body, "Thread not read whole:")
+    assert "DRE-100 (card not returned)" in unread
+    assert "no approval counted" in unread
+    assert "auto-start-replay: DRE-100 approved" not in printed
+
+
+def test_an_unreturned_card_does_not_defeat_the_sweeps_receipt_guard(board, capsys):
+    # Read whole, this board counts no approval: the sweep started DRE-100.
+    board.cards["DRE-100"]["comments"].append(_started("2026-11-02T18:00:40.000Z"))
+    _, whole, _ = run(board, capsys, name="whole.md")
+    assert rows(whole) == []
+    del board.cards["DRE-100"]
+    _, body, _ = run(board, capsys)
+    assert rows(body) == []
+    assert "read 0 approvals" in body.splitlines()[0]
+    assert "DRE-100" in line_of(body, "Thread not read whole:")
+
+
+def test_a_thread_not_read_whole_counts_no_approval_and_is_named(board, capsys):
+    board.not_whole.add("DRE-100")
+    _, body, _ = run(board, capsys)
+    assert rows(body) == []
+    assert "read 0 approvals" in body.splitlines()[0]
+    assert "DRE-100 (thread not whole)" in line_of(body, "Thread not read whole:")
+
+
+def test_every_thread_read_whole_reads_none(board, capsys):
+    _, body, _ = run(board, capsys)
+    assert line_of(body, "Thread not read whole:") == "Thread not read whole: none"
+    assert [r[0] for r in rows(body)] == ["DRE-100"]
+
+
+# --------------------------------------------------------------------------- #
 # the fleet at T                                                               #
 # --------------------------------------------------------------------------- #
 
@@ -617,6 +662,9 @@ def test_decide_is_called_once_per_approval_with_inputs_as_of_its_time(board, ca
         move("2026-11-08T18:00:00.000Z", "Planning", "In Progress"),
     ] + approved_history(T1), False)
     board.cards["DRE-100"]["comments"].append(note("a word after T1", "2026-11-04T18:00:00.000Z"))
+    # One cap shown, whatever the chosen cap is: two approvals, two calls.
+    monkeypatch.setattr(replay, "CONFIG_PATH", str(write_config(
+        board.tmp / "one-cap.json", caps=(admission.load()["cap"],))))
     spy = spy_decide(monkeypatch)
     _, body, _ = run(board, capsys)
     assert spy.count == 2
