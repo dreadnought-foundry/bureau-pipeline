@@ -226,7 +226,14 @@ def person_lanes() -> tuple:
     """The lanes a person's work lands in: the destination of every routing
     verdict a person acts on (`routing_verdict.is_person_verdict`), read off
     the routing vocabulary, which takes its lanes from the lane contract.
-    `('Hand-work',)` since DRE-5321."""
+    `('Hand-work',)` since DRE-5321.
+
+    The lane rule stops at these lanes on purpose. An unmarked card a person
+    hand-builds leaves `Hand-work` for `In Review` when its pull request
+    opens, and from then on the steps left are the critic's and the merge
+    gate's, not a person's — so it is no longer a person-step there. `In
+    Review` is not added: it holds agent work too, and naming it would count
+    every agent card under review as a person's."""
     return tuple(dict.fromkeys(
         routing_verdict.destination(name) for name in routing_verdict.verdicts()
         if routing_verdict.is_person_verdict(name)))
@@ -290,8 +297,8 @@ def line(counted: Count, cap: int) -> str:
 def open_lanes() -> list[str]:
     """Every live lane of the lane contract that is not closed.
 
-    Live only, deliberately: `Backlog`, the queue's retiring name
-    (`lane_contract.QUEUE_LANES`), is not asked for. It is drained, and the
+    Live only, deliberately: the queue's retiring name
+    (`lane_contract.QUEUE_LANES`) is not asked for. It is drained, and the
     door must affirm every lane it is asked for (`bureau_read.board`), so
     naming a retiring lane buys a refusal and nothing to count — the same
     choice `bug_triage.LANES` makes for the same board."""
