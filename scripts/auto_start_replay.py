@@ -641,6 +641,12 @@ def _child(node: dict) -> auto_start.Child:
         state=_lane(node.get("state")))
 
 
+def _is_epic(record: dict) -> bool:
+    """An epic by its title and children, the way `epic_cap` reads a child."""
+    return mid_epic.is_epic(record.get("title") or "",
+                            has_children=bool(((record.get("children") or {}).get("nodes"))))
+
+
 def _parent(record: dict) -> str:
     return str(((record.get("parent") or {}).get("identifier")) or "").strip().upper()
 
@@ -663,8 +669,7 @@ def run(out: str, *, config_path: str | None = None) -> int:
     # 2. the cards open in the window
     records = admission.read_between(window.opens,
                                      window.closes - timedelta(milliseconds=1))
-    epics = [r for r in records if mid_epic.is_epic(
-        r.get("title") or "", has_children=bool(((r.get("children") or {}).get("nodes"))))]
+    epics = [r for r in records if _is_epic(r)]
     kids: dict[str, list] = {}
     for r in records:
         if _parent(r):
