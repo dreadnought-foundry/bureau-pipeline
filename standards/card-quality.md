@@ -161,7 +161,9 @@ diff; a reason written as code is not put in front of the CEO at all
 (`scripts/planning_escalation.py`). A planner escalation that fails the screen
 — it names no decision, offers other than two or three options, or says it is
 not a decision — is housekeeping, and parks in `Triage` for the operator, not in
-`Green Light` (DRE-7961, `docs/escalation-choices.md`).
+`Green Light` (DRE-7961, `docs/escalation-choices.md`). A planner no-plan
+whose only reason is open formal blockers it names waits in `Queued` under
+`epic-waits`, not in `Triage` (DRE-10018).
 
 **No label, flag or lane skips `Planning`.** Hand-planning
 is an escalation OUT of Planning, not a way around it, and that distinction is
@@ -1347,7 +1349,9 @@ belongs in each child's own artifact, written when its turn comes.
 An epic still waiting to be planned is not held by a proof (DRE-7831): the
 sweep returns it to Planning once each blocker is Done, or is an In Progress
 epic that is built out, or is a PROOF card whose epic is Done or built out —
-the planner can still read the blocker's proof record when it plans. Any other
+the planner can still read the blocker's proof record when it plans. It is not
+held by a proof or by a built-out epic, except a blocker the planner named as
+the reason it could not plan, which holds it until Done (DRE-10018). Any other
 blocker still `waits for Done`, and the sweep's `epic-gate:` line says
 `released at build-done`, or that a proof of a built-out epic was `released`,
 or why the blocker still holds. An epic the CEO has already approved,

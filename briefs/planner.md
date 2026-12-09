@@ -739,6 +739,22 @@ escalation with no choices file, a choices file that breaks these rules, a
 count of choices other than 2 or 3, or words saying it is not a real question
 is parked for the operator, not put to the CEO.
 
+When the only reason you cannot plan the epic is one or more of its open
+formal `blockedBy` blockers (DRE-10018) — a proof still open, an epic still
+being built, a card not yet Done — write the reason as usual, write no choices
+file, and name those blockers with `Write` in exactly this file, beside the
+reason:
+
+    $RUNNER_TEMP/planner-waits-on.json
+
+One object with one key, `blockers`: the card ids you wait on, each listed
+once, for example `{"blockers": ["DRE-9626"]}`. The run checks each id against
+the epic's relations on the board and, when every one is an open blocker,
+parks the epic in `Queued` until each is Done instead of putting it in front
+of anyone. A blocker that is only in your prose is not one: add the relation
+first. A file the run cannot match to the board is set aside, and the reason
+is handled as above.
+
 **Your last message is the fallback reason (DRE-5564).** A run that ends with
 no cards and no reason file is escalated all the same, and the note quotes your
 closing message — under the same plain-English rule — so make it say why you
