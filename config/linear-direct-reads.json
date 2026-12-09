@@ -2,6 +2,12 @@
   "schema": "linear-direct-reads/1",
   "reads": [
     {
+      "caller": "admission.read_between",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled) on the board, nor when a card closed, which DRE-9258 does not add. It reads every card open at some moment in the replay's window, 1,602 cards on 2026-12-09, and only when the replay's result has changed (DRE-9942).",
+      "card": "DRE-9975"
+    },
+    {
       "caller": "answer_into_card._read_description",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store trails Linear by its sync's delay, and this read decides a write — it reads the description it then rewrites.",
@@ -102,6 +108,12 @@
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve the whole team's board to every repo, not only to steward repos, which DRE-9258 does not add.",
       "card": "DRE-9551"
+    },
+    {
+      "caller": "epic_initiative.read",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and a card's project and that project's initiatives are not on the card it holds. It reads the initiative of many epics in one request per 50 epics, for the automatic epic start's shadow and its replay (DRE-9942).",
+      "card": "DRE-9975"
     },
     {
       "caller": "groom_context.read_closed_cards",
@@ -312,6 +324,12 @@
       "class": "kept",
       "reason": "It stays on Linear (DRE-8898): authorship is judged against this process's own key, and the door's viewer is the console's. Kept on Linear by name: only Linear can say who a key is, and the console's store holds the console's own key, never this process's, so the pipeline tells its own comments from everyone else's by asking Linear, at most once per key. A new caller of this function is not a new read site.",
       "card": "DRE-9172"
+    },
+    {
+      "caller": "mandate.read",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and the comments on a Linear initiative are on no card. It reads the comments of every initiative it is asked about in one paged read, for the automatic epic start's mandates (DRE-9942).",
+      "card": "DRE-9975"
     },
     {
       "caller": "name_roster._linear_users",
