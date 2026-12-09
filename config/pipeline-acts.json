@@ -3421,6 +3421,14 @@
       "kind": "undeclared-act",
       "means": "A bug's level was set: `🐞 bug-level: P<n> · <how> · run <run url>`, posted by `bug_level.set_level` after it leaves the card carrying exactly that one `bug-level:` label (DRE-9962).",
       "why": "Act-shaped — the pipeline decided a bug's level by itself, and the sweep and the groomer route on it — and the registry has no row for it. Giving it a row is a REGISTRY change (a tag, a kind, a state, a next actor, a subscriber), and since DRE-3081/DRE-3090 a new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own. Meanwhile it carries its own single-definition grammar — `bug_level.RECEIPT`, read back by its one reader, `bug_level.receipts` — and that line is the confirmation itself: `bug_level.confirmed_level` counts a level only when the newest such receipt in the pipeline's voice names it."
+    },
+    {
+      "file": "scripts/auto_start_replay.py",
+      "anchor": "linear_ops.cmd_comment(post_on, body)",
+      "kind": "not-an-act",
+      "opener": "🔁 auto-start-replay:",
+      "means": "The read-only replay of the automatic epic start over the CEO's past approvals posts its result on the parent epic, once per new fingerprint (DRE-9952).",
+      "why": "A report, not an act: it moves no card, changes no label and hands no work to anyone. The CEO and the epic's proof read it, and nothing in the pipeline does. Its first line carries its own fingerprint, read back by the replay's own post, which is its idempotency key."
     }
   ]
 }

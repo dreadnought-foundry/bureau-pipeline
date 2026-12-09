@@ -1,0 +1,11 @@
+{
+  "window": {"from": "2026-10-25", "to": "2026-11-14", "zone": "America/Los_Angeles"},
+  "post_on": "DRE-9938",
+  "candidate_caps": [40, 65, 70, 100, 110, 125],
+  "drafts": [
+    {"initiative": "Work never waits on a person", "status": "draft", "epics": 2, "cards_per_epic": 12, "repos": ["bureau-pipeline", "agent-bureau"], "ends": "standing", "kept_acts": []},
+    {"initiative": "DeltaSolv MVP", "status": "draft", "epics": 2, "cards_per_epic": 12, "repos": ["deltasolv", "foundry"], "ends": "2026-12-31", "kept_acts": []},
+    {"initiative": "Forge", "status": "draft", "epics": 1, "cards_per_epic": 12, "repos": ["agent-bureau", "bureau-pipeline", "foundry", "portico"], "ends": "2026-12-31", "kept_acts": []},
+    {"initiative": "Loops", "status": "draft", "epics": 1, "cards_per_epic": 12, "repos": ["agent-bureau"], "ends": "standing", "kept_acts": []}
+  ]
+}

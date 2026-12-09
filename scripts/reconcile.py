@@ -20453,9 +20453,26 @@ def _reports_spend(pass_fn):
     return wrapper
 
 
+#: The activate route's marker (DRE-10044): the one flag `plan.yml`'s
+#: "Activate the approved epic" step passes beside `--promote-only`, and no
+#: other workflow does. Never inferred from other state.
+ACTIVATE_ROUTE_FLAG = "--activate-route"
+
+
+def _activate_route_carried_line(defects: int) -> str:
+    """The one line the activate route adds when it stays green on standing
+    card defects (DRE-10044)."""
+    return (
+        f"promote-only: activate route — the Reconcile sweep carries these "
+        f"{defects} unfixed card defect(s) and stays red on them; the activation "
+        "itself succeeded, so this run is green"
+    )
+
+
 @_reports_spend
 def main(
-    promote_only: bool = False, conflicts_only: bool = False, close_only: bool = False
+    promote_only: bool = False, conflicts_only: bool = False, close_only: bool = False,
+    activate_route: bool = False,
 ) -> None:
     """Full sweep by default; promote_only runs JUST the dependency gate.
 
@@ -20484,6 +20501,13 @@ def main(
     sibling PRs touching the same files, so linear-sync invokes this on
     every merge. Needs a dispatch-capable GH token, unlike promote_only.
     (Origin: PR #1348 / DRE-1277 sat conflicted ~1h waiting on the cron.)
+
+    activate_route marks the promote_only pass plan.yml's activate step runs
+    (DRE-10044, `ACTIVATE_ROUTE_FLAG`), and changes one thing: a pass with no
+    write failure and only standing card defects exits 0. The epic is already
+    activated by then, and those defects are the Reconcile sweep's to carry —
+    a red activation pointed the medic at an epic with nothing wrong (Agent
+    Plan run 48336075491). It means nothing on any other pass.
 
     Every mode says what it spent: one `sweep-spend:` line per phase that
     made a Linear request, and a total as the pass's last line (DRE-3639 —
@@ -20890,8 +20914,27 @@ def main(
         # must be red on this path as well (DRE-2676). `_degraded` is not read
         # here or below (DRE-4214): a step that handled its fault owes the
         # line above, not a red run.
+        #
+        # The activate route alone (DRE-10044) stays green when the ledger
+        # holds only card defects: every line below prints exactly as on a red
+        # run, plus one saying the sweep carries them. A write failure is this
+        # pass's own fault and still exits 1; every other `--promote-only`
+        # pass, the Reconcile workflow's included, still exits 1 on a defect.
+        #
+        # The closing line is printed twice in the source on purpose: the medic
+        # reads the `sys.exit` one off this function's AST
+        # (tests/test_medic_standing_defect.py), and the route's copy is held
+        # to it word for word by tests/test_activate_route_standing_defect.py.
         if _write_failures or _stale_defects:
             _print_recorded_failures()
+            if activate_route and not _write_failures:
+                print(
+                    f"reconcile: {len(_write_failures)} write failure(s), "
+                    f"{len(_stale_defects)} unfixed card defect(s) — see ERROR lines above",
+                    file=sys.stderr,
+                )
+                print(_activate_route_carried_line(len(_stale_defects)))
+                return
             sys.exit(
                 f"reconcile: {len(_write_failures)} write failure(s), "
                 f"{len(_stale_defects)} unfixed card defect(s) — see ERROR lines above"
@@ -21576,10 +21619,14 @@ def run(argv: list[str]) -> None:
             if scope.card is not None:
                 _run_card_done(scope)
                 return
+        # The activate route's marker (DRE-10044) is threaded only when it
+        # was passed, so every other caller's call is the one it always was.
+        route = {"activate_route": True} if ACTIVATE_ROUTE_FLAG in argv else {}
         main(
             promote_only="--promote-only" in argv,
             conflicts_only="--conflicts-only" in argv,
             close_only="--close-epics" in argv,
+            **route,
         )
     except linear_ops.LinearRateLimited as e:
         print(f"reconcile: {e}", file=sys.stderr)
