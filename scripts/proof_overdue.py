@@ -815,23 +815,30 @@ class DoorReads(LinearReads):
         yet asked go to Linear through `LinearReads.states`. Any other reason
         on the list, or a list longer than `STATES_ONE_BY_ONE_MAX` answered
         `not-found`, reads it all through `LinearReads.states` in one
-        request."""
+        request. Only those reads of the copy print a `read-fallback:` line:
+        a `not-found` that is asked again or read by name is asked with
+        `not_found_named=False`, so the client names none (DRE-9929)."""
         if not self._on() or not identifiers:
             return super().states(identifiers)
         got = {i: self._board_lanes[i] for i in identifiers if i in self._board_lanes}
         asked = [i for i in identifiers if i not in got]
         if not asked:
             return got
+        # A list of up to `STATES_ONE_BY_ONE_MAX` cards answered `not-found` is
+        # asked again card by card or read by name, never through the door's
+        # Linear copy, so the client names no fallback for it (DRE-9929). A
+        # longer one reads whole through that copy and keeps its line.
         try:
             read = self._asked("proof-overdue-states", bureau_read.cards, asked,
-                               relations=False)
+                               relations=False,
+                               not_found_named=len(asked) > STATES_ONE_BY_ONE_MAX)
         except bureau_read.ReadUnknown as error:
             reason = error.reason
         else:
             got.update(_lanes(read.nodes))
             return got
         # Read after the handler, as `_states_one_by_one` reads: a `not-found`
-        # is never a skip, and the client has named it already.
+        # is never a skip, and the client has named any other reason already.
         if reason != NOT_FOUND or len(asked) > STATES_ONE_BY_ONE_MAX:
             got.update(super().states(asked))
         elif len(asked) == 1:
@@ -845,7 +852,7 @@ class DoorReads(LinearReads):
         for at, identifier in enumerate(identifiers):
             try:
                 read = self._asked("proof-overdue-state", bureau_read.cards, [identifier],
-                                   relations=False)
+                                   relations=False, not_found_named=False)
             except bureau_read.ReadUnknown as error:
                 if error.reason != NOT_FOUND:
                     linear.extend(identifiers[at:])

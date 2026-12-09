@@ -111,7 +111,11 @@ moved onto them (asked in mode `on` only; `shadow` sends them nothing, as
 for the sweep's alert. Mode `off` never asks the door and mode `shadow` reads
 Linear by design, so neither prints it; a skip (below) is not a fallback; and
 `planning_order()`, `split_history()`, `groom_removals()` and `open_alerts()`
-have no Linear copy to fall back to, so they never print it.
+have no Linear copy to fall back to, so they never print it. A `cards()` read
+asked with `not_found_named=False` raises its 404's `not-found` without the
+line (DRE-9929): its caller asks that card again or reads it by name, never
+through the copy, so no fallback happened. It is still counted UNKNOWN, the
+door stays in use, and every other reason it raises is named.
 
 The client never names a skip, because a skip reads nothing. A reader that has
 no phase to skip and reads the Linear copy on a `linear-hold` anyway must name
@@ -510,6 +514,9 @@ class ReadUnknown(Exception):
         self.unavailable = unavailable
         self.trailing = trailing
         self._linear_held = linear_held
+        #: False when the read's caller does not read the Linear copy on
+        #: this answer, so `_falls_back` names no fallback for it (DRE-9929).
+        self.named = True
 
     @property
     def skip(self) -> bool:
@@ -933,7 +940,7 @@ def _falls_back(read: str):
             try:
                 return func(*args, **kwargs)
             except ReadUnknown as e:
-                if second or e.skip:
+                if second or e.skip or not e.named:
                     raise
                 if asks_again and e.reason == STALE and may_ask_again(waits=True):
                     answer = ask_again(read, STALE, e.trailing,
@@ -1519,8 +1526,15 @@ def check_cards_comments(value) -> None:
 
 @_falls_back("cards")
 def cards(ids, *, max_age: int, comments: int | str = 50, relations: bool = True,
-          relations_max_age: int | None = None) -> DoorRead:
+          relations_max_age: int | None = None, not_found_named: bool = True) -> DoorRead:
     """Exactly the cards named — every one of them, or ReadUnknown.
+
+    A 404 — the door does not hold a card named — is UNKNOWN `not-found`, and
+    the door stays in use. `not_found_named=False` is for a caller that never
+    reads the Linear copy on that answer (it asks again card by card, or reads
+    the card by name): the `not-found` is still raised and counted, but no
+    `read-fallback:` line is printed and nothing is added to `fallbacks()`
+    (DRE-9929). Every other reason is named as always.
 
     `comments="all"` asks for every stored comment, and then the WHOLE thread
     is the answer: a node whose `comments.pageInfo.hasNextPage` is true (the
@@ -1537,9 +1551,14 @@ def cards(ids, *, max_age: int, comments: int | str = 50, relations: bool = True
              "relations": "1" if relations else "0"}
     if relations:
         relations_max_age = relations_max_age or RELATIONS_MAX_AGE
-    envelope = _get("/cards", query, max_age=max_age,
-                    relations_max_age=relations_max_age if relations else None,
-                    not_found_ok=True, read="cards")
+    try:
+        envelope = _get("/cards", query, max_age=max_age,
+                        relations_max_age=relations_max_age if relations else None,
+                        not_found_ok=True, read="cards")
+    except ReadUnknown as error:
+        if error.reason == "not-found" and not not_found_named:
+            error.named = False
+        raise
     read = _accept(envelope, max_age=max_age, shape=_card_shape(relations),
                    relations=relations)
     got = [str(n.get("identifier") or "").upper() for n in read.nodes]
