@@ -693,6 +693,32 @@ class TestTheCompletedQuestionIsTheReasonsOwn:
         assert _question(note) == asked
         assert console_escalation.problems(note) == []
 
+    def test_etc_before_the_question_leaves_the_question_alone(self):
+        """`etc.` often ends a finished sentence, so it is not in the list: on
+        the classifier's shape (its refusal, prose, then the question) the
+        Question line carries the question alone, never the prose before it."""
+        reason = ("This card asks for a decision rather than for work: there is "
+                  "nothing to build until somebody chooses, so no amount of "
+                  "planning moves it. We weighed pricing, hosting, support, "
+                  "etc. Do you approve all five, or only some?")
+        asked = "Do you approve all five, or only some?"
+        assert planning_escalation.fallback_question(reason) == asked
+        note = planning_escalation.escalation_comment(CARD, reason)
+        assert _question(note) == asked
+        assert console_escalation.problems(note) == []
+
+    def test_a_first_sentence_ending_in_etc_still_asks_its_question(self):
+        """A first sentence ending in `etc.` is the Finding and ends there; the
+        question after it is the reason's own, not swallowed into the Finding
+        and replaced by the fixed fallback."""
+        reason = "We looked at pricing, hosting, etc. Should we go with A or B?"
+        asked = "Should we go with A or B?"
+        assert planning_escalation.fallback_question(reason) == asked
+        note = planning_escalation.escalation_comment(CARD, reason)
+        assert _question(note) == asked
+        assert _question(note) != FALLBACK
+        assert console_escalation.problems(note) == []
+
     def test_a_question_cut_by_an_unknown_abbreviation_falls_back(self):
         """A full stop the abbreviation list does not know still cuts; what is
         left starts mid-clause, so it is never asked — the fixed fallback is."""
