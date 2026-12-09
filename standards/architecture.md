@@ -127,11 +127,17 @@ why. These denies bind the role's own calls; what they do not reach — code tha
 already runs under another role — is stated in the linked record, with how it
 is held. Its source-control identity is an organization member, never an
 owner, with no administration, secrets, variables, members or environments
-permission. Those acts stay with the operator. A command in a risky class —
-read from the same classes file the console's Auto check reads — runs on the
-machine only with a signed, single-use, expiring Allow bound to that exact
-command; without one the machine itself refuses it, even when the console sends
-it. The decision is recorded in
+permission. Those acts stay with the operator. A command in a held risky class
+— a class read from the same classes file the console's Auto check reads
+(agent-bureau's `console/backend/desk-risk-classes.json`) whose entry does not
+say `"held": false` — runs on the machine only with a signed, single-use,
+expiring Allow bound to that exact command; without one the machine itself
+refuses it, even when the console sends it. A class whose entry says
+`"held": false` is still a risky class, and the machine runs a command in it
+with no Allow; which classes those are is read from that file, never listed
+here, and part 5 of the linked record says why. Not being held lifts only that
+Allow check: it widens none of the permissions the machine's source-control
+identity is denied above. The decision is recorded in
 [`adr-studio-host.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-studio-host.md).
 
 ## Settled stack decisions
