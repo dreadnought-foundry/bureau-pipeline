@@ -677,19 +677,25 @@ def fallback_question(shown: str) -> str:
     return asked[-1] if asked else SETTLE_QUESTION
 
 
-#: The full stops `_sentences` never ends a sentence at (DRE-10034): a reason
-#: is business prose, where these are ordinary, and on a cut after one the
-#: Question line read "team or the London team own it?". Initials count only
-#: as a run (`U.S.`), so "we chose plan A." still ends its sentence.
-_ABBREVIATION = re.compile(r"(?:e\.g|i\.e|etc|vs|cf|approx|(?:[a-z]\.)+[a-z])\.",
-                           re.I)
+#: The full stops `_sentences` never ends a sentence at (DRE-10034): `e.g.`,
+#: `i.e.`, `vs.`, `cf.` and runs of initials (`U.S.`) — the abbreviations that
+#: cannot end a sentence, and whose cut can leave a piece starting uppercase
+#: ("Beta, or both?") that the lowercase guard would ask. On a cut after one
+#: the Question line read "team or the London team own it?". `etc.` and
+#: `approx.` are left out: `etc.` often IS a sentence's last word, and joining
+#: there glued prose onto the question or swallowed it; mid-clause, the piece
+#: after either starts lowercase and the guard refuses it. Initials count only
+#: as a run, so "we chose plan A." still ends its sentence.
+_ABBREVIATION = re.compile(r"(?:e\.g|i\.e|vs|cf|(?:[a-z]\.)+[a-z])\.", re.I)
 
 
 def _sentences(flat: str) -> list[str]:
     """`flat` split into sentences at `console_escalation._SENTENCE_END`, with
-    a piece that ends in a known abbreviation (`e.g.`, `i.e.`, `U.S.` …) joined
-    back onto the one after it. A full stop the list does not know still cuts;
-    `fallback_question` then refuses the piece that starts mid-clause."""
+    a piece that ends in one of `_ABBREVIATION`'s (`e.g.`, `i.e.`, `U.S.` …)
+    joined back onto the one after it. A full stop the list does not know still
+    cuts; `fallback_question` then refuses the piece that starts mid-clause.
+    The Finding line is cut by `console_escalation._whole_first_sentence`,
+    which knows no abbreviations — a pre-existing gap this card leaves alone."""
     pieces: list[str] = []
     for piece in console_escalation._SENTENCE_END.split(flat):
         last = (pieces[-1].split() or [""])[-1] if pieces else ""
