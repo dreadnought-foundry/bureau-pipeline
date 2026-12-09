@@ -28,7 +28,13 @@ newest attempt (`epic_cap._approval_entry`), applied to every attempt:
     activate route's `▶️ Epic activated` (`epic_cap.ACTIVATED_NOTE`) follows a
     real approval and is never matched, which is why
     `epic_cap.start_on_record`, matching both, is not called here;
-  * an attempt the page cannot show whole is not counted: see below.
+  * an attempt the page cannot show whole is not counted: see below;
+  * an approval on an epic whose thread step 4 cannot read whole is not
+    counted, since neither the guard above nor the critics' records can be
+    read off it: the card read did not return the card
+    (`door_reads._CARDS_QUERY` does not ask for archived cards), or returned
+    its thread with `hasNextPage` still true. Each such epic is named on the
+    result's `Thread not read whole:` line with which of the two it was.
 
 ## The histories, and where they stop
 
@@ -122,10 +128,14 @@ answer and the histories its `history-unproved` answer, as `reconcile` does
     Mandates used: <initiative> — signed <time PT> | draft (committed)[; comment of <time PT> not used: <reason>] · …
     Admission cap: <cap>, decided <time PT> (chosen) · also shown at <caps>
     History cut short: <DRE-N from <time PT>, …> (rows marked † …) | none
+    Thread not read whole: <DRE-N (card not returned | thread not whole), …> — no approval counted for these | none
     | Epic | Approved (PT) | Initiative | Outcome at <cap> (chosen) | Condition at <cap> | … |
     Totals at <cap>: started <s> · queued <q> · left for the CEO <c>
     Limit alone at <cap>: room for <r> of <n> approvals · <b> of the <m> on 2026-11-01 to 2026-11-03
     Moved 0 cards; this comment is the replay's only write.
+
+An initiative whose mandate in use changed across the approvals carries
+each entry once, in the order first used, joined by ` / `.
 
 It is declared to `scripts/check_act_receipts.py` as `not-an-act` in
 `config/pipeline-acts.json`: a report nothing in the pipeline acts on, posted
@@ -458,6 +468,18 @@ def sweep_started(records: list[dict], at: datetime) -> bool:
     return False
 
 
+def thread_unread(card: dict | None) -> str | None:
+    """Why an epic's thread cannot be read whole, or None when it can: the
+    card read did not return it (an archived card, which
+    `door_reads._CARDS_QUERY` does not ask for), or it returned a thread
+    whose `hasNextPage` is still true."""
+    if card is None:
+        return "card not returned"
+    if ((card.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        return "thread not whole"
+    return None
+
+
 def read_pages(identifiers) -> dict[str, Page]:
     """Each epic's newest `HISTORY_FIRST` history entries' lane moves, in
     batches of `HISTORY_BATCH` — Linear's copy, on purpose. An identifier of
@@ -583,7 +605,7 @@ def caps_shown(chosen: int, candidates) -> list[int]:
     return list(dict.fromkeys([chosen, *candidates]))
 
 
-def body_of(*, cfg, fp, cap_doc, caps, rows, used, cut) -> str:
+def body_of(*, cfg, fp, cap_doc, caps, rows, used, cut, unread=()) -> str:
     w = cfg["window"]
     out = [f"{OPENER} window {w['from']} to {w['to']} PT · read {len(rows)} approvals · "
            f"fingerprint {fp}"]
@@ -596,6 +618,11 @@ def body_of(*, cfg, fp, cap_doc, caps, rows, used, cut) -> str:
                    "left out of the fleet at T)")
     else:
         out.append("History cut short: none")
+    if unread:
+        named = ", ".join(f"{ident} ({why})" for ident, why in unread)
+        out.append(f"Thread not read whole: {named} — no approval counted for these")
+    else:
+        out.append("Thread not read whole: none")
     out.append("")
     head = ["Epic", "Approved (PT)", "Initiative"]
     for k, cap in enumerate(caps):
@@ -610,9 +637,9 @@ def body_of(*, cfg, fp, cap_doc, caps, rows, used, cut) -> str:
         out.append("| " + " | ".join(cells) + " |")
     out.append("")
     for k, cap in enumerate(caps):
-        tally = [sum(1 for r in rows if r.decisions[k].answer == a) for a in OUTCOMES]
-        out.append(f"Totals at {cap}: started {tally[0]} · queued {tally[1]} · "
-                   f"left for the CEO {tally[2]}")
+        tally = {a: sum(1 for r in rows if r.decisions[k].answer == a) for a in OUTCOMES}
+        out.append(f"Totals at {cap}: started {tally[auto_start.START]} · "
+                   f"queued {tally[auto_start.QUEUE]} · left for the CEO {tally[auto_start.CEO]}")
     burst = [r for r in rows if _in_burst(r.at)]
     for k, cap in enumerate(caps):
         out.append(f"Limit alone at {cap}: room for {sum(1 for r in rows if r.room[k])} of "
@@ -689,12 +716,11 @@ def run(out: str, *, config_path: str | None = None) -> int:
         cut = cut_short_at(page, window, read_at)
         found, unprovable = approvals_on(page, window)
         if cut is not None:
+            # every entry found is a kept move, so none is before the cut;
+            # `cuts` is what keeps this epic out of an earlier T's fleet
             cuts[ident] = named[ident] = cut
         elif unprovable:
             named[ident] = _oldest_kept(page, read_at)
-        if cut is not None:
-            # nothing before the cut is guessed
-            found = [e for e in found if _at(e.get("createdAt")) >= cut]
         candidates += [(ident, e) for e in found]
 
     # 4. the approved epics' threads, and the sweep's own starts left out
@@ -702,10 +728,13 @@ def run(out: str, *, config_path: str | None = None) -> int:
     cards = {str(n.get("identifier") or "").upper(): n
              for n in (door_reads.linear_cards(asked, comments="all") if asked else [])}
     me = linear_ops.viewer_id()
+    unread = {ident: why for ident, why in ((i, thread_unread(cards.get(i))) for i in asked)
+              if why is not None}
     threads = {ident: auto_start.comment_records(
         ((cards.get(ident) or {}).get("comments") or {}).get("nodes") or [], me) for ident in asked}
     approvals = sorted(((ident, _at(e["createdAt"])) for ident, e in candidates
-                        if not sweep_started(threads[ident], _at(e["createdAt"]))),
+                        if ident not in unread
+                        and not sweep_started(threads[ident], _at(e["createdAt"]))),
                        key=lambda a: (a[1], a[0]))
 
     # 4b. the approved epics' children, descriptions included
@@ -772,7 +801,8 @@ def run(out: str, *, config_path: str | None = None) -> int:
                 entries.setdefault(name, []).append(entry)
     used = [" / ".join(entries[name]) for name in names if entries.get(name)]
     cut = sorted(named.items(), key=lambda p: (p[1], p[0]))
-    body = body_of(cfg=cfg, fp=fp, cap_doc=cap_doc, caps=caps, rows=rows, used=used, cut=cut)
+    body = body_of(cfg=cfg, fp=fp, cap_doc=cap_doc, caps=caps, rows=rows, used=used, cut=cut,
+                   unread=sorted(unread.items()))
     totals = "; ".join(
         f"at {cap}: started {sum(1 for r in rows if r.decisions[k].answer == auto_start.START)}"
         f" · queued {sum(1 for r in rows if r.decisions[k].answer == auto_start.QUEUE)}"
