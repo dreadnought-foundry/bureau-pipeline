@@ -3,7 +3,7 @@
 
 The CEO gets an emailed list of what the system decided for him.
 `config/decided-for-you.json` is the table that list is read from: one row per
-kind of decision, naming how a pipeline-authored comment is recognised as that
+kind of decision, naming how a pipeline-authored comment is recognized as that
 kind and the plain words the email shows. bureau-pipeline owns it because the
 pipeline writes the receipts it is read from; agent-bureau's morning briefing
 reads its copy of the table (DRE-9966), and later kinds are added to this same

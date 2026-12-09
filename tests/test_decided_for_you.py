@@ -2,7 +2,7 @@
 
 `config/decided-for-you.json` is the table the CEO's emailed "decided for you"
 list is read from: one row per kind of decision, naming how a pipeline-authored
-comment is recognised as that kind and the plain words the email shows.
+comment is recognized as that kind and the plain words the email shows.
 `scripts/decided_for_you.py` loads it and answers which kind a comment body is.
 agent-bureau's morning briefing reads its copy of the same table (DRE-9966).
 
