@@ -22,6 +22,15 @@ and writes its choices as JSON to a **second file beside the reason**:
 | One-off critic's own question (`One-off critic — decide`) | `$RUNNER_TEMP/plan-critic-one-off.md`, the critic's result file — its `QUESTION` line | the same result file — its `OPTION` lines |
 | The medic's question (`medic.yml`, `Ask a person about the diagnosis`) | `.bureau-pipeline/medic-question.json`, the diagnosis agent's question file — its `question` and `why` | `.bureau-pipeline/medic-question-choices.json`, written only for a real business choice |
 
+The epic route has a third file the planner may write beside its reason,
+`$RUNNER_TEMP/planner-waits-on.json`, and writes it with no choices file: when
+the only reason it cannot plan is open formal blockers, it names them there as
+`{"blockers": ["DRE-9626"]}` (DRE-10020). The escalation step checks it with
+`scripts/planner_waits_on.py check` and, when the ids are exactly the open
+`blockedBy` relations of an epic never planned, parks the epic in `Queued`
+under an `⏸️ epic-waits:` receipt carrying `(planner-named: …)` instead of
+escalating it. The roll-up route has no such file — a roll-up never waits.
+
 The medic's diagnosis agent writes its question file on every diagnosis and
 its choices file only when it judges the question a real business choice
 (DRE-8592). Its step reads both through `scripts/medic_next_step.py`, which
