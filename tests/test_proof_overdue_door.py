@@ -796,10 +796,10 @@ def test_a_list_with_one_card_the_door_does_not_hold_reads_only_that_card_from_l
     # The list once, then each of its six cards once.
     assert cards_asked(door) == [asked] + [[i] for i in asked]
     assert len(door.asked("/cards")) <= 7
-    # One fallback line for the list, one for the card's own request.
-    assert fallbacks == [{"read": "cards", "reason": "not-found"}] * 2
-    assert [(read, reason) for _, read, reason in bureau_read.fallbacks()] == [
-        ("cards", "not-found")] * 2
+    # The list's `not-found` is asked again card by card and the card's own
+    # is read by name: neither is a fallback, so neither is named (DRE-9929).
+    assert fallbacks == []
+    assert bureau_read.fallbacks() == []
     assert [(line["verdict"], line["reason"]) for line in lines
             if line["decision"] == "proof-overdue-states"] == [("UNKNOWN", "not-found")]
     one = [line for line in lines if line["decision"] == "proof-overdue-state"]
@@ -842,7 +842,8 @@ def test_a_list_of_one_card_the_door_does_not_hold_is_not_asked_again(
     assert linear_states.requests == []
     assert cards_asked(door) == [[ELSEWHERE]]
     assert "proof-overdue-state" not in [line["decision"] for line in lines]
-    assert len(fallbacks) == 1
+    # Read by name, so no fallback is named (DRE-9929).
+    assert fallbacks == [] and bureau_read.fallbacks() == []
 
 
 def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear(
@@ -867,7 +868,9 @@ def test_a_one_card_ask_the_door_stops_on_sends_that_card_and_the_rest_to_linear
     assert linear_states.requests == [["DRE-202", "DRE-203"]]
     # DRE-203 is never asked on its own once DRE-202's ask stops.
     assert cards_asked(door) == [asked, ["DRE-201"], [ELSEWHERE], ["DRE-202"]]
-    assert [f["reason"] for f in fallbacks] == ["not-found", "not-found", "missing-field"]
+    # Only the answer that sends cards to the door's copy is named: the two
+    # `not-found` answers are asked again or read by name (DRE-9929).
+    assert [f["reason"] for f in fallbacks] == ["missing-field"]
 
 
 def test_a_list_longer_than_the_cap_reads_the_whole_list_from_linear(
@@ -922,10 +925,14 @@ class CardsDoor:
     def __init__(self, held: dict):
         self.held = held
         self.asked: list[list] = []
+        #: Each ask's `not_found_named` (DRE-9929).
+        self.named: list[bool] = []
 
-    def __call__(self, ids, *, max_age, comments=50, relations=True, relations_max_age=None):
+    def __call__(self, ids, *, max_age, comments=50, relations=True, relations_max_age=None,
+                 not_found_named=True):
         ids = list(ids)
         self.asked.append(ids)
+        self.named.append(not_found_named)
         if any(i not in self.held for i in ids):
             raise bureau_read.ReadUnknown("not-found", "/cards: 404", status=404)
         return bureau_read.DoorRead(
@@ -995,6 +1002,8 @@ def test_another_repos_cards_the_door_answers_not_found_are_read_by_name(
     assert got == {**HERE, **THERE}
     # The list, then each card alone: the served card's lane is the door's.
     assert door.asked == [asked, ["DRE-8357"], ["DRE-8336"], ["DRE-8338"]]
+    # No ask here names its `not-found` as a fallback (DRE-9929).
+    assert door.named == [False] * 4
     assert named == [["DRE-8336", "DRE-8338"]]
     # One Linear request, naming the two cards and not the served one.
     assert linear.requests == [[8336, 8338]]
@@ -1006,6 +1015,80 @@ def test_another_repos_cards_the_door_answers_not_found_are_read_by_name(
         ("proof-overdue-state", "FRESH", "-"),
         ("proof-overdue-state", "UNKNOWN", "not-found"),
         ("proof-overdue-state", "UNKNOWN", "not-found")]
+
+
+def test_the_reading_through_the_door_on_localhost_prints_no_fallback_line(
+        monkeypatch, capsys):
+    """DRE-9929: the same reading driven through the real client against the
+    fake door on 127.0.0.1. The list comes back `not-found`, the card of this
+    repo is served on its own ask, and the two of another repo come back
+    `not-found` one by one. Those two are read by name through
+    `_linear_named_lanes`, so no answer here fell back to the door's Linear
+    copy, and the client names none: no `read-fallback:` line, and
+    `bureau_read.fallbacks()` empty."""
+    linear = NamedLinear({**HERE, **THERE})
+    monkeypatch.setattr(linear_ops, "gql", linear.gql)
+    monkeypatch.setattr(linear_ops, "gql_paged", linear.gql_paged)
+    copies = _copies(monkeypatch)
+    real = proof_overdue._linear_named_lanes
+    named: list = []
+    monkeypatch.setattr(proof_overdue, "_linear_named_lanes",
+                        lambda ids: named.append(list(ids)) or real(ids))
+    asked = ["DRE-8357", "DRE-8336", "DRE-8338"]
+    world = [fakes.card(i, lane, labels=(f"repo:{SLUG}",)) for i, lane in HERE.items()]
+    with door_at(monkeypatch, *world) as door:
+        capsys.readouterr()
+        got = proof_overdue.DoorReads().states(asked)
+        assert bureau_read.enabled()
+    printed = capsys.readouterr()
+    text = printed.out + printed.err
+    assert got == {**HERE, **THERE}
+    assert cards_asked(door) == [asked, ["DRE-8357"], ["DRE-8336"], ["DRE-8338"]]
+    assert named == [["DRE-8336", "DRE-8338"]]
+    assert linear.requests == [[8336, 8338]]
+    assert copies == []
+    assert [line for line in text.splitlines() if line.startswith("read-fallback:")] == []
+    assert bureau_read.fallbacks() == []
+    assert [(line["decision"], line["verdict"], line["reason"]) for line in door_lines(text)] == [
+        ("proof-overdue-states", "UNKNOWN", "not-found"),
+        ("proof-overdue-state", "FRESH", "-"),
+        ("proof-overdue-state", "UNKNOWN", "not-found"),
+        ("proof-overdue-state", "UNKNOWN", "not-found")]
+    # Each `not-found` is still counted UNKNOWN: three of them, one served.
+    assert "served 1 unknown 3 " in bureau_read.exit_line()
+
+
+def test_a_list_past_the_cap_answered_not_found_keeps_its_one_line(
+        monkeypatch, capsys, linear_states, named_lanes):
+    """A list longer than `STATES_ONE_BY_ONE_MAX` answered `not-found` reads
+    whole through `LinearReads.states`, the door's copy, so the client still
+    names it — once (DRE-9929)."""
+    held = {**HELD, "DRE-206": "Done"}
+    linear_states.lanes.update(held)
+    asked = list(held) + [ELSEWHERE]
+    assert len(asked) == proof_overdue.STATES_ONE_BY_ONE_MAX + 1
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, held, asked)
+    assert got == {**held, ELSEWHERE: "In Progress"}
+    assert linear_states.requests == [asked]
+    assert fallbacks == [{"read": "cards", "reason": "not-found"}]
+    assert [(read, reason) for _, read, reason in bureau_read.fallbacks()] == [
+        ("cards", "not-found")]
+
+
+@pytest.mark.parametrize("reason", ["stale", "missing-field"])
+def test_a_short_list_answered_any_other_reason_is_still_named(
+        monkeypatch, capsys, linear_states, named_lanes, reason):
+    """Only `not-found` goes unnamed on a list of up to
+    `STATES_ONE_BY_ONE_MAX` cards: a `stale` or `missing-field` answer reads
+    the list through the door's copy, and the client names it (DRE-9929)."""
+    asked = ["DRE-201", "DRE-202"]
+    got, door, lines, fallbacks = _states(monkeypatch, capsys, HELD, asked,
+                                          route=lambda door: door.unknown(reason))
+    assert got == {i: HELD[i] for i in asked}
+    assert linear_states.requests == [asked]
+    assert named_lanes.requests == []
+    assert fallbacks == [{"read": "cards", "reason": reason}]
+    assert [(read, why) for _, read, why in bureau_read.fallbacks()] == [("cards", reason)]
 
 
 def test_the_named_lanes_are_linears_own_read_batched_as_the_states_read_is(monkeypatch):

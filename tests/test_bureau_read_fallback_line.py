@@ -154,6 +154,55 @@ def test_a_served_read_prints_no_line(monkeypatch, capsys):
     assert bureau_read.fallbacks() == []
 
 
+# ── a not-found its caller reads by name (DRE-9929) ─────────────────────────
+
+
+def test_cards_not_found_named_false_raises_not_found_and_prints_no_line(monkeypatch,
+                                                                         capsys):
+    """A caller that reads a `not-found` card by name itself — not through the
+    door's Linear copy — asks `not_found_named=False`: the read is still
+    UNKNOWN `not-found`, still counted, the door stays in use, and the client
+    names no fallback, because none happened."""
+    with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
+        _point(monkeypatch, door, issuer)
+        caught = _unknown(lambda: bureau_read.cards(["DRE-404"], max_age=60,
+                                                     not_found_named=False))
+        assert caught.reason == "not-found" and caught.status == 404 and not caught.skip
+        assert bureau_read.enabled()
+        assert "unknown 1 " in bureau_read.exit_line()
+        # The door still serves the next read.
+        assert [n["identifier"] for n in bureau_read.cards(["DRE-1"], max_age=60).nodes] == [
+            "DRE-1"]
+    assert _lines(capsys.readouterr().err) == []
+    assert bureau_read.fallbacks() == []
+
+
+def test_cards_not_found_is_named_by_default(monkeypatch, capsys):
+    with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
+        _point(monkeypatch, door, issuer)
+        caught = _unknown(lambda: bureau_read.cards(["DRE-404"], max_age=60))
+        named = _unknown(lambda: bureau_read.cards(["DRE-404"], max_age=60,
+                                                    not_found_named=True))
+    assert caught.reason == named.reason == "not-found"
+    assert [(ln["read"], ln["reason"]) for ln in _lines(capsys.readouterr().err)] == [
+        ("cards", "not-found")] * 2
+    assert [(r, why) for _, r, why in bureau_read.fallbacks()] == [("cards", "not-found")] * 2
+
+
+@pytest.mark.parametrize("reason", ["missing-field", "stale"])
+def test_cards_not_found_named_false_still_names_every_other_reason(monkeypatch, capsys,
+                                                                    reason):
+    with FakeIssuer() as issuer, FakeDoor(WORLD) as door:
+        door.routes["/cards"] = door.unknown(reason)
+        _point(monkeypatch, door, issuer)
+        caught = _unknown(lambda: bureau_read.cards(["DRE-1"], max_age=60,
+                                                     not_found_named=False))
+    assert caught.reason == reason
+    assert [(ln["read"], ln["reason"]) for ln in _lines(capsys.readouterr().err)] == [
+        ("cards", reason)]
+    assert [(r, why) for _, r, why in bureau_read.fallbacks()] == [("cards", reason)]
+
+
 # ── a skip is not a fallback ────────────────────────────────────────────────
 
 
