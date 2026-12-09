@@ -240,7 +240,7 @@ def _classify():
 def _epic_wait_with(monkeypatch):
     seen: list[dict] = []
     monkeypatch.setattr(planning_route, "epic_wait",
-                        lambda card, history: seen.append(card) or "decided")
+                        lambda card, history, **_kw: seen.append(card) or "decided")
 
     def run():
         assert planning_route._read_epic_wait(linear_ops, EPIC) == "decided"
