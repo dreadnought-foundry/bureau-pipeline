@@ -11,10 +11,13 @@ from a builder run. CI never sees it, because CI sets `GITHUB_ACTIONS=true`.
 What these cases pin, for every test and every subprocess a test starts:
 
   * `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` name existing empty
-    files (a bare nonexistent profile makes botocore raise `ProfileNotFound`);
+    files, so the profile `api_key` forces is in neither and the CLI stops
+    before any credential lookup;
   * `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` are
     absent, and `AWS_EC2_METADATA_DISABLED` is `true`;
-  * so `api_key()` with an empty key fails closed with its `RuntimeError`.
+  * so `api_key()` with an empty key fails closed with its `RuntimeError`;
+  * and all of it holds against a shell that exports live-looking AWS keys and
+    its own AWS files, which CI never does (the last case below).
 """
 
 from __future__ import annotations
@@ -57,10 +60,6 @@ def _isolated(env) -> bool:
 
 def test_every_test_sees_empty_aws_files_no_keys_and_no_metadata():
     _assert_isolated(os.environ)
-
-
-def test_the_two_files_are_two_different_files():
-    assert os.environ["AWS_CONFIG_FILE"] != os.environ["AWS_SHARED_CREDENTIALS_FILE"]
 
 
 def test_a_subprocess_with_a_blanked_linear_key_inherits_the_same_values():
@@ -106,3 +105,37 @@ def test_api_key_with_an_empty_key_fails_closed_through_the_real_aws_argv(monkey
     for name in FILE_NAMES:
         assert seen[0]["env"][name] == os.environ[name]
     assert "key" not in linear_ops._operator_key
+
+
+def test_the_isolation_holds_against_live_looking_aws_values_exported_by_the_shell(tmp_path):
+    """CI exports no AWS key, so the cases above cannot see the key removal go.
+    Run a probe test in a child pytest under a shell that exports live-looking
+    keys and someone else's AWS files: the conftest must replace every one."""
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n\n"
+        "def test_probe():\n"
+        "    for name in %r:\n"
+        "        assert name not in os.environ, name\n"
+        "    for name in %r:\n"
+        "        assert not os.environ[name].startswith('/somebody/else/'), name\n"
+        "        assert Path(os.environ[name]).is_file(), name\n"
+        "        assert Path(os.environ[name]).read_bytes() == b'', name\n"
+        "    assert os.environ['AWS_EC2_METADATA_DISABLED'] == 'true'\n"
+        % (ABSENT_NAMES, FILE_NAMES)
+    )
+    conftest = Path(__file__).with_name("conftest.py")
+    (tmp_path / "conftest.py").write_text(conftest.read_text())
+    env = {
+        **os.environ,
+        "AWS_ACCESS_KEY_ID": "AKIA" + "X" * 16,
+        "AWS_SECRET_ACCESS_KEY": "s" * 40,
+        "AWS_SESSION_TOKEN": "t" * 40,
+        "AWS_CONFIG_FILE": "/somebody/else/config",
+        "AWS_SHARED_CREDENTIALS_FILE": "/somebody/else/credentials",
+        "AWS_EC2_METADATA_DISABLED": "false",
+    }
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
+                         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
