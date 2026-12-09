@@ -674,7 +674,10 @@ def test_a_childs_description_naming_a_kept_act_decides_at_condition_4(board, ca
     board.children["DRE-100"][0]["description"] = (
         "Set the deploy key.\n\n**Kept act:** github-secrets — the CEO sets it.")
     spy = spy_decide(monkeypatch)
+    kids = Calls(door_reads.children)
+    monkeypatch.setattr(door_reads, "children", kids)
     _, body, _ = run(board, capsys)
+    assert kids.calls == [(("DRE-100",), {"max_age": epic_cap.EPIC_MAX_AGE, "scope": "fleet"})]
     (inputs,), _ = spy.calls[0]
     assert [c.identifier for c in inputs.children] == ["DRE-101"]
     assert "github-secrets" in inputs.children[0].description
