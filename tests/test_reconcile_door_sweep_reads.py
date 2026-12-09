@@ -380,23 +380,29 @@ def test_busy_work_lane_threads_come_whole_from_one_door_read(monkeypatch, linea
         ("work-lanes", "FRESH"), ("busy-threads", "FRESH")]
 
 
-def test_a_thread_the_door_cannot_prove_whole_is_left_to_linear(monkeypatch, linear, capsys):
+def test_a_thread_the_door_cannot_prove_whole_is_read_by_name(monkeypatch, capsys):
+    """Since DRE-9917 the thread the door names `thread-incomplete` is read
+    whole from Linear by name, through `reconcile._busy_threads`, in the same
+    look-ahead, and cached for the pass: no later reader reads it through the
+    door's Linear copy, and no `read-fallback:` line is printed for it."""
+    linear = _wire(monkeypatch, Linear(_busy("DRE-1"), *WORLD))
     with door_at(monkeypatch, _busy("DRE-1"), _busy("DRE-2"), *WORLD) as door:
         door.incomplete_threads = {"DRE-1"}
         reconcile._door_work_cards()
     assert [r["query"]["ids"] for r in door.asked("/cards")] == ["DRE-1,DRE-2", "DRE-2"]
-    linear_ops.comment_bodies("DRE-2")
-    assert linear.reads == []
-    linear_ops.comment_bodies("DRE-1")
-    # One read of DRE-1's whole thread, through the read door's Linear copy
-    # (`door_reads.linear_cards`, DRE-9310): inside the pass, a first page of
-    # a hundred.
+    # One read of DRE-1's whole thread, the named read's own: a first page of
+    # a hundred, its identifier and its comments.
     assert [v for _, v in linear.reads] == [{"numbers": [1]}]
     assert [q for q, _ in linear.reads] == [" ".join((
-        door_reads._CARDS_QUERY % door_reads._card_selection(door_reads.PAGE, False)
+        door_reads._CARDS_QUERY % ("identifier " + door_reads._comments_gql(door_reads.PAGE))
     ).split())]
+    assert len(linear_ops.comment_bodies("DRE-1")) == 60
+    assert len(linear_ops.comment_bodies("DRE-2")) == 60
+    assert len(linear.reads) == 1
+    captured = capsys.readouterr()
+    assert bureau_read.FALLBACK_TAG not in captured.err
     assert [(x["decision"], x["verdict"], x["reason"])
-            for x in _lines(capsys.readouterr().out)] == [
+            for x in _lines(captured.out)] == [
         ("work-lanes", "FRESH", "-"), ("busy-threads", "UNKNOWN", "thread-incomplete"),
         ("busy-threads", "FRESH", "-")]
 

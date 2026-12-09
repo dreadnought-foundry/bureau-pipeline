@@ -408,6 +408,45 @@ def lane_history(ids, *, max_age=bureau_read.LANE_HISTORY_MAX_AGE, first=50, sco
     return linear_lane_history(wanted, first=first, lops=lops)
 
 
+def _client_read(read: str):
+    """The client's read `read` — the name its wrapper names it by — looked
+    up when asked, so a read `_or_kept` asks is always the module's own."""
+    return {"cards": bureau_read.cards, "lane-history": bureau_read.lane_history}[read]
+
+
+def _or_kept(read: str, kept: str, *args, **kwargs):
+    """`bureau_read`'s read `read` (`cards` or `lane-history`), asked with
+    `*args, **kwargs`, where the door's `kept` answer is read by name by the
+    caller, so it is no fallback (DRE-9917). It lives here, beside the other
+    door-first reads, because this module is the one reader that asks the
+    client's `lane_history` itself.
+
+    The client names every UNKNOWN that is not a skip in one `read-fallback:`
+    line, in the wrapper round each read (`bureau_read._falls_back`). The read
+    is asked here past that wrapper (`__wrapped__`), so a `kept` answer is
+    raised to the caller unnamed, and so is a skip, as the client raises it.
+    Every other UNKNOWN goes through that same wrapper, `read` its read,
+    exactly as if it had answered there: named once, and a `stale` answer to
+    a read the client asks again (`bureau_read.ASK_AGAIN_READS`) asked once
+    more first."""
+    ask = _client_read(read)
+    try:
+        return ask.__wrapped__(*args, **kwargs)
+    except bureau_read.ReadUnknown as e:
+        if e.skip or e.reason == kept:
+            raise
+        first = e
+    answered: list[bool] = []
+
+    def again(*a, **kw):
+        if not answered:
+            answered.append(True)
+            raise first  # the answer in hand, named by the client's wrapper
+        return ask.__wrapped__(*a, **kw)
+
+    return bureau_read._falls_back(read)(again)(*args, **kwargs)
+
+
 # ── the Linear copies ───────────────────────────────────────────────────────
 
 

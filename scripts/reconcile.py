@@ -2616,34 +2616,93 @@ def _door_busy_threads(cards: list[dict]) -> None:
     """Put the WHOLE thread of every card in `cards` whose comment window is
     partial in the pass cache from the door (DRE-8907), so a card past fifty
     comments costs no Linear thread read when a later phase asks for its
-    comments. `_door_epic_threads`' rules: one `/cards?comments=all` read;
-    `thread-incomplete` naming some leaves those to Linear and asks the door
-    once more for the rest, at most two door reads a pass; any other UNKNOWN
-    leaves every one to Linear, read as today when a reader asks. A
+    comments. `_door_epic_threads`' rules: one `/cards?comments=all` read,
+    and `thread-incomplete` naming some asks the door once more for the rest,
+    at most two door reads a pass. The threads it names are read whole from
+    Linear by name, through `_busy_threads`, and cached for the pass too
+    (DRE-9917): the console cannot mark every thread whole, by its own
+    design, and the readers in a pass need whole threads, so that answer is
+    no fallback and prints no `read-fallback:` line. A `thread-incomplete`
+    whose detail names none of the cards asked (`bureau_read.cards` always
+    names them, so only a detail that cannot be parsed) reads every busy
+    card's thread that way. Any other UNKNOWN
+    leaves every one to its reader, read as today when a reader asks. A
     `linear-hold` here skips nothing — the board read it completes already
     served — and the threads are Linear's, as they were; it is kept in
     `_thread_hold`, so `_door_epic_threads` skips its phase this pass with no
     second `/cards` request on the held key."""
     ask = sorted({c["identifier"] for c in cards
                   if c.get("identifier") and linear_ops.window_is_partial(c.get("comments"))})
-    for attempt in (1, 2):
+    for _attempt in (1, 2):
         if not ask or not bureau_read.enabled():
             return
         try:
-            read = _door_asked("busy-threads", bureau_read.cards, ask,
-                               comments="all", relations=False)
+            read = _door_asked("busy-threads", door_reads._or_kept, "cards",
+                               THREAD_INCOMPLETE, ask, comments="all", relations=False)
         except bureau_read.ReadUnknown as e:
             if e.skip:
                 _thread_hold.append(e.reason)
                 return
-            named = set(_IDENTIFIER.findall(e.detail)) & set(ask)
-            if e.reason != "thread-incomplete" or not named or attempt == 2:
+            if e.reason != THREAD_INCOMPLETE:
                 return
+            named = sorted(set(_IDENTIFIER.findall(e.detail)) & set(ask)) or ask
+            try:
+                _busy_threads(named)
+            except Exception as exc:  # noqa: BLE001 — a look-ahead: its readers read them
+                print(f"busy-threads: could not read {', '.join(named)} from Linear "
+                      f"({exc or type(exc).__name__}) — left to their readers",
+                      file=sys.stderr)
             ask = [ident for ident in ask if ident not in named]
             continue
         for node in read.nodes:
             linear_ops.remember_comments(node.get("identifier"), node.get("comments"))
         return
+
+
+def _busy_threads(identifiers: list[str]) -> None:
+    """The whole threads of the busy cards the door answered
+    `thread-incomplete` for, read from Linear by name (DRE-9917) and put in
+    the pass's comment cache (`linear_ops.remember_comments`), so no later
+    reader in the pass reads them through a copy.
+
+    One request per `door_reads.CARDS_PER_REQUEST` cards, a first page of
+    `door_reads.PAGE` comments each — at most the `backlog_children`
+    yardstick's weight (`door_reads.KNOWN_ANSWERED_WEIGHT`) — and each thread
+    past its first page read toward the oldest to the end. A thread Linear
+    claims another page of with no cursor, or one it has already given, is
+    not whole, and `remember_comments` does not cache it: its reader reads it
+    as it always did. The read is a `kept` row on
+    `config/linear-direct-reads.json` until the console marks these threads
+    whole."""
+    numbers = door_reads._numbers(door_reads._identifiers(identifiers))
+    if not numbers:
+        return
+    query = door_reads._CARDS_QUERY % ("identifier\n             "
+                                       + door_reads._comments_gql(door_reads.PAGE))
+    asked = list(numbers.values())
+    for start in range(0, len(asked), door_reads.CARDS_PER_REQUEST):
+        data = linear_ops.gql(query, {"numbers": asked[start:start + door_reads.CARDS_PER_REQUEST]})
+        for node in ((data or {}).get("issues") or {}).get("nodes") or []:
+            ident = node.get("identifier")
+            conn = node.get("comments") or {}
+            comments = list(conn.get("nodes") or [])  # newest → oldest, as Linear orders
+            info = conn.get("pageInfo") or {}
+            seen: set[str] = set()
+            while info.get("hasNextPage"):
+                after = info.get("endCursor")
+                if not after or after in seen:
+                    print(f"busy-threads: {ident} claims another page with cursor {after!r} — "
+                          f"stopping at {len(comments)} comment(s)", file=sys.stderr)
+                    break
+                seen.add(after)
+                older = linear_ops.gql(linear_ops._OLDER_PAGE_QUERY, {"id": ident, "after": after})
+                conn = ((older or {}).get("issue") or {}).get("comments") or {}
+                comments.extend(conn.get("nodes") or [])
+                info = conn.get("pageInfo") or {}
+            linear_ops.remember_comments(ident, {
+                "pageInfo": {"hasNextPage": bool(info.get("hasNextPage")),
+                             "endCursor": info.get("endCursor")},
+                "nodes": comments})
 
 
 def _linear_lanes() -> list[dict]:
@@ -5446,13 +5505,24 @@ def card_parked_for_human(identifier: str) -> bool:
     state, labels and fifty-comment window, at most `parked-check` old. An
     UNKNOWN, and `off` and `shadow`, read the door's Linear copy
     (`door_reads.linear_cards`, DRE-9308), and a Linear failure is still
-    parked."""
-    issue = _door_card("parked-check", identifier, comments=linear_ops.COMMENT_WINDOW)
+    parked.
+
+    On a `pull_request` run in mode `on` — the conflict sweep, which runs on
+    the merged pull request's own event — the door serves only the card the
+    head branch names (`bureau_read.own_card`), so every other card is read
+    by name through `_pull_request_card` and the door is not asked for it
+    (DRE-9917). The head branch's own card is still the door's."""
+    by_name = _pull_request_run_other_card(identifier)
+    issue = (None if by_name else
+             _door_card("parked-check", identifier, comments=linear_ops.COMMENT_WINDOW))
     if issue is None:
         try:
-            # The copy's window is the same fifty newest comments.
-            found = door_reads.linear_cards([identifier], lops=linear_ops)
-            issue = found[0] if found else {}
+            if by_name:
+                issue = _pull_request_card(identifier) or {}
+            else:
+                # The copy's window is the same fifty newest comments.
+                found = door_reads.linear_cards([identifier], lops=linear_ops)
+                issue = found[0] if found else {}
         except Exception as e:  # noqa: BLE001 — any Linear/transport error -> fail safe
             print(f"park-gate: could not read {identifier}: {e} — skipping dispatch")
             return True
@@ -5463,6 +5533,40 @@ def card_parked_for_human(identifier: str) -> bool:
         card_comment_bodies(issue),
         "fix-dispatch",
     )
+
+
+def _pull_request_run_other_card(identifier: str) -> bool:
+    """Is this a `pull_request` run in mode `on`, and `identifier` a card
+    other than the one its head branch names (DRE-9917)? The door serves
+    such a run only that one card, and refuses every other before a token is
+    minted, so a read of another card is never asked of it."""
+    if os.environ.get(bureau_read.EVENT_ENV, "") != bureau_read.PULL_REQUEST_EVENT:
+        return False
+    if bureau_read.mode() != "on":
+        return False
+    return str(identifier or "").strip().upper() != bureau_read.own_card()
+
+
+def _pull_request_card(identifier: str) -> dict | None:
+    """A conflicted pull request's card on a `pull_request` run, read from
+    Linear by name (DRE-9917): its state, labels and fifty newest comments,
+    in the node shape the door's `/cards` serves, or None when Linear
+    returns no card for it.
+
+    `reconcile.py --conflicts-only` runs in `linear-sync.yml`'s
+    `conflict-sweep` job on the merged pull request's own `pull_request`
+    event, and has to stay on it; on that event the door serves only the
+    card the head branch names, so every other conflicted pull request's
+    card is read here. The read is a `kept` row on
+    `config/linear-direct-reads.json`."""
+    numbers = door_reads._numbers(door_reads._identifiers([identifier]))
+    if not numbers:
+        return None
+    query = door_reads._CARDS_QUERY % door_reads._card_selection(linear_ops.COMMENT_WINDOW,
+                                                                 False)
+    data = linear_ops.gql(query, {"numbers": list(numbers.values())})
+    nodes = ((data or {}).get("issues") or {}).get("nodes") or []
+    return nodes[0] if nodes else None
 
 
 def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
@@ -7629,9 +7733,11 @@ def card_state(identifier: str) -> str:
 #: Since DRE-9554 nothing sends it: `_read_epic_records` builds each record in
 #: exactly this shape from three door reads — the epic's own fields through
 #: `door_reads.cards`, its children through `door_reads.children`, its lane
-#: moves through `door_reads.lane_history` — each falling back to Linear only
-#: through its `door_reads.linear_*` copy, named. The door serves every child,
-#: so the record's children are all of them, never the first 250.
+#: moves through `_epic_lane_history` — each falling back to Linear only
+#: through its `door_reads.linear_*` copy, named. The one exception is lane
+#: moves the door answers `history-unproved`: those are read by name, through
+#: `_epic_lane_moves` (DRE-9917). The door serves every child, so the
+#: record's children are all of them, never the first 250.
 #:
 #: The first comment page is the growth report's (DRE-3644): a first page that
 #: is also the last answers the count with no request at all — every epic
@@ -7726,9 +7832,11 @@ def _read_epic_records(identifiers: list[str]) -> None:
     Three reads through the door (DRE-9554), each falling back to Linear only
     through its `door_reads.linear_*` copy, which names the read: the epics'
     own fields (`door_reads.cards`, `EPIC_RECORD_PAGE` epics a read), their
-    lane moves (`door_reads.lane_history`, one read for up to fifty), and each
+    lane moves (`_epic_lane_history`, one read for up to fifty), and each
     epic's children (`door_reads.children`). `_epic_record` puts the three
-    together in `EPIC_RECORD_GQL`'s shape.
+    together in `EPIC_RECORD_GQL`'s shape. Lane moves the door answers
+    `history-unproved` are read by name instead, through `_epic_lane_moves`
+    (DRE-9917).
 
     The fallback is the point of the guard: a Linear hiccup on the batch would
     otherwise take EVERY epic's record out at once, which is a fail-safe gate
@@ -7766,11 +7874,8 @@ def _read_epic_records(identifiers: list[str]) -> None:
         found = [ident for ident in askable if ident in answered]
         moves: dict[str, dict] = {}
         for start in range(0, len(found), bureau_read.LANE_HISTORY_IDS_MAX):
-            for node in _epic_record_read(
-                    door_reads.lane_history,
-                    found[start:start + bureau_read.LANE_HISTORY_IDS_MAX],
-                    max_age=EPIC_RECORD_MAX_AGE, first=EPIC_RECORD_HISTORY,
-                    scope="repo", lops=linear_ops):
+            for node in _epic_lane_history(
+                    found[start:start + bureau_read.LANE_HISTORY_IDS_MAX]):
                 moves[str(node.get("identifier") or "").upper()] = node
     except linear_ops.LinearRateLimited as e:
         _epic_records_refused(askable, e)
@@ -7826,6 +7931,95 @@ def _epic_record_read(ask, *args, **kwargs):
         raise BoardHeld(e.reason) from e
 
 
+#: The door's answers the sweep reads by name, never through a copy
+#: (DRE-9917). Each is the door saying, by its own design, that its store
+#: does not hold what the read asks for: lane history it has never proved
+#: whole, and a thread it has not marked whole. Each read has its own
+#: function and its own `kept` row on `config/linear-direct-reads.json`.
+HISTORY_UNPROVED = "history-unproved"
+THREAD_INCOMPLETE = "thread-incomplete"
+
+
+def _epic_lane_history(identifiers: list[str]) -> list[dict]:
+    """The epic record's lane moves for `identifiers`, one node per epic in
+    the order asked (`bureau_read.LANE_HISTORY_FIELDS`), through the door
+    (DRE-9554), else its Linear copy, named — `door_reads.lane_history`'s
+    rules, with one exception (DRE-9917).
+
+    In mode `on`, lane history the door answers `history-unproved` is read
+    by name, through `_epic_lane_moves`, and is no fallback: the console's
+    store has never proved those epics' history whole, and it proves a
+    card's history all at once or not at all, so a smaller `first` would not
+    help. The door answers a request whole or not at all and names no epic,
+    so the epics of that one request are read by name together; every epic
+    the door does answer is read through the door. A `linear-hold` skips the
+    phase (`BoardHeld`), and Linear is not asked."""
+    if _door_hold:
+        raise BoardHeld(_door_hold[0])
+    if not (door_reads._door_on() and bureau_read.enabled()):
+        return _epic_record_read(door_reads.lane_history, identifiers,
+                                 max_age=EPIC_RECORD_MAX_AGE, first=EPIC_RECORD_HISTORY,
+                                 scope="repo", lops=linear_ops)
+    wanted = door_reads._history_args(identifiers, EPIC_RECORD_HISTORY)
+    try:
+        return door_reads._or_kept("lane-history", HISTORY_UNPROVED,
+                                   wanted, max_age=EPIC_RECORD_MAX_AGE,
+                                   first=EPIC_RECORD_HISTORY, scope="repo").nodes
+    except bureau_read.ReadUnknown as e:
+        if e.skip:
+            _door_hold.append(e.reason)
+            raise BoardHeld(e.reason) from e
+        if e.reason == HISTORY_UNPROVED:
+            return _epic_lane_moves(wanted)
+        # Any other UNKNOWN: named by the client, and the copy is read below.
+    except Exception as e:  # noqa: BLE001 — any door error reads the copy, named
+        print(f"read-door: lane-history unreadable ({type(e).__name__}: {e}) — "
+              "read from Linear", file=sys.stderr)
+        bureau_read.note_fallback("lane-history", "unavailable")
+    return door_reads.linear_lane_history(wanted, first=EPIC_RECORD_HISTORY, lops=linear_ops)
+
+
+def _epic_lane_moves(identifiers: list[str]) -> list[dict]:
+    """The lane moves of the epics the door answered `history-unproved`,
+    read from Linear by name (DRE-9917): one node per epic, in the order
+    asked, in the door's shape (`bureau_read.LANE_HISTORY_FIELDS`) — the
+    entries of its newest `EPIC_RECORD_HISTORY` history entries that move a
+    lane, newest first, and `hasNextPage` Linear's page's.
+
+    Its own request, in batches sized off `EPIC_RECORD_HISTORY`, so one
+    request weighs no more than the `backlog_children` yardstick
+    (`door_reads.KNOWN_ANSWERED_WEIGHT`). An epic Linear does not return
+    raises `LinearError`: the answer is one node per epic asked, never a
+    shorter list, and `_read_epic_records` reads that as it reads any failed
+    batch. The read is a `kept` row on `config/linear-direct-reads.json`
+    until the console proves a card's lane history whole."""
+    wanted = door_reads._identifiers(identifiers)
+    numbers = door_reads._numbers(wanted)
+    batch = door_reads._history_batch(EPIC_RECORD_HISTORY)
+    query = door_reads._HISTORY_QUERY % (batch, EPIC_RECORD_HISTORY)
+    asked = list(numbers.values())
+    found: dict[str, dict] = {}
+    for start in range(0, len(asked), batch):
+        data = linear_ops.gql(query, {"numbers": asked[start:start + batch]})
+        for node in ((data or {}).get("issues") or {}).get("nodes") or []:
+            found[str(node.get("identifier") or "").upper()] = node
+    out: list[dict] = []
+    for ident in wanted:
+        issue = found.get(ident)
+        if not isinstance(issue, dict):
+            raise linear_ops.LinearError(f"{ident}: Linear returned no card — "
+                                         "its lane history cannot be read")
+        history = issue.get("history") or {}
+        out.append({"identifier": ident, "history": {
+            "pageInfo": {"hasNextPage": bool((history.get("pageInfo") or {})
+                                             .get("hasNextPage")), "endCursor": None},
+            "nodes": [{"createdAt": entry.get("createdAt"),
+                       "fromState": entry.get("fromState"),
+                       "toState": entry.get("toState")}
+                      for entry in history.get("nodes") or [] if entry.get("toState")]}})
+    return out
+
+
 def _epic_records_refused(identifiers: list[str], e: Exception) -> None:
     """A spent quota: every epic is a gap, and none is retried one at a time."""
     # Not a hiccup — the bucket is dry. Retrying per epic cannot answer and
@@ -7873,9 +8067,7 @@ def _read_one_epic_record(identifier: str) -> None:
         if not found:
             _epic_record_gaps[identifier] = "Linear returned no issue for it"
             return
-        (moves,) = _epic_record_read(door_reads.lane_history, [identifier],
-                                     max_age=EPIC_RECORD_MAX_AGE, first=EPIC_RECORD_HISTORY,
-                                     scope="repo", lops=linear_ops)
+        (moves,) = _epic_lane_history([identifier])
         children = _epic_record_read(door_reads.children, identifier,
                                      max_age=EPIC_RECORD_MAX_AGE, scope="repo",
                                      include_archived=False, lops=linear_ops)

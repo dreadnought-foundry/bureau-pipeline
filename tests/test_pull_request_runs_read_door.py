@@ -280,8 +280,12 @@ def _conflict_sweep(monkeypatch) -> list:
     return dispatched
 
 
-def test_the_conflict_sweep_names_its_linear_read_and_reads_linear_as_today(
+def test_the_conflict_sweep_reads_another_card_by_name_and_reads_linear_as_today(
         pr_run, monkeypatch, capsys):
+    """Since DRE-9917 another pull request's card is read by name, through
+    `reconcile._pull_request_card` — a `kept` row on the read ledger, never a
+    fallback — so the run prints no `read-fallback:` line for it, and sends
+    Linear exactly the read it sent with the door off."""
     baseline_dispatch = _conflict_sweep(monkeypatch)
     baseline = pr_run.queries()
     assert baseline, "the sweep reads the conflicted card's park state from Linear"
@@ -292,16 +296,18 @@ def test_the_conflict_sweep_names_its_linear_read_and_reads_linear_as_today(
 
     with FakeIssuer() as issuer, FakeDoor({**WORLD, "DRE-8": card("DRE-8", "In Review")}) as door:
         _open_door(monkeypatch, door, issuer, LINEAR_SYNC_MAX_AGE)
+        named = []
+        real = reconcile._pull_request_card
+        monkeypatch.setattr(reconcile, "_pull_request_card",
+                            lambda ident: named.append(ident) or real(ident))
         dispatched = _conflict_sweep(monkeypatch)
         # The door serves this run its own card only; another card is never
         # asked for, so no token is spent on a refusal.
         assert door.requests == []
     err = capsys.readouterr().err
     fallbacks = [ln for ln in err.splitlines() if ln.startswith(bureau_read.FALLBACK_TAG)]
-    assert fallbacks, err
-    assert fallbacks[0] == (f'{bureau_read.FALLBACK_TAG} reader="Linear Sync / conflict-sweep / '
-                            f'{os.path.basename(sys.argv[0])}" read=cards reason=pull-request')
-    assert all(ln.endswith("reason=pull-request") for ln in fallbacks)
+    assert fallbacks == [], err
+    assert named == ["DRE-8"]
     # …and reads Linear exactly as it did with the door off.
     assert pr_run.queries() == baseline
     assert dispatched == baseline_dispatch and dispatched
