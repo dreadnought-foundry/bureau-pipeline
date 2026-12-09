@@ -7,7 +7,7 @@ fits the 14 builds plus one slot. `config/epic-cap.json` is the single copy of
 that number, and this module is the single counting rule on the pipeline side.
 The operator console reads the same file over the GitHub contents API.
 
-Three things live here and nowhere else:
+Four things live here and nowhere else:
 
   * **the counting rule** — an epic counts iff it is In Progress and it has
     at least one BUILDABLE child: open (not Done, Canceled or Duplicate), not
@@ -37,6 +37,19 @@ Three things live here and nowhere else:
     rules, each named on stderr when it answers. The sweep asks the same four
     for an approved epic a blocker epic has released with no decision on
     record (DRE-6618, `reconcile.ask_cap_for_released_epic`).
+  * **the split by initiative** (DRE-9949) — `split(cap, mandates,
+    in_motion_by_initiative)` and `room_for(initiative_name, split)`, pure
+    functions over the live mandates `scripts/mandate.py` reads. Only a dated
+    initiative (`ends` a date) holds slots: it holds its `epics`. A standing
+    one holds none and borrows a free slot, one no epic is in and no dated
+    initiative holds unused. A dated initiative has room while its own epics
+    in motion are under its `epics` and the fleet is under the cap; a
+    standing one while its own are under its `epics` and the fleet plus the
+    dated initiatives' unused held slots is under the cap. Epics under no
+    initiative, or under one with no live mandate, count toward the fleet and
+    hold nothing. The fleet never passes the cap whatever the mandates add up
+    to. The cap and the counting rule above do not change, and nothing calls
+    the split yet: the start decision and the sweep still read the cap alone.
 
 The waiting line is every `Green Light` epic carrying `epic-queued`. The label
 alone is not the line: an epic that left Green Light any other way has left
@@ -65,6 +78,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -354,6 +368,72 @@ def in_motion(epics, *, count_rollup_parents: bool | None = None) -> list:
     """The In Progress epics that count against the cap."""
     flag = _rollup_flag(count_rollup_parents)
     return [e for e in epics if counts_against_cap(e, count_rollup_parents=flag)]
+
+
+# --------------------------------------------------------------------------- #
+# the split by initiative (DRE-9949)                                           #
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class Split:
+    """The cap's slots split by initiative. `held` and `unused` are keyed by
+    each DATED initiative's name; `borrowable` is the free slots a standing
+    initiative may borrow; `in_motion` is the fleet's total. The fields after
+    those four are what `room_for` reads to answer one initiative."""
+    held: dict
+    unused: dict
+    borrowable: int
+    in_motion: int
+    cap: int = 0
+    epics: dict = field(default_factory=dict)  # every live mandate's `epics`
+    standing: frozenset = frozenset()          # the standing initiatives' names
+    own: dict = field(default_factory=dict)    # epics in motion per mandated name
+
+
+def split(cap: int, mandates: dict, in_motion_by_initiative: dict) -> Split:
+    """Split `cap` by the live `mandates` (`{name: mandate.Mandate}`) over
+    the epics in motion grouped by initiative (`{name or None: [ids]}`).
+
+    A dated mandate holds `epics` slots, and the ones its own epics in motion
+    do not fill are held unused. A standing mandate holds none. An epic under
+    `None`, or under a name `mandates` does not hold, counts toward the fleet
+    and holds nothing. Pure: no read, no write."""
+    by_name = in_motion_by_initiative or {}
+    total = sum(len(ids or ()) for ids in by_name.values())
+    own = {name: len(by_name.get(name) or ()) for name in mandates}
+    standing = frozenset(name for name, m in mandates.items() if m.standing)
+    held = {name: m.epics for name, m in mandates.items() if name not in standing}
+    unused = {name: max(0, held[name] - own[name]) for name in held}
+    borrowable = max(0, cap - total - sum(unused.values()))
+    return Split(held=held, unused=unused, borrowable=borrowable,
+                 in_motion=total, cap=cap,
+                 epics={name: m.epics for name, m in mandates.items()},
+                 standing=standing, own=own)
+
+
+def room_for(initiative_name: str | None, split: Split) -> tuple[bool, str]:
+    """Whether `initiative_name` may start one more epic, and why, in numbers.
+
+    Its own epics in motion must be under its `epics`. Then a dated
+    initiative needs the fleet under the cap; a standing one needs the fleet
+    plus the dated initiatives' unused held slots under the cap — a free slot
+    nobody holds. So the fleet never passes the cap, whatever the mandates
+    add up to."""
+    if initiative_name is None or initiative_name not in split.epics:
+        return False, f"{initiative_name or 'no initiative'} has no live mandate"
+    own, epics = split.own.get(initiative_name, 0), split.epics[initiative_name]
+    mine = f"{own} of {epics} {initiative_name} epics in motion"
+    if own >= epics:
+        return False, mine
+    if initiative_name in split.standing:
+        held_unused = sum(split.unused.values())
+        fleet = (f"{split.in_motion} in motion + {held_unused} held unused "
+                 f"of {split.cap}")
+        ok = split.in_motion + held_unused < split.cap
+    else:
+        fleet = f"{split.in_motion} in motion of {split.cap}"
+        ok = split.in_motion < split.cap
+    return (True, f"{mine}; {fleet}") if ok else (False, fleet)
 
 
 # --------------------------------------------------------------------------- #
