@@ -1,0 +1,299 @@
+"""The decisions the pipeline already makes for the CEO, declared once (DRE-9963).
+
+`config/decided-for-you.json` is the table the CEO's emailed "decided for you"
+list is read from: one row per kind of decision, naming how a pipeline-authored
+comment is recognised as that kind and the plain words the email shows.
+`scripts/decided_for_you.py` loads it and answers which kind a comment body is.
+agent-bureau's morning briefing reads its copy of the same table (DRE-9966).
+
+What this file proves:
+
+* the four writers' REAL output for a sample card is each read as its kind —
+  the planner's one-off stamp, the PARKED routing verdict, the mid-epic
+  addition verdict and the Alarm Repair's `repaired` receipt;
+* their near neighbours are not: a hand stamp, an epic stamp, a FLEET verdict,
+  a mid-epic amendment and the other three Alarm Repair receipts;
+* every opener and requires string in the table is a line prefix of what its
+  writer prints NOW. Nothing here restates those strings: each is derived
+  from the writer's own output, so a writer that changes its words turns this
+  file red instead of silently emptying the CEO's list;
+* the matching rule — line-prefix, first non-blank line, never mid-line;
+* the table and the module name no person: no email address, no UUID, and the
+  module does not import `green_light_reply`.
+
+Run: cd bureau-pipeline && python3 -m pytest tests/test_decided_for_you.py -v
+"""
+from __future__ import annotations
+
+import ast
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import alarm_repair  # noqa: E402
+import decided_for_you  # noqa: E402
+import mid_epic  # noqa: E402
+import planning_shape  # noqa: E402
+import routing_verdict  # noqa: E402
+
+CONFIG = ROOT / "config" / "decided-for-you.json"
+MODULE = ROOT / "scripts" / "decided_for_you.py"
+MODEL = "claude-opus-5-5"
+EPIC = "DRE-1234"
+
+
+# --------------------------------------------------------------------------- #
+# the writers' real output, for a sample card                                  #
+# --------------------------------------------------------------------------- #
+
+
+def _one_off() -> str:
+    return planning_shape.shape_comment(
+        "one-off", "One file and one test; nothing to plan.",
+        by=planning_shape.BY_PLANNER, model=MODEL)
+
+
+def _parked() -> str:
+    return routing_verdict.verdict_comment(
+        "PARKED", "Well-formed, but the CEO decided not to build it this quarter.")
+
+
+def _addition() -> str:
+    return mid_epic.verdict_comment(
+        mid_epic.ADDITION, "a second call site of the same helper", EPIC)
+
+
+def _repaired() -> str:
+    return alarm_repair.finished_line(
+        alarm_repair.REPAIRED, "red-main", "2026-12-09T08:00:00-08:00", "rerun")
+
+
+#: Each kind's writer, by kind id — the outputs the table is held to.
+WRITERS = {
+    "one-off": _one_off,
+    "parked": _parked,
+    "mid-epic-addition": _addition,
+    "alarm-repaired": _repaired,
+}
+
+
+def _lines(body: str) -> list[str]:
+    return [line.strip() for line in body.splitlines()]
+
+
+def _first_line(body: str) -> str:
+    return next(line for line in _lines(body) if line)
+
+
+def _table_problems(outputs: dict[str, str]) -> list[str]:
+    """Every way the table has drifted from what its writers print."""
+    problems = []
+    for kind in decided_for_you.kinds():
+        body = outputs[kind["id"]]
+        if not _first_line(body).startswith(kind["opener"]):
+            problems.append(f"{kind['id']}: opener {kind['opener']!r} does not "
+                            f"start the writer's first line {_first_line(body)!r}")
+        for needed in kind["requires"]:
+            if not any(line.startswith(needed) for line in _lines(body)):
+                problems.append(f"{kind['id']}: requires {needed!r} starts no "
+                                "line of the writer's output")
+    return problems
+
+
+# --------------------------------------------------------------------------- #
+# the table                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+class TestTable:
+    def test_the_file_is_the_contract_shape(self):
+        doc = json.loads(CONFIG.read_text(encoding="utf-8"))
+        assert doc["schema"] == "decided-for-you/1"
+        assert set(doc) == {"schema", "kinds"}
+        for kind in doc["kinds"]:
+            assert set(kind) == {"id", "opener", "requires", "words"}
+            assert isinstance(kind["requires"], list)
+            assert kind["opener"].strip() and kind["words"].strip()
+
+    def test_the_four_kinds_today_in_order(self):
+        assert [k["id"] for k in decided_for_you.kinds()] == [
+            "one-off", "parked", "mid-epic-addition", "alarm-repaired"]
+
+    def test_kinds_reads_the_file(self):
+        doc = json.loads(CONFIG.read_text(encoding="utf-8"))
+        assert decided_for_you.kinds() == doc["kinds"]
+
+    def test_only_one_off_requires_anything(self):
+        requires = {k["id"]: k["requires"] for k in decided_for_you.kinds()}
+        assert requires["parked"] == []
+        assert requires["mid-epic-addition"] == []
+        assert requires["alarm-repaired"] == []
+        assert len(requires["one-off"]) == 1
+
+    def test_kinds_hands_out_a_copy(self):
+        decided_for_you.kinds()[0]["opener"] = "mutated"
+        decided_for_you.kinds()[0]["requires"].append("mutated")
+        assert decided_for_you.kinds()[0]["opener"] != "mutated"
+        assert "mutated" not in decided_for_you.kinds()[0]["requires"]
+
+
+class TestTableIsHeldToTheWriters:
+    def test_every_opener_and_requires_is_a_prefix_of_its_writers_output(self):
+        outputs = {kind: write() for kind, write in WRITERS.items()}
+        assert _table_problems(outputs) == []
+
+    def test_every_kind_in_the_table_has_a_writer_here(self):
+        assert {k["id"] for k in decided_for_you.kinds()} == set(WRITERS)
+
+    def test_the_one_off_requires_is_the_planners_stamp_line_less_its_model(self):
+        # Derived from the writer: the line that names the stamper, cut before
+        # the model the writer appends — so a model change never breaks it.
+        stamp = next(line for line in _lines(_one_off())
+                     if line.startswith("**Stamped by:**"))
+        hand = next(line for line in _lines(planning_shape.shape_comment(
+            "one-off", "why", by=planning_shape.BY_HAND))
+            if line.startswith("**Stamped by:**"))
+        (needed,) = next(k for k in decided_for_you.kinds()
+                         if k["id"] == "one-off")["requires"]
+        assert stamp.startswith(needed) and stamp != needed
+        assert MODEL in stamp and MODEL not in needed
+        assert not hand.startswith(needed)
+
+    @pytest.mark.parametrize("kind", list(WRITERS))
+    def test_a_writer_that_changes_its_words_fails_the_check(self, kind):
+        outputs = {k: write() for k, write in WRITERS.items()}
+        first = _first_line(outputs[kind])
+        # The writer reworded the first words of its opener.
+        outputs[kind] = outputs[kind].replace(first, "Reworded: " + first[3:], 1)
+        assert any(p.startswith(kind + ":") for p in _table_problems(outputs))
+
+    def test_a_planner_that_rewords_its_stamp_line_fails_the_check(self):
+        outputs = {k: write() for k, write in WRITERS.items()}
+        outputs["one-off"] = outputs["one-off"].replace(
+            "**Stamped by:**", "**Stamped:**")
+        assert any("requires" in p for p in _table_problems(outputs))
+
+
+# --------------------------------------------------------------------------- #
+# kind_of                                                                      #
+# --------------------------------------------------------------------------- #
+
+
+class TestKindOf:
+    @pytest.mark.parametrize("kind", list(WRITERS))
+    def test_each_writers_real_output_is_its_kind(self, kind):
+        assert decided_for_you.kind_of(WRITERS[kind]()) == kind
+
+    def test_the_repaired_receipts_full_body_is_alarm_repaired(self):
+        body = alarm_repair.finished_body(
+            alarm_repair.REPAIRED, "red-main", "2026-12-09T08:00:00-08:00",
+            "rerun", title="main is red", classes=["flaky"],
+            done=["reran the job"], why="the test was flaky")
+        assert decided_for_you.kind_of(body) == "alarm-repaired"
+
+    def test_a_hand_stamped_one_off_is_not_a_decision(self):
+        body = planning_shape.shape_comment(
+            "one-off", "A person said so.", by=planning_shape.BY_HAND)
+        assert decided_for_you.kind_of(body) is None
+
+    def test_an_epic_stamp_by_the_planner_is_not_a_decision(self):
+        body = planning_shape.shape_comment(
+            "epic", "Three PRs with a contract between them.",
+            by=planning_shape.BY_PLANNER, model=MODEL)
+        assert decided_for_you.kind_of(body) is None
+
+    def test_a_fleet_verdict_is_not_a_decision(self):
+        body = routing_verdict.verdict_comment("FLEET", "Ready to build.")
+        assert decided_for_you.kind_of(body) is None
+
+    def test_a_mid_epic_amendment_is_not_a_decision(self):
+        body = mid_epic.verdict_comment(
+            mid_epic.AMENDMENT, "the plan no longer holds", EPIC)
+        assert decided_for_you.kind_of(body) is None
+
+    def test_the_other_alarm_repair_receipts_are_not_decisions(self):
+        raised = "2026-12-09T08:00:00-08:00"
+        bodies = [
+            alarm_repair.started_line("red-main", raised),
+            alarm_repair.started_body("red-main", raised),
+            alarm_repair.finished_line(alarm_repair.DIAGNOSED, "red-main", raised, "none"),
+            alarm_repair.finished_line(alarm_repair.UNFINISHED, "red-main", raised, "none"),
+        ]
+        assert [decided_for_you.kind_of(b) for b in bodies] == [None] * 4
+
+    @pytest.mark.parametrize("body", ["", "   \n\n  ", "just a comment"])
+    def test_an_ordinary_or_empty_body_is_nothing(self, body):
+        assert decided_for_you.kind_of(body) is None
+
+
+class TestTheMatchingRule:
+    def _parts(self):
+        body = _one_off()
+        stamp = next(line for line in _lines(body)
+                     if line.startswith("**Stamped by:**"))
+        return body, _first_line(body), stamp
+
+    def test_the_planners_real_stamp_line_with_its_model_suffix_is_one_off(self):
+        _, first, stamp = self._parts()
+        assert f"· **model:** `{MODEL}`" in stamp
+        assert decided_for_you.kind_of(f"{first}\n\n{stamp}") == "one-off"
+
+    def test_leading_blank_lines_and_indentation_are_ignored(self):
+        _, first, stamp = self._parts()
+        body = f"\n   \n   {first}\n\n    {stamp}   \n"
+        assert decided_for_you.kind_of(body) == "one-off"
+
+    def test_the_stamp_text_mid_line_is_not_one_off(self):
+        _, first, stamp = self._parts()
+        body = f"{first}\n\nA person quoted it: {stamp}"
+        assert decided_for_you.kind_of(body) is None
+
+    def test_the_opener_on_the_second_line_is_not_one_off(self):
+        _, first, stamp = self._parts()
+        body = f"Forwarded:\n{first}\n\n{stamp}"
+        assert decided_for_you.kind_of(body) is None
+
+    def test_the_opener_mid_line_is_not_a_kind(self):
+        assert decided_for_you.kind_of("see: " + _parked()) is None
+
+    def test_matching_is_case_sensitive(self):
+        assert decided_for_you.kind_of(_parked().replace("PARKED", "parked", 1)) is None
+
+
+# --------------------------------------------------------------------------- #
+# no person in the table or the module                                         #
+# --------------------------------------------------------------------------- #
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+class TestNoPerson:
+    @pytest.mark.parametrize("path", [CONFIG, MODULE], ids=lambda p: p.name)
+    def test_no_email_or_uuid_shaped_string(self, path):
+        text = path.read_text(encoding="utf-8")
+        assert _EMAIL.findall(text) == []
+        assert _UUID.findall(text) == []
+
+    def test_the_patterns_would_catch_one(self):
+        assert _EMAIL.search("send to someone@example.com today")
+        assert _UUID.search("user 3f2b6c1e-9a4d-4e8b-b1c2-0d9e8f7a6b5c")
+
+    def test_the_module_does_not_import_green_light_reply(self):
+        tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add((node.module or "").split(".")[0])
+                imported |= {a.name for a in node.names}
+        assert "green_light_reply" not in imported
+        assert "green_light_reply" not in MODULE.read_text(encoding="utf-8")
