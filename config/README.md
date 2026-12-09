@@ -337,8 +337,13 @@ mints (see `models.yaml` below).
   case-sensitive line prefixes, first match in table order wins. Today's kinds
   are `one-off`, `parked`, `mid-epic-addition` and `alarm-repaired`, each read
   from a receipt a pipeline writer already posts. `scripts/decided_for_you.py`
-  reads it (`kinds()`, `kind_of(body)`); only pipeline-authored comments count,
-  and telling who wrote one is the caller's job. agent-bureau's morning
+  reads it (`kinds()`, `kind_of(body)`, and `decisions_on(comment_records)` for
+  a whole thread). A body of a kind is an entry only when a pipeline writer
+  authored it and its decision still stands: a `parked` verdict named by
+  `routing_verdict.retired_fingerprints` is not, nor a planner `one-off` once
+  `planning_shape.shape_on` no longer reads `one-off` (a hand stamp overrode
+  it); `mid-epic-addition` and `alarm-repaired` are events with no liveness
+  question. A reader of its own copy owes both checks. agent-bureau's morning
   briefing reads its copy (DRE-9966). `tests/test_decided_for_you.py` holds
   every opener and requires string to what its writer prints, so a writer that
   rewords its receipt turns the suite red. It names no person.

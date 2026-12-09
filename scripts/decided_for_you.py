@@ -25,16 +25,29 @@ A comment body is of a kind when both hold:
 Every comparison is an exact, case-sensitive line-prefix match. Kinds are
 tried in table order and the first match wins.
 
-`kind_of` judges a body only. Only pipeline-authored comments count, and
-telling who wrote a comment is the reader's job: in bureau-pipeline that is
-the `authored_by_pipeline` field of `linear_ops.comment_records`.
+`kind_of` judges a body only, and a body is not yet an entry. A reader owes
+two more answers before it shows one, and `decisions_on` gives both for a
+whole thread:
+
+* authorship — only pipeline-authored comments count. In bureau-pipeline that
+  is the `authored_by_pipeline` field of `linear_ops.comment_records`;
+* liveness — the decision the receipt records must still be the card's
+  decision. A `parked` verdict a retirement note names
+  (`routing_verdict.retired_fingerprints`, DRE-4884) is the record of a
+  decision since reversed, and a planner `one-off` stamp stands only while
+  `planning_shape.shape_on` still reads `one-off` — a person's hand stamp
+  overrides it (DRE-3029). `mid-epic-addition` and `alarm-repaired` have no
+  liveness question: a filed addition and a finished repair are events that
+  happened, not standing verdicts. Every kind's rule is declared in
+  `LIVENESS`, and a kind added to the table needs one.
 
 The table and this module describe receipts, never people: they name no
 person and hold no address or user id. `tests/test_decided_for_you.py` holds
 every opener and requires string to what its writer prints today, so a writer
 that changes its words turns the suite red instead of emptying the list.
 
-The library is stdlib-only, import-safe, and writes nothing.
+The library imports only the standard library and the two sibling readers
+named above; it is import-safe and writes nothing.
 """
 
 from __future__ import annotations
@@ -43,6 +56,11 @@ import copy
 import functools
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import planning_shape  # noqa: E402
+import routing_verdict  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(_HERE)
@@ -113,3 +131,65 @@ def kind_of(body: str) -> str | None:
         if _matches(row, first, lines):
             return row["id"]
     return None
+
+
+def _parked_stands(body: str, bodies: list[str]) -> bool:
+    return routing_verdict.fingerprint(body) not in routing_verdict.retired_fingerprints(bodies)
+
+
+def _one_off_stands(body: str, bodies: list[str]) -> bool:
+    try:
+        return planning_shape.shape_on(bodies) == "one-off"
+    except (planning_shape.ConflictingShapes, planning_shape.UnknownShape):
+        # The card's shape cannot be read; `planning_shape.fault` reports it.
+        # Nothing then says the one-off still stands, so it is not an entry.
+        return False
+
+
+def _an_event(body: str, bodies: list[str]) -> bool:
+    return True
+
+
+#: Whether the decision a receipt of each kind records still stands, given the
+#: whole thread's bodies. One rule per kind; a kind without one raises.
+LIVENESS = {
+    "one-off": _one_off_stands,
+    "parked": _parked_stands,
+    "mid-epic-addition": _an_event,
+    "alarm-repaired": _an_event,
+}
+
+
+def decisions_on(comment_records) -> list[tuple[str, str]]:
+    """The card's decided-for-you entries: `(kind, words)`, in thread order.
+
+    `comment_records` is the WHOLE thread in `linear_ops.comment_records`
+    shape, `[{"body": str, "authored_by_pipeline": bool}]`. Only a
+    pipeline-authored comment is an entry; a record that does not say so is
+    not. Every comment, a person's included, is read to tell whether that
+    entry's decision still stands, because a person's comment can be what
+    reversed it:
+
+    * `parked` — dropped when its `routing_verdict.fingerprint` is among the
+      `routing_verdict.retired_fingerprints` of the thread: Planning retired
+      it and the card has a newer verdict (DRE-4884);
+    * `one-off` — dropped unless `planning_shape.shape_on` of the thread is
+      still `one-off`: a person's hand stamp overrides the planner's
+      (DRE-3029), and a card whose shape cannot be read backs no entry;
+    * `mid-epic-addition` and `alarm-repaired` — no liveness question. A
+      filed addition and a finished repair are events, not standing
+      verdicts; nothing written later un-happens them.
+    """
+    records = [r for r in comment_records or () if isinstance(r, dict)]
+    bodies = [r.get("body") or "" for r in records]
+    words = {row["id"]: row["words"] for row in _load()}
+    out: list[tuple[str, str]] = []
+    for record, body in zip(records, bodies):
+        if record.get("authored_by_pipeline") is not True:
+            continue
+        kind = kind_of(body)
+        if kind is None:
+            continue
+        if LIVENESS[kind](body, bodies):
+            out.append((kind, words[kind]))
+    return out
