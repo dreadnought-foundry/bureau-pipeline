@@ -1,0 +1,526 @@
+"""RED-first: the admission limit as a count with its cap in config (DRE-9948).
+
+New epics start only while open person-steps plus unproven epics stay under a
+cap. This card builds the count and the cap and nothing that acts on them:
+
+  * `admission.count(records, *, at=None)` counts open person-steps (an open,
+    non-epic, non-proof card carrying a person mark) and unproven epics (a
+    parent with an open PROOF child and no open buildable child). With `at`,
+    every record is first set to its lane as of `at`.
+  * `admission.room(count, cap)` answers room only while `total < cap`.
+  * `config/admission.json` holds the cap, read by `admission.load()`, which
+    raises on a file that is not its shape.
+  * `admission.read()` reads today's open cards through `door_reads.board`.
+  * `admission.read_between(start, end)` is the one new Linear read: every
+    card open at some moment in `[start, end]`.
+  * `admission.line(count, cap)` and `python3 scripts/admission.py show`.
+
+Nothing here reaches Linear.
+
+Run: cd bureau-pipeline && python3 -m pytest tests/test_admission.py -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+os.environ.setdefault("LINEAR_API_KEY", "test-key")
+
+import admission  # noqa: E402
+import bureau_read  # noqa: E402
+import door_reads  # noqa: E402
+import epic_cap  # noqa: E402
+import lane_contract  # noqa: E402
+import linear_ops  # noqa: E402
+
+
+# --------------------------------------------------------------------------- #
+# records                                                                      #
+# --------------------------------------------------------------------------- #
+
+def card(ident, *, title=None, state="Queued", labels=(), parent=None,
+         created="2026-10-01T00:00:00.000Z", completed=None, canceled=None,
+         children=0):
+    return {
+        "identifier": ident,
+        "title": title or f"build {ident}",
+        "state": {"name": state},
+        "labels": {"nodes": [{"name": n} for n in labels]},
+        "parent": {"identifier": parent} if parent else None,
+        "createdAt": created,
+        "completedAt": completed,
+        "canceledAt": canceled,
+        "children": {"nodes": [{"id": f"c{i}"} for i in range(children)]},
+    }
+
+
+def proof(ident, parent, **kw):
+    return card(ident, title=f"PROOF: {ident} works live", parent=parent, **kw)
+
+
+# --------------------------------------------------------------------------- #
+# count — person-steps                                                         #
+# --------------------------------------------------------------------------- #
+
+def test_counts_an_open_person_marked_card():
+    got = admission.count([card("DRE-1", labels=("hand-built",))])
+    assert got == admission.Count(person_steps=1, unproven_epics=0, total=1)
+
+
+@pytest.mark.parametrize("mark", ["operator-step", "no-code", "hand-built"])
+def test_every_person_mark_counts(mark):
+    assert admission.count([card("DRE-1", labels=(mark,))]).person_steps == 1
+
+
+def test_leaves_out_a_proof_an_epic_a_closed_card_and_an_unmarked_buildable():
+    records = [
+        # a proof carrying a person mark is still a proof, not a person-step
+        card("DRE-2", title="PROOF: it works", labels=("hand-built",)),
+        # an epic carrying a person mark
+        card("DRE-3", title="[EPIC] big", labels=("hand-built",), children=2),
+        # a marked card that is closed, in every closed lane
+        card("DRE-4", state="Done", labels=("hand-built",)),
+        card("DRE-5", state="Canceled", labels=("no-code",)),
+        card("DRE-6", state="Duplicate", labels=("operator-step",)),
+        # an unmarked buildable card
+        card("DRE-7"),
+    ]
+    assert admission.count(records) == admission.Count(0, 0, 0)
+
+
+# --------------------------------------------------------------------------- #
+# count — unproven epics                                                       #
+# --------------------------------------------------------------------------- #
+
+def test_a_parent_with_an_open_proof_and_no_open_buildable_child_is_one_unproven_epic():
+    records = [
+        proof("DRE-11", "DRE-10"),
+        card("DRE-12", parent="DRE-10", state="Done"),
+    ]
+    got = admission.count(records)
+    assert got == admission.Count(person_steps=0, unproven_epics=1, total=1)
+
+
+def test_a_parent_with_two_open_proofs_counts_once():
+    records = [proof("DRE-11", "DRE-10"), proof("DRE-12", "DRE-10")]
+    assert admission.count(records).unproven_epics == 1
+
+
+def test_a_parent_with_an_open_buildable_child_is_not_unproven():
+    records = [proof("DRE-11", "DRE-10"), card("DRE-12", parent="DRE-10")]
+    assert admission.count(records).unproven_epics == 0
+
+
+def test_a_parent_whose_only_proof_is_closed_is_not_unproven():
+    records = [proof("DRE-11", "DRE-10", state="Done")]
+    assert admission.count(records).unproven_epics == 0
+
+
+def test_a_person_step_beside_an_open_proof_counts_in_both_columns():
+    """A person-marked child is not buildable, so its parent is still waiting
+    on its proof alone — and the child is itself an open person-step."""
+    records = [proof("DRE-11", "DRE-10"),
+               card("DRE-12", parent="DRE-10", labels=("hand-built",))]
+    assert admission.count(records) == admission.Count(1, 1, 2)
+
+
+# --------------------------------------------------------------------------- #
+# count — at a past time                                                       #
+# --------------------------------------------------------------------------- #
+
+T = "2026-11-01T12:00:00.000Z"
+BEFORE = "2026-10-20T00:00:00.000Z"
+AFTER = "2026-11-10T00:00:00.000Z"
+
+
+def test_with_at_a_card_created_after_at_is_not_counted():
+    rec = card("DRE-1", labels=("hand-built",), created=AFTER)
+    assert admission.count([rec], at=T).total == 0
+    assert admission.count([rec]).total == 1
+
+
+def test_with_at_a_card_closed_before_at_is_not_counted():
+    done = card("DRE-1", labels=("hand-built",), created=BEFORE,
+                state="Done", completed="2026-10-25T00:00:00.000Z")
+    canceled = card("DRE-2", labels=("hand-built",), created=BEFORE,
+                    state="Canceled", canceled="2026-10-25T00:00:00.000Z")
+    duplicate = card("DRE-3", labels=("hand-built",), created=BEFORE,
+                     state="Duplicate", canceled="2026-10-25T00:00:00.000Z")
+    assert admission.count([done, canceled, duplicate], at=T).total == 0
+
+
+def test_with_at_a_card_closed_exactly_at_at_is_not_counted():
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE,
+               state="Done", completed=T)
+    assert admission.count([rec], at=T).total == 0
+
+
+def test_with_at_a_card_closed_after_at_is_counted():
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE,
+               state="Done", completed=AFTER)
+    assert admission.count([rec], at=T).person_steps == 1
+    # read as it stands today, it is closed
+    assert admission.count([rec]).total == 0
+
+
+def test_with_at_a_duplicate_closed_after_at_by_its_canceled_at_is_counted():
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE,
+               state="Duplicate", canceled=AFTER)
+    assert admission.count([rec], at=T).person_steps == 1
+
+
+def test_with_at_a_build_child_open_then_and_done_today_keeps_its_parent_proven():
+    records = [
+        proof("DRE-11", "DRE-10", created=BEFORE),
+        card("DRE-12", parent="DRE-10", created=BEFORE,
+             state="Done", completed=AFTER),
+    ]
+    assert admission.count(records, at=T).unproven_epics == 0
+    # today the build is Done, so the parent is unproven
+    assert admission.count(records).unproven_epics == 1
+
+
+def test_with_at_a_proof_open_then_and_done_today_counts_its_parent():
+    records = [
+        proof("DRE-11", "DRE-10", created=BEFORE, state="Done", completed=AFTER),
+        card("DRE-12", parent="DRE-10", created=BEFORE,
+             state="Done", completed="2026-10-25T00:00:00.000Z"),
+    ]
+    assert admission.count(records, at=T) == admission.Count(0, 1, 1)
+    assert admission.count(records).unproven_epics == 0
+
+
+def test_with_at_an_open_lane_today_is_kept():
+    """A record open at T and open today keeps its lane: a person-marked card
+    In Progress stays a person-step."""
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE, state="In Progress")
+    assert admission.count([rec], at=T).person_steps == 1
+
+
+def test_with_at_the_records_passed_in_are_not_changed():
+    records = [
+        proof("DRE-11", "DRE-10", created=BEFORE, state="Done", completed=AFTER),
+        card("DRE-12", parent="DRE-10", created=BEFORE,
+             state="Canceled", canceled="2026-10-25T00:00:00.000Z"),
+    ]
+    before = json.dumps(records, sort_keys=True)
+    admission.count(records, at=T)
+    assert json.dumps(records, sort_keys=True) == before
+
+
+def test_at_takes_a_datetime_as_well_as_text():
+    from datetime import datetime, timezone
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE,
+               state="Done", completed=AFTER)
+    when = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
+    assert admission.count([rec], at=when).person_steps == 1
+
+
+# --------------------------------------------------------------------------- #
+# room                                                                         #
+# --------------------------------------------------------------------------- #
+
+def test_room_below_the_cap():
+    ok, reason = admission.room(admission.Count(30, 39, 69), 70)
+    assert ok is True
+    assert "69" in reason and "70" in reason
+
+
+def test_no_room_at_the_cap():
+    ok, reason = admission.room(admission.Count(35, 35, 70), 70)
+    assert ok is False
+    assert "70" in reason
+
+
+def test_no_room_above_the_cap():
+    ok, _ = admission.room(admission.Count(40, 40, 80), 70)
+    assert ok is False
+
+
+# --------------------------------------------------------------------------- #
+# the cap file                                                                 #
+# --------------------------------------------------------------------------- #
+
+def test_the_committed_cap_is_a_positive_whole_number_with_its_pt_time():
+    doc = admission.load()
+    assert isinstance(doc["cap"], int) and not isinstance(doc["cap"], bool)
+    assert doc["cap"] >= 1
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} PT", doc["decided"])
+    assert doc["decided_by"].strip()
+    assert doc["why"].strip()
+
+
+def test_the_committed_cap_is_the_ceos_approval_of_the_plan():
+    """No console-signed answer naming a cap is on DRE-9942 or DRE-9938, so
+    the CEO accepted the plan's recommended 70 when he approved DRE-9942 —
+    its move from Green Light to In Progress, 2026-12-09 07:26 PT."""
+    doc = admission.load()
+    assert doc["cap"] == 70
+    assert doc["decided"] == "2026-12-09 07:26 PT"
+    assert doc["decided_by"] == "the CEO"
+    assert "DRE-9942" in doc["why"]
+
+
+def test_load_reads_the_default_path():
+    assert admission.load() == json.loads(
+        (ROOT / "config" / "admission.json").read_text(encoding="utf-8"))
+
+
+GOOD = {"cap": 70, "decided": "2026-12-09 07:26 PT", "decided_by": "the CEO",
+        "why": "the plan's recommendation"}
+
+
+def _write(tmp_path, doc) -> str:
+    path = tmp_path / "admission.json"
+    path.write_text(json.dumps(doc) if not isinstance(doc, str) else doc,
+                    encoding="utf-8")
+    return str(path)
+
+
+def test_load_accepts_a_good_file(tmp_path):
+    assert admission.load(_write(tmp_path, GOOD))["cap"] == 70
+
+
+@pytest.mark.parametrize("bad", [
+    {k: v for k, v in GOOD.items() if k != "cap"},
+    {**GOOD, "cap": None},
+    {**GOOD, "cap": 0},
+    {**GOOD, "cap": -3},
+    {**GOOD, "cap": 70.5},
+    {**GOOD, "cap": "70"},
+    {**GOOD, "cap": True},
+    {k: v for k, v in GOOD.items() if k != "decided"},
+    {**GOOD, "decided": None},
+    {**GOOD, "decided": "2026-12-09T15:26:58Z"},
+    {k: v for k, v in GOOD.items() if k != "decided_by"},
+    {**GOOD, "why": ""},
+], ids=["no-cap", "null-cap", "zero-cap", "negative-cap", "fraction-cap",
+        "text-cap", "bool-cap", "no-decided", "null-decided", "utc-decided",
+        "no-decided-by", "empty-why"])
+def test_load_raises_on_a_file_not_its_shape(tmp_path, bad):
+    with pytest.raises(admission.AdmissionError):
+        admission.load(_write(tmp_path, bad))
+
+
+def test_load_raises_on_a_missing_file(tmp_path):
+    with pytest.raises(admission.AdmissionError):
+        admission.load(str(tmp_path / "nope.json"))
+
+
+def test_load_raises_on_a_file_that_is_not_json_or_not_an_object(tmp_path):
+    with pytest.raises(admission.AdmissionError):
+        admission.load(_write(tmp_path, "{not json"))
+    with pytest.raises(admission.AdmissionError):
+        admission.load(_write(tmp_path, "[70]"))
+
+
+# --------------------------------------------------------------------------- #
+# read — today's open cards, through the door                                  #
+# --------------------------------------------------------------------------- #
+
+def _open_lanes():
+    return [n for n in lane_contract.lane_names() if n not in epic_cap.CLOSED_STATES]
+
+
+def test_read_calls_the_door_board_with_every_open_lane(monkeypatch):
+    asked = []
+
+    def board(lanes, **kw):
+        asked.append((list(lanes), kw))
+        return [card("DRE-1", labels=("hand-built",))]
+
+    def never(*_a, **_kw):
+        raise AssertionError("read() must not call Linear itself")
+
+    monkeypatch.setattr(door_reads, "board", board)
+    monkeypatch.setattr(linear_ops, "gql", never)
+    monkeypatch.setattr(linear_ops, "gql_paged", never)
+    got = admission.read()
+    assert [c["identifier"] for c in got] == ["DRE-1"]
+    assert len(asked) == 1
+    lanes, kw = asked[0]
+    assert sorted(lanes) == sorted(_open_lanes())
+    assert not set(lanes) & set(epic_cap.CLOSED_STATES)
+    assert "In Progress" in lanes and "Queued" in lanes
+    assert kw["scope"] == "fleet"
+    assert kw["comments"] == 1
+    assert kw["max_age"] == bureau_read.BOARD_MAX_AGE
+
+
+def test_read_runs_the_boards_own_argument_check(monkeypatch):
+    """Only the door and its Linear copy are faked, so `door_reads.board`
+    checks its own arguments — `comments=0` would raise there."""
+    asked = []
+
+    def linear_board(lanes, *, comments=50, relations=False, lops=None):
+        asked.append((list(lanes), comments))
+        return [card("DRE-1", labels=("hand-built",)), card("DRE-2")]
+
+    monkeypatch.setattr(door_reads, "_door_on", lambda: False)
+    monkeypatch.setattr(door_reads, "linear_board", linear_board)
+    got = admission.read()
+    assert [c["identifier"] for c in got] == ["DRE-1", "DRE-2"]
+    assert asked == [(asked[0][0], 1)]
+    assert sorted(asked[0][0]) == sorted(_open_lanes())
+    assert admission.count(got) == admission.Count(1, 0, 1)
+
+
+def test_read_takes_the_doors_answer_when_it_gives_one(monkeypatch):
+    class Answer:
+        nodes = [card("DRE-9", labels=("no-code",))]
+
+    def door_board(lanes, *, scope, max_age, comments, relations):
+        assert scope == "fleet" and comments == 1
+        return Answer()
+
+    def no_copy(*_a, **_kw):
+        raise AssertionError("the door answered — the copy is not read")
+
+    monkeypatch.setattr(door_reads, "_door_on", lambda: True)
+    monkeypatch.setattr(bureau_read, "enabled", lambda: True)
+    monkeypatch.setattr(bureau_read, "board", door_board)
+    monkeypatch.setattr(door_reads, "linear_board", no_copy)
+    assert [c["identifier"] for c in admission.read()] == ["DRE-9"]
+
+
+# --------------------------------------------------------------------------- #
+# read_between — the window read                                               #
+# --------------------------------------------------------------------------- #
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+class Paged:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.calls = []
+
+    def __call__(self, query, variables=None, *, connection="issues"):
+        self.calls.append((query, dict(variables or {})))
+        return list(self.nodes)
+
+
+def test_read_between_asks_for_every_state_archived_included(monkeypatch):
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    admission.read_between("2026-10-25T07:00:00.000Z", "2026-11-15T08:00:00.000Z")
+    assert len(paged.calls) == 1
+    query, variables = paged.calls[0]
+    flat = _squash(query)
+    assert "includeArchived:true" in flat
+    assert "state:{" not in flat.split("nodes{")[0]  # no lane filter
+    assert "$after" in query and "pageInfo{hasNextPage endCursor}".replace(" ", "") in flat
+    assert variables["start"] == "2026-10-25T07:00:00.000Z"
+    assert variables["end"] == "2026-11-15T08:00:00.000Z"
+    assert variables["teams"]
+
+
+def test_read_between_has_one_explicit_and_around_the_bound_and_the_three_way_or(monkeypatch):
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    admission.read_between("2026-10-25T07:00:00.000Z", "2026-11-15T08:00:00.000Z")
+    flat = _squash(paged.calls[0][0])
+    expected = _squash("""filter: {and: [
+        {team: {key: {in: $teams}}},
+        {createdAt: {lte: $end}},
+        {or: [
+          {and: [{completedAt: {null: true}}, {canceledAt: {null: true}}]},
+          {completedAt: {gte: $start}},
+          {canceledAt: {gte: $start}}
+        ]}
+      ]}""")
+    assert expected in flat
+    # the `or` is never placed beside the other keys
+    assert "filter:{or" not in flat and "filter:{team" not in flat
+
+
+def test_read_between_selects_what_count_at_needs(monkeypatch):
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    admission.read_between("2026-10-25T07:00:00.000Z", "2026-11-15T08:00:00.000Z")
+    flat = _squash(paged.calls[0][0])
+    for field in ("identifier", "title", "createdAt", "completedAt", "canceledAt",
+                  "state{name}", "labels{nodes{name}}", "parent{identifier}",
+                  "children(first:1){nodes{id}}"):
+        assert field in flat, field
+
+
+def test_read_between_takes_datetimes_and_refuses_a_reversed_window(monkeypatch):
+    from datetime import datetime, timezone
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    admission.read_between(datetime(2026, 10, 25, 7, tzinfo=timezone.utc),
+                           datetime(2026, 11, 15, 8, tzinfo=timezone.utc))
+    assert paged.calls[0][1]["start"] == "2026-10-25T07:00:00.000Z"
+    with pytest.raises(ValueError):
+        admission.read_between("2026-11-15T08:00:00.000Z", "2026-10-25T07:00:00.000Z")
+
+
+def test_a_card_open_at_t_and_closed_since_is_counted_from_the_window_read(monkeypatch):
+    closed_since = card("DRE-1", labels=("hand-built",), created=BEFORE,
+                        state="Done", completed=AFTER)
+    paged = Paged([closed_since])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    records = admission.read_between("2026-10-25T07:00:00.000Z",
+                                     "2026-11-15T08:00:00.000Z")
+    assert [r["identifier"] for r in records] == ["DRE-1"]
+    assert admission.count(records, at=T).person_steps == 1
+
+
+# --------------------------------------------------------------------------- #
+# the line and the CLI                                                         #
+# --------------------------------------------------------------------------- #
+
+def test_tag():
+    assert admission.TAG == "admission:"
+
+
+def test_line_with_room():
+    assert admission.line(admission.Count(35, 23, 58), 70) == (
+        "admission: 58 open — 35 person-steps + 23 unproven epics; cap 70; room")
+
+
+def test_line_with_no_room():
+    got = admission.line(admission.Count(40, 30, 70), 70)
+    assert got == ("admission: 70 open — 40 person-steps + 30 unproven epics; "
+                   "cap 70; no room")
+    assert got.startswith(admission.TAG)
+
+
+def test_show_prints_the_line(monkeypatch, capsys):
+    monkeypatch.setattr(admission, "read",
+                        lambda: [card("DRE-1", labels=("hand-built",)),
+                                 proof("DRE-11", "DRE-10")])
+    assert admission.main(["show"]) == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out == [admission.line(admission.Count(1, 1, 2), admission.load()["cap"])]
+    assert out[0].startswith(admission.TAG)
+    assert re.fullmatch(r"admission: \d+ open — \d+ person-steps \+ \d+ unproven "
+                        r"epics; cap \d+; (room|no room)", out[0])
+
+
+def test_show_exits_nonzero_when_linear_cannot_be_read(monkeypatch, capsys):
+    def broken():
+        raise linear_ops.LinearError("down")
+
+    monkeypatch.setattr(admission, "read", broken)
+    assert admission.main(["show"]) != 0
+    assert capsys.readouterr().out == ""
+
+
+def test_the_script_runs_as_a_command():
+    """`python3 scripts/admission.py` parses its arguments as a command; the
+    live read is the tests above, so only the usage is asked here."""
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "admission.py"), "--help"],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0
+    assert "show" in done.stdout
