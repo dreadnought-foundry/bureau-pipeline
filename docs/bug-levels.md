@@ -104,3 +104,32 @@ re-rating overrides the critic, and a person's account is not verified as him
 (DRE-3785). A console answer whose signature could not be checked, opening
 `bug-level:` under its heading, means "cannot tell" (`bug_level.CannotTell`)
 and never counts.
+
+## The triage pass (DRE-9965)
+
+`python3 scripts/bug_triage.py run [--dry-run]` decides each open bug's level.
+It reads every `Bug` card in `bug_triage.LANES` — the lanes
+`config/lane-contract.json` declares `live`, less Done, Canceled and
+Duplicate — through the read door at fleet scope, and decides each card in
+this order:
+
+1. **The CEO's re-rating**, when it is newer than the card's newest receipt,
+   is set `re-rated by the CEO`. No model is called. An unchecked one leaves
+   the card alone and is logged `cannot tell`.
+2. **No pipeline receipt:** any `bug-level:` label on the card is taken off
+   first, then the triage call rates it. P3 to P5 is set `set by triage`. P0
+   to P2 goes to the critic, which confirms it or lowers it; a raise, an
+   unreadable answer or a model that cannot be reached sets nothing, and the
+   card is tried again on the next pass.
+3. **A receipt exists:** labels that differ from the newest receipt are put
+   back `restored`, and a receipt that has fallen out of the comment window is
+   posted again `carried forward`. No model is called.
+
+When the comment window is full, the card's whole thread is read and decided
+from. The prompts are `briefs/bug-triage.md`'s `## Triage` and `## Critic`
+sections, with the six definitions appended from the config. With `--dry-run`
+the models are asked and nothing is written. Every line it prints opens
+`bug-triage:`, one per write and one per card left alone:
+`bug-triage: <card> · <outcome> · <level>`. It exits non-zero only when the
+board could not be read. The pass files no card, and nothing that files a bug
+imports it.
