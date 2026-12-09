@@ -640,7 +640,8 @@ def test_the_edges_of_each_range_are_asked(monkeypatch):
 #: and proof-overdue's epic-children and lane-history reads, and DRE-9557 the
 #: epic cap's, mid-epic's, the Todo gate's and the re-review watch's, and
 #: DRE-9558 the critic score's, the readiness light's, the merge-sweep gate's
-#: and the card check's children reads. A new reader is a card of its own,
+#: and the card check's children reads, and DRE-9952 the automatic start's
+#: read-only replay. A new reader is a card of its own,
 #: and it names itself here — the guard below fails on any file not listed.
 WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py",
                    "scripts/linear_ops.py", "scripts/proof_dispatch.py",
@@ -648,7 +649,7 @@ WRAPPER_CALLERS = {"scripts/reconcile.py", "scripts/repo_held_epics.py",
                    "scripts/mid_epic.py", "scripts/epic_todo_gate.py",
                    "scripts/rereview_watch.py", "scripts/critic_score.py",
                    "scripts/groom_readiness.py", "scripts/merge_sweep_gate.py",
-                   "scripts/validate_card.py"}
+                   "scripts/validate_card.py", "scripts/auto_start_replay.py"}
 
 
 def _callers(call: re.Pattern) -> list[str]:
@@ -683,7 +684,7 @@ def test_only_the_moved_readers_call_children_and_lane_history():
     `proof_dispatch.py` and `proof_overdue.py`, DRE-9557 `epic_cap.py`,
     `mid_epic.py`, `epic_todo_gate.py` and `rereview_watch.py`, and DRE-9558
     `critic_score.py`, `groom_readiness.py`, `merge_sweep_gate.py` and
-    `validate_card.py`; any other reader is a new move and must be declared in
+    `validate_card.py`, and DRE-9952 `auto_start_replay.py`; any other reader is a new move and must be declared in
     `WRAPPER_CALLERS` by the card that makes it."""
     call = re.compile(r"\b(?:door_reads|_dr|dr)\.(children|lane_history)\b"
                       r"|from door_reads import [^\n]*\b(children|lane_history)\b")
