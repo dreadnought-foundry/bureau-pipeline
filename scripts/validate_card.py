@@ -348,6 +348,7 @@ _FALLBACK_REPO_MAP = {
     "onboard-sandbox-6": "dreadnought-foundry/onboard-sandbox-6",
     "proof-trial": "dreadnought-foundry/proof-trial",
     "proof-trial-sandbox": "dreadnought-foundry/proof-trial-sandbox",
+    "deploy-trial": "dreadnought-foundry/deploy-trial",
 }
 # --- END generated repo mirror ---
 
@@ -835,6 +836,7 @@ def _fetch_card(linear_ops, identifier: str) -> dict:
     except bureau_read.ReadUnknown as held:
         print(f"read-door: {identifier} unknown ({held.reason}) — read from Linear: "
               "the gate has no phase to skip", file=sys.stderr)
+        bureau_read.note_fallback("cards", held.reason)
         found = door_reads.linear_cards([identifier], comments=1, lops=linear_ops)
     if not found:
         raise LookupError(f"{identifier}: Linear returned no such card")
