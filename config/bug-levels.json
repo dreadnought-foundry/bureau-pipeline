@@ -1,0 +1,54 @@
+{
+  "source": {
+    "repo": "dreadnought-foundry/agent-bureau",
+    "path": "architecture/decisions/adr-bug-priority-scale.md",
+    "sha": "45c8167a0475f4e19a8f06acabaf8a7a825491a0"
+  },
+  "levels": [
+    {
+      "level": "P0",
+      "name": "Emergency",
+      "definition": "Production is down, data is lost or at risk, or there is a security exposure."
+    },
+    {
+      "level": "P1",
+      "name": "Critical",
+      "definition": "A customer-facing feature is broken with no workaround, or the pipeline cannot build, merge or release."
+    },
+    {
+      "level": "P2",
+      "name": "Major",
+      "definition": "A real defect with a workaround, or a wrong result that is contained. Affects users or agents regularly."
+    },
+    {
+      "level": "P3",
+      "name": "Minor",
+      "definition": "Low impact; few people hit it; easy to live with."
+    },
+    {
+      "level": "P4",
+      "name": "Cosmetic",
+      "definition": "Looks wrong, works right. Wording, spacing, polish."
+    },
+    {
+      "level": "P5",
+      "name": "Wish",
+      "definition": "Not really a defect: a nice-to-have or an idea filed as a bug."
+    }
+  ],
+  "critic_confirms": [
+    "P0",
+    "P1",
+    "P2"
+  ],
+  "front_of_queue": [
+    "P0",
+    "P1",
+    "P2"
+  ],
+  "groomer_batches": [
+    "P3",
+    "P4",
+    "P5"
+  ]
+}
