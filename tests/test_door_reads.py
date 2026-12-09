@@ -1318,3 +1318,62 @@ def test_cards_via_door_raises_before_its_try_on_a_window_the_door_refuses(door,
     assert "250" in str(refused.value)
     assert door.requests == []
     assert fallback_lines(capsys.readouterr().err) == []
+
+
+# ── `_or_kept`: an answer the caller reads by name is no fallback ───────────
+#
+# DRE-9917 built it for the sweep's reads; DRE-9929 asks the proof-overdue
+# states read through it, so its three paths on `cards` are pinned here, on
+# the real client against the door on 127.0.0.1.
+
+
+def test_or_kept_raises_the_kept_answer_unnamed_and_the_door_stays_in_use(door, no_linear,
+                                                                          capsys):
+    """The `kept` answer is raised as the client raised it — still UNKNOWN,
+    still counted — but past the naming wrapper, so no `read-fallback:` line
+    and nothing in `fallbacks()`. The door serves the next read."""
+    with pytest.raises(bureau_read.ReadUnknown) as raised:
+        door_reads._or_kept("cards", "not-found", ["DRE-404"], max_age=60)
+    assert raised.value.reason == "not-found" and raised.value.status == 404
+    assert not raised.value.skip
+    assert len(door.asked("/cards")) == 1
+    assert bureau_read.enabled()
+    assert "unknown 1 " in bureau_read.exit_line()
+    assert [n["identifier"] for n in bureau_read.cards(["DRE-1"], max_age=60).nodes] == ["DRE-1"]
+    assert fallback_lines(capsys.readouterr().err) == []
+    assert bureau_read.fallbacks() == []
+    assert no_linear.sent == []
+
+
+@pytest.mark.parametrize("reason", ["missing-field", "stale"])
+def test_or_kept_names_any_other_answer_as_the_client_does(reason, door, no_linear,
+                                                           monkeypatch, capsys):
+    """Any other UNKNOWN goes through the client's own wrapper: named once,
+    and a `stale` answer asked again first, with exactly the door requests
+    the client's `cards` sends for the same answer."""
+    door.routes["/cards"] = door.unknown(reason)
+    with pytest.raises(bureau_read.ReadUnknown) as plain:
+        bureau_read.cards(["DRE-1"], max_age=60)
+    plain_asks = len(door.asked("/cards"))
+    assert plain_asks == (2 if reason == "stale" else 1)
+    plain_lines = fallback_lines(capsys.readouterr().err)
+    bureau_read.reset_for_tests()
+    door.requests.clear()
+
+    with pytest.raises(bureau_read.ReadUnknown) as raised:
+        door_reads._or_kept("cards", "not-found", ["DRE-1"], max_age=60)
+    lines = fallback_lines(capsys.readouterr().err)
+    assert raised.value.reason == plain.value.reason == reason
+    assert len(door.asked("/cards")) == plain_asks
+    assert len(lines) == 1 and f" read=cards reason={reason}" in lines[0]
+    assert lines == plain_lines
+    assert [(read, why) for _, read, why in bureau_read.fallbacks()] == [("cards", reason)]
+
+
+def test_or_kept_raises_a_skip_unnamed(door, no_linear, capsys):
+    door.routes["/cards"] = door.unknown(bureau_read.LINEAR_HOLD)
+    with pytest.raises(bureau_read.ReadUnknown) as raised:
+        door_reads._or_kept("cards", "not-found", ["DRE-1"], max_age=60)
+    assert raised.value.skip
+    assert fallback_lines(capsys.readouterr().err) == []
+    assert bureau_read.fallbacks() == []

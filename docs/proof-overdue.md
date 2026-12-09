@@ -143,8 +143,13 @@ Linear's, exactly as before.
   UNKNOWN on the list, or a list longer than `STATES_ONE_BY_ONE_MAX` (6), reads
   the whole list through that copy in one request: each card-by-card ask is a
   door round trip inside the sweep's read deadline, so the asking is capped at
-  1 + 6 door requests per card. The client still names each `not-found`
-  answer the door gives in a `read-fallback:` line of its own.
+  1 + 6 door requests per card. A `not-found` the step asks again card by
+  card, or reads by name through `_linear_named_lanes`, reads no copy, so it
+  is no fallback: the list of up to 6 cards and each card's own ask go to the
+  door through `door_reads._or_kept`, which raises that `not-found` unnamed,
+  still counted UNKNOWN (DRE-9929). Any other UNKNOWN, and a list longer than
+  `STATES_ONE_BY_ONE_MAX` answered `not-found`, reads the copy and is still
+  named in one `read-fallback:` line.
 - The two fields the card read does not carry come off the door's own reads
   of them, at repo scope, only when the decision needs them (DRE-9556): the
   card's newest 100 lane moves (`lane-history`) when it has no `🔬 proof-run`
