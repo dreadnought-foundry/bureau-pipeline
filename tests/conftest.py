@@ -87,6 +87,17 @@ def _no_ask_again_wait(monkeypatch) -> None:
         monkeypatch.setattr(bureau_read, "_wait", lambda _seconds: None)
 
 
+def _no_planning_move_wait(monkeypatch) -> None:
+    """A mid-epic addition filed without a routing verdict waits until 30
+    seconds after its create before it moves to Planning (DRE-10054). Every
+    suite that files one through a fake `linear_ops` is about something else,
+    so none of them sleeps for it. `tests/test_mid_epic_discovery.py` injects
+    a clock and reads the wait off it."""
+    mid_epic = sys.modules.get("mid_epic")
+    if getattr(mid_epic, "_sleep", None) is not None:
+        monkeypatch.setattr(mid_epic, "_sleep", lambda _seconds: None)
+
+
 def _empty_epic_queue(monkeypatch) -> None:
     """The sweep's two epic-queue phases read Linear directly, not through the
     pass's board snapshot (DRE-5152): `epic_cap.labeled_elsewhere` in every
@@ -286,6 +297,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _own_runner_temp(monkeypatch, tmp_path_factory)
     _own_agent_notes(monkeypatch, tmp_path_factory)
     _no_ask_again_wait(monkeypatch)
+    _no_planning_move_wait(monkeypatch)
     _empty_epic_queue(monkeypatch)
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)
