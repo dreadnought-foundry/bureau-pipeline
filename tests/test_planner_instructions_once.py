@@ -73,9 +73,11 @@ CONTRACT_HEADINGS = (
 #: deliberate re-pin stays distinguishable from a silenced guard. Re-pinned by
 #: DRE-9734, which replaces the "Human/infra work is NOT agent:engineer"
 #: bullet with the rule for a card for a person and limits the DRE-3075
-#: follow-up card to a one-off card in the routing-verdict bullet.
-FIRST_HALF_LEN = 25333
-FIRST_HALF_SHA256 = "8120d6c37eb988a44e5f7509d3758ec58381226fec6aa5eacc1243043648de00"
+#: follow-up card to a one-off card in the routing-verdict bullet. Re-pinned
+#: by DRE-10034, which adds the `recommendation` key to the classification
+#: section's answer list.
+FIRST_HALF_LEN = 25630
+FIRST_HALF_SHA256 = "a1a813acc403c56af170bc517623eaf1b75b9d8477f3cf8f8bff141f7d89ca88"
 
 #: The escalation-choices paragraph, by length and sha256 — identical at
 #: 74ee2b8 and at the merge base. `tests/test_escalation_choices.py` holds it

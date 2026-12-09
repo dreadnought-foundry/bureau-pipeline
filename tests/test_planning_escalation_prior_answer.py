@@ -13,10 +13,11 @@ section each:
      record and older than the question above; or that there is none; or that
      it could not be checked. It is read off the WHOLE thread by its own read,
      never the fifty-newest window `escalate()` holds for its attempt count.
-  2. When the reason declared no Question line, the one completed is no longer
-     one fixed sentence: it is the reason's own question when it ends in one,
-     else a question that names the Finding — so two findings never read as
-     one question asked twice.
+  2. When the reason declared no Question line, the one completed is the
+     reason's own question — the last sentence past the first that asks one,
+     wherever it sits (DRE-10034) — else the fixed `SETTLE_QUESTION`, which
+     points at the Finding line above it rather than pasting the Finding in,
+     so two findings still never read as one question asked twice.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_planning_escalation_prior_answer.py -v
 """
@@ -667,6 +668,44 @@ class TestTheCompletedQuestionIsTheReasonsOwn:
                   "way the old page stays up until Friday.")
         assert planning_escalation.fallback_question(reason) == (
             "Should the export ship this week or wait for the new page?")
+
+    @pytest.mark.parametrize("reason, asked", [
+        ("This card asks for a decision rather than for work. Should we ship "
+         "the export, e.g. this week, or wait for the new page? Either way the "
+         "old page stays up until Friday.",
+         "Should we ship the export, e.g. this week, or wait for the new page?"),
+        ("This card asks for a decision rather than for work. Do we go with "
+         "vendor A (i.e. the cheaper one) or vendor B? Nothing else waits on "
+         "it.",
+         "Do we go with vendor A (i.e. the cheaper one) or vendor B?"),
+        ("This card asks for a decision rather than for work. Should the U.S. "
+         "team or the London team own it? The rest is settled.",
+         "Should the U.S. team or the London team own it?"),
+        ("This card asks for a decision rather than for work. Is it Acme vs. "
+         "Beta, or both? The rest is settled.",
+         "Is it Acme vs. Beta, or both?"),
+    ])
+    def test_an_abbreviation_never_cuts_the_question(self, reason, asked):
+        """An abbreviation's full stop is not the end of a sentence: the
+        question it sits inside is asked whole, never from mid-clause."""
+        assert planning_escalation.fallback_question(reason) == asked
+        note = planning_escalation.escalation_comment(CARD, reason)
+        assert _question(note) == asked
+        assert console_escalation.problems(note) == []
+
+    def test_a_question_cut_by_an_unknown_abbreviation_falls_back(self):
+        """A full stop the abbreviation list does not know still cuts; what is
+        left starts mid-clause, so it is never asked — the fixed fallback is."""
+        reason = ("This card asks for a decision rather than for work. Should "
+                  "Acme Inc. or the London team own it? The rest is settled.")
+        assert planning_escalation.fallback_question(reason) == FALLBACK
+
+    def test_a_question_only_in_an_abbreviated_first_sentence_falls_back(self):
+        """The first sentence stays the Finding even when an abbreviation sits
+        inside it, so its tail is never asked as the Question."""
+        reason = ("Should the U.S. team own the export? Only you can weigh "
+                  "the two teams against each other.")
+        assert planning_escalation.fallback_question(reason) == FALLBACK
 
     def test_the_last_of_several_questions_is_asked(self):
         reason = ("We were stuck. Is this one card or two? Do you want both "
