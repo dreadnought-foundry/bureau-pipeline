@@ -42,10 +42,22 @@ saying whether answering it can be undone:
 critic has agreed; `agreed` means the asker marked it and a critic agreed. The
 asker is meant to write `asked`, and only a critic is meant to write `agreed`
 — which is why the CLI's `render` accepts `--reversible asked` and refuses
-`agreed`. A record with no mark renders exactly the three lines, byte for
+`agreed`, and the library's `render` raises ValueError for any other state or
+an empty why. A record with no mark renders exactly the three lines, byte for
 byte. `reversible(text)` is the one reader, and it is conservative: True only
 for the `agreed` form with a why; a missing line, `asked`, an unknown state
 word or no why all read False.
+
+A mark line counts only in its place: after the Recommendation line, of a
+body that carries all three lines, and outside any fenced block. One above
+the lines or between them is read as no mark and `problems` names it; one
+inside a fence is a quoted example, not a mark, and is neither read nor
+named. When several mark lines sit in place the LAST one wins — the asker
+writes `asked`, a critic appends `agreed` below it, and the critic's line is
+the one read. The last line is read as written, so a malformed last line
+reads as no mark rather than letting an earlier one stand. `problems` checks
+every mark line in place, not only the last; `split` lifts the known-state
+ones when a mark was read and leaves any line it did not read in the reason.
 
 There is no writer of either state yet, so no live question carries the mark,
 and nothing reads it yet: a marked question parks for the CEO exactly as an
@@ -179,7 +191,14 @@ def render(esc: Escalation) -> str:
     onto its line, and an em dash in a free answer becomes an en dash, so what
     this writes `problems` accepts and `parse` reads back. A record carrying
     a reversible mark gets it as a fourth line; one with none renders the
-    three lines alone, exactly as before DRE-9961."""
+    three lines alone, exactly as before DRE-9961. A mark `problems` would
+    refuse — a state other than `asked` or `agreed`, or no why — raises
+    ValueError rather than writing a line `parse` reads as no mark."""
+    if esc.reversible and esc.reversible not in _REVERSIBLE_STATES:
+        raise ValueError(f"reversible state {esc.reversible!r} is not "
+                         f"{REVERSIBLE_ASKED} or {REVERSIBLE_AGREED}")
+    if esc.reversible and not _flat(esc.reversible_why):
+        raise ValueError(f"reversible state {esc.reversible!r} needs a why")
     choice = _recommended_choice(esc)
     if choice:
         answer = _flat(choice.label)
@@ -262,31 +281,63 @@ def _value(line: str, prefix: str) -> str:
     return line.lstrip()[len(prefix):].strip()
 
 
-def _mark_at(lines: list[str]) -> int | None:
-    """The index of the first line opening with the reversible mark's
-    prefix, or None."""
-    return next((i for i, line in enumerate(lines)
-                 if line.lstrip().startswith(REVERSIBLE_PREFIX)), None)
+def _fenced(text: str) -> set[int]:
+    """The index of every line inside a fenced block, fences included, read
+    by `plan_artifact.fences` as `_blocks` reads them. Empty — and nothing
+    imported — when the text carries no fence at all."""
+    if "```" not in text and "~~~" not in text:
+        return set()
+    import plan_artifact
+
+    inside: set[int] = set()
+    for match in plan_artifact.fences(text):
+        inside.update(range(match.first, match.last + 1))
+    return inside
 
 
-def _mark(lines: list[str]) -> tuple[str, str] | None:
-    """`(state word, why)` off the first mark line, as written — the state
-    may be unknown and the why empty — or None when there is no mark line.
-    The state ends at the first em dash, as a Recommendation answer does."""
-    at = _mark_at(lines)
-    if at is None:
-        return None
-    head, _, why = _value(lines[at], REVERSIBLE_PREFIX).partition(
-        SEPARATOR.strip())
+def _mark_lines(text: str) -> tuple[list[int], list[int]]:
+    """`(in place, out of place)`: the indices of the mark lines outside any
+    fence, split by whether they come after the Recommendation line. Both
+    are empty unless all three lines are present — a mark belongs to a
+    question, and a body without one has nothing to mark."""
+    lines = text.split("\n")
+    at = _first_lines(lines)
+    if len(at) < len(_LINES):
+        return [], []
+    after = at[RECOMMENDATION_PREFIX]
+    fenced = _fenced(text)
+    marks = [i for i, line in enumerate(lines)
+             if i not in fenced and line.lstrip().startswith(REVERSIBLE_PREFIX)]
+    return [i for i in marks if i > after], [i for i in marks if i < after]
+
+
+def _mark_state(line: str) -> tuple[str, str]:
+    """`(state word, why)` off one mark line, as written — the state may be
+    unknown and the why empty. The state ends at the first em dash, as a
+    Recommendation answer does."""
+    head, _, why = _value(line, REVERSIBLE_PREFIX).partition(SEPARATOR.strip())
     return head.strip(), why.strip()
 
 
+def _mark(text: str) -> tuple[str, str] | None:
+    """`(state word, why)` off the LAST mark line in place, or None when
+    there is none: a later line — a critic's `agreed` after the asker's
+    `asked` — supersedes an earlier one, and a malformed last line is read
+    as written, so it reads as no mark rather than letting an earlier one
+    stand."""
+    in_place, _ = _mark_lines(text)
+    if not in_place:
+        return None
+    return _mark_state(text.split("\n")[in_place[-1]])
+
+
 def reversible(text: str) -> bool:
-    """Is the question in `text` reversible? True only when it carries the
-    mark line in its `agreed` form with a why. A missing line, `asked`, an
-    empty or unknown state word, or no why: False. Nothing calls this yet
-    (DRE-9961), and it does not check who wrote the line."""
-    mark = _mark(text.split("\n"))
+    """Is the question in `text` reversible? True only when the last mark
+    line in place — after the Recommendation line, outside any fence — is
+    the `agreed` form with a why. No such line, `asked`, an empty or unknown
+    state word, or no why: False. Nothing calls this yet (DRE-9961), and it
+    does not check who wrote the line."""
+    mark = _mark(text)
     return bool(mark and mark[0] == REVERSIBLE_AGREED and mark[1])
 
 
@@ -367,7 +418,7 @@ def parse(text: str) -> Escalation | None:
     if accepted:
         choices = _choices_from(accepted[1])
         recommended = accepted[1]["recommended"]
-    mark = _mark(lines)
+    mark = _mark(text)
     state, state_why = mark if mark and mark[0] in _REVERSIBLE_STATES else ("", "")
     return Escalation(
         finding=_value(lines[at[FINDING_PREFIX]], FINDING_PREFIX),
@@ -382,18 +433,22 @@ def parse(text: str) -> Escalation | None:
 
 
 def split(text: str) -> tuple[str, Escalation | None]:
-    """The text with the three lines, the reversible mark line when there is
-    one, and the one accepted block lifted out, and what they said. A refused
-    block stays, so the reason's own check still refuses it as a code fence; a
-    body without all three lines lifts nothing."""
+    """The text with the three lines, the reversible mark lines that were
+    read, and the one accepted block lifted out, and what they said. A
+    refused block stays, so the reason's own check still refuses it as a code
+    fence; a body without all three lines lifts nothing. When a mark was read,
+    every mark line in place with a known state is lifted — the one read and
+    those it superseded; a line with an unknown state, one out of place or
+    one inside a fence stays in the reason, so nothing unread disappears."""
     esc = parse(text)
     if esc is None:
         return text, None
     lines = text.split("\n")
     drop = set(_first_lines(lines).values())
-    mark_at = _mark_at(lines)
-    if mark_at is not None:
-        drop.add(mark_at)
+    if esc.reversible:
+        in_place, _ = _mark_lines(text)
+        drop.update(i for i in in_place
+                    if _mark_state(lines[i])[0] in _REVERSIBLE_STATES)
     accepted = _accepted(_blocks(text))
     if accepted:
         match = accepted[0]
@@ -450,9 +505,12 @@ def problems(text: str) -> list[str]:
             found.append(f"the Recommendation has no{SEPARATOR}<why> clause")
         elif value and has_sep and answer == "":
             found.append("the Recommendation line gives a why and no answer")
-    mark = _mark(lines)
-    if mark is not None:
-        state, mark_why = mark
+    in_place, out_of_place = _mark_lines(text)
+    if out_of_place:
+        found.append("the Reversible line is not after the Recommendation "
+                     "line")
+    for i in in_place:
+        state, mark_why = _mark_state(lines[i])
         if state not in _REVERSIBLE_STATES:
             found.append(f"the Reversible line's state {state!r} is not "
                          f"{REVERSIBLE_ASKED} or {REVERSIBLE_AGREED}")
