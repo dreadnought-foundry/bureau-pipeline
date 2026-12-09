@@ -629,7 +629,7 @@ def test_decide_is_called_once_per_approval_with_inputs_as_of_its_time(board, ca
     assert first.count == admission.count(records, at=T1)
     assert second.count == admission.count(records, at="2026-11-10T18:00:00.000Z")
     # its outcome is decide's own answer, never one of the replay's
-    decisions = [auto_start.decide(c[0][0]) for c in spy.calls]
+    decisions = [spy.real(c[0][0]) for c in list(spy.calls)]
     assert [r[3] for r in rows(body)] == [
         {"start": "started", "queue": "queued", "ceo": "left for the CEO"}[d.answer]
         for d in decisions]
