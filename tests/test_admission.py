@@ -4,9 +4,10 @@ New epics start only while open person-steps plus unproven epics stay under a
 cap. This card builds the count and the cap and nothing that acts on them:
 
   * `admission.count(records, *, at=None)` counts open person-steps (an open,
-    non-epic, non-proof card carrying a person mark) and unproven epics (a
-    parent with an open PROOF child and no open buildable child). With `at`,
-    every record is first set to its lane as of `at`.
+    non-epic, non-proof card carrying a person mark or sitting in the lane a
+    person's work lands in, `Hand-work`) and unproven epics (a parent with an
+    open PROOF child and no open child an agent builds). With `at`, every
+    record is first set to its lane as of `at`.
   * `admission.room(count, cap)` answers room only while `total < cap`.
   * `config/admission.json` holds the cap, read by `admission.load()`, which
     raises on a file that is not its shape.
@@ -37,7 +38,6 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 import admission  # noqa: E402
 import bureau_read  # noqa: E402
 import door_reads  # noqa: E402
-import epic_cap  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
 
@@ -78,6 +78,37 @@ def test_counts_an_open_person_marked_card():
 @pytest.mark.parametrize("mark", ["operator-step", "no-code", "hand-built"])
 def test_every_person_mark_counts(mark):
     assert admission.count([card("DRE-1", labels=(mark,))]).person_steps == 1
+
+
+# A WORKBENCH card carries no mark at all — `config/routing-verdicts.json`
+# gives it `marks: []` and nothing automatic writes `hand-built` (DRE-6227) —
+# so the lane it waits in is what says a person builds it (review of #1711).
+PERSON_LANE = "Hand-work"
+
+
+def test_the_person_lanes_are_the_destinations_of_the_person_verdicts():
+    assert admission.person_lanes() == (PERSON_LANE,)
+    assert PERSON_LANE in lane_contract.lane_names()
+
+
+def test_an_unmarked_open_card_in_the_person_lane_is_a_person_step():
+    assert admission.count([card("DRE-1", state=PERSON_LANE)]) == admission.Count(1, 0, 1)
+
+
+def test_the_same_unmarked_card_in_the_queue_is_not_a_person_step():
+    """The pair with the test above: the lane is what counts, not the label."""
+    assert admission.count([card("DRE-1", state="Queued")]) == admission.Count(0, 0, 0)
+
+
+def test_a_marked_card_in_the_person_lane_counts_once():
+    rec = card("DRE-1", state=PERSON_LANE, labels=("operator-step", "no-code"))
+    assert admission.count([rec]) == admission.Count(1, 0, 1)
+
+
+def test_a_proof_or_an_epic_in_the_person_lane_is_not_a_person_step():
+    records = [card("DRE-2", title="PROOF: it works", state=PERSON_LANE),
+               card("DRE-3", title="[EPIC] big", state=PERSON_LANE, children=2)]
+    assert admission.count(records).person_steps == 0
 
 
 def test_leaves_out_a_proof_an_epic_a_closed_card_and_an_unmarked_buildable():
@@ -122,6 +153,16 @@ def test_a_parent_with_an_open_buildable_child_is_not_unproven():
 def test_a_parent_whose_only_proof_is_closed_is_not_unproven():
     records = [proof("DRE-11", "DRE-10", state="Done")]
     assert admission.count(records).unproven_epics == 0
+
+
+def test_an_unmarked_person_lane_child_does_not_prove_its_parent():
+    """A WORKBENCH child is a person's work, not a build an agent finishes, so
+    the parent still waits on its proof — and the child is a person-step."""
+    records = [proof("DRE-11", "DRE-10", state=PERSON_LANE),
+               card("DRE-12", parent="DRE-10", state=PERSON_LANE)]
+    assert admission.count(records) == admission.Count(1, 1, 2)
+    # with the person-lane child gone the parent is still one unproven epic
+    assert admission.count(records[:1]) == admission.Count(0, 1, 1)
 
 
 def test_a_person_step_beside_an_open_proof_counts_in_both_columns():
@@ -199,10 +240,43 @@ def test_with_at_a_proof_open_then_and_done_today_counts_its_parent():
 
 
 def test_with_at_an_open_lane_today_is_kept():
-    """A record open at T and open today keeps its lane: a person-marked card
-    In Progress stays a person-step."""
-    rec = card("DRE-1", labels=("hand-built",), created=BEFORE, state="In Progress")
-    assert admission.count([rec], at=T).person_steps == 1
+    """A record open at T and open today keeps its lane. An unmarked card in
+    the person lane is a person-step by its lane alone, so this fails the
+    moment the copy stops keeping the lane."""
+    rec = card("DRE-1", created=BEFORE, state=PERSON_LANE)
+    assert admission.count([rec], at=T) == admission.Count(1, 0, 1)
+    # the same card's parent, waiting on its proof, is still unproven at T
+    records = [proof("DRE-11", "DRE-10", created=BEFORE),
+               card("DRE-12", parent="DRE-10", created=BEFORE, state=PERSON_LANE)]
+    assert admission.count(records, at=T) == admission.Count(1, 1, 2)
+
+
+def test_with_at_an_unmarked_card_closed_since_is_read_as_agent_work():
+    """The decided case: a record closed today has lost the lane it held at
+    T, and the read carries no lane history, so it is read as of T in the
+    queue and only its marks can make it a person-step. Most closed unmarked
+    cards are an agent's builds, so the queue is the likelier lane; a
+    WORKBENCH card closed since is the one it misreads."""
+    unmarked = card("DRE-1", created=BEFORE, state="Done", completed=AFTER)
+    marked = card("DRE-2", created=BEFORE, state="Done", completed=AFTER,
+                  labels=("operator-step",))
+    assert admission.count([unmarked], at=T) == admission.Count(0, 0, 0)
+    assert admission.count([marked], at=T) == admission.Count(1, 0, 1)
+    # closed since, it proves its parent at T as a build would
+    records = [proof("DRE-11", "DRE-10", created=BEFORE),
+               card("DRE-12", parent="DRE-10", created=BEFORE,
+                    state="Done", completed=AFTER)]
+    assert admission.count(records, at=T).unproven_epics == 0
+
+
+def test_with_at_a_time_without_its_zone_raises():
+    """A naive time read as UTC would shift a replay by up to eight hours."""
+    from datetime import datetime
+    rec = card("DRE-1", labels=("hand-built",), created=BEFORE)
+    with pytest.raises(ValueError):
+        admission.count([rec], at=datetime(2026, 11, 1, 12))
+    with pytest.raises(ValueError):
+        admission.count([rec], at="2026-11-01T12:00:00")
 
 
 def test_with_at_the_records_passed_in_are_not_changed():
@@ -326,8 +400,11 @@ def test_load_raises_on_a_file_that_is_not_json_or_not_an_object(tmp_path):
 # read — today's open cards, through the door                                  #
 # --------------------------------------------------------------------------- #
 
-def _open_lanes():
-    return [n for n in lane_contract.lane_names() if n not in epic_cap.CLOSED_STATES]
+#: Every live open lane, spelled out rather than computed the way `read()`
+#: computes it. `Backlog`, the queue's retiring name, is not asked for: it is
+#: drained, and the door must affirm every lane it is asked for.
+OPEN_LANES = ["Intake", "Planning", "Green Light", "Queued", "Hand-work",
+              "In Progress", "In Review", "Triage"]
 
 
 def test_read_calls_the_door_board_with_every_open_lane(monkeypatch):
@@ -347,9 +424,8 @@ def test_read_calls_the_door_board_with_every_open_lane(monkeypatch):
     assert [c["identifier"] for c in got] == ["DRE-1"]
     assert len(asked) == 1
     lanes, kw = asked[0]
-    assert sorted(lanes) == sorted(_open_lanes())
-    assert not set(lanes) & set(epic_cap.CLOSED_STATES)
-    assert "In Progress" in lanes and "Queued" in lanes
+    assert sorted(lanes) == sorted(OPEN_LANES)
+    assert "Backlog" not in lanes
     assert kw["scope"] == "fleet"
     assert kw["comments"] == 1
     assert kw["max_age"] == bureau_read.BOARD_MAX_AGE
@@ -369,7 +445,7 @@ def test_read_runs_the_boards_own_argument_check(monkeypatch):
     got = admission.read()
     assert [c["identifier"] for c in got] == ["DRE-1", "DRE-2"]
     assert asked == [(asked[0][0], 1)]
-    assert sorted(asked[0][0]) == sorted(_open_lanes())
+    assert sorted(asked[0][0]) == sorted(OPEN_LANES)
     assert admission.count(got) == admission.Count(1, 0, 1)
 
 
@@ -465,6 +541,16 @@ def test_read_between_takes_datetimes_and_refuses_a_reversed_window(monkeypatch)
         admission.read_between("2026-11-15T08:00:00.000Z", "2026-10-25T07:00:00.000Z")
 
 
+def test_read_between_refuses_an_end_without_its_zone(monkeypatch):
+    from datetime import datetime, timezone
+    paged = Paged([])
+    monkeypatch.setattr(linear_ops, "gql_paged", paged)
+    with pytest.raises(ValueError):
+        admission.read_between(datetime(2026, 10, 25, 7, tzinfo=timezone.utc),
+                               datetime(2026, 11, 15, 8))
+    assert paged.calls == []
+
+
 def test_a_card_open_at_t_and_closed_since_is_counted_from_the_window_read(monkeypatch):
     closed_since = card("DRE-1", labels=("hand-built",), created=BEFORE,
                         state="Done", completed=AFTER)
@@ -508,13 +594,28 @@ def test_show_prints_the_line(monkeypatch, capsys):
                         r"epics; cap \d+; (room|no room)", out[0])
 
 
-def test_show_exits_nonzero_when_linear_cannot_be_read(monkeypatch, capsys):
+def test_show_exits_3_when_linear_cannot_be_read(monkeypatch, capsys):
     def broken():
         raise linear_ops.LinearError("down")
 
     monkeypatch.setattr(admission, "read", broken)
-    assert admission.main(["show"]) != 0
+    assert admission.main(["show"]) == 3
     assert capsys.readouterr().out == ""
+
+
+def test_show_exits_2_when_the_cap_file_cannot_be_read(monkeypatch, capsys):
+    def unreadable(path=None):
+        raise admission.AdmissionError("the key cap is missing")
+
+    def never():
+        raise AssertionError("no cap, so the board is not read")
+
+    monkeypatch.setattr(admission, "load", unreadable)
+    monkeypatch.setattr(admission, "read", never)
+    assert admission.main(["show"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "the key cap is missing" in captured.err
 
 
 def test_the_script_runs_as_a_command():
