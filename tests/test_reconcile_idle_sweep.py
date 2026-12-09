@@ -125,6 +125,9 @@ def _demo(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(reconcile, "REPO_SLUG", DEMO)
     monkeypatch.setattr(reconcile, "MAX_WIP", 3)
+    # The default branch is module state cached per sweep; pin it so this file
+    # does not depend on an earlier file in the same process having warmed it.
+    monkeypatch.setattr(reconcile, "_default_branch", "main")
     monkeypatch.setattr(validate_card, "VALID_SLUGS", {DEMO, "portico"})
     for ledger in (reconcile._write_failures, reconcile._read_failures,
                    reconcile._stale_defects):

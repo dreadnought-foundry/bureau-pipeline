@@ -180,6 +180,18 @@ def _decide_by(turns: int) -> int:
     return turn_budget.decide_by(turns)
 
 
+def _card_tags() -> tuple[str, str]:
+    """(`tag_open`, `tag_close`) exactly as the `Sanitize untrusted card text`
+    step's `tags card tag` cuts them (DRE-9848): the per-job tag and a newline,
+    and a newline and the close tag, while `untrusted_tags` is on; two empty
+    strings while it is off. stdlib only, like `_decide_by`."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import untrusted_tags  # noqa: PLC0415 — path-dependent by design
+
+    opened, closed = untrusted_tags.open_tag("card"), untrusted_tags.close_tag()
+    return (opened + "\n" if opened else "", "\n" + closed if closed else "")
+
+
 def build_prompt(
     card: SeededCard,
     workflow_path=None,
@@ -202,6 +214,7 @@ def build_prompt(
     """
     workflow_path = workflow_path or AGENT_TASK_WORKFLOW
     prompt = agent_task_prompt(workflow_path)
+    tag_open, tag_close = _card_tags()
     values = {
         "github.event.repository.default_branch": default_branch,
         "github.event.client_payload.identifier": card.identifier,
@@ -210,6 +223,8 @@ def build_prompt(
         "github.event.client_payload.description": card.description,
         "steps.card.outputs.title": card.title,
         "steps.card.outputs.description": card.description,
+        "steps.card.outputs.tag_open": tag_open,
+        "steps.card.outputs.tag_close": tag_close,
         "steps.gate.outputs.role || 'engineer'": role,
         "steps.gate.outputs.role": role,
         # DRE-4370: the ceiling the prompt names is the one this harness runs
