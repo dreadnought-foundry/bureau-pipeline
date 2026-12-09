@@ -23,12 +23,15 @@ blocker until it is Done (DRE-10019). It writes `wait=true` only when:
   * every id it names is an open `blockedBy` relation on the epic, read off
     the board (`prose_blockers.relation_blockers`), never off the planner's
     prose — any open kind, a built-out In Progress epic and a proof included;
+  * every open `blockedBy` relation is named — a partial list would have the
+    receipt predict the epic is planned while a blocker it left out still
+    holds it;
   * the relations were read to the end (`prose_blockers.relations_unknown`);
   * the epic was never planned (`planning_route.planned_before` is ""): a
     re-planned epic is escalated as before.
 
 Anything else — no file, a malformed one, an id that is not an open relation,
-a re-planned epic, a read that failed (`planning_route.EpicUnread`) — writes
+an open relation left unnamed, a re-planned epic, a read that failed (`planning_route.EpicUnread`) — writes
 `wait=false` with the reason, and the step re-reads the wait as it always
 has. It always exits 0.
 
@@ -111,6 +114,13 @@ def route(card: dict, history, ids: list[str]) -> Route:
     if missing:
         return _no_wait(f"the planner named {', '.join(missing)}, which is not an open "
                         f"formal blocker of the epic")
+    unnamed = sorted(open_ids - set(ids))
+    if unnamed:
+        # The receipt says the epic is planned once every named blocker is
+        # Done; an open blocker left out would still hold it then, so a
+        # partial list is set aside and the recheck names what holds it.
+        return _no_wait(f"the planner did not name {', '.join(unnamed)}, which is "
+                        f"also an open formal blocker of the epic")
     planned = planning_route.planned_before(card, history)
     if planned:
         return _no_wait(planned)

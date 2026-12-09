@@ -26,10 +26,10 @@ The epic route has a third file the planner may write beside its reason,
 `$RUNNER_TEMP/planner-waits-on.json`, and writes it with no choices file: when
 the only reason it cannot plan is open formal blockers, it names them there as
 `{"blockers": ["DRE-9626"]}` (DRE-10020). The escalation step checks it with
-`scripts/planner_waits_on.py check` and, when every id is an open `blockedBy`
-relation on an epic never planned, parks the epic in `Queued` under an
-`⏸️ epic-waits:` receipt carrying `(planner-named: …)` instead of escalating
-it. The roll-up route has no such file — a roll-up never waits.
+`scripts/planner_waits_on.py check` and, when the ids are exactly the open
+`blockedBy` relations of an epic never planned, parks the epic in `Queued`
+under an `⏸️ epic-waits:` receipt carrying `(planner-named: …)` instead of
+escalating it. The roll-up route has no such file — a roll-up never waits.
 
 The medic's diagnosis agent writes its question file on every diagnosis and
 its choices file only when it judges the question a real business choice
