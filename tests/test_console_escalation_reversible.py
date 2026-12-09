@@ -367,7 +367,9 @@ FORBIDDEN = ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED", "REVERSIBLE_AGREED",
 def test_no_other_script_references_the_mark():
     offenders = []
     for path in sorted(SCRIPTS.rglob("*")):
-        if not path.is_file() or path == SCRIPT:
+        # Compiled caches are copies of the module, not other scripts.
+        if (not path.is_file() or path == SCRIPT
+                or "__pycache__" in path.parts or path.suffix == ".pyc"):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for name in FORBIDDEN:
