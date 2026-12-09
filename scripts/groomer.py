@@ -291,6 +291,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blocker_prose  # noqa: E402 — ONE anchored blocker-prose grammar (DRE-2922)
+import bug_level  # noqa: E402 — ONE reader of a bug's confirmed level (DRE-9962)
 import bureau_read  # noqa: E402 — the console's record of groom decisions (DRE-7821)
 import console_receipt  # noqa: E402 — ONE reader of a console-signed decision (DRE-3754)
 import dead_run  # noqa: E402 — ONE Pacific clock for a time a person reads
@@ -715,6 +716,16 @@ BAND_HIGH = 1
 BAND_OLDER = 2
 BAND_LABELS = {BAND_URGENT: "Urgent", BAND_HIGH: "High"}
 
+# A bug's level (DRE-9970). Every parentless Bug card at a confirmed P3, P4 or
+# P5 in one repo is ONE unit, keyed `bugs:<repo>` with `<repo>` as `repo_of`
+# returns it, and a Bug card with no confirmed level waits off the Planning
+# list for the triage pass, which rates it within 15 minutes. The levels are
+# read from each Bug card's comment window, `BUG_WINDOW` comments deep — the
+# window `door_reads.cards` serves by default.
+BUG_UNIT_PREFIX = "bugs:"
+BUG_LEVEL_WAITING = "waiting for its bug level"
+BUG_WINDOW = 50
+
 # The epic states that put a card's work in flight for the order (DRE-6664,
 # the CEO's decision of 2026-10-10 on DRE-6643): inside a band, a unit serving
 # an epic in one of these goes ahead of the rest. Exactly In Progress — an
@@ -932,6 +943,121 @@ def repo_of(card: dict) -> str:
 def census(cards: list[dict]) -> dict:
     return dict(sorted(Counter(repo_of(c) for c in cards).items(),
                        key=lambda kv: (-kv[1], kv[0])))
+
+
+# --------------------------------------------------------------------------- #
+# a bug's level — confirmed, or none (DRE-9970)                                #
+# --------------------------------------------------------------------------- #
+
+def read_bug_levels(cards: list[dict], *, lops=linear_ops) -> dict:
+    """Read the confirmed level of every Bug card in `cards` and mark it on
+    the card (`mark_bug_levels`). Returns what `mark_bug_levels` returns.
+
+    The population read carries no comments, so the Bug cards are read once
+    more, together, for their comment windows: `door_reads.cards` at the
+    board's own bound, `BUG_WINDOW` deep — off the read door, else
+    `door_reads.linear_cards` over `lops`. `viewer` is `lops.viewer_id()`, the
+    fleet user the groomer runs as, whose voice a receipt must be in. Nothing
+    is read, and no viewer asked, when `cards` hold no Bug card.
+
+    Every doubt reads as "no level": a viewer that cannot be read, a window
+    read that fails, and a card the read did not return each leave the card
+    unconfirmed, said on the run log, and an unconfirmed bug waits off the
+    Planning list for the triage pass. The windows are handed to
+    `bug_level` beside the card and never written onto it.
+    """
+    bugs = [c for c in cards if bug_level.is_bug(c)]
+    if not bugs:
+        return {"confirmed": {}, "waiting": []}
+    ids = [c["identifier"] for c in bugs]
+    try:
+        viewer = lops.viewer_id()
+    except Exception as e:  # noqa: BLE001 — no viewer, no receipt is the pipeline's
+        print(f"groomer: who the groomer runs as could not be read — "
+              f"{' '.join(str(e).split())}; every bug's level is unconfirmed "
+              f"this run: {', '.join(ids)}", file=sys.stderr)
+        viewer = None
+    nodes, read = [], False
+    try:
+        nodes = door_reads.cards(ids, max_age=bureau_read.BOARD_MAX_AGE,
+                                 comments=BUG_WINDOW, lops=lops)
+        read = True
+    except bureau_read.ReadUnknown as held:  # a skip: Linear is not asked
+        bureau_read.note_skip("the groom's bug levels", held.reason)
+        print(f"groomer: the bug levels of {', '.join(ids)} could not be read "
+              f"— the read door says {held.reason}; each waits for its level",
+              file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 — an unread level is no level
+        print(f"groomer: the bug levels of {', '.join(ids)} could not be read "
+              f"— {' '.join(str(e).split())}; each waits for its level",
+              file=sys.stderr)
+    found = {str(n.get("identifier") or "").upper(): n
+             for n in nodes or [] if isinstance(n, dict)}
+    windows = {}
+    for identifier in ids:
+        node = found.get(identifier.upper())
+        windows[identifier] = None if node is None else node.get("comments")
+    missing = [i for i in ids if read and i.upper() not in found]
+    if missing:
+        print(f"groomer: the read did not return {', '.join(missing)} — each "
+              f"waits for its level", file=sys.stderr)
+    result = mark_bug_levels(cards, viewer, windows)
+    print(f"groomer: {_plural(len(bugs), 'bug')} read — "
+          f"{len(result['confirmed'])} at a confirmed level, "
+          f"{len(result['waiting'])} waiting for one", file=sys.stderr)
+    return result
+
+
+def mark_bug_levels(cards: list[dict], viewer: str | None,
+                    windows: dict) -> dict:
+    """Mark each Bug card in `cards` with its confirmed level, in place.
+
+    `windows` is `{identifier: comment window}`, the window as Linear answers
+    it; a card missing from it, or mapped to None, was read with no window and
+    is unconfirmed. Only `bug_level.confirmed_level`,
+    `bug_level.front_of_queue` and `bug_level.batched_by_groomer` are asked —
+    never the label as it stands — so a label a filer added, or one typed by
+    hand, places nothing. The mark is `card["bug_level"]`, `{"level",
+    "front", "batched"}`, and a card that is not a Bug card gets none.
+
+    Returns `{"confirmed": {identifier: level}, "waiting": [identifier]}`.
+    """
+    confirmed, waiting = {}, []
+    for card in cards:
+        if not bug_level.is_bug(card):
+            continue
+        read = {**card, "comments": (windows or {}).get(card["identifier"])}
+        level = bug_level.confirmed_level(read, viewer)
+        card["bug_level"] = {
+            "level": level,
+            "front": bug_level.front_of_queue(read, viewer),
+            "batched": bug_level.batched_by_groomer(read, viewer),
+        }
+        if level:
+            confirmed[card["identifier"]] = level
+        else:
+            waiting.append(card["identifier"])
+    return {"confirmed": confirmed,
+            "waiting": sorted(waiting, key=_card_sort_key)}
+
+
+def _bug_mark(card: dict) -> dict:
+    """The card's `mark_bug_levels` mark — `{}` for a Bug card never marked,
+    which reads as no level."""
+    if not bug_level.is_bug(card):
+        return {}
+    return card.get("bug_level") or {}
+
+
+def waits_for_level(card: dict) -> bool:
+    """A Bug card with no confirmed level: left off the Planning list until
+    the triage pass rates it."""
+    return bug_level.is_bug(card) and not _bug_mark(card).get("level")
+
+
+def _batched_bug(card: dict) -> bool:
+    """A Bug card at a confirmed P3, P4 or P5 (`bug_level.batched_by_groomer`)."""
+    return bool(_bug_mark(card).get("batched"))
 
 
 # --------------------------------------------------------------------------- #
@@ -1156,14 +1282,34 @@ def units(cards: list[dict]) -> list[dict]:
     card, `created`. The pile is worked newest first (DRE-4965), so one new
     child brings its epic forward: an epic somebody added to today is work
     somebody wants today, however old the epic is.
+
+    And a third kind (DRE-9970): every parentless Bug card at a confirmed P3,
+    P4 or P5 (`_batched_bug`) in one repo is ONE unit, keyed `bugs:<repo>`.
+    Its members go P3 first, then P4, then P5, oldest card first inside each
+    level; it sequences in the band for everything that is neither Urgent nor
+    High, and its age is its newest member, as an epic unit's is. A bug
+    inside an epic stays in its epic's unit, and a Bug card that is itself
+    the parent of a card here stays with its children. The unit carries
+    `bug_batch: True`, and only it does.
     """
+    parents = {(c.get("parent") or {}).get("identifier") for c in cards}
     grouped: dict[str, list[dict]] = {}
     for card in sorted(cards, key=lambda c: _card_sort_key(c["identifier"])):
         parent = (card.get("parent") or {}).get("identifier")
-        grouped.setdefault(parent or card["identifier"], []).append(card)
+        if parent is None and _batched_bug(card) \
+                and card["identifier"] not in parents:
+            key = BUG_UNIT_PREFIX + repo_of(card)
+        else:
+            key = parent or card["identifier"]
+        grouped.setdefault(key, []).append(card)
 
     out = []
     for key, members in grouped.items():
+        batch = key.startswith(BUG_UNIT_PREFIX)
+        if batch:
+            members = sorted(members, key=lambda c: (
+                bug_level.rank(_bug_mark(c)["level"]), _created(c),
+                _card_sort_key(c["identifier"])))
         # The first member that HAS a parent, not the first member: when the
         # epic card is itself in the lane it joins its own unit — which is
         # right, it should move with its children — and it is the one card in
@@ -1189,6 +1335,7 @@ def units(cards: list[dict]) -> list[dict]:
             "in_flight": serves is not None,
             "serves": serves,
             "cards": [c["identifier"] for c in members],
+            **({"bug_batch": True} if batch else {}),
         })
     return sorted(out, key=lambda u: (u["created"], u["key"]))
 
@@ -1203,7 +1350,16 @@ def _priority(card: dict) -> int:
     A card `groom_priority.annotate` marked `priority_stale` — an Urgent or
     High older than three weeks that nobody re-confirmed — reads as 0 too: it
     is ranked in the Medium band, and the page says so (DRE-5307).
+
+    A Bug card's Linear priority is not read (DRE-9970): its confirmed level
+    replaces it. A confirmed P0, P1 or P2 (`bug_level.front_of_queue`) ranks
+    as Urgent — the sweep's fast path normally has it in Planning already, so
+    this is one on the CEO's exclusion list — and every other Bug card reads
+    as 0: a confirmed P3 to P5 ranks in the rest, and one with no confirmed
+    level is left off the Planning list in `propose`.
     """
+    if bug_level.is_bug(card):
+        return URGENT if _bug_mark(card).get("front") else 0
     if card.get("priority_stale"):
         return 0
     try:
@@ -1451,8 +1607,14 @@ def sequence(cards: list[dict], *, collisions: dict | None = None,
         # Inside a unit the order is the build order — oldest child first,
         # constraints on top, whatever order the pile is worked in (DRE-4965
         # left this alone). The band is a property of the unit, so it has
-        # nothing left to say here.
-        def card_rank(cid):
+        # nothing left to say here. A bug unit's order is `units`' own — P3
+        # first, then P4, then P5, oldest first inside each (DRE-9970).
+        place = ({cid: i for i, cid in enumerate(unit["cards"])}
+                 if unit.get("bug_batch") else None)
+
+        def card_rank(cid, place=place):
+            if place is not None:
+                return (place[cid], _card_sort_key(cid))
             return (_created(by_id[cid]), _card_sort_key(cid))
 
         for cid in _topo(list(unit["cards"]), inner_edges, card_rank, broken):
@@ -1469,6 +1631,11 @@ def sequence(cards: list[dict], *, collisions: dict | None = None,
                 # Only on a row the in-flight key placed (DRE-6664), so a
                 # population with none sequences into the rows it always did.
                 **({"serves": unit["serves"]} if unit["serves"] else {}),
+                # Only on a bug unit's row (DRE-9970): its repo and how many
+                # bugs it holds, which its reason names.
+                **({"bug_batch": {"repo": unit["repo"],
+                                  "size": len(unit["cards"])}}
+                   if unit.get("bug_batch") else {}),
                 "deferred": key not in batchable,
                 # On every row, so each writer of a Cancel can ask
                 # `cancel_refusal` without the card in hand (DRE-5309), and
@@ -1926,6 +2093,14 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
         - {cid for cid, (source, _) in to_cancel.items()
            if source == DEAD_FROM_LINE} - set(check_cancel) - set(not_ready) \
         - set(recorded)
+    # A Bug card with no confirmed level (DRE-9970) takes no slot either, and
+    # the walk goes on without it as it does without a declined card: it is
+    # named under the cards that could not be ranked, `waiting for its bug
+    # level`, because the triage pass rates it within 15 minutes. A Cancel or
+    # a Not ready row says what it says about it first.
+    waiting_level = {c["identifier"] for c in cards if waits_for_level(c)} \
+        - set(to_cancel) - set(check_cancel) - set(not_ready) - set(recorded)
+    declined |= waiting_level
     walk = [r for r in ordered if r["identifier"] not in declined
             and r["identifier"] not in check_cancel
             and r["identifier"] not in recorded
@@ -2019,6 +2194,8 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
                              **({"held": True} if row.get("held") else {}),
                              **({"serves": row["serves"]}
                                 if row.get("serves") else {}),
+                             **({"bug_batch": row["bug_batch"]}
+                                if row.get("bug_batch") else {}),
                              "position": len(now_rows) + 1})
         else:
             # Outside the batch is `not-now` with the cycle it is projected
@@ -2030,7 +2207,9 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
                                "projected": row["projected"],
                                "older_than_window": False,
                                "open_children": row["open_children"],
-                               "children": row["children"]})
+                               "children": row["children"],
+                               **({"bug_batch": row["bug_batch"]}
+                                  if row.get("bug_batch") else {})})
 
     # The declined rows carry no cycle here either: the sequence is what the
     # console and the audit read, and a row that says `not-now` beside a cycle
@@ -2121,6 +2300,11 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
         proposal["held_before"] = sorted(held_cards, key=_card_sort_key)
     if unreadable_decisions:
         proposal["unreadable_decisions"] = list(unreadable_decisions)
+    # The Bug cards waiting for a confirmed level (DRE-9970) — absent when
+    # there are none, so a morning with no such bug proposes what it did.
+    if waiting_level:
+        proposal["bug_level_waiting"] = sorted(waiting_level,
+                                               key=_card_sort_key)
     # The holds waiting on a card or a date, and the ones met this morning
     # (DRE-7826) — each absent when there is none, so a morning with neither
     # proposes exactly what it did before. `hold_lanes` is the state of each
@@ -2177,6 +2361,12 @@ def propose(cards: list[dict], *, cycles: list[dict], capacity: int = DEFAULT_CA
         for row in rows:
             if row["identifier"] in said:
                 row["reason"] = said[row["identifier"]]
+    # …and a bug waiting for its level says that, whatever the read said
+    # about it (DRE-9970).
+    for rows in (proposal["outcomes"]["not-now"], proposal["sequence"]):
+        for row in rows:
+            if row["identifier"] in waiting_level:
+                row["reason"] = BUG_LEVEL_WAITING
     # `proposed ∩ unranked = ∅`, checked on the thing that was actually built
     # rather than trusted from the filter above (DRE-3544).
     assert_disjoint(proposal)
@@ -2278,6 +2468,13 @@ def assert_disjoint(proposal: dict) -> None:
         raise ProposalContradiction(
             f"{_plural(len(both), 'card')} would be proposed and reported as "
             f"one the read could not place: {', '.join(both)}")
+    # …and a bug waiting for its level is never proposed (DRE-9970).
+    waiting = sorted(batch & set(proposal.get("bug_level_waiting") or ()),
+                     key=_card_sort_key)
+    if waiting:
+        raise ProposalContradiction(
+            f"{_plural(len(waiting), 'card')} would be proposed while "
+            f"{BUG_LEVEL_WAITING}: {', '.join(waiting)}")
 
 
 def _verdicts_of(judgement) -> dict | None:
@@ -2320,6 +2517,13 @@ def _rules_reason(outcome: str, row: dict) -> str:
         return f"in the batch by the rules — {opened}, position {row['position']}"
     return (f"wanted, and this batch was full — it is reconsidered in cycle "
             f"{row.get('reconsidered_in')}")
+
+
+def bug_batch_words(batch: dict) -> str:
+    """What a bug unit's row says first (DRE-9970): that it is batched with
+    the other bugs of its repo, and how many there are."""
+    return (f"batched with the other bugs of {batch['repo']} — "
+            f"{_plural(batch['size'], 'bug')}, P3 first, then P4, then P5")
 
 
 def _rules_trigger(row: dict) -> str:
@@ -2379,6 +2583,10 @@ def _mark(outcome: str, row: dict, verdict, *, withheld: list,
     if (outcome == "now" and verdict is not None and row.get("serves")
             and not row.get("held")):
         reason = f"in flight — serves {row['serves']} (In Progress) — {reason}"
+    # A bug unit's row says it is batched with the other bugs of its repo, and
+    # how many, whatever wrote the rest of its reason (DRE-9970).
+    if row.get("bug_batch") and not declined:
+        reason = f"{bug_batch_words(row['bug_batch'])} — {reason}"
 
     trigger = None
     # A declined card is out of the batch (DRE-3544) and names NO trigger: it
@@ -4118,20 +4326,35 @@ def _render_unranked(proposal: dict) -> list:
     batch says what happened to that run instead.
     """
     block = proposal.get("judgement") or {}
-    if not block.get("enabled") or block.get("problem"):
-        return []
-    if not block.get("unranked"):
+    waiting = list(proposal.get("bug_level_waiting") or ())
+    unranked = ([] if not block.get("enabled") or block.get("problem")
+                else [i for i in block.get("unranked") or ()
+                      if i not in waiting])
+    if not unranked and not waiting:
         return []
     titles = {row["identifier"]: row.get("title") or ""
               for row in proposal["sequence"]}
     w = ["## Could not rank — needs a person", ""]
-    w.append(f"{_plural(len(block['unranked']), 'card')} the read could not "
-             f"place. None of them is in the batch, and each one wants a "
-             f"human answer rather than another pass.")
-    w.append("")
-    for identifier in block["unranked"]:
-        w.append(f"- {identifier} · {_trim(titles.get(identifier, ''))}")
-    w.append("")
+    if unranked:
+        w.append(f"{_plural(len(unranked), 'card')} the read could not "
+                 f"place. None of them is in the batch, and each one wants a "
+                 f"human answer rather than another pass.")
+        w.append("")
+        for identifier in unranked:
+            w.append(f"- {identifier} · {_trim(titles.get(identifier, ''))}")
+        w.append("")
+    # The bugs with no confirmed level (DRE-9970): a pass, not a person, is
+    # what each one waits for, and the page says which.
+    if waiting:
+        w.append(f"{_plural(len(waiting), 'bug')} with no confirmed level. "
+                 f"None of them is in the batch: the triage pass rates a bug "
+                 f"within 15 minutes, and the next proposal places it by "
+                 f"its level.")
+        w.append("")
+        for identifier in waiting:
+            w.append(f"- {identifier} · {_trim(titles.get(identifier, ''))} — "
+                     f"{BUG_LEVEL_WAITING}")
+        w.append("")
     return w
 
 
@@ -5616,6 +5839,11 @@ def _build(args) -> dict:
     on_offer = [c for c in offered(cards, holds)
                 if c["identifier"] not in excluded
                 and c["identifier"] not in waiting]
+    # Each Bug card's confirmed level (DRE-9970), read once off its comment
+    # window and marked in place on the same dicts, as the priority annotation
+    # below is: it places a P3 to P5 in its repo's bug unit, ranks a P0 to P2
+    # as Urgent, and leaves a bug with no confirmed level off the Planning list.
+    read_bug_levels(on_offer, lops=linear_ops)
     # An Urgent or High nobody re-confirmed in three weeks ranks as Medium
     # (DRE-5307). In place, on the same dicts `propose` reads, so the first
     # proposal and the one `verify_proposal` builds both see it.

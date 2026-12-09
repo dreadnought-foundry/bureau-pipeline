@@ -77,7 +77,7 @@ name and the failing sha back off the card and decides, IN THIS ORDER:
      by `open --log-file`) first reads this repo's repair cards of the last
      14 days: when an earlier Canceled one lists the same test, that test
      has turned main red twice and gone green unfixed both times, and ONE
-     fix card is filed in Planning — before the cancel, found by its title
+     fix card is filed in Intake (DRE-9970) — before the cancel, found by its title
      so it is never filed twice — and the cancel comment names it. That
      read failing is an UNKNOWN like any other;
   3. main is still red and no pull request is open → leave the card's lane
@@ -679,8 +679,6 @@ def _flaky_fix(card: dict, identifier: str, head_sha: str, tests, repo_slug,
     if existing:
         return FlakyFix(existing, test_id)
 
-    import linear_ops
-
     filed = _when(card.get("created_at")) or next(
         (_when(row.get("createdAt")) for row in history
          if (row.get("identifier") or "") == identifier), None)
@@ -699,7 +697,10 @@ def _flaky_fix(card: dict, identifier: str, head_sha: str, tests, repo_slug,
         ),
         repo_slug=repo_slug,
         labels=fix_card_labels(repo_slug),
-        lane=linear_ops.CREATE_LANE,
+        # Intake, the groomer's lane (DRE-9970): a fix card waits for work,
+        # so its confirmed bug level routes it — never Planning, where a P3
+        # would be promoted by itself as a one-off.
+        lane="Intake",
     )
     return FlakyFix(issue["identifier"], test_id)
 

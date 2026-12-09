@@ -742,16 +742,12 @@ class _Ops:
 
         return linear_ops.comment_bodies(identifier, whole_thread=True)
 
-    def oneoff(self, title, body, labels):
+    def create_card(self, title, description, *, repo_slug, labels=(),
+                    lane="Planning"):
         import linear_ops
 
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
-            fh.write(body)
-        try:
-            flags = [tok for label in labels for tok in ("--label", label)]
-            return linear_ops.cmd_oneoff(title, fh.name, *flags)
-        finally:
-            os.unlink(fh.name)
+        return linear_ops.create_card(title, description, repo_slug=repo_slug,
+                                      labels=labels, lane=lane)
 
     def cmd_comment(self, identifier, body):
         import linear_ops
@@ -773,7 +769,14 @@ def file_card(result: dict, run_url: str, ops=None) -> dict:
             if not said:
                 ops.cmd_comment(existing, comment_note(result, run_url))
             return {"card": existing, "owed": False, "note": ""}
-        issue = ops.oneoff(title, card_body(result, run_url), card_labels())
+        # Into Intake, the groomer's lane (DRE-9970): the card carries `Bug`,
+        # and a bug that waits for work is routed by its confirmed level —
+        # P0 to P2 by the sweep's fast path to Planning, P3 to P5 in the
+        # groomer's batch. `cmd_oneoff` would land it in Planning, where a P3
+        # is classified a one-off and promoted by itself.
+        issue = ops.create_card(title, card_body(result, run_url),
+                                repo_slug=CARD_REPO, labels=card_labels(),
+                                lane="Intake")
         return {"card": (issue or {}).get("identifier") or "filed",
                 "owed": False, "note": ""}
     except Exception as exc:  # noqa: BLE001 — Linear is never worth the verdict

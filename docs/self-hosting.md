@@ -526,11 +526,14 @@ promotion never clones agent-bureau. `scripts/mirror_check.py` does the work:
   failed; neither is a run refused before the check. The Pipeline Medic may
   re-run the red run once, which repeats the refusal and moves nothing.
 
-**The card a refusal files.** One, in agent-bureau, through `linear_ops.py
-oneoff`: titled `agent-bureau: mirrors of <files> must follow bureau-pipeline`
-with the sorted mirrored files (no sha), labeled `repo:agent-bureau`,
-`agent:engineer`, `initiative:bureau` and `Bug`, landing in `Planning` like any
-one-off. A later refusal for the same files finds the open card by its exact
+**The card a refusal files.** One, in agent-bureau, through
+`linear_ops.create_card`: titled `agent-bureau: mirrors of <files> must follow
+bureau-pipeline` with the sorted mirrored files (no sha), labeled
+`repo:agent-bureau`, `agent:engineer`, `initiative:bureau` and `Bug`, landing
+in `Intake`, the groomer's lane, as every bug that waits for work does
+(DRE-9970). There its confirmed bug level routes it: a P0, P1 or P2 takes the
+sweep's fast path to Planning, and a P3, P4 or P5 waits for the groomer's
+batch of its repo's bugs. A later refusal for the same files finds the open card by its exact
 title and comments on it once per candidate, so a harness re-running on every
 push to `main` appends to one card. A card that cannot be filed is one warning
 and `card owed` in the receipt; the refusal stands either way.
