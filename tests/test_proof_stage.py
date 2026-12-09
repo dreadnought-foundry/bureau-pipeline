@@ -41,7 +41,7 @@ import proof_stage  # noqa: E402
 REPO_MAP = json.loads((ROOT / "config" / "repo-map.json").read_text(encoding="utf-8"))
 FIXTURE = ROOT / "tests" / "fixtures" / "proof-stage-DRE-9736.md"
 DEMO = "dreadnought-foundry/agent-bureau-demo"
-TRIAL = "dreadnought-foundry/proof-trial-sandbox"
+TRIAL = "dreadnought-foundry/handover-sandbox"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 READ_MAIN = ["gh", "api", f"repos/{DEMO}/git/ref/heads/main", "--jq", ".object.sha"]
 READ_TRIAL_MAIN = ["gh", "api", f"repos/{TRIAL}/git/ref/heads/main", "--jq", ".object.sha"]
@@ -208,7 +208,7 @@ def _on(repo: str, ops: list) -> list:
 def _trial_card(**kw) -> str:
     return _card(stage=_on(TRIAL, STAGE), cleanup=_on(TRIAL, CLEANUP), prose=(
         "The staging block makes the branch `proof-stage-demo` and the file "
-        "`proof-stage/demo.md` on `dreadnought-foundry/proof-trial-sandbox`."), **kw)
+        "`proof-stage/demo.md` on `dreadnought-foundry/handover-sandbox`."), **kw)
 
 
 def test_check_with_no_sandbox_passes_one_repository_of_the_repo_map():
@@ -731,12 +731,12 @@ def test_the_brief_names_the_staging_identity_under_identities():
 
 # --- the declared sandbox (DRE-9835) ----------------------------------------
 
-DECLARATION_PATH = "config/onboarding/proof-trial-sandbox.json"
+DECLARATION_PATH = "config/onboarding/handover-sandbox.json"
 READ_DECLARATION = ["gh", "api",
                     f"repos/dreadnought-foundry/agent-bureau/contents/{DECLARATION_PATH}",
                     "-H", "Accept: application/vnd.github.raw"]
-TRIAL_DECLARATION = {"slug": "proof-trial-sandbox", "name": "Proof Trial Sandbox",
-                     "sandbox": {"of": "proof-trial", "workspace": "demo"}}
+TRIAL_DECLARATION = {"slug": "handover-sandbox", "name": "Handover Sandbox",
+                     "sandbox": {"of": "handover", "workspace": "demo"}}
 NOT_DECLARED = (f"{TRIAL} is not a declared sandbox — {DECLARATION_PATH} carries no "
                 "sandbox block")
 UNREAD_DECLARATION = (f"could not read {DECLARATION_PATH} on dreadnought-foundry/agent-bureau "
@@ -786,14 +786,14 @@ def test_sandbox_reads_the_declaration_and_writes_the_outputs(tmp_path, monkeypa
     code, outputs, handoff = _sandbox(tmp_path, monkeypatch, runner)
     assert code == 0
     assert outputs == {"sandbox": TRIAL, "owner": "dreadnought-foundry",
-                       "name": "proof-trial-sandbox", "of": "proof-trial"}
+                       "name": "handover-sandbox", "of": "handover"}
     assert [argv for argv, _ in runner.calls] == [READ_DECLARATION]
     env = runner.calls[0][1]
     assert env["GH_TOKEN"] == "ghs_reader"
     assert [k for k in env if k in TOKENS or "TOKEN" in k or "KEY" in k] == ["GH_TOKEN"]
     assert (f"proof-stage: sandbox {TRIAL} — declared in {DECLARATION_PATH} as the sandbox "
-            "of proof-trial") in capsys.readouterr().out
-    assert handoff["repo"] == TRIAL and handoff["of"] == "proof-trial"
+            "of handover") in capsys.readouterr().out
+    assert handoff["repo"] == TRIAL and handoff["of"] == "handover"
     assert handoff["identity"] == "agent-bureau-bot"
     assert handoff["read_identity"] == "agent-bureau-bot-3"
 
@@ -843,16 +843,16 @@ def test_no_read_token_reads_nothing(tmp_path, monkeypatch):
 
 
 def test_a_declaration_whose_slug_differs_is_refused(tmp_path, monkeypatch):
-    declaration = dict(TRIAL_DECLARATION, slug="proof-trial")
+    declaration = dict(TRIAL_DECLARATION, slug="handover")
     code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(declaration))
     assert code == 1
     assert outputs == {"sandbox": ""}
     assert handoff["of"] == "" and handoff["staged"] is False
-    assert "slug" in handoff["why"] and "proof-trial-sandbox" in handoff["why"]
+    assert "slug" in handoff["why"] and "handover-sandbox" in handoff["why"]
     assert handoff["why"] not in (NOT_DECLARED, UNREAD_DECLARATION)
 
 
-@pytest.mark.parametrize("answer", ["[1, 2]", "not json", '"proof-trial-sandbox"'])
+@pytest.mark.parametrize("answer", ["[1, 2]", "not json", '"handover-sandbox"'])
 def test_a_declaration_that_is_not_one_object_is_refused(tmp_path, monkeypatch, answer):
     code, outputs, handoff = _sandbox(tmp_path, monkeypatch, _Declarations(answer))
     assert code == 1
@@ -924,7 +924,7 @@ def test_apply_keeps_the_of_the_sandbox_step_read(tmp_path, monkeypatch):
     handoff = _apply(tmp_path, Trial(), text=_trial_card(), sandbox=TRIAL,
                      held={TRIAL: {"contents": "write", "pull_requests": "write"}})
     assert handoff["staged"] is True
-    assert handoff["of"] == "proof-trial"
+    assert handoff["of"] == "handover"
 
 
 def test_gate_reads_the_grant_on_the_sandbox_it_is_given(tmp_path, capsys):
