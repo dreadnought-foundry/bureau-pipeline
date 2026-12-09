@@ -30,6 +30,31 @@ the console parses these lines. When it is filed it mirrors these exact
 strings under the two-copies rule, and from then on a change here is a change
 in two repos.
 
+## The reversible mark (DRE-9961)
+
+A parked question may carry a fourth line, after the Recommendation line,
+saying whether answering it can be undone:
+
+    ⏪ Reversible: asked — <why>
+    ⏪ Reversible: agreed — <why>
+
+`asked` means the agent that asked the question marked it reversible and no
+critic has agreed; `agreed` means the asker marked it and a critic agreed. The
+asker is meant to write `asked`, and only a critic is meant to write `agreed`
+— which is why the CLI's `render` accepts `--reversible asked` and refuses
+`agreed`. A record with no mark renders exactly the three lines, byte for
+byte. `reversible(text)` is the one reader, and it is conservative: True only
+for the `agreed` form with a why; a missing line, `asked`, an unknown state
+word or no why all read False.
+
+There is no writer of either state yet, so no live question carries the mark,
+and nothing reads it yet: a marked question parks for the CEO exactly as an
+unmarked one does. The askers that write `asked`, the critic that writes
+`agreed`, and the part that acts on the mark are the later part of DRE-9946.
+The text of a mark line is not proof of who wrote it: this module does not
+check authorship, and checking that an `agreed` line was written by a critic
+belongs to that later part.
+
 ## The choices are not a new grammar
 
 The pick-one answers are the `escalation-choices` fenced JSON block DRE-6168
@@ -46,7 +71,7 @@ import happens inside the functions that need it: `planning_escalation` imports
 tier runs needs nothing beyond the standard library.
 
 Run: python3 scripts/console_escalation.py render --finding "…" --question "…" \\
-         [--recommendation "…" --why "…"]
+         [--recommendation "…" --why "…"] [--reversible asked --reversible-why "…"]
      python3 scripts/console_escalation.py complete <file> --question "…" --who "…"
      python3 scripts/console_escalation.py check <file>
 """
@@ -73,6 +98,14 @@ NONE_GIVEN = "none given"
 
 #: Between the recommended answer and its why.
 SEPARATOR = " — "
+
+#: The optional fourth line (DRE-9961): `⏪ Reversible: <state> — <why>`.
+REVERSIBLE_PREFIX = "⏪ Reversible:"
+#: The asker marked the question reversible; no critic has agreed.
+REVERSIBLE_ASKED = "asked"
+#: The asker marked it reversible and a critic agreed.
+REVERSIBLE_AGREED = "agreed"
+_REVERSIBLE_STATES = (REVERSIBLE_ASKED, REVERSIBLE_AGREED)
 
 #: The three lines, in the order a body carries them, with the name a problem
 #: report gives each.
@@ -109,7 +142,8 @@ class Choice:
 @dataclass(frozen=True)
 class Escalation:
     """What a Green Light park says. `recommended` is a choice `id`; empty
-    means the first choice."""
+    means the first choice. `reversible` is `""` (no mark), `"asked"` or
+    `"agreed"`, and `reversible_why` its why (DRE-9961)."""
 
     finding: str
     question: str
@@ -117,6 +151,8 @@ class Escalation:
     why: str
     choices: tuple = ()
     recommended: str = ""
+    reversible: str = ""
+    reversible_why: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -141,7 +177,9 @@ def render(esc: Escalation) -> str:
     """The three lines. With choices the answer is the recommended choice's
     label and `esc.recommendation` is not used for it. Every value is flattened
     onto its line, and an em dash in a free answer becomes an en dash, so what
-    this writes `problems` accepts and `parse` reads back."""
+    this writes `problems` accepts and `parse` reads back. A record carrying
+    a reversible mark gets it as a fourth line; one with none renders the
+    three lines alone, exactly as before DRE-9961."""
     choice = _recommended_choice(esc)
     if choice:
         answer = _flat(choice.label)
@@ -150,11 +188,15 @@ def render(esc: Escalation) -> str:
     else:
         answer = _flat(esc.recommendation).replace(SEPARATOR.strip(),
                                                    _ANSWER_DASH)
-    return "\n".join((
+    lines = [
         f"{FINDING_PREFIX} {_flat(esc.finding)}",
         f"{QUESTION_PREFIX} {_flat(esc.question)}",
         f"{RECOMMENDATION_PREFIX} {answer}{SEPARATOR}{_flat(esc.why)}",
-    ))
+    ]
+    if esc.reversible:
+        lines.append(f"{REVERSIBLE_PREFIX} {_flat(esc.reversible)}"
+                     f"{SEPARATOR}{_flat(esc.reversible_why)}")
+    return "\n".join(lines)
 
 
 def block(esc: Escalation) -> dict | None:
@@ -220,6 +262,34 @@ def _value(line: str, prefix: str) -> str:
     return line.lstrip()[len(prefix):].strip()
 
 
+def _mark_at(lines: list[str]) -> int | None:
+    """The index of the first line opening with the reversible mark's
+    prefix, or None."""
+    return next((i for i, line in enumerate(lines)
+                 if line.lstrip().startswith(REVERSIBLE_PREFIX)), None)
+
+
+def _mark(lines: list[str]) -> tuple[str, str] | None:
+    """`(state word, why)` off the first mark line, as written — the state
+    may be unknown and the why empty — or None when there is no mark line.
+    The state ends at the first em dash, as a Recommendation answer does."""
+    at = _mark_at(lines)
+    if at is None:
+        return None
+    head, _, why = _value(lines[at], REVERSIBLE_PREFIX).partition(
+        SEPARATOR.strip())
+    return head.strip(), why.strip()
+
+
+def reversible(text: str) -> bool:
+    """Is the question in `text` reversible? True only when it carries the
+    mark line in its `agreed` form with a why. A missing line, `asked`, an
+    empty or unknown state word, or no why: False. Nothing calls this yet
+    (DRE-9961), and it does not check who wrote the line."""
+    mark = _mark(text.split("\n"))
+    return bool(mark and mark[0] == REVERSIBLE_AGREED and mark[1])
+
+
 def _recommendation(value: str,
                     label: str | None = None) -> tuple[str | None, str, bool]:
     """`(answer, why, has_separator)` from a Recommendation line's value;
@@ -282,7 +352,9 @@ def _choices_from(data: dict) -> tuple:
 
 def parse(text: str) -> Escalation | None:
     """What a body's lines and its last accepted block say, or None unless
-    all three lines are present."""
+    all three lines are present. A mark line with a known state is read into
+    `reversible` and `reversible_why`; one with an unknown state reads as no
+    mark (`problems` names it)."""
     lines = text.split("\n")
     at = _first_lines(lines)
     if len(at) < len(_LINES):
@@ -295,6 +367,8 @@ def parse(text: str) -> Escalation | None:
     if accepted:
         choices = _choices_from(accepted[1])
         recommended = accepted[1]["recommended"]
+    mark = _mark(lines)
+    state, state_why = mark if mark and mark[0] in _REVERSIBLE_STATES else ("", "")
     return Escalation(
         finding=_value(lines[at[FINDING_PREFIX]], FINDING_PREFIX),
         question=_value(lines[at[QUESTION_PREFIX]], QUESTION_PREFIX),
@@ -302,18 +376,24 @@ def parse(text: str) -> Escalation | None:
         why=why,
         choices=choices,
         recommended=recommended,
+        reversible=state,
+        reversible_why=state_why,
     )
 
 
 def split(text: str) -> tuple[str, Escalation | None]:
-    """The text with the three lines and the one accepted block lifted out,
-    and what they said. A refused block stays, so the reason's own check still
-    refuses it as a code fence; a body without all three lines lifts nothing."""
+    """The text with the three lines, the reversible mark line when there is
+    one, and the one accepted block lifted out, and what they said. A refused
+    block stays, so the reason's own check still refuses it as a code fence; a
+    body without all three lines lifts nothing."""
     esc = parse(text)
     if esc is None:
         return text, None
     lines = text.split("\n")
     drop = set(_first_lines(lines).values())
+    mark_at = _mark_at(lines)
+    if mark_at is not None:
+        drop.add(mark_at)
     accepted = _accepted(_blocks(text))
     if accepted:
         match = accepted[0]
@@ -370,6 +450,14 @@ def problems(text: str) -> list[str]:
             found.append(f"the Recommendation has no{SEPARATOR}<why> clause")
         elif value and has_sep and answer == "":
             found.append("the Recommendation line gives a why and no answer")
+    mark = _mark(lines)
+    if mark is not None:
+        state, mark_why = mark
+        if state not in _REVERSIBLE_STATES:
+            found.append(f"the Reversible line's state {state!r} is not "
+                         f"{REVERSIBLE_ASKED} or {REVERSIBLE_AGREED}")
+        if not mark_why:
+            found.append(f"the Reversible line has no{SEPARATOR}<why> clause")
     if blocks:
         import planning_escalation
 
@@ -456,16 +544,27 @@ def _read(path: str) -> str | None:
 
 
 def _cmd_render(args) -> int:
+    mark = args.reversible or ""
+    mark_why = (args.reversible_why or "").strip()
+    if mark and not mark_why:
+        print("console_escalation: --reversible needs --reversible-why",
+              file=sys.stderr)
+        return 2
+    if mark_why and not mark:
+        print("console_escalation: --reversible-why needs --reversible",
+              file=sys.stderr)
+        return 2
     if (args.recommendation or "").strip():
         if not (args.why or "").strip():
             print("console_escalation: --recommendation needs --why",
                   file=sys.stderr)
             return 2
         esc = Escalation(args.finding, args.question, args.recommendation,
-                         args.why)
+                         args.why, reversible=mark, reversible_why=mark_why)
     else:
         esc = Escalation(args.finding, args.question, None,
-                         (args.why or "").strip() or NO_RECOMMENDATION_STATED)
+                         (args.why or "").strip() or NO_RECOMMENDATION_STATED,
+                         reversible=mark, reversible_why=mark_why)
     print(render(esc))
     return 0
 
@@ -498,6 +597,10 @@ def main(argv=None) -> int:
     p.add_argument("--question", required=True)
     p.add_argument("--recommendation", default="")
     p.add_argument("--why", default="")
+    # Only the asker's state: agreement is a critic's to write (DRE-9961).
+    p.add_argument("--reversible", choices=(REVERSIBLE_ASKED,), default="",
+                   help="mark the question reversible as its asker")
+    p.add_argument("--reversible-why", default="")
     p.set_defaults(func=_cmd_render)
 
     p = sub.add_parser("complete",
