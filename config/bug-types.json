@@ -1,0 +1,13 @@
+{
+  "types": [
+    {"slug": "broken-build", "name": "Broken build", "covers": "main went red, or a check that guards a merge or release failed"},
+    {"slug": "wrong-on-screen", "name": "Wrong on screen", "covers": "the console shows a wrong status, number or word"},
+    {"slug": "copy-drift", "name": "Copy drift", "covers": "a file copied from another repo fell out of step with its source"},
+    {"slug": "wrong-pipeline-decision", "name": "Wrong pipeline decision", "covers": "the pipeline held, routed, reported or alarmed wrongly"},
+    {"slug": "missing-setup", "name": "Missing setup", "covers": "a repo or project was set up without something the others carry"},
+    {"slug": "other", "name": "Other", "covers": "fits none of the above"}
+  ],
+  "decided": "2026-12-09 19:10 PT",
+  "decided_by": "the CEO",
+  "why": "The plan of DRE-9958 asked the CEO to approve the bug types and recommended these six, built from the 15 bugs finished in the 30 days to 2026-12-10 (8 broken build, 2 wrong on screen, 2 copy drift, 2 wrong pipeline decision, 1 missing setup, 0 other). He approved that plan without naming another list, so he accepted these six — the time is DRE-9958's move from Green Light to In Progress (2026-12-10 03:10 UTC), read off its Linear history. No signed console answer from him is on DRE-9958, so there are no words of his to quote. `other` stays so that every bug can have a type. scripts/bug_type.py is the one reader."
+}
