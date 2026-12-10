@@ -77,7 +77,16 @@ ON_MAIN = {
     "NAME_GUARD_LIVE": (".github/workflows/proof-task.yml", "Install the name guard"),
     # DRE-9722: the Machine Steps run, the first row armed by the sweep (DRE-9720).
     "MACHINE_STEPS_LIVE": (".github/workflows/machine-steps.yml", "Decide dry run"),
+    # DRE-10080: the three delegated acts, each read by its own step of
+    # delegated-acts.yml, and each turned on only by the CEO's go.
+    "SELF_ANSWER_LIVE": (".github/workflows/delegated-acts.yml", "Self-answer"),
+    "MANDATE_INTAKE_LIVE": (".github/workflows/delegated-acts.yml", "Mandate Intake exit"),
+    "MANDATE_CANCEL_LIVE": (".github/workflows/delegated-acts.yml", "Mandate cancel"),
 }
+
+#: The rows only the CEO's go turns on (DRE-10080): each carries `"go": "ceo"`,
+#: and `load` refuses an `arm` block on any of them.
+CEO_GO = ("SELF_ANSWER_LIVE", "MANDATE_INTAKE_LIVE", "MANDATE_CANCEL_LIVE")
 
 #: DRE-9729: the Operator Agent's two switches, retired with its workflow, and
 #: their companions. No row reads them and the sweep plumbs none of the four,
@@ -129,9 +138,11 @@ class TestCatalog:
     def test_it_declares_exactly_the_switches_on_main(self):
         rows = switch_reason.load()["switches"]
         assert {r["name"]: (r["reader"], r["step"]) for r in rows} == ON_MAIN
-        assert len(rows) == 7
+        assert len(rows) == 10
         for row in rows:
-            keys = {"name", "reader", "step", "means"} | ({"arm"} if row["name"] in ARMED else set())
+            keys = ({"name", "reader", "step", "means"}
+                    | ({"arm"} if row["name"] in ARMED else set())
+                    | ({"go"} if row["name"] in CEO_GO else set()))
             assert set(row) == keys
             assert row["means"].strip().endswith(".")
             if row["name"] in ARMED:
@@ -176,7 +187,7 @@ class TestCatalog:
             [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check"],
             capture_output=True, text=True, cwd=ROOT)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "21 switch read(s), 7 row(s), 0 problem(s)" in done.stdout
+        assert "27 switch read(s), 10 row(s), 0 problem(s)" in done.stdout
 
     def test_reads_are_discovered_from_the_workflows(self):
         # Each switch is read where it acts, and once more by the sweep's
@@ -639,7 +650,8 @@ class TestStep:
         assert _unplumbed(_read_step(), switch_reason.load()["switches"]) == []
         env = _read_step()["env"]
         for name in ("PROOF_DISPATCH_LIVE", "GREEN_LIGHT_REPLY_LIVE", "HYGIENE_LIVE",
-                     "TRIAGE_REPAIR_LIVE", "ALARM_REPAIR_LIVE", "NAME_GUARD_LIVE"):
+                     "TRIAGE_REPAIR_LIVE", "ALARM_REPAIR_LIVE", "NAME_GUARD_LIVE",
+                     *CEO_GO):
             assert env[name] == f"${{{{ vars.{name} }}}}"
             assert env[f"{name}_OFF_UNTIL"] == f"${{{{ vars.{name}_OFF_UNTIL }}}}"
 
@@ -1777,3 +1789,103 @@ class TestArmRecords:
         doc = switch_reason.__doc__
         assert "turning a switch on is a person's act." not in doc
         assert "switch_reason.py arm" in doc
+
+
+# --------------------------------------------------------------------------- #
+# the CEO's go (DRE-10080)                                                     #
+# --------------------------------------------------------------------------- #
+
+CEO_ROW = {"name": "SELF_ANSWER_LIVE", "reader": ".github/workflows/delegated-acts.yml",
+           "step": "Self-answer", "means": "The act writes.", "go": "ceo"}
+
+
+class TestCeoGo:
+    def _write(self, tmp_path, rows) -> str:
+        doc = {k: v for k, v in switch_reason.load().items() if k != "switches"}
+        path = tmp_path / "switches.json"
+        path.write_text(json.dumps({**doc, "switches": rows}))
+        return str(path)
+
+    def test_the_three_rows_carry_the_ceos_go_and_no_arm(self):
+        rows = {r["name"]: r for r in switch_reason.load()["switches"]}
+        for name in CEO_GO:
+            assert rows[name]["go"] == "ceo"
+            assert "arm" not in rows[name]
+            assert "only the CEO's go turns it on" in rows[name]["means"]
+        assert [r["name"] for r in rows.values() if "go" in r] == list(CEO_GO)
+
+    @pytest.mark.parametrize("name", CEO_GO)
+    def test_load_refuses_an_arm_on_a_ceo_go_row_naming_the_switch(self, tmp_path, name):
+        row = {**CEO_ROW, "name": name, "arm": {"clean_runs": 5, "runs_of": [ARM_FILE]}}
+        with pytest.raises(ValueError, match=name) as raised:
+            switch_reason.load(self._write(tmp_path, [row]))
+        assert "the CEO's go" in str(raised.value)
+
+    def test_a_ceo_go_row_with_no_arm_loads(self, tmp_path):
+        rows = switch_reason.load(self._write(tmp_path, [CEO_ROW]))["switches"]
+        assert rows == [CEO_ROW]
+
+    def test_the_check_reports_an_arm_on_a_ceo_go_row(self, tmp_path):
+        root = _copy_tree(tmp_path)
+        doc = json.loads((root / "config" / "switches.json").read_text())
+        for row in doc["switches"]:
+            if row["name"] == "MANDATE_CANCEL_LIVE":
+                row["arm"] = {"clean_runs": 1, "runs_of": ["delegated-acts.yml"]}
+        (root / "config" / "switches.json").write_text(json.dumps(doc))
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "switch_reason.py"), "check",
+             "--root", str(root)], capture_output=True, text=True, cwd=ROOT)
+        assert done.returncode == 1
+        assert "[FAIL] MANDATE_CANCEL_LIVE" in done.stdout
+
+    def test_a_catalog_file_arming_a_ceo_go_row_arms_nothing(self, capsys, checkout,
+                                                              monkeypatch, tmp_path):
+        row = {**CEO_ROW, "arm": {"clean_runs": 1, "runs_of": [ARM_FILE]}}
+        path = self._write(tmp_path, [row])
+        monkeypatch.setattr(switch_reason, "_raw", lambda p=None: json.loads(Path(path).read_text()))
+        gh = FakeGh(_clean_runs(500))
+        code = switch_reason.main(["arm", "--root", str(checkout)], env=ARM_ENV, gh=gh,
+                                  gql=FakeGql())
+        lines = [l for l in capsys.readouterr().out.splitlines()
+                 if l.startswith("switch-arm:")]
+        assert code == 0
+        assert len(lines) == 1
+        assert lines[0].startswith("switch-arm: nothing armed — the catalog was refused:")
+        assert "SELF_ANSWER_LIVE" in lines[0]
+        assert gh.calls == []
+
+    @pytest.mark.parametrize("clean", [1, 5, 50, 500])
+    def test_a_handed_catalog_never_arms_a_ceo_go_row_however_many_clean_runs(
+            self, capsys, checkout, grants, states, clean):
+        # Past `load`, too: a catalog handed straight to the pass is refused
+        # row by row, before any variable or run is read.
+        row = {**CEO_ROW, "name": ARM_SWITCH, "arm": {"clean_runs": 1, "runs_of": [ARM_FILE]}}
+        doc = {k: v for k, v in _arm_catalog().items() if k != "switches"}
+        gh = FakeGh(_clean_runs(clean))
+        code, lines = _arm(capsys, checkout, gh, catalog={**doc, "switches": [row]})
+        assert code == 0
+        assert gh.did("variable", "set") == []
+        assert gh.calls == []
+        assert lines == [f"switch-arm: {ARM_SWITCH} in {ARM_SLUG} — not armed: "
+                         "only the CEO's go turns it on"]
+
+    def test_the_live_catalog_arms_none_of_the_three(self, capsys, checkout, grants, states):
+        gh = FakeGh(_clean_runs(500))
+        code = switch_reason.main(["arm", "--root", str(checkout)], env=ARM_ENV, gh=gh,
+                                  gql=FakeGql())
+        out = capsys.readouterr().out
+        assert code == 0
+        for name in CEO_GO:
+            assert name not in out
+            assert ["variable", "set", name, "--body", "true", "-R", ARM_REPO] not in gh.did(
+                "variable", "set")
+
+    def test_the_doc_and_the_readme_state_the_rule(self):
+        text = (ROOT / "docs" / "switches.md").read_text(encoding="utf-8")
+        assert '"go": "ceo"' in text
+        assert "refuses an `arm` block on a row carrying `\"go\": \"ceo\"`" in text
+        for name in CEO_GO:
+            assert f"| `{name}` | `delegated-acts.yml`" in text, name
+        readme = switch_reason.load()["_readme"]
+        assert '"go": "ceo"' in readme
+        assert "refuses an `arm` on a row carrying" in readme
