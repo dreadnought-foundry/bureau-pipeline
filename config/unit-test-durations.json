@@ -64,6 +64,7 @@
     "tests/test_bug_level_promotion.py": 0.06,
     "tests/test_bug_triage.py": 18.35,
     "tests/test_bug_triage_workflow.py": 16.72,
+    "tests/test_bug_type.py": 0.2,
     "tests/test_build_gate_honors_hold.py": 0.04,
     "tests/test_build_gate_sign_in.py": 1.65,
     "tests/test_build_prompt_ceiling.py": 0.96,
