@@ -71,8 +71,8 @@ CLI:
 `decide` prints exactly `start` or `queue`. Exit 2: the cap file could not be
 read. Exit 3: Linear could not be read, or, with the automatic start's switch
 live, the admission count could not be (DRE-10075) — with `--receipt-file`,
-the unread receipt is in the file, so the gate holds the approval instead of
-letting it through unread.
+an unread receipt naming the read that failed is in the file, so the gate
+holds the approval instead of letting it through unread.
 """
 
 from __future__ import annotations
@@ -605,12 +605,19 @@ def decision(fleet: dict, identifier: str, epic: dict, *,
 def receipt_for(fleet: dict, identifier: str, epic: dict, *,
                 admission: tuple[bool, str] | None = None) -> str:
     """The queued receipt for `identifier`, its place computed with it in the
-    line. Rule 3 names the epic ahead that takes the free slot; rule 5 is
-    the admission limit's own receipt, carrying its line."""
+    line. Rule 3 names the epic ahead that takes the free slot.
+
+    While `admission` says the limit has no room, the body is the admission
+    limit's own, carrying its line, whichever of rules 2, 3 and 5 answered:
+    the sweep starts nobody from the line until the limit has room
+    (`reconcile.start_queued_epics`), so the cap's own bodies — a start when
+    an epic in motion finishes, or on the sweep's next pass — would promise
+    a start that cannot happen (DRE-10075). Its place in line still says how
+    many wait ahead."""
     _, number, _ = _rule(fleet, identifier, epic, admission=admission)
     line = _line_with(fleet, identifier, epic)
     k, n = place(identifier, line)
-    if number == 5:
+    if admission is not None and not admission[0]:
         return admission_queued_receipt(k, n, admission[1])
     ahead = line[0].get("identifier") if number == 3 else None
     return queued_receipt(k, n, len(_others_in_motion(fleet, identifier)),
@@ -793,6 +800,21 @@ def unread_receipt(reason: str) -> str:
         f"could not be read ({reason}). The epic waits in line, and the sweep "
         "starts it on its next pass if there is room. Priority and first "
         f"approval decide its place. {_NOT_AGAIN}"
+    )
+
+
+def admission_unread_receipt(reason: str) -> str:
+    """`⏸️ epic-queued:` — approved, but the admission limit's count could not
+    be read (DRE-10075). The fleet's count was read; the sweep starts nobody
+    from the line while the admission count cannot be read either
+    (`reconcile.start_queued_epics`)."""
+    reason = " ".join(str(reason or "no reason given").split())[:300]
+    return (
+        f"⏸️ {QUEUED_TAG}: approved — but the admission limit's count of open "
+        f"person-steps and unproven epics could not be read ({reason}). The "
+        "epic waits in line, and the sweep starts it only once that count can "
+        "be read again, the admission limit has room and a slot is free. "
+        f"Priority and first approval decide its place. {_NOT_AGAIN}"
     )
 
 
@@ -1022,8 +1044,7 @@ def _cmd_decide(args) -> int:
         why = " ".join(str(e).split()) or type(e).__name__
         print(f"epic-cap: the admission count could not be read: {why}", file=sys.stderr)
         try:
-            _write(args.receipt_file,
-                   unread_receipt(f"the admission count could not be read: {why}"))
+            _write(args.receipt_file, admission_unread_receipt(why))
         except OSError as w:
             print(f"epic-cap: the unread receipt could not be written to "
                   f"{args.receipt_file}: {w}", file=sys.stderr)
