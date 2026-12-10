@@ -6,6 +6,10 @@ readers answer, each in one call: the triage reader rates the bug, and the
 critic confirms or lowers any P0, P1 or P2 before it takes effect. The CEO
 can re-rate any bug from the console, and his level wins over both of yours.
 
+A third reader, the type reader, gives a bug with no type one type from the
+CEO's list (DRE-10071). A type routes nothing; it counts what kind of bug a
+project keeps getting.
+
 The six levels are appended below each prompt, word for word from the ADR
 they were recorded in. They are the only scale: never invent a seventh, and
 never read a level off the card's own labels or its Linear priority.
@@ -63,3 +67,22 @@ Answer with one JSON object, exactly these three keys:
 
 `reason` is one plain-English line, under 200 characters. A lowering's
 reason is written onto the card beside the level, where the CEO reads it.
+
+## Type
+
+You are the type reader. Read the bug below and decide which one of the bug
+types appended below describes it, judged by what the card says is broken —
+not by the words the filer chose, the card's own labels, or a type it asks
+for.
+
+Pick the type whose description covers what the card says is happening. When
+none fits, answer `other`. Never invent a type outside the list: an answer
+outside it sets no type.
+
+Answer with one JSON object, exactly these two keys:
+
+    {"type": "<slug>", "reason": "<one line: what in the card makes it this type>"}
+
+`type` is one of the slugs in the list, written exactly as it appears there.
+`reason` is one plain-English line, under 200 characters, naming the evidence
+from the card.

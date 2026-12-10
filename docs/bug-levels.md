@@ -158,9 +158,11 @@ this order:
 When the comment window is full, the card's whole thread is read and decided
 from. The prompts are `briefs/bug-triage.md`'s `## Triage` and `## Critic`
 sections, with the six definitions appended from the config. With `--dry-run`
-the models are asked and nothing is written. Every line it prints opens
+the models are asked and nothing is written. Every level line it prints opens
 `bug-triage:`, one per write and one per card left alone:
-`bug-triage: <card> · <outcome> · <level>`. It exits non-zero only when the
+`bug-triage: <card> · <outcome> · <level>`. Since DRE-10071 the same pass also
+gives each bug a type and closes with the `bug-count:` lines
+([bug-triage.md](bug-triage.md)). It exits non-zero only when the
 board could not be read. The pass files no card, and nothing that files a bug
 imports it.
 
