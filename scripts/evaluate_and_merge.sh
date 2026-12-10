@@ -106,7 +106,9 @@ set -e
 #     base tip for a fork and once per pull request for new tests, `wait`
 #     stops, `proceed` goes on.
 #  7. Moves the card to In Review if it is still In Progress, merges pinned to
-#     the evaluated head, and comments the merge on the card. A merge refused
+#     the evaluated head, and comments the merge on the card. An epic is never
+#     moved: a branch named for one merges with the epic left in its lane, so
+#     an approved epic stays In Progress and its proof can still run (DRE-10098). A merge refused
 #     because the head moved exits 0. With the head unmoved, GitHub's own
 #     server error earns one more try at the same head, and that try's answer
 #     is the one read from here. One refused with the head unmoved is a
@@ -907,7 +909,10 @@ if [ "$MERGE_METHOD" = "--squash" ]; then
 else
   echo "merge method: --merge — not a proof-record branch"
 fi
-[ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py advance "$CARD" "In Review" "In Progress" || true
+# --not-epic (DRE-10098): $CARD is read off the branch name, and an epic whose
+# own branch merges keeps its lane — an approved one stays In Progress, where
+# the sweep promotes its proof. qa-review.yml's lane step refuses it the same way (DRE-4179).
+[ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py advance "$CARD" "In Review" "In Progress" --not-epic || true
 # Pinned to the evaluated head; a moved head is benign (DRE-2117, DRE-1990).
 # GitHub's refusal text is kept for the out-of-date arm and still logged (DRE-6195).
 if ! gh pr merge "$PR" "$MERGE_METHOD" --delete-branch --match-head-commit "$SHA" 2>/tmp/merge-error.txt; then
