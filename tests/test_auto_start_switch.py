@@ -58,6 +58,13 @@ ARMS_WHY = (
 UNREADABLE = "auto-start-switch: unreadable — "
 
 
+@pytest.fixture(autouse=True)
+def _the_committed_declaration(monkeypatch):
+    """`tests/conftest.py` points every other suite at an off copy (DRE-10077);
+    this one is about the committed file, so it reads the committed file."""
+    monkeypatch.setattr(auto_start_switch, "SWITCH_PATH", str(DECLARATION))
+
+
 def _committed() -> dict:
     return json.loads(DECLARATION.read_text(encoding="utf-8"))
 

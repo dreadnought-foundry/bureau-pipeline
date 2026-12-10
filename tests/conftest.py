@@ -287,6 +287,39 @@ def _no_live_sign_in(monkeypatch) -> None:
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
 
 
+_SWITCH_OFF: list[str] = []
+
+
+def _auto_start_switch_off(monkeypatch, tmp_path_factory) -> None:
+    """The automatic epic start's switch reads off unless a test asks for it
+    (DRE-10077). `config/auto-start.json` is live since the CEO's go, and the
+    sweep's start (`reconcile.start_queued_epics`, `start_auto_epics`, the
+    shadow's place in the owner's pass) and the approval gate
+    (`epic_cap.py decide`) read it through `auto_start_switch.SWITCH_PATH`.
+    Live, `gate` reads the admission count straight from Linear, which CI's
+    key refuses. The suites written while it shipped off are about something
+    else, so for them it is an off copy of the committed file, at no request.
+    `epic_cap` imports the reader inside `decide`, so it is imported here when
+    `epic_cap` is. `tests/test_auto_start_switch.py` puts the committed file
+    back; `tests/test_epic_cap_admission.py` points it at a file of its own."""
+    switch = sys.modules.get("auto_start_switch")
+    if switch is None and "epic_cap" in sys.modules:
+        import auto_start_switch as switch  # noqa: PLC0415
+    real = getattr(switch, "SWITCH_PATH", None)
+    if real is None:
+        return
+    if not _SWITCH_OFF:
+        import json  # noqa: PLC0415
+
+        with open(real, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc.update(live=False, decided=None, decided_by=None, why=None)
+        path = tmp_path_factory.mktemp("auto-start-off") / "auto-start.json"
+        path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        _SWITCH_OFF.append(str(path))
+    monkeypatch.setattr(switch, "SWITCH_PATH", _SWITCH_OFF[0])
+
+
 @pytest.fixture(autouse=True)
 def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_live_linear_key(monkeypatch)
@@ -302,6 +335,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)
     _no_archived_claims(monkeypatch)
+    _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _reset_sweep_board()
     _reset_linear_budget()
     _reset_workflow_states()
