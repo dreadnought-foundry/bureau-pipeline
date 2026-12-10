@@ -43,7 +43,7 @@ terminal watcher: a medic that watched itself would rebuild the 2026-06-28
 medic-crash-loop the ADR forbids, so nothing watches it by design. And
 `NOT_WATCHED` names, by workflow name, the few whose red run a person reads
 and an automatic retry would only make dearer — Shadow Replay (DRE-7197),
-the notice door's smoke (DRE-7451), and Proof Shadow (DRE-7287).
+the notice door's smoke (DRE-7451) and Proof Shadow (DRE-7287).
 
 Deterministic, PyYAML-only. Run from anywhere:
 

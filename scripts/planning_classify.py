@@ -277,7 +277,8 @@ _TELL = re.compile(r"^(\d+)\. \*\*(.+?)\*\*", re.MULTILINE)
 # The keys the answer carries. Named here AND in the brief, and
 # `problems()` refuses a brief that has stopped naming one of them — the prompt
 # and the parser are the two halves of one contract.
-ANSWER_KEYS = ("shape", "why", "tells", "seam", "decision", "question")
+ANSWER_KEYS = ("shape", "why", "tells", "seam", "decision", "question",
+               "recommendation")
 
 # The shapes this module reasons ABOUT rather than merely passes through. The
 # vocabulary still owns the list (`planning_shape.shapes`); these two are named
@@ -482,6 +483,11 @@ class Decision:
     # `why`, so a reader that wants the seam does not have to parse a sentence.
     seam: str | None = None
     question: str | None = None
+    # What a card that is a decision should be decided as (DRE-10034): the
+    # option the card proposes, or the one the classifier would pick. Read only
+    # on a `decision: true` answer, and None when the answer names none or
+    # names it in technical terms.
+    recommendation: str | None = None
     model: str | None = None
     # The model this run ASKED for, beside the one that answered (DRE-3083).
     # Both, because the receipt has to say when they differ: `model` alone
@@ -942,8 +948,16 @@ def parse(answer: str, *, doc: dict | None = None, model: str | None = None) -> 
         question = stated.strip()
 
     if bool(payload.get("decision")):
+        # The key is new (DRE-10034), so an answer without it is an answer
+        # with no recommendation, never an unreadable one. One in technical
+        # terms is dropped here, as the question is in `escalation_reason`.
+        offered = payload.get("recommendation")
+        recommendation = offered.strip() if isinstance(offered, str) else ""
+        if planning_escalation.jargon(recommendation):
+            recommendation = ""
         return Decision(
             model=model, question=question,
+            recommendation=" ".join(recommendation.split()) or None,
             refusal=(
                 "This card asks for a decision rather than for work: there is "
                 "nothing to build until somebody chooses, so no amount of "
@@ -1042,12 +1056,21 @@ def escalation_reason(identifier: str, decision: Decision) -> str:
     rather than a property: a question carrying code is dropped here and stays
     in the run log, and the refusal — which this module wrote — still says what
     happened. A refused REASON must never become a stranded CARD.
+
+    A recommendation goes on its own line after the question, as
+    `Recommendation: <text>` (DRE-10034) — the line the note's Recommendation
+    and the Green Light lane both read (`hygiene_green_light.recommendation`).
+    One carrying code is dropped by the same rule as the question.
     """
     parts = [decision.refusal or "This card could not be classified."]
     question = (decision.question or "").strip()
     if question and not planning_escalation.jargon(question):
         parts.append(question)
-    return " ".join(" ".join(part.split()) for part in parts)
+    reason = " ".join(" ".join(part.split()) for part in parts)
+    recommendation = " ".join((decision.recommendation or "").split())
+    if recommendation and not planning_escalation.jargon(recommendation):
+        reason += f"\nRecommendation: {recommendation}"
+    return reason
 
 
 # --------------------------------------------------------------------------- #

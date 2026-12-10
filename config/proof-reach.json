@@ -456,6 +456,18 @@
       "printed_by": "scripts/operator_decide.py",
       "constant": "LOG_TAG",
       "when": "printed by no run since DRE-9729, which deleted the Operator Agent's workflow; the tag stays declared because DRE-9730, which removed the model path, kept `scripts/operator_decide.py`'s `LOG_TAG`, under which `operator_do.py`'s own commands and `operator_agent_apply.py do-close` print when an operator runs them by hand. Before it, every Operator Agent run (DRE-8744) printed one line per card in the decide step's log — a decision line, an `unread` line or a `left alone` line — plus the mode line of the `Decide dry run` step, and from DRE-8928 its `do`, `close` and `credentials` jobs printed the `do` step's lines. The Machine Steps run prints its own lines under the `machine-step:` tag."
+    },
+    {
+      "tag": "auto-start:",
+      "printed_by": "scripts/auto_start.py",
+      "constant": "TAG",
+      "when": "since DRE-9951, in the reconcile sweep's log on bureau-pipeline's owner pass (`REPO_SLUG` equal to `epic_cap.START_OWNER_SLUG`), by the `shadow_auto_start` phase after `start_queued_epics`: one `auto-start: DRE-N would start — all five hold: <reason>`, `auto-start: DRE-N would wait (queued) — condition <k> <name>: <reason>` or `auto-start: DRE-N would wait (left for the CEO) — condition <k> <name>: <reason>` line per epic in Green Light, in `epic_cap.queue_order`'s line order and each decided on the board the starts before it leave (composed by `auto_start.shadow_line`), then `auto-start: shadow — <n> in Green Light, <s> would start, <q> queued, <c> left for the CEO; moved 0`, or `auto-start: shadow skipped — the <read> read failed (<why>); no shadow lines this pass` when a read failed, and last `auto-start: shadow read made <n> Linear request(s)`. The shadow moves nothing"
+    },
+    {
+      "tag": "admission:",
+      "printed_by": "scripts/admission.py",
+      "constant": "TAG",
+      "when": "since DRE-9951, in the reconcile sweep's log on bureau-pipeline's owner pass, first among the `shadow_auto_start` phase's lines, with no epic in Green Light too: `admission: <total> open — <p> person-steps + <u> unproven epics; cap <cap>; <room|no room>` (composed by `admission.line`), unless the admission board or cap read failed, which the phase's `auto-start: shadow skipped` line names. `admission.py show` prints the same line by hand"
     }
   ],
   "causes": [

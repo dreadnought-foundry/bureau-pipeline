@@ -526,9 +526,10 @@ def _why_lines(heading: str, reason: str | None,
 # never restated here. Where the lines come from, in precedence: lifted out of
 # a reason that declares them; completed from the choices block in hand;
 # otherwise completed from the reason's first sentence, the question it asks
-# or one naming that finding (`fallback_question`; the rewrite route keeps its
-# fixed one) and the recommendation the reason states in its own prose — read
-# the way the Green Light lane reads it — or `none given` when it states none.
+# past that sentence or the fixed `SETTLE_QUESTION` (`fallback_question`; the
+# rewrite route keeps its fixed one) and the recommendation the reason states
+# in its own prose — read the way the Green Light lane reads it — or `none
+# given` when it states none.
 # The completed question is used only in that last case, so a note never
 # carries two asks.
 
@@ -538,6 +539,14 @@ def _why_lines(heading: str, reason: str | None,
 ORDINARY_QUESTION = (
     "Is this something you want to settle yourself, or should we put it back "
     "in the queue as it stands?"
+)
+#: What a completed Question asks when the reason asks nothing past its first
+#: sentence (DRE-10034). It names "the finding above" and never pastes it: the
+#: pasted form (DRE-6358) read, on DRE-9936, "Do you want to settle this
+#: yourself — This card asks for a decision … — or should we put …".
+SETTLE_QUESTION = (
+    "Do you want to settle the finding above yourself, or should we put the "
+    "card back in the queue as it stands?"
 )
 #: What the rewrite note asks (DRE-4058).
 REWRITE_QUESTION = (
@@ -646,26 +655,56 @@ def _stated_recommendation(shown: str | None) -> str | None:
 
 
 def fallback_question(shown: str) -> str:
-    """The Question line when the reason declared none (DRE-6358).
+    """The Question line when the reason declared none (DRE-6358, DRE-10034).
 
-    The reason's own question when its last sentence asks one — the
-    classifier's refusal carries its question in its prose — flattened onto
-    one line. Otherwise a question naming the Finding, so two different
-    findings never reach the CEO as one fixed sentence asked twice. `shown` is
-    the text the reason block shows, never a reason `refusal()` held back.
+    The reason's own question: the LAST sentence that ends in `?` and is not
+    the reason's first sentence, wherever it sits — the classifier's refusal
+    carries its question in its prose, and on DRE-9936 more prose followed it.
+    The first sentence is the Finding, so a question there is already on the
+    line above and is never asked twice. Flattened onto one line.
 
-    Neither is cut (DRE-9715): on DRE-9695 the part past the cut was the part
-    that said what was being asked. The flattening stays — it is what keeps
-    the text off a line of its own."""
+    Otherwise `SETTLE_QUESTION`, which points at the Finding rather than
+    pasting it in: the Finding line sits directly above it on every note, so
+    two parks with different findings still read differently. `shown` is the
+    text the reason block shows, never a reason `refusal()` held back.
+
+    Never cut (DRE-9715): on DRE-9695 the part past the cut was the part that
+    said what was being asked. The flattening stays — it is what keeps the
+    text off a line of its own."""
     flat = console_escalation._flat(shown or "")
-    last = console_escalation._SENTENCE_END.split(flat)[-1]
-    if last.endswith("?"):
-        return last
-    finding = console_escalation._whole_first_sentence(flat)
-    if finding.endswith("."):
-        finding = finding[:-1]
-    return (f"Do you want to settle this yourself — {finding} — or should we "
-            "put the card back in the queue as it stands?")
+    asked = [sentence for sentence in _sentences(flat)[1:]
+             if sentence.endswith("?") and not sentence[:1].islower()]
+    return asked[-1] if asked else SETTLE_QUESTION
+
+
+#: The full stops `_sentences` never ends a sentence at (DRE-10034): `e.g.`,
+#: `i.e.`, `vs.`, `cf.` and runs of initials (`U.S.`) — the abbreviations that
+#: cannot end a sentence, and whose cut can leave a piece starting uppercase
+#: ("Beta, or both?") that the lowercase guard would ask. On a cut after one
+#: the Question line read "team or the London team own it?". `etc.` and
+#: `approx.` are left out: `etc.` often IS a sentence's last word, and joining
+#: there glued prose onto the question or swallowed it; mid-clause, the piece
+#: after either starts lowercase and the guard refuses it. Initials count only
+#: as a run, so "we chose plan A." still ends its sentence.
+_ABBREVIATION = re.compile(r"(?:e\.g|i\.e|vs|cf|(?:[a-z]\.)+[a-z])\.", re.I)
+
+
+def _sentences(flat: str) -> list[str]:
+    """`flat` split into sentences at `console_escalation._SENTENCE_END`, with
+    a piece that ends in one of `_ABBREVIATION`'s (`e.g.`, `i.e.`, `U.S.` …)
+    joined back onto the one after it. A full stop the list does not know still
+    cuts; `fallback_question` then refuses the piece that starts mid-clause.
+    The Finding line is cut by `console_escalation._whole_first_sentence`,
+    which knows no abbreviations — a pre-existing gap this card leaves alone."""
+    pieces: list[str] = []
+    for piece in console_escalation._SENTENCE_END.split(flat):
+        last = (pieces[-1].split() or [""])[-1] if pieces else ""
+        last = last.lstrip("([{\"'")
+        if _ABBREVIATION.fullmatch(last):
+            pieces[-1] = f"{pieces[-1]} {piece}"
+        else:
+            pieces.append(piece)
+    return pieces
 
 
 def _three_lines(shown: str | None,
@@ -686,7 +725,8 @@ def _three_lines(shown: str | None,
         # The first sentence of what the reason block states — the reason
         # itself, or the sentence that stands for one refused or never written,
         # whole and on one line (DRE-9715). The Question is the one that text
-        # asks, else one naming that Finding (DRE-6358). The Recommendation is
+        # asks past its first sentence, else `SETTLE_QUESTION` (DRE-10034),
+        # which points at that Finding without pasting it. The Recommendation is
         # the one the reason states in prose, and `none given` only when it
         # states none.
         stated = _why_lines("", shown, last_words)[0].strip()

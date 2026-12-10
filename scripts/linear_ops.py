@@ -4280,8 +4280,9 @@ def parent_inherited_labels(parent_labels: list[str], epic: bool = False) -> lis
     `initiative:<x>` label(s), and a role label.
 
     The `initiative:*` label is worth inheriting, but NOT for the reason this
-    said for a year: promotion does not read it. `reconcile.py` never mentions
-    `initiative` at all — `promote_ready` gates on the child's `blockedBy`
+    said for a year: promotion does not read it. `reconcile.py` never reads the
+    label, and names an initiative only in the shadow of the automatic epic
+    start, which promotes nothing (DRE-9951) — `promote_ready` gates on the child's `blockedBy`
     relations, its `repo:` label and its parent epic's state (DRE-2681 checked;
     test_initiative_claim_matches_the_code keeps it honest). Exactly ONE thing
     breaks without it: `validate_card.infer_repo` loses its only route to a repo

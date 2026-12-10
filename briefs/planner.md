@@ -147,6 +147,10 @@ Answer with ONE JSON object and nothing else:
 * `question` — when you cannot classify it, the question a non-technical reader
   has to answer, in business terms. No code, no file names, no commands: a
   question written in technical terms is not shown to the CEO at all.
+* `recommendation` — when the card is a decision, the option the card itself
+  proposes, or else the one you would pick, in business terms; `null` when
+  neither. It is shown to the CEO under the question, so the same rule holds:
+  a recommendation written in technical terms is not shown at all.
 
 ## Where what you create lands
 
