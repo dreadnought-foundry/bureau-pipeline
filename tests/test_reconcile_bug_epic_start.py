@@ -214,6 +214,9 @@ class Released:
         return {"cap": CAP, "count_rollup_parents": False,
                 "in_motion": _in_motion(CAP), "waiting": []}
 
+    def read_epic(self, identifier: str) -> dict:
+        return dict(self.epic)
+
     def who(self):
         if isinstance(self.viewer, BaseException):
             raise self.viewer
@@ -224,7 +227,7 @@ class Released:
             {"type": "blocks", "issue": {"identifier": BLOCKER, "state": {"name": "Done"}}}]}}
         with patch.object(reconcile, "epic_records", side_effect=lambda ids: {RELEASED: record}), \
                 patch.object(epic_cap, "fleet_state", side_effect=self.fleet_state), \
-                patch.object(epic_cap, "read_epic", side_effect=lambda i: dict(self.epic)), \
+                patch.object(epic_cap, "read_epic", side_effect=self.read_epic), \
                 patch.object(linear_ops, "viewer_id", side_effect=self.who), \
                 patch.object(linear_ops, "add_label",
                              side_effect=lambda i, n: self.writes.append(("label", i, n))), \
@@ -286,6 +289,32 @@ def test_a_released_epic_that_is_no_bug_reads_no_viewer(tmp_path, capsys):
                       if k not in ("labels", "comments")},
                      viewer=AssertionError("the viewer was read for an epic that is no bug"))
     assert asked.ask(_Admission(ADMISSION_CAP), _switch(tmp_path, live=True)) == "queue"
+
+
+@pytest.mark.parametrize("where", ["viewer", "fleet_state", "read_epic"])
+def test_a_rate_limit_on_any_of_the_caps_reads_is_raised_not_ledgered(tmp_path, where):
+    """A quota exhaustion is the run's own exit code (DRE-2923), whichever of
+    the cap's reads met it — the viewer `bug_viewer` reads, the fleet, or the
+    asked epic — never a read failure ledgered and the epic left unasked."""
+    limited = linear_ops.LinearRateLimited("rate limited: 2500 requests/hour")
+
+    class Limited(Released):
+        def fleet_state(self):
+            if where == "fleet_state":
+                raise limited
+            return super().fleet_state()
+
+        def read_epic(self, identifier):
+            if where == "read_epic":
+                raise limited
+            return super().read_epic(identifier)
+
+    asked = Limited(bug_epic("P0", ident=RELEASED),
+                    viewer=limited if where == "viewer" else CAP_ME)
+    with pytest.raises(linear_ops.LinearRateLimited):
+        asked.ask(_Admission(ADMISSION_CAP), _switch(tmp_path, live=True))
+    assert asked.writes == []
+    assert not reconcile._read_failures
 
 
 # --------------------------------------------------------------------------- #

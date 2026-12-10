@@ -127,8 +127,9 @@ def _linear_entries(moves) -> list:
 
 #: What `epic_cap.read_epic` hands its caller — exactly `EPIC_QUERY`'s
 #: selection: the epic's identifier, title, priority, `createdAt` and lane,
-#: its lane moves OLDEST first (as `history(last: 250)` answered) and its
-#: children's lanes.
+#: its lane moves OLDEST first (as `history(last: 250)` answered), its
+#: children's lanes, and its labels and newest comments, which rule 0 reads a
+#: confirmed bug level off (DRE-10068).
 WANT_CAP_EPIC = {
     "identifier": EPIC, "title": "[EPIC] The epic", "priority": 2,
     "createdAt": "2026-09-01T00:00:00.000Z", "state": {"name": "In Progress"},
@@ -136,6 +137,8 @@ WANT_CAP_EPIC = {
                           for m in reversed(EPIC_MOVES)]},
     "children": {"nodes": [{"state": {"name": "Done"}}, {"state": {"name": "Queued"}},
                            {"state": {"name": "In Progress"}}]},
+    "labels": {"nodes": [{"name": "repo:bureau-pipeline"}]},
+    "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
 }
 #: What `mid_epic.read_epic` hands its caller — exactly `_EPIC_QUERY`'s
 #: selection: id, identifier, description and lane, its children's

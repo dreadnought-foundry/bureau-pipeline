@@ -732,6 +732,87 @@ def test_a_childs_description_naming_a_kept_act_decides_at_condition_4(board, ca
     assert rows(body)[0][3:5] == ["left for the CEO", "4 no-kept-act"]
 
 
+# --------------------------------------------------------------------------- #
+# a confirmed P0 or P1 bug (DRE-10068)                                         #
+# --------------------------------------------------------------------------- #
+
+BUGS = "bureau-pipeline · Bugs and defects"
+
+
+def _bug_level_receipt(level, at, user=ME) -> dict:
+    return note(f"🐞 bug-level: {level} · confirmed by the critic · run "
+                "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/1",
+                at, user)
+
+
+def _as_bug(b: Board, level="P0", *, receipt_at="2026-10-30T18:00:00.000Z") -> None:
+    """DRE-100 as a Bug epic in bureau-pipeline at `bug-level:<level>`, its
+    level confirmed by the pipeline's receipt at `receipt_at`."""
+    b.cards["DRE-100"]["labels"] = {"nodes": [{"name": n} for n in (
+        "Bug", "repo:bureau-pipeline", f"bug-level:{level}")]}
+    b.cards["DRE-100"]["comments"].append(_bug_level_receipt(level, receipt_at))
+
+
+def test_a_confirmed_p0_bug_is_replayed_under_its_standing_initiative_with_its_level(
+        board, capsys, monkeypatch):
+    """The replay hands `decide` what the sweep's shadow hands it: the bug's
+    project's standing Bugs and defects initiative and mandate, and its
+    confirmed level — so it reports the skip the live rule makes."""
+    _as_bug(board)
+    spy = spy_decide(monkeypatch)
+    _, body, printed = run(board, capsys)
+    (inputs,), _ = spy.calls[0]
+    assert inputs.bug_level == "P0"
+    assert inputs.initiative.name == BUGS
+    assert inputs.mandate.initiative == BUGS and inputs.mandate.standing
+    assert BUGS in inputs.split.epics
+    assert rows(body)[0][2:5] == [BUGS, "started", f"0 {auto_start.BUG_SKIP}"]
+    assert "would start — confirmed bug, limits skipped: P0 bug" in printed
+
+
+def test_a_level_confirmed_after_t_is_not_credited_at_t(board, capsys, monkeypatch):
+    """The receipt is read as of the approval: one posted after T gives no
+    level, and the bug is decided by all five, its child in foundry outside
+    the standing mandate's repos."""
+    _as_bug(board, receipt_at="2026-11-04T18:00:00.000Z")
+    spy = spy_decide(monkeypatch)
+    _, body, _ = run(board, capsys)
+    (inputs,), _ = spy.calls[0]
+    assert inputs.bug_level is None
+    assert inputs.initiative.name == BUGS
+    assert rows(body)[0][3:5] == ["left for the CEO", "3 fits-mandate"]
+
+
+def test_a_p2_bug_is_decided_by_all_five_under_its_standing_initiative(board, capsys, monkeypatch):
+    _as_bug(board, "P2")
+    spy = spy_decide(monkeypatch)
+    _, body, _ = run(board, capsys)
+    (inputs,), _ = spy.calls[0]
+    assert inputs.bug_level == "P2"
+    assert rows(body)[0][3:5] == ["left for the CEO", "3 fits-mandate"]
+
+
+def test_every_inputs_call_site_passes_every_field():
+    """`auto_start.Inputs` is built by the sweep's shadow and by this replay.
+    Each passes every field by name, so a field added to it — one that can
+    change a decision — is never left at its default in one of them."""
+    import dataclasses  # noqa: PLC0415
+
+    fields = {f.name for f in dataclasses.fields(auto_start.Inputs)}
+    sites = {}
+    for path in sorted((ROOT / "scripts").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "Inputs"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "auto_start"):
+                sites[f"{path.name}:{node.lineno}"] = {k.arg for k in node.keywords}
+    assert {site.split(":")[0] for site in sites} == {"reconcile.py", "auto_start_replay.py"}
+    for site, passed_ in sites.items():
+        assert fields - passed_ == set(), f"{site} leaves {sorted(fields - passed_)} at default"
+
+
 def test_reads_are_made_once_and_the_window_is_read_between(board, capsys, monkeypatch):
     # DRE-700 is a person-step open at T1 and completed after the window.
     board.records.append(record("DRE-700", "Sign the contract", "Done",
