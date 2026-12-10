@@ -117,17 +117,17 @@ colon between — on every PROOF, for every caller. A window anchored on a merge
 or a stated time is not refused when a later clause names a tag, so the remedy
 the line gives passes. Other wordings of the same defect, like "the first hour
 after the newest tag" or "later than every release tag", are deliberately out
-of the rule's reach, and the plan critic reads them. It catches an hour keyed to the newest console tag:
-`proof_release.py` names the newest tag carrying a merge, and the console train
-re-cut it about every 40 minutes on 2026-12-09 with none of the epic's merges,
-so DRE-9827's hour moved past each hour as it came and never arrived. The
-re-plan anchors the window on the epic's own newest merge or a time the plan
-states. A criterion that only names release tags, like DRE-9827's release row,
-is not refused. Each
-PROOF is read for the reach of its own `repo:` label when it carries exactly
-one the repo map holds, and otherwise for the plan's caller, because a proof
-run runs in the repo its card is labeled for. On the review route the same
-check appends to the mechanical note only, as input.
+of the rule's reach, and the plan critic reads them. It catches an hour keyed
+to the newest console tag: `proof_release.py` names the newest tag carrying
+a merge, and the console train re-cut it about every 40 minutes on 2026-12-09
+with none of the epic's merges, so DRE-9827's hour moved past each hour as it
+came and never arrived. The re-plan anchors the window on the epic's own
+newest merge or a time the plan states. A criterion that only names release
+tags, like DRE-9827's release row, is not refused. Each PROOF is read for the
+reach of its own `repo:` label when it carries exactly one the repo map holds,
+and otherwise for the plan's caller, because a proof run runs in the repo its
+card is labeled for. On the review route the same check appends to the
+mechanical note only, as input.
 
 **A card for a person is a send-back at this critic too, unless it is a kept
 act, the CEO's own sign-in or a step that acts on production** (DRE-9734). The

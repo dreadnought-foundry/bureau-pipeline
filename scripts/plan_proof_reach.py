@@ -68,14 +68,14 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
    anchored on a merge or a stated time that names a tag in a later clause is
    not refused, so the remedy the finding gives passes. Other wordings of the
    same defect (`the first hour after the newest tag`, `later than every
-   release tag`) are out of this rule's reach; the plan critic reads them. `proof_release.py` names the
-   newest tag carrying a merge, and the release train re-cuts it without the
-   epic's merges: DRE-9827's hour began after every console release tag in its
-   release row, the console train cut five between 14:16 and 16:55 PT on
-   2026-12-09, about one every 40 minutes, and the hour never came. Read on
-   every PROOF for every caller, whatever the reach. A criterion that names
-   release tags and starts no window after one, DRE-9827's release row among
-   them, is not this rule's.
+   release tag`) are out of this rule's reach — the plan critic reads them.
+   `proof_release.py` names the newest tag carrying a merge, and the release
+   train re-cuts it without the epic's merges: DRE-9827's hour began after
+   every console release tag in its release row, the console train cut five
+   between 14:16 and 16:55 PT on 2026-12-09, about one every 40 minutes, and
+   the hour never came. Read on every PROOF for every caller, whatever the
+   reach. A criterion that names release tags and starts no window after one,
+   DRE-9827's release row among them, is not this rule's.
 
 ## Whose reach a PROOF is read for
 
@@ -195,10 +195,13 @@ STARTS_A_WINDOW = re.compile(
 
 #: The tag the window is set after: `after`, then the noun `tag` within one
 #: clause — no `,`, `;` or `:` between, at most 60 characters — so a tag named
-#: in a later clause is not the window's anchor, and the verb (`tags the
-#: record`) is not a tag.
+#: in a later clause is not the window's anchor. The verb (`tags the record`)
+#: is not a tag, so only `tags` is excused by a determiner after it: the noun
+#: `tag` followed by a clause (`the release tag that carries the merge`) is
+#: still the anchor.
 AFTER_A_TAG = re.compile(
-    r"\bafter\b[^,;:]{0,60}?\btags?\b(?!\s+(?:the|a|an|its|this|that|each|every)\b)",
+    r"\bafter\b[^,;:]{0,60}?(?:\btag\b"
+    r"|\btags\b(?!\s+(?:the|a|an|its|this|that|each|every)\b))",
     re.IGNORECASE)
 
 #: Where a sentence ends: `.`, `!` or `?` before whitespace, so a path's or a
