@@ -467,3 +467,147 @@ def test_inputs_are_frozen():
     with pytest.raises(Exception):
         _inputs().identifier = "DRE-1"  # type: ignore[misc]
     assert replace(_inputs(), cap=3).cap == 3
+
+
+# --------------------------------------------------------------------------- #
+# a confirmed P0 or P1 bug skips the limits (DRE-10068)                        #
+# --------------------------------------------------------------------------- #
+
+import bug_initiative  # noqa: E402
+
+PROJECT = "bureau-pipeline"
+BUGS = bug_initiative.name(PROJECT)
+
+
+def _bug_inputs(level: str | None, *, slots_full=False, too_many=False,
+                admission_full=False, **overrides) -> auto_start.Inputs:
+    """An epic labeled Bug in `PROJECT`, handed its project's Bugs and
+    defects initiative and mandate, at `level` as the caller confirmed it."""
+    the_mandate = bug_initiative.mandate_of(PROJECT)
+    initiative = bug_initiative.initiative_of(
+        {"labels": ["Bug", f"repo:{PROJECT}"]})
+    assert initiative.name == BUGS == the_mandate.initiative
+    by_initiative = {BUGS: ["DRE-950"] if slots_full else [],
+                     None: [f"DRE-{800 + k}" for k in range(3)]}
+    split = epic_cap.split(15, {BUGS: the_mandate}, by_initiative)
+    kids = the_mandate.cards_per_epic + 1 if too_many else 2
+    fields = dict(
+        labels=("Bug", f"repo:{PROJECT}", f"bug-level:{level or 'P0'}"),
+        children=tuple(_child(k) for k in range(1, kids + 1)),
+        initiative=initiative, mandate=the_mandate, split=split,
+        count=(admission.Count(person_steps=6, unproven_epics=4, total=10)
+               if admission_full else admission.Count(2, 3, 5)),
+        cap=10, bug_level=level)
+    fields.update(overrides)
+    return _inputs(**fields)
+
+
+def test_bug_skip_names_and_inputs_default():
+    assert auto_start.BUG_SKIP == "bug-skips-limits"
+    assert auto_start.NAMES == {0: "all-five", 1: "critics-passed", 2: "live-mandate",
+                                3: "fits-mandate", 4: "no-kept-act", 5: "admission-room"}
+    assert _inputs().bug_level is None
+
+
+@pytest.mark.parametrize("level", ["P0", "P1"])
+@pytest.mark.parametrize("full", [
+    {"slots_full": True}, {"too_many": True}, {"admission_full": True},
+    {"slots_full": True, "too_many": True, "admission_full": True},
+], ids=["slots", "cards", "admission", "all-three"])
+def test_a_confirmed_p0_or_p1_bug_starts_with_the_limits_full(level, full):
+    decision = auto_start.decide(_bug_inputs(level, **full))
+    assert (decision.answer, decision.condition, decision.name) == (
+        "start", 0, "bug-skips-limits")
+    assert decision.reason.startswith(f"{level} bug under {BUGS}'s standing mandate; ")
+    # Every limit is full, so each one would have held a P2: prove it here.
+    p2 = auto_start.decide(_bug_inputs("P2", **full))
+    assert p2.answer != "start"
+
+
+def test_the_bug_skip_reason_names_the_slot_and_admission_in_numbers():
+    inputs = _bug_inputs("P0", slots_full=True, too_many=True, admission_full=True)
+    decision = auto_start.decide(inputs)
+    _, slot = epic_cap.room_for(BUGS, inputs.split)
+    _, room = admission.room(inputs.count, inputs.cap)
+    assert decision.reason == (
+        f"P0 bug under {BUGS}'s standing mandate; 13 cards; {slot}; admission {room}")
+    assert "1 of 1" in slot and "10" in room
+
+
+def test_a_bug_naming_a_kept_act_line_is_left_to_the_ceo():
+    children = (_child(1), _child(2, description="Do it.\n\n**Kept act:** github-secrets\n"))
+    decision = auto_start.decide(_bug_inputs("P0", children=children, admission_full=True))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 4, "no-kept-act")
+    assert "github-secrets" in decision.reason
+
+
+def test_a_bug_whose_child_text_reads_as_a_ceo_act_is_left_to_the_ceo():
+    text = "Set up branch protection on main."
+    match = operator_rules.rule_outcome("Build part 2", text)
+    assert match is not None and match.outcome == operator_rules.CEO
+    children = (_child(1), _child(2, description=text))
+    decision = auto_start.decide(_bug_inputs("P0", children=children, slots_full=True))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 4, "no-kept-act")
+
+
+def test_a_bug_the_second_critic_has_not_released_is_left_to_the_ceo():
+    nodes = [_node(plan_critic.marker(plan_critic.STAGE_POST, 2, plan_critic.SEND_BACK,
+                                      "a gap"), "2026-12-08T11:00:00.000Z"),
+             *_passed_nodes()]
+    decision = auto_start.decide(_bug_inputs("P0", comments=_records(nodes)))
+    assert (decision.answer, decision.condition, decision.name) == ("ceo", 1, "critics-passed")
+    assert "second critic" in decision.reason
+
+
+def test_a_bug_still_needs_a_live_mandate_for_its_initiative():
+    decision = auto_start.decide(_bug_inputs(
+        "P0", mandate=mandate.NoMandate(mandate.NO_COMMENT)))
+    assert (decision.answer, decision.condition) == ("ceo", 2)
+
+
+@pytest.mark.parametrize("level", ["P2", None], ids=["p2", "unconfirmed-p0"])
+def test_a_p2_or_unconfirmed_bug_is_decided_by_all_five(level):
+    assert auto_start.decide(_bug_inputs(level)).name == "all-five"
+    decision = auto_start.decide(_bug_inputs(level, admission_full=True))
+    assert (decision.answer, decision.condition, decision.name) == (
+        "queue", 5, "admission-room")
+    slot = auto_start.decide(_bug_inputs(level, slots_full=True))
+    assert (slot.answer, slot.condition) == ("queue", 3)
+    assert BUGS in slot.reason
+
+
+def test_the_two_bug_skip_lines():
+    bug = auto_start.Decision("start", 0, "bug-skips-limits", "why")
+    assert auto_start.shadow_line("DRE-7", bug) == (
+        "auto-start: DRE-7 would start — confirmed bug, limits skipped: why")
+    assert auto_start.live_line("DRE-7", bug) == (
+        "auto-start: DRE-7 started — confirmed bug, limits skipped: why")
+    every = auto_start.Decision("start", 0, "all-five", "why")
+    assert auto_start.shadow_line("DRE-7", every) == (
+        "auto-start: DRE-7 would start — all five hold: why")
+    assert auto_start.live_line("DRE-7", every) == (
+        "auto-start: DRE-7 started — all five hold: why")
+
+
+def test_kept_act_named_is_public_and_reads_both_ways():
+    assert auto_start.kept_act_named("DRE-1", "Fix it", "Ordinary work.") is None
+    why = auto_start.kept_act_named("DRE-1", "Fix it",
+                                    "Do it.\n\n**Kept act:** github-secrets\n")
+    assert why and "github-secrets" in why
+    assert auto_start.kept_act_named("DRE-1", "Fix it",
+                                     "Do it.\n\n**Kept act:** github-secrets\n",
+                                     allowed=("github-secrets",)) is None
+    said = auto_start.kept_act_named("DRE-1", "Fix", "Set up branch protection on main.")
+    assert said and "github-branch-protection" in said
+    rules = operator_rules.load_rules()
+    assert auto_start.kept_act_named("DRE-1", "Fix", "Set up branch protection on main.",
+                                     rules=rules) == said
+
+
+def test_a_bug_decision_makes_no_linear_request():
+    def refuse(*_a, **_k):
+        raise AssertionError("auto_start reached Linear")
+    with mock.patch.object(linear_ops, "gql", refuse), \
+         mock.patch.object(linear_ops, "viewer_id", refuse):
+        auto_start.decide(_bug_inputs("P0", slots_full=True))
+        auto_start.decide(_bug_inputs("P2"))
