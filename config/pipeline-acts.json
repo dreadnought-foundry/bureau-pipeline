@@ -1193,7 +1193,7 @@
       "tag": "epic-started",
       "adopted": true,
       "kind": "recovery",
-      "means": "A slot under the epic cap opened and this epic was next in line, so the sweep moved it from Green Light to In Progress, which dispatches its activate run through the relay.",
+      "means": "A slot under the epic cap opened and this epic was next in line, or, with the automatic start live, all five conditions of the automatic start held for this epic waiting in Green Light with no press, so the sweep moved it from Green Light to In Progress, which dispatches its activate run through the relay.",
       "state": "dispatched",
       "next_actor": "plan.yml",
       "discharges": "epic-approval-queued",

@@ -594,7 +594,7 @@ def test_the_phase_itself_reads_nothing_off_the_owners_pass(capsys, monkeypatch)
 
 def test_the_off_rail_list_is_unchanged():
     assert "shadow_auto_start" not in reconcile.OFF_RAIL_SKIPPED
-    assert len(reconcile.OFF_RAIL_SKIPPED) == 9
+    assert len(reconcile.OFF_RAIL_SKIPPED) == 10
 
 
 # --------------------------------------------------------------------------- #
