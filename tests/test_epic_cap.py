@@ -685,7 +685,8 @@ def test_the_single_epic_read_asks_door_reads_for_the_card_its_moves_and_childre
         ("children", ident, kw)) or [{"identifier": "DRE-8", "state": {"name": "Done"}}])
     epic = epic_cap.read_epic("DRE-7")
     assert asked == [
-        ("cards", ["DRE-7"], {"max_age": epic_cap.EPIC_MAX_AGE, "comments": 1}),
+        ("cards", ["DRE-7"], {"max_age": epic_cap.EPIC_MAX_AGE,
+                              "comments": linear_ops.COMMENT_WINDOW}),
         ("lane_history", ["DRE-7"], {"max_age": epic_cap.EPIC_MAX_AGE, "first": 250,
                                      "scope": "repo"}),
         ("children", "DRE-7", {"max_age": epic_cap.EPIC_MAX_AGE, "scope": "repo",
@@ -694,6 +695,8 @@ def test_the_single_epic_read_asks_door_reads_for_the_card_its_moves_and_childre
     assert epic == {"identifier": "DRE-7", "title": "t", "priority": 2,
                     "createdAt": "2026-09-01T00:00:00.000Z",
                     "state": {"name": "Green Light"},
+                    # A confirmed bug level is read off these two (DRE-10068).
+                    "labels": None, "comments": None,
                     "history": {"nodes": [{"createdAt": "2026-09-02T00:00:00.000Z",
                                            "toState": {"name": "In Progress"}}]},
                     "children": {"nodes": [{"state": {"name": "Done"}}]}}

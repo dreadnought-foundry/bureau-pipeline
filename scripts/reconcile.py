@@ -9331,8 +9331,10 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
     refused `epic-cap-undecided` with nothing left to ask the cap again but a
     person. So the sweep asks — the rules the activate route asks at
     approval, `epic_cap.decision`, with the admission limit's rule 5 while
-    the automatic start's switch is live (DRE-10075) — and only where nothing
-    else is asking:
+    the automatic start's switch is live (DRE-10075), and rule 0 for a Bug
+    epic whose confirmed P0 or P1 skips the cap and that limit, with who this
+    sweep is read by `bug_viewer` (DRE-10068) — and only where nothing else
+    is asking:
 
       * the epic waited on a formal `blockedBy` relation, now met or built
         out (the gate above). An epic that waited on nothing is its activate
@@ -9377,17 +9379,25 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
     try:
         fleet = epic_cap.fleet_state()
         asked = epic_cap.read_epic(epic)
-        # None, with no read, while the switch is off (DRE-10075).
-        gate = auto_start_switch.gate()
+        # Who this sweep is, asked only for a Bug card; a failed read is
+        # ledgered and reads as None, so no bug level counts (DRE-10068).
+        viewer = bug_viewer([asked])
+        # A confirmed P0 or P1 makes no admission read: the cap's rule 0
+        # starts it. Otherwise None, with no read, while the switch is off
+        # (DRE-10075).
+        gate = (None if bug_level.skips_limits(asked, viewer)
+                else auto_start_switch.gate())
     except epic_cap.EpicCapError as e:
         print(f"epic-cap: the epic cap could not be read ({e}) — {epic} is not "
               "asked about this pass")
         return None
+    except linear_ops.LinearRateLimited:
+        raise  # the run's own exit code (DRE-2923), as `bug_viewer` raises it
     except Exception as e:  # noqa: BLE001 — a read that failed decided nothing
         _read_failures.append(f"epic cap {epic}: {e}")
         print(f"ERROR: ask_cap_for_released_epic: {epic}: {e}", file=sys.stderr)
         return None
-    answer = epic_cap.decision(fleet, epic, asked, admission=gate)
+    answer = epic_cap.decision(fleet, epic, asked, admission=gate, viewer=viewer)
     try:
         if answer == "start":
             linear_ops.cmd_comment(epic, pipeline_act.receipt(
@@ -9397,7 +9407,8 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
             linear_ops.add_label(epic, epic_cap.QUEUED_LABEL)
             linear_ops.cmd_comment(epic, pipeline_act.receipt(
                 epic_cap.QUEUED_ACT,
-                epic_cap.receipt_for(fleet, epic, asked, admission=gate)))
+                epic_cap.receipt_for(fleet, epic, asked, admission=gate,
+                                     viewer=viewer)))
             linear_ops.cmd_advance(epic, epic_cap.GREEN_LIGHT, epic_cap.IN_PROGRESS)
     except Exception as e:  # noqa: BLE001 — one epic's write, the run red
         _write_failures.append(f"{epic} epic-cap {answer}: {e}")
@@ -11376,6 +11387,18 @@ def start_queued_epics(close_pass: bool = False) -> None:
     after the fleet read finds a slot. With no room nothing starts; a read
     that fails is a read failure and starts nothing. Off, no admission read
     is made.
+
+    A confirmed P0 or P1 bug epic is knowingly not read for here
+    (DRE-10068). Its line read (`epic_cap.WAITING_QUERY`) carries no labels
+    and no comments, so reading a level would be a new read of every waiting
+    epic on every owner pass. And a confirmed P0 or P1 bug epic reaches the
+    line only when no level could be confirmed at its approval: the CEO
+    approved it before triage confirmed the level, or the run could not read
+    who it was. Such an epic waits its turn here as any queued epic does,
+    and the live automatic start does not decide an epic carrying
+    `epic-queued`. The CEO's own press is the way out: moving it to In
+    Progress again is asked through `epic_cap.py decide`, which reads the
+    level and starts it by rule 0.
     """
     if not close_pass and REPO_SLUG != epic_cap.START_OWNER_SLUG:
         print(f"epic-start: not the owner (REPO_SLUG={REPO_SLUG}) — "
@@ -11494,8 +11517,17 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
 
     `fleet` is `epic_cap.fleet_state()` when the caller has read it already
     — the live start does, for its summary (DRE-10076) — so it is never read
-    twice in one pass; the shadow leaves it to be read here."""
+    twice in one pass; the shadow leaves it to be read here.
+
+    A Bug epic in one project (`bug_initiative.initiative_of`) is decided
+    under that project's standing Bugs and defects initiative and mandate,
+    never its Linear one, and handed its confirmed level, read off the
+    whole thread already read here (DRE-10068). Every other epic keeps its
+    Linear initiative and mandate, with no level. The fleet's in-motion read
+    carries no epic labels, so a Bugs and defects initiative counts only the
+    starts of this pass as its own epics in motion."""
     import green_light_reply  # noqa: PLC0415 — the CEO's declared Linear ids
+    import bug_initiative  # noqa: PLC0415 — the standing Bugs and defects initiative (DRE-10068)
 
     ids = [c["identifier"] for c in green]
     # Linear's copy of the whole threads, read ON PURPOSE (DRE-9975 lists it
@@ -11539,6 +11571,18 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
     # An initiative these epics sit under wins its name over any namesake.
     mandates.update({names[iid]: m for iid, m in lives.items()
                      if isinstance(m, mandate.Mandate) and iid in found})
+    # The standing Bugs and defects initiative of each Bug epic decided here
+    # (DRE-10068), which it is decided under in place of its Linear one, and
+    # its mandate, merged in before the first split. A standing mandate holds
+    # no slot (`epic_cap.split`), so it takes none from another initiative,
+    # and only these epics' projects are merged: a pass with no Bug epic
+    # splits exactly as before. A Linear initiative of the same name keeps
+    # its own mandate in the split.
+    bugs = {ident: found_bug for ident in ids
+            if (found_bug := bug_initiative.initiative_of(threads[ident.upper()]))}
+    standing_bugs = bug_initiative.mandates()
+    for found_bug in bugs.values():
+        mandates.setdefault(found_bug.name, standing_bugs[found_bug.name])
     # Every epic in motion under exactly one key: its initiative's name, or
     # None when it has none. One under a name `mandates` does not hold still
     # counts toward the fleet and holds no slot (`epic_cap.split`).
@@ -11573,6 +11617,14 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
         initiative = initiatives.get(ident) or epic_initiative.NoInitiative("not read")
         the_mandate = (lives.get(initiative.id)
                        if isinstance(initiative, epic_initiative.Initiative) else None)
+        level = None
+        # A Bug card in one project sits under that project's standing
+        # initiative, in place of its Linear one, and is handed its confirmed
+        # level: P0 and P1 skip the limits (`auto_start.BUG_SKIP`, DRE-10068).
+        if ident in bugs:
+            initiative = bugs[ident]
+            the_mandate = bug_initiative.mandate_of(bug_initiative.project_of(node))
+            level = bug_level.confirmed_level(node, me)
         inputs = auto_start.Inputs(
             identifier=ident,
             title=node.get("title") or card.get("title") or "",
@@ -11582,7 +11634,7 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
             comments=auto_start.comment_records(node["comments"].get("nodes"), me),
             initiative=initiative,
             mandate=the_mandate or mandate.NoMandate(mandate.NO_COMMENT),
-            split=split, count=count, cap=admission_cap)
+            split=split, count=count, cap=admission_cap, bug_level=level)
         decision = auto_start.decide(inputs)
         if decision.answer == auto_start.START:
             # A new dict, never the one the last split was handed.
@@ -11643,6 +11695,8 @@ class _AutoStartStopped(Exception):
 
 def _auto_start_one(ident: str, decision, in_motion: int, cap: int) -> None:
     """Start `ident`, which `decision` answered `start`; `in_motion` counts it.
+    A `auto_start.BUG_SKIP` start's receipt is `epic_cap.bug_started_receipt`,
+    never `auto_started_receipt`, which says all five conditions held.
 
     Re-read fresh, it must still be in Green Light with no `epic-queued`
     label; the move must be confirmed before the receipt is posted. Anything
@@ -11670,9 +11724,10 @@ def _auto_start_one(ident: str, decision, in_motion: int, cap: int) -> None:
         print(f"{tag} {ident} did not move to In Progress — stopped this pass")
         raise _AutoStartStopped(ident)
     try:
+        compose = (epic_cap.bug_started_receipt if decision.name == auto_start.BUG_SKIP
+                   else epic_cap.auto_started_receipt)
         linear_ops.cmd_comment(ident, pipeline_act.receipt(
-            epic_cap.STARTED_ACT,
-            epic_cap.auto_started_receipt(decision.reason, in_motion, cap)))
+            epic_cap.STARTED_ACT, compose(decision.reason, in_motion, cap)))
     except Exception as e:  # noqa: BLE001 — the move went; the receipt did not
         _write_failures.append(f"{ident} automatic start receipt: {e}")
         print(f"ERROR: {ident} was started but its receipt did not post ({e}) — "
@@ -11698,7 +11753,10 @@ def _start_auto_epics() -> None:
     for ident, decision in decisions:
         if decision.answer == auto_start.START:
             started = answers.count(auto_start.START)
-            if before + started >= cap:
+            # A confirmed P0 or P1 bug starts with the capacity full
+            # (DRE-10068): the floor is not applied to it, so the fleet
+            # passes its cap only by bug-skip starts.
+            if before + started >= cap and decision.name != auto_start.BUG_SKIP:
                 # The floor: `decide`'s condition 3 re-derives the split after
                 # each start already, and this holds whatever a read got wrong.
                 decision = auto_start.at_cap(cap)
@@ -11735,7 +11793,13 @@ def start_auto_epics() -> None:
     relay fires `plan.yml`'s activate route, which asks the cap and the
     admission gate again. An epic decided `queue` or `ceo` is not written to.
     A decision read that fails prints one line naming it and starts nothing:
-    it is not a write failure and does not turn the sweep red."""
+    it is not a write failure and does not turn the sweep red.
+
+    A confirmed P0 or P1 bug (`auto_start.BUG_SKIP`, DRE-10068) is started
+    past the fleet's cap: the cap is not checked again for it, its receipt is
+    `epic_cap.bug_started_receipt`, and the summary's `<m> of <cap> in
+    motion` then reads above the cap. The activate route its move dispatches
+    answers `start` by the cap's rule 0, so it is not queued back."""
     if REPO_SLUG != epic_cap.START_OWNER_SLUG:
         return
     before = linear_ops.requests_made()

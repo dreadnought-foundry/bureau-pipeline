@@ -69,6 +69,24 @@ the sweep's own line for a decision it acted on, in the same shape:
 `at_cap(cap)` is the decision the sweep puts in place of a `start` when the
 fleet is already at its cap: the floor it never passes, whatever a read got
 wrong.
+
+## A confirmed P0 or P1 bug skips the limits (DRE-10068)
+
+The caller hands in `Inputs.bug_level`, the epic's confirmed level, and the
+initiative and mandate the bug sits under — its project's standing Bugs and
+defects initiative (`bug_initiative`). This module reads no level itself.
+When `bug_level.skips(inputs.bug_level)` holds (P0, P1), conditions 1, 2 and
+4 are asked as for any epic, and 3 and 5 — the cards per epic, the repos,
+the initiative's slot, and the admission room — are not. All three holding
+answers `start`, condition `0`, name `BUG_SKIP`, with a reason naming in
+numbers the slot and the admission count it did not wait for. Every other
+epic, a P2 to P5 bug among them, is decided by all five. Its lines:
+
+    auto-start: DRE-N would start — confirmed bug, limits skipped: <reason>
+    auto-start: DRE-N started — confirmed bug, limits skipped: <reason>
+
+`kept_act_named` is condition 4's test for one card, public so the sweep's
+single bug cards (DRE-10069) ask the same question.
 """
 
 from __future__ import annotations
@@ -81,6 +99,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import admission  # noqa: E402
+import bug_level  # noqa: E402 — `skips`, the levels that skip the limits
 import epic_cap  # noqa: E402
 import epic_initiative  # noqa: E402
 import mandate  # noqa: E402
@@ -106,6 +125,10 @@ NAMES = {
     4: "no-kept-act",
     5: "admission-room",
 }
+
+#: The name of a `start` that skipped conditions 3 and 5: a confirmed P0 or
+#: P1 bug (DRE-10068). Not in `NAMES`: it is no condition.
+BUG_SKIP = "bug-skips-limits"
 
 #: A child in one of these states is not counted: not toward the cards, the
 #: repos, or the kept acts.
@@ -144,6 +167,9 @@ class Inputs:
     split: epic_cap.Split
     count: admission.Count
     cap: int
+    #: The epic's confirmed bug level, set by the caller (`bug_level.
+    #: confirmed_level`), or None for an epic that is no bug or unconfirmed.
+    bug_level: str | None = None
 
     def __post_init__(self):
         for entry in self.comments or ():
@@ -263,8 +289,12 @@ def _fits(inputs: Inputs, counted: list[Child]) -> Decision | None:
     return None
 
 
-def _kept_act(identifier: str, title: str, description: str, allowed, rules) -> str | None:
-    """Why this card fails condition 4, or None."""
+def kept_act_named(identifier: str, title: str, description: str, allowed=(),
+                   rules=None) -> str | None:
+    """Why this card names a kept act outside `allowed`, or None — condition
+    4's test for one card. `rules` defaults to `operator_rules.load_rules()`."""
+    if rules is None:
+        rules = operator_rules.load_rules()
     match = operator_rules.rule_outcome(title, description, rules)
     if match is not None and match.outcome == operator_rules.CEO and match.act not in allowed:
         return f"{identifier} names the kept act {match.act} (“{match.phrase}”)"
@@ -285,7 +315,7 @@ def _no_kept_act(inputs: Inputs, counted: list[Child]) -> Decision | None:
     cards = [(inputs.identifier, inputs.title, inputs.description),
              *((c.identifier, c.title, c.description) for c in counted)]
     for identifier, title, description in cards:
-        why = _kept_act(identifier, title or "", description or "", allowed, rules)
+        why = kept_act_named(identifier, title or "", description or "", allowed, rules)
         if why:
             listed = ", ".join(allowed) or "none"
             return _decided(CEO, 4, f"{why}; the mandate's kept_acts lists {listed}")
@@ -297,8 +327,25 @@ def _admission(inputs: Inputs) -> Decision | None:
     return None if ok else _decided(QUEUE, 5, f"no admission room — {why}")
 
 
+def _bug_skip(inputs: Inputs) -> Decision:
+    """A confirmed P0 or P1 bug: conditions 1, 2 and 4 only (DRE-10068)."""
+    counted = _counted(inputs)
+    found = (_critics(inputs) or _live_mandate(inputs)
+             or _no_kept_act(inputs, counted))
+    if found:
+        return found
+    name = inputs.initiative.name
+    _, slot = epic_cap.room_for(name, inputs.split)
+    _, room = admission.room(inputs.count, inputs.cap)
+    return Decision(START, 0, BUG_SKIP,
+                    f"{inputs.bug_level} bug under {name}'s standing mandate; "
+                    f"{len(counted)} cards; {slot}; admission {room}")
+
+
 def decide(inputs: Inputs) -> Decision:
     """The decision for one epic — see the module docstring. Pure."""
+    if bug_level.skips(inputs.bug_level):
+        return _bug_skip(inputs)
     found = _critics(inputs) or _live_mandate(inputs)
     if found:
         return found
@@ -318,6 +365,9 @@ def shadow_line(identifier: str, decision: Decision) -> str:
     """The one line the shadow and the replay print for a decision."""
     if decision.answer not in ANSWERS:
         raise ValueError(f"shadow_line: unknown answer {decision.answer!r}")
+    if decision.answer == START and decision.name == BUG_SKIP:
+        return (f"{TAG} {identifier} would start — confirmed bug, limits skipped: "
+                f"{decision.reason}")
     if decision.answer == START:
         return f"{TAG} {identifier} would start — all five hold: {decision.reason}"
     return (f"{TAG} {identifier} {_WAIT[decision.answer]} — condition "
@@ -328,6 +378,9 @@ def live_line(identifier: str, decision: Decision) -> str:
     """The one line the sweep's live start prints for a decision (DRE-10076)."""
     if decision.answer not in ANSWERS:
         raise ValueError(f"live_line: unknown answer {decision.answer!r}")
+    if decision.answer == START and decision.name == BUG_SKIP:
+        return (f"{TAG} {identifier} started — confirmed bug, limits skipped: "
+                f"{decision.reason}")
     if decision.answer == START:
         return f"{TAG} {identifier} started — all five hold: {decision.reason}"
     return (f"{TAG} {identifier} {_LIVE_WAIT[decision.answer]} — condition "
