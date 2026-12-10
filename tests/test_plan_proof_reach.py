@@ -1556,6 +1556,25 @@ class TheMovingTagRule(_Cli):
                          caller_slug="bureau-pipeline").lines
             self.assertEqual([], moving_tag_lines(lines), (criterion, lines))
 
+    def test_a_window_anchored_as_the_finding_says_may_still_name_a_tag(self):
+        # The remedy FINDING_MOVING_TAG gives — anchor on the epic's merges or a
+        # stated time — must pass even when the same sentence goes on to name a
+        # release tag, or the re-plan is refused with the same line forever.
+        for criterion in (
+                "The hour is a weekday hour. It begins after the newest `mergedAt` "
+                "in the row above, and the record names each console release "
+                "tag's date beside it.",
+                "The hour begins after 2026-12-11 09:00 PT, and the record quotes "
+                "the `proof-release:` line naming the release tag that carries "
+                "the merge.",
+                "The record names the hour in PT and in UTC. The proof run starts "
+                "after the release tag is cut.",
+                "The window starts after the operator tags the record with "
+                "`proof-done`."):
+            lines = read([pipeline_proof("DRE-9903", criterion)],
+                         caller_slug="bureau-pipeline").lines
+            self.assertEqual([], moving_tag_lines(lines), (criterion, lines))
+
     def test_it_lands_in_the_structural_file_and_the_round_is_a_send_back(self):
         structural = self.write("structural.txt", "")
         code, out = self.run_findings(
