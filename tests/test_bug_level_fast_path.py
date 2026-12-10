@@ -326,6 +326,19 @@ def test_with_the_window_full_a_p0_naming_a_kept_act_waits_and_says_why(capsys):
         "left to the CEO"]
 
 
+def test_with_the_window_full_a_kept_act_line_naming_no_kept_act_is_not_called_one(
+        capsys):
+    cap = reconcile.URGENT_SWEEP_CAP
+    row = bug("DRE-901", "P0")
+    row["description"] = "Fix it.\n\n**Kept act:** not-an-act\n"
+    board = Board([*_recent_moves(cap), row])
+    assert sweep(board) == set()
+    assert board.lane("DRE-901") == "Intake"
+    assert _skip_lines(capsys.readouterr().out) == [
+        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        "left to the CEO"]
+
+
 def test_with_the_window_full_a_p0_epic_is_still_never_fast_pathed():
     board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP),
                    bug("DRE-401", "P0", children=True)])

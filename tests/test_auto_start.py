@@ -604,6 +604,23 @@ def test_kept_act_named_is_public_and_reads_both_ways():
                                      rules=rules) == said
 
 
+def test_kept_act_hands_back_the_act_beside_the_reason():
+    """`kept_act` is `(act, why)`: the act structurally, so no caller parses
+    `kept_act_named`'s sentence for it (DRE-10069)."""
+    assert auto_start.kept_act("DRE-1", "Fix it", "Ordinary work.") == (None, None)
+    for description, act in (
+            ("Do it.\n\n**Kept act:** github-secrets\n", "github-secrets"),
+            ("Do it.\n\n**Kept act:** dns-change\n", "dns-change"),
+            ("Set up branch protection on main.", "github-branch-protection"),
+            ("This step does a force-push; ask for the go again right before it.",
+             operator_rules.DESTRUCTIVE_GO)):
+        found, why = auto_start.kept_act("DRE-1", "Fix", description)
+        assert found == act
+        assert why == auto_start.kept_act_named("DRE-1", "Fix", description)
+    assert auto_start.kept_act("DRE-1", "Fix", "Do it.\n\n**Kept act:** github-secrets\n",
+                               allowed=("github-secrets",)) == (None, None)
+
+
 def test_a_bug_decision_makes_no_linear_request():
     def refuse(*_a, **_k):
         raise AssertionError("auto_start reached Linear")

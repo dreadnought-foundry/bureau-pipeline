@@ -300,9 +300,13 @@ def test_at_the_cap_a_p0_and_a_p1_are_promoted_and_the_p2_and_urgent_wait(capsys
     assert _lines(out, URGENT_LINE) == [URGENT_LINE + "DRE-100"]
     # And the two count in the active total afterwards.
     assert f"(WIP {cap}+2/{cap})" in out
+    # The at-cap line says the cap does not hold them.
+    assert (f"promotion: WIP at cap ({cap}/{cap}) — no card is dispatched this "
+            "sweep; a hand-built card needs no room and is still considered, "
+            "and a confirmed P0 or P1 bug skips the cap") in out
 
 
-def test_over_the_cap_a_p0_is_still_promoted(capsys):
+def test_over_the_cap_a_p0_is_still_promoted():
     """A cap lowered under work in flight leaves the budget below zero."""
     assert _sweep([_bug("DRE-901", "P0")],
                   active_count=reconcile.MAX_WIP + 3) == ["DRE-901"]
@@ -351,15 +355,51 @@ def test_at_the_cap_a_p0_naming_a_kept_act_is_not_promoted_and_its_line_names_it
     assert _lines(out, _bug_line("P0")) == [_bug_line("P0") + "DRE-901"]
 
 
-def test_a_kept_act_named_by_a_rule_phrase_is_named_too(capsys, monkeypatch):
-    """The act comes from `kept_act_named`, whichever way the card names it."""
-    monkeypatch.setattr(
-        reconcile.auto_start, "kept_act_named",
-        lambda ident, title, description, allowed=(), rules=None:
-            f"{ident} names the kept act aws-access (“the root account”)")
-    assert _sweep([_bug("DRE-901", "P1")], active_count=reconcile.MAX_WIP) == []
-    assert (f"{SKIP} DRE-901 P1 — no skip: names the kept act aws-access; left "
-            "to the CEO") in _lines(capsys.readouterr().out, SKIP)
+def test_a_kept_act_named_by_a_rule_phrase_is_named_too(capsys):
+    """The act comes from `auto_start.kept_act`, whichever way the card names
+    it: here a CEO-act phrase, with no `**Kept act:**` line."""
+    card = _bug("DRE-901", "P1", description="Set up branch protection on main.")
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    assert _lines(capsys.readouterr().out, SKIP) == [
+        f"{SKIP} DRE-901 P1 — no skip: names the kept act "
+        "github-branch-protection; left to the CEO",
+        _summary(1, 0),
+    ]
+
+
+def test_a_kept_act_line_naming_no_kept_act_is_held_and_not_called_one(capsys):
+    """A `**Kept act:**` line naming something outside `KEPT_ACTS` still
+    takes the skip away, and the line says it is not a kept act."""
+    card = _bug("DRE-901", "P0", description="Fix it.\n\n**Kept act:** not-an-act\n")
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        "left to the CEO",
+        _summary(1, 0),
+    ]
+    assert "the kept act not-an-act" not in out
+
+
+def test_a_destructive_step_with_a_go_is_held_and_named_as_that_rule(capsys):
+    """The destructive-go rule is the CEO's, but `destructive-go` is not a
+    kept act: the line names the rule, not a kept act."""
+    text = "This step does a force-push; ask for the go again right before it."
+    card = _bug("DRE-901", "P0", description=text)
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — no skip: matches the CEO's destructive-go rule; "
+        "left to the CEO",
+        _summary(1, 0),
+    ]
+    assert "the kept act destructive-go" not in out
+
+
+def test_the_kept_act_line_reads_no_prose():
+    """The act is handed over structurally: the regex that parsed
+    `kept_act_named`'s sentence is gone."""
+    assert not hasattr(reconcile, "_KEPT_ACT_NAMED")
 
 
 def test_at_the_cap_a_p0_label_with_no_receipt_is_not_promoted(capsys):
@@ -391,7 +431,7 @@ def test_an_empty_queue_prints_the_summary_too(capsys):
     assert _lines(capsys.readouterr().out, SKIP) == [_summary(0, 0)]
 
 
-def test_another_repos_p0_is_neither_counted_nor_promoted(capsys, monkeypatch):
+def test_another_repos_p0_is_neither_counted_nor_promoted(capsys):
     card = _bug("DRE-901", "P0")
     card["labels"]["nodes"][0] = {"name": "repo:portico"}
     assert _sweep([card], active_count=reconcile.MAX_WIP) == []
