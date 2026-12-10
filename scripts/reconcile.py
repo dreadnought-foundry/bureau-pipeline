@@ -11487,9 +11487,14 @@ def _shadow_summary(n: int, answers: list[str]) -> str:
             f"{answers.count(auto_start.CEO)} left for the CEO; moved 0")
 
 
-def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tuple]:
+def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
+                      fleet: dict | None = None) -> list[tuple]:
     """`(identifier, Decision)` for each epic in `green`, every read made
-    first, once a pass: no line is printed until all of them answered."""
+    first, once a pass: no line is printed until all of them answered.
+
+    `fleet` is `epic_cap.fleet_state()` when the caller has read it already
+    — the live start does, for its summary (DRE-10076) — so it is never read
+    twice in one pass; the shadow leaves it to be read here."""
     import green_light_reply  # noqa: PLC0415 — the CEO's declared Linear ids
 
     ids = [c["identifier"] for c in green]
@@ -11510,7 +11515,8 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int) -> list[tupl
     children = {ident: _shadow_read(f"children of {ident}", door_reads.children, ident,
                                     max_age=epic_cap.EPIC_MAX_AGE, scope="fleet")
                 for ident in ids}
-    fleet = _shadow_read("fleet", epic_cap.fleet_state)
+    if fleet is None:
+        fleet = _shadow_read("fleet", epic_cap.fleet_state)
     moving = [str(e.get("identifier") or "") for e in fleet["in_motion"]]
     initiatives = _shadow_read("initiatives", epic_initiative.read, ids + moving)
     found = {a.id: a for a in initiatives.values()
@@ -11619,6 +11625,128 @@ def shadow_auto_start() -> None:
               f"({why}); no shadow lines this pass")
     finally:
         print(f"{auto_start.TAG} shadow read made "
+              f"{linear_ops.requests_made() - before} Linear request(s)")
+
+
+# ── The automatic epic start, live (DRE-10076) ──────────────────────────────
+# With the switch live (`config/auto-start.json`, read only through
+# `auto_start_switch`), the owner's pass runs this in the shadow's place: the
+# same reads, once a pass, through `_shadow_decisions`, and then the start
+# itself for each epic decided `start`, written the way `start_queued_epics`
+# writes one. It adds no Linear read site of its own. It writes to any repo's
+# epics, so it is in `OFF_RAIL_SKIPPED`.
+
+
+class _AutoStartStopped(Exception):
+    """One epic's start stopped the pass; the line saying why is printed."""
+
+
+def _auto_start_one(ident: str, decision, in_motion: int, cap: int) -> None:
+    """Start `ident`, which `decision` answered `start`; `in_motion` counts it.
+
+    Re-read fresh, it must still be in Green Light with no `epic-queued`
+    label; the move must be confirmed before the receipt is posted. Anything
+    else raises `_AutoStartStopped` after printing its line."""
+    tag = auto_start.TAG
+    try:
+        fresh = linear_ops.get_issue(ident, fresh=True)
+    except linear_ops.LinearError as e:
+        _read_failures.append(f"automatic epic start {ident}: {e}")
+        print(f"ERROR: start_auto_epics: {ident}: {e}", file=sys.stderr)
+        raise _AutoStartStopped(ident) from e
+    lane = ((fresh.get("state") or {}).get("name")) or ""
+    if lane != epic_cap.GREEN_LIGHT or epic_cap.QUEUED_LABEL in _epic_labels(fresh):
+        print(f"{tag} {ident} is no longer waiting ({lane}) — stopped this pass")
+        raise _AutoStartStopped(ident)
+    try:
+        linear_ops.cmd_advance(ident, epic_cap.IN_PROGRESS, epic_cap.GREEN_LIGHT)
+        moved = card_state(ident) == epic_cap.IN_PROGRESS
+    except Exception as e:  # noqa: BLE001 — one epic's write stops the pass, not the sweep
+        _write_failures.append(f"automatic epic start {ident}: {e}")
+        print(f"ERROR: start_auto_epics: could not start {ident} ({e}) — stopped "
+              "this pass", file=sys.stderr)
+        raise _AutoStartStopped(ident) from e
+    if not moved:
+        print(f"{tag} {ident} did not move to In Progress — stopped this pass")
+        raise _AutoStartStopped(ident)
+    try:
+        linear_ops.cmd_comment(ident, pipeline_act.receipt(
+            epic_cap.STARTED_ACT,
+            epic_cap.auto_started_receipt(decision.reason, in_motion, cap)))
+    except Exception as e:  # noqa: BLE001 — the move went; the receipt did not
+        _write_failures.append(f"{ident} automatic start receipt: {e}")
+        print(f"ERROR: {ident} was started but its receipt did not post ({e}) — "
+              "stopped this pass", file=sys.stderr)
+        raise _AutoStartStopped(ident) from e
+
+
+def _start_auto_epics() -> None:
+    records = _shadow_read("admission board", admission.read)
+    admission_cap = _shadow_read("admission cap", admission.load)["cap"]
+    count = admission.count(records)
+    print(admission.line(count, admission_cap))
+    # An epic carrying `epic-queued` is one the CEO approved, waiting in the
+    # cap's line: `start_queued_epics` owns it, so it is not decided here.
+    green = [c for c in _shadow_read("Green Light", active_cards, (epic_cap.GREEN_LIGHT,))
+             if card_is_epic(c) and epic_cap.QUEUED_LABEL not in _epic_labels(c)]
+    # Read on a pass with nothing to decide too: the summary names the epics
+    # in motion. Handed to the decisions, so it is read once.
+    fleet = _shadow_read("fleet", epic_cap.fleet_state)
+    decisions = _shadow_decisions(green, count, admission_cap, fleet=fleet) if green else []
+    cap, before = fleet["cap"], len(fleet["in_motion"])
+    answers = []
+    for ident, decision in decisions:
+        if decision.answer == auto_start.START:
+            started = answers.count(auto_start.START)
+            if before + started >= cap:
+                # The floor: `decide`'s condition 3 re-derives the split after
+                # each start already, and this holds whatever a read got wrong.
+                decision = auto_start.at_cap(cap)
+            else:
+                try:
+                    _auto_start_one(ident, decision, before + started + 1, cap)
+                except _AutoStartStopped:
+                    return
+        answers.append(decision.answer)
+        print(auto_start.live_line(ident, decision))
+    started = answers.count(auto_start.START)
+    print(f"{auto_start.TAG} live — {len(answers)} decided, {started} started, "
+          f"{answers.count(auto_start.QUEUE)} queued, "
+          f"{answers.count(auto_start.CEO)} left for the CEO; "
+          f"{before + started} of {cap} in motion")
+
+
+def start_auto_epics() -> None:
+    """Start each epic waiting in Green Light with no press when all five
+    conditions of the automatic start hold (DRE-10076).
+
+    The owner's pass only (`epic_cap.START_OWNER_SLUG`), after
+    `start_queued_epics`, and only while `auto_start_switch.live()` answers
+    true — `main()` runs `shadow_auto_start` in its place otherwise. It
+    decides the epics in Green Light that do not carry `epic-queued`.
+
+    In order: the admission line, one `auto_start.live_line` per epic
+    decided, one summary line, and last the Linear requests the phase made.
+    For an epic decided `start`: the fleet's cap is checked again; the card
+    is re-read fresh and must still be in Green Light with no `epic-queued`
+    label; it is moved to In Progress and the move confirmed; and only then
+    is the `epic-queue-started` receipt posted. Anything else stops the pass
+    with its line, and the next pass re-reads. The move is the dispatch: the
+    relay fires `plan.yml`'s activate route, which asks the cap and the
+    admission gate again. An epic decided `queue` or `ceo` is not written to.
+    A decision read that fails prints one line naming it and starts nothing:
+    it is not a write failure and does not turn the sweep red."""
+    if REPO_SLUG != epic_cap.START_OWNER_SLUG:
+        return
+    before = linear_ops.requests_made()
+    try:
+        _start_auto_epics()
+    except _ShadowReadFailed as failed:
+        why = str(failed.error) or type(failed.error).__name__
+        print(f"{auto_start.TAG} live skipped — the {failed.read} read failed "
+              f"({why}); nothing started this pass")
+    finally:
+        print(f"{auto_start.TAG} live read made "
               f"{linear_ops.requests_made() - before} Linear request(s)")
 
 
@@ -20375,12 +20503,13 @@ def _phase_name(fn) -> str:
 # The harness sandbox runs this sweep with a `REPO_SLUG` that is not a key of
 # config/repo-map.json, and its README promises zero Linear writes. Most of a
 # pass is scoped to this repo's own cards or pull requests and does nothing
-# there. Ten phases are not: eight write to any card whose `repo:` label is
+# there. Ten phases are not: seven write to any card whose `repo:` label is
 # absent, because an unlabeled card is everybody's (`_another_repos_card`) —
 # and the 130+ cards aged out of Intake on 2026-09-09/10 were that promise
-# broken by one such writer — and the epic line's two (DRE-5152) change any
-# repo's waiting epic. `main()` skips exactly these ten when the sweep is off
-# the rail, and says so once per phase.
+# broken by one such writer — the epic line's two (DRE-5152) change any
+# repo's waiting epic, and the automatic start, live (DRE-10076), starts any
+# repo's epic waiting in Green Light. `main()` skips exactly these ten when
+# the sweep is off the rail, and says so once per phase.
 
 
 def off_rail() -> bool:
@@ -20417,6 +20546,9 @@ OFF_RAIL_SKIPPED: dict[str, str] = {
         "removed the epic-queued label from any repo's card that left the line",
     "start_queued_epics":
         "started the next waiting epic of any repo, Green Light to In Progress",
+    "start_auto_epics":
+        "started an epic waiting in Green Light with no press when all five "
+        "conditions of the automatic start held",
     "carry_epics_out_of_todo":
         "carried unlabeled epics out of the old start lane",
 }
@@ -21072,15 +21204,27 @@ def main(
             except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
                 _write_failures.append(f"epic start: {e}")
                 print(f"ERROR: start_queued_epics: {e}", file=sys.stderr)
-        # The automatic epic start in shadow (DRE-9951): the owner's pass
-        # only, after the start. It writes nothing, so it is not in
-        # OFF_RAIL_SKIPPED, and a failure here is no write failure.
-        if REPO_SLUG == epic_cap.START_OWNER_SLUG:
-            try:
-                with _phase("shadow_auto_start"):
-                    shadow_auto_start()
-            except Exception as e:  # noqa: BLE001 — a shadow must not stop the sweep
-                print(f"ERROR: shadow_auto_start: {e}", file=sys.stderr)
+        # The automatic epic start: the owner's pass only, after the start
+        # from the line. Live (DRE-10076) it starts epics, so it stops at the
+        # rail. Off, it runs in shadow (DRE-9951): the shadow writes nothing,
+        # so it is not in OFF_RAIL_SKIPPED, and a failure there is no write
+        # failure.
+        if off_rail() and "start_auto_epics" in OFF_RAIL_SKIPPED:
+            print(off_rail_notice("start_auto_epics", OFF_RAIL_SKIPPED["start_auto_epics"]))
+        elif REPO_SLUG == epic_cap.START_OWNER_SLUG:
+            if auto_start_switch.live():
+                try:
+                    with _phase("start_auto_epics"):
+                        start_auto_epics()
+                except Exception as e:  # noqa: BLE001 — one phase must not stop the sweep
+                    _write_failures.append(f"automatic epic start: {e}")
+                    print(f"ERROR: start_auto_epics: {e}", file=sys.stderr)
+            else:
+                try:
+                    with _phase("shadow_auto_start"):
+                        shadow_auto_start()
+                except Exception as e:  # noqa: BLE001 — a shadow must not stop the sweep
+                    print(f"ERROR: shadow_auto_start: {e}", file=sys.stderr)
         # BEFORE promote_ready reads its candidates, and that order is
         # load-bearing (DRE-5347): a child's parent lane is read after the
         # carry, never before it, so an approved epic dragged into Todo is back

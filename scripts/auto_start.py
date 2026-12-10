@@ -58,6 +58,17 @@ anyone posted would pass condition 1. `Inputs` refuses them.
     auto-start: DRE-N would start — all five hold: <reason>
     auto-start: DRE-N would wait (queued) — condition <k> <name>: <reason>
     auto-start: DRE-N would wait (left for the CEO) — condition <k> <name>: <reason>
+
+With the switch live (DRE-10076), `live_line(identifier, decision)` composes
+the sweep's own line for a decision it acted on, in the same shape:
+
+    auto-start: DRE-N started — all five hold: <reason>
+    auto-start: DRE-N waits (queued) — condition <k> <name>: <reason>
+    auto-start: DRE-N waits (left for the CEO) — condition <k> <name>: <reason>
+
+`at_cap(cap)` is the decision the sweep puts in place of a `start` when the
+fleet is already at its cap: the floor it never passes, whatever a read got
+wrong.
 """
 
 from __future__ import annotations
@@ -103,6 +114,7 @@ NOT_COUNTED = ("Canceled", "Duplicate")
 REPO_PREFIX = "repo:"
 
 _WAIT = {QUEUE: "would wait (queued)", CEO: "would wait (left for the CEO)"}
+_LIVE_WAIT = {QUEUE: "waits (queued)", CEO: "waits (left for the CEO)"}
 
 
 @dataclass(frozen=True)
@@ -310,3 +322,19 @@ def shadow_line(identifier: str, decision: Decision) -> str:
         return f"{TAG} {identifier} would start — all five hold: {decision.reason}"
     return (f"{TAG} {identifier} {_WAIT[decision.answer]} — condition "
             f"{decision.condition} {decision.name}: {decision.reason}")
+
+
+def live_line(identifier: str, decision: Decision) -> str:
+    """The one line the sweep's live start prints for a decision (DRE-10076)."""
+    if decision.answer not in ANSWERS:
+        raise ValueError(f"live_line: unknown answer {decision.answer!r}")
+    if decision.answer == START:
+        return f"{TAG} {identifier} started — all five hold: {decision.reason}"
+    return (f"{TAG} {identifier} {_LIVE_WAIT[decision.answer]} — condition "
+            f"{decision.condition} {decision.name}: {decision.reason}")
+
+
+def at_cap(cap: int) -> Decision:
+    """What a `start` becomes when the fleet already has `cap` epics in
+    motion: queued on condition 3, the slot half of `fits-mandate`."""
+    return _decided(QUEUE, 3, f"the fleet is at its cap of {cap} epics in motion")
