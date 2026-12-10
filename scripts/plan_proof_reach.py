@@ -61,9 +61,14 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
    A PROOF with no block, and a card that is not a PROOF, adds nothing.
 6. **A window started after a release tag** (DRE-10088). A criterion that
    names a window (`WINDOW_WORD`: `hour`, `day` or `window`) and has a
-   sentence in which `begins after`, `starts after` or `opens after` is
-   followed, before the sentence ends, by the word `tag` (`AFTER_A_TAG`) —
-   `FINDING_MOVING_TAG`, once per criterion. `proof_release.py` names the
+   sentence in which the window, or `it`, `which` or `that`, `begins after`,
+   `starts after` or `opens after` (`STARTS_A_WINDOW`), and `after` is
+   followed within one clause — no `,`, `;` or `:` — by the noun `tag`
+   (`AFTER_A_TAG`) — `FINDING_MOVING_TAG`, once per criterion. A window
+   anchored on a merge or a stated time that names a tag in a later clause is
+   not refused, so the remedy the finding gives passes. Other wordings of the
+   same defect (`the first hour after the newest tag`, `later than every
+   release tag`) are out of this rule's reach; the plan critic reads them. `proof_release.py` names the
    newest tag carrying a merge, and the release train re-cuts it without the
    epic's merges: DRE-9827's hour began after every console release tag in its
    release row, the console train cut five between 14:16 and 16:55 PT on
@@ -181,11 +186,20 @@ FINDING_MOVING_TAG = ("{proof}: criterion “{criterion}” starts its window af
 #: A criterion that names a window.
 WINDOW_WORD = re.compile(r"\b(?:hour|day|window)s?\b", re.IGNORECASE)
 
-#: In one sentence, the window's start set after a tag: `begins after`,
-#: `starts after` or `opens after`, then the word `tag` before the sentence
-#: ends.
-AFTER_A_TAG = re.compile(r"\b(?:begins|starts|opens)\s+after\b.*?\btags?\b",
-                         re.IGNORECASE)
+#: The window's start: `begins after`, `starts after` or `opens after`, with
+#: the window (`hour`, `day`, `window`) or a pronoun for it (`it`, `which`,
+#: `that`) as its subject, so a run or a step starting after a tag is not one.
+STARTS_A_WINDOW = re.compile(
+    r"\b(?:hour|day|window|it|which|that)s?\s+(?:begins|starts|opens)\s+after\b",
+    re.IGNORECASE)
+
+#: The tag the window is set after: `after`, then the noun `tag` within one
+#: clause — no `,`, `;` or `:` between, at most 60 characters — so a tag named
+#: in a later clause is not the window's anchor, and the verb (`tags the
+#: record`) is not a tag.
+AFTER_A_TAG = re.compile(
+    r"\bafter\b[^,;:]{0,60}?\btags?\b(?!\s+(?:the|a|an|its|this|that|each|every)\b)",
+    re.IGNORECASE)
 
 #: Where a sentence ends: `.`, `!` or `?` before whitespace, so a path's or a
 #: version's dot (`proof_release.py`, `v1.6.854`) is not one.
@@ -460,10 +474,11 @@ def _person_press_lines(proof: dict, criterion: str) -> list[str]:
 
 
 def starts_after_a_tag(criterion: str) -> bool:
-    """A window named, and one sentence starting something after a tag."""
+    """A window named, and one sentence starting it after a tag."""
     text = _one_line(criterion)
     return (WINDOW_WORD.search(text) is not None
-            and any(AFTER_A_TAG.search(s) for s in SENTENCE_END.split(text)))
+            and any(STARTS_A_WINDOW.search(s) and AFTER_A_TAG.search(s)
+                    for s in SENTENCE_END.split(text)))
 
 
 def _moving_tag_lines(proof: dict, criterion: str) -> list[str]:
@@ -510,10 +525,10 @@ def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
     reach keywords go to `proof_reach.out_of_reach` as they are. A caller the
     repo map does not carry cannot be read for reach, so the reach and sandbox
     rules are skipped for a PROOF read for it and the operator's-press and
-    operator rules still run — the CLI says so on stderr. The moving-tag
-    rule runs for every caller. A criterion the
-    sandbox rule refuses is not refused again as the operator's press. Every
-    PROOF's `proof-stage` block is checked last, after its criteria.
+    operator rules still run — the CLI says so on stderr. The moving-tag rule
+    runs for every caller. A criterion the sandbox rule refuses is not refused
+    again as the operator's press. Every PROOF's `proof-stage` block is
+    checked last, after its criteria.
     """
     records = plan_seam.join(cards, details)
     doc = proof_reach.load() if doc is None else doc

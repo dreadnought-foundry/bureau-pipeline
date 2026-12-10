@@ -110,9 +110,14 @@ reading, `FINDING_PROOF_STAGE` (DRE-9734), is one line per refusal DRE-9733's
 `proof_stage.check_card` gives a PROOF's `proof-stage` block, checked with
 `main` read as `PLAN_TIME_SHA`, so a broken block goes back before anything is
 built. The sixth, `FINDING_MOVING_TAG` (DRE-10088), is a criterion that names
-an hour, day or window and starts it after a release tag — `begins after`,
-`starts after` or `opens after`, then `tag`, in one sentence — on every PROOF,
-for every caller. It catches an hour keyed to the newest console tag:
+an hour, day or window and starts it after a release tag — the window, or `it`,
+`which` or `that`, `begins after`, `starts after` or `opens after`, and the
+noun `tag` follows `after` in the same clause, with no comma, semicolon or
+colon between — on every PROOF, for every caller. A window anchored on a merge
+or a stated time is not refused when a later clause names a tag, so the remedy
+the line gives passes. Other wordings of the same defect, like "the first hour
+after the newest tag" or "later than every release tag", are deliberately out
+of the rule's reach, and the plan critic reads them. It catches an hour keyed to the newest console tag:
 `proof_release.py` names the newest tag carrying a merge, and the console train
 re-cut it about every 40 minutes on 2026-12-09 with none of the epic's merges,
 so DRE-9827's hour moved past each hour as it came and never arrived. The
