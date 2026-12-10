@@ -457,6 +457,8 @@ OTHER_READERS = {
     "test_an_unchecked_receipt_is_never_transcribed_and_says_could_not_check",
     "bug_level.py": "tests/test_bug_level.py::"
     "test_an_unchecked_rerating_raises_cannot_tell",
+    "delegated_acts.py": "tests/test_delegated_acts.py::"
+    "test_an_unchecked_console_answer_is_never_the_question_nor_the_verdict",
     "design_answer.py": "tests/test_design_answer.py::"
     "test_an_unchecked_answer_is_unknown_never_asked",
     "epic_growth.py": "tests/test_epic_growth.py::"

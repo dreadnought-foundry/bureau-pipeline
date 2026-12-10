@@ -597,6 +597,27 @@ class TestQuestionOfAndVerdictFor:
         voices = self._thread() + [_pipeline(None, "2026-12-09T21:00:00Z")]
         assert delegated_acts.question_of(voices) is voices[1]
 
+    def test_an_unchecked_console_answer_is_never_the_question_nor_the_verdict(self):
+        # A console answer whose check could not run is withheld: spoken_thread
+        # gives it no body. Even carrying one, it is not the pipeline's voice,
+        # so it is never the question and never the check's verdict, and a
+        # newer one does not hide the pipeline's own receipt.
+        def unchecked(body, at):
+            return spoken_thread.Voice(spoken_thread.UNCHECKED, "could not be checked",
+                                       at, body, "the console's key could not be read")
+        voices = self._thread() + [
+            unchecked(None, "2026-12-09T18:00:00Z"),
+            unchecked(QUESTION.replace("keep it a week", "keep it a month"),
+                      "2026-12-09T19:00:00Z"),
+            unchecked(_check_receipt("refused", "unchecked"), "2026-12-09T20:00:00Z"),
+        ]
+        question = delegated_acts.question_of(voices)
+        assert question is voices[1]
+        assert delegated_acts.verdict_for(voices, question) == ("agreed", WHY)
+        alone = self._thread()[:2] + voices[3:]
+        assert delegated_acts.verdict_for(alone, delegated_acts.question_of(alone)) is None
+        assert delegated_acts.question_of(voices[3:]) is None
+
 
 # --------------------------------------------------------------------------- #
 # 7. declined                                                                  #
