@@ -242,11 +242,65 @@ class TestABurstQueuesWhenTheLimitHasNoRoom:
         for k, (code, out, err, body) in enumerate(rows, start=1):
             assert (code, out) == (0, "queue\n"), err
             assert f"place {k} of {k}" in body
-            if k <= 10:
-                assert "rule 5" in err, err
-                assert body == epic_cap.admission_queued_receipt(k, k, line)
-            else:
-                assert "rule 3" in err, err
+            assert "rule 5" in err if k <= 10 else "rule 3" in err, err
+            # Whichever rule answered, the limit is what holds the epic: the
+            # sweep starts nobody while it has no room, so the body names it
+            # and never promises a start on the sweep's next pass.
+            assert body == epic_cap.admission_queued_receipt(k, k, line), (k, body)
+            assert "next pass" not in body
+
+
+def _waiting(n: int) -> list[dict]:
+    return [_approved(f"DRE-950{k}", k, state=GREEN_LIGHT) for k in range(n)]
+
+
+NO_ROOM = (False, "admission: 70 open — 47 person-steps + 23 unproven epics; "
+                  "cap 70; no room")
+
+
+class TestTheBodyNamesTheLimitWhicheverRuleAnswered:
+    """Rules 2 and 3 are asked before rule 5, and while the limit has no room
+    the sweep starts nothing (`reconcile.start_queued_epics`). So the receipt
+    follows the gate, not the rule that answered first: their own bodies
+    promise a start the limit forbids."""
+
+    def _receipt(self, in_motion: int, waiting: int, capsys):
+        fleet = {"cap": CAP, "count_rollup_parents": False,
+                 "in_motion": _in_motion(in_motion),
+                 "waiting": epic_cap.queue_order(_waiting(waiting))}
+        asked = _approved("DRE-9999", 30)
+        answer = epic_cap.decision(fleet, "DRE-9999", asked, admission=NO_ROOM)
+        err = capsys.readouterr().err
+        return answer, err, epic_cap.receipt_for(fleet, "DRE-9999", asked,
+                                                 admission=NO_ROOM)
+
+    def test_rule_3_names_the_limit_not_a_free_slot(self, capsys):
+        answer, err, body = self._receipt(IN_MOTION, CAP - IN_MOTION, capsys)
+        assert answer == "queue" and "rule 3" in err, err
+        assert body == epic_cap.admission_queued_receipt(11, 11, NO_ROOM[1])
+        assert "A slot is free" not in body and "next pass" not in body
+
+    def test_rule_2_names_the_limit(self, capsys):
+        answer, err, body = self._receipt(CAP, 2, capsys)
+        assert answer == "queue" and "rule 2" in err, err
+        assert body == epic_cap.admission_queued_receipt(3, 3, NO_ROOM[1])
+        assert NO_ROOM[1] in body
+
+    @pytest.mark.parametrize("in_motion,waiting", [(CAP, 2), (IN_MOTION, 10)],
+                             ids=["rule-2", "rule-3"])
+    def test_with_room_or_the_switch_off_the_caps_own_body_stands(
+            self, in_motion, waiting, capsys):
+        fleet = {"cap": CAP, "count_rollup_parents": False,
+                 "in_motion": _in_motion(in_motion),
+                 "waiting": epic_cap.queue_order(_waiting(waiting))}
+        asked = _approved("DRE-9999", 30)
+        room = (True, "admission: 3 open — 3 person-steps + 0 unproven epics; "
+                      "cap 70; room for 67")
+        assert (epic_cap.receipt_for(fleet, "DRE-9999", asked, admission=room)
+                == epic_cap.receipt_for(fleet, "DRE-9999", asked)
+                == epic_cap.receipt_for(fleet, "DRE-9999", asked, admission=None))
+        assert not epic_cap.receipt_for(fleet, "DRE-9999", asked).startswith(
+            QUEUED_OPENER)
 
 
 # --------------------------------------------------------------------------- #
@@ -341,8 +395,12 @@ def test_a_failed_admission_read_exits_3_with_the_unread_receipt(tmp_path, capsy
     assert code == 3
     assert out == ""
     assert str(fail) in err
-    assert receipt.read_text(encoding="utf-8") == epic_cap.unread_receipt(
-        f"the admission count could not be read: {fail}")
+    body = receipt.read_text(encoding="utf-8")
+    assert body == epic_cap.admission_unread_receipt(str(fail))
+    # The fleet's count was read; the admission count is the read that failed,
+    # and the sweep starts nothing while it cannot be read.
+    assert "count of epics in motion" not in body
+    assert "next pass" not in body
 
 
 # --------------------------------------------------------------------------- #
@@ -359,6 +417,22 @@ def test_admission_queued_receipt_is_the_contracts_body():
         "Change its Priority to move it up the line. Moving it to In Progress "
         "again neither starts it nor changes its place."
     )
+
+
+def test_admission_unread_receipt_names_the_admission_read():
+    body = epic_cap.admission_unread_receipt("linear  error:\n HTTP 503")
+    assert body == (
+        "⏸️ epic-queued: approved — but the admission limit's count of open "
+        "person-steps and unproven epics could not be read (linear error: HTTP "
+        "503). The epic waits in line, and the sweep starts it only once that "
+        "count can be read again, the admission limit has room and a slot is "
+        "free. Priority and first approval decide its place. Moving it to In "
+        "Progress again neither starts it nor changes its place."
+    )
+    # The opener `queue_on_record` and `green_light_rows.py` read.
+    assert epic_cap.queue_on_record(
+        [{"body": body, "authored_by_pipeline": True,
+          "created_at": "2026-12-10T18:00:00.000Z"}], "2026-12-10T17:00:00.000Z")
 
 
 def test_auto_started_receipt_is_the_contracts_body():
