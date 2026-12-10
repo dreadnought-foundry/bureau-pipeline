@@ -243,6 +243,6 @@ active total before it went. The second prints per card the fast path moved
 past its count, `<used>` the window's receipts before its own. The third
 prints where a cap would otherwise have been skipped — the promotion's WIP
 cap holding the card, or the fast path's count leaving it to wait. The last
-prints once on every pass that reaches promotion, zeros included: `<k>` counts
+prints once on every pass that reaches promotion — an idle pass skips promotion and prints none — zeros included: `<k>` counts
 this repo's confirmed P0 and P1 cards in the pass's Queued, kept-act ones
 included, and `<s>` those promoted past the cap.
