@@ -299,15 +299,23 @@ def _auto_start_switch_off(monkeypatch, tmp_path_factory) -> None:
     Live, `gate` reads the admission count straight from Linear, which CI's
     key refuses. The suites written while it shipped off are about something
     else, so for them it is an off copy of the committed file, at no request.
-    `epic_cap` imports the reader inside `decide`, so it is imported here when
-    `epic_cap` is. `tests/test_auto_start_switch.py` puts the committed file
-    back; `tests/test_epic_cap_admission.py` points it at a file of its own."""
+    The reader is loaded here whether or not a suite has imported it yet, so
+    a suite that imports `epic_cap` or `reconcile` inside a test body reads
+    the off copy too; it imports nothing but the standard library.
+    `tests/test_auto_start_switch.py` puts the committed file back;
+    `tests/test_epic_cap_admission.py` points it at a file of its own."""
     switch = sys.modules.get("auto_start_switch")
-    if switch is None and "epic_cap" in sys.modules:
-        import auto_start_switch as switch  # noqa: PLC0415
-    real = getattr(switch, "SWITCH_PATH", None)
-    if real is None:
-        return
+    if switch is None:
+        import importlib.util  # noqa: PLC0415
+
+        spec = importlib.util.spec_from_file_location(
+            "auto_start_switch", os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "scripts", "auto_start_switch.py"))
+        switch = importlib.util.module_from_spec(spec)
+        sys.modules["auto_start_switch"] = switch
+        spec.loader.exec_module(switch)
+    real = switch.SWITCH_PATH
     if not _SWITCH_OFF:
         import json  # noqa: PLC0415
 

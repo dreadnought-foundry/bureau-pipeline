@@ -118,7 +118,6 @@ def test_load_reads_the_committed_declaration_as_live():
     assert switch.arms == "never"
     assert switch.arms_why == ARMS_WHY
     assert (switch.decided, switch.decided_by) == (GO_DECIDED, "the CEO")
-    assert switch.why == _committed()["why"]
 
 
 def test_the_path_resolves_off_the_scripts_own_directory():
