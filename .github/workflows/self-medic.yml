@@ -126,11 +126,20 @@
 # because the run writes nothing: read-only permissions, no Linear key, no
 # comment, no commit, and a retried leg reads the same window again and
 # prints its tables again.
+#
+# Auto-start Replay (DRE-9953) is the hourly replay of the automatic epic
+# start, watched on the same terms. Retrying it is safe because its one write
+# is keyed: `post` re-reads the parent's newest `🔁 auto-start-replay:` comment
+# and posts nothing when the fingerprint matches, so a retry re-posts nothing,
+# and `run` writes nothing on Linear at all. A run that stays red — the comment
+# refused, the parent closed, the key withdrawn — reaches the diagnosis card,
+# where an unwatched one would fail every hour in the same silence an
+# unchanged hour keeps.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay]
     types: [completed]
 
 permissions:
