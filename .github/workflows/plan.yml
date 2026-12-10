@@ -1075,9 +1075,16 @@ jobs:
             # Exit 2: the cap file could not be read — a config defect
             # `epic_cap.py check` catches in CI, and an unreadable cap must
             # never freeze every approval in the fleet, so the epic activates.
-            # Exit 3: Linear could not be read — the gate holds rather than
-            # lets through, and queues with the body `decide` wrote for that
-            # case; the sweep starts it on its next pass if there is room.
+            # Exit 3: Linear could not be read — the fleet's count, or, with
+            # the automatic start's switch live, the admission limit's count
+            # (DRE-10075) — the gate holds rather than lets through, and
+            # queues with the body `decide` wrote for that case, naming the
+            # read that failed. The asymmetry is deliberate: an unreadable
+            # `config/epic-cap.json` exits 2 and the epic activates, while an
+            # unreadable `config/admission.json` raises out of
+            # `auto_start_switch.gate()` and exits 3, so the epic queues. The
+            # admission cap file is loaded in CI (`tests/test_admission.py`),
+            # the same protection `epic_cap.py check` gives the cap file.
             CAP_RC=0
             CAP=$(python3 .bureau-pipeline/scripts/epic_cap.py decide --epic "$EPIC" --receipt-file "$RUNNER_TEMP/epic-cap-receipt.md" \
               2> "$RUNNER_TEMP/epic-cap-rule.txt") || CAP_RC=$?

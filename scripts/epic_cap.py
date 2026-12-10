@@ -33,10 +33,13 @@ Four things live here and nowhere else:
     none last), then approval time (the OLDEST entry into In Progress after
     the newest entry into Planning, `createdAt` as the fallback), then the
     identifier.
-  * **the decision** the approval gate makes — `start` or `queue`, in four
-    rules, each named on stderr when it answers. The sweep asks the same four
+  * **the decision** the approval gate makes — `start` or `queue`, in five
+    rules, each named on stderr when it answers. The sweep asks the same five
     for an approved epic a blocker epic has released with no decision on
-    record (DRE-6618, `reconcile.ask_cap_for_released_epic`).
+    record (DRE-6618, `reconcile.ask_cap_for_released_epic`). Rule 5 is the
+    admission limit's (DRE-10075): it is asked only while the automatic
+    start's switch is live (`auto_start_switch.gate`), and queues an approval
+    the limit has no room for.
   * **the split by initiative** (DRE-9949) — `split(cap, mandates,
     in_motion_by_initiative)` and `room_for(initiative_name, split)`, pure
     functions over the live mandates `scripts/mandate.py` reads. Only a dated
@@ -66,9 +69,10 @@ CLI:
     python3 scripts/epic_cap.py decide --epic DRE-N [--receipt-file PATH]
 
 `decide` prints exactly `start` or `queue`. Exit 2: the cap file could not be
-read. Exit 3: Linear could not be read — with `--receipt-file`, the unread
-receipt is in the file, so the gate holds the approval instead of letting it
-through unread.
+read. Exit 3: Linear could not be read, or, with the automatic start's switch
+live, the admission count could not be (DRE-10075) — with `--receipt-file`,
+an unread receipt naming the read that failed is in the file, so the gate
+holds the approval instead of letting it through unread.
 """
 
 from __future__ import annotations
@@ -530,8 +534,11 @@ def _others_in_motion(fleet: dict, identifier: str) -> list:
     return [e for e in fleet["in_motion"] if e.get("identifier") != identifier]
 
 
-def _rule(fleet: dict, identifier: str, epic: dict) -> tuple[str, int, str]:
-    """(answer, rule number, the line saying why)."""
+def _rule(fleet: dict, identifier: str, epic: dict, *,
+          admission: tuple[bool, str] | None = None) -> tuple[str, int, str]:
+    """(answer, rule number, the line saying why). `admission` is
+    `auto_start_switch.gate()`'s answer: None while the switch is off, and
+    then rule 5 is never asked."""
     cap = fleet["cap"]
     if activated_before(epic):
         return "start", 1, (
@@ -559,10 +566,17 @@ def _rule(fleet: dict, identifier: str, epic: dict) -> tuple[str, int, str]:
             f"{counts}: every free slot is owed to the epics ahead "
             f"({', '.join(ahead)})"
         )
+    # The admission limit (DRE-10075): live, an approval it has no room for
+    # waits in line, so a burst of approvals cannot fill Hand-work.
+    if admission is not None and not admission[0]:
+        return "queue", 5, (
+            f"{counts}: the admission limit has no room — {admission[1]}"
+        )
     return "start", 4, f"{counts}: room for this one{' too' if ahead else ''}"
 
 
-def decision(fleet: dict, identifier: str, epic: dict) -> str:
+def decision(fleet: dict, identifier: str, epic: dict, *,
+             admission: tuple[bool, str] | None = None) -> str:
     """`start` or `queue`, printing on stderr which rule answered.
 
     1. start — the epic has already run (`activated_before`): an epic in motion
@@ -570,6 +584,12 @@ def decision(fleet: dict, identifier: str, epic: dict) -> str:
     2. queue — the epics in motion OTHER than this one are at or above the cap.
     3. queue — the waiting epics that rank ahead of this one are as many as
        the free slots, or more: each free slot is owed to an epic ahead.
+    5. queue — `admission` is given and its `has_room` is false: the
+       automatic start's switch is live and the admission limit has no room
+       (DRE-10075). `admission` is `auto_start_switch.gate()`'s answer, None
+       while the switch is off, and then this rule is never asked. Asked
+       after rule 3 and before rule 4, so an epic that has run is never
+       queued by the limit.
     4. start — otherwise: more slots are free than are owed to the epics
        ahead (DRE-5934 — 8 slots were free and one epic ahead, and rule 3
        used to yield every free slot to the head of the line).
@@ -577,17 +597,28 @@ def decision(fleet: dict, identifier: str, epic: dict) -> str:
     Two approvals in the same minute at cap − 1 may both queue (healed by the
     sweep's next pass) or both start (healed when the next epic closes). Both
     windows are the sweep's cadence, and both are accepted."""
-    answer, number, why = _rule(fleet, identifier, epic)
+    answer, number, why = _rule(fleet, identifier, epic, admission=admission)
     print(f"epic-cap: {answer} — rule {number}: {why}", file=sys.stderr)
     return answer
 
 
-def receipt_for(fleet: dict, identifier: str, epic: dict) -> str:
+def receipt_for(fleet: dict, identifier: str, epic: dict, *,
+                admission: tuple[bool, str] | None = None) -> str:
     """The queued receipt for `identifier`, its place computed with it in the
-    line. Rule 3 names the epic ahead that takes the free slot."""
-    _, number, _ = _rule(fleet, identifier, epic)
+    line. Rule 3 names the epic ahead that takes the free slot.
+
+    While `admission` says the limit has no room, the body is the admission
+    limit's own, carrying its line, whichever of rules 2, 3 and 5 answered:
+    the sweep starts nobody from the line until the limit has room
+    (`reconcile.start_queued_epics`), so the cap's own bodies — a start when
+    an epic in motion finishes, or on the sweep's next pass — would promise
+    a start that cannot happen (DRE-10075). Its place in line still says how
+    many wait ahead."""
+    _, number, _ = _rule(fleet, identifier, epic, admission=admission)
     line = _line_with(fleet, identifier, epic)
     k, n = place(identifier, line)
+    if admission is not None and not admission[0]:
+        return admission_queued_receipt(k, n, admission[1])
     ahead = line[0].get("identifier") if number == 3 else None
     return queued_receipt(k, n, len(_others_in_motion(fleet, identifier)),
                           fleet["cap"], ahead=ahead)
@@ -723,6 +754,30 @@ def queued_receipt(place: int, total: int, in_motion: int, cap: int, *,
     )
 
 
+def admission_queued_receipt(place: int, total: int, line: str) -> str:
+    """`⏸️ epic-queued:` — approved, and waiting because the admission limit
+    has no room (rule 5, DRE-10075). `line` is `admission.line`'s."""
+    return (
+        f"⏸️ {QUEUED_TAG}: approved and waiting for room under the admission "
+        f"limit — place {place} of {total}. {line}. The sweep starts it once "
+        "open person-steps and unproven epics are back under the cap and a slot "
+        f"is free. {_ORDER_SENTENCE} {_MOVE_UP} {_NOT_AGAIN}"
+    )
+
+
+def auto_started_receipt(reason: str, in_motion: int, cap: int) -> str:
+    """`▶️ epic-started:` — the automatic start began this epic with no press
+    (posted under `STARTED_ACT` by the sweep's live start, DRE-10075's
+    sibling). `in_motion` counts this one. The opener is the one
+    `start_on_record` and the replay read as the sweep's own start, never
+    the CEO's approval."""
+    return (
+        f"▶️ {STARTED_TAG}: all five conditions of the automatic start held, so "
+        f"the sweep started this epic with no press — {reason}. {in_motion} of "
+        f"{cap} epics are now in motion, this one included."
+    )
+
+
 def released_started_receipt(fleet: dict, identifier: str, waited_on) -> str:
     """`▶️ epic-started:` — the sweep asked the cap for an approved epic the
     epics it `waited_on` released, and the cap had room (DRE-6618). The count
@@ -745,6 +800,21 @@ def unread_receipt(reason: str) -> str:
         f"could not be read ({reason}). The epic waits in line, and the sweep "
         "starts it on its next pass if there is room. Priority and first "
         f"approval decide its place. {_NOT_AGAIN}"
+    )
+
+
+def admission_unread_receipt(reason: str) -> str:
+    """`⏸️ epic-queued:` — approved, but the admission limit's count could not
+    be read (DRE-10075). The fleet's count was read; the sweep starts nobody
+    from the line while the admission count cannot be read either
+    (`reconcile.start_queued_epics`)."""
+    reason = " ".join(str(reason or "no reason given").split())[:300]
+    return (
+        f"⏸️ {QUEUED_TAG}: approved — but the admission limit's count of open "
+        f"person-steps and unproven epics could not be read ({reason}). The "
+        "epic waits in line, and the sweep starts it only once that count can "
+        "be read again, the admission limit has room and a slot is free. "
+        f"Priority and first approval decide its place. {_NOT_AGAIN}"
     )
 
 
@@ -963,10 +1033,26 @@ def _cmd_decide(args) -> int:
             print(f"epic-cap: the unread receipt could not be written to "
                   f"{args.receipt_file}: {w}", file=sys.stderr)
         return 3
-    answer = decision(fleet, identifier, epic)
+    # The admission limit (DRE-10075), read only while the automatic start's
+    # switch is live — `gate` answers None, with no read, while it is off.
+    # Imported here: `admission` imports this module.
+    import auto_start_switch  # noqa: PLC0415
+
+    try:
+        gate = auto_start_switch.gate()
+    except Exception as e:  # noqa: BLE001 — an unread count is an unread approval
+        why = " ".join(str(e).split()) or type(e).__name__
+        print(f"epic-cap: the admission count could not be read: {why}", file=sys.stderr)
+        try:
+            _write(args.receipt_file, admission_unread_receipt(why))
+        except OSError as w:
+            print(f"epic-cap: the unread receipt could not be written to "
+                  f"{args.receipt_file}: {w}", file=sys.stderr)
+        return 3
+    answer = decision(fleet, identifier, epic, admission=gate)
     print(answer)
     if answer == "queue":
-        _write(args.receipt_file, receipt_for(fleet, identifier, epic))
+        _write(args.receipt_file, receipt_for(fleet, identifier, epic, admission=gate))
     return 0
 
 

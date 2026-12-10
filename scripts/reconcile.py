@@ -250,6 +250,9 @@ import epic_cap  # noqa: E402
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
 import auto_start  # noqa: E402
+# DRE-10075: the automatic start's switch; live, the admission limit also
+# governs the cap's answers and the start from the line.
+import auto_start_switch  # noqa: E402
 import epic_initiative  # noqa: E402
 import mandate  # noqa: E402
 # DRE-5152: the lane the activate route is asked for in, when the sweep
@@ -9326,8 +9329,10 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
     2026-10-10 that was DRE-6064: approved on 10-07 while blocked by the epic
     DRE-6063, released at build-done three days later, and its children
     refused `epic-cap-undecided` with nothing left to ask the cap again but a
-    person. So the sweep asks — the four rules the activate route asks at
-    approval, `epic_cap.decision` — and only where nothing else is asking:
+    person. So the sweep asks — the rules the activate route asks at
+    approval, `epic_cap.decision`, with the admission limit's rule 5 while
+    the automatic start's switch is live (DRE-10075) — and only where nothing
+    else is asking:
 
       * the epic waited on a formal `blockedBy` relation, now met or built
         out (the gate above). An epic that waited on nothing is its activate
@@ -9372,6 +9377,8 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
     try:
         fleet = epic_cap.fleet_state()
         asked = epic_cap.read_epic(epic)
+        # None, with no read, while the switch is off (DRE-10075).
+        gate = auto_start_switch.gate()
     except epic_cap.EpicCapError as e:
         print(f"epic-cap: the epic cap could not be read ({e}) — {epic} is not "
               "asked about this pass")
@@ -9380,7 +9387,7 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
         _read_failures.append(f"epic cap {epic}: {e}")
         print(f"ERROR: ask_cap_for_released_epic: {epic}: {e}", file=sys.stderr)
         return None
-    answer = epic_cap.decision(fleet, epic, asked)
+    answer = epic_cap.decision(fleet, epic, asked, admission=gate)
     try:
         if answer == "start":
             linear_ops.cmd_comment(epic, pipeline_act.receipt(
@@ -9389,7 +9396,8 @@ def ask_cap_for_released_epic(epic: str, green_lit_at: str | None,
         else:
             linear_ops.add_label(epic, epic_cap.QUEUED_LABEL)
             linear_ops.cmd_comment(epic, pipeline_act.receipt(
-                epic_cap.QUEUED_ACT, epic_cap.receipt_for(fleet, epic, asked)))
+                epic_cap.QUEUED_ACT,
+                epic_cap.receipt_for(fleet, epic, asked, admission=gate)))
             linear_ops.cmd_advance(epic, epic_cap.GREEN_LIGHT, epic_cap.IN_PROGRESS)
     except Exception as e:  # noqa: BLE001 — one epic's write, the run red
         _write_failures.append(f"{epic} epic-cap {answer}: {e}")
@@ -11362,6 +11370,12 @@ def start_queued_epics(close_pass: bool = False) -> None:
     next in line is never taken instead. The label stays on: the activate
     route removes it, and `tend_epic_queue` reads it as the start not taken.
     An In Progress epic is never moved here, whatever the count.
+
+    While the automatic start's switch is live (DRE-10075) a free slot is
+    not enough: the admission limit must have room too, read once a pass
+    after the fleet read finds a slot. With no room nothing starts; a read
+    that fails is a read failure and starts nothing. Off, no admission read
+    is made.
     """
     if not close_pass and REPO_SLUG != epic_cap.START_OWNER_SLUG:
         print(f"epic-start: not the owner (REPO_SLUG={REPO_SLUG}) — "
@@ -11386,6 +11400,17 @@ def start_queued_epics(close_pass: bool = False) -> None:
     if free == 0:
         print(f"epic-start: {in_motion} of {cap} in motion, {len(waiting)} "
               "waiting — nothing to start")
+        return
+    try:
+        gate = auto_start_switch.gate()
+    except Exception as e:  # noqa: BLE001 — an unread count starts nothing
+        _read_failures.append(f"epic start: the admission count: {e}")
+        print(f"epic-start: the admission count could not be read ({e}) — "
+              "nothing started")
+        return
+    if gate is not None and not gate[0]:
+        print(f"epic-start: the admission limit has no room — {gate[1]}; "
+              "nothing started")
         return
     for place, queued in enumerate(waiting[:free], start=1):
         ident = queued.get("identifier") or ""
