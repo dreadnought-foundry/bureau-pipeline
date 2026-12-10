@@ -75,8 +75,8 @@ unmarked one does. The askers that write `asked`, the check that writes its
 receipt, and the self-answer that acts on its verdict are the later part of
 DRE-9946, built under DRE-9959. The text of a mark line is not proof of who
 wrote it: this module does not check authorship. The delegated acts read a
-verdict only off a receipt the pipeline's own identity posted
-(`spoken_thread.PIPELINE`), never off a person's copy.
+verdict only off a receipt the pipeline's own identity posted (the
+pipeline's voice, as `spoken_thread` classifies it), never off a person's copy.
 
 ## The choices are not a new grammar
 

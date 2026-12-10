@@ -57,7 +57,9 @@ in it), and `question_of` skips every comment whose first line opens one of
 question through `question_of`, and read its verdict through `verdict_for`.
 Only a voice of kind `spoken_thread.PIPELINE` counts for either: a person's
 three-line comment is never the question, and a person's copy of a receipt is
-never a verdict.
+never a verdict. A console answer whose check could not run
+(`spoken_thread.UNCHECKED`) is neither too: it is withheld, not the pipeline's
+voice, and not a refusal either — `_said_by_pipeline` skips it by name.
 
 ## The nine acts
 
@@ -389,9 +391,19 @@ def _newest(voices: list) -> object | None:
     return max(enumerate(voices), key=lambda iv: (_at(iv[1].created_at) or floor, iv[0]))[1]
 
 
+def _said_by_pipeline(voice) -> bool:
+    """Whether `voice` is the pipeline's own comment — the one kind either
+    reading counts. A `spoken_thread.UNCHECKED` voice is a console answer whose
+    check could not run: its text is withheld and nobody is known to have said
+    it, so it is never the question and never the check's verdict."""
+    if voice.kind == spoken_thread.UNCHECKED:
+        return False
+    return voice.kind == spoken_thread.PIPELINE
+
+
 def _is_question(voice) -> bool:
     body = voice.body
-    return (voice.kind == spoken_thread.PIPELINE and isinstance(body, str)
+    return (_said_by_pipeline(voice) and isinstance(body, str)
             and console_escalation.parse(body) is not None
             and not any(_opens(body, opener) for opener in RECEIPT_OPENERS))
 
@@ -416,7 +428,7 @@ def verdict_for(voices, question) -> tuple[str, str] | None:
     if asked is None:
         return None
     receipts = [v for v in voices or ()
-                if v.kind == spoken_thread.PIPELINE and _opens(v.body, CHECK_OPENER)
+                if _said_by_pipeline(v) and _opens(v.body, CHECK_OPENER)
                 and (_at(v.created_at) or asked) > asked]
     newest = _newest(receipts)
     return verdict_of(newest.body) if newest is not None else None
