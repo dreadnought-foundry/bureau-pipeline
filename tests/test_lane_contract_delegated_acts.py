@@ -93,7 +93,7 @@ class TestEachLaneSaysWhatTheRunWrites:
         text = _text("Canceled", "writers")
         assert "groomer" in text and "30 days" in text
 
-    def test_intake_names_the_restore_and_both_ways_it_is_asked(self):
+    def test_intake_names_the_restore_and_the_ways_it_is_asked(self):
         text = _text("Intake", "writers")
         assert "restore" in text and "30 days" in text
         assert "console" in text and "restore_card" in text
