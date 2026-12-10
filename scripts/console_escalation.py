@@ -30,42 +30,53 @@ the console parses these lines. When it is filed it mirrors these exact
 strings under the two-copies rule, and from then on a change here is a change
 in two repos.
 
-## The reversible mark (DRE-9961)
+## The reversible mark (DRE-9961, DRE-10079)
 
 A parked question may carry a fourth line, after the Recommendation line,
 saying whether answering it can be undone:
 
     ⏪ Reversible: asked — <why>
     ⏪ Reversible: agreed — <why>
+    ⏪ Reversible: refused — <why>
 
-`asked` means the agent that asked the question marked it reversible and no
-critic has agreed; `agreed` means the asker marked it and a critic agreed. The
-asker is meant to write `asked`, and only a critic is meant to write `agreed`
-— which is why the CLI's `render` accepts `--reversible asked` and refuses
-`agreed`, and the library's `render` raises ValueError for any other state or
-an empty why. A record with no mark renders exactly the three lines, byte for
-byte. `reversible(text)` is the one reader, and it is conservative: True only
-for the `agreed` form with a why; a missing line, `asked`, an unknown state
-word or no why all read False.
+`asked` means the agent that asked the question marked it reversible; `agreed`
+means a separate check agreed it can be undone, and `refused` (DRE-10079) that
+the check did not. Who writes each state: the asker writes `asked` into its
+question, and the check (`scripts/reversible_check.py`, epic DRE-9959) writes
+`agreed` or `refused` only on its own `⏪ reversible-check:` receipt, never
+into the question. That receipt carries none of the three lines, so `parse`
+reads no question in it; `delegated_acts.verdict_of` reads its mark through
+`mark_state`, and `delegated_acts.question_of` / `verdict_for` pair a
+question with the receipt posted after it. This is why the CLI's `render`
+accepts `--reversible asked` and refuses every other state, and the library's
+`render` raises ValueError for `refused`, for any unknown state or for an
+empty why: it still renders `agreed`, as it did before DRE-10079, but never
+writes a `refused` into a question. A record with no mark renders exactly the
+three lines, byte for byte.
+`reversible(text)` reads a mark under a question, and it is conservative: True
+only for the `agreed` form with a why; a missing line, `asked`, `refused`, an
+unknown state word or no why all read False. `parse`, `split` and `problems`
+read all three states as known.
 
 A mark line counts only in its place: after the Recommendation line, of a
 body that carries all three lines, and outside any fenced block. One above
 the lines or between them is read as no mark and `problems` names it; one
 inside a fence is a quoted example, not a mark, and is neither read nor
-named. When several mark lines sit in place the LAST one wins — the asker
-writes `asked`, a critic appends `agreed` below it, and the critic's line is
-the one read. The last line is read as written, so a malformed last line
-reads as no mark rather than letting an earlier one stand. `problems` checks
+named. When several mark lines sit in place the LAST one wins — a later
+line supersedes an earlier one, whatever state either says. The last line is
+read as written, so a malformed last line reads as no mark rather than
+letting an earlier one stand. `problems` checks
 every mark line in place, not only the last; `split` lifts the known-state
 ones when a mark was read and leaves any line it did not read in the reason.
 
-There is no writer of either state yet, so no live question carries the mark,
-and nothing reads it yet: a marked question parks for the CEO exactly as an
-unmarked one does. The askers that write `asked`, the critic that writes
-`agreed`, and the part that acts on the mark are the later part of DRE-9946.
-The text of a mark line is not proof of who wrote it: this module does not
-check authorship, and checking that an `agreed` line was written by a critic
-belongs to that later part.
+When this was written no writer of any state had landed, so no live question
+carried the mark, and a marked question parks for the CEO exactly as an
+unmarked one does. The askers that write `asked`, the check that writes its
+receipt, and the self-answer that acts on its verdict are the later part of
+DRE-9946, built under DRE-9959. The text of a mark line is not proof of who
+wrote it: this module does not check authorship. The delegated acts read a
+verdict only off a receipt the pipeline's own identity posted
+(`spoken_thread.PIPELINE`), never off a person's copy.
 
 ## The choices are not a new grammar
 
@@ -113,11 +124,18 @@ SEPARATOR = " — "
 
 #: The optional fourth line (DRE-9961): `⏪ Reversible: <state> — <why>`.
 REVERSIBLE_PREFIX = "⏪ Reversible:"
-#: The asker marked the question reversible; no critic has agreed.
+#: The asker marked the question reversible, in the question itself.
 REVERSIBLE_ASKED = "asked"
-#: The asker marked it reversible and a critic agreed.
+#: The check agreed it can be undone — on its own receipt (DRE-10079).
 REVERSIBLE_AGREED = "agreed"
-_REVERSIBLE_STATES = (REVERSIBLE_ASKED, REVERSIBLE_AGREED)
+#: The check did not agree — on its own receipt, never in a question
+#: (DRE-10079).
+REVERSIBLE_REFUSED = "refused"
+#: The states `parse`, `split` and `problems` read as known.
+_REVERSIBLE_STATES = (REVERSIBLE_ASKED, REVERSIBLE_AGREED, REVERSIBLE_REFUSED)
+#: The states `render` writes into a question. `refused` is the check's
+#: verdict on its own receipt, and a question never carries it.
+_RENDERED_STATES = (REVERSIBLE_ASKED, REVERSIBLE_AGREED)
 
 #: The three lines, in the order a body carries them, with the name a problem
 #: report gives each.
@@ -155,7 +173,8 @@ class Choice:
 class Escalation:
     """What a Green Light park says. `recommended` is a choice `id`; empty
     means the first choice. `reversible` is `""` (no mark), `"asked"` or
-    `"agreed"`, and `reversible_why` its why (DRE-9961)."""
+    `"agreed"` (or `"refused"` as `parse` reads it), and `reversible_why` its
+    why (DRE-9961, DRE-10079)."""
 
     finding: str
     question: str
@@ -191,10 +210,11 @@ def render(esc: Escalation) -> str:
     onto its line, and an em dash in a free answer becomes an en dash, so what
     this writes `problems` accepts and `parse` reads back. A record carrying
     a reversible mark gets it as a fourth line; one with none renders the
-    three lines alone, exactly as before DRE-9961. A mark `problems` would
-    refuse — a state other than `asked` or `agreed`, or no why — raises
-    ValueError rather than writing a line `parse` reads as no mark."""
-    if esc.reversible and esc.reversible not in _REVERSIBLE_STATES:
+    three lines alone, exactly as before DRE-9961. A state other than `asked`
+    or `agreed` — `refused` included, which only the check writes and only on
+    its own receipt — or a mark with no why raises ValueError rather than
+    writing it into a question."""
+    if esc.reversible and esc.reversible not in _RENDERED_STATES:
         raise ValueError(f"reversible state {esc.reversible!r} is not "
                          f"{REVERSIBLE_ASKED} or {REVERSIBLE_AGREED}")
     if esc.reversible and not _flat(esc.reversible_why):
@@ -311,32 +331,38 @@ def _mark_lines(text: str) -> tuple[list[int], list[int]]:
     return [i for i in marks if i > after], [i for i in marks if i < after]
 
 
-def _mark_state(line: str) -> tuple[str, str]:
+def mark_state(line: str) -> tuple[str, str]:
     """`(state word, why)` off one mark line, as written — the state may be
     unknown and the why empty. The state ends at the first em dash, as a
-    Recommendation answer does."""
+    Recommendation answer does. Public since DRE-10079: the delegated acts
+    read the check's receipt mark through it (`delegated_acts.verdict_of`)."""
     head, _, why = _value(line, REVERSIBLE_PREFIX).partition(SEPARATOR.strip())
     return head.strip(), why.strip()
 
 
+#: The name it had before DRE-10079, kept so no caller breaks.
+_mark_state = mark_state
+
+
 def _mark(text: str) -> tuple[str, str] | None:
     """`(state word, why)` off the LAST mark line in place, or None when
-    there is none: a later line — a critic's `agreed` after the asker's
-    `asked` — supersedes an earlier one, and a malformed last line is read
+    there is none: a later line — an `agreed` after an earlier `asked` —
+    supersedes an earlier one, and a malformed last line is read
     as written, so it reads as no mark rather than letting an earlier one
     stand."""
     in_place, _ = _mark_lines(text)
     if not in_place:
         return None
-    return _mark_state(text.split("\n")[in_place[-1]])
+    return mark_state(text.split("\n")[in_place[-1]])
 
 
 def reversible(text: str) -> bool:
     """Is the question in `text` reversible? True only when the last mark
     line in place — after the Recommendation line, outside any fence — is
-    the `agreed` form with a why. No such line, `asked`, an empty or unknown
-    state word, or no why: False. Nothing calls this yet (DRE-9961), and it
-    does not check who wrote the line."""
+    the `agreed` form with a why. No such line, `asked`, `refused`, an empty
+    or unknown state word, or no why: False. It does not check who wrote the
+    line, and it reads a mark only under a question — the check's receipt is
+    read by `delegated_acts.verdict_of`, never here (DRE-10079)."""
     mark = _mark(text)
     return bool(mark and mark[0] == REVERSIBLE_AGREED and mark[1])
 
@@ -448,7 +474,7 @@ def split(text: str) -> tuple[str, Escalation | None]:
     if esc.reversible:
         in_place, _ = _mark_lines(text)
         drop.update(i for i in in_place
-                    if _mark_state(lines[i])[0] in _REVERSIBLE_STATES)
+                    if mark_state(lines[i])[0] in _REVERSIBLE_STATES)
     accepted = _accepted(_blocks(text))
     if accepted:
         match = accepted[0]
@@ -510,10 +536,11 @@ def problems(text: str) -> list[str]:
         found.append("the Reversible line is not after the Recommendation "
                      "line")
     for i in in_place:
-        state, mark_why = _mark_state(lines[i])
+        state, mark_why = mark_state(lines[i])
         if state not in _REVERSIBLE_STATES:
             found.append(f"the Reversible line's state {state!r} is not "
-                         f"{REVERSIBLE_ASKED} or {REVERSIBLE_AGREED}")
+                         f"{REVERSIBLE_ASKED}, {REVERSIBLE_AGREED} or "
+                         f"{REVERSIBLE_REFUSED}")
         if not mark_why:
             found.append(f"the Reversible line has no{SEPARATOR}<why> clause")
     if blocks:
@@ -655,7 +682,9 @@ def main(argv=None) -> int:
     p.add_argument("--question", required=True)
     p.add_argument("--recommendation", default="")
     p.add_argument("--why", default="")
-    # Only the asker's state: agreement is a critic's to write (DRE-9961).
+    # Only the asker's state: `agreed` and `refused` are the check's verdict,
+    # written on its own receipt and never into a question (DRE-9961,
+    # DRE-10079).
     p.add_argument("--reversible", choices=(REVERSIBLE_ASKED,), default="",
                    help="mark the question reversible as its asker")
     p.add_argument("--reversible-why", default="")

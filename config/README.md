@@ -352,17 +352,41 @@ mints (see `models.yaml` below).
   the `opener` and every `requires` string starts one of its lines — exact,
   case-sensitive line prefixes, first match in table order wins. Today's kinds
   are `one-off`, `parked`, `mid-epic-addition` and `alarm-repaired`, each read
-  from a receipt a pipeline writer already posts. `scripts/decided_for_you.py`
+  from a receipt a pipeline writer already posts, then the three delegated
+  acts' (DRE-10079, epic DRE-9959): `self-answered`, `intake-exit` and
+  `groomer-canceled`, read from the `🤝 self-answer:`, `🚪 mandate-intake:` and
+  `🗑 mandate-cancel:` receipts whose posters are that epic's sibling cards —
+  until they land, the suite holds these openers to the receipt first lines
+  the epic's contract states. `scripts/decided_for_you.py`
   reads it (`kinds()`, `kind_of(body)`, and `decisions_on(comment_records)` for
   a whole thread). A body of a kind is an entry only when a pipeline writer
   authored it and its decision still stands: a `parked` verdict named by
   `routing_verdict.retired_fingerprints` is not, nor a planner `one-off` once
   `planning_shape.shape_on` no longer reads `one-off` (a hand stamp overrode
-  it); `mid-epic-addition` and `alarm-repaired` are events with no liveness
-  question. A reader of its own copy owes both checks. agent-bureau's morning
+  it); `mid-epic-addition`, `alarm-repaired` and the three delegated acts'
+  kinds are events with no liveness question — a later restore does not
+  un-happen a cancellation. A reader of its own copy owes both checks. agent-bureau's morning
   briefing reads its copy (DRE-9966). `tests/test_decided_for_you.py` holds
   every opener and requires string to what its writer prints, so a writer that
   rewords its receipt turns the suite red. It names no person.
+- **`delegated-acts.json`** — what the three delegated acts of epic DRE-9959
+  (the self-answer, the mandate Intake exit and the groomer's cancellation)
+  read, declared once (DRE-10079): `window` (`from`, `to`, `zone`) and
+  `post_on`, the window the three replays read and the card they post on;
+  `self_answer` (`wait_hours` a question waits, `per_pass`, and the
+  `spending_phrases` that keep a question for the CEO); `mandate_intake`
+  (`per_pass`); `mandate_cancel` (`weekly_cap` per initiative, `restore_days`
+  a cancellation stays restorable, `per_pass`); and `reversible_check`
+  (`per_run`). Read only through `scripts/delegated_acts.py`'s
+  `delegated_acts.config()`, which refuses a file missing any of those keys,
+  carrying any other, or holding a value of the wrong kind. The drafts a
+  replay uses for an initiative with no signed mandate are not copied here:
+  `delegated_acts.draft_mandates()` reads them from `auto-start-replay.json`.
+  The same module holds the acts' shared reads — each card's mandate off its
+  Linear initiative (`mandates_for`), the CEO's decline of one proposal
+  (`declined`), and which comment is a card's question and which receipt is
+  the reversible check's verdict on it (`question_of`, `verdict_for`). The
+  acts' three switches are repository variables (DRE-10080), never keys here.
 - **`proof-reach.json`** — what a dispatched proof run can read, declared once
   (DRE-6605). Four keys, in order: `github` (the proof workflow, its two mint
   steps, the `owner` they are scoped by with no `repositories`, the

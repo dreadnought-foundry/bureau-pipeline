@@ -1481,6 +1481,168 @@
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
       }
+    },
+    {
+      "name": "reversible-check",
+      "tag": "reversible-checked",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "A separate check read a build agent's question its asker marked reversible, under the initiative's live mandate, and recorded whether it agrees answering it can be undone: `⏪ reversible-check: DRE-N — agreed` or `— refused`, the question's time and the recommendation it checked, then the mark line `⏪ Reversible: agreed — <why>` or `refused — <why>`. The verdict is written on this receipt, never into the question, and the receipt carries none of the three Green Light lines, so no reader takes it for the question.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The question stays where its asker parked it, waiting for the CEO or, on an agreed verdict, for the self-answer's next pass. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959's self-answer acts only on a question a separate check agreed can be undone. `delegated_acts.verdict_of` reads the verdict off this receipt's last `⏪ Reversible:` line, and `delegated_acts.question_of` / `verdict_for` pair it with the question posted before it, so the four hours count from the question and never from the check. The next actor is a person: a refused or unchecked question still waits for the CEO. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "CHECK_OPENER = \"⏪ reversible-check:\""
+      }
+    },
+    {
+      "name": "self-answer",
+      "tag": "self-answer-taken",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "A build agent's question waited four hours under the initiative's live mandate, the check agreed answering it can be undone, and the pipeline took the agent's own recommendation in the CEO's place and moved the card back to In Progress: `🤝 self-answer: DRE-N — took its own recommendation under the mandate of <initiative>`, with the recommendation taken, the check's verdict line and when it was asked.",
+      "state": "unchanged",
+      "next_actor": "agent-task.yml",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is back In Progress, and the build run that move starts reports through its own acts. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959, the self-answer. The receipt is the record the resumed build reads as its answer, and the CEO's morning email lists it as `self-answered` (config/decided-for-you.json), quoting its `**Check:** ` line. It is written only while `SELF_ANSWER_LIVE` is exactly `true`; in shadow the act prints what it would do and posts nothing. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "SELF_ANSWER_OPENER = \"🤝 self-answer:\""
+      }
+    },
+    {
+      "name": "mandate-intake",
+      "tag": "mandate-intake-moved",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "A card on the groomer's newest Intake proposal, filed under an initiative with a live signed mandate, left Intake for Planning without the CEO's batch approval: `🚪 mandate-intake: DRE-N — left Intake for Planning without a batch approval, under the mandate of <initiative>`, then the proposal it was read from.",
+      "state": "unchanged",
+      "next_actor": "plan.yml",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is in Planning, where it is classified like any other. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959, the mandate Intake exit. The CEO's morning email lists it as `intake-exit` (config/decided-for-you.json). A row he excluded, held, or whose repo he switched off, or a proposal he declined, never moves. It is written only while `MANDATE_INTAKE_LIVE` is exactly `true`. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "INTAKE_OPENER = \"🚪 mandate-intake:\""
+      }
+    },
+    {
+      "name": "mandate-cancel",
+      "tag": "mandate-canceled",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "The groomer canceled a card its newest Intake proposal listed for cancellation, under the initiative's live mandate, restorable for `restore_days`: `🗑 mandate-cancel: DRE-N — canceled by the groomer under the mandate of <initiative>; restorable until <date> PT`, then its reason, the lane it left, the week's count against the cap, how to restore it and, past the cap, the verify verdict that allowed it.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is in Canceled, and only a person's word restores it. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959, the groomer's cancellation. The CEO's morning email lists it as `groomer-canceled` (config/decided-for-you.json); any word from him on the card in the console within 30 days puts it back in Intake. The receipt is what a restore reads: `linear_ops.reopen_canceled` moves a card out of Canceled only when its newest receipt with this opener is the pipeline's own, inside the window. It is written only while `MANDATE_CANCEL_LIVE` is exactly `true`. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "CANCEL_OPENER = \"🗑 mandate-cancel:\""
+      }
+    },
+    {
+      "name": "mandate-cancel-restored",
+      "tag": "mandate-restored",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "A card the groomer's cancellation canceled went back to Intake inside its restore window — on the CEO's word on the card in the console, his addition naming it on the proposal card, or an operator's dispatch: `↩️ mandate-cancel-restored: DRE-N — back to Intake`.",
+      "state": "unchanged",
+      "next_actor": "groomer.py",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is back in Intake, where the groomer proposes it like any other. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959's restore. The lane is always `Intake`, because both groom acts read only proposals whose lane is Intake; a restore whose cancellation came from any other lane refuses and moves nothing. The cancellation it undoes stays an entry in the CEO's decided list: a restore does not un-happen it. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "RESTORED_OPENER = \"↩️ mandate-cancel-restored:\""
+      }
+    },
+    {
+      "name": "mandate-cancel-tally",
+      "tag": "mandate-tallied",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "The groomer's cancellation counted what it canceled from one proposal, posted on the standing proposal card `GROOM_PROPOSAL_CARD` names: `🗑 mandate-cancel-tally: <proposal id>`, then one line per initiative naming the cards.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; it is the record the weekly cap and the restore read. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959's weekly cap of 10 cancellations per initiative is counted off these records over 7 days, read across every standing card `groom_memory.standing_cards` names, so a rotation of the proposal card never resets the count; the restore reads the cards a record names in the last `restore_days`. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "TALLY_OPENER = \"🗑 mandate-cancel-tally:\""
+      }
+    },
+    {
+      "name": "self-answer-replay",
+      "tag": "self-answer-replayed",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "The self-answer replayed over the config's window: what it would have answered among the questions asked then, posted on `post_on` at most once per fingerprint: `🔁 self-answer-replay: window <from> to <to> PT · read <n> questions · fingerprint <hex>`.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay moves nothing and posts only this receipt, once per fingerprint, so an unchanged window posts nothing new. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "SELF_ANSWER_REPLAY_OPENER = \"🔁 self-answer-replay:\""
+      }
+    },
+    {
+      "name": "mandate-intake-replay",
+      "tag": "mandate-intake-replayed",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "The mandate Intake exit replayed over the config's window: which cards of the Intake proposals posted then would have left for Planning, posted on `post_on` at most once per fingerprint: `🔁 mandate-intake-replay: window <from> to <to> PT · read <n> proposals · fingerprint <hex>`.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay reads every standing proposal card, moves nothing and posts only this receipt, once per fingerprint. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "INTAKE_REPLAY_OPENER = \"🔁 mandate-intake-replay:\""
+      }
+    },
+    {
+      "name": "mandate-cancel-replay",
+      "tag": "mandate-cancel-replayed",
+      "adopted": false,
+      "kind": "recovery",
+      "means": "The groomer's cancellation replayed over the config's window: which Cancel rows of the Intake proposals posted then would have been canceled, under the weekly cap, posted on `post_on` at most once per fingerprint: `🔁 mandate-cancel-replay: window <from> to <to> PT · read <n> proposals · fingerprint <hex>`.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "delegated-acts.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
+      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay reads every standing proposal card, cancels nothing and posts only this receipt, once per fingerprint. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's name, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "emits": {
+        "file": "scripts/delegated_acts.py",
+        "anchor": "CANCEL_REPLAY_OPENER = \"🔁 mandate-cancel-replay:\""
+      }
     }
   ],
   "console": {
