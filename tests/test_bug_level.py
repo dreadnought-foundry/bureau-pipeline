@@ -179,7 +179,7 @@ def test_confirmed_level_does_not_read_how_the_receipt_came_to_be():
 def test_the_config_holds_the_six_adr_definitions_word_for_word():
     data = json.loads((ROOT / "config" / "bug-levels.json").read_text())
     assert set(data) == {"source", "levels", "critic_confirms",
-                         "front_of_queue", "groomer_batches"}
+                         "front_of_queue", "groomer_batches", "skip_limits"}
     assert data["source"]["repo"] == "dreadnought-foundry/agent-bureau"
     assert data["source"]["path"] == \
         "architecture/decisions/adr-bug-priority-scale.md"
@@ -189,6 +189,7 @@ def test_the_config_holds_the_six_adr_definitions_word_for_word():
     assert data["critic_confirms"] == ["P0", "P1", "P2"]
     assert data["front_of_queue"] == ["P0", "P1", "P2"]
     assert data["groomer_batches"] == ["P3", "P4", "P5"]
+    assert data["skip_limits"] == ["P0", "P1"]
 
 
 def test_definitions_returns_the_six_from_the_config():
@@ -354,6 +355,70 @@ def test_a_confirmed_p0_to_p2_is_not_batched(level):
 def test_a_confirmed_p4_on_a_card_that_is_not_a_bug_is_not_batched():
     row = card("bug-level:P4", comments=[receipt("P4", 1)])
     assert bug_level.batched_by_groomer(row, FLEET) is False
+
+
+# --------------------------------------------------------------------------
+# skips and skips_limits — P0 and P1 skip the limits (DRE-10067)
+# --------------------------------------------------------------------------
+def test_skip_limits_is_read_from_the_config():
+    data = json.loads((ROOT / "config" / "bug-levels.json").read_text())
+    assert bug_level.SKIP_LIMITS == tuple(data["skip_limits"]) == ("P0", "P1")
+
+
+@pytest.mark.parametrize("level, skips", [
+    ("P0", True), ("P1", True), ("P2", False), ("P3", False),
+    ("P4", False), ("P5", False), (None, False), ("P6", False), ("", False),
+])
+def test_skips_is_true_for_p0_and_p1_alone(level, skips):
+    assert bug_level.skips(level) is skips
+
+
+def test_skips_follows_the_config_not_a_list_in_code(monkeypatch):
+    """Drop P1 from the file's `skip_limits` and P1 no longer skips."""
+    data = json.loads((ROOT / "config" / "bug-levels.json").read_text())
+    data["skip_limits"] = ["P0"]
+    monkeypatch.setattr(bug_level, "_config", lambda: data)
+    assert bug_level.skips("P0") is True
+    assert bug_level.skips("P1") is False
+
+
+@pytest.mark.parametrize("level", ["P0", "P1"])
+def test_a_confirmed_p0_or_p1_bug_skips_the_limits(level):
+    row = card("Bug", f"bug-level:{level}", comments=[receipt(level, 1)])
+    assert bug_level.skips_limits(row, FLEET) is True
+
+
+def test_a_confirmed_p2_bug_does_not_skip_the_limits():
+    row = card("Bug", "bug-level:P2", comments=[receipt("P2", 1)])
+    assert bug_level.front_of_queue(row, FLEET) is True
+    assert bug_level.skips_limits(row, FLEET) is False
+
+
+def test_a_p0_label_with_no_receipt_does_not_skip_the_limits():
+    row = card("Bug", "bug-level:P0", comments=[])
+    assert bug_level.skips_limits(row, FLEET) is False
+
+
+def test_a_p0_label_whose_newest_receipt_names_another_level_does_not_skip():
+    row = card("Bug", "bug-level:P0",
+               comments=[receipt("P0", 1), receipt("P2", 2)])
+    assert bug_level.skips_limits(row, FLEET) is False
+
+
+def test_a_p0_label_read_with_no_comment_window_does_not_skip():
+    row = card("Bug", "bug-level:P0", comments=None)
+    assert bug_level.skips_limits(row, FLEET) is False
+
+
+def test_a_confirmed_p0_on_a_card_with_no_bug_label_does_not_skip():
+    row = card("bug-level:P0", comments=[receipt("P0", 1)])
+    assert bug_level.confirmed_level(row, FLEET) == "P0"
+    assert bug_level.skips_limits(row, FLEET) is False
+
+
+def test_a_hand_typed_p0_receipt_from_a_persons_account_does_not_skip():
+    row = card("Bug", "bug-level:P0", comments=[receipt("P0", 1, by=SOMEONE)])
+    assert bug_level.skips_limits(row, FLEET) is False
 
 
 # --------------------------------------------------------------------------
