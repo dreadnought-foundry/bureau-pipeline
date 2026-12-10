@@ -518,6 +518,10 @@ and the plan critic refuses it. What that cost and the rule itself are in
 - **A criterion that reads an operator step's result names that card on the
   PROOF's `**Blocked by:**` line**, even across epics, because the result does
   not exist until that card is done.
+- **Never start a PROOF window after a release tag read at proof time** —
+  anchor it on the epic's own newest merge or a stated time — because the
+  release train keeps cutting tags without the epic, so the window never
+  arrives (DRE-9827). The plan check refuses it (`FINDING_MOVING_TAG`).
 
 A row the run still cannot observe as worded comes back with one of four
 causes — `out-of-reach`, `state-gone`, `misdescribed` or

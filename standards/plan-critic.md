@@ -88,6 +88,7 @@ sentence each:
     {proof}: criterion “{criterion}” sends a press on the sandbox project to a person — write it as a `Sandbox press:` step the proof run makes as the console proof-reader, or drop it.
     {proof}: criterion “{criterion}” waits on the operator's press, a step only a person can make after merge — write that step where standards/card-quality.md sends it (a machine-step row, a proof-stage block on this PROOF, or a card with a kept act's, the CEO's sign-in's or a production step's declared line), and write the criterion as the reading of its result.
     {proof}: proof-stage block — {refusal}
+    {proof}: criterion “{criterion}” starts its window after a release tag the proof run reads, and `proof_release.py` names the newest tag carrying a merge, which the release train re-cuts without the epic's merges — anchor the window on the epic's own merges or a time the plan states, or drop it.
 
 The re-plan answers the first by rewriting the criterion as what the run can
 observe, and the second with the formal `blockedBy` relation. The third
@@ -108,7 +109,16 @@ press:` row — a business decision of his — is not the fourth's. The fifth
 reading, `FINDING_PROOF_STAGE` (DRE-9734), is one line per refusal DRE-9733's
 `proof_stage.check_card` gives a PROOF's `proof-stage` block, checked with
 `main` read as `PLAN_TIME_SHA`, so a broken block goes back before anything is
-built. Each
+built. The sixth, `FINDING_MOVING_TAG` (DRE-10088), is a criterion that names
+an hour, day or window and starts it after a release tag — `begins after`,
+`starts after` or `opens after`, then `tag`, in one sentence — on every PROOF,
+for every caller. It catches an hour keyed to the newest console tag:
+`proof_release.py` names the newest tag carrying a merge, and the console train
+re-cut it about every 40 minutes on 2026-12-09 with none of the epic's merges,
+so DRE-9827's hour moved past each hour as it came and never arrived. The
+re-plan anchors the window on the epic's own newest merge or a time the plan
+states. A criterion that only names release tags, like DRE-9827's release row,
+is not refused. Each
 PROOF is read for the reach of its own `repo:` label when it carries exactly
 one the repo map holds, and otherwise for the plan's caller, because a proof
 run runs in the repo its card is labeled for. On the review route the same

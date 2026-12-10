@@ -18,7 +18,7 @@ So every reading is STRUCTURAL, in the seam's shape (`plan_seam.py`,
 appended to the structural file the gate forwards into the result, so the round
 is a `SEND_BACK` naming the criterion whatever the model wrote.
 
-## The five rules, each a fixed sentence
+## The six rules, each a fixed sentence
 
 1. **Reach.** `proof_reach.out_of_reach` names a reading the run cannot make —
    `FINDING_REACH`, once per reading named.
@@ -59,6 +59,18 @@ is a `SEND_BACK` naming the criterion whatever the model wrote.
    the check makes no network read and every op names one and the same
    repository of the map (DRE-9835) — `FINDING_PROOF_STAGE`, once per refusal.
    A PROOF with no block, and a card that is not a PROOF, adds nothing.
+6. **A window started after a release tag** (DRE-10088). A criterion that
+   names a window (`WINDOW_WORD`: `hour`, `day` or `window`) and has a
+   sentence in which `begins after`, `starts after` or `opens after` is
+   followed, before the sentence ends, by the word `tag` (`AFTER_A_TAG`) —
+   `FINDING_MOVING_TAG`, once per criterion. `proof_release.py` names the
+   newest tag carrying a merge, and the release train re-cuts it without the
+   epic's merges: DRE-9827's hour began after every console release tag in its
+   release row, the console train cut five between 14:16 and 16:55 PT on
+   2026-12-09, about one every 40 minutes, and the hour never came. Read on
+   every PROOF for every caller, whatever the reach. A criterion that names
+   release tags and starts no window after one, DRE-9827's release row among
+   them, is not this rule's.
 
 ## Whose reach a PROOF is read for
 
@@ -157,6 +169,27 @@ FINDING_PERSON_PRESS = ("{proof}: criterion “{criterion}” waits on the opera
 #: The proof-stage finding, one per refusal `proof_stage.check_card` gives a
 #: PROOF's `proof-stage` block (DRE-9734).
 FINDING_PROOF_STAGE = "{proof}: proof-stage block — {refusal}"
+
+#: The moving-tag finding, one per criterion that starts its window after a
+#: release tag the proof run reads (DRE-10088, after DRE-9827).
+FINDING_MOVING_TAG = ("{proof}: criterion “{criterion}” starts its window after a "
+                      "release tag the proof run reads, and `proof_release.py` names "
+                      "the newest tag carrying a merge, which the release train "
+                      "re-cuts without the epic's merges — anchor the window on the "
+                      "epic's own merges or a time the plan states, or drop it.")
+
+#: A criterion that names a window.
+WINDOW_WORD = re.compile(r"\b(?:hour|day|window)s?\b", re.IGNORECASE)
+
+#: In one sentence, the window's start set after a tag: `begins after`,
+#: `starts after` or `opens after`, then the word `tag` before the sentence
+#: ends.
+AFTER_A_TAG = re.compile(r"\b(?:begins|starts|opens)\s+after\b.*?\btags?\b",
+                         re.IGNORECASE)
+
+#: Where a sentence ends: `.`, `!` or `?` before whitespace, so a path's or a
+#: version's dot (`proof_release.py`, `v1.6.854`) is not one.
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 #: The reading whose `held_for` names the repos whose proof run holds the
 #: console proof-reader.
@@ -426,6 +459,20 @@ def _person_press_lines(proof: dict, criterion: str) -> list[str]:
         proof=proof["identifier"], criterion=proof_record._cut(criterion, CUT)))]
 
 
+def starts_after_a_tag(criterion: str) -> bool:
+    """A window named, and one sentence starting something after a tag."""
+    text = _one_line(criterion)
+    return (WINDOW_WORD.search(text) is not None
+            and any(AFTER_A_TAG.search(s) for s in SENTENCE_END.split(text)))
+
+
+def _moving_tag_lines(proof: dict, criterion: str) -> list[str]:
+    if not starts_after_a_tag(criterion):
+        return []
+    return [_one_line(FINDING_MOVING_TAG.format(
+        proof=proof["identifier"], criterion=proof_record._cut(criterion, CUT)))]
+
+
 def _card_repo(proof: dict, repo_map: dict):
     """The slug of the PROOF's one `repo:` label the map holds, or None."""
     slugs = [l[len(plan_critic._REPO_LABEL):].strip() for l in _labels(proof)
@@ -463,7 +510,8 @@ def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
     reach keywords go to `proof_reach.out_of_reach` as they are. A caller the
     repo map does not carry cannot be read for reach, so the reach and sandbox
     rules are skipped for a PROOF read for it and the operator's-press and
-    operator rules still run — the CLI says so on stderr. A criterion the
+    operator rules still run — the CLI says so on stderr. The moving-tag
+    rule runs for every caller. A criterion the
     sandbox rule refuses is not refused again as the operator's press. Every
     PROOF's `proof-stage` block is checked last, after its criteria.
     """
@@ -493,6 +541,7 @@ def findings(cards, details, operator_cards=(), *, doc=None, repo_map=None,
             pressed = _sandbox_lines(proof, criterion) if sandbox else []
             lines += pressed or _person_press_lines(proof, criterion)
             lines += _operator_lines(proof, criterion, operators)
+            lines += _moving_tag_lines(proof, criterion)
         lines += _stage_lines(proof, repo_map)
     return Reading(lines, read, len(proofs))
 
