@@ -1410,5 +1410,205 @@ class ItRestatesNothing(unittest.TestCase):
         self.assertNotIn("sign-off", src.lower())
 
 
+# --- The sixth rule: a window started after a moving tag (DRE-10088) --------
+
+#: The record DRE-9827 closed with, where both rows below are quoted.
+DRE_9827_RECORD = os.path.join(ROOT, "docs", "linear-reads-cutoff-proof-2026-12.md")
+
+#: DRE-9827's "The run's own reading" row, as the record quotes it.
+DRE_9827_OWN_READING = (
+    "The run's own reading: it executes `python3 "
+    "scripts/check_linear_budget.py --repo agent-bureau --repo "
+    "agent-bureau-demo --repo bureau-pipeline --repo portico --repo "
+    "foundry --repo handover-sandbox --repo pause-sandbox --repo "
+    "onboard-sandbox-6 --end <the hour's end> --hours 1 --by-caller "
+    "--deadline 480` at bureau-pipeline's `stable` commit, which it "
+    "names. The hour is a weekday hour that starts on the hour between "
+    "09:00 and 16:00 PT. It begins after the newest `mergedAt` in the row "
+    "above and after the date of every console release tag in that row. "
+    "The record names the hour in PT and in UTC, and quotes that output's "
+    "`runs listed` line, which names each of those eight slugs with a "
+    "number of runs and none `UNKNOWN`.")
+
+#: The clause that starts the hour after the newest console tag.
+DRE_9827_TAG_CLAUSE = " and after the date of every console release tag in that row"
+
+#: DRE-9827's release row, as the record quotes it: it names console release
+#: tags and starts no window after one.
+DRE_9827_RELEASE = (
+    "Release: the run reads this epic's children with `python3 "
+    "scripts/linear_ops.py children-json DRE-9179` and lists each one "
+    "with its state. The build cards are every child but this card, "
+    "DRE-9822 (the operator card) and a child Canceled or Duplicate — "
+    "DRE-9820, DRE-9821, DRE-9823, DRE-9824, DRE-9825 and any card filed "
+    "under this epic with `mid_epic.py discovery`. For each build card "
+    "the record names its state as `linear_ops.py state-of` reads it "
+    "(`Done`) and its merged pull request, read with `gh pr list --repo "
+    "dreadnought-foundry/<repo> --state merged --search <card> --json "
+    "number,url,headRefName,mergeCommit,mergedAt`, `<repo>` the one its "
+    "`repo:` label names, and taken as the one whose head branch opens "
+    "`agent/<card>`. For each bureau-pipeline build card it quotes `gh "
+    "api "
+    "repos/dreadnought-foundry/bureau-pipeline/compare/<mergeCommit>...stable "
+    "--jq .status` reading `ahead` or `identical`. For each agent-bureau "
+    "build card, DRE-9820 among them, the run executes `python3 "
+    "scripts/proof_release.py check --repo "
+    "dreadnought-foundry/agent-bureau --merge "
+    "<card>:<number>:<mergeCommit>` and quotes its `proof-release:` line "
+    "reading `ready`, which names the console release tag that carries "
+    "the merge. The record names each such tag's date as "
+    "`proof_release.py` reads it (the tagger date of an annotated tag, "
+    "the commit date of a lightweight one), read with `gh api`. It names "
+    "DRE-9822's state as `Done`, and names each Canceled or Duplicate "
+    "child with its state.")
+
+BUREAU_PIPELINE_PROOF_LABELS = ["repo:bureau-pipeline", "agent:ops", "no-code"]
+
+
+def moving_tag_lines(lines):
+    return [l for l in lines if "starts its window after a release tag" in l]
+
+
+def pipeline_proof(ident: str, *criteria: str) -> dict:
+    record = proof(ident, *criteria)
+    record["labels"] = list(BUREAU_PIPELINE_PROOF_LABELS)
+    return record
+
+
+class TheMovingTagSentence(unittest.TestCase):
+
+    def test_the_sentence_word_for_word(self):
+        self.assertEqual(
+            ppr.FINDING_MOVING_TAG,
+            "{proof}: criterion “{criterion}” starts its window after a release "
+            "tag the proof run reads, and `proof_release.py` names the newest tag "
+            "carrying a merge, which the release train re-cuts without the epic's "
+            "merges — anchor the window on the epic's own merges or a time the "
+            "plan states, or drop it.")
+
+    def test_the_rows_are_quoted_as_the_record_has_them(self):
+        with open(DRE_9827_RECORD, encoding="utf-8") as fh:
+            record = fh.read()
+        self.assertIn(f"| {DRE_9827_OWN_READING} |", record)
+        self.assertIn(f"| {DRE_9827_RELEASE} |", record)
+        self.assertIn(DRE_9827_TAG_CLAUSE, DRE_9827_OWN_READING)
+
+    def test_the_docstring_says_six_rules_and_cites_dre_9827(self):
+        self.assertIn("six rules", ppr.__doc__)
+        self.assertNotIn("five rules", ppr.__doc__)
+        self.assertIn("DRE-9827", ppr.__doc__)
+        self.assertIn("FINDING_MOVING_TAG", ppr.__doc__)
+
+
+class TheMovingTagRule(_Cli):
+    """DRE-9827's hour began after the newest console tag, which the train
+    re-cut about every 40 minutes, so the hour never came."""
+
+    def test_dre_9827_as_written_is_one_line(self):
+        lines = read([pipeline_proof("DRE-9827", DRE_9827_OWN_READING, CLOSING)],
+                     caller_slug="bureau-pipeline").lines
+        moved = moving_tag_lines(lines)
+        self.assertEqual(1, len(moved), lines)
+        self.assertEqual(moved[0], ppr.FINDING_MOVING_TAG.format(
+            proof="DRE-9827", criterion=proof_record._cut(DRE_9827_OWN_READING, 70)))
+
+    def test_without_the_tag_clause_it_is_none(self):
+        reworded = DRE_9827_OWN_READING.replace(DRE_9827_TAG_CLAUSE, "")
+        self.assertNotEqual(reworded, DRE_9827_OWN_READING)
+        lines = read([pipeline_proof("DRE-9827", reworded, CLOSING)],
+                     caller_slug="bureau-pipeline").lines
+        self.assertEqual([], moving_tag_lines(lines), lines)
+
+    def test_the_release_row_names_tags_and_is_not_refused(self):
+        lines = read([pipeline_proof("DRE-9827", DRE_9827_RELEASE, CLOSING)],
+                     caller_slug="bureau-pipeline").lines
+        self.assertEqual([], moving_tag_lines(lines), lines)
+
+    def test_a_card_that_is_not_a_proof_is_not_read(self):
+        build = card("DRE-9900", "bureau-pipeline: read the hour",
+                     labels=BUREAU_PIPELINE_PROOF_LABELS,
+                     text=body(DRE_9827_OWN_READING))
+        lines = read([build], caller_slug="bureau-pipeline").lines
+        self.assertEqual([], moving_tag_lines(lines), lines)
+
+    def test_it_is_read_for_a_caller_the_map_does_not_carry(self):
+        unlabeled = proof("DRE-9827", DRE_9827_OWN_READING)
+        unlabeled["labels"] = ["agent:ops", "no-code"]
+        lines = read([unlabeled], caller_slug=False).lines
+        self.assertEqual(1, len(moving_tag_lines(lines)), lines)
+
+    def test_each_window_word_and_each_verb(self):
+        for window in ("hour", "day", "window"):
+            for verb in ("begins after", "starts after", "opens after"):
+                criterion = (f"The {window} read is one weekday {window}. It {verb} "
+                             "the date of the newest console release tag.")
+                lines = read([pipeline_proof("DRE-9901", criterion)],
+                             caller_slug="bureau-pipeline").lines
+                self.assertEqual(1, len(moving_tag_lines(lines)), (window, verb, lines))
+
+    def test_a_window_word_and_the_tag_after_the_verb_in_one_sentence(self):
+        for criterion in (
+                "The release tag is quoted. The hour begins after the newest merge.",
+                "The hour begins after the newest merge. The release tag is quoted.",
+                "The hour reads the release tag and begins at 09:00 PT.",
+                "It begins after the newest console release tag."):
+            lines = read([pipeline_proof("DRE-9902", criterion)],
+                         caller_slug="bureau-pipeline").lines
+            self.assertEqual([], moving_tag_lines(lines), (criterion, lines))
+
+    def test_a_window_anchored_as_the_finding_says_may_still_name_a_tag(self):
+        # The remedy FINDING_MOVING_TAG gives — anchor on the epic's merges or a
+        # stated time — must pass even when the same sentence goes on to name a
+        # release tag, or the re-plan is refused with the same line forever.
+        for criterion in (
+                "The hour is a weekday hour. It begins after the newest `mergedAt` "
+                "in the row above, and the record names each console release "
+                "tag's date beside it.",
+                "The hour begins after 2026-12-11 09:00 PT, and the record quotes "
+                "the `proof-release:` line naming the release tag that carries "
+                "the merge.",
+                "The record names the hour in PT and in UTC. The proof run starts "
+                "after the release tag is cut.",
+                "The window starts after the operator tags the record with "
+                "`proof-done`."):
+            lines = read([pipeline_proof("DRE-9903", criterion)],
+                         caller_slug="bureau-pipeline").lines
+            self.assertEqual([], moving_tag_lines(lines), (criterion, lines))
+
+    def test_the_noun_tag_followed_by_a_clause_is_still_a_tag(self):
+        # Only the verb (`tags the record`) is excused by the word after it.
+        # The noun `tag` followed by a relative clause — the wording
+        # `proof_release.py`'s own output and the finding sentence use — is
+        # still the window's anchor, and still refused.
+        for criterion in (
+                "The hour is a weekday hour. It begins after the newest console "
+                "release tag that carries the merge.",
+                "The hour is a weekday hour. It begins after the newest release "
+                "tag the proof run reads.",
+                "The hour begins after the newest release tag each console "
+                "train cuts.",
+                "The window opens after the newest release tag a console merge "
+                "is in."):
+            lines = read([pipeline_proof("DRE-9903", criterion)],
+                         caller_slug="bureau-pipeline").lines
+            self.assertEqual(1, len(moving_tag_lines(lines)), (criterion, lines))
+
+    def test_it_lands_in_the_structural_file_and_the_round_is_a_send_back(self):
+        structural = self.write("structural.txt", "")
+        code, out = self.run_findings(
+            [pipeline_proof("DRE-9827", DRE_9827_OWN_READING, CLOSING)],
+            "--structural-file", structural)
+        self.assertEqual(0, code)
+        moved = moving_tag_lines(self.text("structural.txt").splitlines())
+        self.assertEqual(1, len(moved), self.text("structural.txt"))
+        self.assertIn(moved[0], out)
+        result = self.write("result.md", plan_critic.result_line(plan_critic.PASS) + "\n")
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(0, plan_seam_gate.main(
+                ["gate", "--result-file", result, "--structural-file", structural]))
+        verdict, _ = plan_critic.read_result(self.text("result.md"))
+        self.assertEqual(plan_critic.SEND_BACK, verdict)
+
+
 if __name__ == "__main__":
     unittest.main()
