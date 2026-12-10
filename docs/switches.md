@@ -30,6 +30,16 @@ The Operator Agent's two switches, `OPERATOR_AGENT_LIVE` and `OPERATOR_AGENT_DO_
 `config/switches.json` is the source. If this table and the file disagree, the
 file is right.
 
+The automatic epic start's switch is not in this table, and not a repository
+variable (DRE-10074). It governs the CEO's own approvals, which are answered in
+the plan run of whichever repository the epic lives in, and a variable reaches
+only its own repository's workflows. So it is a committed file,
+`config/auto-start.json`, read only through `scripts/auto_start_switch.py`, and
+`python3 scripts/auto_start_switch.py show` prints its one line. It never arms
+itself: its `arms` is `never`, the reader refuses any other value, and the arm
+below reads only `config/switches.json`. The CEO turns it on after reading the
+replay of his past approvals.
+
 ## The companion variable
 
 A switch that is off says why in its companion, a second repository variable

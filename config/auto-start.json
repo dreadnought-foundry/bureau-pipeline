@@ -1,0 +1,9 @@
+{
+  "_readme": "The automatic epic start's switch (epic DRE-9943). Read only through scripts/auto_start_switch.py. While live is false the sweep prints the start's shadow lines and moves nothing, and the CEO's approvals are answered by the epic cap alone. Live, the sweep starts an epic waiting in Green Light with no press when all five conditions hold, and the admission limit also governs the CEO's own approvals. A committed file, not a repository variable: the approval gate runs in every repository's plan run, and a variable is its own repository's.",
+  "live": false,
+  "arms": "never",
+  "arms_why": "This switch does not arm itself. No count of clean shadow runs turns it on: the sweep's arm (DRE-9720, switch_reason.py arm) reads only config/switches.json, and this file is not a row there. The CEO switches it on after reading the replay of his past approvals posted on DRE-9938, beside the sweep's shadow lines.",
+  "decided": null,
+  "decided_by": null,
+  "why": null
+}

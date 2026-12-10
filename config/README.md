@@ -81,6 +81,15 @@ mints (see `models.yaml` below).
   `counts_against_cap`. Read on the pipeline side only through
   `scripts/epic_cap.py`, and by the console over the GitHub contents API —
   no second copy of the number lives anywhere else.
+- **`auto-start.json`** — the automatic epic start's switch (DRE-10074,
+  epic DRE-9943): `live`, `arms` (exactly `never`), `arms_why`, and
+  `decided`, `decided_by` and `why` (null while off). A committed file, not a
+  row of `switches.json`, because the CEO's approval gate it governs runs in
+  every repository's plan run, and a repository variable reaches only its
+  own. It never arms itself from clean shadow runs: the reader refuses any
+  `arms` but `never`. Ships off. Read only through
+  `scripts/auto_start_switch.py`, which reads a file it cannot read or
+  refuses as off.
 - **`linear-teams.json`** — which Linear teams the pipeline reads
   (DRE-7162): `default`, the team every repo's cards are filed in unless
   named otherwise, and `repos`, a repo slug (a key of `repo-map.json`) to the
