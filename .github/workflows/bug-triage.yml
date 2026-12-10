@@ -54,11 +54,12 @@
 #        and a newer pending pass replaces an older one, which loses nothing
 #        because each pass reads the whole board.
 #   Q4 — one board read, a whole-thread read only for a card whose comment
-#        window is full, and at most two model calls per card with no
-#        receipt (the triage reader, then the critic for P0 to P2), each
-#        bounded by `bug_triage.MAX_TOKENS` and `TIMEOUT_SECONDS`. A card with
-#        a receipt costs no model call, so a steady board costs a board read
-#        a pass. An unreadable or unreachable answer writes nothing.
+#        window is full, and at most three model calls for a card with no
+#        receipt and no type (the triage reader, the critic for P0 to P2,
+#        then the type reader, DRE-10071), each bounded by
+#        `bug_triage.MAX_TOKENS` and `TIMEOUT_SECONDS`. A card with a receipt
+#        and one valid type costs no model call, so a steady board costs a
+#        board read a pass. An unreadable or unreachable answer writes nothing.
 #   Q5 — a card whose write failed is named and the pass goes on; a label
 #        left without its receipt routes nothing, because
 #        `bug_level.confirmed_level` needs the receipt. The pass exits non-zero

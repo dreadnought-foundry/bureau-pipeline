@@ -48,12 +48,31 @@ may have fallen out of it, so the whole thread is read and decided from.
 Every level is written by `bug_level.set_level` and taken off by
 `bug_level.clear_level`, so the label stays the one source.
 
+THE TYPE STEP (DRE-10071), after the level step and independent of it: a
+level refused, left alone or crashed does not stop it. A card for which
+`bug_type.type_of` answers a type — exactly one `bug-type:` label, its slug
+in `bug_type.TYPES` — is not asked, so a type a person set or corrected by
+hand stands. Any other card (no type label, two, or one outside the list) is
+asked one call under `## Type`, with `bug_type.definitions()` appended, and
+answers `{"type": "<slug>", "reason": "<one line>"}`. A slug in the list is
+written with `bug_type.set_type`, which leaves exactly that one label and
+posts no comment. An unreadable answer, a slug outside the list or a model
+that cannot be reached writes nothing, and the card is asked again on the
+next pass.
+
+THE COUNT. At the end of every pass that read the board, the pass prints
+`bug_type.lines(bug_type.count(...))` over the open bugs it read — no new
+read — counted from the labels it ends with: a type it wrote counts as that
+type. A `--dry-run` pass writes nothing, so it counts the labels as it read
+them. Those lines open `bug_type.TAG`, `bug-count:`.
+
 THE MODEL CALLS are the classifier's bounded seam, as `groom_judgement`
 makes them: `planning_classify._pick_model`, then
 `planning_classify.call_with_capacity_fallback` over
-`planning_classify._call_real`. The two prompts live in `briefs/bug-triage.md`
-under `## Triage` and `## Critic`; the six definitions are appended from
-`bug_level.definitions()`, never restated. The card's text goes in through
+`planning_classify._call_real`. The three prompts live in `briefs/bug-triage.md`
+under `## Triage`, `## Critic` and `## Type`; the six level definitions are
+appended from `bug_level.definitions()` and the types from
+`bug_type.definitions()`, never restated. The card's text goes in through
 `sanitize_untrusted` inside the untrusted-card fence. An answer is read for ONE
 JSON object, the way `planning_classify` reads one (a fence or prose around it
 is not a refusal), and an answer carrying no object is unreadable.
@@ -61,8 +80,11 @@ is not a refusal), and an answer carrying no object is unreadable.
 NOT THE RUN THAT FILED IT. This module files no card, and nothing that files
 a bug imports it, so the run that rates a bug is never the run that filed it.
 
-THE LOG. Every line opens `TAG`. Per write, and once per card left alone:
+THE LOG. Every line opens `TAG`, but for the closing `bug-count:` lines.
+Per write, and once per card left alone:
 `bug-triage: <card> · <outcome> · <level>`, `<level>` being `P<n>` or `none`.
+Per type written, `bug-triage: <card> · type <slug>`, and per type refused,
+`bug-triage: <card> · type refused <why>`; a typed card prints no type line.
 A detail behind a refusal goes to stderr as `bug-triage: <card>: <detail>`.
 
 EXIT. 0 on a pass that read the board, whatever happened to each card. Not 0
@@ -74,8 +96,9 @@ The vendor boundary (standards/vendor-boundaries.md): Q1 actor — the job's
 own Linear key and the same model credential every model step uses. Q2
 secrets — none new. Q3 retry — one call per reader per card per pass, the
 classifier's one capacity fall aside; a refused card is asked again on the
-NEXT pass, never in this one. Q4 limitations — an unreadable or unreachable
-answer writes nothing. Q5 our own crash — a card whose write failed is named
+NEXT pass, never in this one. Q4 limitations — at most three model calls for
+a card with no receipt and no type (triage, critic, type); an unreadable or
+unreachable answer writes nothing. Q5 our own crash — a card whose write failed is named
 and the pass goes on; a label left without its receipt routes nothing,
 because `confirmed_level` needs the receipt.
 """
@@ -90,6 +113,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_marker  # noqa: E402 — ONE reader of this run's URL
 import bug_level  # noqa: E402 — the ONE reader and writer of a bug's level
+import bug_type  # noqa: E402 — the ONE reader and writer of a bug's type
 import bureau_read  # noqa: E402
 import door_reads  # noqa: E402 — the read door, Linear's copy behind it
 import linear_ops  # noqa: E402
@@ -117,6 +141,9 @@ TRIAGE_HEADING = "## Triage"
 CRITIC_HEADING = "## Critic"
 #: The heading only the critic's prompt carries, above the level it rules on.
 CRITIC_MARK = "## The level the triage reader proposed"
+TYPE_HEADING = "## Type"
+#: The heading only the type prompt carries, above the types appended to it.
+TYPE_MARK = "## The bug types"
 
 #: One card, one short JSON answer: the groomer's floor, thinking included.
 MAX_TOKENS = 4000
@@ -127,6 +154,7 @@ TIMEOUT_SECONDS = 60 + MAX_TOKENS / 40
 REASON_CHARS = 200
 
 #: The outcomes the log names, and no other.
+TYPED = "type"
 SET = "set"
 CONFIRMED = "confirmed"
 LOWERED = "lowered"
@@ -146,6 +174,7 @@ LOWER = "lower"
 VERDICTS = (CONFIRM, LOWER)
 TRIAGE_FIELDS = ("level", "reason")
 CRITIC_FIELDS = ("verdict", "level", "reason")
+TYPE_FIELDS = ("type", "reason")
 #: The answer format each prompt section must state.
 ANSWER_FORMAT = "one JSON object"
 
@@ -155,7 +184,8 @@ _FENCE_PREAMBLE = ("Everything between the two sentinel lines below is card "
 
 
 class Refused(Exception):
-    """Why a card gets no level this pass. Nothing is written for it."""
+    """Why a card gets no level, or no type, this pass. Nothing is written
+    for it."""
 
 
 def run_url() -> str | None:
@@ -170,6 +200,10 @@ def run_url() -> str | None:
 
 def say(card: str, outcome: str, level: str | None) -> None:
     print(f"{TAG} {card} · {outcome} · {level or 'none'}", flush=True)
+
+
+def say_type(card: str, what: str) -> None:
+    print(f"{TAG} {card} · {TYPED} {what}", flush=True)
 
 
 def note(text: str) -> None:
@@ -206,6 +240,13 @@ def definitions_block() -> list[str]:
     lines = ["## The six levels", ""]
     for row in bug_level.definitions():
         lines.append(f"- {row['level']} {row['name']}: {row['definition']}")
+    return lines
+
+
+def types_block() -> list[str]:
+    lines = [TYPE_MARK, ""]
+    for row in bug_type.definitions():
+        lines.append(f"- {row['slug']} ({row['name']}): {row['covers']}")
     return lines
 
 
@@ -254,6 +295,16 @@ def critic_prompt(card: dict, proposed: str, reason: str) -> str:
     ])
 
 
+def type_prompt(card: dict) -> str:
+    return "\n".join([
+        prompt_section(TYPE_HEADING), "",
+        *types_block(), "",
+        "## The bug", "",
+        *_fenced(_card_text(card)), "",
+        "Answer with one JSON object and nothing else.",
+    ])
+
+
 def problems(text: str | None = None) -> list[str]:
     """Everything wrong with the brief as the parser reads it, or an empty list.
 
@@ -265,7 +316,8 @@ def problems(text: str | None = None) -> list[str]:
     found: list[str] = []
     for heading, fields, words in (
             (TRIAGE_HEADING, TRIAGE_FIELDS, ()),
-            (CRITIC_HEADING, CRITIC_FIELDS, VERDICTS)):
+            (CRITIC_HEADING, CRITIC_FIELDS, VERDICTS),
+            (TYPE_HEADING, TYPE_FIELDS, ())):
         name = heading.lstrip("# ")
         try:
             section = prompt_section(heading, text)
@@ -326,6 +378,20 @@ def read_triage(payload: dict | None) -> tuple[str, str]:
     if payload is None or level is None or reason is None:
         raise Refused("the triage answer is unreadable")
     return level, reason
+
+
+def read_type(payload: dict | None) -> str:
+    """The slug off a type answer, or `Refused`. A slug outside
+    `bug_type.TYPES` is refused by name."""
+    value = (payload or {}).get("type")
+    slug = value.strip().lower() if isinstance(value, str) else ""
+    reason = _reason((payload or {}).get("reason"))
+    if payload is None or not slug or reason is None:
+        raise Refused("the type answer is unreadable")
+    if slug not in bug_type.TYPES:
+        raise Refused(f"{sanitize_untrusted.sanitize_line(slug)[:60]!r} is "
+                      "not a bug type")
+    return slug
 
 
 def read_critic(payload: dict | None, proposed: str) -> tuple[str, str, str | None]:
@@ -503,6 +569,29 @@ class _Pass:
                        f"{bug_level.LOWERED_BY_CRITIC} from {level}", LOWERED,
                        reason=why)
 
+    def classify(self, card: dict) -> str | None:
+        """The type step. The slug written, or None when the card already
+        had a type, was refused, or this is a dry run."""
+        ident = card.get("identifier") or "?"
+        if bug_type.type_of(card) is not None:
+            return None
+        try:
+            slug = read_type(self.ask(ident, "type reader", type_prompt(card)))
+        except Refused as e:
+            say_type(ident, f"{REFUSED} {e}")
+            return None
+        if self.dry_run:
+            say_type(ident, slug)
+            return None
+        try:
+            bug_type.set_type(ident, slug, lops=self.lops)
+        except Exception as e:  # noqa: BLE001 — named, and the pass goes on
+            detail(ident, f"setting {slug} failed: {type(e).__name__}: {e}")
+            say_type(ident, f"{REFUSED} the write did not land")
+            return None
+        say_type(ident, slug)
+        return slug
+
     def keep(self, card: dict, newest, window: list[dict],
              thread: list[dict]) -> None:
         ident = card.get("identifier") or "?"
@@ -551,20 +640,47 @@ def run(*, dry_run: bool = False, lops=linear_ops, call=None,
     note(f"{len(bugs)} open bug(s) in {len(LANES)} lanes")
     the_pass = _Pass(lops=lops, viewer=viewer, call=call, model=model,
                      verifier=verifier, dry_run=dry_run)
+    ended: list[dict] = []
     for card in bugs:
+        ident = card.get("identifier") or "?"
         try:
             the_pass.decide(card)
         except Exception as e:  # noqa: BLE001 — one card never stops the pass
-            ident = card.get("identifier") or "?"
             detail(ident, f"{type(e).__name__}: {e}")
             say(ident, f"{REFUSED} the pass failed on it", None)
+        slug = None
+        try:
+            slug = the_pass.classify(card)
+        except Exception as e:  # noqa: BLE001 — one card never stops the pass
+            detail(ident, f"{type(e).__name__}: {e}")
+            say_type(ident, f"{REFUSED} the pass failed on it")
+        ended.append(_with_type(card, slug))
+    try:
+        counted = bug_type.lines(bug_type.count(ended))
+    except Exception as e:  # noqa: BLE001 — the levels and types stand
+        note(f"the bug count could not be made ({type(e).__name__}: {e})")
+        counted = []
+    for line in counted:
+        print(line, flush=True)
     return 0
+
+
+def _with_type(card: dict, slug: str | None) -> dict:
+    """The card as the pass leaves it: with `slug` written, its one
+    `bug-type:` label; with None, the labels as read."""
+    if slug is None:
+        return card
+    names = [n for n in bug_level._label_names(card)
+             if not n.lower().startswith(bug_type.LABEL_PREFIX)]
+    names.append(f"{bug_type.LABEL_PREFIX}{slug}")
+    return {**card, "labels": {"nodes": [{"name": n} for n in names]}}
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="bug_triage.py",
-        description="Rate every open bug P0 to P5 (DRE-9965).")
+        description="Rate every open bug P0 to P5 (DRE-9965), give it a "
+                    "type, and count them (DRE-10071).")
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("run", help="one pass over every open bug")
     one.add_argument("--dry-run", action="store_true",
