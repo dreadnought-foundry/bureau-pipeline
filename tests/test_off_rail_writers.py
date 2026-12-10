@@ -10,24 +10,26 @@ phases that write to cards this repo does not own, because an unlabelled card
 is "everybody's" (`_another_repos_card`). Read function by function on
 2026-10-01 there were exactly eight; DRE-5152 added the two epic-queue phases,
 which change any repo's waiting epic, and DRE-8622 removed the old planner
-line's drain with the cap, so there are exactly nine, in the order `main()`
-runs them — the names in `OFF_RAIL_SKIPPED`.
+line's drain with the cap, so there were nine. DRE-10076 added the
+automatic start's live phase, which starts any repo's epic waiting in Green
+Light, so there are exactly ten, in the order `main()` runs them — the names
+in `OFF_RAIL_SKIPPED`.
 
 WHAT THESE TESTS PIN:
 
   * `off_rail()` is True for the sandbox's slug and False for every key of
     the real `config/repo-map.json` — iterated off the file, never restated.
   * A FULL `main()` under `REPO_SLUG=bureau-harness`, over a board holding a
-    trigger card for every one of the nine, prints exactly nine
+    trigger card for every one of the ten, prints exactly ten
     `off-rail:` lines, makes none of the writes, records no failure, exits 0,
-    and prints no `sweep-spend:` line for any of the nine phases.
-  * For each of the nine, one board holding only that phase's trigger card,
+    and prints no `sweep-spend:` line for any of the ten phases.
+  * For each of the ten, one board holding only that phase's trigger card,
     run twice: under `agent-bureau` the phase makes its write and no
     `off-rail:` line is printed; under `bureau-harness` exactly one line names
     the phase and nothing is written. So every fixture is one the fence
     actually stops — a fixture that wrote nothing on the rail would prove the
     fence by doing nothing.
-  * `OFF_RAIL_SKIPPED` is exactly the nine names, each a function defined in
+  * `OFF_RAIL_SKIPPED` is exactly the ten names, each a function defined in
     `scripts/reconcile.py`, each reached from `main()` as a backstop-tuple
     member or a `_phase("<name>")` literal — a renamed, removed or relocated
     phase fails by name.
@@ -36,7 +38,11 @@ Every trigger card is built from the fixture of the suite that owns its
 phase, imported rather than restated, so the shapes move with those suites.
 The two epic-queue phases (DRE-5152) read Linear through `epic_cap`, never
 the board, so their trigger cards are answered by fakes of `epic_cap`'s three
-reads — and off the rail none of the three is called at all.
+reads — and off the rail none of the three is called at all. The automatic
+start's trigger (DRE-10076) is an epic in Green Light with no `epic-queued`
+label, served only to the Green Light read, with the switch read as live and
+its decision answered `start`: the decision has its own suite
+(`tests/test_reconcile_auto_start_live.py`), and this one is about the fence.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_off_rail_writers.py -v
 """
@@ -88,9 +94,9 @@ SANDBOX = "bureau-harness"
 ON_RAIL = "agent-bureau"
 THIS = "dreadnought-foundry/agent-bureau"
 
-#: The nine, in the order `main()` runs them. Spelled out ONCE, here, as the
+#: The ten, in the order `main()` runs them. Spelled out ONCE, here, as the
 #: card's contract — the mapping in reconcile.py is checked against it.
-NINE = (
+TEN = (
     "drain_retiring_lanes",
     "recover_limit_deaths",
     "report_fleet_reviewer_outage",
@@ -99,6 +105,7 @@ NINE = (
     "repair_frozen_planning_holds",
     "tend_epic_queue",
     "start_queued_epics",
+    "start_auto_epics",
     "carry_epics_out_of_todo",
 )
 
@@ -115,7 +122,7 @@ PORTICO_RUN_URL = "https://github.com/dreadnought-foundry/portico/actions/runs/3
 
 
 # --------------------------------------------------------------------------
-# the nine trigger cards — one per phase, each from its own suite's fixture
+# the ten trigger cards — one per phase, each from its own suite's fixture
 # --------------------------------------------------------------------------
 def _drain_card():
     """A card stranded in the shipped retiring lane, Backlog (DRE-6753): the
@@ -197,6 +204,20 @@ def _waiting_epic():
     }
 
 
+def _auto_epic():
+    """A Green Light epic with no `epic-queued` label — any repo's, so the
+    automatic start, live, would start it."""
+    return {
+        "id": "uuid-DRE-10076", "identifier": "DRE-10076",
+        "title": "[EPIC] an epic waiting with no press", "description": "",
+        "priority": 2, "createdAt": "2026-09-28T10:00:00.000Z",
+        "state": {"name": "Green Light"},
+        "labels": {"nodes": [{"name": "repo:atlas"}]},
+        "children": {"nodes": [{"id": "uuid-DRE-10077"}]},
+        EPIC_QUEUE: "auto",
+    }
+
+
 #: phase → (its trigger cards, the write that proves it acted, on which card).
 TRIGGERS = {
     "drain_retiring_lanes": ((_drain_card,), "cmd_advance", "DRE-9999"),
@@ -210,6 +231,7 @@ TRIGGERS = {
     "repair_frozen_planning_holds": ((_frozen_card,), "remove_label", "DRE-4124"),
     "tend_epic_queue": ((_labeled_backlog_card,), "remove_label", "DRE-5152"),
     "start_queued_epics": ((_waiting_epic,), "cmd_advance", "DRE-5136"),
+    "start_auto_epics": ((_auto_epic,), "cmd_advance", "DRE-10076"),
     "carry_epics_out_of_todo": ((_epic_in_todo,), "post_refusal", "DRE-5347"),
 }
 
@@ -272,7 +294,20 @@ def _world(cards, slug, closed=None):
     labeled = [{"identifier": c["identifier"], "state": c["state"]}
                for c in queue if c[EPIC_QUEUE] == "labeled"]
     waiting = [c for c in queue if c[EPIC_QUEUE] == "waiting"]
+    auto = [c for c in queue if c[EPIC_QUEUE] == "auto"]
     by_ident = {c["identifier"]: c for c in queue}
+    board = _board(rows)
+
+    def active_cards(states=reconcile.SWEEP_STATES):
+        # The automatic start's trigger is served to the Green Light read
+        # alone, so no other phase sees it.
+        if tuple(states) == (epic_cap.GREEN_LIGHT,):
+            return [*auto, *board(states)]
+        return board(states)
+
+    def decisions(green, *_a, **_k):
+        return [(c["identifier"], reconcile.auto_start.Decision(
+            reconcile.auto_start.START, 0, "all-five", "faked")) for c in green]
 
     def get_issue(identifier, *, fresh=False):
         return by_ident.get(identifier) or {"state": {"name": "Planning"}}
@@ -307,8 +342,8 @@ def _world(cards, slug, closed=None):
         enter = stack.enter_context
         enter(mock.patch.object(reconcile, "REPO_SLUG", slug))
         for m in _main_mocks():
-            # The nine stay LIVE: they are the phases under test.
-            if m.attribute not in NINE:
+            # The ten stay LIVE: they are the phases under test.
+            if m.attribute not in TEN:
                 enter(m)
         for name in _ALSO_STOOD_DOWN:
             enter(mock.patch.object(reconcile, name))
@@ -318,7 +353,17 @@ def _world(cards, slug, closed=None):
             enter(mock.patch.object(reconcile, "close_finished_epics",
                                     return_value=set(closed)))
             enter(mock.patch.object(reconcile, "merged_card_scope", return_value=None))
-        enter(mock.patch.object(reconcile, "active_cards", side_effect=_board(rows)))
+        enter(mock.patch.object(reconcile, "active_cards", side_effect=active_cards))
+        if auto:
+            # The automatic start, live (DRE-10076): the switch reads live, the
+            # admission limit has room and every epic it decides starts.
+            enter(mock.patch.object(reconcile.auto_start_switch, "live",
+                                    lambda path=None: True))
+            enter(mock.patch.object(reconcile.auto_start_switch, "gate",
+                                    return_value=(True, "admission: faked")))
+            enter(mock.patch.object(reconcile.admission, "read", return_value=[]))
+            enter(mock.patch.object(reconcile, "_shadow_decisions",
+                                    side_effect=decisions))
         # GitHub: every helper answered, so nothing leaves the process.
         enter(mock.patch.object(reconcile, "gh", side_effect=_gh))
         for name in ("gh_read", "gh_dispatch", "gh_actions_read"):
@@ -438,10 +483,10 @@ def test_the_notice_is_one_line_naming_the_slug_the_phase_and_the_write(monkeypa
     assert "escalated a stalled card" in line
 
 
-def test_the_mapping_is_exactly_the_nine():
-    """A tenth fleet-wide writer joins deliberately, by name — here and in
+def test_the_mapping_is_exactly_the_ten():
+    """An eleventh fleet-wide writer joins deliberately, by name — here and in
     the mapping together."""
-    assert tuple(reconcile.OFF_RAIL_SKIPPED) == NINE
+    assert tuple(reconcile.OFF_RAIL_SKIPPED) == TEN
     for name, would in reconcile.OFF_RAIL_SKIPPED.items():
         assert isinstance(would, str) and would.strip(), name
 
@@ -491,45 +536,46 @@ def test_main_keeps_the_text_other_suites_read():
 # --------------------------------------------------------------------------
 # 2: THE CRITERION — a full pass off the rail writes nothing
 # --------------------------------------------------------------------------
-def test_a_full_sandbox_pass_skips_all_nine_and_writes_nothing(capsys):
+def test_a_full_sandbox_pass_skips_all_ten_and_writes_nothing(capsys):
     reads = {}
     writes, lines, red = _sweep(_full_board(), SANDBOX, capsys, reads=reads)
 
     off = _off_rail_lines(lines)
-    assert len(off) == 9, off
-    for name in NINE:
+    assert len(off) == 10, off
+    for name in TEN:
         assert sum(name in line for line in off) == 1, (name, off)
     assert _called(writes) == {}, _called(writes)
     assert reconcile._write_failures == []
     assert reconcile._read_failures == []
     assert not red, "a skipped phase is a normal pass — never red"
     spend = [line for line in lines if line.startswith("sweep-spend:")]
-    for name in NINE:
+    for name in TEN:
         assert not any(line.startswith(f"sweep-spend: {name} ") for line in spend), (
             name, spend)
     for name, fake in reads.items():
         assert not fake.called, f"off the rail, {name} was read"
-    for name in ("tend_epic_queue", "start_queued_epics"):
+    for name in ("tend_epic_queue", "start_queued_epics", "start_auto_epics"):
         named = [line for line in off if f"skipped {name}," in line]
         assert len(named) == 1 and reconcile.OFF_RAIL_SKIPPED[name] in named[0], off
 
 
 def test_the_same_board_on_the_rail_enters_every_phase(capsys):
     """The control for the spend assertion above: on the rail each of the
-    nine is entered, so each prints its `sweep-spend:` line, and no
+    ten is entered, so each prints its `sweep-spend:` line, and no
     `off-rail:` line appears."""
     writes, lines, _red = _sweep(_full_board(), ON_RAIL, capsys)
     assert _off_rail_lines(lines) == []
     assert "DRE-5152" in _targets(writes["remove_label"]), _called(writes)
     assert "DRE-5136" in _targets(writes["cmd_advance"]), _called(writes)
-    for name in NINE:
+    assert "DRE-10076" in _targets(writes["cmd_advance"]), _called(writes)
+    for name in TEN:
         assert any(line.startswith(f"sweep-spend: {name} ") for line in lines), name
 
 
 # --------------------------------------------------------------------------
 # 3: each fixture is one the fence actually stops
 # --------------------------------------------------------------------------
-@pytest.mark.parametrize("phase", NINE)
+@pytest.mark.parametrize("phase", TEN)
 def test_each_trigger_writes_on_the_rail_and_nothing_off_it(phase, capsys):
     builders, seam, ident = TRIGGERS[phase]
 
