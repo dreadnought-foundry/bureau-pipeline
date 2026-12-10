@@ -87,7 +87,8 @@ mints (see `models.yaml` below).
   row of `switches.json`, because the CEO's approval gate it governs runs in
   every repository's plan run, and a repository variable reaches only its
   own. It never arms itself from clean shadow runs: the reader refuses any
-  `arms` but `never`. Ships off. Read only through
+  `arms` but `never`. Shipped off; live since 2026-12-09 19:10 PT on the
+  CEO's go (DRE-10077). Read only through
   `scripts/auto_start_switch.py`, which reads a file it cannot read or
   refuses as off.
 - **`linear-teams.json`** — which Linear teams the pipeline reads
