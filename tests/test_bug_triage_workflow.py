@@ -378,3 +378,22 @@ def test_the_doc_says_when_what_which_lanes_and_how_to_stop():
         assert f"`{lane}`" in text, lane
     assert re.search(r"disable", text, flags=re.I)
     assert "--dry-run" in text
+
+
+# ── the type step and the count (DRE-10071) ─────────────────────────────── #
+
+def test_the_header_q4_counts_three_model_calls_for_an_untyped_new_bug():
+    header = WORKFLOW.read_text().split("\nname:", 1)[0]
+    q4 = header.split("#   Q4", 1)[1].split("#   Q5", 1)[0]
+    q4 = " ".join(q4.replace("#", " ").split())
+    assert "at most three model calls" in q4, q4
+    assert "no receipt and no type" in q4, q4
+    assert "at most two model calls" not in q4, q4
+
+
+def test_the_doc_names_the_type_step_and_the_count():
+    text = " ".join(DOC.read_text(encoding="utf-8").split())
+    assert "bug-type:" in text
+    assert "bug-count:" in text
+    assert "bug-count: 0 open bug(s) across 0 project(s)" in text
+    assert "type refused" in text
