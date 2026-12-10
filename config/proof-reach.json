@@ -480,6 +480,24 @@
       "printed_by": "scripts/bug_type.py",
       "constant": "TAG",
       "when": "since DRE-10071, on stdout in the Bug Triage workflow's log (`bug-triage.yml`, `python3 scripts/bug_triage.py run`), at the end of every pass that read the board, after the pass's `bug-triage:` lines: `bug_type.lines(bug_type.count(...))` over the open bugs that pass read, counted from the labels the pass ends with (a type it wrote counts as that type; a `--dry-run` pass counts the labels as it read them). One `bug-count: <project's Bugs and defects initiative> — <slug> <n> · … · untyped <n>` line per project with an open bug, `bug-count: unrouted — …` last for bugs with no one routable `repo:` label, then `bug-count: <total> open bug(s) across <p> project(s)`; a board with no open bug prints only `bug-count: 0 open bug(s) across 0 project(s)`. A pass that could not read the board, or who the pipeline is, prints none. `bug_type.py count` prints the same lines by hand"
+    },
+    {
+      "tag": "self-answer:",
+      "printed_by": "scripts/self_answer.py",
+      "constant": "TAG",
+      "when": "since DRE-10080, on stdout in the `Self-answer` step's log of bureau-pipeline's Delegated Acts run (`.github/workflows/delegated-acts.yml`, hourly and on a hand dispatch). While the act is a stub, every command prints the one line `self-answer: not built yet — nothing read, nothing moved` and nothing else. Once the act's own card (DRE-9959) replaces the stub, each `sweep` pass prints one summary line, `self-answer: <shadow|live> — <n> questions read, <a> would answer|answered, <c> left for the CEO`, then one line per card, `self-answer: DRE-N would answer|answered — \"<label>\"; check agreed: <why>` or `self-answer: DRE-N left for the CEO — condition <k> <name>: <reason>`. None opens `shadow-run:`"
+    },
+    {
+      "tag": "mandate-intake:",
+      "printed_by": "scripts/mandate_intake.py",
+      "constant": "TAG",
+      "when": "since DRE-10080, on stdout in the `Mandate Intake exit` step's log of bureau-pipeline's Delegated Acts run (`.github/workflows/delegated-acts.yml`, hourly and on a hand dispatch). While the act is a stub, every command prints the one line `mandate-intake: not built yet — nothing read, nothing moved` and nothing else. Once the act's own card (DRE-9959) replaces the stub, each `sweep` pass prints one summary line, `mandate-intake: <shadow|live> — proposal <id>: <n> rows under a mandate, <m> would move|moved, <s> stay`, then one line per card, `mandate-intake: DRE-N would move|moved to Planning — <initiative>` or `mandate-intake: DRE-N stays — <reason>`; with `GROOM_PROPOSAL_CARD` empty, the one line `mandate-intake: <shadow|live> — no proposal card: GROOM_PROPOSAL_CARD names none; nothing read, nothing moved`. None opens `shadow-run:`"
+    },
+    {
+      "tag": "mandate-cancel:",
+      "printed_by": "scripts/mandate_cancel.py",
+      "constant": "TAG",
+      "when": "since DRE-10080, on stdout in the `Mandate cancel` step's log of bureau-pipeline's Delegated Acts run (`.github/workflows/delegated-acts.yml`, hourly and on a hand dispatch). While the act is a stub, every command prints the one line `mandate-cancel: not built yet — nothing read, nothing moved` and nothing else. Once the act's own card (DRE-9959) replaces the stub, each `sweep` pass prints one summary line, `mandate-cancel: <shadow|live> — proposal <id>: <n> Cancel rows under a mandate, <c> would cancel|canceled, <r> refused`, then one line per card, `mandate-cancel: DRE-N would cancel|canceled — <initiative>, <k> of <cap> this week` or `mandate-cancel: DRE-N refused — <reason>`, and per restore `mandate-cancel: DRE-N restored to Intake — <how>` or `mandate-cancel: DRE-N not restored — <reason>` (a dispatch naming `restore_card` runs only the restore, and prints only those lines); with `GROOM_PROPOSAL_CARD` empty, the one line `mandate-cancel: <shadow|live> — no proposal card: GROOM_PROPOSAL_CARD names none; nothing read, nothing moved`. None opens `shadow-run:`"
     }
   ],
   "causes": [
