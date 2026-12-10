@@ -2969,10 +2969,19 @@ def reopen_canceled(identifier: str, state_name: str, *, receipt_opener: str,
        so a card a person reopened and canceled again since is never
        reopened here. An unread history refuses.
 
+    So the act that cancels must post its receipt BEFORE it writes
+    `Canceled`: a receipt posted after the move has no move after it, and a
+    card canceled that way is never restorable. The restore's destination is
+    `Intake` — the only lane a restore writes (`config/lane-contract.json`) —
+    and the caller names it; nothing here holds a caller to it beyond the
+    refusal of a terminal lane.
+
     The write is read back (`_clobbered_terminal_state`): an entry from a
     `canceled` state is the reopen it was asked for and is left; one from a
     `completed` state — a Done that landed between the read and the write —
-    is put back, and the answer is False. It has no CLI subcommand.
+    is put back, and the answer is False. The read-back is best effort, as in
+    `guarded_state_write`: the write has landed, so a read-back that fails
+    prints a warning and the answer is True. It has no CLI subcommand.
     """
     def refuse(reason: str) -> bool:
         print(f"{identifier} not reopened — {reason}")
@@ -2985,7 +2994,7 @@ def reopen_canceled(identifier: str, state_name: str, *, receipt_opener: str,
                       "not a canceled card")
     if issue.get("archivedAt"):
         return refuse("it is archived")
-    if ((issue.get("children") or {}).get("nodes")) or []:
+    if (issue.get("children") or {}).get("nodes"):
         return refuse("it has a child")
     try:
         target_id, target_type = state_id_and_type(issue["team"]["id"], state_name)
@@ -3030,7 +3039,15 @@ def reopen_canceled(identifier: str, state_name: str, *, receipt_opener: str,
 
     since = datetime.now(UTC) - _READ_BACK_SKEW
     _set_state(identifier, issue["id"], target_id)
-    clobbered = _clobbered_terminal_state(identifier, target_id, since)
+    try:
+        clobbered = _clobbered_terminal_state(identifier, target_id, since)
+    except Exception as e:  # noqa: BLE001 — best-effort verification of a done write
+        print(
+            f"WARNING: {identifier} → {state_name} (reopened from {state.get('name')!r}) "
+            f"written, but the verification read failed ({e}) — a Done that landed "
+            f"in the residual race window would go unrepaired."
+        )
+        return True
     if clobbered and clobbered.get("type") == "completed":
         _set_state(identifier, issue["id"], clobbered["id"])
         print(f"{identifier} was {clobbered.get('name')!r} (completed) at the instant "
