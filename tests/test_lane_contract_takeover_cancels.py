@@ -71,6 +71,7 @@ class TestTheEighthClassIsDeclared:
             "plan.yml",
             "hygiene.py",
             "model-adoption.yml",
+            "delegated-acts.yml",  # DRE-9959: the groomer's cancel under a mandate
         )
 
 
