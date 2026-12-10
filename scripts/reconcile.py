@@ -4982,6 +4982,67 @@ def front_bug_level(card: dict, viewer: str | None) -> str | None:
     return bug_level.confirmed_level(card, viewer)
 
 
+# --- a confirmed P0 or P1 skips the limits (DRE-10069) ---------------------
+#
+# A Bug card for which `bug_level.skips_limits` holds starts at once: the
+# promotion pass is not held by the WIP cap for it, and the Intake fast path
+# moves it past its per-sweep count. Every other gate on both routes still
+# decides. One that names a kept act (`auto_start.kept_act`, the automatic
+# start's condition 4) gets neither skip: it is ordered and held exactly as a
+# confirmed P2 is, and the line says the CEO owns it.
+
+#: Opens every line the two skips print. The proof card reads these lines, and
+#: `config/proof-reach.json` declares them against this constant. The value
+#: is in parentheses deliberately, as `linear_ops.READ_TAG`'s is:
+#: `pipeline_act.problems()` reads every `*_TAG = "…"` here as an act the
+#: registry must declare, and this is a log line, not an act.
+BUG_SKIP_TAG = ("bug-skip:")
+
+
+def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """`(skips, kept)` over `cards`: each card whose confirmed P0 or P1 skips
+    the limits, mapped to its level, and each such card that names a kept
+    act instead, mapped to `(level, act)` — `act` as `auto_start.kept_act`
+    hands it back, never parsed out of its sentence. The operator rules are
+    read once, and only when a card's level skips.
+
+    Asked with no `allowed`, deliberately: the epic route passes its
+    mandate's `kept_acts` (`auto_start._no_kept_act`), but the sweep reads
+    no mandate for a single card, so any kept act it names — one the
+    Bugs-and-defects mandate permits included — takes its skip away and
+    leaves it to the CEO."""
+    skips: dict[str, str] = {}
+    kept: dict[str, tuple[str, str]] = {}
+    rules = None
+    for card in cards:
+        if not bug_level.skips_limits(card, viewer):
+            continue
+        if rules is None:
+            rules = auto_start.operator_rules.load_rules()
+        ident = card["identifier"]
+        level = bug_level.confirmed_level(card, viewer)
+        act, _why = auto_start.kept_act(ident, card.get("title") or "",
+                                        card.get("description") or "", rules=rules)
+        if act is None:
+            skips[ident] = level
+        else:
+            kept[ident] = (level, act)
+    return skips, kept
+
+
+def bug_skip_kept_line(identifier: str, level: str, act: str) -> str:
+    """The line for a confirmed P0 or P1 the CEO's rules hold, worded for
+    what `auto_start.kept_act` found: a kept act, the destructive-go rule,
+    or a `**Kept act:**` line naming something that is not a kept act."""
+    if act in auto_start.operator_rules.KEPT_ACTS:
+        what = f"names the kept act {act}"
+    elif act == auto_start.operator_rules.DESTRUCTIVE_GO:
+        what = f"matches the CEO's {act} rule"
+    else:
+        what = f"names {act}, not a kept act"
+    return f"{BUG_SKIP_TAG} {identifier} {level} — no skip: {what}; left to the CEO"
+
+
 def _confirmed_at(card: dict, viewer: str | None) -> datetime | None:
     """When the receipt that confirmed the card's level was posted — the
     newest PIPELINE receipt in its window, which `confirmed_level` just
@@ -5057,6 +5118,14 @@ def advance_urgent_intake() -> set[str]:
     Urgent, and the log says which. Every other rule below applies to a bug
     unchanged, its receipt opens with the same `URGENT_FAST_PATH_OPENER`, and
     bugs go first under the shared cap — P0, P1, P2, oldest-confirmed first.
+
+    A confirmed P0 or P1 for which `bug_level.skips_limits` holds is moved on
+    this sweep whatever the budget left (DRE-10069): it takes a slot while one
+    is left, and past the count once none is, with the same receipt, which
+    the cross-repo window counts. Every other rule still decides it, and the
+    live lane read still comes first. One that names a kept act
+    (`auto_start.kept_act`) gets no skip and waits as a P2 does. Each
+    skip and each such wait prints one `BUG_SKIP_TAG` line.
 
     Does NOT read `INTAKE_HOLD` — the signed answer says so: the hold pauses
     the groomer's drain, and an Urgent card waiting behind a pause is the
@@ -5222,8 +5291,28 @@ def advance_urgent_intake() -> set[str]:
     recent = _recent_urgent_moves(datetime.now(UTC))
     eligible = [e for e in eligible if e[1] not in recent]
     budget = max(0, URGENT_SWEEP_CAP - len(recent))
-    taking, waiting = eligible[:budget], eligible[budget:]
     by_ident = {card["identifier"]: card for card in candidates}
+    # A confirmed P0 or P1 skips the per-sweep count (DRE-10069): it takes a
+    # slot while one is left, as any card does, and is moved past the count
+    # once none is. Every rule above has already decided it, and the live
+    # lane read below still comes first. One naming a kept act gets no skip
+    # and waits as a P2 does.
+    skips, kept = bug_skips(
+        [by_ident[ident] for _raised, ident in eligible if ident in levels], viewer)
+    taking: list[tuple[datetime, str]] = []
+    waiting: list[tuple[datetime, str]] = []
+    past: set[str] = set()  # of `taking` — moved past the count
+    for entry in eligible:
+        if len(taking) - len(past) < budget:
+            taking.append(entry)
+        elif entry[1] in skips:
+            taking.append(entry)
+            past.add(entry[1])
+        else:
+            waiting.append(entry)
+            if entry[1] in kept:
+                print(bug_skip_kept_line(entry[1], *kept[entry[1]]))
+    posted = 0  # receipts this sweep posted, each one counted in the window
     for raised, ident in taking:
         # The receipt is a claim the cap counts, so a card the door's fleet
         # read put in Intake is read live first (DRE-5848, item 33): one that
@@ -5236,6 +5325,7 @@ def advance_urgent_intake() -> set[str]:
             linear_ops.cmd_comment(ident, (
                 urgent_fast_path_note(ident, raised, attempts[ident]) if ident not in levels
                 else urgent_bug_fast_path_note(ident, levels[ident], raised, attempts[ident])))
+            posted += 1
             linear_ops.cmd_advance(ident, "Planning", "Intake", "--not-epic")
             # Read back: `cmd_advance` returns normally when it stands down.
             lane = linear_ops.get_issue(ident)["state"]["name"]
@@ -5261,6 +5351,12 @@ def advance_urgent_intake() -> set[str]:
                else "raised to Urgent")
         print(f"{tag}: {ident} {why} {dead_run.pacific(raised)} — "
               "moved Intake → Planning")
+        if ident in past:
+            # The window's count before this card's own receipt, counted here
+            # where it is printed: this card's receipt is the newest posted.
+            used = len(recent) + posted - 1
+            print(f"{BUG_SKIP_TAG} {ident} {skips[ident]} — moved Intake → "
+                  f"Planning past the per-sweep count ({used} of {URGENT_SWEEP_CAP})")
     if waiting:
         print(
             f"{tag}: {len(waiting)} card(s) waited for the next sweep — "
@@ -10084,7 +10180,7 @@ def promote_ready(
         print(
             f"promotion: WIP at cap ({active_count}/{MAX_WIP}) — no card is "
             "dispatched this sweep; a hand-built card needs no room and is "
-            "still considered"
+            "still considered, and a confirmed P0 or P1 bug skips the cap"
         )
     promoted = 0
     parentless = 0  # of `promoted` — the new path, reported rather than inferred
@@ -10127,10 +10223,16 @@ def promote_ready(
     #   3. the rest — a card read with no `priority`, and every Bug card with
     #      a confirmed P3 to P5 or no confirmed level. A Bug card's own Linear
     #      priority is not read.
-    # A front-of-queue bug is still one ordinary candidate: it takes one slot
-    # from MAX_WIP like any build, waits at a full cap like any build, and
-    # every gate below still decides whether it goes. P0 and P1 are handled
-    # exactly as P2, ordered ahead of it, until DRE-9958 lets them skip limits.
+    # A front-of-queue bug takes one slot from MAX_WIP like any build, and
+    # every gate below still decides whether it goes. A P2 waits at a full cap
+    # like any build. A P0 or P1 for which `bug_level.skips_limits` holds does
+    # not (DRE-10069): the cap does not hold it, so with the budget spent — or
+    # below zero — it still meets every other gate (its blockers, the epic
+    # gate, the sign-in hold, the stale verdict, the live re-check) and is
+    # promoted and dispatched as any FLEET card is when they pass. It counts
+    # in `spent` afterwards, so the cards behind it wait for room. One that
+    # names a kept act (`auto_start.kept_act`) gets no skip: it is
+    # ordered and held exactly as a P2 is, and is left to the CEO.
     if candidates is None:
         # The whole lane, kept for the proof-waiting late list (DRE-7965),
         # which reads it after this pass at no request of its own.
@@ -10160,6 +10262,12 @@ def promote_ready(
         # The same set, less what just closed, for the full sweep's return
         # pass (DRE-6653): an epic waiting on a blocker is one of these.
         _backlog_epics.update(backlog_epics - closed)
+    # The skip (DRE-10069), asked of this repo's cards alone: another repo's
+    # card is that repo's sweep's to count. A card in `kept` is said where
+    # the cap holds it, below.
+    skips, kept = bug_skips(
+        [c for c in candidates if card_repo(c) == REPO_SLUG], viewer)
+    skipped = 0  # of `skips` — promoted with the budget already spent
     # ONE read for every epic this gate will ask about (DRE-3642), before the
     # loop rather than inside it: `epic_gate` above already made it one read
     # per EPIC per sweep, and on a board with nine active epics that was still
@@ -10208,7 +10316,11 @@ def promote_ready(
         # (a cap lowered under work in flight); `spent >= budget` holds then too.
         # A card carrying an open blocker takes no slot (DRE-6448): it is
         # resolved below and never promoted on this pass.
-        if spent >= budget and not takes_no_slot(bodies) and blocker is None:
+        #
+        # A confirmed P0 or P1 in `skips` is not held here either (DRE-10069):
+        # it goes on to every gate below and spends its slot if it moves.
+        if (spent >= budget and not takes_no_slot(bodies) and blocker is None
+                and card["identifier"] not in skips):
             # ONE line per sweep, not one per card (DRE-2918): a 200-card
             # Backlog must not print 200 lines. Said at the FIRST card held —
             # the count is already exact there, because `spent` never falls and
@@ -10224,6 +10336,7 @@ def promote_ready(
                     if card_repo(c) == REPO_SLUG
                     and not takes_no_slot(card_comment_bodies(c))
                     and open_agent_blocker(c) is None
+                    and c["identifier"] not in skips
                 ]
                 lowest = min(
                     unconsidered, key=lambda c: int(c["identifier"].split("-")[1]))
@@ -10257,6 +10370,10 @@ def promote_ready(
                         "promotion: Urgent card(s) held at the cap, gates not "
                         f"yet asked: {', '.join(urgent)}"
                     )
+            # A confirmed P0 or P1 the skip passed over for its kept act
+            # (DRE-10069), said where the cap holds it.
+            if card["identifier"] in kept:
+                print(bug_skip_kept_line(card["identifier"], *kept[card["identifier"]]))
             # Said on the card, once (DRE-8646), off two facts already in
             # hand and no Linear read: a hand-applied hold names `held`, an
             # epic that does not admit the card `epic-not-active`, and only
@@ -10949,6 +11066,11 @@ def promote_ready(
         if by_hand_note is not None:
             by_hand += 1
         else:
+            if spent >= budget and card["identifier"] in skips:
+                skipped += 1
+                print(f"{BUG_SKIP_TAG} {card['identifier']} "
+                      f"{skips[card['identifier']]} — promoted with the WIP cap "
+                      f"full ({active_count + spent}/{MAX_WIP})")
             spent += 1
         if not parent:
             parentless += 1
@@ -10961,6 +11083,11 @@ def promote_ready(
         print(sign_in_health.held_line(REPO_SLUG, sign_in.status, sign_in.reason))
     else:
         print(sign_in_health.none_line(REPO_SLUG, sign_in.answer, sign_in.reason))
+    # The skip's ONE line per pass (DRE-10069), zeros included: every confirmed
+    # P0 or P1 of this repo's in the pass's Queued, and how many went past a
+    # full cap.
+    print(f"{BUG_SKIP_TAG} {REPO_SLUG} — {len(skips) + len(kept)} confirmed "
+          f"P0/P1 card(s) in Queued, {skipped} promoted past the cap")
     # The parentless count is printed on EVERY sweep, zero included: the new
     # path is meant to be visible rather than inferred from a total, and "no
     # line" and "none promoted" must not render the same (DRE-2735). The

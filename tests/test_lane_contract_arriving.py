@@ -386,6 +386,16 @@ class TestTheRewrittenClauses:
         assert EPIC in text and HAND_WORK in text
         assert EPIC in clause["pending"]
 
+    def test_both_amended_exits_carry_the_bug_skip_exception(self):
+        # DRE-10069 amends the Queued and Intake exits; the Queued exception
+        # sits beside DRE-5275's sentence, never inside it.
+        queued = lane_contract.lane("Queued")["clauses"]["exit"]["text"]
+        assert DRE_5275_SENTENCE in queued
+        assert "DRE-10069" in queued
+        assert "DRE-10069" not in DRE_5275_SENTENCE
+        intake = lane_contract.lane("Intake")["clauses"]["exit"]["text"]
+        assert "DRE-10069" in intake
+
 
 class TestTheDocument:
     def committed(self):

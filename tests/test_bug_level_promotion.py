@@ -48,6 +48,10 @@ RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/1"
 
 URGENT_LINE = "promotion: Urgent card(s) held at the cap, gates not yet asked: "
 
+#: A description that names a kept act (`auto_start.kept_act_named`).
+KEPT = "Fix it.\n\n**Kept act:** github-secrets\n"
+SKIP = "bug-skip:"
+
 
 def _bug_line(level: str) -> str:
     return (f"promotion: bug level {level} card(s) held at the cap, gates not "
@@ -66,11 +70,14 @@ def _receipt(level, *, by=FLEET, minute=30, how="confirmed by the critic"):
 
 
 def _card(identifier, priority=3, *, bug=False, label=None, receipts=(),
-          created="2026-10-01T00:00:00.000Z"):
+          created="2026-10-01T00:00:00.000Z", description="work", parent=None,
+          blocked_by=()):
     """A Queued card eligible on every ground but the one under test —
     parentless, so its FLEET verdict is its approval and no epic read is
     asked. `label` is the `bug-level:` label's level, `receipts` the
-    bug-level receipts on it, oldest first."""
+    bug-level receipts on it, oldest first. `parent` is an epic's
+    `(identifier, lane)`, `blocked_by` the `(identifier, lane)` of each
+    card that blocks it by relation."""
     labels = ["repo:agent-bureau"]
     if bug:
         labels.append(bug_level.BUG_LABEL)
@@ -81,14 +88,19 @@ def _card(identifier, priority=3, *, bug=False, label=None, receipts=(),
     oldest_first = [{"body": ROUTING_FLEET}, *receipts]
     return {
         "identifier": identifier,
-        "description": "work",
+        "title": f"fix {identifier}",
+        "description": description,
         "createdAt": created,
         "priority": priority,
-        "parent": None,
+        "parent": ({"identifier": parent[0], "state": {"name": parent[1]}}
+                   if parent else None),
         "labels": {"nodes": [{"name": n} for n in labels]},
         # The API's window is newest first.
         "comments": {"nodes": list(reversed(oldest_first))},
-        "inverseRelations": {"nodes": []},
+        "inverseRelations": {"nodes": [
+            {"type": "blocks",
+             "issue": {"identifier": b, "state": {"name": lane}}}
+            for b, lane in blocked_by]},
     }
 
 
@@ -98,10 +110,10 @@ def _bug(identifier, level, priority=3, **kw):
                  receipts=[_receipt(level)], **kw)
 
 
-def _sweep(cards, active_count, *, viewer_fails=None):
+def _sweep(cards, active_count, *, viewer_fails=None, moves=None):
     """Run promote_ready over `cards`; the identifiers advanced, in order.
     `viewer_fails` is an exception the viewer read raises instead of
-    answering."""
+    answering. `moves`, a list, receives each advance's `(card, lane)`."""
     reconcile._write_failures.clear()
     reconcile._card_skips.clear()
     viewer = ({"side_effect": viewer_fails} if viewer_fails is not None
@@ -118,6 +130,8 @@ def _sweep(cards, active_count, *, viewer_fails=None):
         reconcile.linear_ops, "viewer_id", **viewer
     ):
         reconcile.promote_ready(active_count=active_count)
+    if moves is not None:
+        moves.extend((c.args[0], c.args[1]) for c in advance.call_args_list)
     return [c.args[0] for c in advance.call_args_list]
 
 
@@ -229,8 +243,11 @@ def test_at_the_cap_the_confirmed_p2_is_held_and_named_on_its_line(capsys):
 
 
 def test_at_the_cap_each_level_is_named_on_its_own_line(capsys):
-    cards = [_bug("DRE-901", "P0"), _bug("DRE-903", "P1"), _bug("DRE-902", "P1"),
-             _card("DRE-100", 3)]
+    """A P0 or P1 that names a kept act gets no skip (DRE-10069) and is held
+    exactly as a P2 is — named on its level's line."""
+    cards = [_bug("DRE-901", "P0", description=KEPT),
+             _bug("DRE-903", "P1", description=KEPT),
+             _bug("DRE-902", "P1", description=KEPT), _card("DRE-100", 3)]
     assert _sweep(cards, active_count=reconcile.MAX_WIP) == []
     out = capsys.readouterr().out
     assert _lines(out, _bug_line("P0")) == [_bug_line("P0") + "DRE-901"]
@@ -248,6 +265,183 @@ def test_at_the_cap_an_urgent_bug_is_not_named_as_an_urgent_card(capsys):
     out = capsys.readouterr().out
     assert _lines(out, URGENT_LINE) == []
     assert _lines(out, _bug_line("P2")) == [_bug_line("P2") + "DRE-900"]
+
+
+# --------------------------------------------------------------------------
+# A confirmed P0 or P1 skips the WIP cap (DRE-10069)
+# --------------------------------------------------------------------------
+def _summary(k, s):
+    return (f"{SKIP} agent-bureau — {k} confirmed P0/P1 card(s) in Queued, "
+            f"{s} promoted past the cap")
+
+
+def test_the_tag_is_one_constant():
+    assert reconcile.BUG_SKIP_TAG == SKIP
+
+
+def test_at_the_cap_a_p0_and_a_p1_are_promoted_and_the_p2_and_urgent_wait(capsys):
+    cards = [_card("DRE-100", 1), _bug("DRE-900", "P2"),
+             _bug("DRE-901", "P0"), _bug("DRE-902", "P1")]
+    moves: list = []
+    assert _sweep(cards, active_count=reconcile.MAX_WIP, moves=moves) == [
+        "DRE-901", "DRE-902"]
+    # Dispatched as any FLEET card is: to the FLEET verdict's own lane.
+    fleet_lane = routing_verdict.destination("FLEET")
+    assert moves == [("DRE-901", fleet_lane), ("DRE-902", fleet_lane)]
+    out = capsys.readouterr().out
+    cap = reconcile.MAX_WIP
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — promoted with the WIP cap full ({cap}/{cap})",
+        f"{SKIP} DRE-902 P1 — promoted with the WIP cap full ({cap + 1}/{cap})",
+        _summary(2, 2),
+    ]
+    # The P2 and the Urgent card are held at the cap and named as before.
+    assert _lines(out, _bug_line("P2")) == [_bug_line("P2") + "DRE-900"]
+    assert _lines(out, URGENT_LINE) == [URGENT_LINE + "DRE-100"]
+    # And the two count in the active total afterwards.
+    assert f"(WIP {cap}+2/{cap})" in out
+    # The at-cap line says the cap does not hold them.
+    assert (f"promotion: WIP at cap ({cap}/{cap}) — no card is dispatched this "
+            "sweep; a hand-built card needs no room and is still considered, "
+            "and a confirmed P0 or P1 bug skips the cap") in out
+
+
+def test_over_the_cap_a_p0_is_still_promoted():
+    """A cap lowered under work in flight leaves the budget below zero."""
+    assert _sweep([_bug("DRE-901", "P0")],
+                  active_count=reconcile.MAX_WIP + 3) == ["DRE-901"]
+
+
+def test_with_one_slot_the_p0_takes_it_and_the_p1_skips_while_the_rest_wait(capsys):
+    """The P0 takes the last slot like any build — no skip — and the P1 is
+    promoted past the now-full cap. The card behind them waits."""
+    cards = [_card("DRE-100", 3), _bug("DRE-901", "P0"), _bug("DRE-902", "P1")]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP - 1) == [
+        "DRE-901", "DRE-902"]
+    cap = reconcile.MAX_WIP
+    assert _lines(capsys.readouterr().out, SKIP) == [
+        f"{SKIP} DRE-902 P1 — promoted with the WIP cap full ({cap}/{cap})",
+        _summary(2, 1),
+    ]
+
+
+def test_at_the_cap_a_p0_blocked_by_an_open_card_is_not_promoted(capsys):
+    cards = [_bug("DRE-901", "P0", blocked_by=[("DRE-50", "Todo")])]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert "promotion: DRE-901 is held by DRE-50 (Todo)" in out
+    assert _lines(out, SKIP) == [_summary(1, 0)]
+
+
+def test_at_the_cap_a_p0_whose_epic_is_not_in_progress_is_not_promoted(capsys):
+    cards = [_bug("DRE-901", "P0", parent=("DRE-77", "Planning"))]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert "DRE-901's epic DRE-77 is not active (Planning)" in out
+    assert _lines(out, SKIP) == [_summary(1, 0)]
+
+
+def test_at_the_cap_a_p0_naming_a_kept_act_is_not_promoted_and_its_line_names_it(
+        capsys):
+    cards = [_bug("DRE-901", "P0", description=KEPT)]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — no skip: names the kept act github-secrets; "
+        "left to the CEO",
+        _summary(1, 0),
+    ]
+    # Held exactly as a P2 is.
+    assert _lines(out, _bug_line("P0")) == [_bug_line("P0") + "DRE-901"]
+
+
+def test_a_kept_act_named_by_a_rule_phrase_is_named_too(capsys):
+    """The act comes from `auto_start.kept_act`, whichever way the card names
+    it: here a CEO-act phrase, with no `**Kept act:**` line."""
+    card = _bug("DRE-901", "P1", description="Set up branch protection on main.")
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    assert _lines(capsys.readouterr().out, SKIP) == [
+        f"{SKIP} DRE-901 P1 — no skip: names the kept act "
+        "github-branch-protection; left to the CEO",
+        _summary(1, 0),
+    ]
+
+
+def test_a_kept_act_line_naming_no_kept_act_is_held_and_not_called_one(capsys):
+    """A `**Kept act:**` line naming something outside `KEPT_ACTS` still
+    takes the skip away, and the line says it is not a kept act."""
+    card = _bug("DRE-901", "P0", description="Fix it.\n\n**Kept act:** not-an-act\n")
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        "left to the CEO",
+        _summary(1, 0),
+    ]
+    assert "the kept act not-an-act" not in out
+
+
+def test_a_destructive_step_with_a_go_is_held_and_named_as_that_rule(capsys):
+    """The destructive-go rule is the CEO's, but `destructive-go` is not a
+    kept act: the line names the rule, not a kept act."""
+    text = "This step does a force-push; ask for the go again right before it."
+    card = _bug("DRE-901", "P0", description=text)
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    out = capsys.readouterr().out
+    assert _lines(out, SKIP) == [
+        f"{SKIP} DRE-901 P0 — no skip: matches the CEO's destructive-go rule; "
+        "left to the CEO",
+        _summary(1, 0),
+    ]
+    assert "the kept act destructive-go" not in out
+
+
+def test_the_kept_act_line_reads_no_prose():
+    """The act is handed over structurally: the regex that parsed
+    `kept_act_named`'s sentence is gone."""
+    assert not hasattr(reconcile, "_KEPT_ACT_NAMED")
+
+
+def test_at_the_cap_a_p0_label_with_no_receipt_is_not_promoted(capsys):
+    cards = [_card("DRE-901", 3, bug=True, label="P0")]
+    assert _sweep(cards, active_count=reconcile.MAX_WIP) == []
+    assert _lines(capsys.readouterr().out, SKIP) == [_summary(0, 0)]
+
+
+def test_a_p0_bound_for_a_person_is_carried_to_hand_work_unchanged(capsys):
+    """A WORKBENCH P0 takes no slot, so it was never held: no skip line."""
+    card = _bug("DRE-901", "P0")
+    card["comments"]["nodes"] = [
+        {"body": routing_verdict.verdict_comment("WORKBENCH", "a person builds it")}
+        if n.get("body") == ROUTING_FLEET else n
+        for n in card["comments"]["nodes"]]
+    moves: list = []
+    assert _sweep([card], active_count=reconcile.MAX_WIP, moves=moves) == ["DRE-901"]
+    assert moves == [("DRE-901", routing_verdict.destination("WORKBENCH"))]
+    assert _lines(capsys.readouterr().out, SKIP) == [_summary(1, 0)]
+
+
+def test_every_pass_prints_the_summary_with_zeros_when_there_is_none(capsys):
+    assert _sweep([_card("DRE-100", 3)], active_count=0) == ["DRE-100"]
+    assert _lines(capsys.readouterr().out, SKIP) == [_summary(0, 0)]
+
+
+def test_an_empty_queue_prints_the_summary_too(capsys):
+    assert _sweep([], active_count=reconcile.MAX_WIP) == []
+    assert _lines(capsys.readouterr().out, SKIP) == [_summary(0, 0)]
+
+
+def test_another_repos_p0_is_neither_counted_nor_promoted(capsys):
+    card = _bug("DRE-901", "P0")
+    card["labels"]["nodes"][0] = {"name": "repo:portico"}
+    assert _sweep([card], active_count=reconcile.MAX_WIP) == []
+    assert _lines(capsys.readouterr().out, SKIP) == [_summary(0, 0)]
+
+
+def test_the_comment_that_deferred_the_skip_is_gone():
+    import inspect
+
+    assert "until DRE-9958" not in inspect.getsource(reconcile.promote_ready)
 
 
 # --------------------------------------------------------------------------

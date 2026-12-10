@@ -250,6 +250,135 @@ def test_under_the_cap_p0_then_p1_then_p2_each_oldest_confirmed_first(capsys):
 
 
 # --------------------------------------------------------------------------
+# A confirmed P0 or P1 skips the per-sweep count (DRE-10069)
+# --------------------------------------------------------------------------
+SKIP = "bug-skip:"
+KEPT = "Fix it.\n\n**Kept act:** github-secrets\n"
+
+
+def _skip_lines(out):
+    return [ln for ln in out.splitlines() if ln.startswith(SKIP)]
+
+
+def test_with_the_window_full_a_p0_and_a_p1_move_and_a_p2_waits(capsys):
+    cap = reconcile.URGENT_SWEEP_CAP
+    board = Board([*_recent_moves(cap), bug("DRE-901", "P0"),
+                   bug("DRE-902", "P1"), bug("DRE-903", "P2")])
+    assert sweep(board) == {"DRE-901", "DRE-902"}
+    assert board.lane("DRE-901") == "Planning"
+    assert board.lane("DRE-902") == "Planning"
+    assert board.lane("DRE-903") == "Intake"
+    # Each with its receipt, opening the fast path's opener, so it counts
+    # toward the cross-repo window.
+    for ident in ("DRE-901", "DRE-902"):
+        notes = board.rule_comments(ident)
+        assert len(notes) == 1 and reconcile._is_urgent_receipt(notes[0]), notes
+    assert board.rule_comments("DRE-903") == []
+    out = capsys.readouterr().out
+    assert _skip_lines(out) == [
+        f"{SKIP} DRE-901 P0 — moved Intake → Planning past the per-sweep count "
+        f"({cap} of {cap})",
+        f"{SKIP} DRE-902 P1 — moved Intake → Planning past the per-sweep count "
+        f"({cap + 1} of {cap})",
+    ]
+    waited = [ln for ln in _fast_path_lines(out) if "waited for the next sweep" in ln]
+    assert len(waited) == 1 and "DRE-903" in waited[0], waited
+
+
+def test_the_p2_waits_for_the_next_sweep_and_goes_when_the_window_clears():
+    cap = reconcile.URGENT_SWEEP_CAP
+    board = Board([*_recent_moves(cap), bug("DRE-901", "P0"), bug("DRE-903", "P2")])
+    sweep(board)
+    assert board.lane("DRE-903") == "Intake"
+    board.age(reconcile.URGENT_WINDOW_MINUTES + 1)
+    sweep(board)
+    assert board.lane("DRE-903") == "Planning"
+
+
+def test_the_skip_receipts_count_toward_the_window_for_the_next_sweep():
+    """Two skips this sweep, with one slot left: the next repo's sweep finds
+    the window over its count and moves no Urgent card."""
+    cap = reconcile.URGENT_SWEEP_CAP
+    board = Board([*_recent_moves(cap - 1), bug("DRE-901", "P0"),
+                   bug("DRE-902", "P1"), card("DRE-200", raised=_ship() + timedelta(hours=1))])
+    sweep(board)
+    assert {"DRE-901", "DRE-902"} <= set(board.moved())
+    with mock.patch.object(reconcile, "REPO_SLUG", "portico"):
+        sweep(board)
+    assert board.lane("DRE-200") == "Intake"
+
+
+def test_with_room_a_p0_takes_its_slot_and_prints_no_skip_line(capsys):
+    assert sweep(Board([bug("DRE-901", "P0")])) == {"DRE-901"}
+    assert _skip_lines(capsys.readouterr().out) == []
+
+
+def test_with_the_window_full_a_p0_naming_a_kept_act_waits_and_says_why(capsys):
+    cap = reconcile.URGENT_SWEEP_CAP
+    row = bug("DRE-901", "P0")
+    row["description"] = KEPT
+    board = Board([*_recent_moves(cap), row])
+    assert sweep(board) == set()
+    assert board.lane("DRE-901") == "Intake"
+    assert board.rule_comments("DRE-901") == []
+    assert _skip_lines(capsys.readouterr().out) == [
+        f"{SKIP} DRE-901 P0 — no skip: names the kept act github-secrets; "
+        "left to the CEO"]
+
+
+def test_with_the_window_full_a_kept_act_line_naming_no_kept_act_is_not_called_one(
+        capsys):
+    cap = reconcile.URGENT_SWEEP_CAP
+    row = bug("DRE-901", "P0")
+    row["description"] = "Fix it.\n\n**Kept act:** not-an-act\n"
+    board = Board([*_recent_moves(cap), row])
+    assert sweep(board) == set()
+    assert board.lane("DRE-901") == "Intake"
+    assert _skip_lines(capsys.readouterr().out) == [
+        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        "left to the CEO"]
+
+
+def test_with_the_window_full_a_p0_epic_is_still_never_fast_pathed():
+    board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP),
+                   bug("DRE-401", "P0", children=True)])
+    sweep(board)
+    assert board.lane("DRE-401") == "Intake"
+    assert board.rule_comments("DRE-401") == []
+
+
+def test_with_the_window_full_a_p1_the_ceo_excluded_stays(console_key):
+    board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP), bug("DRE-301", "P1")],
+                  standing=[_signed_exclusion("DRE-301")])
+    sweep(board)
+    assert board.lane("DRE-301") == "Intake"
+    assert board.rule_comments("DRE-301") == []
+
+
+def test_with_the_window_full_a_p0_already_moved_in_the_window_is_not_moved_again():
+    board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP), bug("DRE-901", "P0")])
+    sweep(board)
+    board.cards["DRE-901"]["state"]["name"] = "Intake"
+    sweep(board)
+    assert len(board.rule_comments("DRE-901")) == 1
+
+
+def test_with_the_window_full_a_p0_that_left_intake_is_read_live_first():
+    """The live lane read happens before the receipt, skip or not."""
+    board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP), bug("DRE-901", "P0")])
+    with mock.patch.object(reconcile, "_door_lane_still", return_value=False):
+        assert sweep(board) == set()
+    assert board.rule_comments("DRE-901") == []
+
+
+def test_with_the_window_full_an_unconfirmed_p0_label_does_not_move():
+    board = Board([*_recent_moves(reconcile.URGENT_SWEEP_CAP),
+                   bug("DRE-901", label="P0")])
+    sweep(board)
+    assert board.lane("DRE-901") == "Intake"
+
+
+# --------------------------------------------------------------------------
 # Not moved: a P3 to P5, an unrated bug, an unconfirmed label
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("level", ["P3", "P4", "P5"])
