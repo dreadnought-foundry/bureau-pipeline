@@ -4987,9 +4987,9 @@ def front_bug_level(card: dict, viewer: str | None) -> str | None:
 # A Bug card for which `bug_level.skips_limits` holds starts at once: the
 # promotion pass is not held by the WIP cap for it, and the Intake fast path
 # moves it past its per-sweep count. Every other gate on both routes still
-# decides. One that names a kept act (`auto_start.kept_act_named`, the
-# automatic start's condition 4) gets neither skip: it is ordered and held
-# exactly as a confirmed P2 is, and the line says the CEO owns it.
+# decides. One that names a kept act (`auto_start.kept_act`, the automatic
+# start's condition 4) gets neither skip: it is ordered and held exactly as a
+# confirmed P2 is, and the line says the CEO owns it.
 
 #: Opens every line the two skips print. The proof card reads these lines, and
 #: `config/proof-reach.json` declares them against this constant. The value
@@ -4998,17 +4998,19 @@ def front_bug_level(card: dict, viewer: str | None) -> str | None:
 #: registry must declare, and this is a log line, not an act.
 BUG_SKIP_TAG = ("bug-skip:")
 
-# The act `kept_act_named`'s answer names: "names the kept act <act>", or, for
-# a `**Kept act:**` line naming something that is not one, "names <act>, not a
-# kept act".
-_KEPT_ACT_NAMED = re.compile(r"names (?:the kept act )?([^\s,]+)")
-
 
 def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
     """`(skips, kept)` over `cards`: each card whose confirmed P0 or P1 skips
     the limits, mapped to its level, and each such card that names a kept
-    act instead, mapped to `(level, act)`. The operator rules are read once,
-    and only when a card's level skips."""
+    act instead, mapped to `(level, act)` — `act` as `auto_start.kept_act`
+    hands it back, never parsed out of its sentence. The operator rules are
+    read once, and only when a card's level skips.
+
+    Asked with no `allowed`, deliberately: the epic route passes its
+    mandate's `kept_acts` (`auto_start._no_kept_act`), but the sweep reads
+    no mandate for a single card, so any kept act it names — one the
+    Bugs-and-defects mandate permits included — takes its skip away and
+    leaves it to the CEO."""
     skips: dict[str, str] = {}
     kept: dict[str, tuple[str, str]] = {}
     rules = None
@@ -5019,20 +5021,26 @@ def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tupl
             rules = auto_start.operator_rules.load_rules()
         ident = card["identifier"]
         level = bug_level.confirmed_level(card, viewer)
-        why = auto_start.kept_act_named(ident, card.get("title") or "",
+        act, _why = auto_start.kept_act(ident, card.get("title") or "",
                                         card.get("description") or "", rules=rules)
-        if why is None:
+        if act is None:
             skips[ident] = level
         else:
-            match = _KEPT_ACT_NAMED.search(why)
-            kept[ident] = (level, match.group(1) if match else why)
+            kept[ident] = (level, act)
     return skips, kept
 
 
 def bug_skip_kept_line(identifier: str, level: str, act: str) -> str:
-    """The line for a confirmed P0 or P1 that names a kept act."""
-    return (f"{BUG_SKIP_TAG} {identifier} {level} — no skip: names the kept act "
-            f"{act}; left to the CEO")
+    """The line for a confirmed P0 or P1 the CEO's rules hold, worded for
+    what `auto_start.kept_act` found: a kept act, the destructive-go rule,
+    or a `**Kept act:**` line naming something that is not a kept act."""
+    if act in auto_start.operator_rules.KEPT_ACTS:
+        what = f"names the kept act {act}"
+    elif act == auto_start.operator_rules.DESTRUCTIVE_GO:
+        what = f"matches the CEO's {act} rule"
+    else:
+        what = f"names {act}, not a kept act"
+    return f"{BUG_SKIP_TAG} {identifier} {level} — no skip: {what}; left to the CEO"
 
 
 def _confirmed_at(card: dict, viewer: str | None) -> datetime | None:
@@ -5116,7 +5124,7 @@ def advance_urgent_intake() -> set[str]:
     is left, and past the count once none is, with the same receipt, which
     the cross-repo window counts. Every other rule still decides it, and the
     live lane read still comes first. One that names a kept act
-    (`auto_start.kept_act_named`) gets no skip and waits as a P2 does. Each
+    (`auto_start.kept_act`) gets no skip and waits as a P2 does. Each
     skip and each such wait prints one `BUG_SKIP_TAG` line.
 
     Does NOT read `INTAKE_HOLD` — the signed answer says so: the hold pauses
@@ -5317,7 +5325,6 @@ def advance_urgent_intake() -> set[str]:
             linear_ops.cmd_comment(ident, (
                 urgent_fast_path_note(ident, raised, attempts[ident]) if ident not in levels
                 else urgent_bug_fast_path_note(ident, levels[ident], raised, attempts[ident])))
-            used = len(recent) + posted  # the window's count before this one
             posted += 1
             linear_ops.cmd_advance(ident, "Planning", "Intake", "--not-epic")
             # Read back: `cmd_advance` returns normally when it stands down.
@@ -5345,6 +5352,9 @@ def advance_urgent_intake() -> set[str]:
         print(f"{tag}: {ident} {why} {dead_run.pacific(raised)} — "
               "moved Intake → Planning")
         if ident in past:
+            # The window's count before this card's own receipt, counted here
+            # where it is printed: this card's receipt is the newest posted.
+            used = len(recent) + posted - 1
             print(f"{BUG_SKIP_TAG} {ident} {skips[ident]} — moved Intake → "
                   f"Planning past the per-sweep count ({used} of {URGENT_SWEEP_CAP})")
     if waiting:
@@ -10221,7 +10231,7 @@ def promote_ready(
     # gate, the sign-in hold, the stale verdict, the live re-check) and is
     # promoted and dispatched as any FLEET card is when they pass. It counts
     # in `spent` afterwards, so the cards behind it wait for room. One that
-    # names a kept act (`auto_start.kept_act_named`) gets no skip: it is
+    # names a kept act (`auto_start.kept_act`) gets no skip: it is
     # ordered and held exactly as a P2 is, and is left to the CEO.
     if candidates is None:
         # The whole lane, kept for the proof-waiting late list (DRE-7965),

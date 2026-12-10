@@ -86,7 +86,8 @@ epic, a P2 to P5 bug among them, is decided by all five. Its lines:
     auto-start: DRE-N started — confirmed bug, limits skipped: <reason>
 
 `kept_act_named` is condition 4's test for one card, public so the sweep's
-single bug cards (DRE-10069) ask the same question.
+single bug cards (DRE-10069) ask the same question; `kept_act` is the same
+test handing back the act it found beside that sentence.
 """
 
 from __future__ import annotations
@@ -289,24 +290,35 @@ def _fits(inputs: Inputs, counted: list[Child]) -> Decision | None:
     return None
 
 
-def kept_act_named(identifier: str, title: str, description: str, allowed=(),
-                   rules=None) -> str | None:
-    """Why this card names a kept act outside `allowed`, or None — condition
-    4's test for one card. `rules` defaults to `operator_rules.load_rules()`."""
+def kept_act(identifier: str, title: str, description: str, allowed=(),
+             rules=None) -> tuple[str | None, str | None]:
+    """`(act, why)` when this card names a kept act outside `allowed`, else
+    `(None, None)` — condition 4's test for one card. `act` is the id the
+    card names, handed back as is: an id in `operator_rules.KEPT_ACTS`,
+    `operator_rules.DESTRUCTIVE_GO`, or what a `**Kept act:**` line names
+    that is not a kept act. `why` is `kept_act_named`'s sentence. `rules`
+    defaults to `operator_rules.load_rules()`."""
     if rules is None:
         rules = operator_rules.load_rules()
     match = operator_rules.rule_outcome(title, description, rules)
     if match is not None and match.outcome == operator_rules.CEO and match.act not in allowed:
-        return f"{identifier} names the kept act {match.act} (“{match.phrase}”)"
+        return match.act, f"{identifier} names the kept act {match.act} (“{match.phrase}”)"
     line = plan_ceo_steps.declared(description).get(plan_ceo_steps.KEPT_ACT)
     if line is not None:
         act = plan_ceo_steps._act_id(line)
         if act not in operator_rules.KEPT_ACTS:
-            return (f"{identifier}'s {plan_ceo_steps.KEPT_ACT} line names {act}, "
-                    f"not a kept act (“{line}”)")
+            return act, (f"{identifier}'s {plan_ceo_steps.KEPT_ACT} line names {act}, "
+                         f"not a kept act (“{line}”)")
         if act not in allowed:
-            return f"{identifier} names the kept act {act} (“{line}”)"
-    return None
+            return act, f"{identifier} names the kept act {act} (“{line}”)"
+    return None, None
+
+
+def kept_act_named(identifier: str, title: str, description: str, allowed=(),
+                   rules=None) -> str | None:
+    """Why this card names a kept act outside `allowed`, or None — `kept_act`'s
+    sentence alone."""
+    return kept_act(identifier, title, description, allowed, rules)[1]
 
 
 def _no_kept_act(inputs: Inputs, counted: list[Child]) -> Decision | None:
