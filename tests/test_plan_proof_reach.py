@@ -1575,6 +1575,24 @@ class TheMovingTagRule(_Cli):
                          caller_slug="bureau-pipeline").lines
             self.assertEqual([], moving_tag_lines(lines), (criterion, lines))
 
+    def test_the_noun_tag_followed_by_a_clause_is_still_a_tag(self):
+        # Only the verb (`tags the record`) is excused by the word after it.
+        # The noun `tag` followed by a relative clause — the wording
+        # `proof_release.py`'s own output and the finding sentence use — is
+        # still the window's anchor, and still refused.
+        for criterion in (
+                "The hour is a weekday hour. It begins after the newest console "
+                "release tag that carries the merge.",
+                "The hour is a weekday hour. It begins after the newest release "
+                "tag the proof run reads.",
+                "The hour begins after the newest release tag each console "
+                "train cuts.",
+                "The window opens after the newest release tag a console merge "
+                "is in."):
+            lines = read([pipeline_proof("DRE-9903", criterion)],
+                         caller_slug="bureau-pipeline").lines
+            self.assertEqual(1, len(moving_tag_lines(lines)), (criterion, lines))
+
     def test_it_lands_in_the_structural_file_and_the_round_is_a_send_back(self):
         structural = self.write("structural.txt", "")
         code, out = self.run_findings(
