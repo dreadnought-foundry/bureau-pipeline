@@ -242,7 +242,12 @@ def test_a_comment_that_names_the_opener_off_its_first_line_is_no_receipt():
 
 
 def test_a_completed_card_is_never_reopened():
-    _refused(_canceled_card(current="Done"))
+    """Its one move since the receipt went into Done, so the history agrees
+    with its lane: only the state's type refuses it."""
+    fake = _canceled_card(current="Done")
+    fake.history[0]["toState"] = _node("Done")
+    out = _refused(fake)
+    assert "'Done'" in out
 
 
 def test_an_archived_card_is_refused():
