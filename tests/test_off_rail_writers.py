@@ -364,6 +364,9 @@ def _world(cards, slug, closed=None):
             enter(mock.patch.object(reconcile.admission, "read", return_value=[]))
             enter(mock.patch.object(reconcile, "_shadow_decisions",
                                     side_effect=decisions))
+            # The move is confirmed, so the receipt follows it.
+            enter(mock.patch.object(reconcile, "card_state",
+                                    return_value=epic_cap.IN_PROGRESS))
         # GitHub: every helper answered, so nothing leaves the process.
         enter(mock.patch.object(reconcile, "gh", side_effect=_gh))
         for name in ("gh_read", "gh_dispatch", "gh_actions_read"):

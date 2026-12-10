@@ -389,11 +389,15 @@ def test_the_line_then_the_automatic_start_ends_at_fifteen_never_sixteen(capsys)
                         moving=_moving(CAP - 2),
                         mandates=[_mandate_comment(DELTA, epics=5)])
     capsys.readouterr()
-    with linear.patched():
+    # `tests/conftest.py` answers the line empty for every suite; this one
+    # reads it through the fake, as the sweep would.
+    with linear.patched(), \
+            mock.patch.object(epic_cap, "waiting_line", lambda: epic_cap._waiting()[0]):
         reconcile.start_queued_epics()
         reconcile.start_auto_epics()
     lines = capsys.readouterr().out.splitlines()
-    assert [a[0] for a in linear.advanced][0] == "DRE-100"
+    assert [a[0] for a in linear.advanced][0] == "DRE-100", lines
+    assert "epic-start: DRE-100 started (was 1 of 1 in line; 14 of 15 in motion)" in lines
     assert _count_starts(linear) == 2
     assert len(linear.moving) == CAP
     assert _summary(lines).endswith(f"; {CAP} of {CAP} in motion")
