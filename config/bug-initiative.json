@@ -1,0 +1,15 @@
+{
+  "name": "Bugs and defects",
+  "epics": 1,
+  "cards_per_epic": 12,
+  "kept_acts": [],
+  "ends": "standing",
+  "decided": "2026-11-14",
+  "decided_by": "the CEO",
+  "source": {
+    "repo": "dreadnought-foundry/agent-bureau",
+    "path": "architecture/decisions/adr-bug-priority-scale.md",
+    "sha": "45c8167a0475f4e19a8f06acabaf8a7a825491a0"
+  },
+  "why": "On 2026-11-14 the CEO accepted the bug priority decision (agent-bureau's adr-bug-priority-scale.md, recorded on DRE-9945): every project has a standing Bugs and defects initiative whose mandate does not expire. That accepted decision is the mandate, so it is recorded here once and read by scripts/bug_initiative.py, one standing mandate per key of config/repo-map.json. No Linear initiative is made and no signed mandate comment is asked of him: twelve signed comments would re-ask a decision he has already made."
+}

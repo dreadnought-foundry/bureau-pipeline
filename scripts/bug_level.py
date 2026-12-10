@@ -121,6 +121,11 @@ def _config() -> dict:
     return json.loads(CONFIG.read_text(encoding="utf-8"))
 
 
+#: The levels that skip the limits — P0 and P1 — read from the file's
+#: `skip_limits` (DRE-10067). `skips` reads the file itself, never this copy.
+SKIP_LIMITS = tuple(_config()["skip_limits"])
+
+
 def definitions() -> list[dict]:
     """The six levels, `{"level", "name", "definition"}`, P0 first — copies, so
     a caller cannot edit the data."""
@@ -248,6 +253,20 @@ def batched_by_groomer(card: dict, viewer: str | None) -> bool:
     """A Bug card whose confirmed level is P3, P4 or P5."""
     return is_bug(card) and \
         confirmed_level(card, viewer) in _config()["groomer_batches"]
+
+
+def skips(level: str | None) -> bool:
+    """Whether `level` is one of the file's `skip_limits` (P0, P1): the
+    levels the automatic epic start, the epic cap and the sweep let past
+    their limits (DRE-10067). Pure; None is False."""
+    return level is not None and level in _config()["skip_limits"]
+
+
+def skips_limits(card: dict, viewer: str | None) -> bool:
+    """A Bug card whose confirmed level skips the limits. A `bug-level:`
+    label with no matching receipt never skips, and neither does a card read
+    with no comment window: every doubt reads as no level."""
+    return is_bug(card) and skips(confirmed_level(card, viewer))
 
 
 # --------------------------------------------------------------------------- #
