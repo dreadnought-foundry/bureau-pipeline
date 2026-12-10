@@ -2947,6 +2947,100 @@ def cmd_state(
     return False
 
 
+def reopen_canceled(identifier: str, state_name: str, *, receipt_opener: str,
+                    within_days: int) -> bool:
+    """Move a card out of `Canceled` into `state_name` — the ONE write that
+    does (DRE-10087, epic DRE-9959). True when it moved, False when it did
+    not, with `<card> not reopened — <reason>` printed and no `issueUpdate`.
+
+    `cmd_state` refuses every finished card (the DRE-1877 guard, in its first
+    read and in `guarded_state_write`'s pre-write re-read), and that stays so.
+    The Delegated Acts run's restore undoes a cancellation the groomer made
+    under a mandate, and this write carries it, only when its own reads, made
+    just before the write and whatever its caller decided, show all of:
+
+    1. a state whose type is exactly `canceled` — a `completed` card is never
+       reopened — not archived, and no child;
+    2. a `state_name` of the card's team that is neither `completed` nor
+       `canceled`;
+    3. a newest comment whose first line opens `receipt_opener` that this
+       key (the viewer) wrote no more than `within_days` days ago;
+    4. exactly one lane move after that receipt, into the state read in 1 —
+       so a card a person reopened and canceled again since is never
+       reopened here. An unread history refuses.
+
+    The write is read back (`_clobbered_terminal_state`): an entry from a
+    `canceled` state is the reopen it was asked for and is left; one from a
+    `completed` state — a Done that landed between the read and the write —
+    is put back, and the answer is False. It has no CLI subcommand.
+    """
+    def refuse(reason: str) -> bool:
+        print(f"{identifier} not reopened — {reason}")
+        return False
+
+    issue = get_issue(identifier, fresh=True)
+    state = issue.get("state") or {}
+    if state.get("type") != "canceled":
+        return refuse(f"it is {state.get('name')!r} (type {state.get('type')!r}), "
+                      "not a canceled card")
+    if issue.get("archivedAt"):
+        return refuse("it is archived")
+    if ((issue.get("children") or {}).get("nodes")) or []:
+        return refuse("it has a child")
+    try:
+        target_id, target_type = state_id_and_type(issue["team"]["id"], state_name)
+    except LinearError as e:
+        return refuse(f"{state_name!r} is not a lane of its team ({e})")
+    if target_type in _TERMINAL_TYPES:
+        return refuse(f"{state_name!r} is a terminal lane")
+
+    nodes, me = _thread_and_viewer(identifier, "body", "user", "createdAt", whole=True)
+    # The epic refusal every seam that takes its lane by name holds (DRE-5316):
+    # None unless `state_name` is the old start lane and the card an epic.
+    epic = epic_todo_gate.refusal(identifier, state_name, issue.get("title") or "", False,
+                                  [c.get("body") or "" for c in nodes], state.get("name"))
+    if epic is not None:
+        return refuse(epic)
+    receipt = next((c for c in reversed(nodes)
+                    if (c.get("body") or "").lstrip().split("\n", 1)[0]
+                    .startswith(receipt_opener)), None)
+    if receipt is None:
+        return refuse(f"no {receipt_opener!r} receipt on its thread")
+    if not me or (receipt.get("user") or {}).get("id") != me:
+        return refuse(f"its newest {receipt_opener!r} receipt was not written by the "
+                      "pipeline's own key")
+    receipt_at = _history_at(receipt)
+    if receipt_at is None:
+        return refuse(f"its newest {receipt_opener!r} receipt carries no readable time")
+    if datetime.now(UTC) - receipt_at > timedelta(days=within_days):
+        return refuse(f"its newest {receipt_opener!r} receipt is older than "
+                      f"{within_days} days")
+
+    try:
+        moves = lane_history(identifier)
+    except (bureau_read.ReadUnknown, LinearError) as e:
+        return refuse(f"its lane history could not be read ({e})")
+    since_receipt = [m for m in moves
+                     if (_history_at(m) or receipt_at) >= receipt_at]
+    lane = (state.get("name") or "").lower()
+    if (len(since_receipt) != 1
+            or ((since_receipt[0].get("toState") or {}).get("name") or "").lower() != lane):
+        return refuse(f"{len(since_receipt)} lane move(s) since its receipt, not the "
+                      f"one cancellation into {state.get('name')!r}")
+
+    since = datetime.now(UTC) - _READ_BACK_SKEW
+    _set_state(identifier, issue["id"], target_id)
+    clobbered = _clobbered_terminal_state(identifier, target_id, since)
+    if clobbered and clobbered.get("type") == "completed":
+        _set_state(identifier, issue["id"], clobbered["id"])
+        print(f"{identifier} was {clobbered.get('name')!r} (completed) at the instant "
+              f"of the reopen — the move to {state_name!r} raced a finished card and "
+              f"lost. Restored {clobbered.get('name')!r} (DRE-1877).")
+        return False
+    print(f"{identifier} → {state_name} (reopened from {state.get('name')!r})")
+    return True
+
+
 def _held_state_move(
     identifier: str,
     state_name: str,
