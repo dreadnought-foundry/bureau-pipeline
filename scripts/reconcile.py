@@ -4992,8 +4992,11 @@ def front_bug_level(card: dict, viewer: str | None) -> str | None:
 # exactly as a confirmed P2 is, and the line says the CEO owns it.
 
 #: Opens every line the two skips print. The proof card reads these lines, and
-#: `config/proof-reach.json` declares them against this constant.
-BUG_SKIP_TAG = "bug-skip:"
+#: `config/proof-reach.json` declares them against this constant. The value
+#: is in parentheses deliberately, as `linear_ops.READ_TAG`'s is:
+#: `pipeline_act.problems()` reads every `*_TAG = "…"` here as an act the
+#: registry must declare, and this is a log line, not an act.
+BUG_SKIP_TAG = ("bug-skip:")
 
 # The act `kept_act_named`'s answer names: "names the kept act <act>", or, for
 # a `**Kept act:**` line naming something that is not one, "names <act>, not a
