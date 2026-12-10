@@ -65,13 +65,14 @@ so Urgent on a Bug card moves nothing.**
   card number: a confirmed P0, then P1, then P2; then Urgent cards that are
   not bugs; then everything else. So a bug with no confirmed level, or one at
   a confirmed P3 to P5, sorts in the last tier **even at Urgent**, behind
-  every non-bug Urgent card. A front bug is still one ordinary candidate: it
-  takes one `MAX_WIP` slot and waits at a full cap, and the sweep names it on
+  every non-bug Urgent card. A front bug takes one `MAX_WIP` slot. A P2 waits
+  at a full cap, and the sweep names it on
   `promotion: bug level P<n> card(s) held at the cap, gates not yet asked:`.
+  A P0 or P1 does not wait — see "What the sweep does with P0 and P1" below.
 - **The Urgent fast path out of Intake** (`advance_urgent_intake`). A Bug card
   at a confirmed P0, P1 or P2 is moved to Planning under the same rules,
   receipt opener (`urgent-fast-path:`), attempts and fleet-wide cap as an
-  Urgent card, ahead of the Urgent cards. A Bug card at a confirmed P3 to P5
+  Urgent card, ahead of the Urgent cards — a P0 or P1 past that cap, below. A Bug card at a confirmed P3 to P5
   is **not** moved, even at Urgent, and is left for the groomer. A Bug card
   with **no confirmed level is not moved either, even at Urgent**: it waits
   for the triage pass, which `.github/workflows/bug-triage.yml` (DRE-9967)
@@ -165,9 +166,8 @@ imports it.
 
 ## P0 and P1 skip the limits, and the Bugs and defects initiative (DRE-10067)
 
-Two readers are added here. Neither changes what the pipeline does yet: the
-automatic epic start, the epic cap and the sweep act on them in the sibling
-cards that follow DRE-10067.
+Two readers are added here. The automatic epic start and the epic cap act on
+them since DRE-10068, and the sweep since DRE-10069 (below).
 
 **P0 and P1 skip the limits.** `config/bug-levels.json` names them, as data,
 in `skip_limits`. `bug_level.SKIP_LIMITS` is that list, `bug_level.skips(level)`
@@ -203,3 +203,46 @@ with `epics` not a positive whole number, or naming a kept act outside
 
 `python3 scripts/bug_initiative.py show` prints one `bug-initiative:` line per
 project. The module sends Linear nothing and writes nothing.
+
+## What the sweep does with P0 and P1 (DRE-10069)
+
+A single Bug card for which `bug_level.skips_limits` holds — a confirmed P0 or
+P1 — starts at once, on both of the sweep's routes, unless it names a kept act.
+
+- **Promotion** (`promote_ready`). The WIP cap does not hold it. With the
+  budget spent, or below zero, it still meets every other gate — its
+  blockers, the epic gate, the sign-in hold, the stale-verdict check and the
+  live re-check — and when they pass it is promoted and dispatched as any
+  FLEET card is. It takes its slot in the active total afterwards, so the
+  cards behind it wait for room. A P0 or P1 bound for a person is carried to
+  Hand-work as before; it never needed room.
+- **The Intake fast path** (`advance_urgent_intake`). It is moved to Planning
+  on this sweep whatever is left of `URGENT_SWEEP_CAP`: it takes a slot while
+  one is left, and goes past the count once none is. Its receipt is the same
+  `urgent-fast-path:` one, so it counts toward the cross-repo window. Every
+  other rule still holds: an epic is never fast-pathed, a card sent back stays
+  put, the CEO's exclusions on the groomer's standing card hold, a card moved
+  in the window is not moved again, and the live lane read comes first.
+- **A kept act takes the skip away.** A confirmed P0 or P1 whose title or
+  description names a kept act (`auto_start.kept_act_named`, the automatic
+  start's condition 4) gets neither skip. It is ordered and held exactly as a
+  P2 is, and left to the CEO.
+
+A `bug-level:P0` label with no matching receipt is no confirmed level, so it
+skips nothing. Every line opens `bug-skip:` (`reconcile.BUG_SKIP_TAG`):
+
+```
+bug-skip: <card> <P0|P1> — promoted with the WIP cap full (<active>/<cap>)
+bug-skip: <card> <P0|P1> — moved Intake → Planning past the per-sweep count (<used> of <cap>)
+bug-skip: <card> <P0|P1> — no skip: names the kept act <act>; left to the CEO
+bug-skip: <repo> — <k> confirmed P0/P1 card(s) in Queued, <s> promoted past the cap
+```
+
+The first prints per card the promotion moved past a full cap, `<active>` the
+active total before it went. The second prints per card the fast path moved
+past its count, `<used>` the window's receipts before its own. The third
+prints where a cap would otherwise have been skipped — the promotion's WIP
+cap holding the card, or the fast path's count leaving it to wait. The last
+prints once on every pass that reaches promotion, zeros included: `<k>` counts
+this repo's confirmed P0 and P1 cards in the pass's Queued, kept-act ones
+included, and `<s>` those promoted past the cap.
