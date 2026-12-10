@@ -1,4 +1,5 @@
-"""RED-first: the automatic epic start's switch, declared off (DRE-10074).
+"""RED-first: the automatic epic start's switch (DRE-10074), live on the CEO's
+go (DRE-10077).
 
 The switch is a committed file, `config/auto-start.json`, not a row of
 `config/switches.json`: the CEO's approval gate runs in every repository's
@@ -16,6 +17,11 @@ is `scripts/auto_start_switch.py`:
 The switch never arms itself: the sweep's arm (`switch_reason._arm_pass`,
 DRE-9720) reads only `config/switches.json`, so clean shadow runs leave it off.
 
+The committed declaration is live since DRE-10077: the CEO's go is DRE-9943's
+move from Green Light to In Progress at 2026-12-09 19:10 PT, which he
+confirmed with a signed console answer of "go" on DRE-10077. Tests that need
+an off declaration write one (`_write(tmp_path, **OFF)`).
+
 Nothing here reaches Linear or GitHub.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_auto_start_switch.py -v
@@ -24,7 +30,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -65,27 +71,47 @@ def _write(tmp_path, **changes) -> Path:
 
 LIVE = {"live": True, "decided": "2026-12-20 09:15 PT",
         "decided_by": "the CEO", "why": "The replay on DRE-9938 read right."}
+OFF = {"live": False, "decided": None, "decided_by": None, "why": None}
+
+#: The CEO's go, as DRE-10077 recorded it: the PT time of DRE-9943's oldest move
+#: from Green Light to In Progress (2026-12-10T03:10:07Z).
+GO_DECIDED = "2026-12-09 19:10 PT"
+README = (
+    "The automatic epic start's switch (epic DRE-9943). Read only through "
+    "scripts/auto_start_switch.py. While live is false the sweep prints the start's "
+    "shadow lines and moves nothing, and the CEO's approvals are answered by the epic "
+    "cap alone. Live, the sweep starts an epic waiting in Green Light with no press "
+    "when all five conditions hold, and the admission limit also governs the CEO's "
+    "own approvals. A committed file, not a repository variable: the approval gate "
+    "runs in every repository's plan run, and a variable is its own repository's.")
 
 
 # --------------------------------------------------------------------------- #
 # the committed declaration                                                    #
 # --------------------------------------------------------------------------- #
 
-def test_the_committed_declaration_is_off_and_never_arms():
+def test_the_committed_declaration_is_live_on_the_ceos_go_and_never_arms():
     doc = _committed()
-    assert doc["live"] is False
+    assert list(doc) == ["_readme", "live", "arms", "arms_why",
+                         "decided", "decided_by", "why"]
+    assert doc["live"] is True
+    assert doc["decided"] == GO_DECIDED
+    assert doc["decided_by"] == "the CEO"
+    assert "DRE-9938" in doc["why"] and "DRE-9943" in doc["why"]
+    assert re.search(r"\bgo\b", doc["why"]), doc["why"]
+    # unchanged by the go: the switch still never arms itself
     assert doc["arms"] == "never"
     assert doc["arms_why"] == ARMS_WHY
-    assert doc["decided"] is None and doc["decided_by"] is None and doc["why"] is None
-    assert doc["_readme"].startswith("The automatic epic start's switch (epic DRE-9943).")
+    assert doc["_readme"] == README
 
 
-def test_load_reads_the_committed_declaration():
+def test_load_reads_the_committed_declaration_as_live():
     switch = auto_start_switch.load()
-    assert switch.live is False
+    assert switch.live is True
     assert switch.arms == "never"
     assert switch.arms_why == ARMS_WHY
-    assert (switch.decided, switch.decided_by, switch.why) == (None, None, None)
+    assert (switch.decided, switch.decided_by) == (GO_DECIDED, "the CEO")
+    assert switch.why == _committed()["why"]
 
 
 def test_the_path_resolves_off_the_scripts_own_directory():
@@ -160,8 +186,13 @@ def test_load_refuses_a_file_that_is_not_an_object(tmp_path):
 # live                                                                         #
 # --------------------------------------------------------------------------- #
 
-def test_live_is_false_over_the_committed_declaration(capsys):
-    assert auto_start_switch.live() is False
+def test_live_is_true_over_the_committed_declaration(capsys):
+    assert auto_start_switch.live() is True
+    assert capsys.readouterr().err == ""
+
+
+def test_live_is_false_over_an_off_declaration(tmp_path, capsys):
+    assert auto_start_switch.live(str(_write(tmp_path, **OFF))) is False
     assert capsys.readouterr().err == ""
 
 
@@ -223,13 +254,20 @@ def faked_admission(monkeypatch):
     return state
 
 
-def test_gate_is_none_while_off_and_reads_no_admission(monkeypatch):
+def test_gate_is_none_while_off_and_reads_no_admission(tmp_path, monkeypatch):
     def boom():
         raise AssertionError("gate read admission while the switch is off")
 
     monkeypatch.setattr(admission, "read", boom)
     monkeypatch.setattr(admission, "load", lambda path=None: boom())
-    assert auto_start_switch.gate() is None
+    assert auto_start_switch.gate(str(_write(tmp_path, **OFF))) is None
+
+
+def test_gate_reads_admission_over_the_committed_declaration(faked_admission):
+    faked_admission["records"] = _person_steps(1)
+    got = auto_start_switch.gate()
+    assert got == (True, admission.line(admission.count(_person_steps(1)), 3))
+    assert faked_admission["reads"] == 1
 
 
 def test_gate_is_none_over_an_unreadable_file(tmp_path, monkeypatch, capsys):
@@ -321,8 +359,9 @@ def test_clean_shadow_runs_leave_the_switch_off(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(operator_do, "grants",
                         lambda repos: {r: {"actions_variables": "write"} for r in repos})
-    copy = tmp_path / "auto-start.json"
-    shutil.copyfile(DECLARATION, copy)
+    # An off declaration, the state the arm would have to turn on: the
+    # committed file is live since DRE-10077, so the test writes the off one.
+    copy = _write(tmp_path, **OFF)
     before = copy.read_bytes()
     assert json.loads(before)["live"] is False
 
@@ -357,10 +396,16 @@ def _show(*argv):
                            "show", *argv], capture_output=True, text=True, timeout=60)
 
 
-def test_show_over_the_committed_file_prints_off():
+def test_show_over_the_committed_file_prints_live_since_the_ceos_go():
     done = _show()
     assert done.returncode == 0, done.stderr
-    assert done.stdout == "auto-start-switch: off — arms never\n"
+    assert done.stdout == (
+        f"auto-start-switch: live since {GO_DECIDED} (the CEO) — arms never\n")
+
+
+def test_show_line_while_off(tmp_path):
+    switch = auto_start_switch.load(str(_write(tmp_path, **OFF)))
+    assert auto_start_switch.show_line(switch) == "auto-start-switch: off — arms never"
 
 
 def test_show_line_once_live(tmp_path):
