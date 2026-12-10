@@ -162,3 +162,44 @@ the models are asked and nothing is written. Every line it prints opens
 `bug-triage: <card> · <outcome> · <level>`. It exits non-zero only when the
 board could not be read. The pass files no card, and nothing that files a bug
 imports it.
+
+## P0 and P1 skip the limits, and the Bugs and defects initiative (DRE-10067)
+
+Two readers are added here. Neither changes what the pipeline does yet: the
+automatic epic start, the epic cap and the sweep act on them in the sibling
+cards that follow DRE-10067.
+
+**P0 and P1 skip the limits.** `config/bug-levels.json` names them, as data,
+in `skip_limits`. `bug_level.SKIP_LIMITS` is that list, `bug_level.skips(level)`
+says whether a level is in it (None is not), and
+`bug_level.skips_limits(card, viewer)` says whether a Bug card's *confirmed*
+level is. It reads the level through `confirmed_level`, so every doubt in the
+list above reads as no level here too: a `bug-level:P0` label with no matching
+receipt, or a card read with no comment window, never skips.
+
+**Every project has a standing Bugs and defects initiative.** The CEO accepted
+the bug priority decision on 2026-11-14 (the ADR above, recorded on DRE-9945):
+every project has a standing Bugs and defects initiative whose mandate does not
+expire. That accepted decision is the mandate. It is recorded once, in
+`config/bug-initiative.json` — one epic in motion, twelve cards an epic, no
+kept acts, `ends` `standing` — and read by `scripts/bug_initiative.py`. No
+Linear initiative is made and no signed `mandate` comment is asked of him,
+because one per project would re-ask a decision he has already made. A file
+missing a key, with a dated `ends`, with `cards_per_epic` outside 1 to 12,
+with `epics` not a positive whole number, or naming a kept act outside
+`operator_rules.KEPT_ACTS` raises; nothing defaults.
+
+- The projects are the keys of `config/repo-map.json`, in file order
+  (`bug_initiative.projects()`), and a project's initiative is named
+  `<project> · Bugs and defects` (`bug_initiative.name`).
+- A card's project is its one `repo:` label whose slug, lowercased, is a key of
+  the repo map (`bug_initiative.project_of`). No such label, or two naming
+  different projects, is no project.
+- `bug_initiative.initiative_of(card)` is the initiative a Bug card with a
+  project sits under, in `epic_initiative.Initiative`'s shape, and None for any
+  other card. `bug_initiative.mandate_of(project)` is that initiative's
+  standing `mandate.Mandate`, and `bug_initiative.mandates()` holds one per
+  project.
+
+`python3 scripts/bug_initiative.py show` prints one `bug-initiative:` line per
+project. The module sends Linear nothing and writes nothing.

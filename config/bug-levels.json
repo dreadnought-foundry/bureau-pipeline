@@ -46,6 +46,10 @@
     "P1",
     "P2"
   ],
+  "skip_limits": [
+    "P0",
+    "P1"
+  ],
   "groomer_batches": [
     "P3",
     "P4",
