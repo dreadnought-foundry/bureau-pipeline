@@ -106,8 +106,10 @@ class TheRealWriteLayer(unittest.TestCase):
             set(rlw.todo_seams()),
             # `_held_state_move` (Stage 2 #9): a held card's move, whose
             # building-card reroute writes Todo through `guarded_state_write`.
+            # `reopen_canceled` (DRE-10087): the one write out of Canceled,
+            # handed its lane by name, so it holds the refusal itself.
             {"guarded_state_write", "cmd_state", "cmd_advance", "_create_card",
-             "create_card", "_held_state_move"},
+             "create_card", "_held_state_move", "reopen_canceled"},
         )
 
 
