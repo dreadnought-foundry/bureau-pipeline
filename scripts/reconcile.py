@@ -253,9 +253,6 @@ import auto_start  # noqa: E402
 # DRE-10075: the automatic start's switch; live, the admission limit also
 # governs the cap's answers and the start from the line.
 import auto_start_switch  # noqa: E402
-# DRE-10068: a Bug epic is decided under its project's standing Bugs and
-# defects initiative, and a confirmed P0 or P1 skips the limits.
-import bug_initiative  # noqa: E402
 import epic_initiative  # noqa: E402
 import mandate  # noqa: E402
 # DRE-5152: the lane the activate route is asked for in, when the sweep
@@ -11530,6 +11527,7 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
     carries no epic labels, so a Bugs and defects initiative counts only the
     starts of this pass as its own epics in motion."""
     import green_light_reply  # noqa: PLC0415 — the CEO's declared Linear ids
+    import bug_initiative  # noqa: PLC0415 — the standing Bugs and defects initiative (DRE-10068)
 
     ids = [c["identifier"] for c in green]
     # Linear's copy of the whole threads, read ON PURPOSE (DRE-9975 lists it

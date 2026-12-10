@@ -57,11 +57,22 @@ on the result's `History cut short:` line, from the PT time they are read from.
     `auto_start.comment_records(nodes, me)`, `me` the run's one
     `linear_ops.viewer_id()`, keeping those created at or before T;
   * the initiative: the epic's project as it stands today (`epic_initiative`);
+    a Bug card in one project (`bug_initiative.initiative_of`, its labels
+    today) sits instead under its project's standing Bugs and defects
+    initiative, as the sweep's shadow decides it (DRE-10068);
   * the mandate: the initiative's live signed mandate (`mandate.live`, on T's
     day) when one exists, else the committed draft in
     `config/auto-start-replay.json`, named as a draft. A comment `mandate.parse`
     reads that `mandate.live` does not take is named beside the draft, with
-    its time and reason;
+    its time and reason. A bug's standing initiative takes its mandate from
+    `config/bug-initiative.json` as committed today
+    (`bug_initiative.mandate_of`), merged into that approval's split, and is
+    named on no `Mandates used:` entry;
+  * a bug's level: `bug_level.confirmed_level` over its `bug-level:` label
+    as it stands today and its thread's comments created at or before T, so
+    a level confirmed after the approval is not credited to it. A confirmed
+    P0 or P1 is decided by conditions 1, 2 and 4 alone
+    (`auto_start.BUG_SKIP`), as the sweep decides it;
   * the kept acts, the cards counted and their repos: the epic and its
     children as they stand today (`door_reads.children(..., scope="fleet")`);
   * the admission count: `admission.count(records, at=T)` over the window's
@@ -170,6 +181,8 @@ if _HERE not in sys.path:
 
 import admission  # noqa: E402 — the window's cards and the count at T (DRE-9948)
 import auto_start  # noqa: E402 — the one decision (DRE-9950)
+import bug_initiative  # noqa: E402 — a bug's standing initiative (DRE-10068)
+import bug_level  # noqa: E402 — a bug's confirmed level (DRE-10068)
 import door_reads  # noqa: E402 — Linear's copies, read on purpose
 import epic_cap  # noqa: E402 — the fleet rule and the split (DRE-9949)
 import epic_initiative  # noqa: E402 — each epic's initiative (DRE-9947)
@@ -317,6 +330,15 @@ def _at(value) -> datetime | None:
         return None
     return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).astimezone(
         timezone.utc)
+
+
+def _thread_at(card: dict, at: datetime) -> dict:
+    """`card` with only the comments created at or before `at` — the thread
+    `bug_level.confirmed_level` reads a level off as of T (DRE-10068)."""
+    comments = card.get("comments") or {}
+    return {**card, "comments": {**comments, "nodes": [
+        n for n in comments.get("nodes") or ()
+        if (_at(n.get("createdAt")) or _EPOCH) <= at]}}
 
 
 def _pt(moment: datetime | None) -> str:
@@ -766,14 +788,25 @@ def run(out: str, *, config_path: str | None = None) -> int:
             if entry and entry not in entries.setdefault(name, []):
                 entries[name].append(entry)
         by_initiative, left_out = fleet_at(at, epics, kids, pages, cuts, initiatives, ident)
-        split = epic_cap.split(epic_slots, in_use, by_initiative)
+        card = cards.get(ident) or {}
         initiative = initiatives.get(ident) or epic_initiative.NoInitiative("not read")
         if isinstance(initiative, epic_initiative.Initiative):
             the_mandate = in_use.get(initiative.name) or none.get(initiative.name) \
                 or mandate.NoMandate(mandate.NO_COMMENT)
         else:
             the_mandate = mandate.NoMandate("no initiative")
-        card = cards.get(ident) or {}
+        # A Bug card in one project is decided as the sweep's shadow decides
+        # it (DRE-10068): under its project's standing Bugs and defects
+        # initiative and mandate, merged into the split, with its level as
+        # confirmed at T — so a P0 or P1 replays the skip the live rule makes.
+        level, split_mandates = None, in_use
+        bug = bug_initiative.initiative_of(card)
+        if bug is not None:
+            initiative = bug
+            the_mandate = bug_initiative.mandate_of(bug_initiative.project_of(card))
+            split_mandates = {bug.name: the_mandate, **in_use}
+            level = bug_level.confirmed_level(_thread_at(card, at), me)
+        split = epic_cap.split(epic_slots, split_mandates, by_initiative)
         count = admission.count(records, at=at)
         inputs = auto_start.Inputs(
             identifier=ident, title=card.get("title") or "",
@@ -783,7 +816,8 @@ def run(out: str, *, config_path: str | None = None) -> int:
             children=children[ident],
             comments=[r for r in threads[ident]
                       if (_at(r.get("created_at")) or _EPOCH) <= at],
-            initiative=initiative, mandate=the_mandate, split=split, count=count, cap=caps[0])
+            initiative=initiative, mandate=the_mandate, split=split, count=count, cap=caps[0],
+            bug_level=level)
         decisions = [auto_start.decide(dataclasses.replace(inputs, cap=cap) if k else inputs)
                      for k, cap in enumerate(caps)]
         room = [admission.room(count, cap)[0] for cap in caps]
