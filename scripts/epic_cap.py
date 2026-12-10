@@ -39,7 +39,10 @@ Four things live here and nowhere else:
     record (DRE-6618, `reconcile.ask_cap_for_released_epic`). Rule 5 is the
     admission limit's (DRE-10075): it is asked only while the automatic
     start's switch is live (`auto_start_switch.gate`), and queues an approval
-    the limit has no room for.
+    the limit has no room for. Rule 0 is a confirmed P0 or P1 bug's
+    (DRE-10068): asked first, only when the caller names who this run is
+    (`viewer`), it starts a Bug epic whose level `bug_level` confirms at a
+    level that skips the limits, with the cap and the admission limit full.
   * **the split by initiative** (DRE-9949) — `split(cap, mandates,
     in_motion_by_initiative)` and `room_for(initiative_name, split)`, pure
     functions over the live mandates `scripts/mandate.py` reads. Only a dated
@@ -89,6 +92,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import bug_level  # noqa: E402 — a bug's confirmed level, for rule 0 (DRE-10068)
 import bureau_read  # noqa: E402 — the read door (DRE-9557)
 import door_reads  # noqa: E402 — the asked epic, its children and its lane moves (DRE-9557)
 import lane_contract  # noqa: E402 — the queue's names (DRE-6749)
@@ -535,10 +539,21 @@ def _others_in_motion(fleet: dict, identifier: str) -> list:
 
 
 def _rule(fleet: dict, identifier: str, epic: dict, *,
-          admission: tuple[bool, str] | None = None) -> tuple[str, int, str]:
+          admission: tuple[bool, str] | None = None,
+          viewer: str | None = None) -> tuple[str, int, str]:
     """(answer, rule number, the line saying why). `admission` is
     `auto_start_switch.gate()`'s answer: None while the switch is off, and
-    then rule 5 is never asked."""
+    then rule 5 is never asked. `viewer` is who this run is
+    (`linear_ops.viewer_id()`): None, and rule 0 is never asked."""
+    # A confirmed P0 or P1 bug skips the cap and the admission limit
+    # (DRE-10068). The CEO's approval is his own act, so no kept-act test is
+    # made here: a kept-act card under the epic still waits for him.
+    if viewer is not None and bug_level.skips_limits(epic, viewer):
+        level = bug_level.confirmed_level(epic, viewer)
+        return "start", 0, (
+            f"{identifier} is a bug at a confirmed {level}, which skips the cap "
+            "and the admission limit"
+        )
     cap = fleet["cap"]
     if activated_before(epic):
         return "start", 1, (
@@ -576,9 +591,14 @@ def _rule(fleet: dict, identifier: str, epic: dict, *,
 
 
 def decision(fleet: dict, identifier: str, epic: dict, *,
-             admission: tuple[bool, str] | None = None) -> str:
+             admission: tuple[bool, str] | None = None,
+             viewer: str | None = None) -> str:
     """`start` or `queue`, printing on stderr which rule answered.
 
+    0. start — `viewer` is given and the epic is a Bug card whose confirmed
+       level skips the limits (`bug_level.skips_limits`, P0 or P1,
+       DRE-10068). Asked first, so before rule 1 and before rule 5. With
+       `viewer` None it is never asked, and rules 1 to 5 answer as before.
     1. start — the epic has already run (`activated_before`): an epic in motion
        is never frozen by its own amendment.
     2. queue — the epics in motion OTHER than this one are at or above the cap.
@@ -597,13 +617,15 @@ def decision(fleet: dict, identifier: str, epic: dict, *,
     Two approvals in the same minute at cap − 1 may both queue (healed by the
     sweep's next pass) or both start (healed when the next epic closes). Both
     windows are the sweep's cadence, and both are accepted."""
-    answer, number, why = _rule(fleet, identifier, epic, admission=admission)
+    answer, number, why = _rule(fleet, identifier, epic, admission=admission,
+                                viewer=viewer)
     print(f"epic-cap: {answer} — rule {number}: {why}", file=sys.stderr)
     return answer
 
 
 def receipt_for(fleet: dict, identifier: str, epic: dict, *,
-                admission: tuple[bool, str] | None = None) -> str:
+                admission: tuple[bool, str] | None = None,
+                viewer: str | None = None) -> str:
     """The queued receipt for `identifier`, its place computed with it in the
     line. Rule 3 names the epic ahead that takes the free slot.
 
@@ -614,7 +636,7 @@ def receipt_for(fleet: dict, identifier: str, epic: dict, *,
     an epic in motion finishes, or on the sweep's next pass — would promise
     a start that cannot happen (DRE-10075). Its place in line still says how
     many wait ahead."""
-    _, number, _ = _rule(fleet, identifier, epic, admission=admission)
+    _, number, _ = _rule(fleet, identifier, epic, admission=admission, viewer=viewer)
     line = _line_with(fleet, identifier, epic)
     k, n = place(identifier, line)
     if admission is not None and not admission[0]:
@@ -778,6 +800,18 @@ def auto_started_receipt(reason: str, in_motion: int, cap: int) -> str:
     )
 
 
+def bug_started_receipt(reason: str, in_motion: int, cap: int) -> str:
+    """`▶️ epic-started:` — the sweep's live start began a confirmed P0 or P1
+    bug epic with no press, past the limits (DRE-10068). Posted under
+    `STARTED_ACT`, as `auto_started_receipt` is; `in_motion` counts this one
+    and may be above `cap`, which a bug is allowed to pass."""
+    return (
+        f"▶️ {STARTED_TAG}: a confirmed P0 or P1 bug skips the limits, so the "
+        f"sweep started this epic with no press — {reason}. {in_motion} of "
+        f"{cap} epics are now in motion, this one included."
+    )
+
+
 def released_started_receipt(fleet: dict, identifier: str, waited_on) -> str:
     """`▶️ epic-started:` — the sweep asked the cap for an approved epic the
     epics it `waited_on` released, and the cap had room (DRE-6618). The count
@@ -910,7 +944,9 @@ def labeled_elsewhere() -> list:
 def read_epic(identifier: str) -> dict:
     """The asked epic — its identifier, title, priority, `createdAt` and lane,
     its lane moves OLDEST first, which its approval time is read off, and its
-    children's lanes, which answer `activated_before`.
+    children's lanes, which answer `activated_before`. Its `labels` and its
+    newest `linear_ops.COMMENT_WINDOW` comments come too, the shape
+    `bug_level.confirmed_level` reads for rule 0 (DRE-10068).
 
     Three reads through `door_reads` (DRE-9557), each falling back to Linear
     only through its `door_reads.linear_*` copy, named by its `read-fallback:`
@@ -928,7 +964,8 @@ def read_epic(identifier: str) -> dict:
     far back. A `linear-hold` is raised (`bureau_read.ReadUnknown`), and Linear
     is not asked; an epic neither the door nor Linear answers raises
     `LinearError`."""
-    found = door_reads.cards([identifier], max_age=EPIC_MAX_AGE, comments=1)
+    found = door_reads.cards([identifier], max_age=EPIC_MAX_AGE,
+                             comments=linear_ops.COMMENT_WINDOW)
     if not found:
         raise linear_ops.LinearError(f"Linear returned no issue for {identifier}")
     epic = found[0]
@@ -949,6 +986,8 @@ def read_epic(identifier: str) -> dict:
         "history": {"nodes": [{"createdAt": m.get("createdAt"), "toState": m.get("toState")}
                               for m in reversed(history)]},
         "children": {"nodes": [{"state": child.get("state")} for child in children]},
+        "labels": epic.get("labels"),
+        "comments": epic.get("comments"),
     }
 
 
@@ -1033,26 +1072,43 @@ def _cmd_decide(args) -> int:
             print(f"epic-cap: the unread receipt could not be written to "
                   f"{args.receipt_file}: {w}", file=sys.stderr)
         return 3
-    # The admission limit (DRE-10075), read only while the automatic start's
-    # switch is live — `gate` answers None, with no read, while it is off.
-    # Imported here: `admission` imports this module.
-    import auto_start_switch  # noqa: PLC0415
-
-    try:
-        gate = auto_start_switch.gate()
-    except Exception as e:  # noqa: BLE001 — an unread count is an unread approval
-        why = " ".join(str(e).split()) or type(e).__name__
-        print(f"epic-cap: the admission count could not be read: {why}", file=sys.stderr)
+    # Who this run is, read only for a Bug card: rule 0 reads a confirmed
+    # level in the pipeline's own voice (DRE-10068). A read that fails is
+    # said and reads as None — no bug level counts, and rules 1 to 5 answer.
+    viewer = None
+    if bug_level.is_bug(epic):
         try:
-            _write(args.receipt_file, admission_unread_receipt(why))
-        except OSError as w:
-            print(f"epic-cap: the unread receipt could not be written to "
-                  f"{args.receipt_file}: {w}", file=sys.stderr)
-        return 3
-    answer = decision(fleet, identifier, epic, admission=gate)
+            viewer = linear_ops.viewer_id()
+        except Exception as e:  # noqa: BLE001 — every doubt reads as no level
+            why = " ".join(str(e).split()) or type(e).__name__
+            print(f"epic-cap: who this run is could not be read — {why}; no bug "
+                  "level counts", file=sys.stderr)
+    gate = None
+    # A confirmed P0 or P1 makes no admission read: rule 0 starts it, so a
+    # count that cannot be read never holds one.
+    if not bug_level.skips_limits(epic, viewer):
+        # The admission limit (DRE-10075), read only while the automatic
+        # start's switch is live — `gate` answers None, with no read, while it
+        # is off. Imported here: `admission` imports this module.
+        import auto_start_switch  # noqa: PLC0415
+
+        try:
+            gate = auto_start_switch.gate()
+        except Exception as e:  # noqa: BLE001 — an unread count is an unread approval
+            why = " ".join(str(e).split()) or type(e).__name__
+            print(f"epic-cap: the admission count could not be read: {why}",
+                  file=sys.stderr)
+            try:
+                _write(args.receipt_file, admission_unread_receipt(why))
+            except OSError as w:
+                print(f"epic-cap: the unread receipt could not be written to "
+                      f"{args.receipt_file}: {w}", file=sys.stderr)
+            return 3
+    answer = decision(fleet, identifier, epic, admission=gate, viewer=viewer)
     print(answer)
     if answer == "queue":
-        _write(args.receipt_file, receipt_for(fleet, identifier, epic, admission=gate))
+        _write(args.receipt_file, receipt_for(fleet, identifier, epic, admission=gate,
+                                              viewer=viewer))
     return 0
 
 
