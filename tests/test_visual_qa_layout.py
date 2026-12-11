@@ -162,7 +162,8 @@ class SkipTest(unittest.TestCase):
     def test_a_dotdot_segment_skips_naming_the_key(self):
         reason = self._skip(_with(renders_dir="web/../../etc"))
         self.assertIn("renders_dir", reason)
-        self.assertNotIn("..", reason.replace("...", ""))
+        self.assertNotIn("../", reason)
+        self.assertNotIn("etc", reason)
 
     def test_an_absolute_path_skips_naming_the_key(self):
         reason = self._skip(_with(web_dir="/etc"))

@@ -1127,8 +1127,14 @@ jobs:
 
       # ── Visual-QA stage (DRE-1481, layer 3b of DRE-1477) ──────────────────
       # When the PR's card has a **Design:** ref AND the PR changed UI, render
-      # the affected screen(s) with the console harness (DRE-1480) and hand the
-      # critic both the design PNG and the fresh screenshot to compare. This
+      # the affected screen(s) with the product repo's screenshot harness
+      # (DRE-1480) and hand the critic both the design PNG and the fresh
+      # screenshot to compare. Where the web app, the designs, the screen map
+      # and the renders live is the repo's own declaration,
+      # .github/bureau/visual-qa.json, read by visual_qa_layout.py — the
+      # console's layout when there is none (DRE-10128,
+      # docs/visual-qa-layout.md). The declaration is the product repo's, so
+      # its values reach every shell line below through `env:` only. This
       # GATES merges, so every branch here is conservative:
       #   • no **Design:** ref / non-UI change  → SKIP (never block)
       #   • harness or render failure           → NON-FATAL note (never block)
@@ -1166,13 +1172,34 @@ jobs:
           # Changed files vs the PR base, repo-root-relative — read once for
           # the job (fix #21); the repair context below takes the same list.
           python3 "$PIPELINE_DIR"/scripts/read_once.py once "diff-names-$PR" -- gh pr diff "$PR" --name-only > /tmp/vqa/changed.txt 2>/dev/null || : > /tmp/vqa/changed.txt
-          # The screen map is the harness's own contract (single source of truth).
-          MJS=console/web/scripts/visual-qa/screens.mjs
-          python3 "$PIPELINE_DIR"/scripts/visual_qa_plan.py \
-            --card-text-file /tmp/vqa/card.txt \
-            --pr-body-file /tmp/vqa/pr-body.txt \
-            --changed-file /tmp/vqa/changed.txt \
-            --screens-mjs "$MJS" > /tmp/vqa/plan.json 2>/dev/null
+          # The repo's layout (DRE-10128): its own declaration, checked, or the
+          # console's. A refused declaration answers `skip=<reason>`, and that
+          # reason becomes the plan's — run:false, never a block.
+          python3 "$PIPELINE_DIR"/scripts/visual_qa_layout.py --root . > /tmp/vqa/layout.txt 2>/dev/null
+          layout() { sed -n "s/^$1=//p" /tmp/vqa/layout.txt | head -n 1; }
+          LAYOUT_SKIP=$(layout skip)
+          WEB_DIR=$(layout web_dir)
+          UI_PREFIX=$(layout ui_prefix)
+          SCREENS_DIR=$(layout screens_dir)
+          SCREEN_MAP=$(layout screen_map)
+          RENDERS_DIR=$(layout renders_dir)
+          if [ -n "$LAYOUT_SKIP" ]; then
+            LAYOUT_SKIP="$LAYOUT_SKIP" python3 -c "import json,os;print(json.dumps({'run': False, 'reason': os.environ['LAYOUT_SKIP'], 'screens': [], 'designs': []}))" > /tmp/vqa/plan.json
+          elif [ -z "$WEB_DIR" ] || [ -z "$UI_PREFIX" ] || [ -z "$SCREENS_DIR" ] || [ -z "$SCREEN_MAP" ] || [ -z "$RENDERS_DIR" ]; then
+            echo '{"run": false, "reason": "visual-QA layout unavailable — stage skipped (degrade, no block)", "screens": [], "designs": []}' > /tmp/vqa/plan.json
+          else
+            # Only the five declared keys reach the step outputs, one line
+            # each; the script refuses any value outside a plain relative path.
+            grep -E '^(web_dir|ui_prefix|screens_dir|screen_map|renders_dir)=' /tmp/vqa/layout.txt >> "$GITHUB_OUTPUT"
+            # The screen map is the harness's own contract (single source of truth).
+            python3 "$PIPELINE_DIR"/scripts/visual_qa_plan.py \
+              --card-text-file /tmp/vqa/card.txt \
+              --pr-body-file /tmp/vqa/pr-body.txt \
+              --changed-file /tmp/vqa/changed.txt \
+              --screens-mjs "$SCREEN_MAP" \
+              --ui-prefix "$UI_PREFIX" \
+              --screens-dir "$SCREENS_DIR" > /tmp/vqa/plan.json 2>/dev/null
+          fi
           # Any failure above → emit a safe skip plan so the gate degrades, never blocks.
           if [ ! -s /tmp/vqa/plan.json ] || ! python3 -c "import json;json.load(open('/tmp/vqa/plan.json'))" 2>/dev/null; then
             echo '{"run": false, "reason": "visual-QA planner unavailable — stage skipped (degrade, no block)"}' > /tmp/vqa/plan.json
@@ -1182,8 +1209,9 @@ jobs:
           echo "plan: $(cat /tmp/vqa/plan.json)"
 
       # THE CONSUMER'S NODE, BEFORE ITS npm (DRE-3248). The render below runs
-      # the consumer's own screenshot harness in its `console/web`, and that
-      # project declares which node it needs. There used to be no setup-node
+      # the consumer's own screenshot harness in its web project — `web_dir`
+      # from "Plan visual QA", `console/web` unless the repo declares another
+      # (DRE-10128) — and that project declares which node it needs. There used to be no setup-node
       # in front of it at all, so it ran on whatever the hosted runner
       # shipped: when the runner default fell to v22 under a project
       # requiring `>=24 <25`, `npm ci` died at EBADENGINE before a single
@@ -1211,9 +1239,12 @@ jobs:
           # action is resolved under $GITHUB_WORKSPACE. Probing the copy
           # outside the tree would answer for a file the runner never reads.
           NODE_ACTION: .bureau-pipeline/.github/actions/setup-node-cached/action.yml
+          # The declared web project (DRE-10128) — through env, never
+          # interpolated into the shell line.
+          WEB_DIR: ${{ steps.vqplan.outputs.web_dir }}
         run: |
           set +e
-          python3 "$PIPELINE_DIR"/scripts/consumer_node.py console/web \
+          python3 "$PIPELINE_DIR"/scripts/consumer_node.py "$WEB_DIR" \
             > /tmp/vqa/node.txt 2> /tmp/vqa/node.err
           RC=$?
           cat /tmp/vqa/node.txt
@@ -1241,10 +1272,12 @@ jobs:
         continue-on-error: true
         # DRE-2550's shared node plumbing, from the pinned pipeline checkout.
         # It also does the `npm ci` — keyed on the lockfile AND the node
-        # identity, and skipped outright on a cache hit.
+        # identity, and skipped outright on a cache hit. The declared web
+        # project goes in as an input, and the action carries it into its own
+        # shell through `env:` (DRE-10128).
         uses: ./.bureau-pipeline/.github/actions/setup-node-cached
         with:
-          working-directory: console/web
+          working-directory: ${{ steps.vqplan.outputs.web_dir }}
           node-version: ${{ steps.vqnode.outputs.node-version }}
           node-version-file: ${{ steps.vqnode.outputs.node-version-file }}
 
@@ -1262,6 +1295,9 @@ jobs:
           NODE_SETUP: ${{ steps.vqsetup.outcome }}
           NODE_DECLARED: ${{ steps.vqnode.outputs.version }}
           NODE_SOURCE: ${{ steps.vqnode.outputs.source }}
+          # The declared layout (DRE-10128), from the product repo's own file.
+          WEB_DIR: ${{ steps.vqplan.outputs.web_dir }}
+          RENDERS_DIR: ${{ steps.vqplan.outputs.renders_dir }}
         run: |
           set +e
           SCREENS=$(python3 -c "import json;print(','.join(json.load(open('/tmp/vqa/plan.json')).get('screens',[])))")
@@ -1277,12 +1313,12 @@ jobs:
           # later re-expands.
           if [ "$NODE_READY" != "true" ]; then
             STATUS=degraded
-            NOTE="the consumer's node version could not be read from console/web (see logs)"
+            NOTE="the consumer's node version could not be read from its web project (see logs)"
           elif [ "$NODE_SETUP" != "success" ]; then
             STATUS=degraded
             NOTE="the consumer's node could not be set up, so nothing was rendered (see logs)"
           elif [ -n "$SCREENS" ]; then
-            ( cd console/web \
+            ( cd "$WEB_DIR" \
               && npx playwright install --with-deps chromium \
               && npm run shots -- "$SCREENS" ) > /tmp/vqa/shots.log 2>&1
             RC=$?
@@ -1290,7 +1326,7 @@ jobs:
               # Confirm each expected render actually exists and is non-empty.
               MISSING=""
               for k in $(echo "$SCREENS" | tr ',' ' '); do
-                f="console/design/images/_renders/$k.png"
+                f="$RENDERS_DIR/$k.png"
                 if [ ! -s "$f" ]; then MISSING="$MISSING $k"; fi
               done
               if [ -z "$MISSING" ]; then
@@ -1311,25 +1347,33 @@ jobs:
         id: visual
         if: always() && !cancelled() && steps.decide.outputs.review == 'true'
         continue-on-error: true
+        env:
+          # Through env, never interpolated into the shell line: the note
+          # carries screen keys out of the consumer's screen map, and the two
+          # dirs are the consumer's declaration (DRE-10128). Empty dirs (no
+          # plan ran) fall back to the console's in the script.
+          STATUS: ${{ steps.vqshots.outputs.status }}
+          NOTE: ${{ steps.vqshots.outputs.note }}
+          VQ_RUN: ${{ steps.vqplan.outputs.run }}
+          SCREENS_DIR: ${{ steps.vqplan.outputs.screens_dir }}
+          RENDERS_DIR: ${{ steps.vqplan.outputs.renders_dir }}
         run: |
           set +e
           [ -s /tmp/vqa/plan.json ] || echo '{"run": false, "reason": "no plan"}' > /tmp/vqa/plan.json
-          STATUS="${{ steps.vqshots.outputs.status }}"
           [ -n "$STATUS" ] || STATUS=degraded
-          NOTE="${{ steps.vqshots.outputs.note }}"
-          # Map each screen key to its render path for the context block.
-          RENDERED=$(python3 -c "import json;print(' '.join(f'{k}=console/design/images/_renders/{k}.png' for k in json.load(open('/tmp/vqa/plan.json')).get('screens',[])))")
+          # Each screen's render is <renders_dir>/<key>.png, named by the script.
           python3 "$PIPELINE_DIR"/scripts/visual_qa_context.py \
             --plan-file /tmp/vqa/plan.json \
             --render-status "$STATUS" \
             --render-note "$NOTE" \
-            --rendered $RENDERED > /tmp/vqa/context.txt 2>/dev/null
+            --screens-dir "$SCREENS_DIR" \
+            --renders-dir "$RENDERS_DIR" > /tmp/vqa/context.txt 2>/dev/null
           # Guaranteed fallback: if context generation failed, emit a no-block
           # note. It is still not allowed to read green (DRE-3248) — a PR whose
           # planner said RUN and whose harness did not deliver gets the same
           # "did not run" line the context block would have carried.
           if [ ! -s /tmp/vqa/context.txt ]; then
-            if [ "${{ steps.vqplan.outputs.run }}" = "True" ] && [ "$STATUS" != "ok" ]; then
+            if [ "$VQ_RUN" = "True" ] && [ "$STATUS" != "ok" ]; then
               printf '%s\n' \
                 "VISUAL QA — THE COMPARISON DID NOT HAPPEN, and its context could not be built." \
                 "Your verdict Summary MUST carry this line, verbatim, on its own line:" \
@@ -1888,8 +1932,8 @@ jobs:
                compare the diff against it — flag as findings any missing or
                incorrect components, wrong structure/layout, wrong copy, or
                obviously wrong layout intent. These design files are
-               normal-sized exported screen PNGs (under
-               console/design/images/screens/...), safe to Read directly. If
+               normal-sized exported screen PNGs, at the paths the card's
+               `**Design:**` line names, safe to Read directly. If
                the card has NO `**Design:**` ref, skip this comparison — its
                absence is NOT a finding.
 
@@ -2293,8 +2337,8 @@ jobs:
                compare the diff against it — flag as findings any missing or
                incorrect components, wrong structure/layout, wrong copy, or
                obviously wrong layout intent. These design files are
-               normal-sized exported screen PNGs (under
-               console/design/images/screens/...), safe to Read directly. If
+               normal-sized exported screen PNGs, at the paths the card's
+               `**Design:**` line names, safe to Read directly. If
                the card has NO `**Design:**` ref, skip this comparison — its
                absence is NOT a finding.
 
