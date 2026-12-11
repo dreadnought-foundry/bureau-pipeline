@@ -287,6 +287,56 @@ def _no_live_sign_in(monkeypatch) -> None:
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
 
 
+_SWITCH_OFF: list[str] = []
+
+
+def _auto_start_switch_off(monkeypatch, tmp_path_factory) -> None:
+    """The automatic epic start's switch reads off unless a test asks for it
+    (DRE-10077). `config/auto-start.json` is live since the CEO's go, and the
+    sweep's start (`reconcile.start_queued_epics`, `start_auto_epics`, the
+    shadow's place in the owner's pass) and the approval gate
+    (`epic_cap.py decide`) read it through `auto_start_switch.SWITCH_PATH`.
+    Live, `gate` reads the admission count straight from Linear, which CI's
+    key refuses. The suites written while it shipped off are about something
+    else, so for them it is an off copy of the committed file, at no request.
+    The reader is loaded here whether or not a suite has imported it yet, so
+    a suite that imports `epic_cap` or `reconcile` inside a test body reads
+    the off copy too; it imports nothing but the standard library.
+    `tests/test_auto_start_switch.py` puts the committed file back;
+    `tests/test_epic_cap_admission.py` points it at a file of its own.
+
+    The one case it leaves alone is a reader that is not there, and that
+    guard is not dead code: `tests/test_no_live_linear_key.py` and
+    `tests/test_conftest_no_live_aws.py` copy this file into a temporary
+    directory with no `scripts/` beside it and run a child pytest there to
+    prove the isolation holds. A copy that failed on the missing reader would
+    error every probe at setup and turn both suites red."""
+    switch = sys.modules.get("auto_start_switch")
+    if switch is None:
+        import importlib.util  # noqa: PLC0415
+
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "scripts", "auto_start_switch.py")
+        if not os.path.exists(path):
+            return  # a copy of this file run outside the repo (the isolation probes)
+        spec = importlib.util.spec_from_file_location("auto_start_switch", path)
+        switch = importlib.util.module_from_spec(spec)
+        sys.modules["auto_start_switch"] = switch
+        spec.loader.exec_module(switch)
+    real = switch.SWITCH_PATH
+    if not _SWITCH_OFF:
+        import json  # noqa: PLC0415
+
+        with open(real, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc.update(live=False, decided=None, decided_by=None, why=None)
+        path = tmp_path_factory.mktemp("auto-start-off") / "auto-start.json"
+        path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        _SWITCH_OFF.append(str(path))
+    monkeypatch.setattr(switch, "SWITCH_PATH", _SWITCH_OFF[0])
+
+
 @pytest.fixture(autouse=True)
 def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_live_linear_key(monkeypatch)
@@ -302,6 +352,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)
     _no_archived_claims(monkeypatch)
+    _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _reset_sweep_board()
     _reset_linear_budget()
     _reset_workflow_states()

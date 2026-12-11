@@ -322,16 +322,29 @@ def test_a_queued_epic_is_not_decided_by_the_live_start(capsys):
     assert _summary(lines).startswith("auto-start: live — 1 decided, ")
 
 
-def test_with_no_epic_to_decide_the_fleet_is_still_read_for_the_summary(capsys):
+def test_with_no_epic_to_decide_the_fleet_is_not_read(capsys):
+    """DRE-10077: nobody waiting means the fleet is not counted — the queue's
+    own rule (DRE-5152). Read for the summary alone it cost one Linear
+    request on every owner pass and put the real-board sweep over its
+    ceiling, so the summary says nobody is waiting instead."""
     linear = LiveLinear([Epic("DRE-101", queued=True)], moving=_moving(4))
     lines = _tagged(_live(linear, capsys))
     assert lines == [
         _admission_line(),
-        f"auto-start: live — 0 decided, 0 started, 0 queued, 0 left for the CEO; "
-        f"4 of {CAP} in motion",
+        "auto-start: live — nobody waiting in Green Light",
         f"auto-start: live read made {linear.requests - BEFORE} Linear request(s)",
     ]
-    assert "fleet" in linear.asked
+    assert "fleet" not in linear.asked
+    assert linear.advanced == [] and linear.comments == []
+
+
+def test_with_an_epic_to_decide_the_fleet_is_read_once(capsys):
+    """Handed to the decisions, so it is read once."""
+    linear = LiveLinear([Epic("DRE-105")], moving=_moving(4))
+    lines = _tagged(_live(linear, capsys))
+    # one `epic_cap.fleet_state`: its in-motion read and its line read
+    assert linear.asked.count("fleet") == 2
+    assert _summary(lines).endswith(f"; 5 of {CAP} in motion")
 
 
 # --------------------------------------------------------------------------- #
@@ -517,5 +530,6 @@ def test_proof_reach_names_the_live_lines():
                  "auto-start: DRE-N did not move to In Progress — stopped this pass",
                  "auto-start: live — <n> decided, <s> started, <q> queued, "
                  "<c> left for the CEO; <m> of <cap> in motion",
+                 "auto-start: live — nobody waiting in Green Light",
                  "auto-start: live read made <n> Linear request(s)"):
         assert text in row["when"], text
