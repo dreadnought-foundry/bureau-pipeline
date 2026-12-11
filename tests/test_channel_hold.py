@@ -267,6 +267,8 @@ class FakeGitHub:
         m = re.fullmatch(r"actions/workflows/([\w.-]+)/runs", rest)
         if m:
             return self._runs(m.group(1), q)
+        if rest == "actions/runs":
+            return self._runs(None, q)
         m = re.fullmatch(r"actions/runs/(\d+)/attempts/(\d+)(/jobs)?", rest)
         if m:
             r = next(r for r in self.runs if r["id"] == int(m.group(1)))
@@ -304,16 +306,25 @@ class FakeGitHub:
                 "commits": listed[(page - 1) * per: page * per]}
 
     def _runs(self, workflow, q):
-        if workflow == "promote-channel.yml":
-            listed = [{"id": p["id"], "name": "Promote Channel",
-                       "html_url": f"{SITE}/actions/runs/{p['id']}",
-                       "event": "workflow_run", "status": "completed",
-                       "conclusion": "success", "created_at": p["created_at"],
-                       "updated_at": p["updated_at"], "run_attempt": 1}
-                      for p in self.promotions]
+        """One workflow's runs, or — `workflow` None — the repository-wide
+        `actions/runs` list, every workflow's runs on `main` together."""
+        promoting = [{"id": p["id"], "name": "Promote Channel",
+                      "html_url": f"{SITE}/actions/runs/{p['id']}",
+                      "head_branch": "main", "event": "workflow_run",
+                      "status": "completed", "conclusion": "success",
+                      "created_at": p["created_at"],
+                      "updated_at": p["updated_at"], "run_attempt": 1}
+                     for p in self.promotions]
+        proving = [self._attempt_meta(r, len(r["attempts"])) for r in self.runs
+                   if workflow is None or r["workflow"] == workflow]
+        if workflow is None:
+            listed = proving + promoting
+        elif workflow == "promote-channel.yml":
+            listed = promoting
         else:
-            listed = [self._attempt_meta(r, len(r["attempts"])) for r in self.runs
-                      if r["workflow"] == workflow]
+            listed = proving
+        if "branch" in q:
+            listed = [r for r in listed if r["head_branch"] == q["branch"]]
         if "head_sha" in q:
             listed = [r for r in listed if r.get("head_sha") == q["head_sha"]]
         if "event" in q:
@@ -324,7 +335,10 @@ class FakeGitHub:
             assert q["created"].startswith("<="), q["created"]
             listed = [r for r in listed if r["created_at"] <= q["created"][2:]]
         listed.sort(key=lambda r: r["created_at"], reverse=True)
-        return {"total_count": len(listed), "workflow_runs": listed}
+        total = len(listed)
+        if "per_page" in q:
+            listed = listed[:int(q["per_page"])]
+        return {"total_count": total, "workflow_runs": listed}
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -451,6 +465,169 @@ class TestTheTwentySeventh:
         seen = replay(oct27(), "2026-10-27T14:20:00Z")
         assert "held since 5:19 AM PT" in seen.line
         assert "BRANCH" not in seen.body and "d9b1aff" not in seen.body
+
+
+# ── main as it stood at --at, not as it stands today (DRE-10027) ────────────
+
+#: How far today's `main` runs past LATER in `oct27_far_main()`: more than the
+#: 1,000 commits one compare reads (`COMPARE_PAGES` × `COMPARE_PAGE`), as the
+#: real `main` did when PROOF DRE-8657 re-ran the 10-27 replay.
+FAR = 1100
+FAR_RUN = 49000000001
+
+
+def far_sha(n):
+    return f"fa{n:038x}"
+
+
+def oct27_far_main():
+    """`oct27()`, with today's `main` (and the `stable` tag) `FAR` first-parent
+    commits past LATER, every one committed after 10-27, and the newest one's
+    `Pipeline Tests` push run created after 10-27 too."""
+    fake = oct27()
+    parent, start = LATER, datetime(2026, 10, 28, tzinfo=timezone.utc)
+    for n in range(FAR):
+        sha = far_sha(n)
+        when = (start + timedelta(minutes=30 * n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fake.commits[sha] = commit(sha, when, parent)
+        parent = sha
+    newest = fake.commits[parent]
+    created = newest["date"][:-3] + "05Z"
+    fake.runs.append(run(FAR_RUN, "tests.yml", "Pipeline Tests", parent, created, [
+        attempt(created, created, "success", [
+            job(490, "scripts unit tests (part 1)", "success", created, created)])]))
+    fake.stable = fake.main = parent
+    return fake
+
+
+def oct27_with_later_run():
+    """`oct27()`, LATER given its `Pipeline Tests` push run at 18:05:05Z."""
+    fake = oct27()
+    fake.runs.append(run(41000000001, "tests.yml", "Pipeline Tests", LATER,
+                         "2026-10-27T18:05:05Z", [attempt(
+                             "2026-10-27T18:05:05Z", "2026-10-27T18:30:00Z",
+                             "success", [job(4100, "scripts unit tests (part 1)",
+                                             "success", "2026-10-27T18:05:10Z",
+                                             "2026-10-27T18:29:00Z")])]))
+    return fake
+
+
+class TestTheReplayReadsMainAsItStood:
+    def test_the_far_main_fixture_is_past_what_one_compare_reads(self):
+        fake = oct27_far_main()
+        listed = fake._compare(STABLE, fake.main, {"per_page": "100"})
+        assert listed["total_commits"] > (channel_hold.COMPARE_PAGES
+                                          * channel_hold.COMPARE_PAGE)
+
+    def test_seven_twenty_raises_with_main_far_past_it(self):
+        code, out, err, door = run_main(
+            oct27_far_main(), "--interval-minutes", "10",
+            "--at", "2026-10-27T14:20:00Z")
+        assert code == 0
+        line = out.strip()
+        assert "unknown" not in line, line
+        assert line == (
+            f'channel-hold: held since 5:19 AM PT age=120m next=re-run '
+            f'job="{SHARD}" run={SITE}/actions/runs/{UNIT_RUN} — would-raise')
+        assert (f"would send: stable held since 5:19 AM PT — needs a re-run: "
+                f"{SHARD}\n") in err
+        door.raise_notice.assert_not_called()
+        door.resolve_notice.assert_not_called()
+
+    def test_the_title_with_main_far_past_it(self):
+        seen = replay(oct27_far_main(), "2026-10-27T14:20:00Z")
+        assert seen.title == f"stable held since 5:19 AM PT — needs a re-run: {SHARD}"
+
+    def test_six_ten_is_a_morning_raise_with_main_far_past_it(self):
+        code, out, _err, door = run_main(
+            oct27_far_main(), "--interval-minutes", "10",
+            "--at", "2026-10-27T13:10:00Z")
+        assert code == 0
+        line = out.strip()
+        assert "unknown" not in line, line
+        assert line.startswith("channel-hold: held since 5:19 AM PT age=50m ")
+        assert line.endswith(" — would-morning-raise")
+        door.raise_notice.assert_not_called()
+        door.resolve_notice.assert_not_called()
+
+    def test_five_thirty_is_quiet_with_main_far_past_it(self):
+        code, out, _err, door = run_main(
+            oct27_far_main(), "--interval-minutes", "10",
+            "--at", "2026-10-27T12:30:00Z")
+        assert code == 0
+        line = out.strip()
+        assert "unknown" not in line, line
+        assert line.startswith("channel-hold: held since 5:19 AM PT age=10m ")
+        assert line.endswith(" — quiet")
+        assert "would-" not in line
+        door.raise_notice.assert_not_called()
+        door.resolve_notice.assert_not_called()
+
+    def test_a_replay_never_reads_todays_main(self):
+        fake = oct27_far_main()
+        replay(fake, "2026-10-27T14:20:00Z")
+        assert not any(p.endswith("git/ref/heads/main") for p in fake.calls)
+        assert any(p.endswith(f"compare/{STABLE}...{MERGE}"
+                              f"?per_page={channel_hold.COMPARE_PAGE}&page=1")
+                   for p in fake.calls), fake.calls
+
+    def test_main_at_the_moment_is_the_newest_push_run_by_then(self):
+        fake = oct27_far_main()
+        replay(fake, "2026-10-27T14:20:00Z")
+        reads = [p for p in fake.calls if p.startswith(f"repos/{REPO}/actions/runs?")]
+        assert len(reads) == 1, fake.calls
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(reads[0].partition("?")[2]).items()}
+        assert q["branch"] == "main"
+        assert q["event"] == "push"
+        assert q["created"] == "<=2026-10-27T14:20:00Z"
+        assert "created=%3C%3D2026-10-27T14%3A20%3A00Z" in reads[0]
+
+    def test_a_branch_commit_dated_before_the_moment_is_not_mains_head(self):
+        # LATER_BRANCH is dated 17:00, before the moment, and merged by LATER
+        # at 18:05: `main` never pointed at it. Read off commit dates, the
+        # chain would be [LATER_BRANCH, MERGE].
+        fake = oct27_with_later_run()
+        at = channel_hold.parse_at("2026-10-27T17:30:00Z")
+        reading = channel_hold.read_hold(fake, REPO, now=at, at=at)
+        assert reading.held
+        assert [c.sha for c in reading.chain] == [MERGE]
+        assert not any("until=" in p for p in fake.calls)
+        assert not any(p.endswith("git/ref/heads/main") for p in fake.calls)
+
+    def test_the_module_reads_no_commit_list_until_a_moment(self):
+        source = inspect.getsource(channel_hold)
+        assert "until=" not in source
+        assert "commits?" not in source
+
+    def test_an_unread_main_at_the_moment_is_unknown(self):
+        fake = oct27_far_main()
+        fake.broken = ("actions/runs?",)
+        code, out, _err, door = run_main(
+            fake, "--interval-minutes", "10", "--apply",
+            "--at", "2026-10-27T14:20:00Z")
+        assert code == 0
+        line = out.strip()
+        assert len(line.splitlines()) == 1
+        assert line.startswith("channel-hold: unknown where main stood at "
+                               "2026-10-27T14:20:00Z"), line
+        assert "only 1000 were read" not in line
+        door.raise_notice.assert_not_called()
+        door.resolve_notice.assert_not_called()
+
+    def test_the_live_pass_still_reads_todays_main(self):
+        fake = live(NOON_PT, 120)
+        seen = channel_hold.watch(fake, REPO, interval=10, now=NOON_PT)
+        assert seen.action == "raise"
+        assert f"repos/{REPO}/git/ref/heads/main" in fake.calls
+        assert any(f"compare/{S0}...{M1}" in p for p in fake.calls)
+        assert not any(p.startswith(f"repos/{REPO}/actions/runs?") for p in fake.calls)
+
+    def test_the_docstring_says_how_main_is_read_at_the_moment(self):
+        replay_doc = channel_hold.__doc__.split("THE REPLAY", 1)[1]
+        flat = " ".join(replay_doc.split())
+        assert "the newest push run on `main` created by then" in flat
+        assert "actions/runs" in flat
+        assert "commit dates" in flat
 
 
 # ── what is needed next ─────────────────────────────────────────────────────
