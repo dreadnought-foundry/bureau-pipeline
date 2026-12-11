@@ -1,0 +1,25 @@
+{
+  "card": "DRE-10134",
+  "kind": "variable",
+  "step": "On dreadnought-foundry/foundry, set the repository variables BUREAU_RUNS_ON and BUREAU_SHORT_RUNS_ON to the RunsOn value console/backend/runner-routing.json declares for foundry, then list the variables.",
+  "reason": "The CEO put Foundry on RunsOn on 2026-10-26 and the routing file records it; both variables are unset, and the drift monitor's runner_pool:routing_drift alert has stood over them since 2026-10-27 (epic DRE-10095).",
+  "ops": [
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/foundry",
+      "name": "BUREAU_RUNS_ON",
+      "value": "[\"runs-on/runner=2cpu-linux-arm64/family=m9g/volume=30gb:gp3:125mbs:3000iops\"]"
+    },
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/foundry",
+      "name": "BUREAU_SHORT_RUNS_ON",
+      "value": "[\"runs-on/runner=2cpu-linux-arm64/family=m9g/volume=30gb:gp3:125mbs:3000iops\"]"
+    },
+    {
+      "op": "variable-list",
+      "repo": "dreadnought-foundry/foundry"
+    }
+  ],
+  "continues": null
+}
