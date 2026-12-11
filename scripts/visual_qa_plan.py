@@ -24,11 +24,12 @@ The hard safety rules (mirrored from the card + the operator brief):
   * On ANY uncertainty (unparseable screen map, no affected screen resolved) →
     SKIP. The gate errs toward ALLOWING the merge.
 
-Screen map source of truth: the console harness's own map
-(console/web/scripts/visual-qa/screens.mjs, DRE-1480). We parse it at runtime
-from the checked-out product repo so the keys/paths stay a single contract — we
-never fork the map into Python. If the map can't be parsed, we SKIP (degrade),
-we do not guess.
+Screen map source of truth: the product repo's harness's own map — the
+console's console/web/scripts/visual-qa/screens.mjs (DRE-1480) unless the repo
+declares another in .github/bureau/visual-qa.json (DRE-10128,
+visual_qa_layout.py). We parse it at runtime from the checked-out product repo
+so the keys/paths stay a single contract — we never fork the map into Python.
+If the map can't be parsed, we SKIP (degrade), we do not guess.
 
 CLI:
 
@@ -36,8 +37,12 @@ CLI:
         --card-text-file <path>      # card description (may be empty/missing)
         --pr-body-file   <path>      # PR body (also scanned for **Design:**)
         --changed-file   <path>      # newline list of changed paths (git diff)
-        --screens-mjs    <path>      # console/web/scripts/visual-qa/screens.mjs
+        --screens-mjs    <path>      # the repo's screens.mjs
         [--ui-prefix console/web/src/]   # what counts as a UI change
+        [--screens-dir console/design/images/screens]  # where Design PNGs live
+
+`--ui-prefix` and `--screens-dir` default to the console's layout; the review
+passes the values the repo declared (docs/visual-qa-layout.md).
 
 Prints a JSON plan to stdout:
 
@@ -58,7 +63,8 @@ import json
 import re
 import sys
 
-# Where the console harness writes/reads from (must match screens.mjs).
+# The console's layout — the defaults for a repo that declares none
+# (visual_qa_layout.DEFAULTS; must match its screens.mjs).
 SCREENS_DIR = "console/design/images/screens"
 DEFAULT_UI_PREFIX = "console/web/src/"
 
@@ -68,23 +74,27 @@ DEFAULT_UI_PREFIX = "console/web/src/"
 _DESIGN_LINE = re.compile(r"^\s*\*\*Design:\*\*\s*(.+?)\s*$", re.MULTILINE | re.IGNORECASE)
 # A design artifact path: anything ending in .png under the screens dir. We pull
 # these out of the Design line tolerantly (commas, backticks, markdown links).
-_PNG_PATH = re.compile(r"(console/design/images/screens/[A-Za-z0-9._/-]+?\.png)")
+def _png_path(screens_dir: str) -> re.Pattern[str]:
+    return re.compile(
+        "(" + re.escape(screens_dir.rstrip("/")) + r"/[A-Za-z0-9._/-]+?\.png)"
+    )
 
 
-def parse_design_refs(*texts: str) -> list[str]:
+def parse_design_refs(*texts: str, screens_dir: str = SCREENS_DIR) -> list[str]:
     """Every design PNG path referenced on a `**Design:**` line, de-duped.
 
     Only paths under the screens dir count — a `**Design:**` line that points
     somewhere else (a Figma URL, a prose note) yields no screenshot targets and
     therefore no block. Order preserved; duplicates dropped.
     """
+    png_path = _png_path(screens_dir)
     out: list[str] = []
     seen: set[str] = set()
     for text in texts:
         if not text:
             continue
         for line_match in _DESIGN_LINE.finditer(text):
-            for path in _PNG_PATH.findall(line_match.group(1)):
+            for path in png_path.findall(line_match.group(1)):
                 norm = path.strip()
                 if norm and norm not in seen:
                     seen.add(norm)
@@ -160,9 +170,11 @@ def plan(
     changed_files: list[str],
     screen_map: list[dict],
     ui_prefix: str = DEFAULT_UI_PREFIX,
+    screens_dir: str = SCREENS_DIR,
 ) -> dict:
     """The decision. Returns a plan dict; run:false on every skip/degrade path."""
-    design_refs = parse_design_refs(card_text, pr_body)
+    screens_dir = screens_dir.rstrip("/")
+    design_refs = parse_design_refs(card_text, pr_body, screens_dir=screens_dir)
     if not design_refs:
         return _skip("no **Design:** ref on the card/PR — visual stage skipped (not a defect)")
 
@@ -183,7 +195,7 @@ def plan(
     design_set = set(design_refs)
     affected: list[dict] = []
     for s in screen_map:
-        design_path = f"{SCREENS_DIR}/{s['design']}"
+        design_path = f"{screens_dir}/{s['design']}"
         # A mapped screen is affected iff the card's **Design:** ref names its
         # exact design PNG. We deliberately require the design-ref match rather
         # than a mere source-file touch: the comparison only makes sense against
@@ -203,7 +215,7 @@ def plan(
         "run": True,
         "reason": f"comparing {len(affected)} screen(s) against the design",
         "screens": [s["key"] for s in affected],
-        "designs": [f"{SCREENS_DIR}/{s['design']}" for s in affected],
+        "designs": [f"{screens_dir}/{s['design']}" for s in affected],
     }
 
 
@@ -228,6 +240,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--changed-file")
     ap.add_argument("--screens-mjs")
     ap.add_argument("--ui-prefix", default=DEFAULT_UI_PREFIX)
+    ap.add_argument("--screens-dir", default=SCREENS_DIR)
     args = ap.parse_args(argv)
 
     card_text = _read(args.card_text_file)
@@ -239,7 +252,8 @@ def main(argv: list[str]) -> int:
     # Any unexpected failure → SKIP (safe). We never let a planner exception
     # bubble into a non-zero exit that the workflow might read as "block".
     try:
-        result = plan(card_text, pr_body, changed_files, screen_map, args.ui_prefix)
+        result = plan(card_text, pr_body, changed_files, screen_map,
+                      args.ui_prefix, args.screens_dir)
     except Exception as exc:  # pragma: no cover - defensive
         result = _skip(f"planner error ({exc}) — visual stage skipped (degrade, no block)")
 

@@ -22,6 +22,12 @@ Two halves, both pinned here:
   * **The source.** `consumer_node.py` is what reads it: `console/web/.nvmrc`
     first, then `engines.node` in `console/web/package.json`, and it declines
     rather than guessing when the project declares neither.
+
+Since DRE-10128 the web project is the one the product repo DECLARES
+(`.github/bureau/visual-qa.json`, read by "Plan visual QA"), `console/web`
+when it declares nothing. So the node steps read the plan step's `web_dir`
+output through `env:`; `console/web` below is only the sample project
+`consumer_node.py` is pointed at.
 """
 
 import copy
@@ -40,6 +46,8 @@ QA_REVIEW = ROOT / ".github" / "workflows" / "qa-review.yml"
 CONSUMER_NODE = ROOT / "scripts" / "consumer_node.py"
 
 WEB_DIR = "console/web"
+# The plan step's declared web project (DRE-10128) — never a literal path.
+DECLARED_WEB_DIR = "${{ steps.vqplan.outputs.web_dir }}"
 RENDER_STEP_ID = "vqshots"
 # The fleet's shared node plumbing (DRE-2550). "Copy that shape, do not invent
 # one" — a bare `actions/setup-node` is accepted by the shape check too, but
@@ -93,7 +101,12 @@ def _reads_the_consumer(step):
     number is not reading anything.
     """
     run = step.get("run") or ""
-    return "consumer_node.py" in run and WEB_DIR in run
+    env = step.get("env") or {}
+    return (
+        "consumer_node.py" in run
+        and '"$WEB_DIR"' in run
+        and env.get("WEB_DIR") == DECLARED_WEB_DIR
+    )
 
 
 def version_source_violations(job_id, steps):
@@ -132,7 +145,7 @@ def version_source_violations(job_id, steps):
                     out.append(
                         f"{job_id}: {step_name(step, i)} takes its node version "
                         f"from step {ref!r}, which never reads the consumer's "
-                        f"{WEB_DIR} declaration"
+                        f"declared web project"
                     )
     return out
 
@@ -219,7 +232,8 @@ class LiveWorkflowTest(unittest.TestCase):
         setups = [s for s in self.steps if SHARED_NODE_ACTION in (s.get("uses") or "")]
         self.assertTrue(setups)
         for step in setups:
-            self.assertEqual((step.get("with") or {}).get("working-directory"), WEB_DIR)
+            self.assertEqual(
+                (step.get("with") or {}).get("working-directory"), DECLARED_WEB_DIR)
 
     def test_no_step_hardcodes_a_node_major(self):
         for i, step in enumerate(self.steps):
