@@ -124,6 +124,22 @@ def test_the_path_resolves_off_the_scripts_own_directory():
     assert Path(auto_start_switch.SWITCH_PATH) == DECLARATION
 
 
+def test_a_copy_of_the_conftest_run_outside_the_repo_still_runs_a_test(tmp_path):
+    """`tests/test_no_live_linear_key.py` and `tests/test_conftest_no_live_aws.py`
+    copy `tests/conftest.py` into a directory with no `scripts/` beside it and run
+    a child pytest there. The conftest's switch helper must leave that child
+    alone rather than fail every test at setup over a reader it cannot find."""
+    (tmp_path / "conftest.py").write_text(
+        (ROOT / "tests" / "conftest.py").read_text(encoding="utf-8"), encoding="utf-8")
+    probe = tmp_path / "test_probe.py"
+    probe.write_text("def test_probe():\n    assert True\n", encoding="utf-8")
+    assert not (tmp_path.parent / "scripts").exists()
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
 def test_load_reads_a_live_declaration(tmp_path):
     switch = auto_start_switch.load(str(_write(tmp_path, **LIVE)))
     assert switch.live is True
