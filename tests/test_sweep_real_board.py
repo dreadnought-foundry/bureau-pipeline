@@ -247,7 +247,9 @@ REAL_WAITING_LINE = epic_cap.waiting_line
 #:
 #: It is 82 since DRE-9951 (measured 2026-12-09: 77 before, 82 after) printed
 #: the automatic epic start's shadow on the owner's pass, charged to
-#: `shadow_auto_start`. Its admission count reads the open board through
+#: `shadow_auto_start` — since DRE-10077 put the switch live, the owner's pass
+#: runs `start_auto_epics` in its place and the same five reads are charged
+#: there; the arithmetic and the 82 are unchanged. Its admission count reads the open board through
 #: `door_reads.board` — off the door, this replay's mode, the Linear copy in
 #: four pages of this board — and the Green Light lane once,
 #: `_fetch_active_cards`' one page. This board holds no epic in Green Light,

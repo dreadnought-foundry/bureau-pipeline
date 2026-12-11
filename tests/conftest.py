@@ -303,15 +303,24 @@ def _auto_start_switch_off(monkeypatch, tmp_path_factory) -> None:
     a suite that imports `epic_cap` or `reconcile` inside a test body reads
     the off copy too; it imports nothing but the standard library.
     `tests/test_auto_start_switch.py` puts the committed file back;
-    `tests/test_epic_cap_admission.py` points it at a file of its own."""
+    `tests/test_epic_cap_admission.py` points it at a file of its own.
+
+    The one case it leaves alone is a reader that is not there, and that
+    guard is not dead code: `tests/test_no_live_linear_key.py` and
+    `tests/test_conftest_no_live_aws.py` copy this file into a temporary
+    directory with no `scripts/` beside it and run a child pytest there to
+    prove the isolation holds. A copy that failed on the missing reader would
+    error every probe at setup and turn both suites red."""
     switch = sys.modules.get("auto_start_switch")
     if switch is None:
         import importlib.util  # noqa: PLC0415
 
-        spec = importlib.util.spec_from_file_location(
-            "auto_start_switch", os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "scripts", "auto_start_switch.py"))
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "scripts", "auto_start_switch.py")
+        if not os.path.exists(path):
+            return  # a copy of this file run outside the repo (the isolation probes)
+        spec = importlib.util.spec_from_file_location("auto_start_switch", path)
         switch = importlib.util.module_from_spec(spec)
         sys.modules["auto_start_switch"] = switch
         spec.loader.exec_module(switch)
