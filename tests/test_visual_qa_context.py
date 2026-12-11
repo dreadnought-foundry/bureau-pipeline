@@ -168,6 +168,57 @@ class CliTest(unittest.TestCase):
         self.assertIn("skipped", p.stdout)
 
 
+class DeclaredLayoutTest(unittest.TestCase):
+    """DRE-10128: a repo that declares where its designs and renders live."""
+
+    SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "visual_qa_context.py")
+    DESIGN = "design/mobile/images/screens/web/login.png"
+
+    def _cli(self, *extra, plan=None):
+        plan = plan or {"run": True, "screens": ["login"], "designs": [self.DESIGN]}
+        with tempfile.TemporaryDirectory() as td:
+            pf = os.path.join(td, "plan.json")
+            with open(pf, "w") as f:
+                json.dump(plan, f)
+            return subprocess.run(
+                [sys.executable, self.SCRIPT, "--plan-file", pf, "--render-status", "ok",
+                 *extra],
+                capture_output=True, text=True,
+            )
+
+    def test_the_defaults_are_the_console_s(self):
+        self.assertEqual(vqc.SCREENS_DIR, "console/design/images/screens")
+        self.assertEqual(vqc.RENDER_DIR, "console/design/images/_renders")
+
+    def test_declared_dirs_name_the_render_and_the_design(self):
+        p = self._cli("--screens-dir", "design/mobile/images/screens",
+                      "--renders-dir", "web/visual-qa/renders")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("RENDER:  web/visual-qa/renders/login.png", p.stdout)
+        self.assertIn("DESIGN:  design/mobile/images/screens/web/login.png", p.stdout)
+        self.assertNotIn("console/", p.stdout)
+
+    def test_a_design_the_plan_did_not_name_falls_under_the_declared_dir(self):
+        p = self._cli("--screens-dir", "design/mobile/images/screens",
+                      "--renders-dir", "web/visual-qa/renders",
+                      plan={"run": True, "screens": ["login"], "designs": []})
+        self.assertIn("DESIGN:  design/mobile/images/screens/login.png", p.stdout)
+
+    def test_build_context_takes_the_dirs(self):
+        block = vqc.build_context(
+            {"run": True, "screens": ["login"], "designs": [self.DESIGN]},
+            render_status="ok", render_note="", rendered={},
+            renders_dir="web/visual-qa/renders",
+            screens_dir="design/mobile/images/screens",
+        )
+        self.assertIn("web/visual-qa/renders/login.png", block)
+
+    def test_an_empty_dir_falls_back_to_the_console_s(self):
+        # The workflow hands an empty value when the plan step never ran.
+        p = self._cli("--screens-dir", "", "--renders-dir", "")
+        self.assertIn("RENDER:  console/design/images/_renders/login.png", p.stdout)
+
+
 class WorkflowFallbackTest(unittest.TestCase):
     """qa-review.yml's guaranteed fallback must not read green either.
 

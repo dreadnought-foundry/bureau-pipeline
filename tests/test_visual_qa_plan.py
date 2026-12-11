@@ -246,5 +246,72 @@ class CliTest(unittest.TestCase):
         self.assertFalse(json.loads(p.stdout)["run"])
 
 
+# DRE-10128: a repo that declares its own layout. DeltaSolv keeps its designs
+# under design/mobile/images/screens/ and its web app in web/.
+DS_SCREENS_DIR = "design/mobile/images/screens"
+DS_LOGIN = f"{DS_SCREENS_DIR}/web/login.png"
+DS_MJS = """
+export const SCREENS = [
+  {key: 'login', design: 'web/login.png', route: '/sign-in', sources: ['web/src/signin/SignInPage.tsx']},
+]
+"""
+
+
+class ScreensDirTest(unittest.TestCase):
+    """`--screens-dir` matches `**Design:**` paths under the declared directory
+    exactly the way the console's directory is matched by default."""
+
+    def test_the_default_is_the_console_s_screens_dir(self):
+        self.assertEqual(vqp.SCREENS_DIR, "console/design/images/screens")
+
+    def test_design_refs_under_a_declared_dir_are_read(self):
+        text = f"**Design:** `{DS_LOGIN}`"
+        self.assertEqual(vqp.parse_design_refs(text, screens_dir=DS_SCREENS_DIR), [DS_LOGIN])
+
+    def test_a_declared_dir_does_not_read_the_console_s_refs(self):
+        text = f"**Design:** {BOARD_DESIGN}"
+        self.assertEqual(vqp.parse_design_refs(text, screens_dir=DS_SCREENS_DIR), [])
+
+    def test_the_default_does_not_read_a_declared_dir_s_refs(self):
+        self.assertEqual(vqp.parse_design_refs(f"**Design:** {DS_LOGIN}"), [])
+
+    def test_regex_characters_in_the_dir_are_literal(self):
+        # `.` in a declared dir must not match any character.
+        text = "**Design:** designXmobile/screens/web/login.png"
+        self.assertEqual(vqp.parse_design_refs(text, screens_dir="design.mobile/screens"), [])
+
+    def test_plan_runs_on_deltasolv_s_login_screen(self):
+        result = vqp.plan(
+            f"**Design:** {DS_LOGIN}", "", ["web/src/signin/SignInPage.tsx"],
+            vqp.parse_screen_map(DS_MJS), ui_prefix="web/src/", screens_dir=DS_SCREENS_DIR,
+        )
+        self.assertEqual(
+            {k: result[k] for k in ("run", "screens", "designs")},
+            {"run": True, "screens": ["login"], "designs": [DS_LOGIN]},
+        )
+
+    def test_cli_takes_screens_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            files = {"card": f"**Design:** {DS_LOGIN}\n",
+                     "changed": "web/src/signin/SignInPage.tsx\n", "mjs": DS_MJS}
+            for name, body in files.items():
+                with open(os.path.join(td, name), "w") as f:
+                    f.write(body)
+            p = subprocess.run(
+                [sys.executable,
+                 os.path.join(os.path.dirname(__file__), "..", "scripts", "visual_qa_plan.py"),
+                 "--card-text-file", os.path.join(td, "card"),
+                 "--changed-file", os.path.join(td, "changed"),
+                 "--screens-mjs", os.path.join(td, "mjs"),
+                 "--ui-prefix", "web/src/",
+                 "--screens-dir", DS_SCREENS_DIR],
+                capture_output=True, text=True,
+            )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        plan = json.loads(p.stdout)
+        self.assertEqual((plan["run"], plan["screens"], plan["designs"]),
+                         (True, ["login"], [DS_LOGIN]))
+
+
 if __name__ == "__main__":
     unittest.main()
