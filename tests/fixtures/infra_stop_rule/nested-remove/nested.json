@@ -1,0 +1,49 @@
+{
+  "Changes": [
+    {
+      "Type": "Resource",
+      "HookInvocationCount": 0,
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "ReportsFunction",
+        "ResourceType": "AWS::Lambda::Function",
+        "PhysicalResourceId": "portico-app-Reports-9J8K7L6M",
+        "Replacement": "False",
+        "Scope": [
+          "Properties"
+        ],
+        "Details": []
+      }
+    },
+    {
+      "Type": "Resource",
+      "HookInvocationCount": 0,
+      "ResourceChange": {
+        "Action": "Remove",
+        "LogicalResourceId": "JobQueue",
+        "ResourceType": "AWS::SQS::Queue",
+        "PhysicalResourceId": "https://sqs.us-west-2.amazonaws.com/123456789012/portico-jobs",
+        "Scope": [],
+        "Details": []
+      }
+    }
+  ],
+  "ChangeSetName": "deploy-7f3c2a1-DataStack-1Q2W3E4R5T6Y",
+  "ChangeSetId": "arn:aws:cloudformation:us-west-2:123456789012:changeSet/deploy-7f3c2a1-DataStack-1Q2W3E4R5T6Y/7c2e1f90-3b4a-4d5e-8f6a-1b2c3d4e5f60",
+  "StackId": "arn:aws:cloudformation:us-west-2:123456789012:stack/portico-app-DataStack-1Q2W3E4R5T6Y/a1b2c3d4-8c1d-11f0-b3a2-0a1b2c3d4e5f",
+  "StackName": "portico-app-DataStack-1Q2W3E4R5T6Y",
+  "Description": "portico release 7f3c2a1",
+  "Parameters": [],
+  "CreationTime": "2026-12-11T18:04:12.511000+00:00",
+  "ExecutionStatus": "AVAILABLE",
+  "Status": "CREATE_COMPLETE",
+  "NotificationARNs": [],
+  "RollbackConfiguration": {},
+  "Capabilities": [
+    "CAPABILITY_NAMED_IAM",
+    "CAPABILITY_AUTO_EXPAND"
+  ],
+  "IncludeNestedStacks": true,
+  "ParentChangeSetId": "arn:aws:cloudformation:us-west-2:123456789012:changeSet/deploy-7f3c2a1/4b1d9c2e-0a6f-4e8b-9c51-2f7d3e8a1b60",
+  "RootChangeSetId": "arn:aws:cloudformation:us-west-2:123456789012:changeSet/deploy-7f3c2a1/4b1d9c2e-0a6f-4e8b-9c51-2f7d3e8a1b60"
+}
