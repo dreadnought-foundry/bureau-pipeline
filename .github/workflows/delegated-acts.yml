@@ -53,12 +53,14 @@
 #   Mandate Intake exit `sweep` — the proposal card's whole thread (one
 #   request per 50 comments), one cycles read, one card read per row of the
 #   Planning list, one initiative read and one mandate read for all of them;
-#   live, per card it moves (at most `per_pass`, 10): its thread, the
-#   receipt, the cycle, the lane write and a read-back. A few dozen requests
-#   an hour. `replay` — every standing card's whole thread (six today),
-#   `post_on`'s thread, one initiative read per 50 cards and one mandate
-#   read, one lane-history read per 50 cards under a mandate, and one
-#   comment only when the result's fingerprint changed.
+#   in shadow and live alike, the thread of each row that would move, read
+#   for this act's receipt until `per_pass` (10) have moved, then no more;
+#   live, per card it moves: the receipt, the cycle, the lane write and a
+#   read-back. A few dozen requests an hour. `replay` — every standing
+#   card's whole thread (six today), `post_on`'s thread, one initiative read
+#   per 50 cards and one mandate read, one lane-history read per 50 cards
+#   under a mandate, and one comment only when the result's fingerprint
+#   changed.
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -94,11 +96,11 @@
 #   Q3 re-run — a stub writes nothing on a re-run. Each act's card makes its
 #      own writes safe to repeat (a receipt read before each write, a replay
 #      posted once per fingerprint): the Intake exit never moves a card whose
-#      thread holds its own receipt, and a moved card is no longer in Intake. The concurrency group
-#      never cancels the run in flight: GitHub holds at most one run pending
-#      behind it and cancels an older pending one when a newer arrives, so
-#      two runs never act at once. A restore dispatch waits its turn the same
-#      way.
+#      thread holds its own receipt, and a moved card is no longer in
+#      Intake. The concurrency group never cancels the run in flight:
+#      GitHub holds at most one run pending behind it and cancels an older
+#      pending one when a newer arrives, so two runs never act at once. A
+#      restore dispatch waits its turn the same way.
 #   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
 #      hourly run covers it. A `workflow_dispatch` input is a free string up
 #      to GitHub's size limit, which is why it reaches the module only as one

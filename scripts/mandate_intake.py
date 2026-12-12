@@ -16,9 +16,12 @@ once an hour:
 
 ## The switch
 
-It writes only while the repository variable `MANDATE_INTAKE_LIVE` is exactly
-`true`. Anything else is shadow: every line is printed with `would move`, and
-nothing is posted or moved. The switch's row in `config/switches.json` carries
+`sweep` moves no card and posts no receipt on a card unless the repository
+variable `MANDATE_INTAKE_LIVE` is exactly `true`. Anything else is shadow:
+every line is printed with `would move`, and no card is written. The window
+replay does not read the switch: `replay --post` posts its one comment on
+`post_on` either way, so the CEO can read what the act would have moved
+before he turns it on. The switch's row in `config/switches.json` carries
 `"go": "ceo"`, so only the CEO's go turns it on.
 
 ## Where `sweep` reads
@@ -82,7 +85,10 @@ a draft — it says what would have happened: the row would have left Intake
 when the proposal was posted, how many hours earlier that was than its
 actual move (Linear's lane history), or that it never moved; or that it would
 have stayed, because the CEO excluded or held it, switched its repo off or
-declined the whole proposal. Those three are read over the proposal card's
+declined the whole proposal. A row's repo is the proposal's own `repo` cell,
+not the card's labels today: the replay asks what would have happened when
+the proposal was posted, and the cell is the repo the groomer read then,
+where `sweep` reads the card's live labels because it acts now. Those three are read over the proposal card's
 records up to the batch's `groom-drained` record, or to the window's end for
 a batch never drained. `--post` posts the result as one
 `🔁 mandate-intake-replay:` comment on `post_on`, at most once per
@@ -341,13 +347,15 @@ def sweep(*, lops=None, env=None, now: datetime | None = None) -> int:
             why = f"cycle refused: {refused_cycle}"
         else:
             why = _why_not(row, issue, unread.get(identifier), its, decided, held, pid)
+        if why is None and moved >= per_pass:
+            # Before the thread read, so a pass reads no card's thread once
+            # its `per_pass` is spent.
+            why = f"{per_pass} a pass already moved; it waits for the next pass"
         if why is None:
             when = _moved_before(lops, identifier)
             if when is not None:
                 why = (f"moved once by this act already (its receipt of {when}); "
                        f"it is left for the CEO's batch")
-        if why is None and moved >= per_pass:
-            why = f"{per_pass} a pass already moved; it waits for the next pass"
         if why is None and live:
             why = _move(lops, identifier, issue, its, pid, cycle_id)
         if why is None:
@@ -547,7 +555,8 @@ def replay_rows(lops, proposals: list[Posted]) -> list[Row]:
 
 def replay_body(cfg: dict, proposals: list[Posted], rows: list[Row], cards) -> tuple[str, str]:
     """`(the comment's detail, its fingerprint)`. The fingerprint is the
-    result's own, so an unchanged replay posts nothing."""
+    result's own — the window, the counts read and every row — so an
+    unchanged replay posts nothing and a changed count posts again."""
     read = sum(len(p.record["batch"]) for p in proposals)
     lines = [
         f"Standing cards read, oldest first: {', '.join(cards)}.",
@@ -586,11 +595,11 @@ def replay_body(cfg: dict, proposals: list[Posted], rows: list[Row], cards) -> t
                      f"{_cell(r.against)} |")
     lines += ["", "Moved 0 cards; this comment is the replay's only write."]
     rest = "\n".join(lines)
-    fp = hashlib.sha256(rest.encode("utf-8")).hexdigest()[:16]
     w = cfg["window"]
-    head = (f"{delegated_acts.INTAKE_REPLAY_OPENER} window {w['from']} to {w['to']} PT · "
-            f"read {len(proposals)} proposals and {read} rows · fingerprint {fp}")
-    return f"{head}\n\n{rest}", fp
+    covered = (f"{delegated_acts.INTAKE_REPLAY_OPENER} window {w['from']} to {w['to']} PT · "
+               f"read {len(proposals)} proposals and {read} rows")
+    fp = hashlib.sha256(f"{covered}\n\n{rest}".encode("utf-8")).hexdigest()[:16]
+    return f"{covered} · fingerprint {fp}\n\n{rest}", fp
 
 
 def _posted_fingerprint(lops, post_on: str) -> str | None:
