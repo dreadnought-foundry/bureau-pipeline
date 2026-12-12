@@ -22,8 +22,10 @@ one `delegated_acts.question_of` returns — never this module's own reading —
 so the check's `⏪ reversible-check:` receipt, posted after the question, is
 never taken for it. A card whose thread holds an answer from the CEO via the
 console (`spoken_thread.CEO_VIA_CONSOLE`) newer than the question is skipped:
-he has answered. So is a card whose thread already holds the pipeline's own
-`🤝 self-answer:` receipt newer than the question, so a card whose move did
+he has answered. So is one holding a console answer newer than the question
+whose check could not run (`spoken_thread.UNCHECKED`): it may be his, and it
+is not a refused one. So is a card whose thread already holds the pipeline's
+own `🤝 self-answer:` receipt newer than the question, so a card whose move did
 not land is never answered twice.
 
 ## The decision
@@ -51,6 +53,11 @@ question for the CEO (`answer == CEO`):
      for the CEO, whatever the mandate lists.
   4. `no-spending` — no phrase of `self_answer.spending_phrases` appears,
      case-insensitively, in the Finding, Question or Recommendation line.
+     Only those three lines, unlike condition 3, which reads the title and
+     description too: DRE-10082's condition 4 reads "no phrase in
+     `self_answer.spending_phrases` appears, case-insensitively, in the
+     Finding, Question or Recommendation line", where its condition 3 names
+     "the card's title and description" as well.
   5. `four-hours` — at least `wait_hours` since the question's `createdAt`.
   6. `check-agreed` — `delegated_acts.verdict_for` reads `agreed`. None yet
      reads `no check yet`; a `refused` verdict fails here, never at 2.
@@ -61,11 +68,18 @@ why. The replay asks the same function with conditions 2 and 6 switched off
 
 ## Live
 
-`answer(...)` posts the contract's `self-answer` receipt
-(`pipeline_act.receipt`), quoting the recommendation's label and the check's
-`**Check:**` line, then moves the card out of `Green Light` to `In Progress`
-— the move the CEO's own answer makes — and reads the lane back. A card read
-back anywhere else is said so and never counted as answered. At most
+Just before it writes, `still_open(...)` re-reads the card's own thread live
+— the pass read it minutes earlier, before the mandates — and posts nothing
+when the card has left `Green Light`, a newer question replaced this one, or
+an answer (the CEO's, an unchecked console answer, or this act's own receipt)
+has appeared since. `answer(...)` then posts the contract's `self-answer`
+receipt (`pipeline_act.receipt`), quoting the recommendation's label and the
+check's `**Check:**` line, then moves the card out of `Green Light` to `In
+Progress` — the move the CEO's own answer makes. `cmd_advance`'s own result
+decides whether the move was written (a refusal is said and never counted
+as answered, whatever lane the card reads back in), and the lane is read back
+as a second check: a card read back anywhere else is said so and never
+counted as answered either. At most
 `per_pass` cards are answered per pass, the oldest question first.
 
 ## The log lines
@@ -81,8 +95,8 @@ None opens `shadow-run:`, the prefix DRE-9720's arm counts.
 `replay --post` runs `decide` over every build agent's escalation the CEO
 answered through the console inside `config/delegated-acts.json`'s window,
 and posts one `🔁 self-answer-replay:` comment on `post_on`, at most once per
-fingerprint (the window, the committed drafts and every mandate comment
-read). It moves no card. It reads cheapest first and stops as early, as
+fingerprint (the window, the act's own thresholds in `self_answer`, the
+committed drafts and every mandate comment read). It moves no card. It reads cheapest first and stops as early, as
 `auto_start_replay.run` does:
 
   1. the fingerprint — `mandate.read()` and `post_on`'s thread; an unchanged
@@ -387,6 +401,15 @@ def ceo_answered(voices, question) -> object | None:
                  and _newer(v, asked)), None)
 
 
+def unchecked_answer(voices, question) -> object | None:
+    """A console answer newer than the question whose check could not run
+    (`spoken_thread.UNCHECKED`), or None. It may be the CEO's: it is not a
+    refused one, so the act never answers over it."""
+    asked = _at(question.created_at)
+    return next((v for v in voices if v.kind == spoken_thread.UNCHECKED
+                 and _newer(v, asked)), None)
+
+
 def already_answered(voices, question) -> object | None:
     """The pipeline's own self-answer receipt newer than the question, or None."""
     asked = _at(question.created_at)
@@ -395,9 +418,48 @@ def already_answered(voices, question) -> object | None:
                  and _newer(v, asked)), None)
 
 
+def answered_since(voices, question) -> str | None:
+    """Why the question is no longer the act's to answer — the CEO answered
+    it, a console answer that could not be checked followed it, or the act's
+    own receipt is already on it — or None."""
+    said = ceo_answered(voices, question)
+    if said is not None:
+        return (f"the CEO answered through the console at "
+                f"{_pt_minute(_at(said.created_at))}")
+    unsure = unchecked_answer(voices, question)
+    if unsure is not None:
+        return (f"a console answer posted {_pt_minute(_at(unsure.created_at))} could not be "
+                f"checked — it may be the CEO's, so it is left for a person")
+    done = already_answered(voices, question)
+    if done is not None:
+        return (f"its self-answer receipt was posted at {_pt_minute(_at(done.created_at))}; "
+                f"the card is still in {GREEN_LIGHT}")
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # live                                                                         #
 # --------------------------------------------------------------------------- #
+
+def still_open(identifier: str, question, me) -> str | None:
+    """Re-read the card's own thread, live, just before the receipt is posted:
+    the pass read it minutes earlier, before the mandates. None when the card
+    is still in Green Light, the same question is still the newest, and
+    nothing has answered it since; otherwise why nothing is posted."""
+    card = next(iter(door_reads.linear_cards([identifier], comments="all")), None)
+    if card is None:
+        return "the card could not be re-read before the receipt; nothing was posted"
+    lane = (card.get("state") or {}).get("name")
+    if lane != GREEN_LIGHT:
+        return (f"the card is now in {lane or 'an unknown lane'}, not {GREEN_LIGHT}; "
+                f"nothing was posted")
+    voices = spoken_thread.voices(_nodes(card), me, card=identifier)
+    now_asked = delegated_acts.question_of(voices)
+    if now_asked is None or now_asked.created_at != question.created_at:
+        return "the question changed since this pass read it; nothing was posted"
+    why = answered_since(voices, question)
+    return f"{why}; nothing was posted" if why else None
+
 
 def receipt_detail(identifier: str, *, initiative: str, label: str, why: str,
                    asked_at: datetime | None) -> str:
@@ -412,7 +474,8 @@ def receipt_detail(identifier: str, *, initiative: str, label: str, why: str,
 def answer(identifier: str, *, initiative: str, label: str, why: str,
            asked_at: datetime | None) -> str | None:
     """Post the receipt, move the card to In Progress and read it back. None
-    when the card reads back In Progress; otherwise why it is not answered."""
+    when `cmd_advance` says it wrote the move and the card reads back In
+    Progress; otherwise why it is not answered."""
     body = pipeline_act.receipt(ACT, receipt_detail(
         identifier, initiative=initiative, label=label, why=why, asked_at=asked_at))
     # `cmd_comment` and the lane write say what they did on stdout; every line
@@ -422,8 +485,13 @@ def answer(identifier: str, *, initiative: str, label: str, why: str,
     if refused:
         return f"the receipt was not posted ({refused}); the card was not moved"
     with contextlib.redirect_stdout(sys.stderr):
-        linear_ops.cmd_advance(identifier, IN_PROGRESS, GREEN_LIGHT)
+        moved = linear_ops.cmd_advance(identifier, IN_PROGRESS, GREEN_LIGHT)
         lane = ((linear_ops.get_issue(identifier, fresh=True) or {}).get("state") or {}).get("name")
+    # The write's own result decides; the read-back cannot tell this act's
+    # move from somebody else's (DRE-6653).
+    if not moved:
+        return (f"the receipt is posted, but the move to {IN_PROGRESS} was refused; "
+                f"the card reads back in {lane or 'an unknown lane'}")
     if lane != IN_PROGRESS:
         return (f"the receipt is posted, but the card reads back in "
                 f"{lane or 'an unknown lane'}, not {IN_PROGRESS}")
@@ -464,16 +532,9 @@ def sweep(*, now: datetime | None = None) -> int:
         question = delegated_acts.question_of(voices)
         if question is None:
             continue
-        said = ceo_answered(voices, question)
-        if said is not None:
-            lines.append(f"{TAG} {ident} skipped — the CEO answered through the console "
-                         f"at {_pt_minute(_at(said.created_at))}")
-            continue
-        done = already_answered(voices, question)
-        if done is not None:
-            lines.append(f"{TAG} {ident} skipped — its self-answer receipt was posted at "
-                         f"{_pt_minute(_at(done.created_at))}; the card is still in "
-                         f"{GREEN_LIGHT}")
+        why = answered_since(voices, question)
+        if why is not None:
+            lines.append(f"{TAG} {ident} skipped — {why}")
             continue
         asked.append((_at(question.created_at) or _EPOCH, ident, card, voices, question))
 
@@ -504,8 +565,9 @@ def sweep(*, now: datetime | None = None) -> int:
             lines.append(answer_line(ident, label, decision.reason, live=False))
             continue
         try:
-            why_not = answer(ident, initiative=the_mandate.initiative, label=label,
-                             why=decision.reason, asked_at=inputs.asked_at)
+            why_not = still_open(ident, question, me) or answer(
+                ident, initiative=the_mandate.initiative, label=label,
+                why=decision.reason, asked_at=inputs.asked_at)
         except Exception as e:  # noqa: BLE001 — one card's failed write never ends the pass
             why_not = f"{type(e).__name__}: {e}"
         if why_not:
@@ -527,9 +589,11 @@ def sweep(*, now: datetime | None = None) -> int:
 # --------------------------------------------------------------------------- #
 
 def fingerprint(cfg: dict, drafts: dict, groups: dict) -> str:
-    """A hash of the window, the drafts and every mandate comment read."""
+    """A hash of the window, the act's own thresholds (`self_answer`, which
+    every row is computed from), the drafts and every mandate comment read."""
     payload = {
         "window": cfg["window"],
+        "self_answer": cfg["self_answer"],
         "drafts": {name: dataclasses.asdict(m) for name, m in sorted(drafts.items())},
         "mandate_comments": sorted([str(c.get("id") or ""), str(c.get("createdAt") or "")]
                                    for c in auto_start_replay.mandate_comments(groups)),
