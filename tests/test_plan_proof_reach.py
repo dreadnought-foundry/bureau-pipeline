@@ -1113,8 +1113,8 @@ class TheListIsCopied(unittest.TestCase):
         product = dict(ppr.SANDBOX_PRESSES)["setInitiativeProduct"]
         for text, ops in (
                 ("the run records a loop", ["recordLoop"]),
-                ("Sandbox press: on agent-bureau-demo, the run records one loop titled "
-                 "`SANDBOX FIXTURE (proof DRE-10254)`", ["recordLoop"]),
+                (("Sandbox press: on agent-bureau-demo, the run records one loop titled "
+                  "`SANDBOX FIXTURE (proof DRE-10254)`"), ["recordLoop"]),
                 ("the run sets a card's repo", ["setCardRepo"]),
                 ("the run adds a file to an initiative", ["addInitiativeFile"]),
                 ("set the sandbox project's Builders to Sonnet 5.5", []),
