@@ -449,10 +449,10 @@ class TestOncePerRelease:
             raise AssertionError("no move to judge")
         ask(descends=never)
 
-    def test_the_moved_tag_is_spelled_once_in_the_registry(self):
-        assert not hasattr(infra_question, "MOVED_TAG")
-        assert pipeline_act.record("infra-delete-question-move")["tag"] == (
-            "infra-delete-question-moved")
+    def test_the_moved_tag_is_the_registry_row_s(self):
+        """The registry reads an adopted tag off the file that emits it, so
+        the constant stays, and it may never drift from the row."""
+        assert infra_question.MOVED_TAG == pipeline_act.tag(infra_question.MOVE_ACT)
 
     def test_the_moved_comment_is_composed_as_its_act(self, board):
         ident = ask()

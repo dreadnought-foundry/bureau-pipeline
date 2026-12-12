@@ -37,7 +37,10 @@ comment `ask` posts, so a title fixed when the card was
 filed would name a commit his yes will not deploy. The card's commit is read
 off its description's `commit:` line and its newest move comment (`↻`, the
 `infra-delete-question-move` act) by the pipeline, never off its title, and
-nothing rewrites the title.
+nothing rewrites the title. A move only ever goes forward: `ask` posts one
+only for a commit that descends from the card's, an order its caller passes
+in as `descends`, so no assumption that deploy runs are serialized is made
+here.
 
 NO BUTTONS. The description carries no `escalation-choices` block, as kind
 (f)'s growth question carries none. Every console choice must carry an
@@ -75,7 +78,9 @@ may escape punctuation in it, so a backslash before punctuation is dropped
 before the first line is read; comments read back as written, and only the
 first line of his answer is read. Q5: a crash after the create leaves a card
 the next call finds by its surface, base and fingerprint; a crash inside
-`close_released` leaves a card the next release's call supersedes.
+`close_released` leaves a card the next release's call supersedes; two runs
+that overlap cannot move a card back to the older commit, because `ask`
+moves it only to a commit its caller says descends from the card's.
 """
 from __future__ import annotations
 
@@ -83,6 +88,7 @@ import os
 import re
 import string
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -121,6 +127,11 @@ NO_BASE = "none"
 #: The comment that moves the card on to a newer commit of the same release,
 #: and the act it is composed as.
 MOVED_OPENER = "↻ infra-delete-question: now at"
+#: The move act's adopted tag. `pipeline_act.receipt` writes it on the
+#: comment's trailer off the registry row, so nothing here composes with it;
+#: it stands here because an adopted tag is read off the file that emits it
+#: (`pipeline_act.problems`), and `tests/test_infra_question.py` pins it equal
+#: to the row, so the two spellings cannot drift apart.
 MOVED_TAG = "infra-delete-question-moved"
 MOVE_ACT = "infra-delete-question-move"
 #: The comment that says the question no longer applies, and its act.
@@ -138,10 +149,16 @@ _WORDS = {"deploy": DEPLOY, "yes": DEPLOY, "approve": DEPLOY, "approved": DEPLOY
           "hold": HOLD, "no": HOLD, "wait": HOLD}
 
 #: How each stop is said on its resource line: removed, replaced, or the
-#: stop rule's own why for a change it could not read.
+#: stop rule's own why for a change it could not read — and, for a record
+#: that states none of the three, that it could not be read, never removed
+#: (standards/console-honesty.md rule 2).
 _REMOVE_ACTION = "Remove"
 _REPLACEMENTS = ("True", "Conditional")
 _NESTED_UNREAD = "nested change set not read"
+_UNREADABLE = "could not be read"
+#: The fields a resource line names. A stop missing one is refused, never
+#: rendered `None`: the CEO is not asked to delete what nobody could name.
+_NAMED = ("stack", "logical_id", "type")
 
 #: The voices that are his: a console answer by its signature, or a comment
 #: typed into Linear by a declared id. A console answer refused or unchecked
@@ -211,7 +228,8 @@ def _field(stop, name: str):
 
 def _how(stop) -> str:
     """`removed`, `replaced`, or why the stop rule stopped on a change it
-    could not read (`nested change set not read`, an unread file)."""
+    could not read (`nested change set not read`, an unread file) — and
+    `could not be read` for a record that states none of them."""
     why = str(_field(stop, "why") or "").strip()
     if why == _NESTED_UNREAD:
         return _NESTED_UNREAD
@@ -219,13 +237,18 @@ def _how(stop) -> str:
         return "removed"
     if str(_field(stop, "replacement") or "") in _REPLACEMENTS:
         return "replaced"
-    return why or "removed"
+    return why or _UNREADABLE
 
 
 def resource_line(stop) -> str:
-    """`<stack>/<logical id> (<type>, removed|replaced|nested change set not read)`."""
-    return (f"{_field(stop, 'stack')}/{_field(stop, 'logical_id')} "
-            f"({_field(stop, 'type')}, {_how(stop)})")
+    """`<stack>/<logical id> (<type>, removed|replaced|<why>|could not be read)`.
+    Raises ValueError for a stop that does not carry its stack, logical id
+    and type: the deploy goes red, with nothing applied, rather than ask
+    about a resource nobody can name."""
+    named = {name: str(_field(stop, name) or "").strip() for name in _NAMED}
+    if not all(named.values()):
+        raise ValueError(f"a delete question names a resource it can read: {stop!r}")
+    return f"{named['stack']}/{named['logical_id']} ({named['type']}, {_how(stop)})"
 
 
 def escalation(*, repo: str, surface: str, base: str | None, sha: str, stops,
@@ -460,12 +483,19 @@ def _superseded_detail(surface: str, why: str, words: str) -> str:
 
 
 def ask(*, repo: str, surface: str, base: str | None, sha: str, fingerprint: str,
-        stops: list, recommendation: str, run_url: str) -> str:
+        stops: list, recommendation: str, run_url: str,
+        descends: Callable[[str, str], bool]) -> str:
     """Ask the CEO about these deletes, once per surface, base and
     fingerprint. Returns the card's identifier, existing or new.
 
     The card already asked — whatever its lane — is returned, and moved on
-    to `sha` with one `↻` comment when that is not its commit. Otherwise a
+    to `sha` with one `↻` comment only when `descends(sha, <its commit>)`
+    is true: `sha` is a later commit of the branch than the card's. The
+    caller holds that order, so it passes it — the deploy driver answers it
+    with `git merge-base --is-ancestor <its commit> <sha>`. Two deploy runs
+    that overlap cannot then walk the card back: the older run finds the
+    card already at the newer commit, moves nothing and is handed the card,
+    whose commit is the one a yes deploys. Otherwise a
     new card is filed in Green Light, and every other live question of the
     same surface and base that is not closed is superseded by it. Raises
     `linear_ops.LinearError` on a read or a write that failed."""
@@ -474,7 +504,7 @@ def ask(*, repo: str, surface: str, base: str | None, sha: str, fingerprint: str
     questions = _read(repo, surface, base)
     asked = next((q for q in questions if q.fingerprint == fingerprint and _live(q)), None)
     if asked is not None:
-        if asked.sha != sha:
+        if asked.sha != sha and (not asked.sha or descends(sha, asked.sha)):
             _post(asked.card, MOVE_ACT, _moved_detail(sha))
         card = asked.card
     else:
