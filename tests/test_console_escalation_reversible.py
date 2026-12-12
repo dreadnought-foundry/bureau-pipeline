@@ -23,8 +23,9 @@ WHAT THIS PINS, one section per acceptance criterion:
   5. The CLI renders `--reversible asked` and refuses `--reversible agreed`.
   6. `blocker_ask` parks a marked question exactly as an unmarked one.
   7. No other script references the mark's names but the delegated acts'
-     library, which reads the check's receipt (DRE-10079) — and nothing at
-     all reads a mark through `reversible()` but the module itself.
+     library, which reads the check's receipt (DRE-10079), and the
+     self-answer act, whose conditions read the mark (DRE-10082) — and
+     nothing at all reads a mark through `reversible()` but the module itself.
   8. The module commits no email address and no UUID.
   9. The third state, `refused` (DRE-10079): `parse`, `split` and `problems`
      read it as known, `reversible()` reads it False, neither `render` writes
@@ -500,12 +501,17 @@ def test_blocker_ask_parks_a_marked_question_exactly_as_an_unmarked_one(monkeypa
 FORBIDDEN = ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED", "REVERSIBLE_AGREED",
              "reversible=", "console_escalation.reversible")
 
-#: The one other script that may name the mark: the delegated acts' library,
+#: The other scripts that may name the mark: the delegated acts' library,
 #: whose `verdict_of` reads the check's own receipt (DRE-10079). It names the
 #: prefix and the states the receipt carries; it never reads a mark through
 #: `reversible()`, which reads one only under a question.
 READERS = {SCRIPTS / "delegated_acts.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_AGREED",
-                                           "REVERSIBLE_REFUSED")}
+                                           "REVERSIBLE_REFUSED"),
+           #: The self-answer act (DRE-10082): its condition 2 reads the
+           #: question's mark (`asked` or `agreed`, through `parse`), its
+           #: condition 6 the check's `agreed`, and its receipt quotes it.
+           #: It never reads a mark through `reversible()` either.
+           SCRIPTS / "self_answer.py": ("REVERSIBLE_ASKED", "REVERSIBLE_AGREED")}
 
 
 def test_no_other_script_references_the_mark():

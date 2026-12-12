@@ -455,6 +455,9 @@ def test_the_new_kind_is_distinct_from_every_other():
 #: `infra_question.py` reads the CEO's deploy-or-hold on an infrastructure
 #: delete, and an unchecked answer is no answer and withholds an older one of
 #: his (DRE-10165).
+#: `self_answer.py` never answers a question over a console answer newer than
+#: it, and an unchecked one may be his: the card is skipped, never answered
+#: (DRE-10082).
 OTHER_READERS = {
     "answer_into_card.py": "tests/test_answer_into_card.py::"
     "test_an_unchecked_receipt_is_never_transcribed_and_says_could_not_check",
@@ -488,6 +491,8 @@ OTHER_READERS = {
     "test_an_answer_that_could_not_be_checked_discharges_nothing",
     "reconcile.py": "tests/test_hand_work_age.py::"
     "test_an_unchecked_answer_after_it_spends_nothing_and_says_why",
+    "self_answer.py": "tests/test_self_answer.py::"
+    "test_an_unchecked_console_answer_after_the_question_is_never_answered_over",
 }
 
 

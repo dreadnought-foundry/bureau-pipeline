@@ -337,3 +337,34 @@ class TestWhoIsReplayed:
         stub = linear(*one_question())
         assert self_answer.replay(post=False) == 0
         assert stub.posted == []
+
+
+class TestTheFingerprint:
+    """The replay's rows are computed from the act's own thresholds, so a
+    tuned threshold is a new replay — never `unchanged`."""
+
+    @pytest.mark.parametrize("key,value", [("wait_hours", 48),
+                                           ("spending_phrases", ["$"])])
+    def test_a_tuned_threshold_changes_the_fingerprint(self, key, value):
+        cfg = delegated_acts.config()
+        tuned = json.loads(json.dumps(cfg))
+        tuned["self_answer"][key] = value
+        assert self_answer.fingerprint(cfg, {}, {}) != self_answer.fingerprint(tuned, {}, {})
+
+    def test_the_same_config_is_the_same_fingerprint(self):
+        cfg = delegated_acts.config()
+        assert self_answer.fingerprint(cfg, {}, {}) == self_answer.fingerprint(
+            json.loads(json.dumps(cfg)), {}, {})
+
+    def test_a_tuned_threshold_is_replayed_not_unchanged(self, linear, capsys, monkeypatch):
+        stub = linear(*one_question())
+        self_answer.replay(post=True)
+        posted = len(stub.posted)
+        capsys.readouterr()
+        cfg = delegated_acts.config()
+        tuned = json.loads(json.dumps(cfg))
+        tuned["self_answer"]["wait_hours"] = cfg["self_answer"]["wait_hours"] + 44
+        monkeypatch.setattr(delegated_acts, "config", lambda *a, **k: tuned)
+        self_answer.replay(post=True)
+        assert "unchanged" not in capsys.readouterr().out
+        assert len(stub.posted) == posted + 1

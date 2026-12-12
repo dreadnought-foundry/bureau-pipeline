@@ -533,3 +533,121 @@ class TestTheCommand:
         assert self_answer.main(["sweep"]) == 0
         assert self_answer.main(["replay", "--post"]) == 0
         assert called == ["sweep", ("replay", True)]
+
+
+# --------------------------------------------------------------------------- #
+# the write's own result, and the thread as it stands at the write             #
+# --------------------------------------------------------------------------- #
+
+
+class _UncheckedVerifier:
+    """The console's key could not be read: every answer receipt is unchecked."""
+
+    def check_answer(self, body, *, card, created_at):
+        return console_receipt.CouldNotCheck("the console's key could not be read")
+
+
+def _changes_after_the_first_read(monkeypatch, stub, change):
+    """The sweep's first read of the card is the thread as it stood; every
+    later read sees `change` applied — the CEO, or anybody, acting while the
+    pass was reading the rest of the board."""
+    reads = []
+
+    def linear_cards(ids, *, comments=50, **_):
+        reads.append(tuple(ids))
+        if len(reads) == 2:
+            change()
+        return stub.linear_cards(ids, comments=comments)
+
+    monkeypatch.setattr(door_reads, "linear_cards", linear_cards)
+    return reads
+
+
+class TestTheWriteIsReadNotInferred:
+    def test_a_refused_move_is_never_reported_answered(self, linear, capsys, monkeypatch):
+        """`cmd_advance` refuses (False) while somebody else has put the card in
+        In Progress: the read-back alone would say the move landed."""
+        stub = linear([answerable("DRE-1")])
+        refusals = []
+
+        def refusing_advance(ident, to, from_csv, *flags, **kw):
+            refusals.append((ident, to, from_csv))
+            stub.lanes[ident] = "In Progress"
+            print(f"{ident} is in 'In Progress', not in {from_csv!r} — not advancing")
+            return False
+
+        monkeypatch.setattr(linear_ops, "cmd_advance", refusing_advance)
+        out = run(capsys, live="true", monkeypatch=monkeypatch)
+        assert refusals == [("DRE-1", "In Progress", "Green Light")]
+        assert out[0] == "self-answer: live — 1 questions read, 0 answered, 1 left for the CEO"
+        assert not any("DRE-1 answered" in line for line in out), out
+        assert any(line.startswith("self-answer: DRE-1 not answered — ")
+                   and "refused" in line for line in out), out
+
+    def test_a_ceo_answer_after_the_read_is_seen_before_the_receipt(self, linear, capsys,
+                                                                    monkeypatch):
+        stub = linear([answerable("DRE-1")])
+        nodes = stub.cards["DRE-1"]["comments"]["nodes"]
+
+        def he_answers():
+            nodes.insert(0, node(ceo_answer("Keep it a week", "DRE-1"),
+                                 NOW - timedelta(minutes=3)))
+
+        reads = _changes_after_the_first_read(monkeypatch, stub, he_answers)
+        out = run(capsys, live="true", monkeypatch=monkeypatch)
+        assert reads[1:] == [("DRE-1",)]
+        assert stub.comments == [] and stub.moves == []
+        assert out[0] == "self-answer: live — 1 questions read, 0 answered, 1 left for the CEO"
+        assert any(line.startswith("self-answer: DRE-1 not answered — ")
+                   and "the CEO answered through the console" in line for line in out), out
+
+    def test_a_card_moved_out_of_green_light_after_the_read_gets_no_receipt(
+            self, linear, capsys, monkeypatch):
+        stub = linear([answerable("DRE-1")])
+
+        def moved():
+            stub.cards["DRE-1"]["state"] = {"name": "In Progress"}
+
+        _changes_after_the_first_read(monkeypatch, stub, moved)
+        out = run(capsys, live="true", monkeypatch=monkeypatch)
+        assert stub.comments == [] and stub.moves == []
+        assert any(line.startswith("self-answer: DRE-1 not answered — ")
+                   and "In Progress" in line for line in out), out
+
+    def test_shadow_never_re_reads(self, linear, capsys, monkeypatch):
+        stub = linear([answerable("DRE-1")])
+        reads = _changes_after_the_first_read(monkeypatch, stub, lambda: None)
+        run(capsys, monkeypatch=monkeypatch)
+        assert reads == [("DRE-1",)]
+
+
+class TestAnUncheckedAnswer:
+    def test_an_unchecked_console_answer_after_the_question_is_never_answered_over(
+            self, linear, capsys, monkeypatch):
+        """A console answer whose check could not run may be his: it is not
+        refused, and the act never answers over it."""
+        stub = linear([card("DRE-1", [
+            node(question(), ASKED), node(check_receipt("agreed"), NOW - timedelta(hours=2)),
+            node(ceo_answer("Keep it a week", "DRE-1"), NOW - timedelta(hours=1))])])
+        monkeypatch.setattr(spoken_thread, "_VERIFIER", _UncheckedVerifier())
+        out = run(capsys, live="true", monkeypatch=monkeypatch)
+        assert stub.comments == [] and stub.moves == []
+        assert out[0].startswith("self-answer: live — 0 questions read")
+        assert any(line.startswith("self-answer: DRE-1 skipped — ")
+                   and "could not be checked" in line for line in out), out
+
+    def test_one_landing_after_the_read_is_seen_before_the_receipt(self, linear, capsys,
+                                                                   monkeypatch):
+        stub = linear([answerable("DRE-1")])
+        nodes = stub.cards["DRE-1"]["comments"]["nodes"]
+
+        def it_lands():
+            monkeypatch.setattr(spoken_thread, "_VERIFIER", _UncheckedVerifier())
+            nodes.insert(0, node(ceo_answer("Keep it a week", "DRE-1"),
+                                 NOW - timedelta(minutes=3)))
+
+        _changes_after_the_first_read(monkeypatch, stub, it_lands)
+        out = run(capsys, live="true", monkeypatch=monkeypatch)
+        assert stub.comments == [] and stub.moves == []
+        assert any(line.startswith("self-answer: DRE-1 not answered — ")
+                   and "could not be checked" in line for line in out), out
