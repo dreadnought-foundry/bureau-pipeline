@@ -41,8 +41,10 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_check_act_receipts.py -v
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -80,6 +82,20 @@ def _tree(tmp_path: Path, *, workflow: str = "", script: str = "") -> str:
     if script:
         (tmp_path / "scripts" / "thing.py").write_text(script, encoding="utf-8")
     return str(tmp_path)
+
+
+def _without_docstrings(source: str) -> str:
+    """A module's lines with every line of a bare string statement — a
+    docstring, or a string standing alone as prose — emptied. Coarser than the
+    guard's own reading, which blanks by column, so the two are not one
+    implementation checked against itself."""
+    lines = source.split("\n")
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            for index in range(node.lineno - 1, node.end_lineno):
+                lines[index] = ""
+    return "\n".join(lines)
 
 
 def _doc(unconverted=()) -> dict:
@@ -755,6 +771,108 @@ jobs:
 
 
 # --------------------------------------------------------------------------- #
+# 3b. what ends a pending act's exemption — code, and the whole name           #
+# --------------------------------------------------------------------------- #
+
+# A posting file: one raw `gh pr comment`, so the guard counts the file as one
+# that writes comments and reads its text for the exemption.
+_A_POSTER = '''
+import subprocess
+
+
+def announce(number, body):
+    subprocess.run(["gh", "pr", "comment", str(number), "--body", body])
+'''
+
+
+class TestAPendingActIsEndedByCodeNotProse:
+    """`pending_acts` exempts an act while no posting file spells it. A
+    docstring is prose and posts nothing: one in a posting module once ended
+    `self-answer`'s exemption with no poster anywhere, and left a declared act
+    that nothing composes (DRE-10079, after DRE-10165's
+    `scripts/infra_question.py` landed on `main`)."""
+
+    def test_a_docstring_does_not_end_the_exemption(self, tmp_path):
+        root = _tree(tmp_path, script='"""A module about the self-answer."""\n'
+                     + _A_POSTER.replace(
+                         "def announce(number, body):\n",
+                         "def announce(number, body):\n"
+                         '    """Never the self-answer-taken receipt."""\n'))
+        assert "self-answer" in guard.pending_acts(_doc(), root)
+
+    def test_a_bare_string_statement_does_not_end_the_exemption(self, tmp_path):
+        root = _tree(tmp_path, script=_A_POSTER + '\n"the self-answer, as prose"\n')
+        assert "self-answer" in guard.pending_acts(_doc(), root)
+
+    def test_the_docstring_of_a_poster_in_the_shipped_tree_does_not_end_it(self):
+        """The case that broke: `scripts/infra_question.py` posts comments and
+        its docstring names DRE-9959's self-answer. Nothing posts the act."""
+        source = (ROOT / "scripts" / "infra_question.py").read_text(encoding="utf-8")
+        assert "self-answer" in source
+        assert "scripts/infra_question.py" in {s.path for s in guard.sites()}
+        assert "self-answer" in guard.pending_acts()
+
+    def test_a_comment_still_ends_the_exemption(self, tmp_path):
+        """A `#` comment counts. `reconcile.py` posts `epic-queue-started` and
+        `epic-start-redispatched` through `epic_cap`'s constants, and the
+        comment beside each posting call is where that file spells them;
+        reading comments as prose would exempt two acts that are posted."""
+        root = _tree(tmp_path, script="# posts the self-answer\n" + _A_POSTER)
+        assert "self-answer" not in guard.pending_acts(_doc(), root)
+
+    def test_the_two_acts_posted_through_constants_are_not_exempt(self):
+        pending = guard.pending_acts()
+        assert "epic-queue-started" not in pending
+        assert "epic-start-redispatched" not in pending
+
+    def test_a_string_in_code_ends_the_exemption(self, tmp_path):
+        root = _tree(tmp_path, script='ACT = "self-answer"\n' + _A_POSTER)
+        assert "self-answer" not in guard.pending_acts(_doc(), root)
+
+    def test_the_tag_in_code_ends_the_exemption(self, tmp_path):
+        root = _tree(tmp_path, script='TRAILER = "tag: self-answer-taken"\n'
+                     + _A_POSTER)
+        assert "self-answer" not in guard.pending_acts(_doc(), root)
+
+    def test_an_f_string_part_ends_the_exemption(self, tmp_path):
+        root = _tree(tmp_path, script='LABEL = f"{1}: self-answer"\n' + _A_POSTER)
+        assert "self-answer" not in guard.pending_acts(_doc(), root)
+
+    def test_a_longer_act_name_does_not_end_the_shorter_ones(self, tmp_path):
+        """`mandate-intake` is a prefix of `mandate-intake-replay`. The poster
+        of the replay spells only its own name, and ends only its own
+        exemption."""
+        root = _tree(tmp_path, script='ACT = "mandate-intake-replay"\n' + _A_POSTER)
+        pending = guard.pending_acts(_doc(), root)
+        assert "mandate-intake-replay" not in pending
+        assert "mandate-intake" in pending
+
+    def test_a_shell_poster_that_spells_the_name_ends_it(self, tmp_path):
+        root = _tree(tmp_path, workflow="""
+jobs:
+  x:
+    steps:
+      - run: |
+          python3 scripts/pipeline_act.py receipt self-answer "x" --out /tmp/a.md
+          gh pr comment "$PR" --body-file /tmp/a.md
+""")
+        assert "self-answer" not in guard.pending_acts(_doc(), root)
+
+    def test_a_shell_line_whose_name_is_a_longer_ones_prefix_keeps_it(self, tmp_path):
+        root = _tree(tmp_path, workflow="""
+jobs:
+  x:
+    steps:
+      - run: |
+          python3 scripts/pipeline_act.py receipt mandate-cancel-tally "x" --out /tmp/a.md
+          gh pr comment "$PR" --body-file /tmp/a.md
+""")
+        pending = guard.pending_acts(_doc(), root)
+        assert "mandate-cancel-tally" not in pending
+        assert "mandate-cancel" in pending
+
+
+# --------------------------------------------------------------------------- #
 # 4. the shipped tree, and the wiring                                          #
 # --------------------------------------------------------------------------- #
 
@@ -823,17 +941,25 @@ class TestTheShippedTree:
         only safe while nothing that posts even NAMES it — otherwise it could
         be going out raw from a pathway this test is meant to catch — so the
         set is derived from that condition rather than written down, and it
-        closes by itself when the wiring lands (DRE-3433)."""
+        closes by itself when the wiring lands (DRE-3433).
+
+        "Names it" means the file's text less its Python docstrings, and the
+        act's whole name — never the front of a longer act's name. A
+        docstring posts nothing (DRE-10079)."""
         posting = {s.path for s in guard.sites()}
         assert posting, "the guard found no receipt sites at all"
         for name in guard.pending_acts():
             tag = pipeline_act.tag(name)
             for path in posting:
                 text = (ROOT / path).read_text(encoding="utf-8")
-                assert name not in text and tag not in text, (
-                    f"{name} is exempt because nothing that posts has heard of "
-                    f"it, and {path} has"
-                )
+                if path.endswith(".py"):
+                    text = _without_docstrings(text)
+                for word in (name, tag):
+                    assert not re.search(
+                        rf"(?<![\w-]){re.escape(word)}(?![\w-])", text), (
+                        f"{name} is exempt because nothing that posts has "
+                        f"heard of it, and {path} spells {word}"
+                    )
 
     def test_a_progress_act_composes_nothing(self):
         """The exemption above, stated as the claim it actually is rather than

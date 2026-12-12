@@ -22,8 +22,13 @@ WHAT THIS PINS, one section per acceptance criterion:
      state word and a missing why, and nothing for a body with no mark.
   5. The CLI renders `--reversible asked` and refuses `--reversible agreed`.
   6. `blocker_ask` parks a marked question exactly as an unmarked one.
-  7. No other script references the mark's names — no writer, no reader.
+  7. No other script references the mark's names but the delegated acts'
+     library, which reads the check's receipt (DRE-10079) — and nothing at
+     all reads a mark through `reversible()` but the module itself.
   8. The module commits no email address and no UUID.
+  9. The third state, `refused` (DRE-10079): `parse`, `split` and `problems`
+     read it as known, `reversible()` reads it False, neither `render` writes
+     it, and `mark_state` is the public name of the one-line reader.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_console_escalation_reversible.py -v
 """
@@ -78,6 +83,7 @@ def test_the_contract_names_byte_for_byte():
     assert ce.REVERSIBLE_PREFIX == "⏪ Reversible:"
     assert ce.REVERSIBLE_ASKED == "asked"
     assert ce.REVERSIBLE_AGREED == "agreed"
+    assert ce.REVERSIBLE_REFUSED == "refused"
     esc = ce.Escalation("f", "q", None, "w")
     assert esc.reversible == ""
     assert esc.reversible_why == ""
@@ -494,6 +500,13 @@ def test_blocker_ask_parks_a_marked_question_exactly_as_an_unmarked_one(monkeypa
 FORBIDDEN = ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED", "REVERSIBLE_AGREED",
              "reversible=", "console_escalation.reversible")
 
+#: The one other script that may name the mark: the delegated acts' library,
+#: whose `verdict_of` reads the check's own receipt (DRE-10079). It names the
+#: prefix and the states the receipt carries; it never reads a mark through
+#: `reversible()`, which reads one only under a question.
+READERS = {SCRIPTS / "delegated_acts.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_AGREED",
+                                           "REVERSIBLE_REFUSED")}
+
 
 def test_no_other_script_references_the_mark():
     offenders = []
@@ -503,10 +516,19 @@ def test_no_other_script_references_the_mark():
                 or "__pycache__" in path.parts or path.suffix == ".pyc"):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
+        allowed = READERS.get(path, ())
         for name in FORBIDDEN:
-            if name in text:
+            if name in text and name not in allowed:
                 offenders.append(f"{path.relative_to(ROOT)}: {name}")
     assert offenders == []
+
+
+def test_the_delegated_acts_library_is_the_one_reader_and_names_what_it_reads():
+    text = (SCRIPTS / "delegated_acts.py").read_text(encoding="utf-8")
+    for name in READERS[SCRIPTS / "delegated_acts.py"]:
+        assert f"console_escalation.{name}" in text, name
+    assert "console_escalation.mark_state" in text
+    assert "console_escalation.reversible" not in text
 
 
 def test_the_module_itself_does_reference_the_mark():
@@ -542,8 +564,75 @@ def test_the_patterns_catch_what_they_name():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_docstring_says_what_the_mark_is_and_that_nothing_writes_or_reads_it():
+def test_the_docstring_says_what_the_mark_is_and_who_writes_each_state():
     doc = " ".join((ce.__doc__ or "").split())
-    for needle in ("DRE-9961", "⏪ Reversible:", "asked", "agreed", "critic",
-                   "no writer", "nothing reads", "DRE-9946", "authorship"):
+    for needle in ("DRE-9961", "DRE-10079", "⏪ Reversible:", "asked", "agreed",
+                   "refused", "the asker writes `asked` into its question",
+                   "⏪ reversible-check:", "never into the question",
+                   "DRE-9946", "authorship"):
         assert needle in doc, needle
+
+
+# --------------------------------------------------------------------------- #
+# 9. the third state — refused (DRE-10079)                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_reversible_is_false_for_a_refused_last_mark():
+    assert ce.reversible(f"{THREE_LINES}\n{_mark('refused')}") is False
+    assert ce.reversible(f"{THREE_LINES}\n{_mark('agreed')}\n{_mark('refused')}") is False
+    assert ce.reversible(f"{THREE_LINES}\n{_mark('refused')}\n{_mark('agreed')}") is True
+
+
+def test_parse_reads_refused_as_a_known_state():
+    back = ce.parse(f"{THREE_LINES}\n{_mark('refused')}")
+    assert back.reversible == "refused"
+    assert back.reversible_why == REVERSIBLE_WHY
+
+
+def test_split_lifts_a_refused_mark_line():
+    prose = "The export has two nightly readers."
+    reason, esc = ce.split(f"{prose}\n\n{THREE_LINES}\n{_mark('refused')}")
+    assert reason == prose
+    assert esc.reversible == "refused"
+
+
+def test_problems_accepts_refused_and_still_names_an_unknown_word():
+    assert ce.problems(f"{THREE_LINES}\n{_mark('refused')}") == []
+    found = ce.problems(f"{THREE_LINES}\n{_mark('declined')}")
+    assert len(found) == 1
+    assert "'declined'" in found[0]
+    assert "refused" in found[0]
+
+
+def test_problems_names_a_refused_mark_with_no_why():
+    found = ce.problems(f"{THREE_LINES}\n⏪ Reversible: refused")
+    assert len(found) == 1
+    assert f"no{ce.SEPARATOR}<why>" in found[0]
+
+
+def test_the_library_render_never_writes_refused_into_a_question():
+    with pytest.raises(ValueError):
+        ce.render(_esc(reversible="refused", reversible_why=REVERSIBLE_WHY))
+
+
+def test_cli_refuses_reversible_refused():
+    r = _cli("render", "--finding", "f", "--question", "q",
+             "--reversible", "refused", "--reversible-why", "w")
+    assert r.returncode != 0
+    assert r.stdout == ""
+
+
+@pytest.mark.parametrize("line,expected", [
+    (_mark("refused"), ("refused", REVERSIBLE_WHY)),
+    (_mark("agreed"), ("agreed", REVERSIBLE_WHY)),
+    ("  ⏪ Reversible: asked — w  ", ("asked", "w")),
+    ("⏪ Reversible: agreed", ("agreed", "")),
+    ("⏪ Reversible: nonsense — w", ("nonsense", "w")),
+], ids=["refused", "agreed", "indented", "no-why", "unknown"])
+def test_mark_state_is_public_and_reads_one_line_as_written(line, expected):
+    assert ce.mark_state(line) == expected
+
+
+def test_the_private_name_is_an_alias_of_the_public_one():
+    assert ce._mark_state is ce.mark_state

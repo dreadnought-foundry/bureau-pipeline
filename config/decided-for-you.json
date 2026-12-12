@@ -26,6 +26,24 @@
       "opener": "🔩 alarm-repair: repaired ·",
       "requires": [],
       "words": "The Alarm Repair fixed an open alarm by itself."
+    },
+    {
+      "id": "self-answered",
+      "opener": "🤝 self-answer:",
+      "requires": [],
+      "words": "A build agent's question waited four hours under your mandate, a separate check agreed the answer could be undone, and the pipeline took the agent's own recommendation in your place."
+    },
+    {
+      "id": "intake-exit",
+      "opener": "🚪 mandate-intake:",
+      "requires": [],
+      "words": "This card was filed under an initiative you signed a mandate for, so it left Intake for Planning without waiting for your batch approval."
+    },
+    {
+      "id": "groomer-canceled",
+      "opener": "🗑 mandate-cancel:",
+      "requires": [],
+      "words": "The groomer canceled this card under your mandate, and any word from you on it in the console within 30 days puts it back in Intake."
     }
   ]
 }
