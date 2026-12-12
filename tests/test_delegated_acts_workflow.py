@@ -10,8 +10,10 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-Every act is still a stub: `scripts/self_answer.py`, `scripts/mandate_intake.py`
-and `scripts/mandate_cancel.py` print one line and exit 0 for every command.
+`scripts/self_answer.py` and `scripts/mandate_cancel.py` are still stubs: each
+prints one line and exits 0 for every command. `scripts/mandate_intake.py` is
+the act itself since DRE-10083 (tests/test_mandate_intake.py); its proof-reach
+entry no longer names a stub line.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -58,6 +60,9 @@ PROPOSAL_CARD = "${{ vars.GROOM_PROPOSAL_CARD }}"
 INTAKE_HOLD = "${{ vars.INTAKE_HOLD }}"
 RESTORE = "${{ inputs.restore_card }}"
 STUB_WORDS = "not built yet — nothing read, nothing moved"
+#: The steps whose module is still a stub. An act's own card takes its step
+#: out of here when it replaces the stub (DRE-10083: the Intake exit).
+STUBS = ("Self-answer", "Mandate cancel")
 READ_DOOR_ENV = {
     "BUREAU_READ": "${{ vars.BUREAU_READ || 'off' }}",
     "BUREAU_READ_URL": "${{ vars.BUREAU_READ_URL }}",
@@ -331,7 +336,7 @@ def _stub(module: str, argv: list[str], env: dict | None = None):
 
 
 @pytest.mark.parametrize("argv", COMMANDS, ids=" ".join)
-@pytest.mark.parametrize("name", list(STEPS))
+@pytest.mark.parametrize("name", STUBS)
 def test_each_stub_prints_its_one_line_and_exits_zero(name, argv):
     module, switch, tag = STEPS[name]
     for live in ("", "true"):
@@ -348,7 +353,7 @@ def test_the_cancel_stub_takes_a_restore_and_prints_the_same_line():
     assert done.stdout == f"{tag} {STUB_WORDS}\n"
 
 
-@pytest.mark.parametrize("name", list(STEPS))
+@pytest.mark.parametrize("name", STUBS)
 def test_each_stub_spells_its_tag_as_one_constant_and_imports_no_linear_client(name):
     module, _switch, tag = STEPS[name]
     source = (ROOT / module).read_text(encoding="utf-8")
@@ -382,8 +387,18 @@ def test_the_proof_reach_declares_each_steps_log_lines():
         when = entry["when"]
         assert "DRE-10080" in when and "delegated-acts.yml" in when, tag
         assert f"`{name}`" in when, (tag, name)
-        assert f"`{tag} {STUB_WORDS}`" in when, tag
+        if name in STUBS:
+            assert f"`{tag} {STUB_WORDS}`" in when, tag
+        else:
+            assert STUB_WORDS not in when, tag
     assert proof_reach.check(ROOT) == []
+
+
+def test_the_built_intake_exit_spells_its_tag_as_one_constant():
+    module, _switch, tag = STEPS["Mandate Intake exit"]
+    source = (ROOT / module).read_text(encoding="utf-8")
+    assert re.search(rf'^TAG = "{re.escape(tag)}"$', source, re.M), module
+    assert STUB_WORDS not in source
 
 
 # ── the watcher and the receipts check ──────────────────────────────────── #
