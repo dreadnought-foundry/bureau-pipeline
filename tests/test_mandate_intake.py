@@ -38,6 +38,7 @@ import groom_memory  # noqa: E402
 import groom_sandbox  # noqa: E402
 import groomer  # noqa: E402
 import intake_controls  # noqa: E402
+import linear_ops  # noqa: E402
 import mandate  # noqa: E402
 import mandate_intake  # noqa: E402
 
@@ -102,28 +103,46 @@ def issue(identifier: str, *, repo: str = REPO, lane: str = "Intake", labels=())
 
 
 class FakeLops:
-    """`linear_ops` as the act uses it, answered from tables."""
+    """`linear_ops` as the act uses it, answered from tables.
+
+    `refuse` is the refusal `cmd_comment` returns instead of posting;
+    `unreadable` names cards whose read raises `linear_ops.LinearError`, and
+    `state_fails` makes the lane write raise it. It carries `LinearError`
+    itself, so a test that installs it as the module's `linear_ops` still
+    reaches the module's `except linear_ops.LinearError`."""
+
+    LinearError = linear_ops.LinearError
 
     def __init__(self, threads: dict, issues: dict, cycles=((CYCLE, CYCLE_ID),),
-                 *, lands: bool = True):
+                 *, lands: bool = True, refuse: str | None = None, unreadable=(),
+                 state_fails: bool = False):
         self.threads = {k: [dict(r) for r in v] for k, v in threads.items()}
         self.issues = copy.deepcopy(issues)
         self.cycles = cycles
         self.lands = lands
+        self.refuse = refuse
+        self.unreadable = set(unreadable)
+        self.state_fails = state_fails
         self.reads: list = []
         self.writes: list = []
 
     def comment_records(self, identifier, *, whole_thread=False):
         self.reads.append(("comments", identifier))
+        if identifier in self.unreadable:
+            raise linear_ops.LinearError(f"{identifier} could not be read")
         return [dict(r) for r in self.threads.get(identifier, [])]
 
     def get_issue(self, identifier, *, fresh=False):
         self.reads.append(("issue", identifier))
+        if identifier in self.unreadable:
+            raise linear_ops.LinearError(f"{identifier} could not be read")
         if identifier not in self.issues:
             raise KeyError(identifier)
         return copy.deepcopy(self.issues[identifier])
 
     def cmd_comment(self, identifier, body, *flags):
+        if self.refuse:
+            return self.refuse
         self.writes.append(("comment", identifier, body))
         self.threads.setdefault(identifier, []).append(
             {"body": body, "authored_by_pipeline": True,
@@ -131,6 +150,8 @@ class FakeLops:
         return None
 
     def cmd_state(self, identifier, lane, *flags, **kwargs):
+        if self.state_fails:
+            raise linear_ops.LinearError("the lane write was refused")
         self.writes.append(("state", identifier, lane))
         if self.lands:
             self.issues[identifier]["state"] = {"name": lane}
@@ -289,6 +310,95 @@ def test_at_most_per_pass_cards_move(mandates, capsys, monkeypatch):
     assert out[3].startswith("mandate-intake: DRE-103 stays — ")
     assert "2 a pass" in out[3]
     assert [w[1] for w in lops.writes if w[0] == "state"] == ["DRE-101", "DRE-102"]
+
+
+def test_no_thread_is_read_once_per_pass_is_spent(mandates, capsys, monkeypatch):
+    """The `per_pass` check comes before the receipt read, so a 30-row
+    Planning list costs at most `per_pass` thread reads an hour, in shadow
+    as well as live."""
+    cfg = delegated_acts.config()
+    cfg["mandate_intake"]["per_pass"] = 1
+    monkeypatch.setattr(delegated_acts, "config", lambda *a, **k: copy.deepcopy(cfg))
+    ids = ["DRE-101", "DRE-102", "DRE-103"]
+    mandates({i: LOOPS for i in ids}, SIGNED)
+    lops = FakeLops({CARD: [proposal([(i, REPO) for i in ids])]},
+                    {i: issue(i) for i in ids})
+    out = sweep(lops, capsys, live="")
+    assert out[0].endswith("3 rows under a mandate, 1 would move, 2 stay")
+    threads = [r[1] for r in lops.reads if r[0] == "comments"]
+    assert threads == [CARD, "DRE-101"]
+    assert lops.writes == []
+
+
+# --------------------------------------------------------------------------- #
+# the error paths                                                              #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_refused_receipt_moves_nothing_and_says_so(mandates, capsys):
+    mandates({"DRE-101": LOOPS}, SIGNED)
+    lops = one_row()
+    lops.refuse = "the comment was refused"
+    out = sweep(lops, capsys)
+    assert out[0].endswith("1 rows under a mandate, 0 moved, 1 stay")
+    assert out[1] == ("mandate-intake: DRE-101 stays — its receipt could not be posted "
+                      "(the comment was refused), so it was not moved")
+    assert lops.card_writes() == []
+    assert lops.issues["DRE-101"]["state"]["name"] == "Intake"
+
+
+def test_a_move_that_fails_after_its_receipt_is_said_and_nothing_else_is_written(
+        mandates, capsys):
+    """The card keeps its receipt and is out of this act's reach from then on
+    (`_moved_before`), so the line is the whole signal: it must name the
+    failure and leave the card to the CEO's batch."""
+    mandates({"DRE-101": LOOPS}, SIGNED)
+    lops = one_row()
+    lops.state_fails = True
+    code = mandate_intake.sweep(lops=lops, env=env(), now=NOW)
+    assert code == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].endswith("1 rows under a mandate, 0 moved, 1 stay")
+    assert out[1] == ("mandate-intake: DRE-101 stays — the move to Planning failed after its "
+                      "receipt was posted (LinearError: the lane write was refused); it is "
+                      "left for the CEO's batch")
+    assert [w[0] for w in lops.card_writes()] == ["comment", "cycle"]
+    assert lops.issues["DRE-101"]["state"]["name"] == "Intake"
+
+
+def test_a_card_that_could_not_be_read_stays_and_nothing_is_written(mandates, capsys):
+    mandates({"DRE-101": LOOPS, "DRE-102": LOOPS}, SIGNED)
+    rows = [("DRE-101", REPO), ("DRE-102", REPO)]
+    lops = FakeLops({CARD: [proposal(rows)]},
+                    {"DRE-101": issue("DRE-101"), "DRE-102": issue("DRE-102")},
+                    unreadable={"DRE-101"})
+    out = sweep(lops, capsys)
+    assert out[1] == ("mandate-intake: DRE-101 stays — the card could not be read: "
+                      "LinearError: DRE-101 could not be read")
+    assert out[2] == "mandate-intake: DRE-102 moved to Planning — Loops"
+    assert not [w for w in lops.writes if w[1] in ("DRE-101", "uuid-DRE-101")]
+
+
+def test_main_answers_2_for_a_broken_config(monkeypatch, capsys):
+    def broken(*_a, **_k):
+        raise delegated_acts.ConfigError("config/delegated-acts.json: window is missing")
+    monkeypatch.setattr(delegated_acts, "config", broken)
+    for name, value in env().items():
+        monkeypatch.setenv(name, value)
+    assert mandate_intake.main(["sweep"]) == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "mandate-intake: config/delegated-acts.json: window is missing")
+
+
+def test_main_answers_3_when_linear_cannot_be_read(monkeypatch, capsys):
+    lops = FakeLops({}, {}, unreadable={CARD})
+    monkeypatch.setattr(mandate_intake, "linear_ops", lops)
+    for name, value in env().items():
+        monkeypatch.setenv(name, value)
+    assert mandate_intake.main(["sweep"]) == 3
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"mandate-intake: Linear could not be read — LinearError: {CARD} could not be read")
+    assert lops.writes == []
 
 
 # --------------------------------------------------------------------------- #
@@ -646,6 +756,37 @@ def test_replay_posts_one_comment_stating_the_window_rows_and_hours(
     assert code == 0
     assert len(posted(lops)) == 1
     assert "unchanged" in out
+
+
+def test_replay_posts_again_when_only_its_counts_change(mandates, standing, monkeypatch,
+                                                         capsys):
+    """A proposal whose rows are all outside every mandate adds no row, but
+    the head's counts of what was read change — so the fingerprint does."""
+    mandates({"DRE-101": LOOPS}, SIGNED)
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [proposal([("DRE-101", REPO)])]}, {})
+    replay(lops, capsys)
+    lops.threads[CARD].append(proposal([("DRE-501", REPO)], pid=OTHER_PID,
+                                       at="2026-11-25T18:00:00Z"))
+    code, out = replay(lops, capsys)
+    assert code == 0 and "unchanged" not in out
+    first, second = posted(lops)
+    assert "read 1 proposals and 1 rows" in first.splitlines()[0]
+    assert "read 2 proposals and 2 rows" in second.splitlines()[0]
+    fingerprint = mandate_intake._FINGERPRINT
+    assert (fingerprint.search(first).group(1) != fingerprint.search(second).group(1))
+
+
+def test_replay_answers_3_when_post_on_refuses_the_comment(mandates, standing, monkeypatch,
+                                                            capsys):
+    mandates({"DRE-101": LOOPS}, SIGNED)
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [proposal([("DRE-101", REPO)])]}, {}, refuse="locked")
+    code, out = replay(lops, capsys)
+    assert code == 3
+    assert out.splitlines()[-1] == (
+        f"mandate-intake: replay — {POST_ON} took no comment (locked); nothing posted")
+    assert lops.writes == []
 
 
 def test_replay_without_post_posts_nothing(mandates, standing, monkeypatch, capsys):
