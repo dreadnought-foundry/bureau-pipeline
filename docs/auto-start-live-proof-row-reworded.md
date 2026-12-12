@@ -19,18 +19,34 @@ The record read it `Not observed. cause: misdescribed`.
 
 ## Why it is misdescribed
 
-The repository says how a console approval reaches Linear, in two places.
+The console holds only the fleet's Linear key, so whatever it writes to Linear
+is authored by the pipeline's own Linear user, `Agent-Bureau`
+(`scripts/spoken_thread.py`, lines 9-12). The CEO approves an epic by moving
+it from Green Light to In Progress, and that lane move is what the pipeline
+itself reads as the approval: `epic_cap._approval_entry` takes an epic's
+approval to be its oldest entry into In Progress after its newest entry into
+Planning, and `plan.yml`'s epic route reads the In Progress entry as
+"approved — build". So a move made on the CEO's console approval is always
+authored by `Agent-Bureau`. That is exactly what the record saw.
 
-1. `standards/untrusted-content.md` (line 25, DRE-3785): when the CEO answers
-   from the console, the pipeline's own Linear key posts the CEO's words and
-   the console signs them.
-2. `briefs/engineer.md` (line 248): when the CEO answers from the console, the
-   words go out on the pipeline's own Linear key, and the console signs them.
+Nothing in that approval is signed, and nothing checks it as the CEO's. The
+console's comment beside the move, `Approved by … via the console`, is written
+on the same fleet key and carries no receipt, and any holder of that key could
+write its text. `scripts/spoken_thread.py` verifies console ANSWER receipts
+only (`console_receipt.ANSWER_SPEC`): the CEO's answers to a question
+(DRE-3785), which is all that `standards/untrusted-content.md` (line 23) and
+`briefs/engineer.md` (line 245) describe. Read through
+`spoken_thread.voices`, the approval comment is labelled `the pipeline`.
 
-So a move made on the CEO's signed console approval is always authored by the
-pipeline's own Linear user, `Agent-Bureau`. That is exactly what the record
-saw. What proves the approval is the CEO's is the console's signature, checked
-by `scripts/spoken_thread.py`, and never the Linear author.
+What a row can ask for, then, is the record the pipeline itself keeps of an
+approval, not a person's Linear account: the move, the console's comment
+beside it, and the activate route's note opening `▶️ Epic activated`
+(`epic_cap.ACTIVATED_NOTE`). That note is also the pipeline's own and
+unsigned. It matters because it follows a real approval, while the sweep's
+automatic start leaves its own `▶️ epic-started:` receipt instead.
+`scripts/auto_start_replay.py` keeps the two apart for exactly that reason:
+it discounts an In Progress entry that has `▶️ epic-started:` beside it, and
+never one that has only `▶️ Epic activated`.
 
 Recording the approval or the move under a person's Linear account is ruled
 out, because it would make the console act as the CEO's own Linear account,
@@ -40,7 +56,7 @@ with it.
 
 ## The reworded row
 
-> On bureau-pipeline's `main` at the release, read as the proof-reader identity, `config/auto-start.json` reads `live` true, `arms` `never` with its `arms_why` sentence, `decided_by` `the CEO` and a `decided` PT time; DRE-9943's Linear history shows its move from Green Light to In Progress at that same minute, made by the pipeline's own Linear user, which in that same minute posted on DRE-9943 the console's approval comment opening `Approved by [the CEO]` and ending `via the console`; and that move is earlier than the merge of every build card's pull request in this epic. The file's lines, the history entry with its author, the approval comment with its time, and each merge time are quoted in PT.
+> On bureau-pipeline's `main` at the release, read as the proof-reader identity, `config/auto-start.json` reads `live` true, `arms` `never` with its `arms_why` sentence, `decided_by` `the CEO` and a `decided` PT time; DRE-9943's Linear history shows its move from Green Light to In Progress at that same minute, made by the pipeline's own Linear user, which in that same minute posted on DRE-9943 the console's approval comment opening `Approved by [the CEO]` and ending `via the console`, and after the move posted the activate route's note opening `▶️ Epic activated`; and that move is earlier than the merge of every build card's pull request in this epic. The file's lines, the history entry with its author, the approval comment and the activate route's note with their times, and each merge time are quoted in PT.
 
 ## The reading
 
@@ -58,9 +74,11 @@ is not a new observation, and no Linear or GitHub read was made for it.
   actor `{'name': 'Agent-Bureau', 'isMe': True}` — the pipeline's own Linear
   user, at the `decided` minute.
 - The approval comment: at `2026-12-09 19:10:06 PT`, one second before the
-  move, that same user posted
+  move (the record words it "the same second"), that same user posted
   `Approved by [the CEO] ([sign-in id withheld]) via the console`. It opens
   `Approved by [the CEO]` and ends `via the console`.
+- The activate route's note: at 19:11:54 PT, after the move, that same user
+  posted `▶️ Epic activated (5 children)`. It opens `▶️ Epic activated`.
 - The build merges, all later than the move:
   - `#1726 2026-12-09 20:14:34 PT`
   - `#1728 2026-12-09 22:01:24 PT`
