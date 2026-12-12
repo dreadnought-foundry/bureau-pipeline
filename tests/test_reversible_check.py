@@ -73,8 +73,8 @@ def question_body(*, mark: str | None = "asked — a rebuild undoes it, no money
                   finding: str = "two consumers still read the old export") -> str:
     """A parked question as `report_agent_result.sh` posts it."""
     lines = [
-        "🙋 The agent paused for a decision before building — it judged this "
-        "needs your call rather than a guess.",
+        ("🙋 The agent paused for a decision before building — it judged this "
+         "needs your call rather than a guess."),
         "",
         f"🔎 Finding: {finding}",
         "❓ Question: Keep the old export for a month, or remove it now?",
@@ -123,8 +123,10 @@ class World:
             raise self.answer
         return self.answer
 
-    def post(self, identifier, body):
-        self.posts.append((identifier, body))
+    def post(self, identifier, detail):
+        # What `_post` posts: the detail composed as the act's receipt
+        # (test_the_poster_composes_the_receipt proves it does).
+        self.posts.append((identifier, pipeline_act.receipt("reversible-check", detail)))
         return None
 
     def run(self, per_run=5):
@@ -397,6 +399,27 @@ def test_an_unreadable_board_exits_one_and_posts_nothing():
     assert "Linear said no" in buf.getvalue()
 
 
+def test_the_poster_composes_the_receipt(monkeypatch):
+    import linear_ops
+
+    posted = []
+    monkeypatch.setattr(linear_ops, "cmd_comment",
+                        lambda identifier, body, *flags: posted.append((identifier, body)))
+    detail = "⏪ reversible-check: DRE-550 — agreed\n⏪ Reversible: agreed — fine"
+    assert reversible_check._post("DRE-550", detail) is None
+    assert posted == [("DRE-550", pipeline_act.receipt("reversible-check", detail))]
+
+
+def test_a_receipt_linear_refuses_posts_nothing_more_and_exits_one():
+    q = voice(question_body(), "2026-12-11T16:00:00.000Z")
+    world = World([card("DRE-551")], {"DRE-551": [q]})
+    world.post = lambda identifier, detail: "the issue is full"
+    code, out = world.run()
+    assert code == 1
+    assert "DRE-551 left for the next run" in out
+    assert _summary(out).endswith("0 checked, 0 agreed, 0 refused")
+
+
 def test_the_module_declares_it_reads_the_model_home():
     assert reversible_check.READS_MODEL_HOME == ("run",)
 
@@ -427,7 +450,7 @@ def _minutes(field: str) -> set[int]:
 
 def _cron_lines(path: Path) -> list[str]:
     return re.findall(r"""^\s*#?\s*-?\s*cron:\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$""",
-                      path.read_text(encoding="utf-8"), flags=re.M)
+                      path.read_text(encoding="utf-8"), flags=re.MULTILINE)
 
 
 def _steps() -> list[dict]:

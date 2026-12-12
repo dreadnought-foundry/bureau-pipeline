@@ -49,6 +49,7 @@ EMITTERS = frozenset({
     "scripts/groom_judgement.py",
     "scripts/alarm_repair.py",
     "scripts/bug_triage.py",
+    "scripts/reversible_check.py",
 })
 
 #: The files that name a sentinel without writing a fenced block.

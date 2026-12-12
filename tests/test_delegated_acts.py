@@ -742,10 +742,14 @@ class TestTheNineActs:
         assert set(NINE) <= set(pipeline_act.acts())
 
     def test_each_is_pending_until_its_writer_lands(self):
-        # Nothing that posts a comment names any of them yet, so the emission
-        # guards have nothing to prove; the exemption closes by itself when a
-        # sibling card's poster spells the act's name.
-        assert set(NINE) <= check_act_receipts.pending_acts()
+        # An act whose poster has not landed is named by nothing that posts a
+        # comment, so the emission guards have nothing to prove; the exemption
+        # closes by itself when a sibling card's poster spells the act's name.
+        # DRE-10081 landed the check's poster, scripts/reversible_check.py.
+        landed = {"reversible-check"}
+        pending = check_act_receipts.pending_acts()
+        assert set(NINE) - landed <= pending
+        assert not landed & pending
 
     def test_each_declares_its_tag_not_yet_emitted(self):
         for name in NINE:
@@ -755,6 +759,14 @@ class TestTheNineActs:
     def test_each_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
             emits = pipeline_act.record(name)["emits"]
+            if name == "reversible-check":
+                # Its poster landed (DRE-10081): anchored on the one call
+                # that composes its receipt.
+                assert emits["file"] == "scripts/reversible_check.py", name
+                text = (ROOT / emits["file"]).read_text(encoding="utf-8")
+                assert emits["anchor"] == 'pipeline_act.receipt("reversible-check", detail)'
+                assert text.count(emits["anchor"]) == 1, name
+                continue
             assert emits["file"] == "scripts/delegated_acts.py", name
             assert opener in emits["anchor"], name
             assert MODULE.read_text(encoding="utf-8").count(emits["anchor"]) == 1, name

@@ -505,6 +505,9 @@ def test_a_pipeline_self_answer_is_its_own_voice_and_still_the_pipelines():
     assert spoken_thread.is_self_answer(voice)
     assert voice.label.startswith(SELF_ANSWER_HEADING), voice.label
     assert spoken_thread.SELF_ANSWER_OPENER == "🤝 self-answer:"
+    import delegated_acts
+
+    assert spoken_thread.SELF_ANSWER_OPENER == delegated_acts.SELF_ANSWER_OPENER
 
 
 def test_a_persons_copy_of_a_self_answer_is_a_persons_comment():

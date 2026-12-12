@@ -1457,11 +1457,11 @@
       "discharges": null,
       "subscriber": "delegated-acts.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The question stays where its asker parked it, waiting for the CEO or, on an agreed verdict, for the self-answer's next pass. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
-      "why": "DRE-9959's self-answer acts only on a question a separate check agreed can be undone. `delegated_acts.verdict_of` reads the verdict off this receipt's last `⏪ Reversible:` line, and `delegated_acts.question_of` / `verdict_for` pair it with the question posted before it, so the four hours count from the question and never from the check. The next actor is a person: a refused or unchecked question still waits for the CEO. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's whole name or its tag outside a docstring, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The question stays where its asker parked it, waiting for the CEO or, on an agreed verdict, for the self-answer's next pass. Nothing waits on this receipt's silence: its writer, scripts/reversible_check.py, is run by the hourly Reversible Check run (`.github/workflows/reversible-check.yml`, DRE-10081), and a question it could not check is tried again on the next run.",
+      "why": "DRE-9959's self-answer acts only on a question a separate check agreed can be undone. `delegated_acts.verdict_of` reads the verdict off this receipt's last `⏪ Reversible:` line, and `delegated_acts.question_of` / `verdict_for` pair it with the question posted before it, so the four hours count from the question and never from the check. The next actor is a person: a refused or unchecked question still waits for the CEO. The row was declared before any writer existed (DRE-10079); DRE-10081 landed the poster, scripts/reversible_check.py, and `emits` points at its one posting call, which composes the receipt with `pipeline_act.receipt`. It stays `adopted: false`, because no file spells the tag itself: the trailer `pipeline_act.receipt` appends carries it, and the check reads a verdict through `delegated_acts.verdict_for`, never by searching for the tag.",
       "emits": {
-        "file": "scripts/delegated_acts.py",
-        "anchor": "CHECK_OPENER = \"⏪ reversible-check:\""
+        "file": "scripts/reversible_check.py",
+        "anchor": "pipeline_act.receipt(\"reversible-check\", detail)"
       }
     },
     {
