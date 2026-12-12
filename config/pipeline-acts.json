@@ -1457,7 +1457,7 @@
       "discharges": null,
       "subscriber": "reconcile.yml",
       "cadence_s": null,
-      "cadence_why": "Null: what comes next is the CEO's typed answer on the question card, `deploy` or `hold`, and nothing bounds when he gives it — the card waits in Green Light, read by the sweep's next pass once he has, the same null every hold that ends with a person carries.",
+      "cadence_why": "Null: what comes next is the CEO's typed answer on the question card scripts/infra_question.py filed, `deploy` or `hold`, and nothing bounds when he gives it — the card waits in Green Light, read by the sweep's next pass once he has, the same null every hold that ends with a person carries.",
       "why": "DRE-10165, epic DRE-10145. The question card's title names no commit, because a title fixed when the card was filed would name a commit his yes will not deploy; this comment is how the card follows the release instead. A HOLD and not a recovery: it starts nothing, and the deploy still waits on him. The tag is a live key: `scripts/infra_question.py` reads the newest such comment the pipeline's own key wrote as the card's commit, and a second call at that same commit posts nothing. The console learned the act first (DRE-10169).",
       "emits": {
         "file": "scripts/infra_question.py",
@@ -1475,7 +1475,7 @@
       "discharges": null,
       "subscriber": "reconcile.yml",
       "cadence_s": null,
-      "cadence_why": "Null: the sweep's next pass, at its own 15-minute cadence, moves the superseded card to Canceled under its receipt (DRE-10155), and that pass is reconcile.yml's schedule rather than a number this act declares — the console renders null as parked, never as overdue.",
+      "cadence_why": "Null: the sweep's next pass, at its own 15-minute cadence, moves the superseded card to Canceled under its receipt (DRE-10155), and that pass is .github/workflows/reconcile.yml's schedule rather than a number this act declares — the console renders null as parked, never as overdue.",
       "why": "DRE-10165, epic DRE-10145. A question is once per surface, base tag and fingerprint, and a question that outlived its release would ask the CEO about deletes nobody will make. RECOVERY: the pipeline clears its own stale question with no person, and `infra_question.find` never returns a card carrying this comment, so the next stop on the same deletes asks again on a new card. Nothing is discharged. The console learned the act first (DRE-10169).",
       "emits": {
         "file": "scripts/infra_question.py",
