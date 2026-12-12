@@ -36,17 +36,27 @@ write its text. `scripts/spoken_thread.py` verifies console ANSWER receipts
 only (`console_receipt.ANSWER_SPEC`): the CEO's answers to a question
 (DRE-3785), which is all that `standards/untrusted-content.md` (line 23) and
 `briefs/engineer.md` (line 245) describe. Read through
-`spoken_thread.voices`, the approval comment is labelled `the pipeline`.
+`spoken_thread.voices`, the approval comment is labeled `the pipeline`.
 
-What a row can ask for, then, is the record the pipeline itself keeps of an
-approval, not a person's Linear account: the move, the console's comment
-beside it, and the activate route's note opening `▶️ Epic activated`
-(`epic_cap.ACTIVATED_NOTE`). That note is also the pipeline's own and
-unsigned. It matters because it follows a real approval, while the sweep's
-automatic start leaves its own `▶️ epic-started:` receipt instead.
-`scripts/auto_start_replay.py` keeps the two apart for exactly that reason:
-it discounts an In Progress entry that has `▶️ epic-started:` beside it, and
-never one that has only `▶️ Epic activated`.
+What a row can ask for, then, is the record the pipeline itself keeps around
+the move, not a person's Linear account: the move and the console's comment
+beside it. The activate route's note opening `▶️ Epic activated`
+(`epic_cap.ACTIVATED_NOTE`) is in that record too, but it records the epic's
+activation, not its approval. The relay fires `plan.yml`'s activate route on
+every In Progress entry of an epic, whoever made it
+(`scripts/reconcile.py`, lines 11293-11297), so the note follows the sweep's
+automatic start just as it follows the CEO's approval, and does not tell
+the two apart.
+
+What does tell them apart is the console's `Approved by … via the console`
+comment, which the sweep never writes, and the sweep's own
+`▶️ epic-started:` receipt (`epic_cap.auto_started_receipt`, and
+`epic_cap.bug_started_receipt` for a bug epic), which only an automatic start
+leaves. `scripts/auto_start_replay.py` reads the second of those: it
+discounts an In Progress entry that has `▶️ epic-started:` beside it, and
+never one that has only `▶️ Epic activated`. A row that has to show the CEO
+approved therefore rests on the console's comment, and never on the
+activation note alone.
 
 Recording the approval or the move under a person's Linear account is ruled
 out, because it would make the console act as the CEO's own Linear account,
@@ -57,6 +67,11 @@ with it.
 ## The reworded row
 
 > On bureau-pipeline's `main` at the release, read as the proof-reader identity, `config/auto-start.json` reads `live` true, `arms` `never` with its `arms_why` sentence, `decided_by` `the CEO` and a `decided` PT time; DRE-9943's Linear history shows its move from Green Light to In Progress at that same minute, made by the pipeline's own Linear user, which in that same minute posted on DRE-9943 the console's approval comment opening `Approved by [the CEO]` and ending `via the console`, and after the move posted the activate route's note opening `▶️ Epic activated`; and that move is earlier than the merge of every build card's pull request in this epic. The file's lines, the history entry with its author, the approval comment and the activate route's note with their times, and each merge time are quoted in PT.
+
+The approval comment's clause is the one that separates the CEO's approval
+from an automatic start. The activate route's note stays in the row because
+the record shows it and a reader can check it, not because it separates the
+two.
 
 ## The reading
 
