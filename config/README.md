@@ -357,7 +357,8 @@ mints (see `models.yaml` below).
   acts' (DRE-10079, epic DRE-9959): `self-answered`, `intake-exit` and
   `groomer-canceled`, read from the `🤝 self-answer:`, `🚪 mandate-intake:` and
   `🗑 mandate-cancel:` receipts whose posters are that epic's sibling cards —
-  until they land, the suite holds these openers to the receipt first lines
+  `scripts/mandate_cancel.py` posts the last since DRE-10084, and until the
+  other two land, the suite holds their openers to the receipt first lines
   the epic's contract states. `scripts/decided_for_you.py`
   reads it (`kinds()`, `kind_of(body)`, and `decisions_on(comment_records)` for
   a whole thread). A body of a kind is an entry only when a pipeline writer

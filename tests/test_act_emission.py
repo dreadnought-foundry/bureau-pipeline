@@ -974,6 +974,59 @@ def _drive_infra_deploy_failed(mp):
         out=lambda _line: None)
 
 
+#: The groomer's cancellation inside a live mandate (DRE-10084): four acts,
+#: each driven through the real posting function of scripts/mandate_cancel.py
+#: at a fixed clock. Frozen from their first render: there was no earlier
+#: wording to read them off.
+_MANDATE_NOW = datetime(2026, 12, 12, 20, 0, tzinfo=UTC)
+
+
+def _mandate_ops(**extra):
+    def posted(_identifier, text, *_flags):
+        raise _Posted(text)
+    return SimpleNamespace(cmd_comment=posted, **extra)
+
+
+@site("mandate-cancel", "mandate-cancel")
+def _drive_mandate_cancel(mp):
+    import mandate_cancel  # noqa: PLC0415 — only these drivers need it
+    mandate_cancel.cancel(
+        "DRE-1", initiative="Loops", reason="shipped already under DRE-90", week=11, cap=10,
+        check="Verified against main: **obsolete** — the export was retired in PR 812; "
+              "scripts/export.py:3 — removed",
+        restore_days=30, now=_MANDATE_NOW, lops=_mandate_ops())
+
+
+@site("mandate-cancel-restored", "mandate-cancel-restored")
+def _drive_mandate_cancel_restored(mp):
+    import mandate_cancel  # noqa: PLC0415
+    import spoken_thread  # noqa: PLC0415
+    receipt = ("🗑 mandate-cancel: DRE-1 — canceled by the groomer under the mandate of "
+               "Loops; restorable until 2027-01-11 PT\n**From:** Intake")
+    mp.setattr(spoken_thread, "read", lambda _card: [spoken_thread.Voice(
+        spoken_thread.PIPELINE, "the pipeline", "2026-12-10T20:00:00Z", receipt)])
+    card = {"id": "uuid-1", "identifier": "DRE-1", "state": {"name": "Canceled"},
+            "archivedAt": None}
+    mandate_cancel.restore("DRE-1", "dispatch", now=_MANDATE_NOW, restore_days=30,
+                           lops=_mandate_ops(get_issue=lambda *_a, **_k: card,
+                                             reopen_canceled=lambda *_a, **_k: True))
+
+
+@site("mandate-cancel-tally", "mandate-cancel-tally")
+def _drive_mandate_cancel_tally(mp):
+    import mandate_cancel  # noqa: PLC0415
+    mandate_cancel.post_tally(_mandate_ops(), "DRE-2", "abc1234def",
+                              {"Loops": ["DRE-1", "DRE-3"], "Growth": ["DRE-4"]})
+
+
+@site("mandate-cancel-replay", "mandate-cancel-replay")
+def _drive_mandate_cancel_replay(mp):
+    import mandate_cancel  # noqa: PLC0415
+    mp.setenv("GROOM_PROPOSAL_CARD", "DRE-2")
+    mandate_cancel.replay(post=True, now=_MANDATE_NOW, lops=_mandate_ops(
+        comment_records=lambda *_a, **_k: []))
+
+
 #: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of
 #: them through `hygiene.receipt` and posts it through its one comment seam,
 #: `hygiene.send`; WHICH act a pass takes is a lane module's decision, and the

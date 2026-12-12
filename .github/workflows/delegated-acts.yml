@@ -45,8 +45,23 @@
 # every step, written as hygiene.yml's `read` job and auto-start-replay.yml
 # write them.
 #
-# WHAT IT COSTS LINEAR. While every act is a stub: nothing — a stub imports
-# no Linear client. Each act's own card estimates its pass and adds it here.
+# WHAT IT COSTS LINEAR. A stub imports no Linear client and costs nothing.
+# Each act's own card estimates its pass and adds it here:
+#   Mandate cancel (DRE-10084) — `sweep` reads each standing proposal card's
+#   whole thread once (six today, about one request per hundred comments
+#   each), one fresh read per Cancel row of the newest Intake proposal that
+#   passes the proposal card's checks, one initiative and one mandate read
+#   for those rows, one thread read per row about to be canceled, and one
+#   thread read per card a tally of the last 30 days names. That last read
+#   is uncapped and grows with the cap: at `weekly_cap` 10 one initiative's
+#   tallies can name about 43 cards in 30 days, so about 45 to 50 requests
+#   an hour per live initiative. A live cancel adds a comment, a lane write
+#   and a read back; a restore adds the reopen's own reads, its write and a
+#   comment. `replay --post` reads the same threads again, one card read per
+#   Cancel row in the window and its mandates, and posts at most once per
+#   fingerprint. Roughly 20 to 60 requests an hour with no initiative at
+#   its cap, and up to about 200 with three at it — inside the shared
+#   2,500-an-hour workspace quota (`scripts/check_linear_budget.py`).
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -58,7 +73,12 @@
 # act's red step (`!cancelled()`), so one act's failure never costs another
 # its pass, and the job still ends red for the medic to read. While the acts
 # are stubs a retry writes nothing; each act's card says why its own retry is
-# safe.
+# safe. Retrying the `Mandate cancel` step is safe: a card already canceled
+# reads as no longer in Intake, a card a tally names is never canceled again
+# from the same proposal, a card in Intake carrying the act's own receipt
+# (restored since, or a lane write that was refused) is never canceled
+# again, so no second receipt is ever posted on it, a restore refuses a card
+# no longer in Canceled, and the replay posts at most once per fingerprint.
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -79,7 +99,7 @@
 #      token, for the variable's audience, that the console's read door
 #      takes. With `BUREAU_READ` unset the job reads `off`. No model
 #      credential is handed in: no act calls a model.
-#   Q3 re-run — while the acts are stubs a re-run writes nothing. Each act's
+#   Q3 re-run — a stub writes nothing on a re-run. Each act's
 #      card makes its own writes safe to repeat (a receipt read before each
 #      write, a replay posted once per fingerprint). The concurrency group
 #      never cancels the run in flight: GitHub holds at most one run pending
@@ -92,7 +112,17 @@
 #      env value. Scheduled workflows in a repository with no activity for 60
 #      days are disabled, which does not apply here.
 #   Q5 our crash — a stub writes nothing, so a crash leaves nothing. Each
-#      act's card answers its own crash mid-write.
+#      act's card answers its own crash mid-write. The mandate cancel posts
+#      its receipt before the lane write, so a crash between them, or a
+#      lane write a guard refuses, leaves a card in Intake carrying a
+#      receipt for a cancellation that did not happen. That receipt stays on
+#      the CEO's decided-for-you list, once: every later pass reads it on
+#      the card's thread and refuses the row, posting no second receipt, and
+#      the restore's reopen refuses a receipt with no move after it. The
+#      card stays on the CEO's own Cancel list. A crash before the tally
+#      leaves canceled cards uncounted for the week, and restorable only by
+#      `restore_card`. A refused `restore_card` exits 1, so the step shows
+#      red when it moved nothing.
 #
 # tests/test_delegated_acts_workflow.py pins this file.
 name: Delegated Acts
