@@ -640,3 +640,78 @@ def test_doc_names_every_fail_closed_reason():
     for phrase in ("not ready", "no changes read", "nexttoken",
                    "replacement", "same changesetid"):
         assert phrase in lowered, phrase
+
+
+# --- review findings, attempt 2 ----------------------------------------------
+# An empty list of changes is a read problem per change set, not only when
+# every change set given is empty: an inner stack's list handed over empty has
+# not been read, and must not satisfy the parent's `Modify` of that stack.
+
+def _nested_remove_with_nested_emptied() -> list[dict]:
+    parent, nested = parent_and_nested("nested-remove")
+    nested["Changes"] = []
+    return [parent, nested]
+
+
+def test_a_nested_change_set_handed_over_empty_stops():
+    verdict = infra_stop_rule.classify(_nested_remove_with_nested_emptied())
+    assert verdict.proceed is False
+    assert verdict.stops and all(s.fail_closed for s in verdict.stops)
+    assert infra_stop_rule.recommend(verdict.stops) == "hold"
+    keys = stop_keys(verdict)
+    assert (PARENT, "DataStack", "AWS::CloudFormation::Stack", NOT_READ) in keys
+    assert (NESTED, "", "", "no changes read") in keys
+
+
+def test_cli_a_nested_change_set_handed_over_empty_exits_3(tmp_path):
+    for cs in _nested_remove_with_nested_emptied():
+        name = "nested.json" if cs["StackName"] == NESTED else "parent.json"
+        (tmp_path / name).write_text(json.dumps(cs))
+    proc = run_cli(tmp_path)
+    assert proc.returncode == 3, proc.stderr
+    line = _one_line(proc)
+    assert NOT_READ in line and "no changes read" in line
+
+
+def test_an_empty_change_set_beside_a_full_one_stops():
+    full = load("add-and-modify.json")
+    empty = load("conditional.json")
+    empty["ChangeSetId"] = empty["ChangeSetId"].replace("deploy-7f3c2a1", "deploy-empty")
+    empty["Changes"] = []
+    verdict = infra_stop_rule.classify([full, empty])
+    assert verdict.proceed is False
+    [stop] = verdict.stops
+    assert (stop.stack, stop.why, stop.fail_closed) == (PARENT, "no changes read", True)
+
+
+def test_the_same_change_set_with_no_id_twice_counts_once():
+    cs = load("remove-and-replace.json")
+    del cs["ChangeSetId"]
+    once = infra_stop_rule.classify([cs])
+    twice = infra_stop_rule.classify([cs, copy.deepcopy(cs)])
+    assert twice.stops == once.stops
+    assert twice.changes == once.changes
+
+
+def test_a_change_set_not_ready_has_its_changes_left_unread():
+    cs = load("remove-and-replace.json")
+    cs["ExecutionStatus"] = "UNAVAILABLE"
+    verdict = infra_stop_rule.classify([cs])
+    assert verdict.proceed is False
+    assert verdict.changes == []
+    [stop] = verdict.stops
+    assert "not ready" in stop.why and stop.fail_closed is True
+
+
+def test_a_nested_change_set_pointing_at_another_parent_is_not_read():
+    parent, nested = parent_and_nested("nested-modify")
+    nested["ParentChangeSetId"] = nested["ParentChangeSetId"].replace(
+        "4b1d9c2e", "00000000")
+    verdict = infra_stop_rule.classify([parent, nested])
+    assert verdict.proceed is False
+    assert (PARENT, "DataStack", "AWS::CloudFormation::Stack", NOT_READ) in stop_keys(verdict)
+
+
+def test_the_doc_and_docstring_say_an_empty_list_stops_on_its_own():
+    for text in (DOC.read_text(), infra_stop_rule.__doc__):
+        assert "between them" not in text
