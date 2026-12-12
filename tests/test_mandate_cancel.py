@@ -37,7 +37,6 @@ import sys
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -182,6 +181,7 @@ class FakeOps:
         self.read_threads: list[str] = []
         self.posted: list[tuple[str, str]] = []
         self.moves: list[tuple[str, str]] = []
+        self.expects: list[tuple[str, tuple | None]] = []
         self.reads: list[str] = []
 
     def comment_records(self, card, *, whole_thread=False):
@@ -198,7 +198,8 @@ class FakeOps:
         self.threads.setdefault(card, []).append(rec(body, self.now))
         return None
 
-    def cmd_state(self, card, lane, *flags):
+    def cmd_state(self, card, lane, *flags, expect=None):
+        self.expects.append((card, expect))
         self.moves.append((card, lane))
         self.issues[card] = issue(card, state=lane)
         return True
@@ -576,6 +577,100 @@ def test_a_card_canceled_once_from_this_proposal_is_not_canceled_again(monkeypat
     assert ops.moves == []
 
 
+def threads_as_voices(monkeypatch, ops):
+    """`spoken_thread.read` over the fake's own threads: what the pipeline's
+    key posted reads as the pipeline, anything else as a person."""
+    def read(card):
+        return [spoken_thread.Voice(
+            kind=spoken_thread.PIPELINE if r["authored_by_pipeline"] else spoken_thread.PERSON,
+            label="", created_at=r["created_at"], body=r["body"])
+            for r in ops.threads.get(card, [])]
+    monkeypatch.setattr(spoken_thread, "read", read)
+
+
+def test_a_restored_card_is_not_canceled_again_from_a_later_proposal(monkeypatch):
+    """Canceled from one proposal, restored, then listed again by the next
+    proposal under a new id: the restore stands, and no second receipt is
+    posted on the card."""
+    mandates(monkeypatch, {"DRE-101": a_mandate()})
+    first = NOW - timedelta(days=10)
+    ops = FakeOps({PROPOSAL_CARD: [proposal(at=first - timedelta(hours=3))]},
+                  {"DRE-101": issue("DRE-101")}, now=first)
+    threads_as_voices(monkeypatch, ops)
+    run_sweep(ops, now=first)
+    assert ops.moves == [("DRE-101", "Canceled")]
+    # The CEO's word brought it back a day ago.
+    ops.now = NOW - timedelta(days=1)
+    ops.issues["DRE-101"] = issue("DRE-101")
+    ops.cmd_comment("DRE-101", pipeline_act.receipt(
+        "mandate-cancel-restored",
+        f"{delegated_acts.RESTORED_OPENER} DRE-101 — back to Intake"))
+    # The groomer's next cycle lists it again, under a new id.
+    ops.threads[PROPOSAL_CARD].append(proposal(pid="fed4321cba",
+                                               at=NOW - timedelta(hours=3)))
+    ops.now = NOW
+    lines = run_sweep(ops)
+    assert line_for(lines, "DRE-101").startswith("mandate-cancel: DRE-101 refused — ")
+    assert "a restored card stays restored" in line_for(lines, "DRE-101")
+    assert ops.moves == [("DRE-101", "Canceled")]
+    assert len(receipts(ops)) == 1
+
+
+class RefusingOps(FakeOps):
+    """A lane write a guard refuses: the card stays where it is."""
+
+    def cmd_state(self, card, lane, *flags, expect=None):
+        self.expects.append((card, expect))
+        return False
+
+
+def test_a_refused_lane_write_posts_no_second_receipt_on_the_next_pass(monkeypatch):
+    """The receipt goes first, the move is refused and the card stays in
+    Intake: the next pass reads the receipt standing and posts no other, so
+    the CEO's list never gains a second cancellation that did not happen."""
+    mandates(monkeypatch, {"DRE-101": a_mandate()})
+    ops = RefusingOps({PROPOSAL_CARD: [proposal()]}, {"DRE-101": issue("DRE-101")},
+                      now=NOW - timedelta(hours=1))
+    threads_as_voices(monkeypatch, ops)
+    lines = run_sweep(ops, now=NOW - timedelta(hours=1))
+    assert line_for(lines, "DRE-101") == (
+        "mandate-cancel: DRE-101 refused — the move to Canceled was refused; "
+        "its receipt stands")
+    assert len(receipts(ops)) == 1
+    ops.now = NOW
+    lines = run_sweep(ops)
+    assert "never canceled twice" in line_for(lines, "DRE-101")
+    assert len(receipts(ops)) == 1
+    assert len(ops.expects) == 1
+    assert not receipts(ops, delegated_acts.TALLY_OPENER)
+
+
+def test_the_lane_write_is_conditional_on_the_card_still_in_intake(monkeypatch):
+    mandates(monkeypatch, {"DRE-101": a_mandate()})
+    ops = _one_row_board()
+    run_sweep(ops)
+    assert ops.expects == [("DRE-101", ("Intake",))]
+
+
+def test_a_card_a_tally_already_named_this_week_is_counted_once(monkeypatch):
+    """Nine others and the row's own card tallied this week, from another
+    proposal: the row is the tenth, not the eleventh."""
+    mandates(monkeypatch, {"DRE-101": a_mandate()})
+    ops = FakeOps({PROPOSAL_CARD: [
+        tally("fed4321cba", {"Loops": ["DRE-101", *_cards(501, 9)]},
+              at=NOW - timedelta(days=2)),
+        proposal()]}, {"DRE-101": issue("DRE-101")})
+    lines = run_sweep(ops)
+    assert line_for(lines, "DRE-101") == (
+        "mandate-cancel: DRE-101 canceled — Loops, 10 of 10 this week")
+
+
+def test_the_module_calls_no_private_name_of_the_shared_library():
+    source = (ROOT / "scripts" / "mandate_cancel.py").read_text(encoding="utf-8")
+    assert "delegated_acts._" not in source
+    assert callable(delegated_acts.with_repo)
+
+
 # --------------------------------------------------------------------------- #
 # the week's count and the check                                              #
 # --------------------------------------------------------------------------- #
@@ -895,6 +990,16 @@ def _refused(linear, lines, why):
 def test_restore_refuses_a_card_canceled_31_days_ago(linear):
     canceled(linear, age=timedelta(days=31))
     _refused(linear, run_restore(), "more than 30 days ago")
+
+
+def test_a_refused_restore_exits_one_and_a_restore_exits_zero(linear):
+    """The operator's dispatch shows red when it moved nothing."""
+    canceled(linear, card="DRE-4242", age=timedelta(days=31))
+    canceled(linear, card="DRE-4243")
+    with redirect_stdout(io.StringIO()):
+        assert mandate_cancel.main(["restore", "DRE-4242"]) == 1
+        assert mandate_cancel.main(["restore", "DRE-4243"]) == 0
+    assert linear.updates == [("DRE-4243", "st-intake")]
 
 
 def test_restore_refuses_a_card_with_no_receipt(linear):

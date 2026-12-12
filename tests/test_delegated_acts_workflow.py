@@ -10,8 +10,11 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-Every act is still a stub: `scripts/self_answer.py`, `scripts/mandate_intake.py`
-and `scripts/mandate_cancel.py` print one line and exit 0 for every command.
+Two acts are still stubs: `scripts/self_answer.py` and
+`scripts/mandate_intake.py` print one line and exit 0 for every command.
+`scripts/mandate_cancel.py` is the groomer's cancellation (DRE-10084), tested
+in tests/test_mandate_cancel.py; here it is held to reading Linear only
+through its module, never with no switch set to write.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -321,6 +324,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
+#: The steps whose module is still a stub; the mandate cancel is built
+#: (DRE-10084).
+STUBS = {name: STEPS[name] for name in ("Self-answer", "Mandate Intake exit")}
 
 
 def _stub(module: str, argv: list[str], env: dict | None = None):
@@ -331,9 +337,9 @@ def _stub(module: str, argv: list[str], env: dict | None = None):
 
 
 @pytest.mark.parametrize("argv", COMMANDS, ids=" ".join)
-@pytest.mark.parametrize("name", list(STEPS))
+@pytest.mark.parametrize("name", list(STUBS))
 def test_each_stub_prints_its_one_line_and_exits_zero(name, argv):
-    module, switch, tag = STEPS[name]
+    module, switch, tag = STUBS[name]
     for live in ("", "true"):
         done = _stub(module, argv, {switch: live})
         assert done.returncode == 0, done.stdout + done.stderr
@@ -341,18 +347,26 @@ def test_each_stub_prints_its_one_line_and_exits_zero(name, argv):
         assert done.stderr == ""
 
 
-def test_the_cancel_stub_takes_a_restore_and_prints_the_same_line():
+def test_the_cancel_act_is_no_longer_a_stub_and_names_no_card_with_none_set():
     module, switch, tag = STEPS["Mandate cancel"]
-    done = _stub(module, ["restore", "DRE-4242"], {switch: "true"})
+    done = _stub(module, ["sweep"], {switch: "", "GROOM_PROPOSAL_CARD": ""})
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout == f"{tag} {STUB_WORDS}\n"
+    assert done.stdout == (f"{tag} shadow — no proposal card: GROOM_PROPOSAL_CARD names "
+                           "none; nothing read, nothing moved\n")
+    assert STUB_WORDS not in (ROOT / module).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", list(STEPS))
-def test_each_stub_spells_its_tag_as_one_constant_and_imports_no_linear_client(name):
+def test_each_act_spells_its_tag_as_one_constant(name):
     module, _switch, tag = STEPS[name]
     source = (ROOT / module).read_text(encoding="utf-8")
     assert re.search(rf'^TAG = "{re.escape(tag)}"$', source, re.M), module
+
+
+@pytest.mark.parametrize("name", list(STUBS))
+def test_each_stub_imports_no_linear_client(name):
+    module, _switch, _tag = STUBS[name]
+    source = (ROOT / module).read_text(encoding="utf-8")
     assert "linear_ops" not in source and "door_reads" not in source, module
 
 
@@ -383,6 +397,9 @@ def test_the_proof_reach_declares_each_steps_log_lines():
         assert "DRE-10080" in when and "delegated-acts.yml" in when, tag
         assert f"`{name}`" in when, (tag, name)
         assert f"`{tag} {STUB_WORDS}`" in when, tag
+        if name not in STUBS:
+            assert "Until DRE-10084 replaced the stub" in when, tag
+            assert "Since DRE-10084" in when, tag
     assert proof_reach.check(ROOT) == []
 
 
