@@ -810,7 +810,9 @@ class TestAPendingActIsEndedByCodeNotProse:
         source = (ROOT / "scripts" / "infra_question.py").read_text(encoding="utf-8")
         assert "self-answer" in source
         assert "scripts/infra_question.py" in {s.path for s in guard.sites()}
-        assert "self-answer" in guard.pending_acts()
+        # DRE-10082 landed the act's poster, so the shipped tree no longer
+        # exempts it; the file's own prose still spells nothing.
+        assert not guard._spells("self-answer", guard._without_prose(source))
 
     def test_a_comment_still_ends_the_exemption(self, tmp_path):
         """A `#` comment counts. `reconcile.py` posts `epic-queue-started` and
