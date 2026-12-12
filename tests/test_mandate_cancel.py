@@ -1105,6 +1105,31 @@ def test_no_other_comment_restores_the_card(linear, later):
     assert not [c for c, _b in linear.created if c == "DRE-4242"]
 
 
+def test_an_unchecked_console_answer_restores_nothing_and_says_why(monkeypatch):
+    """A console answer whose signature could not be checked is not the
+    CEO's word and not a refused one either: nothing moves, and the pass says
+    it is waiting on a check rather than staying silent."""
+    receipt = pipeline_act.receipt("mandate-cancel", (
+        f"{delegated_acts.CANCEL_OPENER} DRE-4242 — canceled by the groomer under the "
+        "mandate of Loops; restorable until 2027-01-11 PT\n**From:** Intake"))
+    voices = [
+        spoken_thread.Voice(spoken_thread.PIPELINE, "", _iso(NOW - timedelta(days=2)),
+                            receipt),
+        spoken_thread.Voice(spoken_thread.UNCHECKED, "could not be checked",
+                            _iso(NOW - timedelta(days=1)), None,
+                            "the console's key could not be read")]
+    monkeypatch.setattr(spoken_thread, "read",
+                        lambda card: voices if card == "DRE-4242" else [])
+    ops = FakeOps({PROPOSAL_CARD: [
+        tally(PID, {"Loops": ["DRE-4242"]}, at=NOW - timedelta(days=2))]})
+    lines = run_sweep(ops)
+    assert line_for(lines, "DRE-4242") == (
+        "mandate-cancel: DRE-4242 not restored — a console answer at 2026-12-11 12:00 PT "
+        "could not be checked (the console's key could not be read); it is read again "
+        "on the next pass")
+    assert ops.moves == [] and ops.posted == []
+
+
 def test_a_console_word_before_the_receipt_restores_nothing(linear):
     canceled(linear)
     at = datetime.now(UTC) - timedelta(days=29)
