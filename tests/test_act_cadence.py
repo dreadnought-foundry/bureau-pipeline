@@ -155,8 +155,10 @@ class TestEveryActDeclaresItsCadence:
         added the receipt of a machine step applied after merge from a rows
         file; and seventy-four since DRE-10165 added the two comments the
         delete question card gets, the move to a newer commit and the
-        supersession."""
-        assert len(pipeline_act.acts()) == 74
+        supersession; and seventy-six since DRE-10150 added the two comments
+        the infrastructure deploy posts on a deferral card, the asked notice
+        and the failure."""
+        assert len(pipeline_act.acts()) == 76
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

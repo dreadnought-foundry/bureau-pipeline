@@ -73,6 +73,8 @@ class TestExactlyFourLanesNameIt:
             "plan.yml", "agent-task.yml", "agent-fix.yml", "merge-gate.yml",
             "proof-task.yml", "reconcile.py", "operator", "console",
             "triage_repair.py", "release-train.yml", "medic.yml",
+            # The shared infrastructure deploy's delete question (DRE-10150).
+            "infra-deploy.yml",
         )
 
 
