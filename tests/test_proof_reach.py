@@ -41,6 +41,18 @@ NARROW = "Mint the read-only proof identity without variables"
 CAUSES = ("out-of-reach", "state-gone", "misdescribed", "operator-step-unblocked")
 REPO_MAP = json.loads((ROOT / "config" / "repo-map.json").read_text())
 
+#: DRE-10185's criterion, verbatim, as the plan check sent it back on 2026-12-11.
+DRE_10185_CRITERION = (
+    'In `dreadnought-foundry/agent-bureau` at `main`, read through the contents API, '
+    '`architecture/new-project-playbook.md` has the "ready for a person" step naming '
+    'both commands and the pass line, and `config/onboarding/deltasolv.json` carries '
+    '`"ready_for_a_person": {"first_people": "python -m app.first_people", "check": '
+    '"python -m app.ready_check", "passed": {"line": "ready-for-a-person: pass deltasolv '
+    'sign-in-owner-web,sign-in-owner-phone,sign-in-crew-web,sign-in-crew-phone,projects,'
+    'clock-in,clocked-in,clock-out", "card": "DRE-10179"}}`; the record quotes both with '
+    'their blob SHAs, and quotes the `passed` line as DeltaSolv\'s live pass.'
+)
+
 
 def _doc() -> dict:
     return json.loads(DECLARATION.read_text())
@@ -354,6 +366,33 @@ class OutOfReachTest(unittest.TestCase):
                          caller_slug="atlas")
         self.assertEqual(1, len(got), got)
         self.assertIn("dreadnought-foundry/portico", got[0])
+
+    def test_dre_10185_a_product_named_in_a_quoted_value_or_prose_is_not_read(self):
+        # DRE-10186: DRE-10185's criterion reads only agent-bureau, in our own
+        # organization, yet "deltasolv" in a quoted pass line and "DeltaSolv's"
+        # in prose each flagged DeltaSolv/deltasolv on their own.
+        got = self.reach(DRE_10185_CRITERION, caller_slug="foundry")
+        what = _reading(proof_reach.load(), "other-organization")["what"]
+        self.assertEqual([], [line for line in got if line.startswith(what)], got)
+        for alone in ("`ready-for-a-person: pass deltasolv sign-in-owner-web`",
+                      "the record quotes the `passed` line as DeltaSolv's live pass."):
+            self.assertEqual([], self.reach(alone, caller_slug="foundry"), alone)
+
+    def test_a_far_repo_named_as_the_thing_read_still_flags(self):
+        for criterion, full in (
+                ("The tag on `DeltaSolv/deltasolv` points at the merge.",
+                 "DeltaSolv/deltasolv"),
+                ("The release run on `deltasolv` concluded `success`.",
+                 "DeltaSolv/deltasolv"),
+                ("The tag on `EveryBite/atlas` points at the merge.", "EveryBite/atlas"),
+                # A bare slug beside "repo"/"repository", either order, unbackticked.
+                ("In the deltasolv repo at `main`, the tag points at the merge.",
+                 "DeltaSolv/deltasolv"),
+                ("The release run on repository atlas concluded `success`.",
+                 "EveryBite/atlas")):
+            got = self.reach(criterion, caller_slug="foundry")
+            self.assertEqual(1, len(got), (criterion, got))
+            self.assertIn(full, got[0], criterion)
 
     def test_a_local_screen_page_absent_from_the_declaration(self):
         local = {"pages": {"board": "/", "documents": "/documents"}}

@@ -35,6 +35,15 @@
 # alert that hour, and the first hour that finds a fresher run resolves it.
 # It re-runs nothing: a person answers it with one re-run of the sweep.
 #
+# THE ONE STOP RULE (DRE-10148): the same hourly leg, with the same owner's
+# token, runs `scripts/infra_rule_fleet.py check --owner <owner>` in its last
+# step, `Infra rule fleet`. It prints one `infra-rule-fleet:` line per
+# release-train repo of that owner — whether the repo reads bureau-pipeline's
+# shared infrastructure deploy — and raises ONE console alert per repo that
+# does not, `infra_rule_fleet:<slug>:not_reading`, at WARN. The repos left off
+# on purpose are declared once, with their reasons, in
+# config/infra-rule-fleet.json, and print `not yet` without an alert.
+#
 # WHO IS WATCHED: computed, never listed. Every workflow, in every repo in
 # config/repo-map.json, whose file on the default branch triggers on BOTH
 # `pull_request` and `schedule`. A repo that adds a nightly is watched from its
@@ -304,3 +313,23 @@ jobs:
                  exit 1 ;;
             esac
           done
+
+      # Every release-train repo of this owner reads the one infrastructure
+      # stop rule, or says why not (DRE-10148). One `infra-rule-fleet:` line
+      # per train repo, on THIS step's log — the proof reads it here, so it is
+      # never sent only to the step summary. A repo that is `not adopted`, or
+      # keeps its `own copy` of the rule, raises `infra_rule_fleet:<slug>:not_reading`
+      # through the notice door; `reads` and `not yet` resolve it. The check
+      # exits 0 whatever it finds, and runs even when an earlier step of this
+      # leg failed, because its reading does not depend on theirs. Last in the
+      # job, so nothing it does can skip the nightly alarm's own steps. No
+      # Linear key: the raise hands the door no fallback card, so it never
+      # reaches Linear. Once GitHub throttles the leg it asks nothing more.
+      - name: Infra rule fleet
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/infra_rule_fleet.py check --owner "$OWNER"
