@@ -130,12 +130,15 @@ THOUGHTS = ("saveThought",)
 #: The one press DRE-9077 added for the KPI page epic (DRE-8702), after the
 #: saved thought.
 KPI_WHYS = ("askKpiWhy",)
+#: The one press DRE-10254 added for the Initiatives-by-project epic
+#: (DRE-10250), the Initiatives page's Set project, after the ask why.
+INITIATIVE_PRODUCTS = ("setInitiativeProduct",)
 #: The four task presses DRE-9201 took off the list when the Tasks API retired
 #: under Loops (DRE-8704), the same four agent-bureau took off
 #: `SANDBOX_PRESS_MUTATIONS`.
 RETIRED = ("createTask", "snoozeTask", "markTaskDone", "makeTaskCard")
 PRESSES = (tuple(p for p in ASKED if p not in DROPPED + RETIRED) + DESK_STOPS + ADDED + LOOPS
-           + KPIS + LOOP_ASKS + THOUGHTS + KPI_WHYS)
+           + KPIS + LOOP_ASKS + THOUGHTS + KPI_WHYS + INITIATIVE_PRODUCTS)
 #: The presses DRE-8305 left off agent-bureau's list: the CEO's own answers.
 LEFT_OFF = ("approveInitiativeDraft", "answerInitiativeDraftQuestion",
             "answerInitiativeDraftQuestions", "answerDecision")
@@ -190,6 +193,7 @@ PLAIN_WORDS = {
     "askLoopAgain": "ask a gone-quiet loop again",
     "saveThought": "save a thought for later",
     "askKpiWhy": "ask why a KPI moved",
+    "setInitiativeProduct": "set an initiative's project",
 }
 
 #: The reach declaration's `console-sandbox-press` reading quotes this sentence
@@ -447,8 +451,12 @@ class TheStandardStatesItOnceTest(unittest.TestCase):
             ops.append(found.group(1))
         self.assertEqual(list(PRESSES), ops,
                          f"{self.NAME}: the list is not the presses DRE-7776, DRE-8032, "
-                         "DRE-8305, DRE-8727, DRE-8937, DRE-9034, DRE-9044 and DRE-9077 "
-                         "shipped, in order")
+                         "DRE-8305, DRE-8727, DRE-8937, DRE-9034, DRE-9044, DRE-9077 "
+                         "and DRE-10254 shipped, in order")
+        self.assertEqual("- `setInitiativeProduct` — set an initiative's project", bullets[-1],
+                         f"{self.NAME}: the last bullet is not DRE-10254's Set project")
+        self.assertTrue(bullets[-2].startswith("- `askKpiWhy` — "),
+                        f"{self.NAME}: `setInitiativeProduct` does not follow `askKpiWhy`")
         for op in DROPPED:
             self.assertNotIn(f"`{op}`", "\n".join(bullets),
                              f"{self.NAME} lists `{op}`, which DRE-7776 dropped")
@@ -495,6 +503,11 @@ class TheStandardStatesItOnceTest(unittest.TestCase):
                                        "DRE-8702", "CEO's own answers"),
                         f"{self.NAME} does not say DRE-9077 added `askKpiWhy` "
                         "for the KPI page epic, DRE-8702, and left the CEO's answers off")
+        self.assertTrue(_says_together(self.raw, "DRE-10254", "2026-12-12",
+                                       "`setInitiativeProduct`", "Initiatives-by-project",
+                                       "DRE-10250"),
+                        f"{self.NAME} does not say DRE-10254 (2026-12-12) added "
+                        "`setInitiativeProduct` for the Initiatives-by-project epic, DRE-10250")
         self.assertTrue(_says_together(self.raw, "DRE-8032", "`stopDeskTurn`",
                                        "DRE-9221", "`answerDeskPermission`"),
                         f"{self.NAME} does not say DRE-8032 admitted `stopDeskTurn` "

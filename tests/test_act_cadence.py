@@ -155,10 +155,14 @@ class TestEveryActDeclaresItsCadence:
         added the receipt of a machine step applied after merge from a rows
         file; and seventy-four since DRE-10165 added the two comments the
         delete question card gets, the move to a newer commit and the
-        supersession; and seventy-six since DRE-10150 added the two comments
-        the infrastructure deploy posts on a deferral card, the asked notice
-        and the failure."""
-        assert len(pipeline_act.acts()) == 76
+        supersession; eighty-three since DRE-10079 declared the nine
+        receipts of the three delegated acts (epic DRE-9959) — the reversible
+        check, the self-answer, the mandate Intake exit, the groomer's
+        cancellation, its restore and its weekly tally, and the three acts'
+        window replays — before any of their writers exists; and eighty-five
+        since DRE-10150 added the two comments the infrastructure deploy
+        posts on a deferral card, the asked notice and the failure."""
+        assert len(pipeline_act.acts()) == 85
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
