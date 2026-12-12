@@ -1,0 +1,7 @@
+{"window": {"from": "2026-11-10", "to": "2026-12-09", "zone": "America/Los_Angeles"},
+ "post_on": "DRE-9959",
+ "self_answer": {"wait_hours": 4, "per_pass": 5,
+                 "spending_phrases": ["$", "cost", "price", "pricing", "spend", "budget", "billing", "invoice", "subscription", "purchase", "pay for", "paid"]},
+ "mandate_intake": {"per_pass": 10},
+ "mandate_cancel": {"weekly_cap": 10, "restore_days": 30, "per_pass": 10},
+ "reversible_check": {"per_run": 5}}

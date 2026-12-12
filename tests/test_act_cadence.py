@@ -153,8 +153,12 @@ class TestEveryActDeclaresItsCadence:
         seventy-one since DRE-9541 added the receipt of a takeover card filed
         for a rejected Dependabot pull request; and seventy-two since DRE-9783
         added the receipt of a machine step applied after merge from a rows
-        file."""
-        assert len(pipeline_act.acts()) == 72
+        file; and eighty-one since DRE-10079 declared the nine receipts of
+        the three delegated acts (epic DRE-9959) — the reversible check, the
+        self-answer, the mandate Intake exit, the groomer's cancellation, its
+        restore and its weekly tally, and the three acts' window replays —
+        before any of their writers exists."""
+        assert len(pipeline_act.acts()) == 81
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

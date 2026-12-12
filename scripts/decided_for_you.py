@@ -38,13 +38,20 @@ whole thread:
   `planning_shape.shape_on` still reads `one-off` — a person's hand stamp
   overrides it (DRE-3029). `mid-epic-addition` and `alarm-repaired` have no
   liveness question: a filed addition and a finished repair are events that
-  happened, not standing verdicts. Every kind's rule is declared in
-  `LIVENESS`, and a kind added to the table needs one.
+  happened, not standing verdicts. Nor have the three delegated acts' kinds
+  (DRE-10079, epic DRE-9959) — `self-answered`, `intake-exit` and
+  `groomer-canceled`: a self-answer, an Intake exit and a cancellation are
+  events, and a later restore does not un-happen the cancellation. Every
+  kind's rule is declared in `LIVENESS`, and a kind added to the table needs
+  one.
 
 The table and this module describe receipts, never people: they name no
 person and hold no address or user id. `tests/test_decided_for_you.py` holds
 every opener and requires string to what its writer prints today, so a writer
-that changes its words turns the suite red instead of emptying the list.
+that changes its words turns the suite red instead of emptying the list. The
+three delegated acts' writers land in sibling cards, so until then the suite
+holds their openers to the receipt first lines the epic's contract states,
+composed through `pipeline_act.receipt`.
 
 The library imports only the standard library and the two sibling readers
 named above; it is import-safe and writes nothing.
@@ -157,6 +164,12 @@ LIVENESS = {
     "parked": _parked_stands,
     "mid-epic-addition": _an_event,
     "alarm-repaired": _an_event,
+    # The three delegated acts (DRE-10079): each receipt records something
+    # the pipeline did under the CEO's mandate. A cancellation stays an entry
+    # after a later `mandate-cancel-restored` receipt puts the card back.
+    "self-answered": _an_event,
+    "intake-exit": _an_event,
+    "groomer-canceled": _an_event,
 }
 
 
@@ -178,7 +191,11 @@ def decisions_on(comment_records) -> list[tuple[str, str]]:
       (DRE-3029), and a card whose shape cannot be read backs no entry;
     * `mid-epic-addition` and `alarm-repaired` — no liveness question. A
       filed addition and a finished repair are events, not standing
-      verdicts; nothing written later un-happens them.
+      verdicts; nothing written later un-happens them;
+    * `self-answered`, `intake-exit` and `groomer-canceled` (DRE-10079) — no
+      liveness question either. A self-answer, an Intake exit and a
+      cancellation happened; a later restore does not un-happen the
+      cancellation, so its entry stays.
     """
     records = [r for r in comment_records or () if isinstance(r, dict)]
     bodies = [r.get("body") or "" for r in records]
