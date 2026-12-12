@@ -737,7 +737,7 @@ NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
         "mandate-intake-replay", "mandate-cancel-replay")
 #: The acts whose poster has landed: the self-answer and its replay (DRE-10082).
 LANDED = ("self-answer", "self-answer-replay")
-PENDING = tuple(name for name in NINE if name not in LANDED)
+PENDING = tuple(name for name in NINE if name not in LANDED + ("reversible-check",))
 
 
 class TestTheNineActs:
@@ -751,8 +751,8 @@ class TestTheNineActs:
         assert set(PENDING) <= check_act_receipts.pending_acts()
 
     def test_the_landed_acts_are_no_longer_exempt(self):
-        # DRE-10082 landed the self-answer's poster and its replay's.
-        assert not set(LANDED) & check_act_receipts.pending_acts()
+        # DRE-10081 landed the check's poster, DRE-10082 the self-answer's and its replay's.
+        assert not (set(LANDED) | {"reversible-check"}) & check_act_receipts.pending_acts()
 
     def test_each_declares_its_tag_not_yet_emitted(self):
         for name in PENDING:
@@ -773,6 +773,14 @@ class TestTheNineActs:
             if name in LANDED:
                 continue
             emits = pipeline_act.record(name)["emits"]
+            if name == "reversible-check":
+                # Its poster landed (DRE-10081): anchored on the one call
+                # that composes its receipt.
+                assert emits["file"] == "scripts/reversible_check.py", name
+                text = (ROOT / emits["file"]).read_text(encoding="utf-8")
+                assert emits["anchor"] == 'pipeline_act.receipt("reversible-check", detail)'
+                assert text.count(emits["anchor"]) == 1, name
+                continue
             assert emits["file"] == "scripts/delegated_acts.py", name
             assert opener in emits["anchor"], name
             assert MODULE.read_text(encoding="utf-8").count(emits["anchor"]) == 1, name
