@@ -889,7 +889,8 @@ def _drive_infra_question_moved(mp):
     infra_question = _infra_question_board(mp, "a1" * 32)
     infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
                        sha="9c0ffee1" + "2d" * 16, fingerprint="a1" * 32,
-                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2")
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
 
 
 @site("infra-delete-supersede", "infra-delete-supersede")
@@ -901,7 +902,8 @@ def _drive_infra_question_superseded(mp):
     infra_question = _infra_question_board(mp, "b2" * 32)
     infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
                        sha="3b11dec6" + "4f" * 16, fingerprint="a1" * 32,
-                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2")
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
 
 
 #: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of

@@ -220,9 +220,18 @@ def ceo_ids(monkeypatch):
     monkeypatch.setattr(infra_question, "ceo_ids", lambda: frozenset({CEO}))
 
 
+#: The release's commits, oldest first: `descends` below reads its order off
+#: this line, as the deploy driver reads it off git.
+LINE = (SHA, NEWER)
+
+
+def descends(sha: str, of: str) -> bool:
+    return LINE.index(sha) > LINE.index(of)
+
+
 def ask(board=None, **over):
     kwargs = dict(repo=REPO, surface=SURFACE, base=BASE, sha=SHA, fingerprint=FP,
-                  stops=STOPS, recommendation="hold", run_url=RUN)
+                  stops=STOPS, recommendation="hold", run_url=RUN, descends=descends)
     kwargs.update(over)
     return infra_question.ask(**kwargs)
 
@@ -314,6 +323,38 @@ class TestTheCard:
             ask(stops=[])
         assert board.writes() == []
 
+    @pytest.mark.parametrize("missing", ["stack", "logical_id", "type"])
+    @pytest.mark.parametrize("how", ["absent", "None", "blank"])
+    def test_a_resource_it_cannot_name_is_refused(self, board, missing, how):
+        stop = dict(STOPS[0])
+        if how == "absent":
+            del stop[missing]
+        else:
+            stop[missing] = None if how == "None" else "  "
+        with pytest.raises(ValueError, match="names a resource it can read"):
+            ask(stops=[STOPS[1], stop])
+        assert board.writes() == []
+
+    def test_a_record_in_another_shape_is_refused_not_rendered_none(self, board):
+        odd = {"stack_name": "ConsoleStack", "LogicalResourceId": "VaultRootKey",
+               "ResourceType": "AWS::KMS::Key", "Action": "Remove", "Replacement": "True"}
+        with pytest.raises(ValueError):
+            infra_question.resource_line(odd)
+        with pytest.raises(ValueError):
+            ask(stops=[odd])
+        assert board.writes() == []
+
+    def test_a_change_neither_removed_nor_replaced_is_never_said_removed(self, board):
+        modify = {"stack": "ConsoleStack", "logical_id": "ApiFunction",
+                  "type": "AWS::Lambda::Function", "action": "Modify",
+                  "replacement": "False", "why": ""}
+        assert infra_question.resource_line(modify) == (
+            "ConsoleStack/ApiFunction (AWS::Lambda::Function, could not be read)")
+        ask(stops=[modify])
+        text = board.created[0]["description"]
+        assert "- ConsoleStack/ApiFunction (AWS::Lambda::Function, could not be read)" in text
+        assert "removed" not in text
+
     def test_the_question_is_never_reversible(self, board):
         ask(recommendation="deploy")
         text = board.created[0]["description"]
@@ -380,6 +421,38 @@ class TestOncePerRelease:
         # A third call at that same commit posts nothing.
         assert ask(sha=NEWER) == ident
         assert len([b for i, b in board.comments if i == ident]) == 1
+
+    def test_an_older_commit_never_moves_the_card_back(self, board):
+        ident = ask()
+        ask(sha=NEWER)
+        assert find().sha == NEWER
+        assert ask(sha=SHA) == ident
+        assert len([b for i, b in board.comments if i == ident]) == 1
+        assert find().sha == NEWER, "a yes still deploys the newer commit"
+
+    def test_a_commit_that_does_not_descend_moves_nothing(self, board):
+        ident = ask()
+        asked = []
+
+        def unrelated(sha, of):
+            asked.append((sha, of))
+            return False
+        assert ask(sha=NEWER, descends=unrelated) == ident
+        assert asked == [(NEWER, SHA)], "asked once, the new commit first"
+        assert [c for c in board.writes() if c[0] == "cmd_comment"] == []
+        assert find().sha == SHA
+
+    def test_descends_is_not_asked_when_the_commit_is_the_card_s(self, board):
+        ask()
+
+        def never(*_a):
+            raise AssertionError("no move to judge")
+        ask(descends=never)
+
+    def test_the_moved_tag_is_spelled_once_in_the_registry(self):
+        assert not hasattr(infra_question, "MOVED_TAG")
+        assert pipeline_act.record("infra-delete-question-move")["tag"] == (
+            "infra-delete-question-moved")
 
     def test_the_moved_comment_is_composed_as_its_act(self, board):
         ident = ask()
