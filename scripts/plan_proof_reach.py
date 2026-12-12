@@ -291,9 +291,9 @@ SANDBOX_PRESSES = (
     ("askLoopAgain", rf"\bask(?:s|ed|ing)?\s+{_A}loop\s+again\b"),
     ("saveThought", rf"\bsav(?:e|es|ed|ing)\s+{_A}thought\s+for\s+later\b"),
     ("askKpiWhy", rf"\bask(?:s|ed|ing)?\s+why\s+{_A}kpi\s+(?:has\s+)?mov(?:ed|es)\b"),
-    ("setInitiativeProduct", rf"\bset(?:s|ting)?\s+{_A}initiative{_S}\s+project\b"
-                             rf"|\bset(?:s|ting)?\s+(?:{_A})?project\s+(?:on|of|for)\s+"
-                             rf"{_A}initiative\b"),
+    ("setInitiativeProduct", (rf"\bset(?:s|ting)?\s+{_A}initiative{_S}\s+project\b"
+                              rf"|\bset(?:s|ting)?\s+(?:{_A})?project\s+(?:on|of|for)\s+"
+                              rf"{_A}initiative\b")),
 )
 
 #: The rows that send a press to a person.
