@@ -304,8 +304,8 @@ def test_shadow_prints_every_row_and_the_summary_and_writes_nothing(mandates, ca
                      "DRE-102": issue("DRE-102", lane="Planning")})
     out = sweep(lops, capsys, live=value)
     assert out == [
-        f"mandate-intake: shadow — proposal {PID}: 2 rows under a mandate, "
-        f"1 would move, 1 stay",
+        (f"mandate-intake: shadow — proposal {PID}: 2 rows under a mandate, "
+        f"1 would move, 1 stay"),
         "mandate-intake: DRE-101 would move to Planning — Loops",
         "mandate-intake: DRE-102 stays — no longer in Intake: it is in Planning",
     ]
@@ -324,8 +324,8 @@ def test_with_no_proposal_card_it_prints_the_no_card_line_and_reads_nothing(caps
     mode = "live" if live == "true" else "shadow"
     for card in (None, "", "  "):
         out = sweep(lops, capsys, live=live, card=card)
-        assert out == [f"mandate-intake: {mode} — no proposal card: GROOM_PROPOSAL_CARD "
-                       f"names none; nothing read, nothing moved"]
+        assert out == [(f"mandate-intake: {mode} — no proposal card: GROOM_PROPOSAL_CARD "
+                       f"names none; nothing read, nothing moved")]
     assert lops.reads == [] and lops.writes == []
 
 

@@ -736,6 +736,12 @@ NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
         "mandate-cancel-restored", "mandate-cancel-tally", "self-answer-replay",
         "mandate-intake-replay", "mandate-cancel-replay")
 
+#: The acts whose poster has landed, and the module that posts each: a
+#: sibling card's poster ends its act's exemption and points `emits` at its
+#: posting call (DRE-10083: the mandate Intake exit and its replay).
+LANDED = {"mandate-intake": "scripts/mandate_intake.py",
+          "mandate-intake-replay": "scripts/mandate_intake.py"}
+
 
 class TestTheNineActs:
     def test_each_is_declared(self):
@@ -745,7 +751,9 @@ class TestTheNineActs:
         # Nothing that posts a comment names any of them yet, so the emission
         # guards have nothing to prove; the exemption closes by itself when a
         # sibling card's poster spells the act's name.
-        assert set(NINE) <= check_act_receipts.pending_acts()
+        pending = check_act_receipts.pending_acts()
+        assert set(NINE) - set(LANDED) <= pending
+        assert not set(LANDED) & pending, "a landed poster ends its act's exemption"
 
     def test_each_declares_its_tag_not_yet_emitted(self):
         for name in NINE:
@@ -755,6 +763,13 @@ class TestTheNineActs:
     def test_each_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
             emits = pipeline_act.record(name)["emits"]
+            if name in LANDED:
+                # Anchored on its one posting call in the module that posts it.
+                assert emits["file"] == LANDED[name], name
+                assert emits["anchor"] == f'pipeline_act.receipt("{name}",', name
+                poster = (ROOT / LANDED[name]).read_text(encoding="utf-8")
+                assert poster.count(emits["anchor"]) == 1, name
+                continue
             assert emits["file"] == "scripts/delegated_acts.py", name
             assert opener in emits["anchor"], name
             assert MODULE.read_text(encoding="utf-8").count(emits["anchor"]) == 1, name
