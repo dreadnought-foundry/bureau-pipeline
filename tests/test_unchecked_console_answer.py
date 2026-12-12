@@ -452,6 +452,9 @@ def test_the_new_kind_is_distinct_from_every_other():
 #: one, its text withheld, never stands for it (DRE-9055). `bug_level.py`
 #: reads the CEO's re-rating of a bug's level, and an unchecked one opening
 #: `bug-level:` raises `CannotTell` — never a count (DRE-9962).
+#: `infra_question.py` reads the CEO's deploy-or-hold on an infrastructure
+#: delete, and an unchecked answer is no answer and withholds an older one of
+#: his (DRE-10165).
 OTHER_READERS = {
     "answer_into_card.py": "tests/test_answer_into_card.py::"
     "test_an_unchecked_receipt_is_never_transcribed_and_says_could_not_check",
@@ -467,6 +470,8 @@ OTHER_READERS = {
     "test_an_unchecked_answer_after_his_holds_the_dispatch_and_says_why",
     "groom_verify_agent.py": "tests/test_groom_verify_agent.py::"
     "test_an_unchecked_console_answer_reads_withheld_and_shows_none_of_its_text",
+    "infra_question.py": "tests/test_infra_question.py::"
+    "test_an_unchecked_answer_after_his_deploy_withholds_it",
     "groom_priority.py": "tests/test_groom_priority.py::"
     "test_an_unchecked_console_confirmation_keeps_the_band_and_names_the_card",
     "parts_provisional.py": "tests/test_parts_provisional.py::"

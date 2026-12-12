@@ -718,6 +718,65 @@ class TestTheConsoleAnswer:
         assert find().answer == "deploy"
 
 
+class _CouldNotCheck:
+    """The console's key could not be read: every receipt is UNCHECKED."""
+
+    def check_answer(self, body, *, card, created_at):
+        return console_receipt.CouldNotCheck("the console's key could not be read")
+
+
+def receipted(words: str, card: str) -> str:
+    """A console answer carrying a receipt nobody could check — the signature
+    is never read, so it needs no key."""
+    text = f"Answer from Test Owner (signed in to the console), 2026-12-12 11:00 PT:\n\n{words}"
+    return f"{text}\n\n" + console_receipt.answer_trailer(
+        card=card, sha256=console_receipt.answer_sha256(text), user=V.ANSWER_USER,
+        at=SIGNED_AT, kid=V.KID, sig="AAAA")
+
+
+class TestAnUncheckedAnswer:
+    """An answer whose receipt could not be checked is not his voice and its
+    words are never read — but it is NEWER than what he said before it, so it
+    withholds that too, rather than letting an older yes stand."""
+
+    @pytest.fixture(autouse=True)
+    def _unchecked(self, monkeypatch):
+        monkeypatch.setattr(spoken_thread, "_VERIFIER", _CouldNotCheck())
+        monkeypatch.setattr(infra_question, "ceo_ids", lambda: frozenset({CEO}))
+
+    def _node(self, *comments: dict) -> dict:
+        node = fixture("unanswered-thread")
+        for comment in comments:
+            node["comments"]["nodes"].insert(0, comment)
+        return node
+
+    def test_an_unchecked_deploy_is_no_answer_and_its_words_are_never_read(self):
+        node = fixture("unanswered-thread")
+        node = self._node({"body": receipted("deploy", node["identifier"]),
+                           "createdAt": POSTED, "user": {"id": PIPE}})
+        question = infra_question.parse(node, viewer=PIPE)
+        assert question.answer is None
+        assert question.lane == "Green Light" and not question.held
+
+    def test_an_unchecked_answer_after_his_deploy_withholds_it(self):
+        node = fixture("unanswered-thread")
+        node = self._node(
+            {"body": "deploy", "createdAt": "2026-12-12T18:59:00.000Z",
+             "user": {"id": CEO}},
+            {"body": receipted("hold", node["identifier"]),
+             "createdAt": POSTED, "user": {"id": PIPE}})
+        assert infra_question.parse(node, viewer=PIPE).answer is None
+
+    def test_his_deploy_after_an_unchecked_answer_still_reads(self):
+        node = fixture("unanswered-thread")
+        node = self._node(
+            {"body": receipted("hold", node["identifier"]),
+             "createdAt": POSTED, "user": {"id": PIPE}},
+            {"body": "deploy", "createdAt": "2026-12-12T19:01:00.000Z",
+             "user": {"id": CEO}})
+        assert infra_question.parse(node, viewer=PIPE).answer == "deploy"
+
+
 # --------------------------------------------------------------------------- #
 # the release that used it                                                     #
 # --------------------------------------------------------------------------- #
