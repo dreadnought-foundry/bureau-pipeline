@@ -681,6 +681,33 @@ def _drive_alarm_repair(mp):
     alarm_repair.claim("DRE-1", "pipeline_stuck:DRE-1", "2026-11-01T10:00:00Z")
 
 
+@site("reversible-check", "reversible-check")
+def _drive_reversible_check(mp):
+    """The reversible check's verdict (DRE-10081): one marked question on a
+    Green Light card, the model agreeing, and the real `run` posting through
+    its default poster, so the capture is what the posting call composes.
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import reversible_check  # noqa: PLC0415 — only this driver needs it
+    import spoken_thread  # noqa: PLC0415
+
+    question = "\n".join([
+        "🔎 Finding: two consumers still read the old export",
+        "❓ Question: Keep the old export for a month, or remove it now?",
+        "💡 Recommendation: keep the old export for a month",
+        "⏪ Reversible: asked — a rebuild undoes it",
+    ])
+    voices = [spoken_thread.Voice(spoken_thread.PIPELINE, "the pipeline",
+                                  "2026-12-11T16:00:00.000Z", question)]
+    card = {"identifier": "DRE-1", "title": "Retire the old export",
+            "description": "Remove the old CSV export.", "children": {"nodes": []}}
+    _card_recorder(mp)
+    reversible_check.run(
+        board=lambda: [card], read_thread=lambda _identifier: voices,
+        call=lambda _model, _prompt, **_k: '{"agree": true, "why": "a rebuild undoes it"}',
+        model="test-model", per_run=1)
+
+
 @site("operator-agent", "operator-agent")
 def _drive_operator_agent(mp):
     """The Operator Agent's one comment left (DRE-9730): `do-close`'s

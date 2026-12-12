@@ -740,7 +740,8 @@ NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
 #: sibling card's poster ends its act's exemption and points `emits` at its
 #: posting call (DRE-10083: the mandate Intake exit and its replay).
 LANDED = {"mandate-intake": "scripts/mandate_intake.py",
-          "mandate-intake-replay": "scripts/mandate_intake.py"}
+          "mandate-intake-replay": "scripts/mandate_intake.py",
+          "reversible-check": "scripts/reversible_check.py"}
 
 
 class TestTheNineActs:
@@ -766,7 +767,11 @@ class TestTheNineActs:
             if name in LANDED:
                 # Anchored on its one posting call in the module that posts it.
                 assert emits["file"] == LANDED[name], name
-                assert emits["anchor"] == f'pipeline_act.receipt("{name}",', name
+                if name == "reversible-check":
+                    # DRE-10081: the one call that composes its receipt.
+                    assert emits["anchor"] == 'pipeline_act.receipt("reversible-check", detail)'
+                else:
+                    assert emits["anchor"] == f'pipeline_act.receipt("{name}",', name
                 poster = (ROOT / LANDED[name]).read_text(encoding="utf-8")
                 assert poster.count(emits["anchor"]) == 1, name
                 continue

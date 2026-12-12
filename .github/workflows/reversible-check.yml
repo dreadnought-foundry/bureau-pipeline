@@ -1,0 +1,159 @@
+# The reversible check's own clock (DRE-10081, epic DRE-9959).
+#
+# A build agent that parks a question may mark it `⏪ Reversible: asked —
+# <why>`. A question can be self-answered only when a check that is not the
+# agent that asked agrees, so the check is one bounded model call made by its
+# own run — this one — never inside the asking run. `scripts/reversible_check.py
+# run` reads the fleet's Green Light cards (non-epic only), picks each card's
+# question with `delegated_acts.question_of`, and for at most
+# `reversible_check.per_run` marked questions with no verdict yet (oldest
+# first, config/delegated-acts.json) asks whether taking the question's own
+# recommendation can be undone without loss, spends no money and touches no
+# kept act. It posts the verdict as the `reversible-check` receipt on the card
+# and prints one summary line, `reversible-check: <n> marked questions read,
+# <k> checked, <a> agreed, <r> refused`, declared in config/proof-reach.json.
+#
+# NOTHING HERE ANSWERS A QUESTION. The receipt moves no card and writes
+# nothing into the question; a checked question still parks for the CEO until
+# the self-answer (Delegated Acts, behind `SELF_ANSWER_LIVE`) acts on an
+# `agreed` verdict.
+#
+# WHEN: `27 * * * *`, and on a hand dispatch. Off the hour, at a minute no
+# other workflow in this repo fires on at any hour —
+# tests/test_reversible_check.py reads every other `cron:` line in
+# .github/workflows/ for it, never a list.
+#
+# THE MODEL CALL. Through `planning_classify`'s transport (`_call_real`) and
+# its model ladder, never a raw request: the Claude Code CLI on a subscription
+# token, the Messages API only on a real API key. The run step is handed the
+# classifier's sign-in exactly as plan.yml's `Classify the card` step hands
+# it, and the model-home read token the selector reads the ladder with
+# (DRE-6940), minted as plan.yml mints it.
+#
+# WHY THE READ DOOR'S SETTINGS ARE HERE. The board read goes through
+# `door_reads.board`, whose Linear copy prints `read-fallback: …
+# reason=mode-unset` in a process with no `BUREAU_READ`, and DRE-9179 counts
+# those lines toward the zero-fallback hour. So the three settings are at job
+# level, written as hygiene.yml's `read` job and auto-start-replay.yml write
+# them.
+#
+# WHAT IT COSTS. Linear: the Green Light board (one page per hundred cards),
+# then one thread read per non-epic card in the lane, and one comment per
+# verdict — a few dozen requests an hour of the workspace's 2,500
+# (scripts/check_linear_budget.py). The model: at most `per_run` (5) one-turn,
+# no-tool calls an hour, and none in an hour with no new marked question.
+#
+# NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
+# writes in workflows by their shell forms; this file uses none of them. It
+# posts only through `reversible_check.py`, whose one comment-writing call
+# composes the `reversible-check` act declared in config/pipeline-acts.json.
+#
+# WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
+# if it stays red, diagnosed on a card. A retry re-posts nothing: a question
+# whose receipt already landed has a verdict, and `delegated_acts.verdict_for`
+# keeps it out of the next run.
+#
+# HOW TO STOP IT: disable the workflow (Actions → Reversible Check → Disable
+# workflow, or `gh workflow disable reversible-check.yml`). Stopped, no
+# question gets a verdict, so the self-answer answers none.
+#
+# THE VENDOR PREMORTEM (standards/vendor-boundaries.md):
+#   Q1 actor — a `schedule` run initiates as GitHub's scheduler, a dispatch as
+#      the person who dispatched it. No step gates on the actor, and no
+#      `allowed_bots` list is involved. Nothing is pushed, dispatched or
+#      commented on GitHub.
+#   Q2 secrets — a scheduled or dispatched run in this repository reads its
+#      own secrets store, which holds `LINEAR_API_KEY`, `ANTHROPIC_API_KEY` /
+#      `CLAUDE_CODE_OAUTH_TOKEN` and the bureau App's key, and its variables,
+#      which hold `CLAUDE_AUTH_MODE` and the read door's three settings. The
+#      Linear key reaches Linear's GraphQL API; `id-token: write` mints the
+#      OIDC token the console's read door takes. The model credential is
+#      picked by `CLAUDE_AUTH_MODE` exactly as plan.yml picks it, and which of
+#      the two is set picks the transport: a subscription token is never sent
+#      to the raw Messages API, which answers it 429 at any load (DRE-3074).
+#   Q3 re-run — a re-run reads every thread again, and a question that got
+#      its receipt has a verdict, so it is never sent twice. A question whose
+#      call failed has none and is sent again, at most `per_run` an hour. The
+#      concurrency group never cancels the run in flight: GitHub holds at most
+#      one run pending behind it, so two runs never check at once.
+#   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
+#      hourly run covers it. The CLI clamps the call to its own output limit.
+#      Scheduled workflows in a repository with no activity for 60 days are
+#      disabled, which does not apply here.
+#   Q5 our crash — a crash before the post leaves no receipt, and the next
+#      run checks the question again; a crash after Linear accepted the
+#      comment leaves a verdict the next run reads, so nothing is checked
+#      twice.
+#
+# tests/test_reversible_check.py pins this file.
+name: Reversible Check
+
+on:
+  schedule:
+    - cron: "27 * * * *"
+  workflow_dispatch:
+
+# Read the repo, and the read door's OIDC token. The one write is the
+# receipt on Linear, on the fleet key.
+permissions:
+  contents: read
+  id-token: write
+
+# One run at a time; the run in flight is never canceled.
+concurrency:
+  group: reversible-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the marked questions
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # Five one-turn calls and a lane of thread reads.
+    timeout-minutes: 20
+    # The read door, as hygiene.yml's `read` job writes it. A standalone
+    # workflow checks out no `pipeline_ref`, so it sets no BUREAU_PIPELINE_REF
+    # and the client makes no ref check.
+    env:
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      # Whose Linear hour the run spends (DRE-3321): the fleet key's.
+      LINEAR_IDENTITY: fleet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      # The model rules the imports read parse YAML, so PyYAML — from the one
+      # pinned manifest, through the fleet's shared plumbing, cached and
+      # skipped on a hit. NAMED, or ci_minutes_report.py cannot attribute it.
+      - name: Install Python tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      # The model home (DRE-6939), minted as plan.yml mints it: the bureau
+      # App's installation, bureau-pipeline alone, no permission subset. A
+      # refused mint leaves the selector on the defaults in the code — never
+      # a failed run.
+      - name: Mint the model-home read token
+        id: model_home
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          repositories: bureau-pipeline
+
+      - name: Check the marked questions
+        env:
+          BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          # The classifier's sign-in, as plan.yml hands it: one auth block, no
+          # new secret. Which of the two is set also picks the transport.
+          ANTHROPIC_API_KEY: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: python3 scripts/reversible_check.py run
