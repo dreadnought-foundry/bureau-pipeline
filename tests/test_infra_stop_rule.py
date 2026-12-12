@@ -66,6 +66,11 @@ def load_dir(name: str) -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted((FIX / name).glob("*.json"))]
 
 
+def parent_and_nested(name: str) -> tuple[dict, dict]:
+    return (json.loads((FIX / name / "parent.json").read_text()),
+            json.loads((FIX / name / "nested.json").read_text()))
+
+
 def stop_keys(verdict) -> set[tuple[str, str, str, str]]:
     return {(s.stack, s.logical_id, s.type, s.why) for s in verdict.stops}
 
@@ -96,10 +101,27 @@ def test_module_reads_the_rule_from_that_file():
 
 
 def test_no_stop_condition_is_written_in_the_module():
-    """The stopping replacement values live only in the rule file."""
+    """The module names CloudFormation's vocabulary once and no stop value.
+
+    `Conditional` and `True` may appear only in the `KNOWN_REPLACEMENTS`
+    vocabulary (what the reader can read), never compared against a change;
+    no data-holding type appears at all. The two rule-swap tests below are the
+    behavioral half of this criterion.
+    """
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    vocab = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == "KNOWN_REPLACEMENTS"
+                     for t in n.targets)]
+    assert len(vocab) == 1
+    allowed = {id(n) for n in ast.walk(vocab[0].value)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and node.value in ("True", "Conditional"):
+            assert id(node) in allowed, (
+                f"{node.value!r} at line {node.lineno} is a stop value written in code")
     source = SCRIPT.read_text()
-    for literal in ('"True"', "'True'", '"Conditional"', "'Conditional'"):
-        assert literal not in source, f"{literal} is a stop condition written in code"
+    for rtype in HOLDS_DATA_FLOOR:
+        assert rtype not in source, f"{rtype} is a holds_data entry written in code"
 
 
 def test_a_rule_with_no_stop_conditions_lets_a_remove_through():
@@ -269,7 +291,7 @@ def test_nested_modify_proceeds():
 
 
 def test_nested_modify_with_no_change_set_id_stops():
-    parent, nested = load_dir("nested-modify")
+    parent, nested = parent_and_nested("nested-modify")
     del parent["Changes"][0]["ResourceChange"]["ChangeSetId"]
     verdict = infra_stop_rule.classify([parent, nested])
     assert verdict.proceed is False
@@ -278,7 +300,7 @@ def test_nested_modify_with_no_change_set_id_stops():
 
 
 def test_nested_change_set_given_alone_does_not_satisfy_another_id():
-    parent, nested = load_dir("nested-modify")
+    parent, nested = parent_and_nested("nested-modify")
     nested["ChangeSetId"] = nested["ChangeSetId"].replace("7c2e1f90", "00000000")
     verdict = infra_stop_rule.classify([parent, nested])
     assert verdict.proceed is False

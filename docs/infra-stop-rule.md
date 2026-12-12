@@ -1,0 +1,73 @@
+# Which infrastructure changes wait for a person
+
+The CEO's rule, given on 2026-12-11:
+
+> "Anything we can roll back, it shouldn't wait."
+
+So an infrastructure deploy goes ahead on its own when every change in it can
+be undone, and stops for the CEO when one cannot.
+
+## The rule in plain English
+
+- **Goes ahead unattended:** adding a resource, or changing one in place. That
+  includes permissions — a new or changed role or policy goes ahead.
+- **Stops for the CEO:** removing a resource, or replacing one. A replacement
+  is a change the cloud cannot make in place, so it deletes the old resource
+  and builds a new one — which is a removal too. A change the cloud says
+  *might* need a replacement ("Conditional") stops as well.
+- **When it stops, the stop names every resource that stopped it** — which
+  stack, which resource, what kind, and whether it would be removed or
+  replaced.
+- **It carries a recommendation.** "Hold" when anything that stopped it holds
+  data — a database, a table, a storage bucket, a user directory, a queue, a
+  file system, a log group, a secret or an encryption key — and "deploy"
+  otherwise.
+
+## Nested stacks
+
+A deploy can be built from a parent stack that contains smaller stacks inside
+it. A removal inside one of those inner stacks does not show as a removal in
+the parent: the parent only says that the inner stack changed. Read alone,
+that looks safe, and it is not.
+
+So every inner stack's own list of changes is read by the same rule:
+
+- **A removal or replacement inside an inner stack stops the deploy**, naming
+  the inner stack and the resource.
+- **An inner stack whose list of changes was not read stops the deploy too**,
+  with the reason `nested change set not read`. The deploy tooling owes every
+  inner stack's list; when it does not hand one over, the deploy stops rather
+  than goes ahead.
+
+## It fails closed
+
+Anything the rule cannot read is a stop, never a go-ahead, and the reason is
+named: no change lists at all, a file that cannot be read, a kind of change it
+does not know, or an inner stack's list that is missing. Each of these carries
+the recommendation "hold", because nobody has seen what is inside it.
+
+## Where the rule lives
+
+`config/infra-stop-rule.json` in bureau-pipeline is the rule's only copy. Its
+three lists say which kinds of change stop (`stop_actions`), which replacement
+answers stop (`stop_replacements`), and which resource types hold data
+(`holds_data`). `scripts/infra_stop_rule.py` is the one reader of it, and
+writes no stop condition of its own. No product repository carries a copy: the
+deploy workflow reads this file from the pipeline's own checkout. Changing the
+rule is a one-line edit to that file, reviewed like any other change.
+
+## For the tooling
+
+    python3 scripts/infra_stop_rule.py classify <file-or-directory>...
+
+It reads change sets in the shape `aws cloudformation describe-change-set`
+prints — a directory is read for every `*.json` file in it — and prints one
+line, exiting 0 to go ahead and 3 to stop:
+
+    infra-change: proceed — 4 changes (2 added, 2 modified)
+    infra-change: stop — 1 would delete: portico-app/SessionsTable (AWS::DynamoDB::Table, replaced)
+
+From Python, `classify(change_sets)` returns the verdict with every change it
+read and every stop, `fingerprint(stops)` a stable hash of the stopping
+resources (the same in any order and across commits), and `recommend(stops)`
+"hold" or "deploy".
