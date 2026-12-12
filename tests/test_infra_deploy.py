@@ -916,6 +916,13 @@ class TestTheWorkflow:
         assert env["BUREAU_READ_AUDIENCE"] == "${{ vars.BUREAU_READ_AUDIENCE }}"
         assert env["BUREAU_PIPELINE_REF"] == "${{ inputs.pipeline_ref }}"
 
+    def test_the_internal_checkout_threads_pipeline_ref_verbatim(self):
+        """DRE-2026: the checker requires the one spelling every workflow uses."""
+        internal = [s for s in self._steps()
+                    if (s.get("with") or {}).get("path") == ".bureau-pipeline"]
+        assert len(internal) == 1
+        assert internal[0]["with"]["ref"] == "${{ inputs.pipeline_ref || 'main' }}"
+
     def _steps(self):
         return _deploy_job(_workflow())["steps"]
 
