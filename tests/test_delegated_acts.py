@@ -735,6 +735,9 @@ import check_act_receipts  # noqa: E402
 NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
         "mandate-cancel-restored", "mandate-cancel-tally", "self-answer-replay",
         "mandate-intake-replay", "mandate-cancel-replay")
+#: The acts whose poster has landed: the self-answer and its replay (DRE-10082).
+LANDED = ("self-answer", "self-answer-replay")
+PENDING = tuple(name for name in NINE if name not in LANDED)
 
 
 class TestTheNineActs:
@@ -742,18 +745,33 @@ class TestTheNineActs:
         assert set(NINE) <= set(pipeline_act.acts())
 
     def test_each_is_pending_until_its_writer_lands(self):
-        # Nothing that posts a comment names any of them yet, so the emission
+        # Nothing that posts a comment names these yet, so the emission
         # guards have nothing to prove; the exemption closes by itself when a
         # sibling card's poster spells the act's name.
-        assert set(NINE) <= check_act_receipts.pending_acts()
+        assert set(PENDING) <= check_act_receipts.pending_acts()
+
+    def test_the_landed_acts_are_no_longer_exempt(self):
+        # DRE-10082 landed the self-answer's poster and its replay's.
+        assert not set(LANDED) & check_act_receipts.pending_acts()
 
     def test_each_declares_its_tag_not_yet_emitted(self):
-        for name in NINE:
+        for name in PENDING:
             row = pipeline_act.record(name)
             assert row["adopted"] is False, name
 
+    def test_each_landed_act_is_adopted_and_anchored_on_its_posting_call(self):
+        source = (ROOT / "scripts" / "self_answer.py").read_text(encoding="utf-8")
+        for name in LANDED:
+            row = pipeline_act.record(name)
+            assert row["adopted"] is True, name
+            assert row["emits"]["file"] == "scripts/self_answer.py", name
+            assert source.count(row["emits"]["anchor"]) == 1, name
+            assert f'"{row["tag"]}"' in source, name
+
     def test_each_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
+            if name in LANDED:
+                continue
             emits = pipeline_act.record(name)["emits"]
             assert emits["file"] == "scripts/delegated_acts.py", name
             assert opener in emits["anchor"], name

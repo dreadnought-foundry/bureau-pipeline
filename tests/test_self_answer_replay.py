@@ -203,8 +203,9 @@ class TestTheComment:
         import console_escalation as ce
         esc = ce.Escalation("Two customers pull it.", "Retire it or keep it?", None,
                             "they need notice.", choices=(
-                                ce.Choice("keep", LABEL, "keep", "kept"),
-                                ce.Choice("retire", "Retire it now", "retire", "gone")),
+                                ce.Choice("keep", LABEL, "The export stays on for a week.", "proceed"),
+                                ce.Choice("retire", "Retire it now", "The export goes off today.",
+                                          "proceed")),
                             recommended="keep", reversible="asked", reversible_why="it can.")
         body = f"{ESCALATION}\n\n{ce.render_with_block(esc)}"
         records, pages, _ = one_question()

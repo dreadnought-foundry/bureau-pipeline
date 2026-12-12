@@ -168,7 +168,7 @@ class TestDecide:
 
     @pytest.mark.parametrize("field,text", [
         ("finding", "The Budget for the export is tight."),
-        ("ask", "Retire it now, or keep paying for it?"),
+        ("ask", "Retire it now, or pay for another month?"),
         ("why", "it keeps the COST down."),
         ("finding", "It costs $40 a month."),
     ])
@@ -520,6 +520,10 @@ class TestLive:
 class TestTheCommand:
     def test_the_tag_is_one_constant(self):
         assert self_answer.TAG == "self-answer:"
+
+    def test_the_adopted_tags_are_the_registry_rows(self):
+        assert self_answer.TAKEN_TAG == pipeline_act.tag(self_answer.ACT)
+        assert self_answer.REPLAYED_TAG == pipeline_act.tag(self_answer.REPLAY_ACT)
 
     def test_sweep_and_replay_post_are_the_commands(self, monkeypatch):
         called = []
