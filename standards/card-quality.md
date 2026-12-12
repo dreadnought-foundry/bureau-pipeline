@@ -697,6 +697,7 @@ The sandbox presses, the one list (DRE-7772):
 - `askLoopAgain` — ask a gone-quiet loop again
 - `saveThought` — save a thought for later
 - `askKpiWhy` — ask why a KPI moved
+- `setInitiativeProduct` — set an initiative's project
 
 The list is the copy of agent-bureau's `SANDBOX_PRESS_MUTATIONS`
 (`console/backend/proof_reader_presses.py`), which bureau-pipeline cannot read,
@@ -715,8 +716,10 @@ added the three loop presses, the three bullets after `confirmKpi`, for the
 Loops 3 epic (DRE-8700), and left the CEO's own answers off as well. DRE-9044
 (2026-11-03) added `saveThought`, the bullet after `askLoopAgain`, for the
 Loops 4 epic (DRE-8701), and left the CEO's own answers off again. DRE-9077
-(2026-11-03) added `askKpiWhy`, the last bullet, for the KPI page epic
-(DRE-8702), and left the CEO's own answers off as before. DRE-8704 removed
+(2026-11-03) added `askKpiWhy`, the bullet after `saveThought`, for the KPI
+page epic (DRE-8702), and left the CEO's own answers off as before. DRE-10254
+(2026-12-12) added `setInitiativeProduct`, the Initiatives page's Set project
+and the last bullet, for the Initiatives-by-project epic (DRE-10250). DRE-8704 removed
 the four task presses that opened the list — `createTask`, `snoozeTask`,
 `markTaskDone` and `makeTaskCard` — when Tasks retired under Loops, and
 DRE-9201 (2026-11-04) took them off this copy.
