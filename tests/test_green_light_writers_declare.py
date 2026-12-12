@@ -59,6 +59,7 @@ import code_owner_hold  # noqa: E402
 import console_escalation  # noqa: E402
 import epic_growth  # noqa: E402
 import green_light_rows  # noqa: E402
+import infra_question  # noqa: E402
 import lane_contract  # noqa: E402
 import medic_next_step  # noqa: E402
 import planning_escalation  # noqa: E402
@@ -71,7 +72,8 @@ from test_no_unplanned_ready_lane_writer import _Staged  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 #: The decision kinds: a row that asks the CEO to choose, held to the lines.
-DECISION_KINDS = ("question", "agent-escalation", "epic-growth")
+DECISION_KINDS = ("question", "agent-escalation", "epic-growth",
+                  "infra-delete-question")
 
 #: The kinds that are not questions, each with the reason it is excluded.
 EXCLUDED_KINDS = {
@@ -397,6 +399,25 @@ def _fix_design_question() -> None:
         assert esc.recommendation == park.ANSWER
 
 
+def _infra_delete_question() -> None:
+    """`infra_question.py#ask` (DRE-10165): the delete question an
+    infrastructure deploy stops for is the card's description,
+    `infra_question.body` — the first line and the resource lines, then the
+    three lines, on both recommendations, with a base tag and with none, and
+    with no `escalation-choices` block: he answers in his signed words."""
+    stops = [{"stack": "ConsoleStack", "logical_id": "LegacyQueue",
+              "type": "AWS::SQS::Queue", "action": "Remove", "replacement": None,
+              "why": "removed"}]
+    for recommendation, base in (("hold", "console/v1.4.0"), ("deploy", None)):
+        note = infra_question.body(
+            surface="console", base=base, sha="3b11dec6" + "4f" * 16,
+            fingerprint="a1" * 32, stops=stops, recommendation=recommendation,
+            run_url="https://github.com/o/r/actions/runs/1", repo="agent-bureau")
+        esc = assert_declares_the_lines(note)
+        assert esc.recommendation == recommendation
+        assert planning_escalation.parse_choices(note) is None
+
+
 #: One case per decision-kind writer, keyed by the discovery's unit name. A
 #: writer added later adds one entry under its own unit name.
 CASES = {
@@ -411,6 +432,7 @@ CASES = {
         _workflow_case("proof-task.yml#Report proof result to Linear"),
     "medic.yml#Ask a person about the diagnosis": _medic_question,
     "agent-fix.yml#Report": _fix_design_question,
+    "infra_question.py#ask": _infra_delete_question,
 }
 
 

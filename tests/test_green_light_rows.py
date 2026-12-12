@@ -202,6 +202,9 @@ BLOCKER_ASK = ("scripts/blocker_ask.py", "resolve")
 RELEASED_EPIC = ("scripts/reconcile.py", "ask_cap_for_released_epic")
 DEFERRAL = ("scripts/release_deferral.py", "file_deferral")
 REVIEW_TOO_LARGE = ("scripts/reconcile.py", "_report_review_too_large")
+#: The delete question (DRE-10165): no caller until DRE-10150 lands
+#: `infra_deploy.py#ask_on_stop` and declares it.
+INFRA_QUESTION = ("scripts/infra_question.py", "ask")
 
 
 # --------------------------------------------------------------------------- #
@@ -270,14 +273,14 @@ class TestTheRepositoryPasses:
         # DRE-9459: the review cap writes no Green Light, so it is no caller.
         assert set(declared) == {ESCALATE, CMD_EXIT, PARK, EPIC_GROWTH,
                                  BLOCKER_ASK, RELEASED_EPIC, DEFERRAL,
-                                 REVIEW_TOO_LARGE}
+                                 REVIEW_TOO_LARGE, INFRA_QUESTION}
         # The cause park writes no lane since DRE-6837, so it has no record.
         # The Triage repair's question is the eighth caller of the escalation
         # (DRE-7178). The operator agent's apply was the ninth (DRE-8746) until
         # DRE-9730 removed it with the model path.
         counts = {ESCALATE: 8, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
                   BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1,
-                  REVIEW_TOO_LARGE: 1}
+                  REVIEW_TOO_LARGE: 1, INFRA_QUESTION: 0}
         for (module, function), callers in declared.items():
             report = lane_callers.callers_of(module, function, str(ROOT))
             assert report.unread == frozenset(), (module, report.unread)
@@ -785,7 +788,7 @@ class TestTheDeferredRelease:
     def test_the_contract_names_the_kind_and_the_train_as_its_writer(self):
         green = lane_contract.lane(grl.lane_name())["clauses"]
         text = green["entrance"]["text"]
-        assert text.startswith("Seven kinds of row, and no other")
+        assert text.startswith("Eight kinds of row, and no other")
         for needle in ("(g) The release train deferred a surface",
                        "RELEASE ROLLED BACK:", "RELEASE BROKEN:",
                        "release deferred — <first 80 characters of the reason>",
@@ -811,6 +814,66 @@ class TestTheDeferredRelease:
         rendered = (ROOT / "docs" / "lane-contract.md").read_text(encoding="utf-8")
         assert "closes that card Done when the surface next cuts a verified tag" in rendered
         assert "it moves no card, and is here as the actor" not in rendered
+
+
+@pytest.mark.usefixtures("declared_callers")
+class TestTheInfraDeleteQuestion:
+    """The delete an infrastructure deploy stops for (DRE-10165, epic
+    DRE-10145): asked on a `no-code` card of its own in Green Light, never on
+    the release train's deferral card, which is a notice (kind (g))."""
+
+    UNIT = "infra_question.py#ask"
+
+    def _green(self) -> dict:
+        return lane_contract.lane(grl.lane_name())["clauses"]
+
+    def test_the_kind_is_declared_with_its_one_record_at_the_site(self):
+        assert "infra-delete-question" in grl.kinds()
+        records = [r for r in grl.arrivals() if r["kind"] == "infra-delete-question"]
+        assert [(r["where"], r["writer"], r["card"], r["callers"]) for r in records] == [
+            (self.UNIT, "infra-deploy.yml", "DRE-10165", [])]
+        assert self.UNIT in {unit for _, unit in grl.green_light_writes()}
+        assert grl._gate_problems(records[0], [], str(ROOT), grl.lane_name()) == []
+
+    def test_the_entrance_names_kind_h(self):
+        text = self._green()["entrance"]["text"]
+        assert text.startswith("Eight kinds of row, and no other")
+        assert "Seven kinds" not in text
+        for needle in ("(h) The shared infrastructure deploy stopped",
+                       "<repo>: <surface> infrastructure delete waits for the CEO — "
+                       "<k> resource(s)",
+                       "`🛑 infra-delete-question: <surface> at <short sha> · base=<tag> · "
+                       "fingerprint=<fingerprint>`",
+                       "no `escalation-choices` block",
+                       "`deploy`, `yes`, `approve` or `approved`",
+                       "`hold`, `no` or `wait`",
+                       "surface, base tag and fingerprint",
+                       "leave it in Green Light",
+                       "reads held", "DRE-10165"):
+            assert needle in text, needle
+
+    def test_kind_g_says_an_infrastructure_deferral_stays_a_notice(self):
+        text = self._green()["entrance"]["text"]
+        g = text[text.index("(g) The release train"):text.index("(h) The shared")]
+        for needle in ("declares `infra` (DRE-10145)", "`agent:ops`, without `needs-human`",
+                       "tells no one to run anything", "(DRE-10151)",
+                       "`🚀 infra-deploy-started:`", "`🛑 infra-deploy-asked:`",
+                       "`❌ infra-deploy-failed:`", "the card stays a notice",
+                       "The question itself is never on it"):
+            assert needle in g, needle
+
+    def test_the_exit_names_kind_h_s_three_ways_out(self):
+        text = self._green()["exit"]["text"]
+        for needle in ("A delete question (kind (h))", "`Released as <tag>`",
+                       "`infra-deploy.yml`", "Canceled", "DRE-10155", "DRE-10150",
+                       "answered `deploy`"):
+            assert needle in text, needle
+
+    def test_the_rendered_contract_carries_it(self):
+        rendered = (ROOT / "docs" / "lane-contract.md").read_text(encoding="utf-8")
+        assert "Eight kinds of row, and no other" in rendered
+        assert "(h) The shared infrastructure deploy stopped" in rendered
+        assert "infra-deploy.yml" in rendered
 
 
 @pytest.mark.usefixtures("declared_callers")

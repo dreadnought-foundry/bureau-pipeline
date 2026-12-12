@@ -1,0 +1,24 @@
+{
+  "identifier": "DRE-20002",
+  "title": "agent-bureau: console infrastructure delete waits for the CEO — 2 resource(s)",
+  "description": "🛑 infra-delete-question: console at 3b11dec · base=console/v1.4.0 · fingerprint=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\n\n- ConsoleStack/LegacyQueue (AWS::SQS::Queue, removed)\n- ConsoleStack/ApiFunction (AWS::Lambda::Function, replaced)\ncommit: 3b11dec64f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\nRun: https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000001\n\n🔎 Finding: The console infrastructure deploy of agent-bureau stopped at commit 3b11dec, because 2 resource(s) would be deleted or replaced: ConsoleStack/LegacyQueue (AWS::SQS::Queue, removed), ConsoleStack/ApiFunction (AWS::Lambda::Function, replaced). Nothing has been applied.\n❓ Question: Should this release of console go out with these deletes? A yes deploys this release only; a later release that deletes the same resources asks again. Reply deploy or hold in words, and leave this card where it is, because it closes by itself.\n💡 Recommendation: hold — a resource that holds data would be deleted, and a delete cannot be undone",
+  "createdAt": "2026-12-12T18:00:00.000Z",
+  "completedAt": null,
+  "state": {
+    "name": "Green Light"
+  },
+  "comments": {
+    "pageInfo": {
+      "hasNextPage": false
+    },
+    "nodes": [
+      {
+        "body": "Hold",
+        "createdAt": "2026-12-12T18:30:00.000Z",
+        "user": {
+          "id": "user-ceo"
+        }
+      }
+    ]
+  }
+}

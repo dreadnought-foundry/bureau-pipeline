@@ -153,8 +153,10 @@ class TestEveryActDeclaresItsCadence:
         seventy-one since DRE-9541 added the receipt of a takeover card filed
         for a rejected Dependabot pull request; and seventy-two since DRE-9783
         added the receipt of a machine step applied after merge from a rows
-        file."""
-        assert len(pipeline_act.acts()) == 72
+        file; and seventy-four since DRE-10165 added the two comments the
+        delete question card gets, the move to a newer commit and the
+        supersession."""
+        assert len(pipeline_act.acts()) == 74
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
