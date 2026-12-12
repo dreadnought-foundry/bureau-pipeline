@@ -67,8 +67,8 @@ Each receipt is an act in `config/pipeline-acts.json`, composed with
 `pipeline_act.receipt` at its posting call. Their posters are sibling cards,
 so each row is declared `adopted: false` and anchored on its opener's
 constant below; `check_act_receipts.pending_acts` exempts each until a
-poster that spells its name lands, and that card points the row at its real
-posting site.
+poster that spells its whole name or its tag outside a docstring lands, and
+that card points the row at its real posting site.
 """
 
 from __future__ import annotations
