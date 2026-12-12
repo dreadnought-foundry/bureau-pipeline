@@ -234,8 +234,11 @@ SANDBOX_SLUG = r"(?<![\w-])[a-z0-9][a-z0-9-]*-sandbox(?:-\d+)?(?![\w-])"
 #: the Loops 1 epic's (DRE-8698) loop presses; DRE-8937 the eight after those,
 #: the Loops 2 epic's (DRE-8699) KPI presses; DRE-9034 the three after those,
 #: the Loops 3 epic's (DRE-8700) follow-up and asks; DRE-9044 the one after
-#: those, the Loops 4 epic's (DRE-8701) saved thought; DRE-9077 the last one,
-#: the KPI page epic's (DRE-8702) ask why. DRE-9201 took the four task presses
+#: those, the Loops 4 epic's (DRE-8701) saved thought; DRE-9077 the one after
+#: that, the KPI page epic's (DRE-8702) ask why; DRE-10254 the last one, the
+#: Initiatives-by-project epic's (DRE-10250) Set project, which reads
+#: "sets the initiative's project" and "set project on the initiative" alike.
+#: DRE-9201 took the four task presses
 #: off the front when Tasks retired under Loops (DRE-8704). DRE-9221 put
 #: DRE-8032's `stopDeskTurn`, the Desk speed script's Stop, after the two Desk
 #: presses, so the Initiatives twenty now follow the first three.
@@ -288,6 +291,9 @@ SANDBOX_PRESSES = (
     ("askLoopAgain", rf"\bask(?:s|ed|ing)?\s+{_A}loop\s+again\b"),
     ("saveThought", rf"\bsav(?:e|es|ed|ing)\s+{_A}thought\s+for\s+later\b"),
     ("askKpiWhy", rf"\bask(?:s|ed|ing)?\s+why\s+{_A}kpi\s+(?:has\s+)?mov(?:ed|es)\b"),
+    ("setInitiativeProduct", (rf"\bset(?:s|ting)?\s+{_A}initiative{_S}\s+project\b"
+                              rf"|\bset(?:s|ting)?\s+(?:{_A})?project\s+(?:on|of|for)\s+"
+                              rf"{_A}initiative\b")),
 )
 
 #: The rows that send a press to a person.
