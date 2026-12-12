@@ -403,6 +403,33 @@ class TestOncePerRelease:
         board.load(fixture("other-base-thread"))
         assert find() is None
 
+    @pytest.mark.parametrize("no_tag", [None, "", "  ", "none"])
+    def test_no_tag_yet_is_never_handed_a_tagged_release_s_yes(self, board, no_tag):
+        """`None` is "this surface has no tag yet", exactly as `""` is and as
+        the first line writes it: it matches the `base=none` cards and
+        nothing else — never his yes to a tagged release."""
+        board.load(fixture("approved-thread"))
+        assert find().answer == "deploy", "the yes is there, under its own base"
+        assert find(base=no_tag) is None
+        ident = ask(base=no_tag)
+        assert [c["identifier"] for c in board.created] == [ident]
+        assert "· base=none ·" in board.created[0]["description"].split("\n")[0]
+        assert find(base=no_tag).answer is None
+
+    @pytest.mark.parametrize("asked, read", [(None, ""), ("", None), (None, "none"),
+                                              ("none", None)])
+    def test_every_spelling_of_no_tag_reads_the_same_card(self, board, asked, read):
+        ident = ask(base=asked)
+        assert find(base=read).card == ident
+        assert ask(base=read) == ident and len(board.created) == 1
+
+    def test_no_tag_yet_never_supersedes_a_tagged_release_s_question(self, board):
+        tagged = ask(fingerprint=OTHER_FP, stops=STOPS[:1])
+        new = ask(base=None)
+        assert new != tagged and len(board.created) == 2
+        assert [b for i, b in board.comments if i == tagged] == []
+        assert find(fingerprint=OTHER_FP).card == tagged, "still live, still his to answer"
+
     def test_the_other_fingerprint_fixture_is_not_returned(self, board):
         board.load(fixture("other-fingerprint-thread"))
         assert find() is None
@@ -805,6 +832,12 @@ class TestCloseReleased:
         assert pipeline_act.read_trailer(said[other_base])["act"] == "infra-delete-supersede"
         assert closed not in said and other_surface not in said
         assert board.lane(other_base) == "Green Light", "the sweep cancels it, not this"
+
+    def test_a_question_from_before_the_first_tag_is_superseded_too(self, board):
+        untagged = ask(base=None, fingerprint=OTHER_FP)
+        infra_question.close_released(REPO, SURFACE, BASE, applied=None)
+        assert [b for i, b in board.comments if i == untagged][0].startswith(
+            f"↪️ infra-delete-superseded: console released as {BASE}")
 
     def test_a_release_with_no_yes_supersedes_every_open_question(self, board):
         ident = ask()
