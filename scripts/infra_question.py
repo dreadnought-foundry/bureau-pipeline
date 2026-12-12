@@ -408,23 +408,31 @@ def parse(node: dict, *, viewer: str | None) -> Question | None:
 # --------------------------------------------------------------------------- #
 
 
-def _candidates(repo: str, surface: str, base: str | None) -> list[dict]:
+#: `_read`'s "every base" — `close_released` alone asks for it. It is a
+#: sentinel and never `None`, because `None` is a base: "this surface has no
+#: tag yet", which `_base()` and `first_line()` spell `base=none`, so a
+#: caller's `None` must match those cards and nothing else.
+_ANY_BASE = object()
+
+
+def _candidates(repo: str, surface: str, base) -> list[dict]:
     """The surface's question cards in any state, kept off their first line
-    alone — the title-prefix read carries no comments. `base` None keeps
-    every base."""
+    alone — the title-prefix read carries no comments. `base` is read as
+    `first_line()` writes it (`None`, `""` and `"none"` are the one
+    `base=none`); `_ANY_BASE` keeps every base."""
     kept = []
     for card in linear_ops.repo_cards_by_title_prefix(
             title_prefix(repo, surface), repo_slug=repo, since=SINCE):
         facts = _first_line_facts(card.get("description") or "")
         if facts is None or facts["surface"] != surface:
             continue
-        if base is not None and facts["base"] != _base(base):
+        if base is not _ANY_BASE and facts["base"] != _base(base):
             continue
         kept.append(card)
     return kept
 
 
-def _read(repo: str, surface: str, base: str | None) -> list[Question]:
+def _read(repo: str, surface: str, base) -> list[Question]:
     """The candidates, each read off its whole thread: ONE thread read for
     all of them, oldest card first."""
     candidates = _candidates(repo, surface, base)
@@ -527,7 +535,7 @@ def close_released(repo: str, surface: str, tag: str, *, applied: str | None) ->
     `applied`, gets `Released as <tag>` and moves to Done; every other live
     question of the surface that is not closed is superseded, whatever its
     base. A second call writes nothing more."""
-    questions = {q.card: q for q in _read(repo, surface, None)}
+    questions = {q.card: q for q in _read(repo, surface, _ANY_BASE)}
     if applied:
         used = questions.get(applied)
         if used is None or not used.released:
