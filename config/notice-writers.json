@@ -144,6 +144,14 @@
       "reason": "decision: a declared Green Light arrival (ask_epic_growth_question)"
     },
     {
+      "id": "infra-delete-question",
+      "repo": "bureau-pipeline",
+      "file": "scripts/infra_question.py",
+      "title": "<repo>: <surface> infrastructure delete waits for the CEO — <k> resource(s)",
+      "disposition": "kept",
+      "reason": "decision: a declared Green Light arrival (infra-delete-question, DRE-10165)"
+    },
+    {
       "id": "mirror-refusal",
       "repo": "bureau-pipeline",
       "file": "scripts/mirror_check.py",

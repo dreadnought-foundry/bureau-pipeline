@@ -851,6 +851,61 @@ def _drive_proof_gap_filed(mp):
         repo_slug="bureau-pipeline", records=[])
 
 
+def _infra_question_board(mp, fingerprint: str):
+    """One open delete question on agent-bureau's console surface, asked at
+    commit 3b11dec for `fingerprint`, its thread empty; and the recorder."""
+    import infra_question  # noqa: PLC0415 — only these drivers need it
+
+    sha = "3b11dec6" + "4f" * 16
+    description = (f"🛑 infra-delete-question: console at {sha[:7]} · base=console/v1.4.0 · "
+                   f"fingerprint={fingerprint}\n\n- ConsoleStack/LegacyQueue "
+                   f"(AWS::SQS::Queue, removed)\ncommit: {sha}\nRun: https://x/runs/1")
+    node = {"identifier": "DRE-1", "description": description,
+            "title": "agent-bureau: console infrastructure delete waits for the CEO — 1 resource(s)",
+            "createdAt": "2026-12-12T18:00:00.000Z", "state": {"name": "Green Light"},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+    mp.setattr(infra_question.linear_ops, "repo_cards_by_title_prefix",
+               lambda *_a, **_k: [{**node, "state": "Green Light"}])
+    mp.setattr(infra_question.door_reads, "cards", lambda *_a, **_k: [node])
+    mp.setattr(infra_question.linear_ops, "viewer_id", lambda: "user-pipeline")
+    mp.setattr(infra_question.linear_ops, "create_card", lambda *_a, **_k: {
+        "identifier": "DRE-3", "url": "https://linear.app/dreadnoughtfoundry/issue/DRE-3/x"})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_question.linear_ops, "cmd_comment", record)
+    return infra_question
+
+
+_INFRA_STOP = {"stack": "ConsoleStack", "logical_id": "LegacyQueue", "type": "AWS::SQS::Queue",
+               "action": "Remove", "replacement": None, "why": "removed"}
+
+
+@site("infra-delete-question-move", "infra-delete-question-move")
+def _drive_infra_question_moved(mp):
+    """The delete question moved to a newer commit of the same release
+    (DRE-10165): the card asked at 3b11dec, asked again at 9c0ffee. Frozen
+    from its first render: there was no earlier wording to read it off."""
+    infra_question = _infra_question_board(mp, "a1" * 32)
+    infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
+                       sha="9c0ffee1" + "2d" * 16, fingerprint="a1" * 32,
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
+
+
+@site("infra-delete-supersede", "infra-delete-supersede")
+def _drive_infra_question_superseded(mp):
+    """The delete question superseded by a new one for different deletes in
+    the same release (DRE-10165): the new card is filed, then the old one is
+    told. Frozen from its first render: there was no earlier wording to read
+    it off."""
+    infra_question = _infra_question_board(mp, "b2" * 32)
+    infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
+                       sha="3b11dec6" + "4f" * 16, fingerprint="a1" * 32,
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
+
+
 #: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of
 #: them through `hygiene.receipt` and posts it through its one comment seam,
 #: `hygiene.send`; WHICH act a pass takes is a lane module's decision, and the
