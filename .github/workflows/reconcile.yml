@@ -903,6 +903,12 @@ jobs:
           NAME_GUARD_LIVE_OFF_UNTIL: ${{ vars.NAME_GUARD_LIVE_OFF_UNTIL }}
           MACHINE_STEPS_LIVE: ${{ vars.MACHINE_STEPS_LIVE }}
           MACHINE_STEPS_LIVE_OFF_UNTIL: ${{ vars.MACHINE_STEPS_LIVE_OFF_UNTIL }}
+          SELF_ANSWER_LIVE: ${{ vars.SELF_ANSWER_LIVE }}
+          SELF_ANSWER_LIVE_OFF_UNTIL: ${{ vars.SELF_ANSWER_LIVE_OFF_UNTIL }}
+          MANDATE_INTAKE_LIVE: ${{ vars.MANDATE_INTAKE_LIVE }}
+          MANDATE_INTAKE_LIVE_OFF_UNTIL: ${{ vars.MANDATE_INTAKE_LIVE_OFF_UNTIL }}
+          MANDATE_CANCEL_LIVE: ${{ vars.MANDATE_CANCEL_LIVE }}
+          MANDATE_CANCEL_LIVE_OFF_UNTIL: ${{ vars.MANDATE_CANCEL_LIVE_OFF_UNTIL }}
         run: |
           REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           export REPO_SLUG

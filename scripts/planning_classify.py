@@ -373,7 +373,14 @@ AGENT_CLI_ENV = "CLASSIFY_AGENT_CLI"
 # classifier reads a card that is already in its prompt and answers with a JSON
 # object — it has nothing to look up, so a tool surface would only be a way for
 # the one turn to be spent on something else.
+#
+# Two flags, and only one of them removes tools (DRE-10265). `--tools ""` sets
+# which built-in tools EXIST, and empty means none. `--allowedTools` is only a
+# permission list — it names tools that run without asking and takes nothing
+# away — so with it alone the call still got 25 tools, and on DRE-10251 the
+# model spent its one turn on a Bash call and never answered.
 MAX_TURNS = "1"
+TOOLS = ""
 ALLOWED_TOOLS = ""
 
 # Wall clock for the CLI path. Longer than TIMEOUT_SECONDS because the first
@@ -1209,7 +1216,7 @@ def _cli_argv(model: str) -> list:
     total, Linux 128 KiB for any single argument); a pipe has no such ceiling.
     """
     argv = list(shlex.split(os.environ.get(AGENT_CLI_ENV) or DEFAULT_AGENT_CLI))
-    argv += ["-p", "--max-turns", MAX_TURNS]
+    argv += ["-p", "--max-turns", MAX_TURNS, "--tools", TOOLS]
     if model:
         argv += ["--model", model]
     # `stream-json`, not `json` (DRE-3331): the plain envelope's `result` is the

@@ -86,8 +86,13 @@ A new capability ships in shadow (epic DRE-9716), and the sweep turns its
 switch on after a counted number of clean shadow runs. A row may carry
 `"arm": {"clean_runs": <n>, "runs_of": ["<workflow file>", ...]}`; `load`
 refuses one with a missing or non-positive `clean_runs`, an empty `runs_of`,
-or on a switch `config/operator-do.json`'s `never` list names. For each row
-with an `arm` block, in this order:
+or on a switch `config/operator-do.json`'s `never` list names. A row may
+instead carry `"go": "ceo"` (DRE-10080): only the CEO's go turns that switch
+on, so `load` refuses an `arm` block on a row carrying `"go": "ceo"`, naming
+the switch, and a catalog handed past `load` still arms no such row — it
+prints `switch-arm: <SWITCH> in <repo-slug> — not armed: only the CEO's go
+turns it on` and reads nothing. For each other row with an `arm` block, in
+this order:
 
 1. **The workflow test.** A switch none of whose `runs_of` files is under
    DIR's `.github/workflows/` (the caller's checkout, the working directory by
@@ -270,6 +275,9 @@ def load(path: str | None = None) -> dict:
 
 OPERATOR_DO = os.path.join("config", "operator-do.json")
 ARM_FIELDS = ("clean_runs", "runs_of")
+#: A row's `go` that only the CEO's word turns on (DRE-10080): `load` refuses
+#: an `arm` block beside it, and the arm never turns such a row on.
+CEO_GO = "ceo"
 
 
 def never() -> tuple:
@@ -304,6 +312,9 @@ def arm_problems(doc: dict, forbidden=None) -> list:
         if name in forbidden:
             found.append(f"{name}: an arm on a switch {OPERATOR_DO}'s never "
                          "list names — no machine turns it on")
+        if row.get("go") == CEO_GO:
+            found.append(f"{name}: an arm on a row carrying \"go\": \"ceo\" — "
+                         "only the CEO's go turns it on, never the arm")
     return found
 
 
@@ -898,6 +909,8 @@ def arm_switch(row: dict, env: Mapping, *, root, gh, gql, live: bool) -> str:
     name, arm = row["name"], row["arm"]
     slug = _slug(env) or "this repository"
     head = f"{ARM_PREFIX} {name} in {slug} —"
+    if row.get("go") == CEO_GO:
+        return f"{head} not armed: only the CEO's go turns it on"
     files = [file for file in arm["runs_of"]
              if (Path(root) / WORKFLOWS / file).is_file()]
     if not files:

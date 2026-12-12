@@ -34,6 +34,11 @@ CLI:
         --render-status <ok|degraded>  # did the harness produce the renders?
         [--render-note "<short note>"] # e.g. which screens failed
         [--rendered key=path ...]      # rendered screenshot per screen key
+        [--screens-dir <dir>]          # where the design PNGs live
+        [--renders-dir <dir>]          # where the harness writes renders
+
+The two dirs default to the console's layout (an empty value too); the review
+passes the values the repo declared (DRE-10128, docs/visual-qa-layout.md).
 
 Prints the block to stdout. Always exits 0.
 """
@@ -44,6 +49,8 @@ import argparse
 import json
 import sys
 
+# The console's layout — the defaults for a repo that declares none
+# (visual_qa_layout.DEFAULTS).
 SCREENS_DIR = "console/design/images/screens"
 RENDER_DIR = "console/design/images/_renders"
 
@@ -65,12 +72,15 @@ DEGRADED_LINE = "Visual check did not run: {note}"
 DEFAULT_DEGRADED_NOTE = "the screenshot harness produced no render"
 
 
-def _render_path(key: str, rendered: dict[str, str]) -> str:
-    return rendered.get(key, f"{RENDER_DIR}/{key}.png")
+def _render_path(key: str, rendered: dict[str, str], renders_dir: str) -> str:
+    return rendered.get(key, f"{renders_dir}/{key}.png")
 
 
 def build_context(plan: dict, render_status: str, render_note: str,
-                  rendered: dict[str, str]) -> str:
+                  rendered: dict[str, str], renders_dir: str = RENDER_DIR,
+                  screens_dir: str = SCREENS_DIR) -> str:
+    renders_dir = (renders_dir or RENDER_DIR).rstrip("/")
+    screens_dir = (screens_dir or SCREENS_DIR).rstrip("/")
     if not plan.get("run"):
         return (
             "VISUAL QA: skipped for this PR "
@@ -116,10 +126,10 @@ def build_context(plan: dict, render_status: str, render_note: str,
         "",
     ]
     for i, key in enumerate(screens):
-        design = designs[i] if i < len(designs) else f"{SCREENS_DIR}/{key}.png"
+        design = designs[i] if i < len(designs) else f"{screens_dir}/{key}.png"
         lines.append(f"  • screen `{key}`:")
         lines.append(f"      DESIGN:  {design}")
-        lines.append(f"      RENDER:  {_render_path(key, rendered)}")
+        lines.append(f"      RENDER:  {_render_path(key, rendered, renders_dir)}")
     lines += [
         "",
         "Compare layout, column widths and gutters, spacing/padding, alignment, "
@@ -140,6 +150,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--render-status", default="ok")
     ap.add_argument("--render-note", default="")
     ap.add_argument("--rendered", nargs="*", default=[])
+    ap.add_argument("--screens-dir", default=SCREENS_DIR)
+    ap.add_argument("--renders-dir", default=RENDER_DIR)
     args = ap.parse_args(argv)
 
     plan: dict = {"run": False, "reason": "no plan"}
@@ -156,7 +168,8 @@ def main(argv: list[str]) -> int:
             k, v = item.split("=", 1)
             rendered[k.strip()] = v.strip()
 
-    print(build_context(plan, args.render_status, args.render_note, rendered))
+    print(build_context(plan, args.render_status, args.render_note, rendered,
+                        renders_dir=args.renders_dir, screens_dir=args.screens_dir))
     return 0
 
 

@@ -281,13 +281,32 @@ def _word(literal: str) -> str:
     return rf"(?<![\w./-]){re.escape(literal)}(?![\w/-]|\.\w)"
 
 
+def _slug_as_repo(slug: str) -> str:
+    """A bare slug standing as a repository: the whole of a backtick span, or
+    beside the word `repo` or `repository`."""
+    s = re.escape(slug)
+    bare = rf"`?{_word(slug)}`?"
+    return (rf"`{s}`"
+            rf"|{bare}\s+repo(?:sitory)?\b"
+            rf"|\brepo(?:sitory)?\s+{bare}")
+
+
 def _other_organizations(r: dict, criterion: str, repo_map: dict, owner: str) -> list:
+    """The far repos `criterion` reads: every one when a roster phrase sits
+    beside `repo-map.json`, else each named by its full `owner/name`, or by its
+    bare slug only where that slug stands as a repository (`_slug_as_repo`).
+
+    A bare slug is also the product's name, so inside a longer quoted value or
+    as a name in prose it reads nothing — DRE-10185's criterion read only
+    agent-bureau and was sent back for "deltasolv" in a quoted pass line and
+    "DeltaSolv's live pass" (DRE-10186).
+    """
     far = {slug: full for slug, full in repo_map.items() if _owner(full) != owner}
     if (any(_named(n, criterion) for n in r["names"])
             and _MAP_FILE.search(criterion)):
         return list(far.values())
     return [full for slug, full in far.items()
-            if _named(_word(full), criterion) or _named(_word(slug), criterion)]
+            if _named(_word(full), criterion) or _named(_slug_as_repo(slug), criterion)]
 
 
 def _undeclared_page(r: dict, criterion: str, local) -> bool:

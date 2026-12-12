@@ -135,11 +135,18 @@
 # refused, the parent closed, the key withdrawn — reaches the diagnosis card,
 # where an unwatched one would fail every hour in the same silence an
 # unchanged hour keeps.
+#
+# Delegated Acts (DRE-10080) is the hourly run of the three delegated acts of
+# DRE-9959, watched on the same terms. Retrying it is safe because every act
+# is still a stub that reads nothing and writes nothing, and each act's own
+# card keeps it so: every write it adds is read back first (a receipt on the
+# card, a replay posted once per fingerprint), so a retried pass finds the
+# work already done and repeats none of it.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay, Delegated Acts]
     types: [completed]
 
 permissions:

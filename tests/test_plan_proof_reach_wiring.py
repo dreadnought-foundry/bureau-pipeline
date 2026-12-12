@@ -150,6 +150,14 @@ class TheStandardQuotesTheSentences(unittest.TestCase):
         self.assertLess(abs(third - seam), 4000)
         self.assertIn("scripts/plan_proof_reach.py", text)
 
+    def test_the_moving_tag_sentence_is_quoted_beside_the_others(self):
+        # DRE-10088: the sixth sentence, in the same block as the other five.
+        with open(STANDARD, encoding="utf-8") as fh:
+            text = fh.read()
+        here = text.index(ppr.FINDING_MOVING_TAG)
+        self.assertLess(abs(here - text.index(ppr.FINDING_PROOF_STAGE)), 1000)
+        self.assertIn("DRE-9827", text)
+
 
 if __name__ == "__main__":
     unittest.main()

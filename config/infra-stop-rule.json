@@ -1,0 +1,28 @@
+{
+  "_readme": "Which infrastructure changes wait for a person (DRE-10147). The CEO's rule of 2026-12-11: \"Anything we can roll back, it shouldn't wait.\" A CloudFormation change whose Action is in `stop_actions`, or a Modify whose Replacement is in `stop_replacements` (CloudFormation deletes the old resource and builds a new one), stops the deploy for the CEO; every other Add or Modify proceeds unattended, IAM and permissions included. `holds_data` names the resource types that hold data: a stop on one of them carries the recommendation \"hold\", any other read stop \"deploy\". This file is the rule's only copy. It is read only through scripts/infra_stop_rule.py, the deploy workflow reads it from the pipeline checkout, and no product repo carries it. docs/infra-stop-rule.md is the page a person reads.",
+  "stop_actions": [
+    "Remove"
+  ],
+  "stop_replacements": [
+    "True",
+    "Conditional"
+  ],
+  "holds_data": [
+    "AWS::RDS::DBInstance",
+    "AWS::RDS::DBCluster",
+    "AWS::DynamoDB::Table",
+    "AWS::S3::Bucket",
+    "AWS::Cognito::UserPool",
+    "AWS::SQS::Queue",
+    "AWS::EFS::FileSystem",
+    "AWS::Logs::LogGroup",
+    "AWS::SecretsManager::Secret",
+    "AWS::KMS::Key",
+    "AWS::SSM::Parameter",
+    "AWS::EC2::Volume",
+    "AWS::ElastiCache::ReplicationGroup",
+    "AWS::ElastiCache::CacheCluster",
+    "AWS::OpenSearchService::Domain",
+    "AWS::Redshift::Cluster"
+  ]
+}

@@ -115,8 +115,15 @@ THE REPLAY (`--at`)
 -------------------
 Every read is taken as of that moment: `stable` from the newest Promote
 Channel run that finished before it with a promoting decision (`… promoting
-stable to <sha>`), never the tag as it stands today; `main` as the commits
-committed by then; each run's attempt as it stood then
+stable to <sha>`), never the tag as it stands today; `main`'s head as it
+stood then, never the branch as it stands today — the `head_sha` of the
+newest push run on `main` created by then, read from the repository's whole
+run list (`actions/runs?branch=main&event=push`), since every push to `main`
+starts one and its head is the commit the ref moved to — or `stable` itself
+when there is none; and of `main`'s commits from there, only those committed
+by then. Never from commit dates: a branch commit dated before the moment and
+merged after it is one `main` never pointed to. Each run's attempt as it stood
+then
 (`…/attempts/<n>/jobs` when a later attempt started after it), each job as
 finished, running or not started then; and the decision of the newest Promote
 Channel run that finished before it.
@@ -382,6 +389,27 @@ def _ref_sha(reader, repo: str, ref: str, what: str) -> str:
     return sha
 
 
+def main_at(reader, repo: str, at: datetime) -> str | None:
+    """`main`'s head as it stood at `at`: the `head_sha` of the newest push
+    run on `main` created by then, or None when there is none. See THE
+    REPLAY for why a run, and never a commit date."""
+    query = (f"branch={pc.TRUNK}&event=push&per_page=1&created="
+             + urllib.parse.quote(f"<={iso(at)}", safe=""))
+    what = f"where {pc.TRUNK} stood at {iso(at)}"
+    runs = _read(reader, f"repos/{repo}/actions/runs?{query}", what).get("workflow_runs")
+    if not isinstance(runs, list):
+        raise Unreadable(f"{what} — the answer carried no list of runs")
+    for run in runs:
+        created = _when(run.get("created_at")) if isinstance(run, dict) else None
+        if created is None or created > at:
+            continue
+        sha = run.get("head_sha")
+        if not isinstance(sha, str) or not sha:
+            raise Unreadable(f"{what} — push run {run.get('id')} named no commit")
+        return sha
+    return None
+
+
 def _compare(reader, repo: str, base: str, head: str) -> tuple[str, dict]:
     """GitHub's compare status for `base...head`, and every commit `head` has
     that `base` lacks, by sha."""
@@ -624,7 +652,12 @@ def read_hold(reader, repo: str, *, now: datetime,
         if not stable:
             raise Unreadable(f"where {pc.CHANNEL} stood at {iso(at)} — no Promote "
                              f"Channel run before it says it promoted {pc.CHANNEL}")
-    main = _ref_sha(reader, repo, f"heads/{pc.TRUNK}", f"{pc.TRUNK}'s head")
+    if at is None:
+        main = _ref_sha(reader, repo, f"heads/{pc.TRUNK}", f"{pc.TRUNK}'s head")
+    else:
+        main = main_at(reader, repo, at)
+        if main is None:   # no push to main by then: it stood where stable did
+            return Reading(False, stable, [])
     status, lacking = _compare(reader, repo, stable, main)
     if status in (pc.IDENTICAL, pc.BEHIND):
         return Reading(False, main if at is None else stable, [])

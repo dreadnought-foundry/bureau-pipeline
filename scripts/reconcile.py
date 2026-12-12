@@ -11871,10 +11871,14 @@ def _start_auto_epics() -> None:
     # cap's line: `start_queued_epics` owns it, so it is not decided here.
     green = [c for c in _shadow_read("Green Light", active_cards, (epic_cap.GREEN_LIGHT,))
              if card_is_epic(c) and epic_cap.QUEUED_LABEL not in _epic_labels(c)]
-    # Read on a pass with nothing to decide too: the summary names the epics
-    # in motion. Handed to the decisions, so it is read once.
+    # Nobody waiting means the fleet is not counted (DRE-10077), the queue's
+    # own rule (DRE-5152): read for the summary alone, it cost a Linear
+    # request on every owner pass. Handed to the decisions, so it is read once.
+    if not green:
+        print(f"{auto_start.TAG} live — nobody waiting in Green Light")
+        return
     fleet = _shadow_read("fleet", epic_cap.fleet_state)
-    decisions = _shadow_decisions(green, count, admission_cap, fleet=fleet) if green else []
+    decisions = _shadow_decisions(green, count, admission_cap, fleet=fleet)
     cap, before = fleet["cap"], len(fleet["in_motion"])
     answers = []
     for ident, decision in decisions:
@@ -11912,6 +11916,8 @@ def start_auto_epics() -> None:
 
     In order: the admission line, one `auto_start.live_line` per epic
     decided, one summary line, and last the Linear requests the phase made.
+    With no epic to decide, the summary is `nobody waiting in Green Light`
+    and the fleet is not read (DRE-10077).
     For an epic decided `start`: the fleet's cap is checked again; the card
     is re-read fresh and must still be in Green Light with no `epic-queued`
     label; it is moved to In Progress and the move confirmed; and only then

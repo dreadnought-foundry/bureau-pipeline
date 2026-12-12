@@ -49,9 +49,11 @@ import step_shell  # noqa: E402
 
 GUARD = '[ "$DECISION" = "merge" ] || exit 0'
 # Byte for byte as they stand on `main` before this card (criterion 7).
+# The advance gained `--not-epic` under DRE-10098: a merging branch named for
+# an epic no longer drags the epic out of In Progress.
 ADVANCE_LINE = ('[ -n "$CARD" ] && python3 .bureau-pipeline/scripts/'
                 'linear_ops.py advance "$CARD" "In Review" "In Progress" '
-                '|| true')
+                '--not-epic || true')
 # The merge line gained its stderr capture under DRE-6195, which reads
 # GitHub's refusal text.
 # Its method became MERGE_METHOD under DRE-8171: --squash for a proof record.
@@ -530,7 +532,8 @@ class ProceedStillMergesTest(unittest.TestCase):
         self.assertEqual(len(result.merges), 1, result.explain())
         self.assertIn("--match-head-commit", result.merges[0])
         self.assertEqual(result.advances,
-                         [["advance", CARD, "In Review", "In Progress"]])
+                         [["advance", CARD, "In Review", "In Progress",
+                           "--not-epic"]])
         self.assertEqual(result.puts, [], result.explain())
         self.assertEqual(result.notes, [])
 

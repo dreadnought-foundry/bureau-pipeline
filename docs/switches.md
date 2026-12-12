@@ -24,6 +24,9 @@ This page is the version of that file a person reads.
 | `ALARM_REPAIR_LIVE` | `alarm-repair.yml`, `Decide dry run` | The scheduled Alarm Repair claims console alerts open for 2 hours and has an agent make one repair attempt on each alert's card. |
 | `NAME_GUARD_LIVE` | `proof-task.yml`, `Install the name guard` | Every push the proof run makes (the agent's, the push rescue's and the shadow push) and the record pull request's body refresh refuse a person's name from the live roster. The proof run's `Push the shadow record` and `Refresh the record pull request's body` steps read it too. `Report proof result to Linear` carries it for the proof run's escalation comment, which nothing guards until its reporter reads the switch (DRE-8170); `qa-review.yml`'s `Post verdict or neutral status` reads it too: the critic's comment goes through the name redaction seam and guard before it posts, and a comment the guard still refuses is held behind a neutral status. `reconcile.yml`'s `Dispatch proof runs` reads it too (DRE-9603): the pull request it opens for a finished run's record that can merge carries the record's body, through the name redaction seam when the switch is on. |
 | `MACHINE_STEPS_LIVE` | `machine-steps.yml`, `Decide dry run` | The Machine Steps run (`self-machine-steps.yml`, after every merge to `main` and once an hour) applies each merged rows file under `.github/bureau/machine-steps/` whose card carries no receipt yet: it runs the rows' commands and posts the receipt on the card (DRE-9722). Off, it prints `would run:` lines and the `shadow-run:` line, and posts nothing. No model is in the run. The first switch with an `arm` block: the sweep turns it on after five clean shadow runs ([The arm](#the-arm)). |
+| `SELF_ANSWER_LIVE` | `delegated-acts.yml`, `Self-answer` | The self-answer act (DRE-9959) answers a build agent's question that waited four hours under the CEO's mandate with the agent's own recommendation, once a separate check agrees it can be undone, and posts its receipt. Off, it prints what it would do and writes nothing. It runs only in bureau-pipeline, reading the whole fleet (DRE-10080; every act is a stub until its own card lands). Only the CEO's go turns it on: the row carries `"go": "ceo"`, so the sweep never arms it ([The arm](#the-arm)). |
+| `MANDATE_INTAKE_LIVE` | `delegated-acts.yml`, `Mandate Intake exit` | The mandate Intake exit (DRE-9959) moves a row of the newest Intake groom proposal filed under an initiative the CEO signed a mandate for from Intake to Planning, without waiting for his batch approval, and posts its receipt. Off, it prints what it would do and writes nothing. It runs only in bureau-pipeline, reading the whole fleet (DRE-10080; every act is a stub until its own card lands). Only the CEO's go turns it on: the row carries `"go": "ceo"`, so the sweep never arms it ([The arm](#the-arm)). |
+| `MANDATE_CANCEL_LIVE` | `delegated-acts.yml`, `Mandate cancel` | The mandate cancel (DRE-9959) cancels a Cancel row of the newest Intake groom proposal under the CEO's mandate, restorable for 30 days, and posts its receipt and the week's tally. Off, it prints what it would do and writes nothing. It runs only in bureau-pipeline, reading the whole fleet (DRE-10080; every act is a stub until its own card lands). Only the CEO's go turns it on: the row carries `"go": "ceo"`, so the sweep never arms it ([The arm](#the-arm)). |
 
 The Operator Agent's two switches, `OPERATOR_AGENT_LIVE` and `OPERATOR_AGENT_DO_LIVE`, left this table with its workflow (DRE-9729): the CEO's decision of 2026-11-14 retired the run in which a model plans a card's step, and the Machine Steps run applies a merged step with no model instead. Nothing reads either switch or its companion now, and the sweep plumbs none of the four variables. `config/operator-do.json`'s `never` list still names all four, so no plan or rows file may ever set one.
 
@@ -208,6 +211,20 @@ workflow file names. The catalog is refused when either is wrong, and when the
 DRE-9729): no machine turns those on.
 `MACHINE_STEPS_LIVE` carries the first, the block above, added with the
 Machine Steps run (DRE-9722).
+
+**A switch only the CEO's go turns on** (DRE-10080). A row may carry
+`"go": "ceo"` instead of an `arm` block.
+`load` refuses an `arm` block on a row carrying `"go": "ceo"`, naming the
+switch, and so does `switch_reason.py check`; a catalog handed to the arm past `load` still arms no
+such row, and prints `switch-arm: <SWITCH> in <repo-slug> — not armed: only the
+CEO's go turns it on` with nothing read. So no count of clean shadow runs turns
+one on. The three delegated acts' switches carry it — `SELF_ANSWER_LIVE`,
+`MANDATE_INTAKE_LIVE` and `MANDATE_CANCEL_LIVE`, each read by its own step of
+`delegated-acts.yml` — and none carries an `arm` block, so the arm prints no
+line for them. It is the same promise the automatic epic start's committed
+file makes with `"arms": "never"`, in another form on purpose: these three run
+only in bureau-pipeline, so one repository variable each reaches every
+reader, while the automatic start's gate runs in every repository's plan run.
 
 ### The shadow line
 

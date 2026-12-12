@@ -1,5 +1,5 @@
 {
-  "_readme": "Every pipeline switch (DRE-6434): a repository variable a reusable workflow reads from `vars.*` and treats as live only when it is exactly `true`. Read through scripts/switch_reason.py; `python3 scripts/switch_reason.py check` holds this file to the tree — every `vars.<NAME>_LIVE` read under .github/workflows/ must be a row, and every row's `reader` must read `vars.<name>` inside its `step`. A switch that is off says why in its companion variable, `<name>` + `companion_suffix`, naming the DRE-<n> cards it waits on; the sibling that alarms reads `alarm_after_hours`. A row may carry `\"arm\": {\"clean_runs\": <n>, \"runs_of\": [\"<workflow file>\", ...]}` (DRE-9720): `switch_reason.py arm`, run by reconcile.yml's `arm` job, turns that switch on with `gh variable set <name> --body true` once the newest completed default-branch runs of its `runs_of` workflows in the repository log `clean_runs` clean shadow runs (`shadow-run: <name> clean would-write=<n>`, n >= 1; a `would-write=0` run and a cancelled run are skipped, any other non-success, a `refused` line or no line ends the count) — only while the switch is unset, empty or `shadow`, its companion names no open card, and the bureau App holds actions_variables=write. The `arm` job is apart from `sweep` because it writes a variable and must hold no model credential, and the sweep job holds one. `load` refuses an `arm` with no positive whole `clean_runs`, an empty `runs_of`, or on a switch config/operator-do.json's `never` list names.",
+  "_readme": "Every pipeline switch (DRE-6434): a repository variable a reusable workflow reads from `vars.*` and treats as live only when it is exactly `true`. Read through scripts/switch_reason.py; `python3 scripts/switch_reason.py check` holds this file to the tree — every `vars.<NAME>_LIVE` read under .github/workflows/ must be a row, and every row's `reader` must read `vars.<name>` inside its `step`. A switch that is off says why in its companion variable, `<name>` + `companion_suffix`, naming the DRE-<n> cards it waits on; the sibling that alarms reads `alarm_after_hours`. A row may carry `\"arm\": {\"clean_runs\": <n>, \"runs_of\": [\"<workflow file>\", ...]}` (DRE-9720): `switch_reason.py arm`, run by reconcile.yml's `arm` job, turns that switch on with `gh variable set <name> --body true` once the newest completed default-branch runs of its `runs_of` workflows in the repository log `clean_runs` clean shadow runs (`shadow-run: <name> clean would-write=<n>`, n >= 1; a `would-write=0` run and a cancelled run are skipped, any other non-success, a `refused` line or no line ends the count) — only while the switch is unset, empty or `shadow`, its companion names no open card, and the bureau App holds actions_variables=write. The `arm` job is apart from `sweep` because it writes a variable and must hold no model credential, and the sweep job holds one. `load` refuses an `arm` with no positive whole `clean_runs`, an empty `runs_of`, or on a switch config/operator-do.json's `never` list names. A row may instead carry `\"go\": \"ceo\"` (DRE-10080): only the CEO's go turns that switch on, so `load` refuses an `arm` on a row carrying `\"go\": \"ceo\"`, and the arm never turns one on however many clean shadow runs it counts.",
   "version": 1,
   "companion_suffix": "_OFF_UNTIL",
   "alarm_after_hours": 12,
@@ -46,6 +46,27 @@
       "step": "Decide dry run",
       "means": "The Machine Steps run, after every merge to main and once an hour, applies each merged rows file under .github/bureau/machine-steps/ whose card carries no receipt yet: it runs the rows' commands and posts the receipt on the card, instead of printing the would-run lines and the shadow-run line the sweep's arm job counts (DRE-9722). No model is in the run.",
       "arm": {"clean_runs": 5, "runs_of": ["self-machine-steps.yml"]}
+    },
+    {
+      "name": "SELF_ANSWER_LIVE",
+      "reader": ".github/workflows/delegated-acts.yml",
+      "step": "Self-answer",
+      "means": "The self-answer act (DRE-9959) writes instead of printing: a build agent's question that waited four hours under the CEO's mandate, with a separate check agreeing the answer can be undone, is answered with the agent's own recommendation and its receipt posted. It runs only in bureau-pipeline, reading the whole fleet, and only the CEO's go turns it on: the row carries `\"go\": \"ceo\"`, so the sweep's arm never does.",
+      "go": "ceo"
+    },
+    {
+      "name": "MANDATE_INTAKE_LIVE",
+      "reader": ".github/workflows/delegated-acts.yml",
+      "step": "Mandate Intake exit",
+      "means": "The mandate Intake exit (DRE-9959) writes instead of printing: a row of the newest Intake groom proposal filed under an initiative the CEO signed a mandate for moves from Intake to Planning without waiting for his batch approval, with its receipt posted. It runs only in bureau-pipeline, reading the whole fleet, and only the CEO's go turns it on: the row carries `\"go\": \"ceo\"`, so the sweep's arm never does.",
+      "go": "ceo"
+    },
+    {
+      "name": "MANDATE_CANCEL_LIVE",
+      "reader": ".github/workflows/delegated-acts.yml",
+      "step": "Mandate cancel",
+      "means": "The mandate cancel (DRE-9959) writes instead of printing: a Cancel row of the newest Intake groom proposal under the CEO's mandate is canceled, restorable for 30 days, with its receipt and the week's tally posted. It runs only in bureau-pipeline, reading the whole fleet, and only the CEO's go turns it on: the row carries `\"go\": \"ceo\"`, so the sweep's arm never does.",
+      "go": "ceo"
     }
   ]
 }

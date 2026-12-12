@@ -1,7 +1,8 @@
 {
   "method": "CI run 48284261818 (the nightly on main, head 9246d42), jobs 148234610783, 148234611213, 148234611226, 148234611279, 148234611315 and 148234611520: the suite in 6 parts, every part green, re-measured by tests.yml's durations refresh (DRE-7577); seconds per file from the runner's timestamps on each pytest -v result line",
   "provenance": {
-    "tests/test_admission.py": "a local pytest run on the fixing runner, 2026-12-09: 65 passed in 0.45s (DRE-9948)"
+    "tests/test_admission.py": "a local pytest run on the fixing runner, 2026-12-09: 65 passed in 0.45s (DRE-9948)",
+    "tests/test_infra_stop_rule.py": "a local pytest run on the fixing runner, 2026-12-12: 65 passed in 0.81s (DRE-10147)"
   },
   "seconds": {
     "tests/test_absent_workflow_is_not_unreadable.py": 0.06,
@@ -403,6 +404,7 @@
     "tests/test_hygiene_prs_held.py": 0.13,
     "tests/test_hygiene_triage.py": 0.44,
     "tests/test_hygiene_wiring.py": 1.61,
+    "tests/test_infra_stop_rule.py": 0.81,
     "tests/test_inherited_failure_notice.py": 0.07,
     "tests/test_inherited_red_main.py": 32.11,
     "tests/test_initiative_claim_matches_the_code.py": 1.27,

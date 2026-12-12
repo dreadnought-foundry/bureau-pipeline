@@ -1,0 +1,191 @@
+# The Delegated Acts run (DRE-10080).
+#
+# The three acts of DRE-9959 run here, and only here: the self-answer
+# (`scripts/self_answer.py`), the mandate Intake exit
+# (`scripts/mandate_intake.py`) and the mandate cancel
+# (`scripts/mandate_cancel.py`). Each reads the whole fleet from this one
+# repository, so each act has one switch, a repository variable of
+# bureau-pipeline read by its own step: `SELF_ANSWER_LIVE`,
+# `MANDATE_INTAKE_LIVE`, `MANDATE_CANCEL_LIVE`. An act writes only when its
+# variable is exactly `true`; otherwise it prints what it would do. Each row
+# in config/switches.json carries `"go": "ceo"`, and `switch_reason.load`
+# refuses an `arm` block on such a row, so only the CEO's go turns one on —
+# the sweep's arm (DRE-9720) never does, however many clean runs it counts.
+#
+# EVERY ACT IS STILL A STUB. Each module prints one line,
+# `<tag>: not built yet — nothing read, nothing moved`, and exits 0 for
+# every command. The act cards replace each stub with its act, and touch no
+# other file here.
+#
+# Each step runs `sweep` (one pass, shadow or live) and then `replay --post`
+# (the window replay, posted on `post_on` at most once per fingerprint). The
+# two groom steps also get the Intake hold, the caller's `INTAKE_HOLD`
+# variable as groomer.yml's drain reads it (scripts/intake_controls.py), and
+# `GROOM_PROPOSAL_CARD`, the standing card the groomer posts its proposals
+# to, as reconcile.yml hands it to the Urgent fast path. `Self-answer` reads
+# no proposal and gets neither.
+#
+# THE RESTORE DISPATCH. `workflow_dispatch` takes one optional input,
+# `restore_card`. When it names a card, the `Mandate cancel` step runs only
+# `mandate_cancel.py restore "$RESTORE_CARD"`; the other two steps run as on
+# any pass. The input reaches the shell only through the step's env, never as
+# an expression inside a `run:` script, so a value typed into the dispatch
+# is one word handed to the module and cannot inject shell. This is the
+# operator's way to restore one card; the CEO's way is his word on the card,
+# which `sweep` reads.
+#
+# WHEN: `39 * * * *`. Off the hour, at a minute no other workflow in this
+# repo fires on at any hour — tests/test_delegated_acts_workflow.py reads
+# every other `cron:` line in .github/workflows/ for it, never a list.
+#
+# WHY THE READ DOOR'S SETTINGS ARE HERE. The acts will read through
+# `door_reads`, whose Linear copies print `read-fallback: … reason=mode-unset`
+# in a process with no `BUREAU_READ`, and DRE-9179 counts those lines toward
+# the zero-fallback hour. So the three settings are at job level, covering
+# every step, written as hygiene.yml's `read` job and auto-start-replay.yml
+# write them.
+#
+# WHAT IT COSTS LINEAR. While every act is a stub: nothing — a stub imports
+# no Linear client. Each act's own card estimates its pass and adds it here.
+#
+# NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
+# writes in workflows by their shell forms; this file uses none of them. The
+# acts post only through their modules, whose comment-writing calls each
+# act's card declares in config/pipeline-acts.json.
+#
+# WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
+# if it stays red, diagnosed on a card. Each later step runs after an earlier
+# act's red step (`!cancelled()`), so one act's failure never costs another
+# its pass, and the job still ends red for the medic to read. While the acts
+# are stubs a retry writes nothing; each act's card says why its own retry is
+# safe.
+#
+# HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
+# workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
+# keep the others, delete or clear its switch (`gh variable delete
+# SELF_ANSWER_LIVE --repo dreadnought-foundry/bureau-pipeline`): off, it
+# prints and writes nothing.
+#
+# THE VENDOR PREMORTEM (standards/vendor-boundaries.md):
+#   Q1 actor — a `schedule` run initiates as GitHub's scheduler, a dispatch as
+#      the person who dispatched it. No step gates on the actor, and no
+#      `allowed_bots` list is involved. Nothing is pushed, dispatched or
+#      commented on GitHub.
+#   Q2 secrets — a scheduled or dispatched run in this repository reads its
+#      own secrets store, which holds `LINEAR_API_KEY`, and its variables,
+#      which hold the three switches, `GROOM_PROPOSAL_CARD`, `INTAKE_HOLD`,
+#      and `BUREAU_READ`, `BUREAU_READ_URL` and `BUREAU_READ_AUDIENCE`. The
+#      key reaches Linear's GraphQL API, and `id-token: write` mints the OIDC
+#      token, for the variable's audience, that the console's read door
+#      takes. With `BUREAU_READ` unset the job reads `off`. No model
+#      credential is handed in: no act calls a model.
+#   Q3 re-run — while the acts are stubs a re-run writes nothing. Each act's
+#      card makes its own writes safe to repeat (a receipt read before each
+#      write, a replay posted once per fingerprint). The concurrency group
+#      never cancels the run in flight: GitHub holds at most one run pending
+#      behind it and cancels an older pending one when a newer arrives, so
+#      two runs never act at once. A restore dispatch waits its turn the same
+#      way.
+#   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
+#      hourly run covers it. A `workflow_dispatch` input is a free string up
+#      to GitHub's size limit, which is why it reaches the module only as one
+#      env value. Scheduled workflows in a repository with no activity for 60
+#      days are disabled, which does not apply here.
+#   Q5 our crash — a stub writes nothing, so a crash leaves nothing. Each
+#      act's card answers its own crash mid-write.
+#
+# tests/test_delegated_acts_workflow.py pins this file.
+name: Delegated Acts
+
+on:
+  schedule:
+    - cron: "39 * * * *"
+  workflow_dispatch:
+    inputs:
+      restore_card:
+        description: "Restore one card the mandate cancel canceled (DRE-N). Empty runs the usual pass."
+        type: string
+        required: false
+        default: ""
+
+# Read the repo, and the read door's OIDC token. The acts' writes are on
+# Linear, on the fleet key.
+permissions:
+  contents: read
+  id-token: write
+
+# One run at a time; the run in flight is never canceled.
+concurrency:
+  group: delegated-acts
+  cancel-in-progress: false
+
+jobs:
+  acts:
+    name: Run the delegated acts
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    # The read door, covering every step, as hygiene.yml's `read` job writes
+    # it. A standalone workflow checks out no `pipeline_ref`, so it sets no
+    # BUREAU_PIPELINE_REF and the client makes no ref check.
+    env:
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      # Whose Linear hour every step spends (DRE-3321): the fleet key's.
+      LINEAR_IDENTITY: fleet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      # The acts' imports parse YAML, so PyYAML — from the one pinned
+      # manifest, through the fleet's shared plumbing, cached and skipped on a
+      # hit, as nightly-watch.yml sets it up. NAMED, or ci_minutes_report.py
+      # cannot attribute it.
+      - name: Install Python tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      - name: Self-answer
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          SELF_ANSWER_LIVE: ${{ vars.SELF_ANSWER_LIVE }}
+        run: |
+          python3 scripts/self_answer.py sweep
+          python3 scripts/self_answer.py replay --post
+
+      - name: Mandate Intake exit
+        if: ${{ !cancelled() }}
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          MANDATE_INTAKE_LIVE: ${{ vars.MANDATE_INTAKE_LIVE }}
+          # The standing proposal card, read at call time; empty, the act
+          # prints its no-card line and reads nothing.
+          GROOM_PROPOSAL_CARD: ${{ vars.GROOM_PROPOSAL_CARD }}
+          # The groomer's Intake hold, the caller's variable threaded verbatim
+          # (tests/test_intake_pen.py), never a literal.
+          INTAKE_HOLD: ${{ vars.INTAKE_HOLD }}
+        run: |
+          python3 scripts/mandate_intake.py sweep
+          python3 scripts/mandate_intake.py replay --post
+
+      # On a dispatch naming `restore_card`, only the restore runs. The input
+      # reaches the shell through RESTORE_CARD alone.
+      - name: Mandate cancel
+        if: ${{ !cancelled() }}
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          MANDATE_CANCEL_LIVE: ${{ vars.MANDATE_CANCEL_LIVE }}
+          GROOM_PROPOSAL_CARD: ${{ vars.GROOM_PROPOSAL_CARD }}
+          INTAKE_HOLD: ${{ vars.INTAKE_HOLD }}
+          RESTORE_CARD: ${{ inputs.restore_card }}
+        run: |
+          if [ -n "${RESTORE_CARD:-}" ]; then
+            python3 scripts/mandate_cancel.py restore "$RESTORE_CARD"
+          else
+            python3 scripts/mandate_cancel.py sweep
+            python3 scripts/mandate_cancel.py replay --post
+          fi
