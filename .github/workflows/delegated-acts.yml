@@ -12,10 +12,13 @@
 # refuses an `arm` block on such a row, so only the CEO's go turns one on —
 # the sweep's arm (DRE-9720) never does, however many clean runs it counts.
 #
-# EVERY ACT IS STILL A STUB. Each module prints one line,
-# `<tag>: not built yet — nothing read, nothing moved`, and exits 0 for
-# every command. The act cards replace each stub with its act, and touch no
-# other file here.
+# THE MANDATE INTAKE EXIT IS BUILT (DRE-10083). `scripts/mandate_intake.py`
+# reads the newest Intake proposal on the card `GROOM_PROPOSAL_CARD` names and
+# moves each Planning-list row under a live mandate to Planning, writing only
+# while `MANDATE_INTAKE_LIVE` is exactly `true`. THE OTHER TWO ARE STILL
+# STUBS: each prints one line, `<tag>: not built yet — nothing read, nothing
+# moved`, and exits 0 for every command. The act cards replace each stub
+# with its act, and touch no other file here.
 #
 # Each step runs `sweep` (one pass, shadow or live) and then `replay --post`
 # (the window replay, posted on `post_on` at most once per fingerprint). The
@@ -45,8 +48,17 @@
 # every step, written as hygiene.yml's `read` job and auto-start-replay.yml
 # write them.
 #
-# WHAT IT COSTS LINEAR. While every act is a stub: nothing — a stub imports
-# no Linear client. Each act's own card estimates its pass and adds it here.
+# WHAT IT COSTS LINEAR. A stub: nothing — a stub imports no Linear client.
+# Each act's own card estimates its pass and adds it here.
+#   Mandate Intake exit `sweep` — the proposal card's whole thread (one
+#   request per 50 comments), one cycles read, one card read per row of the
+#   Planning list, one initiative read and one mandate read for all of them;
+#   live, per card it moves (at most `per_pass`, 10): its thread, the
+#   receipt, the cycle, the lane write and a read-back. A few dozen requests
+#   an hour. `replay` — every standing card's whole thread (six today),
+#   `post_on`'s thread, one initiative read per 50 cards and one mandate
+#   read, one lane-history read per 50 cards under a mandate, and one
+#   comment only when the result's fingerprint changed.
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -79,9 +91,10 @@
 #      token, for the variable's audience, that the console's read door
 #      takes. With `BUREAU_READ` unset the job reads `off`. No model
 #      credential is handed in: no act calls a model.
-#   Q3 re-run — while the acts are stubs a re-run writes nothing. Each act's
-#      card makes its own writes safe to repeat (a receipt read before each
-#      write, a replay posted once per fingerprint). The concurrency group
+#   Q3 re-run — a stub writes nothing on a re-run. Each act's card makes its
+#      own writes safe to repeat (a receipt read before each write, a replay
+#      posted once per fingerprint): the Intake exit never moves a card whose
+#      thread holds its own receipt, and a moved card is no longer in Intake. The concurrency group
 #      never cancels the run in flight: GitHub holds at most one run pending
 #      behind it and cancels an older pending one when a newer arrives, so
 #      two runs never act at once. A restore dispatch waits its turn the same
@@ -92,7 +105,10 @@
 #      env value. Scheduled workflows in a repository with no activity for 60
 #      days are disabled, which does not apply here.
 #   Q5 our crash — a stub writes nothing, so a crash leaves nothing. Each
-#      act's card answers its own crash mid-write.
+#      act's card answers its own crash mid-write. The Intake exit posts its
+#      receipt before the move: a crash between them leaves the card in Intake
+#      with its receipt, never moved by the act again, and the CEO's approval
+#      of the batch drains it as any other row.
 #
 # tests/test_delegated_acts_workflow.py pins this file.
 name: Delegated Acts
