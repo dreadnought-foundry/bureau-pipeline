@@ -70,7 +70,9 @@
     "alarm-repair": "🔩 alarm-repair: started · alert=pipeline_stuck:DRE-1 · raised=2026-11-01T10:00:00Z\n\nThe Alarm Repair has claimed this alert's one repair attempt: the repair agent is reading the card now, and its outcome is posted here when it is done. This happens once per raise of the alert — a later raise of the same alert gets an attempt of its own.",
     "operator-agent": "🛠️ operator-agent: do-close — the card asks it after merge · 09:05 PT\nfingerprint: 0123456789ab\nfailed: pull request https://github.com/o/r/pull/1 was closed unmerged — the card is left where it was",
     "machine-step": "🧾 machine-step: .github/bureau/machine-steps/DRE-1-set-flag.json @ 0123456789abcdef0123456789abcdef01234567\nskipped — the card was Canceled before the rows were committed; nothing ran",
-    "failure-tally": "🔢 failure-tally: 2 · agent/DRE-2-x@bbbbbbbb\n\nThis failure happened again: `agent/DRE-2-x@bbbbbbbb` is new since this card was filed. It is occurrence 2 of the failure, counted here rather than filed as another card, and the card stays Canceled, as it was left."
+    "failure-tally": "🔢 failure-tally: 2 · agent/DRE-2-x@bbbbbbbb\n\nThis failure happened again: `agent/DRE-2-x@bbbbbbbb` is new since this card was filed. It is occurrence 2 of the failure, counted here rather than filed as another card, and the card stays Canceled, as it was left.",
+    "infra-delete-question-move": "↻ infra-delete-question: now at 9c0ffee · commit=9c0ffee12d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d\n\nA newer commit of the same release, 9c0ffee, carries the same deletes. The answer on this card applies to it: a yes here now deploys 9c0ffee.",
+    "infra-delete-supersede": "↪️ infra-delete-superseded: console — DRE-3 asks about this release's deletes now\n\nThis release now deletes something different, so this question no longer applies. The question is on DRE-3."
   },
   "workflow": {
     "conflict-agent-dispatched": "🔀 Conflict-resolution agent dispatched (round ${{ steps.pr.outputs.attempt }}/5) — merging main into PR #${{ steps.pr.outputs.number }}.",
