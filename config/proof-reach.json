@@ -498,6 +498,12 @@
       "printed_by": "scripts/mandate_cancel.py",
       "constant": "TAG",
       "when": "since DRE-10080, on stdout in the `Mandate cancel` step's log of bureau-pipeline's Delegated Acts run (`.github/workflows/delegated-acts.yml`, hourly and on a hand dispatch). While the act is a stub, every command prints the one line `mandate-cancel: not built yet — nothing read, nothing moved` and nothing else. Once the act's own card (DRE-9959) replaces the stub, each `sweep` pass prints one summary line, `mandate-cancel: <shadow|live> — proposal <id>: <n> Cancel rows under a mandate, <c> would cancel|canceled, <r> refused`, then one line per card, `mandate-cancel: DRE-N would cancel|canceled — <initiative>, <k> of <cap> this week` or `mandate-cancel: DRE-N refused — <reason>`, and per restore `mandate-cancel: DRE-N restored to Intake — <how>` or `mandate-cancel: DRE-N not restored — <reason>` (a dispatch naming `restore_card` runs only the restore, and prints only those lines); with `GROOM_PROPOSAL_CARD` empty, the one line `mandate-cancel: <shadow|live> — no proposal card: GROOM_PROPOSAL_CARD names none; nothing read, nothing moved`. None opens `shadow-run:`"
+    },
+    {
+      "tag": "infra-rule-fleet:",
+      "printed_by": "scripts/infra_rule_fleet.py",
+      "constant": "TAG",
+      "when": "every Nightly Watch run since DRE-10148, in each `Watch <owner>` job's `Infra rule fleet` step log: one line per release-train repo of that owner (a slug in `config/repo-map.json` whose `.github/bureau/release.json` names at least one surface with a `script`), `infra-rule-fleet: <slug> reads`, `infra-rule-fleet: <slug> own copy \u2014 <path>`, `infra-rule-fleet: <slug> not yet \u2014 <reason from config/infra-rule-fleet.json>`, `infra-rule-fleet: <slug> not adopted \u2014 <what is missing>` or `infra-rule-fleet: <slug> cannot read \u2014 <why>`. A leg whose token was not minted prints `cannot read \u2014 no token for <owner>` for each of its slugs, and a repo with no scripted surface prints none. The lines are on the step's own log, never only in a step summary"
     }
   ],
   "causes": [

@@ -47,6 +47,15 @@
       "reason": "repointed by this epic — the titles come from scripts/nightly_watch.py; closed by the writer when the nightly is seen, or the repo reads, again, and the sweep key (DRE-9866) when that repo's sweep is seen to run again"
     },
     {
+      "id": "infra-rule-fleet",
+      "repo": "bureau-pipeline",
+      "file": "scripts/infra_rule_fleet.py",
+      "title": "Release-train repo does not read the shared stop rule — <slug>",
+      "disposition": "notice",
+      "notice_key": "infra_rule_fleet:<slug>:not_reading",
+      "reason": "a console alert from its first line (DRE-10148), never a card: Nightly Watch's `Infra rule fleet` step raises it for a release-train repo that is `not adopted` or holds its `own copy` of the stop rule, with no fallback card because the check is hourly and its `infra-rule-fleet:` line says it on the log every hour; closed by the writer when the repo reads `reads` or `not yet`"
+    },
+    {
       "id": "model-trial",
       "repo": "bureau-pipeline",
       "file": ".github/workflows/model-adoption.yml",
