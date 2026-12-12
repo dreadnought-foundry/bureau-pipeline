@@ -703,6 +703,15 @@ KPI_WHY_PRESSES = (
     ("askKpiWhy", "ask why a KPI moved", "the run asks why a KPI moved",
      "the run asked why the KPI moved", "asking why a KPI moved"),
 )
+#: The one press DRE-10254 added for the Initiatives-by-project epic
+#: (DRE-10250), the Initiatives page's Set project, after `askKpiWhy`: its
+#: operation, its plain words as the standard's bullet gives them, and the
+#: press as a criterion writes it in the present, past and -ing.
+INITIATIVE_PRODUCT_PRESSES = (
+    ("setInitiativeProduct", "set an initiative's project",
+     "the run sets the initiative's project", "the run set project on the initiative",
+     "setting an initiative's project"),
+)
 #: The one press DRE-9221 added to this copy, DRE-8032's Desk Stop, after the
 #: two Desk presses: its operation, its plain words as the standard's bullet
 #: gives them, and the press as a criterion writes it in the present, past and
@@ -799,7 +808,7 @@ class TheListIsCopied(unittest.TestCase):
 
     def test_the_operations_are_the_standards_bullets_in_order(self):
         listed = listed_operations(self.standard())
-        self.assertEqual(44, len(listed), listed)
+        self.assertEqual(45, len(listed), listed)
         self.assertEqual("", copy_differs(listed))
 
     def test_a_changed_bullet_is_named(self):
@@ -1010,10 +1019,10 @@ class TheListIsCopied(unittest.TestCase):
                 self.assertEqual(["saveInitiativeDraft"], ppr.sandbox_presses(text))
 
     def test_ask_kpi_why_follows_save_thought(self):
-        """DRE-9077: `askKpiWhy`, after `saveThought`, the last press."""
+        """DRE-9077: `askKpiWhy`, after `saveThought`."""
         ours = [op for op, _ in ppr.SANDBOX_PRESSES]
-        self.assertEqual(["askKpiWhy"], ours[43:])
-        self.assertEqual([op for op, *_ in KPI_WHY_PRESSES], ours[43:])
+        self.assertEqual(["askKpiWhy"], ours[43:44])
+        self.assertEqual([op for op, *_ in KPI_WHY_PRESSES], ours[43:44])
 
     def test_ask_kpi_why_names_only_itself(self):
         """DRE-9077: the press's plain words, in a criterion and in its forms,
@@ -1064,6 +1073,56 @@ class TheListIsCopied(unittest.TestCase):
                          f"Sandbox press: on agent-bureau-demo, {present}"):
                 with self.subTest(op=op, text=text):
                     self.assertEqual([op], ppr.sandbox_presses(text))
+
+    def test_set_initiative_product_follows_ask_kpi_why_last(self):
+        """DRE-10254: `setInitiativeProduct`, after `askKpiWhy`, the last press."""
+        ours = [op for op, _ in ppr.SANDBOX_PRESSES]
+        self.assertEqual(["askKpiWhy", "setInitiativeProduct"], ours[43:])
+        self.assertEqual([op for op, *_ in INITIATIVE_PRODUCT_PRESSES], ours[44:])
+
+    def test_set_initiative_product_names_only_itself(self):
+        """DRE-10254: the press's plain words, in a criterion and in its forms,
+        and its operation name only `setInitiativeProduct`."""
+        for op, words, present, past, ing in INITIATIVE_PRODUCT_PRESSES:
+            for text in (words, present, past, ing, op,
+                         f"Sandbox press: on agent-bureau-demo, {present}",
+                         "the run sets the fixture initiative's project",
+                         "the run sets the project of the initiative"):
+                with self.subTest(op=op, text=text):
+                    self.assertEqual([op], ppr.sandbox_presses(text))
+
+    def test_the_cards_criterion_names_set_initiative_product(self):
+        """DRE-10254: the card's own sentence names the press and only it."""
+        self.assertEqual(["setInitiativeProduct"], ppr.sandbox_presses(
+            "on the declared sandbox agent-bureau-demo the run sets the initiative's project"))
+
+    def test_no_existing_pattern_matches_set_initiative_product(self):
+        """DRE-10254: none of the forty-four earlier patterns reads the press's
+        words, and its own pattern reads them."""
+        for op, *texts in INITIATIVE_PRODUCT_PRESSES:
+            for text in texts:
+                for other, pattern in ppr.SANDBOX_PRESSES:
+                    with self.subTest(op=op, text=text, pattern=other):
+                        self.assertEqual(other == op,
+                                         re.search(pattern, text, re.IGNORECASE) is not None)
+
+    def test_a_criterion_naming_no_initiatives_project_is_not_set_initiative_product(self):
+        """DRE-10254: a loop recorded, a card's repo set, a file added to an
+        initiative and a project's Builders set do not take the press, and
+        each still names only its own (or none)."""
+        product = dict(ppr.SANDBOX_PRESSES)["setInitiativeProduct"]
+        for text, ops in (
+                ("the run records a loop", ["recordLoop"]),
+                ("Sandbox press: on agent-bureau-demo, the run records one loop titled "
+                 "`SANDBOX FIXTURE (proof DRE-10254)`", ["recordLoop"]),
+                ("the run sets a card's repo", ["setCardRepo"]),
+                ("the run adds a file to an initiative", ["addInitiativeFile"]),
+                ("set the sandbox project's Builders to Sonnet 5.5", []),
+                ("the run sets the initiative's title", []),
+                ("the run opens the initiative's project page", [])):
+            with self.subTest(text=text):
+                self.assertIsNone(re.search(product, text, re.IGNORECASE))
+                self.assertEqual(ops, ppr.sandbox_presses(text))
 
 
 class TheSandboxPressRule(_Cli):
@@ -1181,6 +1240,19 @@ class TheSandboxPressRuleReadsTheDeclaration(unittest.TestCase):
                      "(recordLoop)")
         lines = read([proof("DRE-7902", criterion)]).lines
         self.assertEqual(1, len(sandbox_lines(lines)), lines)
+        self.assertEqual([], press_lines(lines), lines)
+
+    def test_set_initiative_product_on_the_operators_row_is_a_sandbox_press(self):
+        """DRE-10254: the Initiatives page's Set project, on the operator's row
+        on `agent-bureau-demo`, gets the `Sandbox press:` advice and not the
+        operator's-press finding."""
+        criterion = (f"{ppr.PERSON_ROWS[0]} on the declared sandbox agent-bureau-demo "
+                     "the run sets the initiative's project")
+        self.assertTrue(ppr.sends_sandbox_press_to_a_person(criterion))
+        lines = read([proof("DRE-10250", criterion)]).lines
+        self.assertEqual([ppr.FINDING_SANDBOX_PRESS.format(
+            proof="DRE-10250", criterion=proof_record._cut(criterion, ppr.CUT))],
+            sandbox_lines(lines), lines)
         self.assertEqual([], press_lines(lines), lines)
 
     def test_the_slug_pattern(self):
