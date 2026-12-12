@@ -507,3 +507,136 @@ def test_doc_states_the_rule_its_source_nested_stacks_and_one_copy():
     assert "nested stack" in lowered
     assert "nested change set not read" in lowered
     assert "only copy" in lowered
+
+
+# --- review findings, attempt 1 ----------------------------------------------
+# A change set CloudFormation has not finished computing has no changes to
+# read; reading it as proceed would let a delete through unseen. The same
+# change set handed in twice is one set of stopping resources, not two.
+
+def _not_ready(status: str | None, execution: str | None) -> dict:
+    cs = load("add-and-modify.json")
+    cs["Changes"] = []
+    for key, value in (("Status", status), ("ExecutionStatus", execution)):
+        if value is None:
+            cs.pop(key, None)
+        else:
+            cs[key] = value
+    return cs
+
+
+@pytest.mark.parametrize("status, execution", [
+    ("CREATE_IN_PROGRESS", "UNAVAILABLE"),
+    ("CREATE_PENDING", "UNAVAILABLE"),
+    ("FAILED", "UNAVAILABLE"),
+], ids=["in-progress", "pending", "failed"])
+def test_a_change_set_not_ready_is_a_fail_closed_stop(status, execution):
+    verdict = infra_stop_rule.classify([_not_ready(status, execution)])
+    assert verdict.proceed is False
+    assert all(s.fail_closed for s in verdict.stops)
+    assert any("not ready" in s.why and status in s.why for s in verdict.stops)
+    assert infra_stop_rule.recommend(verdict.stops) == "hold"
+
+
+def test_a_change_set_with_changes_but_not_available_still_stops():
+    cs = load("add-and-modify.json")
+    cs["ExecutionStatus"] = "EXECUTE_COMPLETE"
+    verdict = infra_stop_rule.classify([cs])
+    assert verdict.proceed is False
+    assert any("not ready" in s.why and "EXECUTE_COMPLETE" in s.why
+               for s in verdict.stops)
+
+
+@pytest.mark.parametrize("missing", ["Status", "ExecutionStatus"])
+def test_a_change_set_with_no_status_is_a_stop(missing):
+    cs = load("add-and-modify.json")
+    del cs[missing]
+    verdict = infra_stop_rule.classify([cs])
+    assert verdict.proceed is False
+    assert any(s.fail_closed and "not ready" in s.why for s in verdict.stops)
+
+
+def test_a_ready_change_set_with_no_changes_is_a_stop():
+    """CloudFormation never makes an available change set with no changes."""
+    verdict = infra_stop_rule.classify([_not_ready("CREATE_COMPLETE", "AVAILABLE")])
+    assert verdict.proceed is False
+    [stop] = verdict.stops
+    assert stop.why == "no changes read"
+    assert stop.fail_closed is True
+    assert infra_stop_rule.recommend(verdict.stops) == "hold"
+
+
+def test_cli_a_change_set_not_ready_exits_3(tmp_path):
+    path = tmp_path / "in-progress.json"
+    path.write_text(json.dumps(_not_ready("CREATE_IN_PROGRESS", "UNAVAILABLE")))
+    proc = run_cli(path)
+    assert proc.returncode == 3, proc.stderr
+    assert "not ready" in _one_line(proc)
+
+
+def test_readiness_is_module_vocabulary_not_a_rule_key():
+    assert infra_stop_rule.READY_STATUS == "CREATE_COMPLETE"
+    assert infra_stop_rule.READY_EXECUTION == "AVAILABLE"
+    rule = json.loads(RULE.read_text())
+    assert set(rule) == {"_readme", *infra_stop_rule.RULE_KEYS}
+
+
+def test_the_same_change_set_twice_counts_once():
+    cs = load("remove-and-replace.json")
+    once = infra_stop_rule.classify([cs])
+    twice = infra_stop_rule.classify([cs, copy.deepcopy(cs)])
+    assert twice.stops == once.stops
+    assert twice.changes == once.changes
+    assert infra_stop_rule.fingerprint(twice.stops) == infra_stop_rule.fingerprint(once.stops)
+
+
+def test_two_different_change_sets_under_one_id_is_a_stop():
+    """Dropping the second would hide whatever it holds; refuse instead."""
+    first = load("add-and-modify.json")
+    second = load("remove-and-replace.json")
+    second["ChangeSetId"] = first["ChangeSetId"]
+    verdict = infra_stop_rule.classify([first, second])
+    assert verdict.proceed is False
+    assert any(s.fail_closed and "same ChangeSetId" in s.why for s in verdict.stops)
+
+
+def test_fingerprint_ignores_a_repeated_stop():
+    stops = infra_stop_rule.classify([load("remove-and-replace.json")]).stops
+    assert infra_stop_rule.fingerprint(stops + stops) == infra_stop_rule.fingerprint(stops)
+
+
+def test_cli_a_directory_and_a_file_inside_it_count_once(tmp_path):
+    (tmp_path / "remove-and-replace.json").write_text(
+        (FIX / "remove-and-replace.json").read_text())
+    proc = run_cli(tmp_path, tmp_path / "remove-and-replace.json")
+    assert proc.returncode == 3, proc.stderr
+    assert _one_line(proc).startswith("infra-change: stop — 2 would delete: ")
+
+
+def test_a_nested_modify_naming_its_own_change_set_is_not_read():
+    """A change set cannot stand in for the nested one it points at."""
+    parent = load("nested-unread.json")
+    parent["Changes"][0]["ResourceChange"]["ChangeSetId"] = parent["ChangeSetId"]
+    verdict = infra_stop_rule.classify([parent])
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {
+        (PARENT, "DataStack", "AWS::CloudFormation::Stack", NOT_READ)}
+
+
+def test_in_place_is_not_promised_as_a_dead_constant():
+    assert not hasattr(infra_stop_rule, "IN_PLACE")
+
+
+def test_holds_data_carries_the_other_stateful_types():
+    rule = json.loads(RULE.read_text())
+    assert {"AWS::SSM::Parameter", "AWS::EC2::Volume",
+            "AWS::ElastiCache::ReplicationGroup", "AWS::ElastiCache::CacheCluster",
+            "AWS::OpenSearchService::Domain", "AWS::Redshift::Cluster",
+            } <= set(rule["holds_data"])
+
+
+def test_doc_names_every_fail_closed_reason():
+    lowered = DOC.read_text().lower()
+    for phrase in ("not ready", "no changes read", "nexttoken",
+                   "replacement", "same changesetid"):
+        assert phrase in lowered, phrase
