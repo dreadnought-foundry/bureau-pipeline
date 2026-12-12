@@ -500,6 +500,12 @@
       "when": "since DRE-10080, on stdout in the `Mandate cancel` step's log of bureau-pipeline's Delegated Acts run (`.github/workflows/delegated-acts.yml`, hourly and on a hand dispatch). While the act is a stub, every command prints the one line `mandate-cancel: not built yet — nothing read, nothing moved` and nothing else. Once the act's own card (DRE-9959) replaces the stub, each `sweep` pass prints one summary line, `mandate-cancel: <shadow|live> — proposal <id>: <n> Cancel rows under a mandate, <c> would cancel|canceled, <r> refused`, then one line per card, `mandate-cancel: DRE-N would cancel|canceled — <initiative>, <k> of <cap> this week` or `mandate-cancel: DRE-N refused — <reason>`, and per restore `mandate-cancel: DRE-N restored to Intake — <how>` or `mandate-cancel: DRE-N not restored — <reason>` (a dispatch naming `restore_card` runs only the restore, and prints only those lines); with `GROOM_PROPOSAL_CARD` empty, the one line `mandate-cancel: <shadow|live> — no proposal card: GROOM_PROPOSAL_CARD names none; nothing read, nothing moved`. None opens `shadow-run:`"
     },
     {
+      "tag": "reversible-check:",
+      "printed_by": "scripts/reversible_check.py",
+      "constant": "TAG",
+      "when": "since DRE-10081, on stdout in the `Check the marked questions` step's log of bureau-pipeline's Reversible Check run (`.github/workflows/reversible-check.yml`, hourly and on a hand dispatch). Each `run` prints one summary line, `reversible-check: <n> marked questions read, <k> checked, <a> agreed, <r> refused`, then one line per card: `reversible-check: DRE-N agreed|refused — \"<label>\": <why>` for a verdict posted, `reversible-check: DRE-N not sent — its question has no recommended answer`, `reversible-check: DRE-N left for the next run — <reason>` for a failed call, an answer that is not the JSON shape, a receipt that could not be posted or the per-run cap, and `reversible-check: DRE-N not read — <error>` for a thread that could not be read. A board that could not be read prints the one line `reversible-check: the Green Light board could not be read (<error>) — nothing checked`. None opens `shadow-run:`"
+    },
+    {
       "tag": "infra-rule-fleet:",
       "printed_by": "scripts/infra_rule_fleet.py",
       "constant": "TAG",

@@ -142,11 +142,17 @@
 # card keeps it so: every write it adds is read back first (a receipt on the
 # card, a replay posted once per fingerprint), so a retried pass finds the
 # work already done and repeats none of it.
+#
+# Reversible Check (DRE-10081) is the hourly check a self-answer waits on,
+# watched on the same terms. Retrying it is safe because its one write is a
+# verdict receipt on the question's card, and a question that has one is
+# never sent again (`delegated_acts.verdict_for`), so a retry re-posts
+# nothing; a question whose call failed has no receipt and is checked again.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay, Delegated Acts]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay, Delegated Acts, Reversible Check]
     types: [completed]
 
 permissions:

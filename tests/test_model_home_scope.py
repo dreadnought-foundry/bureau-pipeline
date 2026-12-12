@@ -468,8 +468,9 @@ def test_every_live_model_home_mint_asks_for_no_subset():
     leg added one (DRE-8634), the Operator Agent's `decide` job one
     (DRE-8747) and its `do` job one (DRE-8928), both gone with its workflow
     (DRE-9729), the daily adoption's pin trials two: the job that lists
-    the models and the one that gathers their results (DRE-9462), and the
-    triage pass's workflow one (DRE-9967)."""
+    the models and the one that gathers their results (DRE-9462), the
+    triage pass's workflow one (DRE-9967), and the reversible check's one
+    (DRE-10081)."""
     found = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
         doc = yaml.safe_load(path.read_text())
@@ -479,7 +480,7 @@ def test_every_live_model_home_mint_asks_for_no_subset():
                 assert step["uses"].startswith(PINNED), (path.name, step["id"])
                 assert not [k for k in step["with"] if k.startswith("permission-")], \
                     (path.name, job_id, step["id"], step["with"])
-    assert len(found) == 28, found
+    assert len(found) == 29, found
     assert sum(mint_id == "model_home_write" for *_, mint_id in found) == 1
 
 
