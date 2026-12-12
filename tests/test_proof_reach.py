@@ -384,7 +384,12 @@ class OutOfReachTest(unittest.TestCase):
                  "DeltaSolv/deltasolv"),
                 ("The release run on `deltasolv` concluded `success`.",
                  "DeltaSolv/deltasolv"),
-                ("The tag on `EveryBite/atlas` points at the merge.", "EveryBite/atlas")):
+                ("The tag on `EveryBite/atlas` points at the merge.", "EveryBite/atlas"),
+                # A bare slug beside "repo"/"repository", either order, unbackticked.
+                ("In the deltasolv repo at `main`, the tag points at the merge.",
+                 "DeltaSolv/deltasolv"),
+                ("The release run on repository atlas concluded `success`.",
+                 "EveryBite/atlas")):
             got = self.reach(criterion, caller_slug="foundry")
             self.assertEqual(1, len(got), (criterion, got))
             self.assertIn(full, got[0], criterion)
