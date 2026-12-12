@@ -1,0 +1,218 @@
+# THE SHARED INFRASTRUCTURE DEPLOY (DRE-10150, epic DRE-10145).
+#
+# A held release deploys its own infrastructure change from GitHub Actions:
+# one surface, at one commit, under the caller's OWN infrastructure deploy
+# role, assumed through OIDC. Nothing runs from a person's Mac. A product
+# repo's stub `.github/workflows/infra-deploy.yml` — the same file name as
+# this one, as `proof-task.yml`'s stub and reusable share theirs — calls it;
+# the stub is in `standards/infra-deploy.md`, word for word, and the release
+# train (DRE-10151) and the approval sweep (DRE-10155) dispatch it.
+#
+# WHAT IT DOES, IN ORDER. `scripts/infra_deploy.py` is the driver, and its
+# docstring is the full contract:
+#
+#   1. `Pass the train's gates` — the commit is newer than the surface's
+#      newest tag, on the default branch's first-parent line and green at its
+#      SHA, and the surface declares `infra` in release.json. A refusal is one
+#      `infra-deploy: … refused —` line and a red run, and it comes BEFORE the
+#      role is assumed: the role step below runs only when the gate passed.
+#   2. `Assume the caller's infrastructure deploy role` — `role_arn`, a plain
+#      input (an ARN is not a secret).
+#   3. `Deploy the surface` — the infra script plans every change set,
+#      nested stacks' included, the stop rule (DRE-10147) reads them, and the
+#      script applies exactly those change sets; or the run stops, applies
+#      nothing, and asks the CEO on a Green Light question card of its own
+#      (DRE-10165), applying only on his `deploy`.
+#
+# THE ENVIRONMENT IS THE TRUST (DRE-10149). The job declares
+# `environment: infra-deploy`, the CALLER's GitHub Environment of that name,
+# whose deployment rule admits only the default branch. So the OIDC token
+# GitHub issues to this job carries `environment:infra-deploy` in its subject
+# where a branch job's carries `ref:refs/heads/<branch>`, and the caller's
+# infrastructure deploy role trusts that subject and no other: the pipeline's
+# other stubs that grant `id-token: write` cannot assume it. Every other role
+# the infra script assumes with the same token sees the environment subject
+# too, so DeltaSolv's Keel reader must trust it (DRE-10158).
+#
+# NO REGISTRY INPUT, NO REGISTRY STEP. An infra script that needs a private
+# package registry signs in itself with this job's own OIDC token, as
+# DeltaSolv's `release.sh` does inside the train's job (DRE-9287). GitHub sets
+# the job's OIDC request variables in every step; no step here sets, unsets
+# or prints either of them.
+#
+# THE READ DOOR. The job carries the four read-door variables exactly as
+# `proof-task.yml`'s `execute` job does, so `infra_question`'s thread read is
+# served by the door once agent-bureau names `infra-deploy` in
+# `github_oidc.ALLOWED_WORKFLOWS` and accepts the environment subject
+# (DRE-10169). Until then, or with `BUREAU_READ` off, `door_reads` falls back
+# to its one Linear copy and prints its `read-fallback:` line.
+#
+# ONE LANE WITH THE TRAIN. The concurrency group is the train's own
+# `Release <surface>` lane, so a deploy and a release never run on one
+# surface at once. It never cancels a running deploy; GitHub keeps one PENDING
+# run per group, so a train lap queued behind a pending deploy cancels it, the
+# run concludes `cancelled`, and `infra_deploy.run_state` never counts that
+# as a try (the train starts it again).
+#
+# Run conclusions the train reads: applied, asked, unanswered and held runs
+# conclude `success`; a refused, failed-plan or failed-apply run concludes
+# `failure`.
+#
+# NOTE for the caller's permissions: this workflow never declares a
+# job-level `permissions:` block, because a called job asking for more than
+# its caller granted fails the WHOLE run at startup. The stub grants
+# `id-token: write` (the role), `contents: write` (the tag push),
+# `checks: read` and `actions: read` (green-at-SHA and the earlier runs),
+# `deployments: write` (the decision message) and `pull-requests: read`
+# (the release's whats-new.json).
+name: Infra Deploy (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      pipeline_ref:
+        description: >-
+          bureau-pipeline ref for the INTERNAL checkout (the scripts this
+          workflow runs). A caller passes the same ref it pins in `uses:`.
+        type: string
+        required: true
+      sha:
+        description: The commit to deploy — a full SHA on the default branch.
+        type: string
+        required: true
+      surface:
+        description: The release.json surface whose `infra` script deploys it.
+        type: string
+        required: true
+      role_arn:
+        description: >-
+          The caller's infrastructure deploy role ARN, trusting only the
+          `infra-deploy` environment's subject (DRE-10149). Not a secret.
+        type: string
+        required: true
+      aws_region:
+        description: The region the role is assumed in.
+        type: string
+        required: false
+        default: us-west-2
+    secrets:
+      # Required: the driver files the question and comments on the deferral
+      # card with it.
+      LINEAR_API_KEY:
+        required: true
+      # Optional, as the train declares it: the key the Linear release is
+      # written with, also handed to the infra script.
+      LINEAR_RELEASE_KEY:
+        required: false
+      # The worker App the tag push is made with (DRE-5949). Optional: with
+      # neither, the tag is pushed with github.token, which GitHub refuses
+      # when the range changes a .github/workflows/ file.
+      BUREAU_APP_ID:
+        required: false
+      BUREAU_APP_PRIVATE_KEY:
+        required: false
+
+jobs:
+  deploy:
+    name: Infra deploy ${{ inputs.surface }}
+    # The long chain, as the train's release job: it assumes a role and
+    # changes production for up to sixty minutes.
+    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 60
+    environment: infra-deploy
+    concurrency:
+      group: release:${{ github.repository }}:${{ inputs.surface }}
+      cancel-in-progress: false
+    env:
+      # The secrets context is not readable in a step-level `if:`, so the
+      # mint below checks the App id's PRESENCE through this mirror — the id
+      # only, never the key (release-train.yml's pattern).
+      BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+      # The read door, exactly as proof-task.yml's execute job sets it.
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+    steps:
+      # The tag-push credential (DRE-5949), first in the job because it lives
+      # one hour. continue-on-error: a wrong secret is the warning below and
+      # a github.token push, never a stopped deploy.
+      - name: Mint the tag-push token
+        id: app
+        if: env.BUREAU_APP_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Say the pair did not mint
+        if: env.BUREAU_APP_ID != '' && steps.app.outcome != 'success'
+        run: |
+          echo "::warning::infra-deploy: the caller passed BUREAU_APP_ID but the App token did not mint; this tag is pushed with github.token, which GitHub refuses when the range changes a .github/workflows/ file"
+
+      # The commit it was handed, with the whole history and every tag: the
+      # gates read the first-parent line and the surface's newest tag off
+      # this checkout. `token:` is the only place the App token goes — the
+      # infra script's `git push` of the tag uses this checkout's credential.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref }}
+          path: .bureau-pipeline
+
+      # `git tag -a` needs a tagger, and a detached checkout has none.
+      - name: Name the tagger
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # The train's gates, before any role: a refusal is one line, a red run,
+      # no comment, and the steps below never run.
+      - name: Pass the train's gates
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ inputs.surface }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 .bureau-pipeline/scripts/infra_deploy.py \
+            --repo "$GITHUB_REPOSITORY" gate \
+            --surface "$SURFACE" --sha "$DEPLOY_SHA" --branch "${DEFAULT_BRANCH:-main}"
+
+      # The caller's OWN infrastructure deploy role (DRE-10149), assumed with
+      # this job's OIDC token, whose subject names the `infra-deploy`
+      # environment. The same action and pin as release-train.yml's.
+      - name: Assume the caller's infrastructure deploy role
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ inputs.role_arn }}
+          role-session-name: infra-deploy-${{ inputs.surface }}
+          aws-region: ${{ inputs.aws_region }}
+
+      # Plan, read, and apply or ask (scripts/infra_deploy.py). A stop, a
+      # hold and an unanswered question exit 0; a failed plan, a failed apply
+      # and a tag that fails the train's check exit non-zero after one
+      # `❌ infra-deploy-failed:` comment.
+      - name: Deploy the surface
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          LINEAR_RELEASE_KEY: ${{ secrets.LINEAR_RELEASE_KEY }}
+          SURFACE: ${{ inputs.surface }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEPLOY_BASE: ${{ steps.gate.outputs.base }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 .bureau-pipeline/scripts/infra_deploy.py \
+            --repo "$GITHUB_REPOSITORY" deploy \
+            --surface "$SURFACE" --sha "$DEPLOY_SHA" --base "$DEPLOY_BASE" \
+            --branch "${DEFAULT_BRANCH:-main}"

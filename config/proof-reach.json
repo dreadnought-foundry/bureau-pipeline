@@ -504,6 +504,12 @@
       "printed_by": "scripts/infra_rule_fleet.py",
       "constant": "TAG",
       "when": "every Nightly Watch run since DRE-10148, in each `Watch <owner>` job's `Infra rule fleet` step log: one line per release-train repo of that owner (a slug in `config/repo-map.json` whose `.github/bureau/release.json` names at least one surface with a `script`), `infra-rule-fleet: <slug> reads`, `infra-rule-fleet: <slug> own copy \u2014 <path>`, `infra-rule-fleet: <slug> not yet \u2014 <reason from config/infra-rule-fleet.json>`, `infra-rule-fleet: <slug> not adopted \u2014 <what is missing>` or `infra-rule-fleet: <slug> cannot read \u2014 <why>`. A leg whose token was not minted prints `cannot read \u2014 no token for <owner>` for each of its slugs, and a repo with no scripted surface prints none. The lines are on the step's own log, never only in a step summary"
+    },
+    {
+      "tag": "infra-deploy:",
+      "printed_by": "scripts/infra_deploy.py",
+      "constant": "TAG",
+      "when": "since DRE-10150, on stdout in the `Pass the train's gates` and `Deploy the surface` step logs of a product repo's Infra deploy run (the stub `.github/workflows/infra-deploy.yml`, run name `Infra deploy <surface> at <sha>`, calling bureau-pipeline's reusable `.github/workflows/infra-deploy.yml`). Every decision is one line: `infra-deploy: [<surface>] refused — <why>` (a gate before the role is assumed, the run red), `infra-deploy: [<surface>] proceed — <n> change(s) at <short sha>, none deletes or replaces anything — applying`, `infra-deploy: [<surface>] stop — asked on <card> (base <tag>)`, `infra-deploy: [<surface>] held — <card> answered hold or left Green Light without a yes`, `infra-deploy: [<surface>] approved by the CEO on <card> at <time PT> PT — applying`, `infra-deploy: [<surface>] released <tag>` and `infra-deploy: [<surface>] failed at <step> — try <n> of 2` (the run red). A release also prints its decision message's clause as `infra-deploy: [<surface>] decision recorded: …` or `decision not recorded: …`, and a record, comment or read that failed prints `infra-deploy: [<surface>] WARNING …` — none of them changes the run's conclusion"
     }
   ],
   "causes": [
