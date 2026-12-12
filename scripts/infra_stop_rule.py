@@ -11,9 +11,9 @@ The rule is data in `config/infra-stop-rule.json` and nowhere else: its
 `stop_actions` and `stop_replacements` say what stops, and its `holds_data`
 says which resource types hold data. This module holds no stop condition of
 its own. What it does hold is the vocabulary it can READ — the three actions
-CloudFormation's change sets carry today and the one replacement value that
-means "in place" — so that anything outside it fails closed instead of
-slipping through. `docs/infra-stop-rule.md` is the page a person reads.
+CloudFormation's change sets carry today, the three `Replacement` values, and
+the `Status` and `ExecutionStatus` of a change set whose changes are computed
+— so that anything outside it fails closed instead of slipping through. `docs/infra-stop-rule.md` is the page a person reads.
 
 ## The contract (shared with the deploy workflow card and the fleet check card)
 
@@ -29,18 +29,28 @@ change sets' included; `Verdict.stops` names each stopping resource by
 Nested stacks: a delete inside one shows in the parent's change set only as a
 `Modify` of an `AWS::CloudFormation::Stack`, so every change set given is
 classified by the same rule, and every such `Modify` must be matched to the
-given change set whose top-level `ChangeSetId` equals the change's own
-`ChangeSetId`. Unmatched, or naming none, it stops with the `why`
+OTHER given change set whose top-level `ChangeSetId` equals the change's own
+`ChangeSetId` — a change set cannot stand in for the nested one it points at.
+Unmatched, or naming none, it stops with the `why`
 `nested change set not read`.
 
-It fails closed. No change sets, a file it cannot parse, a change it cannot
-read, a change set with pages left (`NextToken`), an `Action` it does not
-know and a `Modify` whose `Replacement` it does not know are each a stop with the reason
-named, and such a stop is `fail_closed`.
+The same change set given twice (one top-level `ChangeSetId`, the same
+contents) is read once. Two different change sets under one `ChangeSetId`
+stop: dropping either could hide what it holds.
 
-`fingerprint(stops)` is a sha256 hex of the sorted
+It fails closed. No change sets, a file it cannot parse, a change it cannot
+read, a change set CloudFormation has not finished computing (`Status` not
+`CREATE_COMPLETE`, or `ExecutionStatus` not `AVAILABLE`, or either absent), a
+change set with pages left (`NextToken`), change sets that between them hold
+no change at all (`no changes read` — CloudFormation never makes an available
+change set with none), two different change sets under one `ChangeSetId`, an
+`Action` it does not know and a `Modify` whose `Replacement` it does not know
+are each a stop with the reason named, and such a stop is `fail_closed`.
+
+`fingerprint(stops)` is a sha256 hex of the sorted, distinct
 `(stack, logical_id, type, action, replacement)` tuples — nothing about the
-commit or the change set's own id enters it. `recommend(stops)` is `"hold"`
+commit or the change set's own id enters it, and a stop repeated is counted
+once. `recommend(stops)` is `"hold"`
 when any stop is fail-closed or any stopping type is in `holds_data`, and
 `"deploy"` otherwise.
 
@@ -73,18 +83,23 @@ RULE_KEYS = ("stop_actions", "stop_replacements", "holds_data")
 #: outside it is one whose meaning was never read, so it fails closed.
 ADD, MODIFY, REMOVE = "Add", "Modify", "Remove"
 KNOWN_ACTIONS = (ADD, MODIFY, REMOVE)
-#: The `Replacement` values a `Modify` carries, and the one of them that
-#: means "changed in place". Vocabulary again, not a stop condition: which of
-#: them stop is the rule's `stop_replacements`, and a value outside this set
-#: fails closed.
+#: The `Replacement` values a `Modify` carries. Vocabulary again, not a stop
+#: condition: which of them stop is the rule's `stop_replacements`, and a
+#: value outside this set fails closed.
 KNOWN_REPLACEMENTS = ("True", "False", "Conditional")
-IN_PLACE = "False"
+#: A change set's `Changes` are complete only once CloudFormation has finished
+#: computing them: `describe-change-set` answers while it is still working,
+#: with `Changes` empty. Vocabulary, not a stop condition: a change set in any
+#: other state has not been read, so it fails closed.
+READY_STATUS = "CREATE_COMPLETE"
+READY_EXECUTION = "AVAILABLE"
 NESTED_STACK = "AWS::CloudFormation::Stack"
 
 REMOVED = "removed"
 REPLACED = "replaced"
 NOT_READ = "nested change set not read"
 NO_CHANGE_SETS = "no change sets"
+NO_CHANGES = "no changes read"
 
 EXIT_PROCEED = 0
 EXIT_STOP = 3
@@ -200,7 +215,7 @@ def _text(rc: dict, key: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _judge(stack: str, rc: dict, rule: Rule, given_ids: set[str]) -> Iterator[Stop]:
+def _judge(stack: str, rc: dict, rule: Rule, nested_ids: set[str]) -> Iterator[Stop]:
     """Every stop one resource change raises."""
     logical, rtype, action = (_text(rc, k) for k in
                               ("LogicalResourceId", "ResourceType", "Action"))
@@ -228,7 +243,7 @@ def _judge(stack: str, rc: dict, rule: Rule, given_ids: set[str]) -> Iterator[St
                           logical_id=logical, type=rtype, action=action,
                           replacement=replacement)
     if action == MODIFY and rtype == NESTED_STACK:
-        if _text(rc, "ChangeSetId") not in given_ids:
+        if _text(rc, "ChangeSetId") not in nested_ids:
             yield _closed(stack, NOT_READ, logical_id=logical, type=rtype,
                           action=action, replacement=replacement)
 
@@ -253,10 +268,14 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
                                  f"unparseable file: {problem}"))
             continue
         readable.append(cs)
-    given_ids = {cs["ChangeSetId"] for cs in readable
-                 if isinstance(cs.get("ChangeSetId"), str) and cs["ChangeSetId"]}
+    readable = _distinct(readable, stops)
+    given_ids = {_id(cs) for cs in readable} - {None}
     for cs in readable:
         stack = cs["StackName"]
+        status, execution = cs.get("Status"), cs.get("ExecutionStatus")
+        if status != READY_STATUS or execution != READY_EXECUTION:
+            stops.append(_closed(stack, f"change set not ready: Status {status!r}, "
+                                        f"ExecutionStatus {execution!r}"))
         if cs.get("NextToken"):
             stops.append(_closed(stack, "change set truncated: NextToken left, pages not read"))
         for position, item in enumerate(cs["Changes"]):
@@ -269,13 +288,37 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
                                   _text(rc, "ResourceType") or "",
                                   _text(rc, "Action") or "",
                                   _text(rc, "Replacement") or ""))
-            stops.extend(_judge(stack, rc, rule, given_ids))
+            stops.extend(_judge(stack, rc, rule, given_ids - {_id(cs)}))
+    if not changes and not stops:
+        stops.append(_closed(readable[0]["StackName"], NO_CHANGES))
     return Verdict(not stops, changes, stops)
+
+
+def _id(cs: dict) -> str | None:
+    value = cs.get("ChangeSetId")
+    return value if isinstance(value, str) and value else None
+
+
+def _distinct(readable: list[dict], stops: list[Stop]) -> list[dict]:
+    """Each change set once; two different ones under one id are a stop."""
+    seen: dict[str, dict] = {}
+    out: list[dict] = []
+    for cs in readable:
+        cs_id = _id(cs)
+        if cs_id is None:
+            out.append(cs)
+        elif cs_id not in seen:
+            seen[cs_id] = cs
+            out.append(cs)
+        elif seen[cs_id] != cs:
+            stops.append(_closed(cs["StackName"], "two different change sets carry the "
+                                                  f"same ChangeSetId {cs_id!r}"))
+    return out
 
 
 def fingerprint(stops: Iterable[Stop]) -> str:
     """A sha256 hex of the sorted stopping resources; nothing about the commit enters it."""
-    rows = sorted([s.stack, s.logical_id, s.type, s.action, s.replacement] for s in stops)
+    rows = sorted({(s.stack, s.logical_id, s.type, s.action, s.replacement) for s in stops})
     blob = json.dumps(rows, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

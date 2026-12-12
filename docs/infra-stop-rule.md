@@ -20,7 +20,8 @@ be undone, and stops for the CEO when one cannot.
   replaced.
 - **It carries a recommendation.** "Hold" when anything that stopped it holds
   data — a database, a table, a storage bucket, a user directory, a queue, a
-  file system, a log group, a secret or an encryption key — and "deploy"
+  file system, a log group, a secret, an encryption key, a stored parameter,
+  a disk, a cache, a search domain or a data warehouse — and "deploy"
   otherwise.
 
 ## Nested stacks
@@ -42,9 +43,24 @@ So every inner stack's own list of changes is read by the same rule:
 ## It fails closed
 
 Anything the rule cannot read is a stop, never a go-ahead, and the reason is
-named: no change lists at all, a file that cannot be read, a kind of change it
-does not know, or an inner stack's list that is missing. Each of these carries
-the recommendation "hold", because nobody has seen what is inside it.
+named. Each of these carries the recommendation "hold", because nobody has
+seen what is inside it:
+
+- no change lists at all, or a file that cannot be read;
+- a list the cloud has not finished working out — it answers before it is
+  done, with no changes in it yet — so a list whose `Status` is not
+  `CREATE_COMPLETE`, or whose `ExecutionStatus` is not `AVAILABLE`, or that
+  carries neither, stops as `change set not ready`;
+- lists that between them hold no change at all (`no changes read`) — the
+  cloud never makes a finished list with nothing in it, so an empty one is a
+  read problem, not a safe no-op;
+- a list with pages left unread (`NextToken`);
+- two different lists under the same ChangeSetId — the same list handed in
+  twice is read once, but two different ones cannot both be that list;
+- a kind of change it does not know, or a replacement answer it does not
+  know;
+- an inner stack's list that is missing, including a change that points back
+  at the list it sits in.
 
 ## Where the rule lives
 
@@ -69,5 +85,6 @@ line, exiting 0 to go ahead and 3 to stop:
 
 From Python, `classify(change_sets)` returns the verdict with every change it
 read and every stop, `fingerprint(stops)` a stable hash of the stopping
-resources (the same in any order and across commits), and `recommend(stops)`
+resources (the same in any order, across commits, and with a stop repeated),
+and `recommend(stops)`
 "hold" or "deploy".

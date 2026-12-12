@@ -17,6 +17,12 @@
     "AWS::EFS::FileSystem",
     "AWS::Logs::LogGroup",
     "AWS::SecretsManager::Secret",
-    "AWS::KMS::Key"
+    "AWS::KMS::Key",
+    "AWS::SSM::Parameter",
+    "AWS::EC2::Volume",
+    "AWS::ElastiCache::ReplicationGroup",
+    "AWS::ElastiCache::CacheCluster",
+    "AWS::OpenSearchService::Domain",
+    "AWS::Redshift::Cluster"
   ]
 }
