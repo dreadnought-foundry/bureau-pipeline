@@ -500,12 +500,16 @@ def test_blocker_ask_parks_a_marked_question_exactly_as_an_unmarked_one(monkeypa
 FORBIDDEN = ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED", "REVERSIBLE_AGREED",
              "reversible=", "console_escalation.reversible")
 
-#: The one other script that may name the mark: the delegated acts' library,
-#: whose `verdict_of` reads the check's own receipt (DRE-10079). It names the
-#: prefix and the states the receipt carries; it never reads a mark through
-#: `reversible()`, which reads one only under a question.
+#: The other scripts that may name the mark. The delegated acts' library,
+#: whose `verdict_of` reads the check's own receipt (DRE-10079): it names the
+#: prefix and the states the receipt carries. And the check itself
+#: (DRE-10081), which reads the asker's `asked` off the question through
+#: `parse` and writes `agreed` or `refused` only on its own receipt. Neither
+#: reads a mark through `reversible()`, which reads one only under a question.
 READERS = {SCRIPTS / "delegated_acts.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_AGREED",
-                                           "REVERSIBLE_REFUSED")}
+                                           "REVERSIBLE_REFUSED"),
+           SCRIPTS / "reversible_check.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED",
+                                             "REVERSIBLE_AGREED", "REVERSIBLE_REFUSED")}
 
 
 def test_no_other_script_references_the_mark():
