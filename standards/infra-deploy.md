@@ -29,7 +29,13 @@ refused before any role is assumed.
   depth — because a delete inside a nested stack is visible only there. A
   nested change set the script does not write stops the deploy: the stop rule
   (`config/infra-stop-rule.json`, DRE-10147) refuses to read a nested stack it
-  was not shown.
+  was not shown. When CloudFormation has nothing to change, the plan mode
+  writes no file and exits 0 — a change set CloudFormation could not create
+  for want of changes is deleted, never written. The deploy then applies
+  nothing, cuts no tag, asks nothing, posts no comment and ends green on
+  `infra-deploy: [<surface>] nothing to apply — the plan holds no change set
+  at <short sha>`. A file the stop rule cannot read is different: it is a red
+  run, `failed at read`, and asks nothing.
 - **`bash <path> --surface <name> --apply <dir>`** runs its own migrations
   first, stopping on failure, then executes exactly the root change sets it
   planned into `<dir>`, by name (CloudFormation executes their nested change

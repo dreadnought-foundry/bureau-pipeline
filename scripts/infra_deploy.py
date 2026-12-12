@@ -47,8 +47,13 @@ directory (`--plan <dir>`), executing nothing, nested stacks' included;
     question (answered `hold`, or out of Green Light with no answer) prints
     the held line; no answer prints the stop line. All three exit 0: a stop is
     a decision, not a failure.
-  * FAILURE: a failed plan, a failed apply, or a tag that fails the train's
-    check exits non-zero after ONE `❌ infra-deploy-failed:` comment on the
+  * NOTHING TO APPLY: the plan wrote no change set, because CloudFormation had
+    nothing to change. It prints the `nothing to apply` line and exits 0 with
+    nothing applied, no tag cut, no question and no comment.
+  * FAILURE: a failed plan, a plan the stop rule cannot read (a stop naming no
+    stack, logical id and type — `failed at read`, its `infra-change: stop`
+    line as what failed, no question asked), a failed apply, or a tag that
+    fails the train's check exits non-zero after ONE `❌ infra-deploy-failed:` comment on the
     open deferral card — or, with none open, on the repo's open
     `RELEASE ROLLED BACK:` / `RELEASE BROKEN:` card — and, when the run was
     applying on the CEO's yes, on his question card too. Its try number comes
@@ -543,6 +548,22 @@ def _classify(plan_dir: Path):
             "classify", "", "", "", "", f"error: {_why(error)}", True)])
 
 
+def _nothing_planned(verdict) -> bool:
+    """The plan wrote no change set: CloudFormation had nothing to change."""
+    return (len(verdict.stops) == 1 and verdict.stops[0].fail_closed
+            and verdict.stops[0].why == infra_stop_rule.NO_CHANGE_SETS)
+
+
+def _nameable(stop) -> bool:
+    """A stop the question can name — its stack, logical id and type, read by
+    `infra_question.resource_line` itself. Any other is a plan nobody could read."""
+    try:
+        infra_question.resource_line(stop)
+    except ValueError:
+        return False
+    return True
+
+
 def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, data: dict,
            branch: str = "main", env=None, out=print, now=None) -> int:
     """Plan, read, and apply or ask. Returns the run's exit code."""
@@ -604,6 +625,12 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
         out(_line(surface, f"proceed — {len(verdict.changes)} change(s) at {sha[:7]}, "
                            "none deletes or replaces anything — applying"))
         return apply(None)
+    if _nothing_planned(verdict):
+        out(_line(surface, f"nothing to apply — the plan holds no change set at {sha[:7]}"))
+        return 0
+    if not all(_nameable(stop) for stop in verdict.stops):
+        return fail("read", f"reading the plan — `{infra_stop_rule.render(verdict)}`",
+                    _NOTHING_APPLIED)
 
     try:
         if key is None:
