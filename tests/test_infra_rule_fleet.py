@@ -1,0 +1,566 @@
+"""RED-first tests: every release-train repo reads the one stop rule (DRE-10148).
+
+`scripts/infra_rule_fleet.py check --owner <owner>` reads each slug of that
+owner in `config/repo-map.json`, and for each repo whose
+`.github/bureau/release.json` holds a surface that names a `script`, prints
+one `infra-rule-fleet:` line: `reads`, `not yet — <reason>`, `not adopted —
+<what is missing>`, `own copy — <path>` or `cannot read — <why>`. A repo that
+does not read the rule and is not a declared exception raises one console
+alert, `infra_rule_fleet:<slug>:not_reading`.
+
+WHAT THESE TESTS PIN.
+
+  * Each of the five states against a fake GitHub, and their precedence:
+    `reads` wins over the data file, `own copy` wins over the data file, and a
+    read failure is never `reads`.
+  * A repo with no `release.json`, or only `channel` surfaces, prints nothing.
+  * The owner scoping: `--owner` is required, only that owner's repos are
+    read, and with no token every one of its slugs is `cannot read — no token
+    for <owner>`, without a read.
+  * The data file `config/infra-rule-fleet.json`: twelve entries, every map
+    key but `bureau-pipeline`, each with a non-empty reason, none a slug the
+    map does not hold.
+  * The alert: raised for `not adopted` and `own copy`, resolved for `reads`
+    and `not yet`, and declared in `config/notice-writers.json`.
+  * The Nightly Watch step and the `config/proof-reach.json` line.
+
+Run: cd bureau-pipeline && python3 -m pytest tests/test_infra_rule_fleet.py -v
+"""
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import infra_rule_fleet as fleet  # noqa: E402
+from nightly_watch import Unreadable  # noqa: E402
+
+DATA = ROOT / "config" / "infra-rule-fleet.json"
+REPO_MAP = ROOT / "config" / "repo-map.json"
+PROOF_REACH = ROOT / "config" / "proof-reach.json"
+NOTICE_WRITERS = ROOT / "config" / "notice-writers.json"
+WATCH = ROOT / ".github" / "workflows" / "nightly-watch.yml"
+
+TARGET = "dreadnought-foundry/bureau-pipeline/.github/workflows/infra-deploy.yml@stable"
+
+STUB = f"""name: Infra deploy
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    uses: {TARGET}
+    secrets: inherit
+"""
+
+OTHER_STUB = """name: Infra deploy
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./deploy.sh
+"""
+
+
+def _blob(text: str) -> dict:
+    return {"encoding": "base64",
+            "content": base64.b64encode(text.encode()).decode()}
+
+
+def _release(**surfaces) -> str:
+    return json.dumps({"surfaces": surfaces})
+
+
+SCRIPTED_WITH_INFRA = {"script": "scripts/deploy.sh", "record": "release",
+                       "infra": {"script": "scripts/infra.sh"}}
+SCRIPTED_WITHOUT_INFRA = {"script": "scripts/deploy.sh", "record": "release"}
+CHANNEL = {"script": None, "record": "channel"}
+
+
+class FakeGitHub:
+    """GitHub's answers by path; any path not given is a 404."""
+
+    def __init__(self):
+        self.answers: dict = {}
+        self.asked: list = []
+
+    def repo(self, repo: str, *, release: str | None = None,
+             stub: str | None = None, files: tuple = (),
+             branch: str = "main", truncated: bool = False):
+        self.answers[f"repos/{repo}"] = {"default_branch": branch}
+        if release is not None:
+            self.answers[fleet.contents_path(repo, fleet.RELEASE, branch)] = _blob(release)
+        if stub is not None:
+            self.answers[fleet.contents_path(repo, fleet.STUB, branch)] = _blob(stub)
+        tree = [{"path": p, "type": "blob"} for p in files]
+        self.answers[fleet.tree_path(repo, branch)] = {"tree": tree,
+                                                       "truncated": truncated}
+
+    def refuse(self, path: str, message: str = "HTTP 500"):
+        self.answers[path] = Unreadable(message)
+
+    def __call__(self, path: str):
+        self.asked.append(path)
+        answer = self.answers.get(path)
+        if answer is None:
+            raise Unreadable(f"Not Found (HTTP 404): {path}", not_found=True)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class FakeNotices:
+    def __init__(self):
+        self.raised: list = []
+        self.resolved: list = []
+
+    def raise_notice(self, notice, **kwargs):
+        self.raised.append((notice, kwargs))
+        return "raised"
+
+    def resolve_notice(self, notice, **kwargs):
+        self.resolved.append(notice)
+        return "not-open"
+
+
+def _run(gh, roster, not_yet=None, notices=None, owner="acme", token="t"):
+    notices = notices or FakeNotices()
+    lines = fleet.run(owner=owner, roster=roster, not_yet=not_yet or {},
+                      api=gh, token=token, notices=notices)
+    return [ln for ln in lines if ln.startswith(fleet.TAG)], notices
+
+
+# ── the five states ─────────────────────────────────────────────────────── #
+
+
+def test_a_repo_with_the_stub_and_infra_everywhere_reads():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA, ch=CHANNEL),
+            stub=STUB)
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines == ["infra-rule-fleet: app reads"]
+
+
+def test_reads_wins_over_the_data_file():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA), stub=STUB)
+    lines, notices = _run(gh, {"app": "acme/app"}, not_yet={"app": "later"})
+    assert lines == ["infra-rule-fleet: app reads"]
+    assert notices.resolved == ["infra_rule_fleet:app:not_reading"]
+    assert notices.raised == []
+
+
+def test_a_stub_at_any_ref_of_the_shared_workflow_reads():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA),
+            stub=STUB.replace("@stable", "@main"))
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines == ["infra-rule-fleet: app reads"]
+
+
+def test_a_repo_missing_the_stub_is_not_adopted_and_says_so():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA))
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert len(lines) == 1
+    assert lines[0].startswith("infra-rule-fleet: app not adopted — ")
+    assert ".github/workflows/infra-deploy.yml" in lines[0]
+
+
+def test_a_stub_that_calls_something_else_is_not_adopted():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA),
+            stub=OTHER_STUB)
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app not adopted — ")
+    assert fleet.CALLEE in lines[0]
+
+
+def test_a_scripted_surface_lacking_infra_is_not_adopted_and_named():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA,
+                                         api=SCRIPTED_WITHOUT_INFRA),
+            stub=STUB)
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app not adopted — ")
+    assert "`api`" in lines[0]
+    assert "`web`" not in lines[0]
+
+
+def test_both_gaps_are_named_together():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(api=SCRIPTED_WITHOUT_INFRA))
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert "infra-deploy.yml" in lines[0] and "`api`" in lines[0]
+
+
+def test_an_infra_without_a_script_is_not_a_declaration():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(
+        web={"script": "scripts/deploy.sh", "infra": {}}), stub=STUB)
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app not adopted — ")
+
+
+def test_a_repo_holding_its_own_rule_file_is_own_copy_whatever_the_data_file_says():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITHOUT_INFRA),
+            files=("README.md", "ops/infra-stop-rule.json"))
+    lines, notices = _run(gh, {"app": "acme/app"}, not_yet={"app": "later"})
+    assert lines == ["infra-rule-fleet: app own copy — ops/infra-stop-rule.json"]
+    assert [n for n, _ in notices.raised] == ["infra_rule_fleet:app:not_reading"]
+
+
+def test_a_file_merely_ending_in_the_name_is_not_a_copy():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITHOUT_INFRA),
+            files=("ops/old-infra-stop-rule.json",))
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app not adopted — ")
+
+
+def test_an_unreadable_repo_is_cannot_read():
+    gh = FakeGitHub()
+    gh.refuse("repos/acme/app")
+    lines, notices = _run(gh, {"app": "acme/app"})
+    assert len(lines) == 1
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+    assert notices.raised == [] and notices.resolved == []
+
+
+def test_a_release_file_that_will_not_read_is_cannot_read():
+    gh = FakeGitHub()
+    gh.repo("acme/app")
+    gh.refuse(fleet.contents_path("acme/app", fleet.RELEASE, "main"))
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+
+
+def test_a_release_file_that_is_not_json_is_cannot_read():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release="{not json")
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+
+
+def test_a_stub_read_failure_is_never_reads():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITH_INFRA))
+    gh.refuse(fleet.contents_path("acme/app", fleet.STUB, "main"))
+    lines, notices = _run(gh, {"app": "acme/app"}, not_yet={"app": "later"})
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+    assert notices.raised == [] and notices.resolved == []
+
+
+def test_a_tree_read_failure_is_cannot_read_not_not_adopted():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    gh.refuse(fleet.tree_path("acme/app", "main"))
+    lines, notices = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+    assert notices.raised == []
+
+
+def test_a_truncated_tree_is_cannot_read():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITHOUT_INFRA),
+            truncated=True)
+    lines, _ = _run(gh, {"app": "acme/app"})
+    assert lines[0].startswith("infra-rule-fleet: app cannot read — ")
+
+
+def test_a_not_yet_repo_prints_its_reason_and_raises_nothing():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    lines, notices = _run(gh, {"app": "acme/app"},
+                          not_yet={"app": "moves in DRE-1, part 2"})
+    assert lines == ["infra-rule-fleet: app not yet — moves in DRE-1, part 2"]
+    assert notices.raised == []
+    assert notices.resolved == ["infra_rule_fleet:app:not_reading"]
+
+
+# ── what prints no line ─────────────────────────────────────────────────── #
+
+
+def test_a_repo_with_no_release_file_prints_no_line():
+    gh = FakeGitHub()
+    gh.repo("acme/app")
+    lines, notices = _run(gh, {"app": "acme/app"})
+    assert lines == []
+    assert notices.raised == []
+
+
+def test_a_repo_with_only_channel_surfaces_prints_no_line():
+    gh = FakeGitHub()
+    gh.repo("acme/app", release=_release(ch=CHANNEL))
+    lines, notices = _run(gh, {"app": "acme/app"})
+    assert lines == []
+    assert notices.raised == []
+    assert not any("infra-deploy" in p or "trees" in p for p in gh.asked)
+
+
+# ── the alert ───────────────────────────────────────────────────────────── #
+
+
+def test_not_adopted_raises_one_alert_per_repo():
+    gh = FakeGitHub()
+    gh.repo("acme/a", release=_release(web=SCRIPTED_WITHOUT_INFRA,
+                                       api=SCRIPTED_WITHOUT_INFRA))
+    gh.repo("acme/b", release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    lines, notices = _run(gh, {"a": "acme/a", "b": "acme/b"})
+    keys = [n for n, _ in notices.raised]
+    assert keys == ["infra_rule_fleet:a:not_reading",
+                    "infra_rule_fleet:b:not_reading"]
+    for _, kwargs in notices.raised:
+        assert kwargs["severity"] == "WARN"
+        assert kwargs["title"].strip()
+        assert kwargs["body"].strip()
+
+
+def test_a_raise_that_blows_up_does_not_stop_the_others():
+    class Exploding(FakeNotices):
+        def raise_notice(self, notice, **kwargs):
+            super().raise_notice(notice, **kwargs)
+            raise RuntimeError("door on fire")
+
+    gh = FakeGitHub()
+    gh.repo("acme/a", release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    gh.repo("acme/b", release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    notices = Exploding()
+    lines, _ = _run(gh, {"a": "acme/a", "b": "acme/b"}, notices=notices)
+    assert len(notices.raised) == 2
+    assert len(lines) == 2
+
+
+def test_the_alert_is_declared_in_notice_writers():
+    rows = json.loads(NOTICE_WRITERS.read_text())["writers"]
+    row = next(r for r in rows if r["id"] == "infra-rule-fleet")
+    assert row["repo"] == "bureau-pipeline"
+    assert row["file"] == "scripts/infra_rule_fleet.py"
+    assert row["disposition"] == "notice"
+    assert row["notice_key"] == "infra_rule_fleet:<slug>:not_reading"
+    assert fleet.notice_key("<slug>") == row["notice_key"]
+
+
+def test_the_notice_writers_report_reads_it_as_repointed():
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "notice_writers.py"), "report"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert "notice-writers: infra-rule-fleet repointed" in out.splitlines()
+
+
+# ── the owner and the token ─────────────────────────────────────────────── #
+
+
+def _map(tmp_path) -> Path:
+    path = tmp_path / "repo-map.json"
+    path.write_text(json.dumps({"a1": "A/one", "a2": "A/two", "b1": "B/one"}))
+    return path
+
+
+def _data(tmp_path, not_yet=None) -> Path:
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps({"_readme": "x", "not_yet": not_yet or {}}))
+    return path
+
+
+def test_the_check_refuses_to_run_without_an_owner(tmp_path):
+    with pytest.raises(SystemExit) as stop:
+        fleet.main(["check", "--map", str(_map(tmp_path))])
+    assert stop.value.code != 0
+
+
+def test_one_owner_reads_only_its_own_repos(tmp_path, monkeypatch, capsys):
+    gh = FakeGitHub()
+    for repo in ("A/one", "A/two", "B/one"):
+        gh.repo(repo, release=_release(web=SCRIPTED_WITHOUT_INFRA))
+    monkeypatch.setenv("GH_TOKEN", "t")
+    code = fleet.main(["check", "--owner", "A", "--map", str(_map(tmp_path)),
+                       "--data", str(_data(tmp_path))],
+                      api=gh, notices=FakeNotices())
+    assert code == 0
+    printed = [ln for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith(fleet.TAG)]
+    assert [ln.split()[1] for ln in printed] == ["a1", "a2"]
+    assert gh.asked and not any("B/" in p for p in gh.asked)
+
+
+def test_with_no_token_every_slug_is_cannot_read_without_a_read(
+        tmp_path, monkeypatch, capsys):
+    gh = FakeGitHub()
+    monkeypatch.setenv("GH_TOKEN", "")
+    notices = FakeNotices()
+    code = fleet.main(["check", "--owner", "A", "--map", str(_map(tmp_path)),
+                       "--data", str(_data(tmp_path))],
+                      api=gh, notices=notices)
+    assert code == 0
+    printed = [ln for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith(fleet.TAG)]
+    assert printed == ["infra-rule-fleet: a1 cannot read — no token for A",
+                       "infra-rule-fleet: a2 cannot read — no token for A"]
+    assert gh.asked == []
+    assert notices.raised == [] and notices.resolved == []
+
+
+def test_the_check_exits_zero_whatever_it_finds(tmp_path, monkeypatch):
+    gh = FakeGitHub()
+    gh.repo("A/one", release=_release(web=SCRIPTED_WITHOUT_INFRA),
+            files=("infra-stop-rule.json",))
+    gh.refuse("repos/A/two")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    assert fleet.main(["check", "--owner", "A", "--map", str(_map(tmp_path)),
+                       "--data", str(_data(tmp_path))],
+                      api=gh, notices=FakeNotices()) == 0
+
+
+def test_a_broken_data_file_reads_nothing_and_raises_nothing(
+        tmp_path, monkeypatch, capsys):
+    gh = FakeGitHub()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nope")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    notices = FakeNotices()
+    code = fleet.main(["check", "--owner", "A", "--map", str(_map(tmp_path)),
+                       "--data", str(bad)], api=gh, notices=notices)
+    assert code == 0
+    printed = [ln for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith(fleet.TAG)]
+    assert len(printed) == 2
+    assert all(" cannot read — " in ln for ln in printed)
+    assert gh.asked == [] and notices.raised == []
+
+
+def test_the_command_line_refuses_without_owner_as_a_process():
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "infra_rule_fleet.py"), "check"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert out.returncode != 0
+    assert "--owner" in out.stderr
+
+
+# ── the data file ───────────────────────────────────────────────────────── #
+
+
+PART_TWO = "moves in DRE-10158, part 2 of DRE-10145"
+PORTICO = ("not moved: none of Portico's 10 release holds in the 60 days to "
+           "2026-12-11 was an infrastructure hold (research on DRE-10145), so "
+           "the shared deploy buys it nothing today; if it ever holds for "
+           "infrastructure, its hold card asks a person as it does now")
+NINE = ("not moved: no infrastructure hold in the 60 days to 2026-12-11 "
+        "(research on DRE-10145 found 15, 14 on agent-bureau's console and 1 "
+        "on DeltaSolv), so the shared deploy buys it nothing today; if it ever "
+        "holds for infrastructure, its hold card asks a person as it does now")
+
+
+def test_the_data_file_names_every_mapped_repo_but_this_one():
+    doc = json.loads(DATA.read_text())
+    assert set(doc) == {"_readme", "not_yet"}
+    assert doc["_readme"].strip()
+    mapped = set(json.loads(REPO_MAP.read_text())) - {"bureau-pipeline"}
+    assert set(doc["not_yet"]) == mapped
+    assert len(doc["not_yet"]) == 12
+
+
+def test_the_data_file_carries_the_planned_reasons():
+    not_yet = json.loads(DATA.read_text())["not_yet"]
+    assert not_yet["deltasolv"] == PART_TWO
+    assert not_yet["agent-bureau"] == PART_TWO
+    assert not_yet["portico"] == PORTICO
+    for slug in ("atlas", "agent-bureau-demo", "foundry", "handover-sandbox",
+                 "pause-sandbox", "onboard-sandbox-6", "onboard-sandbox-7",
+                 "deploy-trial", "deploy-trial-sandbox"):
+        assert not_yet[slug] == NINE, slug
+
+
+def test_the_validator_refuses_an_empty_reason():
+    problems = fleet.data_problems({"not_yet": {"atlas": "  "}},
+                                   json.loads(REPO_MAP.read_text()))
+    assert any("atlas" in p for p in problems)
+
+
+def test_the_validator_refuses_a_slug_the_map_does_not_hold():
+    problems = fleet.data_problems({"not_yet": {"nowhere": "a reason"}},
+                                   json.loads(REPO_MAP.read_text()))
+    assert any("nowhere" in p for p in problems)
+
+
+def test_the_real_data_file_has_no_problems():
+    assert fleet.data_problems(json.loads(DATA.read_text()),
+                               json.loads(REPO_MAP.read_text())) == []
+
+
+# ── Nightly Watch ───────────────────────────────────────────────────────── #
+
+
+def _watch_doc() -> dict:
+    return yaml.safe_load(WATCH.read_text())
+
+
+def _step(name: str) -> dict:
+    steps = _watch_doc()["jobs"]["watch"]["steps"]
+    return next(s for s in steps if s.get("name") == name)
+
+
+def test_the_step_runs_in_the_watch_job_after_decide():
+    names = [s.get("name") for s in _watch_doc()["jobs"]["watch"]["steps"]]
+    assert "Infra rule fleet" in names
+    assert names.index("Infra rule fleet") > names.index("Decide")
+
+
+def test_the_step_runs_the_check_for_this_owner_through_env():
+    step = _step("Infra rule fleet")
+    run = step["run"]
+    assert 'python3 scripts/infra_rule_fleet.py check --owner "$OWNER"' in run
+    assert "${{" not in run
+    env = step["env"]
+    assert env["OWNER"] == "${{ matrix.owner }}"
+    assert env["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+
+
+def test_the_step_carries_the_notice_doors_variables():
+    env = _step("Infra rule fleet")["env"]
+    door = _step("Raise the alarm on the console")["env"]
+    for key in ("BUREAU_READ_URL", "LINEAR_API_KEY", "RUN_URL"):
+        assert env[key] == door[key], key
+
+
+def test_the_steps_lines_reach_its_own_log():
+    run = _step("Infra rule fleet")["run"]
+    assert "GITHUB_STEP_SUMMARY" not in run or "tee" in run
+
+
+def test_the_step_runs_even_when_an_earlier_step_failed():
+    assert "!cancelled()" in str(_step("Infra rule fleet").get("if"))
+
+
+def test_the_hourly_schedule_is_unchanged():
+    assert _watch_doc()[True]["schedule"] == [{"cron": "23 * * * *"}]
+
+
+# ── the proof line ──────────────────────────────────────────────────────── #
+
+
+def test_the_line_is_declared_for_the_proof():
+    lines = json.loads(PROOF_REACH.read_text())["log_lines"]
+    entry = next(e for e in lines if e["tag"] == "infra-rule-fleet:")
+    assert entry["printed_by"] == "scripts/infra_rule_fleet.py"
+    assert entry["constant"] == "TAG"
+    assert "DRE-10148" in entry["when"]
+    assert "Infra rule fleet" in entry["when"]
+    assert fleet.TAG == "infra-rule-fleet:"
+
+
+def test_proof_reach_check_passes():
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "proof_reach.py"), "check"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
