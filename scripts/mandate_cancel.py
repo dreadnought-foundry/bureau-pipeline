@@ -46,19 +46,25 @@ decline of the whole proposal (`delegated_acts.declined`), the Intake hold
 (`groomer.per_card_markers`, the newest per card: `excluded` or `held`, and
 `added`, which the drain reads as his word the card is wanted) and his repo
 switches (`groomer.held_repos`). A card a tally of this proposal already names
-is never canceled again from it: a card restored once stays restored. Then
-each remaining card is read once, `linear_ops.get_issue(<id>, fresh=True)`:
-it must still be in `Intake`, have no child, and be neither `hand-built` nor
-a sandbox card. Then `delegated_acts.mandates_for` must read a live mandate,
-repo included. Then the week: an initiative's count is the cards its
-`mandate-cancel-tally` records name over the 7 days before the pass, on every
-standing card, plus this pass's. Up to the cap a row is canceled; past it,
+is never canceled again from it. Then each remaining card is read once,
+`linear_ops.get_issue(<id>, fresh=True)`: it must still be in `Intake`, have
+no child, and be neither `hand-built` nor a sandbox card. Then
+`delegated_acts.mandates_for` must read a live mandate, repo included. Then
+its thread, through `spoken_thread.read`: a card in Intake carrying this
+act's own `🗑 mandate-cancel:` receipt is never canceled again, from any
+proposal — the CEO restored it, and a restored card stays restored, or the
+move after the receipt never landed, and a second receipt would report a
+second cancellation that never happened. Then the week: an initiative's count
+is the set of cards its `mandate-cancel-tally` records name over the 7 days
+before the pass, on every standing card, with this pass's and the row's own
+card added. Up to the cap a row is canceled; past it,
 only when `agreed` holds for its line in `verify_lines(<the proposal's
 body>)`. At most `per_pass` per pass.
 
 Live, `cancel` posts the `🗑 mandate-cancel:` receipt FIRST — the reopen
 reads a receipt with exactly one lane move after it — then moves the card to
-`Canceled` (`CANCEL_TO`, never `Done`) and reads the lane back; a pass that
+`Canceled` (`CANCEL_TO`, never `Done`) — a write conditional on the card
+still being in `Intake` — and reads the lane back; a pass that
 canceled posts one `🗑 mandate-cancel-tally:` record on the proposal card.
 
 ## Restore
@@ -72,7 +78,7 @@ True the `↩️ mandate-cancel-restored:` receipt is posted. `sweep` restores a
 card a recent tally names when its thread holds the CEO's console-signed word
 (`spoken_thread.CEO_VIA_CONSOLE`) after its receipt, or the proposal card
 holds a decider's `added` marker naming it after its receipt; `restore DRE-N`
-is the operator's dispatch.
+is the operator's dispatch, and exits 1 when it moved nothing.
 
 ## The receipts' acts
 
@@ -358,7 +364,9 @@ def cancel(card: str, *, initiative: str, reason: str, week: int, cap: int,
     if refused:
         return f"its receipt was not posted ({refused}), so nothing was moved"
     with _quiet():
-        moved = lops.cmd_state(card, CANCEL_TO)
+        # Conditional on the lane this pass read: a card that left Intake in
+        # the moments since is refused, never dragged to Canceled.
+        moved = lops.cmd_state(card, CANCEL_TO, expect=(PROPOSAL_LANE,))
     if moved is False:
         return "the move to Canceled was refused; its receipt stands"
     after = ((lops.get_issue(card, fresh=True) or {}).get("state") or {}).get("name")
@@ -383,6 +391,34 @@ def _card_refusal(issue: dict) -> str | None:
     if groom_sandbox.labeled(issue):
         return groom_sandbox.SANDBOX_CARD_REASON
     return None
+
+
+def _canceled_before(card: str) -> str | None:
+    """Why a card in Intake that this act canceled before is never canceled
+    again, or None when its thread holds no pipeline-authored
+    `🗑 mandate-cancel:` receipt.
+
+    Either the CEO restored it — and a restored card stays restored, whatever
+    proposal lists it next — or the receipt went up and the move never landed:
+    a second receipt would put a second cancellation that never happened on
+    the CEO's decided-for-you list. Both read the same way: a receipt on a
+    card that is in Intake. The row stays on the CEO's own Cancel list."""
+    try:
+        voices = spoken_thread.read(card)
+    except Exception as e:  # noqa: BLE001 — an unread thread cancels nothing
+        return f"its thread could not be read ({e})"
+    receipt = _newest(voices, delegated_acts.CANCEL_OPENER)
+    if receipt is None:
+        return None
+    at = _at(receipt.created_at)
+    when = dead_run.pacific(at) if at else "a time nobody read"
+    back = _newest(voices, delegated_acts.RESTORED_OPENER)
+    back_at = _at(back.created_at) if back is not None else None
+    if back_at is not None and (at is None or back_at >= at):
+        return (f"restored at {dead_run.pacific(back_at)} after this act canceled it "
+                f"at {when}; a restored card stays restored")
+    return (f"this act's {delegated_acts.CANCEL_OPENER} receipt of {when} stands on it "
+            "and it is in Intake; it is never canceled twice")
 
 
 def _cancel_pass(lops, card: str, records: list[dict], all_tallies: list[Tally],
@@ -454,9 +490,14 @@ def _cancel_pass(lops, card: str, records: list[dict], all_tallies: list[Tally],
             refuse(ident, f"no mandate: {held_by.reason}")
             continue
         under += 1
+        before = _canceled_before(ident)
+        if before:
+            refuse(ident, before)
+            continue
         initiative = held_by.initiative
-        week = (len(_week_cards(all_tallies, initiative, now))
-                + len(this_pass.get(initiative, [])) + 1)
+        # A set: a card a tally already names this week counts once.
+        week = len(_week_cards(all_tallies, initiative, now)
+                   | set(this_pass.get(initiative, ())) | {ident})
         check = verdicts.get(ident)
         check = check if agreed(check) else None
         if week > cap and check is None:
@@ -613,6 +654,19 @@ def _restore_pass(lops, card: str, records: list[dict], all_tallies: list[Tally]
         elif any(when > at for when in additions.get(ident, ())):
             restore(ident, f"the CEO's addition on {card}", lops=lops, now=now,
                     restore_days=days)
+        else:
+            # A console answer whose signature could not be checked is not his
+            # word yet — nor a refused one: it is read again next pass, and
+            # the line says so rather than leaving the wait silent.
+            unchecked = [v for v in voices if v.kind == spoken_thread.UNCHECKED
+                         and (_at(v.created_at) or at) > at]
+            if unchecked:
+                newest = max(unchecked, key=lambda v: _at(v.created_at) or at)
+                when = _at(newest.created_at)
+                _say(f"{ident} not restored — a console answer at "
+                     f"{dead_run.pacific(when) if when else 'a time nobody read'} could "
+                     f"not be checked ({newest.why or 'no reason given'}); it is read "
+                     "again on the next pass")
 
 
 # --------------------------------------------------------------------------- #
@@ -721,7 +775,7 @@ def _replay_rows(lops, read: list[tuple]) -> list[dict]:
                         drafts = delegated_acts.draft_mandates()
                     draft = drafts.get(initiative.name)
                     if draft is not None:
-                        found = delegated_acts._with_repo(issues[ident], draft)
+                        found = delegated_acts.with_repo(issues[ident], draft)
                         named = f"{initiative.name} (draft)"
             if not isinstance(found, mandate.Mandate):
                 why = found.reason if isinstance(found, mandate.NoMandate) else "not read"
@@ -853,8 +907,8 @@ def main(argv=None, *, lops=None, now: datetime | None = None) -> int:
     if not _CARD.fullmatch(card):
         _say(f"{args.card!r} not restored — not a card identifier")
         return 2
-    restore(card, "dispatch", lops=lops, now=now)
-    return 0
+    # A refused restore moved nothing, so the operator's dispatch shows red.
+    return 0 if restore(card, "dispatch", lops=lops, now=now) else 1
 
 
 if __name__ == "__main__":
