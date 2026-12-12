@@ -1467,7 +1467,7 @@
     {
       "name": "self-answer",
       "tag": "self-answer-taken",
-      "adopted": false,
+      "adopted": true,
       "kind": "recovery",
       "means": "A build agent's question waited four hours under the initiative's live mandate, the check agreed answering it can be undone, and the pipeline took the agent's own recommendation in the CEO's place and moved the card back to In Progress: `🤝 self-answer: DRE-N — took its own recommendation under the mandate of <initiative>`, with the recommendation taken, the check's verdict line and when it was asked.",
       "state": "unchanged",
@@ -1475,11 +1475,11 @@
       "discharges": null,
       "subscriber": "delegated-acts.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is back In Progress, and the build run that move starts reports through its own acts. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
-      "why": "DRE-9959, the self-answer. The receipt is the record the resumed build reads as its answer, and the CEO's morning email lists it as `self-answered` (config/decided-for-you.json), quoting its `**Check:** ` line. It is written only while `SELF_ANSWER_LIVE` is exactly `true`; in shadow the act prints what it would do and posts nothing. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's whole name or its tag outside a docstring, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is back In Progress, and the build run that move starts reports through its own acts. Nothing waits on this receipt's silence; its writer is scripts/self_answer.py, run by the hourly Delegated Acts run.",
+      "why": "DRE-9959, the self-answer. The receipt is the record the resumed build reads as its answer, and the CEO's morning email lists it as `self-answered` (config/decided-for-you.json), quoting its `**Check:** ` line. It is written only while `SELF_ANSWER_LIVE` is exactly `true`; in shadow the act prints what it would do and posts nothing. The row was declared before its writer existed (DRE-10079); DRE-10082 landed the poster in scripts/self_answer.py, which composes the receipt with `pipeline_act.receipt` at the posting call `emits` names, so the row is `adopted` and the tag is spelled once there as `TAKEN_TAG`, pinned equal to this row by tests/test_self_answer.py.",
       "emits": {
-        "file": "scripts/delegated_acts.py",
-        "anchor": "SELF_ANSWER_OPENER = \"🤝 self-answer:\""
+        "file": "scripts/self_answer.py",
+        "anchor": "pipeline_act.receipt(ACT, receipt_detail("
       }
     },
     {
@@ -1557,7 +1557,7 @@
     {
       "name": "self-answer-replay",
       "tag": "self-answer-replayed",
-      "adopted": false,
+      "adopted": true,
       "kind": "recovery",
       "means": "The self-answer replayed over the config's window: what it would have answered among the questions asked then, posted on `post_on` at most once per fingerprint: `🔁 self-answer-replay: window <from> to <to> PT · read <n> questions · fingerprint <hex>`.",
       "state": "unchanged",
@@ -1565,11 +1565,11 @@
       "discharges": null,
       "subscriber": "delegated-acts.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
-      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay moves nothing and posts only this receipt, once per fingerprint, so an unchanged window posts nothing new. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's whole name or its tag outside a docstring, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence; its writer is scripts/self_answer.py, run by the hourly Delegated Acts run.",
+      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay moves nothing and posts only this receipt, once per fingerprint, so an unchanged window posts nothing new. The row was declared before its writer existed (DRE-10079); DRE-10082 landed the poster in scripts/self_answer.py, which composes the receipt with `pipeline_act.receipt` at the posting call `emits` names, so the row is `adopted` and the tag is spelled once there as `REPLAYED_TAG`, pinned equal to this row by tests/test_self_answer.py.",
       "emits": {
-        "file": "scripts/delegated_acts.py",
-        "anchor": "SELF_ANSWER_REPLAY_OPENER = \"🔁 self-answer-replay:\""
+        "file": "scripts/self_answer.py",
+        "anchor": "pipeline_act.receipt(REPLAY_ACT, body)"
       }
     },
     {

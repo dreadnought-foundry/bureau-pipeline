@@ -12,10 +12,10 @@
 # refuses an `arm` block on such a row, so only the CEO's go turns one on —
 # the sweep's arm (DRE-9720) never does, however many clean runs it counts.
 #
-# EVERY ACT IS STILL A STUB. Each module prints one line,
-# `<tag>: not built yet — nothing read, nothing moved`, and exits 0 for
-# every command. The act cards replace each stub with its act, and touch no
-# other file here.
+# THE SELF-ANSWER IS BUILT (DRE-10082); THE TWO GROOM ACTS ARE STILL STUBS.
+# Each stub prints one line, `<tag>: not built yet — nothing read, nothing
+# moved`, and exits 0 for every command. The act cards replace each stub
+# with its act, and touch nothing else in this file but this paragraph.
 #
 # Each step runs `sweep` (one pass, shadow or live) and then `replay --post`
 # (the window replay, posted on `post_on` at most once per fingerprint). The
@@ -45,8 +45,19 @@
 # every step, written as hygiene.yml's `read` job and auto-start-replay.yml
 # write them.
 #
-# WHAT IT COSTS LINEAR. While every act is a stub: nothing — a stub imports
-# no Linear client. Each act's own card estimates its pass and adds it here.
+# WHAT IT COSTS LINEAR. A stub imports no Linear client and costs nothing.
+# Each act's own card estimates its pass and adds it here.
+#   Self-answer (DRE-10082), each `sweep`: one board read of `Green Light`
+#   (the read door's, else Linear's copy), one read of the non-epic Green
+#   Light cards' whole threads (50 cards a request, a long thread read to its
+#   end), one viewer read, and for the cards holding a question one
+#   initiative read and one mandate read. Live, at most `per_pass` (5) cards
+#   cost a comment, a lane write and a read back each. Each `replay --post`:
+#   one mandate read and `post_on`'s thread, and nothing more while the
+#   fingerprint is unchanged — the usual hour. A changed one adds the
+#   window's cards (one paged read), their lane histories (50 ids a
+#   request), the whole threads of the cards that sat in Green Light in the
+#   window, one initiative read and one comment.
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -56,9 +67,12 @@
 # WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
 # if it stays red, diagnosed on a card. Each later step runs after an earlier
 # act's red step (`!cancelled()`), so one act's failure never costs another
-# its pass, and the job still ends red for the medic to read. While the acts
-# are stubs a retry writes nothing; each act's card says why its own retry is
-# safe.
+# its pass, and the job still ends red for the medic to read. A stub's retry
+# writes nothing; each act's card says why its own retry is safe. The
+# self-answer's: a card it answered is In Progress, out of the lane it reads,
+# and a card holding its own `🤝 self-answer:` receipt newer than the
+# question is skipped, so a retry never answers a card twice; its replay is
+# posted once per fingerprint.
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -92,7 +106,10 @@
 #      env value. Scheduled workflows in a repository with no activity for 60
 #      days are disabled, which does not apply here.
 #   Q5 our crash — a stub writes nothing, so a crash leaves nothing. Each
-#      act's card answers its own crash mid-write.
+#      act's card answers its own crash mid-write. The self-answer posts its
+#      receipt before it moves the card: a crash between the two leaves the
+#      card in Green Light, in front of the CEO, with the receipt on it, and
+#      the next pass skips it and says so rather than answering it again.
 #
 # tests/test_delegated_acts_workflow.py pins this file.
 name: Delegated Acts
