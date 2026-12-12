@@ -202,6 +202,9 @@ BLOCKER_ASK = ("scripts/blocker_ask.py", "resolve")
 RELEASED_EPIC = ("scripts/reconcile.py", "ask_cap_for_released_epic")
 DEFERRAL = ("scripts/release_deferral.py", "file_deferral")
 REVIEW_TOO_LARGE = ("scripts/reconcile.py", "_report_review_too_large")
+#: The delete question (DRE-10165): no caller until DRE-10150 lands
+#: `infra_deploy.py#ask_on_stop` and declares it.
+INFRA_QUESTION = ("scripts/infra_question.py", "ask")
 
 
 # --------------------------------------------------------------------------- #
@@ -270,14 +273,14 @@ class TestTheRepositoryPasses:
         # DRE-9459: the review cap writes no Green Light, so it is no caller.
         assert set(declared) == {ESCALATE, CMD_EXIT, PARK, EPIC_GROWTH,
                                  BLOCKER_ASK, RELEASED_EPIC, DEFERRAL,
-                                 REVIEW_TOO_LARGE}
+                                 REVIEW_TOO_LARGE, INFRA_QUESTION}
         # The cause park writes no lane since DRE-6837, so it has no record.
         # The Triage repair's question is the eighth caller of the escalation
         # (DRE-7178). The operator agent's apply was the ninth (DRE-8746) until
         # DRE-9730 removed it with the model path.
         counts = {ESCALATE: 8, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
                   BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1,
-                  REVIEW_TOO_LARGE: 1}
+                  REVIEW_TOO_LARGE: 1, INFRA_QUESTION: 0}
         for (module, function), callers in declared.items():
             report = lane_callers.callers_of(module, function, str(ROOT))
             assert report.unread == frozenset(), (module, report.unread)
