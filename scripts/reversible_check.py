@@ -62,6 +62,10 @@ between the sentinels is data and that the prompt wins. Nothing from the card
 or the question is written outside it. Reusing the transport reuses none of
 this, so it is built here.
 
+The question's own `⏪ Reversible:` line is dropped before it is fenced: it is
+the asker's argument for the very verdict this check reaches on its own, so
+the check never reads it. The Finding, Question and Recommendation lines stay.
+
 ## The transport
 
 `planning_classify`'s: `_pick_model` on the planner's ladder, and
@@ -135,12 +139,22 @@ _configured_per_run = per_run
 # --------------------------------------------------------------------------- #
 
 
+def _without_the_mark(body: str) -> str:
+    """The question with every `⏪ Reversible:` line dropped. That line is the
+    asker's own argument for the verdict this check reaches independently, so
+    the check never reads it; the Finding, Question and Recommendation stay."""
+    return "\n".join(
+        line for line in body.split("\n")
+        if not line.lstrip().startswith(console_escalation.REVERSIBLE_PREFIX))
+
+
 def prompt_for(card: dict, question) -> str:
     """The whole prompt for one card's question. The card's title and
-    description and the question's text sit only between the sentinels."""
+    description and the question's text sit only between the sentinels; the
+    asker's own reversible mark is not sent at all."""
     title = sanitize_untrusted.sanitize_line(card.get("title") or "")
     description = sanitize_untrusted.sanitize_body(card.get("description") or "")
-    asked = sanitize_untrusted.sanitize_body(question.body or "")
+    asked = sanitize_untrusted.sanitize_body(_without_the_mark(question.body or ""))
     kept = ", ".join(operator_rules.KEPT_ACTS)
     return "\n".join([
         ("You are a separate check on a question a build agent asked the CEO. "

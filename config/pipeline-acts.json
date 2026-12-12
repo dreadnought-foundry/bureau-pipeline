@@ -1451,7 +1451,7 @@
       "tag": "reversible-checked",
       "adopted": false,
       "kind": "recovery",
-      "means": "A separate check read a build agent's question its asker marked reversible, under the initiative's live mandate, and recorded whether it agrees answering it can be undone: `⏪ reversible-check: DRE-N — agreed` or `— refused`, the question's time and the recommendation it checked, then the mark line `⏪ Reversible: agreed — <why>` or `refused — <why>`. The verdict is written on this receipt, never into the question, and the receipt carries none of the three Green Light lines, so no reader takes it for the question.",
+      "means": "A separate check read a build agent's question its asker marked reversible and recorded whether it agrees answering it can be undone: `⏪ reversible-check: DRE-N — agreed` or `— refused`, the question's time and the recommendation it checked, then the mark line `⏪ Reversible: agreed — <why>` or `refused — <why>`. The verdict is written on this receipt, never into the question, and the receipt carries none of the three Green Light lines, so no reader takes it for the question.",
       "state": "unchanged",
       "next_actor": "operator",
       "discharges": null,
