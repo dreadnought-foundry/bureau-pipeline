@@ -322,13 +322,14 @@ jobs:
       # through the notice door; `reads` and `not yet` resolve it. The check
       # exits 0 whatever it finds, and runs even when an earlier step of this
       # leg failed, because its reading does not depend on theirs. Last in the
-      # job, so nothing it does can skip the nightly alarm's own steps.
+      # job, so nothing it does can skip the nightly alarm's own steps. No
+      # Linear key: the raise hands the door no fallback card, so it never
+      # reaches Linear. Once GitHub throttles the leg it asks nothing more.
       - name: Infra rule fleet
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           OWNER: ${{ matrix.owner }}
           BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
-          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/infra_rule_fleet.py check --owner "$OWNER"

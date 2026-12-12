@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Every release-train repo reads the one stop rule (DRE-10148).
 
-The infrastructure stop rule lives once, in bureau-pipeline's
-`config/infra-stop-rule.json`, and a product takes it up through the shared
-infrastructure deploy: a `.github/workflows/infra-deploy.yml` stub that calls
-`dreadnought-foundry/bureau-pipeline/.github/workflows/infra-deploy.yml@stable`,
-and an `"infra": {"script": "<path>"}` declaration on each release surface
-that names a deploy `script`. This check says, hourly and per train repo,
-whether that is so.
+The infrastructure stop rule is to live once, in bureau-pipeline's
+`config/infra-stop-rule.json` (DRE-10147), and a product is to take it up
+through the shared infrastructure deploy: a `.github/workflows/infra-deploy.yml`
+stub that calls
+`dreadnought-foundry/bureau-pipeline/.github/workflows/infra-deploy.yml@stable`
+(the shared workflow is DRE-10150), and an `"infra": {"script": "<path>"}`
+declaration on each release surface that names a deploy `script`. This check
+says, hourly and per train repo, whether that is so.
+
+None of those three is in place when this check lands. Above all, the release
+train's own schema check (`release_train.SCHEMA`) refuses a surface carrying
+`infra` until DRE-10151 adds the field, and a train refuses to run on a file
+it calls malformed — so until then no real repo can read `reads`, and the
+alert's remedy names DRE-10151 rather than asking for an edit that would stop
+the repo's train (`schema_admits_infra`). The day the schema admits `infra`,
+the remedy asks for the declaration, with no edit here.
 
 ## Who is read — discovered, never listed
 
@@ -32,6 +41,9 @@ any ref, and every scripted surface declares `infra` — wins whatever the data
 file says. `own copy` — the repo holds a file named `infra-stop-rule.json`,
 anywhere in its default branch's tree — also wins whatever the data file
 says: a repo keeping its own rule is exactly what this exists to find.
+Because `reads` comes first, the tree is read for a copy only on a repo that
+has not adopted: a repo that reads the shared rule and also keeps a stale
+local copy reads `reads`, and that copy is never looked for.
 `not yet` quotes the reason `config/infra-rule-fleet.json` gives for a slug it
 names; everything else that does not read is `not adopted`. Any read GitHub
 did not answer — a refusal, a file that is not JSON, a tree GitHub cut short —
@@ -49,6 +61,15 @@ A repo that is `not adopted` or `own copy` raises ONE console alert,
 identical raise is answered `repeat`. A repo that reads `reads` or `not yet`
 resolves it (a key not open answers `not-open`). A repo that is `cannot read`
 neither raises nor resolves: nothing is decided on a read that did not happen.
+
+## GitHub's hourly budget (DRE-6461)
+
+Once GitHub refuses a read because the installation's hourly request budget
+is spent, the check asks nothing more that run: every later repo of the owner
+prints `cannot read — the installation's hourly request budget was spent, so
+the check stopped asking`, without a read. The budget is the one the
+missing-nightly alarm beside it reads with, so a throttled hour costs one
+refused read here, not two to four per repo.
 The raise hands no fallback card: the door being down loses the alert for the
 hour (`lost`, on the log), and the `infra-rule-fleet:` line still says it —
 an hourly check filing a card per repo per hour is the noise the door exists
@@ -89,6 +110,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nightly_watch import (  # noqa: E402
     RetryBudget, Unreadable, _decode, _gh_api,
 )
+import release_train  # noqa: E402
 from release_train import fleet_roster  # noqa: E402
 
 TAG = "infra-rule-fleet:"
@@ -113,6 +135,18 @@ RAISING = (OWN_COPY, NOT_ADOPTED)
 RESOLVING = (READS, NOT_YET)
 
 SEVERITY = "WARN"
+
+#: The card that teaches `release_train`'s schema check the `infra` field.
+SCHEMA_CARD = "DRE-10151"
+#: The line printed for a repo not asked because GitHub throttled the run.
+NOT_ASKED = ("the installation's hourly request budget was spent, so the "
+             "check stopped asking")
+
+
+def schema_admits_infra() -> bool:
+    """True once the release train's schema check accepts an `infra` field on
+    a surface — before that, declaring it makes the train refuse to run."""
+    return "infra" in {f.name for f in release_train.SCHEMA}
 
 
 def notice_key(slug: str) -> str:
@@ -238,38 +272,44 @@ def _own_copy(api, repo: str, branch: str) -> str | None:
     return None
 
 
-def read_repo(api, slug: str, repo: str, not_yet: dict) -> Finding | None:
-    """One roster repo's finding, or None when it runs no scripted surface."""
+def read_repo(api, slug: str, repo: str, not_yet: dict) -> tuple:
+    """One roster repo's finding, or None when it runs no scripted surface,
+    and whether GitHub refused a read of it for the hourly budget."""
     try:
-        answer = api(f"repos/{repo}") or {}
-        branch = str(answer.get("default_branch") or "")
-        if not branch:
-            return Finding(slug, CANNOT_READ, f"GitHub named no default branch for {repo}")
-        text = _file(api, repo, RELEASE, branch)
-        if text is None:
-            return None
-        try:
-            release = json.loads(text)
-        except ValueError:
-            return Finding(slug, CANNOT_READ, f"{RELEASE} is not valid JSON")
-        scripted = scripted_surfaces(release)
-        if not scripted:
-            return None
-        missing = []
-        stub = _file(api, repo, STUB, branch)
-        if stub is None:
-            missing.append(f"no {STUB} stub")
-        elif not stub_calls_the_rule(stub):
-            missing.append(f"{STUB} does not call {CALLEE}")
-        bare = [name for name, s in scripted.items() if not declares_infra(s)]
-        if bare:
-            names = ", ".join(f"`{n}`" for n in bare)
-            missing.append(f"scripted surface(s) {names} declare no `infra`")
-        if not missing:
-            return Finding(slug, READS)
-        copy = _own_copy(api, repo, branch)
+        return _read_repo(api, slug, repo, not_yet), False
     except Unreadable as refusal:
-        return Finding(slug, CANNOT_READ, _why(refusal))
+        return Finding(slug, CANNOT_READ, _why(refusal)), refusal.throttled
+
+
+def _read_repo(api, slug: str, repo: str, not_yet: dict) -> Finding | None:
+    """`read_repo`, letting any refused read through as `Unreadable`."""
+    answer = api(f"repos/{repo}") or {}
+    branch = str(answer.get("default_branch") or "")
+    if not branch:
+        return Finding(slug, CANNOT_READ, f"GitHub named no default branch for {repo}")
+    text = _file(api, repo, RELEASE, branch)
+    if text is None:
+        return None
+    try:
+        release = json.loads(text)
+    except ValueError:
+        return Finding(slug, CANNOT_READ, f"{RELEASE} is not valid JSON")
+    scripted = scripted_surfaces(release)
+    if not scripted:
+        return None
+    missing = []
+    stub = _file(api, repo, STUB, branch)
+    if stub is None:
+        missing.append(f"no {STUB} stub")
+    elif not stub_calls_the_rule(stub):
+        missing.append(f"{STUB} does not call {CALLEE}")
+    bare = [name for name, s in scripted.items() if not declares_infra(s)]
+    if bare:
+        names = ", ".join(f"`{n}`" for n in bare)
+        missing.append(f"scripted surface(s) {names} declare no `infra`")
+    if not missing:
+        return Finding(slug, READS)
+    copy = _own_copy(api, repo, branch)
     if copy is not None:
         return Finding(slug, OWN_COPY, copy)
     if slug in not_yet:
@@ -287,13 +327,20 @@ def _title(finding: Finding) -> str:
 
 def _body(finding: Finding, repo: str) -> str:
     run_url = os.environ.get("RUN_URL", "")
+    if schema_admits_infra():
+        take_up = (f"To take it up, add the {STUB} stub calling "
+                   f"{CALLEE}@stable and an `infra` declaration on every "
+                   "release surface that names a script.")
+    else:
+        take_up = ("It cannot take the rule up yet: the release train's "
+                   "schema check refuses an `infra` field on a surface, and "
+                   "the train refuses to run on a file it calls malformed, "
+                   f"so do not add one until {SCHEMA_CARD} has merged.")
     lines = [
         f"{repo} runs a release train but does not read the one "
         f"infrastructure stop rule: {finding.state} — {finding.detail}.",
         "",
-        f"To take it up, add the {STUB} stub calling {CALLEE}@stable and an "
-        "`infra` declaration on every release surface that names a script. "
-        f"To leave it off on purpose, name it with its reason in "
+        f"{take_up} To leave it off on purpose, name it with its reason in "
         f"bureau-pipeline's {DATA_NAME}.",
     ]
     if run_url:
@@ -329,6 +376,7 @@ def run(*, owner: str, roster: dict, not_yet: dict, api, token: str,
         print(line, flush=True)
         out.append(line)
 
+    throttled = False
     for slug, repo in sorted(roster.items()):
         if repo.split("/")[0] != owner:
             continue
@@ -339,7 +387,10 @@ def run(*, owner: str, roster: dict, not_yet: dict, api, token: str,
             say(Finding(slug, CANNOT_READ,
                         f"{DATA_NAME} is unreadable: {data_error}").line())
             continue
-        finding = read_repo(api, slug, repo, not_yet)
+        if throttled:
+            say(Finding(slug, CANNOT_READ, NOT_ASKED).line())
+            continue
+        finding, throttled = read_repo(api, slug, repo, not_yet)
         if finding is None:
             continue
         say(finding.line())
