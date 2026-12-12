@@ -554,6 +554,59 @@ class TestStop:
             "without a yes")
 
 
+class TestAPlanWithNothingToAsk:
+    """An empty plan is nothing to do, not a failure; a change set the stop
+    rule cannot read is a failure that says which one, never a Python error."""
+
+    def test_an_empty_plan_applies_nothing_asks_nothing_and_exits_zero(
+            self, caller, desk, records, questions, runs):
+        caller.plans()
+        card = desk.deferral()
+        before = caller.tags()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert questions.asked == [] and questions.closed == []
+        assert records.calls == [] and desk.on(card) == []
+        assert caller.tags() == before
+        assert decisions(lines)[-1] == (
+            f"infra-deploy: [{SURFACE}] nothing to apply — the plan holds no change set "
+            f"at {caller.c2[:7]}")
+        assert not any("ValueError" in line for line in lines)
+
+    def test_an_unparseable_change_set_is_red_and_names_it_without_asking(
+            self, caller, desk, records, questions, runs):
+        caller.plans()
+        (caller.fixtures / "cs0.json").write_text("{not json", encoding="utf-8")
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert questions.asked == []
+        on = desk.on(card)
+        assert len(on) == 1
+        body = on[0]
+        what = next(line for line in body.splitlines() if line.startswith("What failed:"))
+        assert "infra-change: stop —" in what and "unparseable file" in what
+        assert "ValueError" not in body and "Stop(" not in body
+        assert "Nothing was applied" in body
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at read — try 1 of 2"
+
+    def test_a_delete_beside_a_change_set_not_ready_is_red_and_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        pending = dict(change_set(ADD, stack="DataStack", cs_id="arn:cs/data"),
+                       Status="CREATE_PENDING")
+        caller.plans(change_set(REMOVE), pending)
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert questions.asked == []
+        body = desk.on(card)[0]
+        assert "change set not ready" in body and "DataStack" in body
+        assert "ValueError" not in body
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at read — try 1 of 2"
+
+
 class TestAYesIsSpentOnce:
     """On a fake board: the yes released `<tag>`, and the same deletes after
     it are a new question with nothing applied."""
@@ -1004,6 +1057,11 @@ class TestTheStandard:
         assert re.search(r"nested change set[^.]*(?:not write|missing)[^.]*stops the deploy",
                          text), "the missing-nested sentence"
 
+    def test_it_says_what_the_plan_writes_when_there_is_nothing_to_change(self):
+        text = " ".join(STANDARD.read_text(encoding="utf-8").split())
+        assert re.search(r"nothing to change[^.]*writes no file", text), "the empty-plan sentence"
+        assert "infra-deploy: [<surface>] nothing to apply" in text
+
 
 # --------------------------------------------------------------------------- #
 # the acts, the log line and the lane contract                                 #
@@ -1048,6 +1106,8 @@ class TestTheActs:
         assert rows[0]["printed_by"] == "scripts/infra_deploy.py"
         assert rows[0]["constant"] == "TAG"
         assert infra_deploy.TAG == "infra-deploy:"
+        assert ("`infra-deploy: [<surface>] nothing to apply — the plan holds no change set "
+                "at <short sha>`") in rows[0]["when"]
 
 
 class TestTheLaneContract:
@@ -1068,12 +1128,26 @@ class TestTheLaneContract:
                    if r["kind"] == "infra-delete-question"]
         assert [r["callers"] for r in records] == [["infra_deploy.py#ask_on_stop"]]
 
-    def test_the_done_entrance_names_the_one_class(self):
+    def test_the_done_entrance_names_both_classes(self):
+        """The driver closes the deferral card (`release_deferral.close_deferral`)
+        and the question card (`infra_question.close_released`) into Done."""
+        source = (ROOT / "scripts" / "infra_deploy.py").read_text(encoding="utf-8")
+        assert "release_deferral.close_deferral(" in source
+        assert "infra_question.close_released(" in source
         done = self._lane("Done")
         for text in (done["entrance"]["text"], done["writers"]["text"]):
-            assert "`infra-deploy.yml`" in text
-            assert "Released as <tag>" in text
-            assert "kind (h)" in text
+            ours = text[text.index("`infra-deploy.yml`"):]
+            assert "Released as <tag>" in ours
+            assert "kind (h)" in ours
+            assert "deferred release" in ours
+            assert "DRE-5234" in ours
+        writers = done["writers"]["text"]
+        ours = writers[writers.index("And `infra-deploy.yml`"):]
+        assert ours.startswith("And `infra-deploy.yml`, for two classes only:")
+        assert "release_deferral.close_deferral" in ours
+        assert "infra_question.close_released" in ours
+        what = lane_contract.load()["writers"]["infra-deploy.yml"]["what"]
+        assert "deferred release" in what and "Released as <tag>" in what
 
     def test_the_rendered_contract_carries_it(self):
         rendered = (ROOT / "docs" / "lane-contract.md").read_text(encoding="utf-8")
