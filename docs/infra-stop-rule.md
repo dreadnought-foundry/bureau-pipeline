@@ -38,7 +38,9 @@ So every inner stack's own list of changes is read by the same rule:
 - **An inner stack whose list of changes was not read stops the deploy too**,
   with the reason `nested change set not read`. The deploy tooling owes every
   inner stack's list; when it does not hand one over, the deploy stops rather
-  than goes ahead.
+  than goes ahead. A list handed over empty, or one the cloud has not finished
+  working out, has not been read, so it counts as not handed over. So does an
+  inner list that names a different parent list than the one pointing at it.
 
 ## It fails closed
 
@@ -50,13 +52,15 @@ seen what is inside it:
 - a list the cloud has not finished working out — it answers before it is
   done, with no changes in it yet — so a list whose `Status` is not
   `CREATE_COMPLETE`, or whose `ExecutionStatus` is not `AVAILABLE`, or that
-  carries neither, stops as `change set not ready`;
-- lists that between them hold no change at all (`no changes read`) — the
-  cloud never makes a finished list with nothing in it, so an empty one is a
-  read problem, not a safe no-op;
+  carries neither, stops as `change set not ready`, and nothing in it is
+  counted;
+- any one list that holds no change at all (`no changes read`), even beside
+  lists that do — the cloud never makes a finished list with nothing in it,
+  so an empty one is a read problem, not a safe no-op;
 - a list with pages left unread (`NextToken`);
 - two different lists under the same ChangeSetId — the same list handed in
-  twice is read once, but two different ones cannot both be that list;
+  twice is read once (one with no ChangeSetId is matched by its contents),
+  but two different ones cannot both be that list;
 - a kind of change it does not know, or a replacement answer it does not
   know;
 - an inner stack's list that is missing, including a change that points back

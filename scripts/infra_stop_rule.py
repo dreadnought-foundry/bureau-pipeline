@@ -31,19 +31,23 @@ Nested stacks: a delete inside one shows in the parent's change set only as a
 classified by the same rule, and every such `Modify` must be matched to the
 OTHER given change set whose top-level `ChangeSetId` equals the change's own
 `ChangeSetId` — a change set cannot stand in for the nested one it points at.
-Unmatched, or naming none, it stops with the `why`
-`nested change set not read`.
+That nested change set counts only once it has been read: ready, holding at
+least one change, and, when it carries a `ParentChangeSetId`, naming this
+parent's `ChangeSetId` there. Unmatched, or naming none, it stops with the
+`why` `nested change set not read`.
 
 The same change set given twice (one top-level `ChangeSetId`, the same
-contents) is read once. Two different change sets under one `ChangeSetId`
+contents; with no `ChangeSetId`, the same contents) is read once. Two different change sets under one `ChangeSetId`
 stop: dropping either could hide what it holds.
 
 It fails closed. No change sets, a file it cannot parse, a change it cannot
 read, a change set CloudFormation has not finished computing (`Status` not
-`CREATE_COMPLETE`, or `ExecutionStatus` not `AVAILABLE`, or either absent), a
-change set with pages left (`NextToken`), change sets that between them hold
-no change at all (`no changes read` — CloudFormation never makes an available
-change set with none), two different change sets under one `ChangeSetId`, an
+`CREATE_COMPLETE`, or `ExecutionStatus` not `AVAILABLE`, or either absent —
+its `Changes` are then left unread), a change set with pages left
+(`NextToken`), any one change set that holds no change at all (`no changes
+read` — CloudFormation never makes an available change set with none, so the
+stop is per change set, not only when every one given is empty), two
+different change sets under one `ChangeSetId`, an
 `Action` it does not know and a `Modify` whose `Replacement` it does not know
 are each a stop with the reason named, and such a stop is `fail_closed`.
 
@@ -269,15 +273,23 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
             continue
         readable.append(cs)
     readable = _distinct(readable, stops)
-    given_ids = {_id(cs) for cs in readable} - {None}
+    # Every change set that was actually read, by id, with the parent it names.
+    read_parents = {_id(cs): _text(cs, "ParentChangeSetId") for cs in readable
+                    if _ready(cs) and cs["Changes"] and _id(cs) is not None}
     for cs in readable:
         stack = cs["StackName"]
-        status, execution = cs.get("Status"), cs.get("ExecutionStatus")
-        if status != READY_STATUS or execution != READY_EXECUTION:
-            stops.append(_closed(stack, f"change set not ready: Status {status!r}, "
-                                        f"ExecutionStatus {execution!r}"))
+        if not _ready(cs):
+            stops.append(_closed(stack, f"change set not ready: Status {cs.get('Status')!r}, "
+                                        f"ExecutionStatus {cs.get('ExecutionStatus')!r}"))
+            continue
         if cs.get("NextToken"):
             stops.append(_closed(stack, "change set truncated: NextToken left, pages not read"))
+        if not cs["Changes"]:
+            stops.append(_closed(stack, NO_CHANGES))
+            continue
+        own = _id(cs)
+        nested_ids = {cs_id for cs_id, parent in read_parents.items()
+                      if cs_id != own and (parent is None or parent == own)}
         for position, item in enumerate(cs["Changes"]):
             rc = item.get("ResourceChange") if isinstance(item, dict) else None
             if not isinstance(rc, dict):
@@ -288,10 +300,13 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
                                   _text(rc, "ResourceType") or "",
                                   _text(rc, "Action") or "",
                                   _text(rc, "Replacement") or ""))
-            stops.extend(_judge(stack, rc, rule, given_ids - {_id(cs)}))
-    if not changes and not stops:
-        stops.append(_closed(readable[0]["StackName"], NO_CHANGES))
+            stops.extend(_judge(stack, rc, rule, nested_ids))
     return Verdict(not stops, changes, stops)
+
+
+def _ready(cs: dict) -> bool:
+    """CloudFormation has finished computing this change set's `Changes`."""
+    return cs.get("Status") == READY_STATUS and cs.get("ExecutionStatus") == READY_EXECUTION
 
 
 def _id(cs: dict) -> str | None:
@@ -300,17 +315,20 @@ def _id(cs: dict) -> str | None:
 
 
 def _distinct(readable: list[dict], stops: list[Stop]) -> list[dict]:
-    """Each change set once; two different ones under one id are a stop."""
-    seen: dict[str, dict] = {}
+    """Each change set once; two different ones under one id are a stop.
+
+    A change set with no `ChangeSetId` is keyed by its own contents instead.
+    """
+    seen: dict[tuple[str, str], dict] = {}
     out: list[dict] = []
     for cs in readable:
         cs_id = _id(cs)
-        if cs_id is None:
+        key = (("id", cs_id) if cs_id is not None
+               else ("contents", json.dumps(cs, sort_keys=True, default=str)))
+        if key not in seen:
+            seen[key] = cs
             out.append(cs)
-        elif cs_id not in seen:
-            seen[cs_id] = cs
-            out.append(cs)
-        elif seen[cs_id] != cs:
+        elif seen[key] != cs:
             stops.append(_closed(cs["StackName"], "two different change sets carry the "
                                                   f"same ChangeSetId {cs_id!r}"))
     return out
