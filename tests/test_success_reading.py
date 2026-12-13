@@ -576,7 +576,10 @@ def test_day_1_is_the_oldest_live_day_ending_yesterday_never_one_before_the_firs
 
 
 @SEASONS
-def test_a_no_go_pass_costs_three_listings_and_one_log_however_long_it_waits(world, first):
+def test_a_no_go_pass_costs_three_listings_and_one_log_however_long_it_waits(
+        world, first, capsys, monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     actions, board = world(first, kind="shadow")
     rc = None
     for since in range(1, 21):
@@ -588,8 +591,24 @@ def test_a_no_go_pass_costs_three_listings_and_one_log_however_long_it_waits(wor
     assert len(actions.listings("delegated-acts.yml")) == 1
     assert actions.listed_days() == [first + timedelta(days=20)]
     assert len(actions.log_reads()) == 1
+    # The give-up rule's listing, 30 days before yesterday, lists none.
+    give_up = actions.listings("success-reading.yml")[-1]
+    assert give_up[give_up.index("--created") + 1] == f"<{stamp(midnight(first - timedelta(days=10)))}"
+    assert capsys.readouterr().out.splitlines()[-1].startswith("success-reading: waiting — ")
     assert board.posted == []
+    assert not out.exists()
     assert rc == 0
+
+
+def test_a_day_at_the_listing_limit_is_never_day_1(world, capsys):
+    actions, board = world(WINTER)
+    yesterday = WINTER + timedelta(days=5)
+    actions.days[yesterday] = scheduled(yesterday, 200)
+    pass_on(yesterday + timedelta(days=1))
+    assert board.posted == []
+    assert actions.listed_days() == [yesterday]
+    assert ("success-reading: waiting — " f"{yesterday} PT reads not read — 200 runs listed, "
+            "the limit; the day may hold more") in capsys.readouterr().out
 
 
 def test_a_waiting_pass_prints_why_posts_nothing_and_writes_no_output(world, capsys,
