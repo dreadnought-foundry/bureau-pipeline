@@ -1115,6 +1115,17 @@ class TestTheActs:
     def test_the_registry_has_no_problem(self):
         assert pipeline_act.problems() == []
 
+    def test_the_failure_row_names_the_operator_now_after_any_refusal_at_the_tag(self):
+        """A refusal at the tag leaves a live change unrecorded, and no later
+        try records it, so the row names the operator now for every one."""
+        row = pipeline_act.record("infra-deploy-failure")
+        for field in ("means", "cadence_why"):
+            text = row[field]
+            assert "the release tag failed the train's tag check" in text, field
+            assert "`tag-not-pushed`" in text, field
+            assert "`tag-origin-unread`" in text, field
+        assert "nobody on try 1" in row["means"]
+
     def test_the_log_line_is_declared(self):
         doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
         rows = [r for r in doc["log_lines"] if r["tag"] == "infra-deploy:"]
@@ -1348,8 +1359,8 @@ class TestTheTagOnOrigin:
     def test_an_unreadable_origin_and_a_missing_tag_render_differently(
             self, caller, desk, records, questions, runs, monkeypatch, tmp_path):
         """The comment for an origin that could not be read says the tag's
-        whereabouts are not known and names the operator now; the one for a
-        tag origin lacks says it is not there and that nobody acts yet."""
+        whereabouts are not known; the one for a tag origin lacks says it is
+        not there. Both name the operator now, each with its own words."""
         monkeypatch.setattr(infra_deploy, "ORIGIN_READ_PAUSES", (0.0, 0.0))
         _bare_origin(caller, tmp_path)
         caller.plans(change_set(ADD))
@@ -1373,7 +1384,11 @@ class TestTheTagOnOrigin:
 
         assert _field(missing, "Production") == infra_deploy._APPLIED_UNTAGGED
         assert "is not on origin" in _field(missing, "What failed")
-        assert _field(missing, "Who acts next").startswith("nobody yet")
+        who_missing = _field(missing, "Who acts next")
+        assert who_missing.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who_missing
+        assert "nobody" not in who_missing
+        assert "whether the tag reached origin" not in who_missing
 
         assert _field(unread, "Production") == infra_deploy._TAG_NOT_KNOWN
         assert "not known" in _field(unread, "Production")
@@ -1383,9 +1398,61 @@ class TestTheTagOnOrigin:
         who = _field(unread, "Who acts next")
         assert who.startswith("the operator, now: read the linked run")
         assert "no run records this release by itself" in who
+        assert "whether the tag reached origin" in who
+        assert who != who_missing
         assert decisions(lines)[-1].startswith(f"infra-deploy: [{SURFACE}] failed at tag")
         assert records.calls == []
         assert questions.closed == []
+
+    @pytest.mark.parametrize("earlier", [[], [_bad(1, "2026-12-13T10:00:00Z")]])
+    @pytest.mark.parametrize("refusal", ["no-tag", "tag-not-pushed"])
+    def test_a_live_change_whose_tag_failed_names_the_operator_now_on_every_try(
+            self, caller, desk, records, questions, runs, monkeypatch, tmp_path,
+            refusal, earlier):
+        """Every refusal at the tag comes after the apply succeeded: the
+        change is live and a later try finds nothing to apply, so the comment
+        names the operator now — never "nobody yet", never "nobody at this
+        commit"."""
+        runs.extend(earlier)
+        _bare_origin(caller, tmp_path)
+        if refusal == "no-tag":
+            monkeypatch.setenv("NO_TAG", "1")
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        body = desk.on(card)[0]
+        assert f"· try {len(earlier) + 1} of 2" in body.splitlines()[0]
+        assert _field(body, "Production") == infra_deploy._APPLIED_UNTAGGED
+        who = _field(body, "Who acts next")
+        assert who.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who
+        assert "nobody" not in who
+        assert "by hand" not in body.lower() and "redeploy" not in body.lower()
+        assert pipeline_act.read_trailer(body)["next"] == "operator"
+        assert records.calls == []
+
+    def test_the_next_try_on_a_live_untagged_release_ends_green_and_records_nothing(
+            self, caller, desk, records, questions, runs, tmp_path):
+        """Why the operator is named: the next try's plan holds no change
+        set, so it ends green on `nothing to apply` — no tag, no records, no
+        comment, the deferral card still open."""
+        _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        assert deploy(caller, lines=[]) != 0
+        assert len(desk.on(card)) == 1
+        _git(caller.root, "tag", "-d", "console-v1.1.0")  # a fresh checkout has no local tag
+        caller.plans()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0, lines
+        assert decisions(lines)[-1] == (f"infra-deploy: [{SURFACE}] nothing to apply — the "
+                                        f"plan holds no change set at {caller.c2[:7]}")
+        assert len(desk.on(card)) == 1
+        assert records.calls == []
+        assert questions.closed == []
+        assert (card, "Done") not in desk.moves
+        assert caller.tags() == [FIRST_TAG]
 
     def test_the_premortem_answers_q3_and_q5_for_the_read_on_origin(self):
         doc = " ".join((infra_deploy.__doc__ or "").split())
@@ -1397,6 +1464,7 @@ class TestTheTagOnOrigin:
         assert "`tag-origin-unread`" in q3
         assert "nothing to apply" in q5
         assert "No run recovers that release's record by itself" in q5
+        assert "every refusal at the tag names the operator, now" in q5
         assert "`whats_new_release.py publish`" in q5
 
     def test_the_three_older_refusals_come_first(self, caller, tmp_path):
@@ -1631,6 +1699,18 @@ class TestTheStandardOwesMore:
         assert re.search(r"executes that one change set first, runs the migrations, and "
                          r"executes the rest", two), two
         assert "A failure in it is `change-set <stack>`" in two
+
+    def test_section_2_names_the_operator_now_for_every_refusal_at_the_tag(self):
+        two = _section(2)
+        assert "asked `ORIGIN_READS` times" in two
+        assert "asked three times" not in two
+        sentence = two[two.index("Every refusal at the tag"):]
+        sentence = sentence[:sentence.index("by itself.") + len("by itself.")]
+        for code in ("`no-tag`", "`tag-not-annotated`", "`tag-elsewhere`",
+                     "`tag-not-pushed`", "`tag-origin-unread`"):
+            assert code in sentence, code
+        assert "names the operator now, on every try" in sentence
+        assert "a later try finds nothing to apply" in sentence
 
     def test_section_2_says_the_tag_s_version_and_its_push(self):
         two = _section(2)
