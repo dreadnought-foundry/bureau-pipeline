@@ -23,7 +23,12 @@ titled `<repo>: <surface> release deferred — …`, is never kept. Each kept ca
 is read by `infra_question.parse(node, viewer=linear_ops.viewer_id())` off the
 comments the board read already carries, so there is no read per card; the
 viewer, who the pipeline's own key is, is read once and only when a card was
-kept. There is no title-prefix read here.
+kept. There is no title-prefix read here. The board read carries each card's
+newest 50 comments, so a card whose window is not its whole thread
+(`linear_ops.window_is_partial`) is not parsed and nothing is decided on it:
+his answer, or the receipt it asks after, may lie beyond the window. It is
+named in a warning and counted `unread`, never `waiting`, and the other cards
+are still decided.
 
 WHAT IT DOES WITH EACH QUESTION, IN THIS ORDER.
 
@@ -54,8 +59,9 @@ answer itself before it applies (`infra_question.find`).
 
 ONE LINE PER PASS. `infra-approval: no infra surface — nothing read`, or
 `infra-approval: <n> question(s) — <k> dispatched, <h> held, <s> superseded,
-<w> waiting`, or `infra-approval: read failed — <why>`. A write that fails is
-one `infra-approval: warning — …` line. Nothing here fails the sweep.
+<w> waiting, <u> unread`, or `infra-approval: read failed — <why>`. A write
+that fails, or a card left unread, is one `infra-approval: warning — …` line.
+Nothing here fails the sweep.
 
 VENDOR PREMORTEM (standards/vendor-boundaries.md). Q1: the dispatch goes out
 on the workflow token the sweep already dispatches with (`GH_TOKEN` is set to
@@ -180,11 +186,13 @@ def _held_detail(question) -> str:
 
 class _Tally:
     def __init__(self):
-        self.questions = self.dispatched = self.held = self.superseded = self.waiting = 0
+        self.questions = self.dispatched = self.held = self.superseded = 0
+        self.waiting = self.unread = 0
 
     def line(self) -> str:
         return (f"{TAG} {self.questions} question(s) — {self.dispatched} dispatched, "
-                f"{self.held} held, {self.superseded} superseded, {self.waiting} waiting")
+                f"{self.held} held, {self.superseded} superseded, {self.waiting} waiting, "
+                f"{self.unread} unread")
 
 
 def run(*, repo: str, slug: str, data_path, branch: str | Callable[[], str],
@@ -212,12 +220,22 @@ def run(*, repo: str, slug: str, data_path, branch: str | Callable[[], str],
             raise linear_ops.LinearError(
                 "the pipeline's own Linear id could not be read, so its receipts "
                 "and the console's answers cannot be told apart")
-        read = [(node, infra_question.parse(node, viewer=viewer)) for node in nodes]
+        # A card whose newest-50 window is not its whole thread is never
+        # parsed: his answer, or the receipt it asks after, may lie beyond it.
+        partial, whole = [], []
+        for node in nodes:
+            (partial if linear_ops.window_is_partial(node.get("comments")) else whole).append(node)
+        read = [(node, infra_question.parse(node, viewer=viewer)) for node in whole]
     except Exception as error:  # noqa: BLE001 — a notice never fails the sweep
         out(f"{TAG} read failed — {_why(error)}")
         return 0
 
     tally = _Tally()
+    for node in partial:
+        tally.questions += 1
+        tally.unread += 1
+        warn(f"{node.get('identifier')}: its whole thread could not be read, so it "
+             "was not decided")
     for node, question in read:
         if question is None:
             continue
