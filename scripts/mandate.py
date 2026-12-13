@@ -35,9 +35,13 @@ no `body` and no `user`. The limits are checked as they always were
 A record is **live** only when its `status` is `signed`, it names this
 initiative, it is well formed, and `ends` is `standing` or not yet past. The
 console's owner rule is the signature, so no author is checked here:
-`live`'s `ceo_ids` is accepted and ignored. Of several live records the newest
-wins. With none live, the reason is the newest record's, and `no mandate in
-the console` when there is none.
+`live`'s `ceo_ids` is accepted and ignored. Records are read newest first: the
+first live one wins, and a well-formed `revoked` record naming this
+initiative ends the read — `revoked by <by> on <date PT>` — so no older
+signed record outlives a revoke, whether the console serves one record per
+initiative or a history. A record naming another initiative is skipped. With
+none live, the reason is the newest record's, and `no mandate in the console`
+when there is none.
 
 ## The one read
 
@@ -91,6 +95,9 @@ MAX_CARDS_PER_EPIC = 12
 NO_COMMENT = "no mandate in the console"
 DRAFT = "draft, not signed"
 ANOTHER = "names another initiative"
+#: Opens the reason a well-formed `revoked` record naming this initiative
+#: gives — the one reason that ends `live`'s walk.
+_REVOKED_BY = "revoked by "
 #: No longer a reason `live` gives (DRE-10263: the console's owner rule is the
 #: signature); kept while a caller still names it.
 NOT_CEO = "not posted by the CEO"
@@ -229,7 +236,7 @@ def _judge(name: str, rec, day: date) -> Mandate | NoMandate:
     if obj["initiative"] != name:
         return NoMandate(ANOTHER)
     if obj["status"] == REVOKED:
-        return NoMandate(f"revoked by {rec.get('by') or 'nobody named'} on "
+        return NoMandate(f"{_REVOKED_BY}{rec.get('by') or 'nobody named'} on "
                          f"{pt_day(_when(rec)).isoformat()}")
     if obj["status"] != SIGNED:
         return NoMandate(DRAFT)
@@ -261,6 +268,8 @@ def live(initiative, records, *, on, ceo_ids=None) -> Mandate | NoMandate:
         verdict = _judge(name, rec, day)
         if isinstance(verdict, Mandate):
             return verdict
+        if verdict.reason.startswith(_REVOKED_BY):
+            return verdict  # the CEO's stop: no older record outlives it
         if newest_reason is None:
             newest_reason = verdict
     return newest_reason or NoMandate(NO_COMMENT)

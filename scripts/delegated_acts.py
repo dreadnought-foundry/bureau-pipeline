@@ -18,9 +18,8 @@ card, posts no comment and changes no workflow.
   reads the cards' initiatives through `epic_initiative.read` (any issue, not
   only an epic), those initiatives' mandate records — the console's own,
   through the read door — in one `mandate.read`, and judges them with
-  `mandate.live` on `on`, handing it the CEO's Linear user ids from
-  `green_light_reply.ceo_user_ids()`, which `mandate.live` accepts and
-  ignores now that the console's owner rule is the signature (DRE-10263). It
+  `mandate.live` on `on`. It reads no CEO ids: the console's owner rule is
+  the signature (DRE-10263). It
   makes no Linear read of its own and keeps no list of anybody's ids. A live mandate
   whose `repos` does not hold the card's `repo:` label reads
   `NoMandate("repo <slug> is not in the mandate")`; a card under no
@@ -86,7 +85,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import console_escalation  # noqa: E402 — the mark's one-line reader
 import epic_initiative  # noqa: E402 — a card's initiative (DRE-9947)
-import green_light_reply  # noqa: E402 — the CEO's ids, declared once
 import groomer  # noqa: E402 — the drain's matcher, decider gate and reason rule
 import mandate  # noqa: E402 — the console's mandate records (DRE-9947, DRE-10263)
 import plan_artifact  # noqa: E402 — the one fence reader
@@ -254,8 +252,8 @@ def mandates_for(cards, *, on) -> dict:
     `repo:` label is what a mandate's `repos` must hold). `on` is the day, or
     a moment read as its day in PT, the mandate is judged on. One
     `epic_initiative.read` for every card, one `mandate.read` for every
-    initiative they sit under — none when they sit under none — and the CEO's
-    ids from `green_light_reply.ceo_user_ids()`, read once."""
+    initiative they sit under — none when they sit under none. No CEO ids are
+    read: the console's owner rule is the signature (DRE-10263)."""
     records = [c for c in cards or () if isinstance(c, dict) and c.get("identifier")]
     if not records:
         return {}
@@ -264,7 +262,6 @@ def mandates_for(cards, *, on) -> dict:
     ids = list(dict.fromkeys(
         i.id for i in initiatives.values() if isinstance(i, epic_initiative.Initiative)))
     groups = mandate.read(ids) if ids else {}
-    ceo = green_light_reply.ceo_user_ids() if ids else frozenset()
     out: dict = {}
     for card in records:
         identifier = card["identifier"]
@@ -274,7 +271,7 @@ def mandates_for(cards, *, on) -> dict:
         if not isinstance(initiative, epic_initiative.Initiative):
             out[identifier] = mandate.NoMandate(initiative.reason)
             continue
-        found = mandate.live(initiative, groups.get(initiative.id) or [], ceo_ids=ceo, on=on)
+        found = mandate.live(initiative, groups.get(initiative.id) or [], on=on)
         out[identifier] = with_repo(card, found)
     return out
 

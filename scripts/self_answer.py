@@ -598,8 +598,7 @@ def fingerprint(cfg: dict, drafts: dict, groups: dict) -> str:
         "self_answer": cfg["self_answer"],
         "drafts": {name: dataclasses.asdict(m) for name, m in sorted(drafts.items())},
         "mandate_comments": sorted([str(r.get("id") or ""), str(r.get("createdAt") or "")]
-                                   for records in (groups or {}).values()
-                                   for r in records or () if isinstance(r, dict)),
+                                   for r in auto_start_replay.mandate_comments(groups)),
     }
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

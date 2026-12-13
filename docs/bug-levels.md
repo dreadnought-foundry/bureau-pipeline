@@ -185,7 +185,7 @@ every project has a standing Bugs and defects initiative whose mandate does not
 expire. That accepted decision is the mandate. It is recorded once, in
 `config/bug-initiative.json` — one epic in motion, twelve cards an epic, no
 kept acts, `ends` `standing` — and read by `scripts/bug_initiative.py`. No
-Linear initiative is made and no signed `mandate` comment is asked of him,
+Linear initiative is made and no signed mandate record is asked of him,
 because one per project would re-ask a decision he has already made. A file
 missing a key, with a dated `ends`, with `cards_per_epic` outside 1 to 12,
 with `epics` not a positive whole number, or naming a kept act outside
