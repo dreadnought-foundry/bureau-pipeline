@@ -1699,6 +1699,42 @@
       }
     },
     {
+      "name": "infra-deploy-dispatch",
+      "tag": "infra-deploy-dispatched",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "The CEO answered `deploy` on a delete question card (Green Light kind (h), DRE-10165) and no `🚀 infra-deploy-dispatched:` receipt by the pipeline's own key is newer than that answer, so the reconcile sweep's infra approval step started the caller's `infra-deploy.yml` on the default branch with the question's surface and its current commit — the newest commit that stopped on these deletes in this release — and posted one comment opening `🚀 infra-deploy-dispatched: fingerprint=<fingerprint> · at <short sha>` on the question card, saying in plain words that the deploy has started, linking the run, and that the card closes by itself once the release is out. The card stays in its lane.",
+      "state": "dispatched",
+      "next_actor": "infra-deploy.yml",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: the deploy run reports back on the question card itself — scripts/infra_deploy.py closes it Done under `Released as <tag>` when it releases, or posts its `❌ infra-deploy-failed:` comment when it fails — and a run that did not release is the release train's to start again on its next lap (DRE-10151), so no silence after this comment is a number this act declares.",
+      "why": "DRE-10155, epic DRE-10145. The question card carries no buttons, because every console outcome moves a card out of the two lanes this step reads, so the CEO answers in words and his words move nothing; this step is what turns his typed yes into a started deploy, with no one else acting. RECOVERY: the pipeline moves the held release on by itself. The tag is a live key: a receipt newer than the answer means the yes was already started, so a second pass or a re-run starts nothing, and a second `deploy` newer than the receipt starts one more. The step never retries a run: every retry at a commit is the train's, through `infra_deploy.run_state` (DRE-10150). Nothing is discharged. The console learned the act first (DRE-10169).",
+      "emits": {
+        "file": "scripts/infra_approval.py",
+        "anchor": "DISPATCHED_OPENER = \"🚀 infra-deploy-dispatched:\""
+      }
+    },
+    {
+      "name": "infra-delete-hold",
+      "tag": "infra-delete-held",
+      "adopted": true,
+      "kind": "hold",
+      "means": "A delete question card (Green Light kind (h), DRE-10165) was answered `hold` by the CEO, or carries no answer and sits in Queued, where the relay's lane guard returned it after he closed it, so the reconcile sweep's infra approval step moved it to Canceled from the lane it was read in and posted one comment opening `⏸️ infra-delete-held: <surface> at <short sha>`, saying in plain words that nothing was deleted, that the release stays held until its code changes, and that he reverses this by moving the card back to Green Light and answering `deploy`.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: only the CEO reopening the card ends this hold — moving it back to Green Light and answering `deploy` — and nothing bounds when he does, the same null every hold that ends with a person carries.",
+      "why": "DRE-10155, epic DRE-10145. A held question must leave the CEO's queue once he has decided, and the decision must be written down where he will find it. A HOLD: nothing is applied and nothing is started; the deploy reads the same `hold` on its next run at that release and applies nothing (`infra_question.find`). Written on the card it cancels, after the move, so a card that left its lane since the read is not touched. Nothing is discharged. The console learned the act first (DRE-10169).",
+      "emits": {
+        "file": "scripts/infra_approval.py",
+        "anchor": "HELD_OPENER = \"⏸️ infra-delete-held:\""
+      }
+    },
+    {
       "name": "hand-work-overdue",
       "tag": "hand-work-overdue",
       "adopted": true,

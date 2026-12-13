@@ -113,6 +113,9 @@ class Linear:
         self.calls.append(("viewer_id",))
         return self.viewer
 
+    def budget_line(self):
+        return "linear-budget: test"
+
     def repo_cards_by_title_prefix(self, *a, **kw):
         self.calls.append(("repo_cards_by_title_prefix",))
         raise AssertionError("the step never reads by title prefix")
