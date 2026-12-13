@@ -61,6 +61,21 @@
 #   per 50 cards and one mandate read, one lane-history read per 50 cards
 #   under a mandate, and one comment only when the result's fingerprint
 #   changed.
+#   Mandate cancel (DRE-10084) — `sweep` reads each standing proposal card's
+#   whole thread once (six today, about one request per hundred comments
+#   each), one fresh read per Cancel row of the newest Intake proposal that
+#   passes the proposal card's checks, one initiative and one mandate read
+#   for those rows, one thread read per row about to be canceled, and one
+#   thread read per card a tally of the last 30 days names. That last read
+#   is uncapped and grows with the cap: at `weekly_cap` 10 one initiative's
+#   tallies can name about 43 cards in 30 days, so about 45 to 50 requests
+#   an hour per live initiative. A live cancel adds a comment, a lane write
+#   and a read back; a restore adds the reopen's own reads, its write and a
+#   comment. `replay --post` reads the same threads again, one card read per
+#   Cancel row in the window and its mandates, and posts at most once per
+#   fingerprint. Roughly 20 to 60 requests an hour with no initiative at
+#   its cap, and up to about 200 with three at it — inside the shared
+#   2,500-an-hour workspace quota (`scripts/check_linear_budget.py`).
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -72,7 +87,12 @@
 # act's red step (`!cancelled()`), so one act's failure never costs another
 # its pass, and the job still ends red for the medic to read. While the acts
 # are stubs a retry writes nothing; each act's card says why its own retry is
-# safe.
+# safe. Retrying the `Mandate cancel` step is safe: a card already canceled
+# reads as no longer in Intake, a card a tally names is never canceled again
+# from the same proposal, a card in Intake carrying the act's own receipt
+# (restored since, or a lane write that was refused) is never canceled
+# again, so no second receipt is ever posted on it, a restore refuses a card
+# no longer in Canceled, and the replay posts at most once per fingerprint.
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -111,6 +131,17 @@
 #      receipt before the move: a crash between them leaves the card in Intake
 #      with its receipt, never moved by the act again, and the CEO's approval
 #      of the batch drains it as any other row.
+#      The mandate cancel posts
+#      its receipt before the lane write, so a crash between them, or a
+#      lane write a guard refuses, leaves a card in Intake carrying a
+#      receipt for a cancellation that did not happen. That receipt stays on
+#      the CEO's decided-for-you list, once: every later pass reads it on
+#      the card's thread and refuses the row, posting no second receipt, and
+#      the restore's reopen refuses a receipt with no move after it. The
+#      card stays on the CEO's own Cancel list. A crash before the tally
+#      leaves canceled cards uncounted for the week, and restorable only by
+#      `restore_card`. A refused `restore_card` exits 1, so the step shows
+#      red when it moved nothing.
 #
 # tests/test_delegated_acts_workflow.py pins this file.
 name: Delegated Acts

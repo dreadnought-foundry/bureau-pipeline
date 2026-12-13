@@ -744,25 +744,40 @@ LANDED = {"mandate-intake": "scripts/mandate_intake.py",
           "reversible-check": "scripts/reversible_check.py"}
 
 
+#: The acts whose poster has landed, and the module that posts them: the
+#: groomer's cancellation (DRE-10084) posts four.
+POSTED = {"mandate-cancel": "scripts/mandate_cancel.py",
+          "mandate-cancel-restored": "scripts/mandate_cancel.py",
+          "mandate-cancel-tally": "scripts/mandate_cancel.py",
+          "mandate-cancel-replay": "scripts/mandate_cancel.py"}
+#: The rest, still declared before their writers exist.
+UNPOSTED = tuple(n for n in NINE if n not in POSTED and n not in LANDED)
+
+
 class TestTheNineActs:
     def test_each_is_declared(self):
         assert set(NINE) <= set(pipeline_act.acts())
 
-    def test_each_is_pending_until_its_writer_lands(self):
-        # Nothing that posts a comment names any of them yet, so the emission
-        # guards have nothing to prove; the exemption closes by itself when a
-        # sibling card's poster spells the act's name.
+    def test_each_unposted_act_is_pending_until_its_writer_lands(self):
+        # An act whose poster has not landed is named by nothing that posts a
+        # comment, so the emission guards have nothing to prove; the exemption
+        # closes by itself when a sibling card's poster spells the act's name.
         pending = check_act_receipts.pending_acts()
-        assert set(NINE) - set(LANDED) <= pending
+        assert set(UNPOSTED) - set(LANDED) <= pending
         assert not set(LANDED) & pending, "a landed poster ends its act's exemption"
 
-    def test_each_declares_its_tag_not_yet_emitted(self):
-        for name in NINE:
+    def test_each_posted_act_is_no_longer_pending(self):
+        assert not set(POSTED) & check_act_receipts.pending_acts()
+
+    def test_each_unposted_act_declares_its_tag_not_yet_emitted(self):
+        for name in UNPOSTED:
             row = pipeline_act.record(name)
             assert row["adopted"] is False, name
 
-    def test_each_is_anchored_on_its_opener_in_the_shared_library(self):
+    def test_each_unposted_act_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
+            if name in POSTED:
+                continue
             emits = pipeline_act.record(name)["emits"]
             if name in LANDED:
                 # Anchored on its one posting call in the module that posts it.
@@ -778,6 +793,15 @@ class TestTheNineActs:
             assert emits["file"] == "scripts/delegated_acts.py", name
             assert opener in emits["anchor"], name
             assert MODULE.read_text(encoding="utf-8").count(emits["anchor"]) == 1, name
+
+    def test_each_posted_act_is_adopted_and_anchored_on_its_posting_call(self):
+        for name, module in POSTED.items():
+            row = pipeline_act.record(name)
+            assert row["adopted"] is True, name
+            assert row["emits"]["file"] == module, name
+            assert row["emits"]["anchor"].startswith(f'pipeline_act.receipt("{name}", '), name
+            text = (ROOT / module).read_text(encoding="utf-8")
+            assert text.count(row["emits"]["anchor"]) == 1, name
 
     def test_the_registry_and_the_receipt_guard_are_clean(self):
         assert pipeline_act.problems() == []
