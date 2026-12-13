@@ -230,6 +230,16 @@ on:
         required: false
       BUREAU_APP_PRIVATE_KEY:
         required: false
+      # Expo's access token and the EAS project ID, for a surface that
+      # publishes a phone app's over-the-air update (DRE-10342). DeltaSolv's
+      # `mobile` surface is the first caller. Optional: a stub that passes
+      # neither hands the train empty strings. The train reads neither; both
+      # reach the surface script's environment through the `Run the surface`
+      # step's env and no other step.
+      EXPO_TOKEN:
+        required: false
+      EAS_PROJECT_ID:
+        required: false
 
 jobs:
   # A RE-ARMED run's first job (DRE-3559), and skipped on every other event.
@@ -656,6 +666,10 @@ jobs:
           RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
           LINEAR_RELEASE_KEY: ${{ secrets.LINEAR_RELEASE_KEY }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          # Pass-through only (DRE-10342): script_env() hands this step's
+          # environment to the surface script, which owns the Expo calls.
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           # Through env, never interpolated into the shell line (tests.yml).
           SURFACE: ${{ matrix.surface }}
           PLAN_SHA: ${{ matrix.sha }}
