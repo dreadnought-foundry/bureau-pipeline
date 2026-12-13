@@ -122,9 +122,9 @@ DECIDE = "decide before building"
 # `CARDS_PER_REQUEST` (DRE-9313). The record kept of each card is
 # `NAMED_FIELDS`: its identifier, title, lane and one-wide children probe,
 # what the light read selected from Linear before it moved. `IN_MOTION_NODE`
-# is NOT read over a list: Linear prices it at up to 1,200 nodes, which is why
-# `epic_cap.IN_MOTION_PAGE` is four, and why the epic read below is one
-# epic at a time.
+# is NOT read over a list: Linear prices it at up to 2,200 nodes since each
+# child reads its blockers (DRE-10455), which is why `epic_cap.IN_MOTION_PAGE`
+# is two, and why the epic read below is one epic at a time.
 NAMED_PAGE = 50
 NAMED_FIELDS = ("identifier", "title", "state", "children")
 

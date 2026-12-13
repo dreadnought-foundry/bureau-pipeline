@@ -11885,8 +11885,10 @@ def _start_auto_epics() -> None:
         if decision.answer == auto_start.START:
             started = answers.count(auto_start.START)
             # A confirmed P0 or P1 bug starts with the capacity full
-            # (DRE-10068): the floor is not applied to it, so the fleet
-            # passes its cap only by bug-skip starts.
+            # (DRE-10068): the floor is not applied to it, so a start takes
+            # the fleet past its cap only as a bug-skip start. The fleet also
+            # runs past it when a set-aside epic counts again (DRE-10455),
+            # and then the floor starts nobody else.
             if before + started >= cap and decision.name != auto_start.BUG_SKIP:
                 # The floor: `decide`'s condition 3 re-derives the split after
                 # each start already, and this holds whatever a read got wrong.
