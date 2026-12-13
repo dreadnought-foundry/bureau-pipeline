@@ -333,6 +333,30 @@ def test_receipt_for_a_rule_2_queue_names_the_set_aside_epics():
     assert "DRE-9623" in body and "DRE-9766" in body
 
 
+def test_receipt_for_a_set_aside_epic_does_not_name_itself():
+    """The activate route asks after the epic is already In Progress, so a
+    just-approved epic that waits only outside it is in the fleet's own
+    `set_aside`. Its own receipt names the other set-aside epics and never
+    itself — the count already leaves the subject out the same way."""
+    own = _epic("DRE-990",
+                _child("DRE-991", blocked_by=[("DRE-777", "Hand-work")]))
+    fleet = _fleet(_counting(15) + [own, _dre_9623()])
+    assert [e["identifier"] for e, _ in fleet["set_aside"]] == ["DRE-990", "DRE-9623"]
+    body = epic_cap.receipt_for(fleet, "DRE-990", own)
+    assert "DRE-990 " not in body and "DRE-777" not in body
+    assert body == epic_cap.queued_receipt(
+        1, 1, 15, 15, set_aside=[(_dre_9623(), ["DRE-9766"])])
+
+
+def test_receipt_for_a_set_aside_epic_alone_reads_as_today():
+    own = _epic("DRE-990",
+                _child("DRE-991", blocked_by=[("DRE-777", "Hand-work")]))
+    fleet = _fleet(_counting(15) + [own])
+    body = epic_cap.receipt_for(fleet, "DRE-990", own)
+    assert body == epic_cap.queued_receipt(1, 1, 15, 15)
+    assert "Not counted" not in body
+
+
 def test_receipt_for_a_fleet_with_no_set_aside_key_reads_as_today():
     fleet = _fleet(_counting(15))
     del fleet["set_aside"]
