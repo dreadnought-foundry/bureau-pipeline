@@ -356,6 +356,12 @@
       "card": "DRE-9306"
     },
     {
+      "caller": "operator_do.sandbox_initiative",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and Linear's initiatives and their labels are not cards. It reads one initiative by its exact name and reads it back after the one initiativeUpdate it makes.",
+      "card": "DRE-10355"
+    },
+    {
       "caller": "parts_cleanup.filed",
       "class": "kept",
       "reason": "Kept on Linear by name: the console does not serve a search of card descriptions for an exact text, which DRE-9258 does not add.",

@@ -42,7 +42,9 @@ taken out — and refuses, naming the op (`op <n> <op>: <reason>`) or the plan
   and the default branch, quoted or not;
 * a `workflow` off the file's `workflows`, or dispatched on a repository its
   entry does not list or that is not `repo_map[card_repo]`;
-* a `fixture-title` that does not open `SANDBOX FIXTURE (`;
+* a `fixture-title` that does not open `SANDBOX FIXTURE (`, and a
+  `fixture-initiative` that opens neither `Demo · ` nor `Sandbox: `
+  (DRE-10355) — so an op never reaches a real initiative;
 * a path or branch with an empty, `.` or `..` part, or a `?`, `#`, `%` or
   control character — both land in a URL;
 * a script off the file's list, or one whose arguments break its one form;
@@ -105,12 +107,16 @@ DO_KINDS = ("variable", "bot-pr", "linear-admin", "script", "workflow")
 #: `operator_do.command_env` hands a `workflow` command as `GH_TOKEN`.
 CREDENTIALS = ("GH_TOKEN", "LINEAR_API_KEY", "GH_DISPATCH_TOKEN")
 FIELD_TYPES = ("repo", "variable", "project", "branch", "path", "sha", "text",
-               "number", "bool", "status", "script", "args", "workflow", "fixture-title")
+               "number", "bool", "status", "script", "args", "workflow", "fixture-title",
+               "fixture-initiative")
 #: A grant's levels, weakest first: `write` satisfies `read`.
 LEVELS = ("read", "write")
 NO_LEVEL = "none"
 #: What every sandbox fixture card's title opens with.
 FIXTURE_PREFIX = "SANDBOX FIXTURE ("
+#: What a demo or proof initiative's name opens with (DRE-10355): the only
+#: initiatives an op may reach.
+INITIATIVE_PREFIXES = ("Demo · ", "Sandbox: ")
 CLOSE_RULES = ("record-outcome", "card-done", "own-pr-merge", "none")
 #: The kind part 1 sends to the studio, never to `do`.
 STUDIO_KIND = "deploy"
@@ -347,7 +353,8 @@ class _Reader:
                         "branch": self.branch, "path": self.path, "sha": self.sha,
                         "text": self.text_, "number": self.number, "bool": self.bool_,
                         "script": self.script, "args": self.args, "workflow": self.workflow,
-                        "fixture-title": self.fixture_title}
+                        "fixture-title": self.fixture_title,
+                        "fixture-initiative": self.fixture_initiative}
 
     def repo(self, value, op) -> list:
         if not isinstance(value, str):
@@ -428,6 +435,17 @@ class _Reader:
             return [f"`{value}` is not one line"]
         if not _quoted(value, self.text):
             return [f"`{value}` is not quoted in the card's text"]
+        return []
+
+    def fixture_initiative(self, value, op) -> list:
+        """A demo or proof initiative's exact name. Unlike a fixture title it
+        need not be quoted: the prefix is the guard, and the executor finds
+        the one initiative carrying the name or changes nothing."""
+        if not isinstance(value, str) or not value.startswith(INITIATIVE_PREFIXES):
+            opens = " or ".join(f"`{prefix}`" for prefix in INITIATIVE_PREFIXES)
+            return [f"`{value}` is not a fixture-initiative — it does not open {opens}"]
+        if re.search(r"[\x00-\x1f\x7f]", value):
+            return [f"`{value}` is not one line"]
         return []
 
     def sha(self, value, op) -> list:
