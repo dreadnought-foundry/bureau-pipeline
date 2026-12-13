@@ -1720,9 +1720,10 @@ jobs:
               [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
               ;;
           esac
-          # Whether the model refused the critic's call before it read a
-          # word (DRE-10531), as one `critic-refused:` line for the log — the
-          # line the refused-call alert points a person at. A reading, never a
+          # Whether the critic's call came back empty before it read a word
+          # (DRE-10531) — an error, no model billed, nothing said; internally
+          # "refused" — as one `critic-refused:` line for the log, the line
+          # the alert points a person at. A reading, never a
           # gate: it always exits 0, and `decide` asks the same rule itself.
           python3 .bureau-pipeline/scripts/plan_critic.py refused \
             --execution-file "$EXEC_FILE" || true
@@ -1795,11 +1796,12 @@ jobs:
 
       # --- A refused call that has not cleared is told to a person ----------
       #
-      # DRE-10531. A critic call the model turned away before it read a word
+      # DRE-10531. A critic call that came back empty before it read a word
+      # (an error, no model billed, nothing said — the record names no cause)
       # is `retry-later`: recorded MODEL_REFUSED, never parked, read again
-      # after a backoff by the two steps below. A refusal that keeps coming
-      # back is the one thing a person should hear about — the fleet's sign-in
-      # or model may not be answering — so `decide` writes `refused_notice`:
+      # after a backoff by the two steps below. One that keeps coming back
+      # is the one thing a person should hear about — the fleet's sign-in or
+      # model may not be answering — so `decide` writes `refused_notice`:
       # `raise` once the card has been refused `REFUSED_NOTICE_AFTER` times in
       # a row (every later refusal raises the same key again, which refreshes
       # the alert and delivers nothing new), and `resolve` at its first call
@@ -1845,17 +1847,27 @@ jobs:
       # `agent-plan` by name, fired for the lane the card stays in, and the
       # receipt hangs off the dispatch's exit status, red when it fails.
       #
-      # The same two steps carry `retry-later` (DRE-10531): a critic call the
-      # model refused before it read a word. It is not a no-result — it counts
-      # toward neither the re-read once more nor the park — and the re-read
-      # step first sleeps `backoff_seconds`, which `decide` computes, growing
-      # per refusal in a row and capped at about 17 minutes with its jitter.
-      # Q3: the sleep holds this job's runner for the whole wait, accepted
-      # because Actions has no delayed dispatch and the sweep's cron would
-      # stretch the short waits to 15 minutes; a refused card holds at most
-      # one sleeping job at a time. Q5: a run lost during the wait is
-      # restarted by the sweep's plan-restart pass, which keeps a one-off
-      # whose newest round is MODEL_REFUSED.
+      # The same two steps carry `retry-later` (DRE-10531): a critic call
+      # that came back empty before it read a word. It is not a no-result —
+      # it counts toward neither the re-read once more nor the park — and the
+      # re-read step first sleeps `backoff_seconds`, which `decide` computes,
+      # growing per such call in a row and capped at about 17 minutes with
+      # its jitter. Q3: the sleep holds this job's runner for the whole wait,
+      # accepted because Actions has no delayed dispatch and the sweep's cron
+      # would stretch the first three waits (2, 4, 8 minutes) to 15; from the
+      # fourth on the wait IS the sweep's cadence and the held runner buys no
+      # latency, but the sweep restarts only a run that died, once, and starts
+      # none for a card whose run ended green, so it cannot carry the loop.
+      # A card in that loop holds at most one sleeping job at a time — about
+      # one runner-hour an hour at the cap — and posts two comments a round.
+      # Q5: the loop has no count ceiling, deliberately, because a ceiling
+      # would have to park the card and parking is the defect this card
+      # removes. It ends at the first call that does not come back empty, or
+      # when the card leaves Planning: the re-read is fired for Planning and
+      # the planner's duplicate guard skips a run whose card has left it. The
+      # alert above, after the eighth in a row, is what asks a person to act.
+      # A run lost during the wait is restarted by the sweep's plan-restart
+      # pass, which keeps a one-off whose newest round is MODEL_REFUSED.
       - name: Re-mint bot token — one-off no-result re-read
         id: app_oorerun
         if: steps.oneoff.outputs.action == 'rerun' || steps.oneoff.outputs.action == 'retry-later'
@@ -1886,7 +1898,7 @@ jobs:
           if [ "${{ steps.oneoff.outputs.action }}" = "retry-later" ]; then
             WAIT="${{ steps.oneoff.outputs.backoff_seconds }}"
             if [[ "$WAIT" =~ ^[0-9]+$ ]]; then
-              echo "one-off critic: the model turned the critic's call away — waiting ${WAIT}s before the next read"
+              echo "one-off critic: the critic's call came back empty — waiting ${WAIT}s before the next read"
               sleep "$WAIT"
             else
               echo "::warning::no readable backoff (${WAIT}) — asking for the next read now"

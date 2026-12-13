@@ -78,7 +78,8 @@ NONE = "none"
 # The vendor's momentary answers. A status is a code, read by name off the
 # result record — `529` found loose in a body is somebody quoting a number.
 _STATUS_FIELD = "api_error_status"
-_TRANSIENT_STATUSES = ("529", "500", "502", "503", "504")
+#: Public: `execution_result.refusal_reading` reads it as a busy status.
+TRANSIENT_STATUSES = ("529", "500", "502", "503", "504")
 _OVERLOADED = "overloaded_error"
 
 # The sign-in's refusal (DRE-9347): a 401 or 403, by the status field or the
@@ -146,7 +147,7 @@ def _vendor_transient(record: dict) -> bool:
     fields = _whitelisted(record)
     text = _text(fields)
     status = str(fields.get(_STATUS_FIELD) or "").strip()
-    if status not in _TRANSIENT_STATUSES and _OVERLOADED not in text.lower():
+    if status not in TRANSIENT_STATUSES and _OVERLOADED not in text.lower():
         return False
     # A run that hit the turn ceiling did real work, whatever its last call
     # answered (DRE-3499).

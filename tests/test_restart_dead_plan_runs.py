@@ -877,7 +877,7 @@ def test_the_planning_lane_contract_names_the_same_pass_restart_skip():
 
 
 # --------------------------------------------------------------------------
-# DRE-10531: a one-off whose critic call the model refused is waiting out a
+# DRE-10531: a one-off whose critic call came back empty is waiting out a
 # backoff inside its plan run. A run lost during that wait is restarted, so
 # the card is read again rather than parked for the operator.
 # --------------------------------------------------------------------------

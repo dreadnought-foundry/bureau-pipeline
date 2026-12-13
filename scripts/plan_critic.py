@@ -2866,7 +2866,7 @@ def at_bound(action: str, prior_send_backs: int, result: str,
 #: the bound or for a critic that decided nothing twice in a row (DRE-8772);
 #: `rerun` asks for the read again with the card as it stands, after a first
 #: no-result (DRE-7491); `retry-later` asks for it again after a backoff,
-#: when the model refused the critic's call before it read a word (DRE-10531).
+#: when the critic's call came back empty before it read a word (DRE-10531).
 #: Distinct values, so the run's own output
 #: says which happened and nothing downstream has to re-derive it — and
 #: `tests/test_plan_critic_one_off_revise.py` derives plan.yml's gates from
@@ -2879,21 +2879,25 @@ RERUN = "rerun"
 RETRY_LATER = "retry-later"
 ONE_OFF_ACTIONS = (PROCEED, REVISE, ESCALATE, PARK, RERUN, RETRY_LATER)
 
-# --- A call the model refused is a wait, not a no-result (DRE-10531) ---------
+# --- A call that came back empty is a wait, not a no-result (DRE-10531) -----
 #
-# On 2026-12-13 ten DeltaSolv one-off critics were turned away in one burst,
-# each before it read a word (run 49137447078's record: an error, one turn,
-# $0, an empty `modelUsage` — no model billed, which is
+# On 2026-12-13 ten DeltaSolv one-off critic calls came back with nothing in
+# one burst, each before it read a word (run 49137447078's record: an error,
+# one turn, $0, an empty `modelUsage` — no model billed, which is
 # `planning_classify.answered_model`'s reading, not this module's — nothing
-# said). Every card was told "the critic
-# produced no result", and every one was a second refusal away from parking
-# in Triage for the operator under a reason that blamed the card. Which record
-# is such a call is `execution_result.refused_call`'s question, never this
-# module's. Here it is recorded under its own word, waits a growing backoff
+# said). The record carries no statement of WHY: it is named by absence, so
+# nothing written to a person here claims a cause — it says what was
+# observed. Every card was told "the critic produced no result", and every
+# one was a second such call away from parking in Triage for the operator
+# under a reason that blamed the card. Which record is such a call is
+# `execution_result.refused_call`'s question, never this module's. Here it is
+# recorded under its own word (`MODEL_REFUSED`, an internal name the proof,
+# the lane contract and the sweep are bound to), waits a growing backoff
 # inside the plan job, and is read again — never parked, and never counted
 # toward the no-result rule's "read once more, then park".
 
-#: The round result word a refused call is recorded under.
+#: The round result word such a call is recorded under — internal, never
+#: shown to a person as a cause.
 MODEL_REFUSED = "MODEL_REFUSED"
 #: The first wait, its ceiling and the jitter's span, in seconds. The jitter
 #: is the run id's remainder, so a burst of refused cards does not retry in
@@ -2917,7 +2921,8 @@ REFUSED_NOTICE_LOST = "::warning title=Refused-call alert not raised::"
 RETRY_LATER_CLOSING = (
     "This card is not going to the build queue yet, and nothing here is for "
     "the CEO — it stays in Planning, and the critic reads it again after the "
-    "wait above. A busy model never sends this card to the operator."
+    "wait above. A call that comes back empty never sends this card to the "
+    "operator."
 )
 
 
@@ -2952,12 +2957,18 @@ def _wait_words(seconds) -> str:
 
 
 def one_off_refused_note(wait_seconds=None) -> str:
-    """What the card says when the model turned the critic's call away."""
+    """What the card says when the critic's call came back with nothing.
+
+    Only what the record shows: an error, no model billed, nothing said. The
+    record names no cause, so neither does this (`standards/console-honesty.md`
+    rules 1 and 2) — "the model was busy" would be a guess, and a confident
+    wrong reason stops a person acting on the one that is real."""
     return (
-        "the model was busy and turned the critic's call away before it read "
-        "this card. That is not a judgement on this card and it does not count "
-        f"against it: the critic reads it again {_wait_words(wait_seconds)}, "
-        "and a busy model does not send this card to the operator"
+        "the critic's call came back with nothing at all — no model was billed "
+        "and nothing was said, so it never read this card. That is not a "
+        "judgment on this card and it does not count against it: the critic "
+        f"reads it again {_wait_words(wait_seconds)}, and a call that came back "
+        "empty does not send this card to the operator"
     )
 
 
@@ -2968,19 +2979,20 @@ def refused_notice_key(repo: str, card: str) -> str:
 
 
 def refused_notice_title(card: str, streak) -> str:
-    return f"{card}: the model has turned its critic away {streak} times in a row"
+    return f"{card}: its critic's call has come back empty {streak} times in a row"
 
 
 def refused_notice_body(streak, run_url: str) -> str:
     return "\n\n".join([
-        f"The model has refused this card's pre-approval critic {streak} times "
-        f"in a row. The newest run is {run_url}.",
+        f"This card's pre-approval critic call has come back empty {streak} "
+        "times in a row — an error with no model billed and nothing said, so "
+        f"the record names no cause. The newest run is {run_url}.",
         "The card is not at fault. It stays in Planning, and the critic reads "
         "it again about every 15 minutes.",
         f"The `{REFUSED_TAG}` line in that run's log says what the run saw.",
         "Check whether the fleet's Claude sign-in and model are answering.",
-        "This alert resolves itself at the card's first critic call that is "
-        "not refused.",
+        "This alert resolves itself at the card's first critic call that does "
+        "not come back empty.",
     ])
 
 #: What the run records when the critic produced nothing usable on the first
@@ -3030,13 +3042,13 @@ def _ran_out_of_turns(result: str, reason: str, ran_out) -> bool:
 
 def one_off_ran_out_note(ran_out) -> str:
     """What the CARD says when the read was cut off at its ceiling: what
-    happened, how many turns it had, and that this is not a judgement."""
+    happened, how many turns it had, and that this is not a judgment."""
     ceiling = (ran_out or {}).get("ceiling")
     had = (f"it had {ceiling} turns" if isinstance(ceiling, int)
            else "it had all the turns this run gives it")
     return (f"the critic ran out of turns before it wrote a verdict — {had} "
             "and was still working when they ended. That is this run's budget, "
-            "not a judgement on this card")
+            "not a judgment on this card")
 
 
 def one_off_ran_out_request(ran_out) -> str:
@@ -3056,7 +3068,7 @@ def one_off_ran_out_request(ran_out) -> str:
         "about it.",
         "What happened: the reader gets a fixed number of steps to read a card "
         f"— {had} — and it used every one of them while it was still working. "
-        "It never wrote down a verdict, so this is not a judgement on the card "
+        "It never wrote down a verdict, so this is not a judgment on the card "
         "and nothing has been found wrong with it.",
         "If it is read again it gets more room, once, so the same thing does "
         "not simply happen twice.",
@@ -3185,8 +3197,8 @@ def one_off_decide(result: str, reason: str = "",
     its record predates the field, and this run's. It changes no other
     branch, and its default is the spent rerun.
 
-    `refused` says the model turned the critic's call away before it read a
-    word (`execution_result.refused_call`, DRE-10531). It is read AFTER the
+    `refused` says the critic's call came back empty before it read a word
+    (`execution_result.refused_call`, DRE-10531). It is read AFTER the
     precheck and every decided verdict, and before the turn cap: such a round
     is `retry-later` — read again after a backoff of `wait_seconds`, never
     parked, spending nothing — whatever `rerun_spent` says.
@@ -4226,7 +4238,7 @@ def _execution_record(execution_file: str | None) -> dict | None:
 
 def _cmd_refused(args) -> int:
     """One `critic-refused:` line saying whether the run's critic call was
-    one the model refused, and if not, the first condition it failed
+    one that came back empty, and if not, the first condition it failed
     (DRE-10531). Always 0: it is a reading for the log, never a gate."""
     why = execution_result.refusal_reading(_execution_record(args.execution_file))
     if why is None:
@@ -4417,7 +4429,7 @@ def _cmd_decide(args) -> int:
         # critic wrote, and the finding is the first item the planner gets.
         precheck = _one_off_precheck_finding(args)
         finding = read_finding(result_text, cut=False)
-        # A round the critic decided nothing on, whose call the model refused
+        # A round the critic decided nothing on, whose call came back empty
         # before it read a word (DRE-10531), waits and is read again. Asked of
         # the record the one loader reads; no file is never a refusal. The
         # precheck still decides first — `one_off_decide` reads it before

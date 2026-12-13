@@ -209,13 +209,16 @@ def completion_scalars(execution: dict | None) -> dict:
 
 
 def refusal_reading(execution: dict | None) -> str | None:
-    """None when `execution` is a call the model REFUSED; else the first
-    condition it fails, in the words `plan_critic.py refused` prints (DRE-10531).
+    """None when `execution` is a call that came back EMPTY (the internal
+    word is "refused"); else the first condition it fails, in the words
+    `plan_critic.py refused` prints (DRE-10531).
 
-    A refused call is one the model turned away before it read a token, for a
-    reason that clears by waiting. Run 49137447078's record is the shape: an
-    error, one turn, $0, an empty `modelUsage`, and no `result`, `errors` or
-    `api_error_status` at all. Every one-off critic of a ten-card burst on
+    Such a call ended in an error before a token was read, with no model
+    billed and nothing said. The record carries no statement of its cause —
+    it is named entirely by absence — so nothing built on this reading may
+    tell a person why it happened, only what was observed. Run 49137447078's
+    record is the shape: an error, one turn, $0, an empty `modelUsage`, and
+    no `result`, `errors` or `api_error_status` at all. Every one-off critic of a ten-card burst on
     2026-12-13 ended that way, and each was told "the critic produced no
     result" — one more away from parking in Triage for the operator under a
     reason that blamed the card.
@@ -238,8 +241,7 @@ def refusal_reading(execution: dict | None) -> str | None:
           statuses `death_cause` owns and the transient ones `vendor_wait`
           owns, compared as strings the way they compare them;
       (f) the record carries no text: `result` absent or blank, `errors`
-          absent or empty. A model's own refusal says nothing; an error with
-          words is a different death.
+          absent or empty. An error with words is a different death.
 
     A record that misses any one keeps today's `NO_RESULT` handling, so a
     dead sign-in, a bad request and a usage wall reach a person as before.
@@ -274,7 +276,7 @@ def refusal_reading(execution: dict | None) -> str | None:
         return f"vendor_wait.kind={kind}"
     status = execution.get("api_error_status")
     if status is not None:
-        busy = death_cause._THROTTLED_STATUSES + vendor_wait._TRANSIENT_STATUSES
+        busy = death_cause.THROTTLED_STATUSES + vendor_wait.TRANSIENT_STATUSES
         if str(status).strip() not in busy:
             return f"api_error_status={str(status).strip()} is not a busy status"
     if result is not None and not (isinstance(result, str) and not result.strip()):
@@ -287,7 +289,8 @@ def refusal_reading(execution: dict | None) -> str | None:
 
 def refused_call(execution: dict | None) -> bool:
     """Is `execution` — the final result record `load_execution` returns — a
-    call the model refused before it read a token? `refusal_reading` decides."""
+    call that came back empty before it read a token? `refusal_reading`
+    decides."""
     return refusal_reading(execution) is None
 
 

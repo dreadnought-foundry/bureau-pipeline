@@ -527,7 +527,7 @@
       "tag": "critic-refused:",
       "printed_by": "scripts/plan_critic.py",
       "constant": "REFUSED_TAG",
-      "when": "every one-off critic decision since DRE-10531, one line on stdout in the `One-off critic — decision` step's log of a plan run, before the decision: `critic-refused: yes · is_error=true · total_cost_usd=0 · modelUsage={}` when the model refused the critic's call before it read a word, else `critic-refused: no · <the first condition it failed>`"
+      "when": "every one-off critic decision since DRE-10531, one line on stdout in the `One-off critic — decision` step's log of a plan run, before the decision: `critic-refused: yes · is_error=true · total_cost_usd=0 · modelUsage={}` when the critic's call came back empty before it read a word, else `critic-refused: no · <the first condition it failed>`"
     }
   ],
   "causes": [

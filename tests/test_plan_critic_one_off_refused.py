@@ -323,7 +323,9 @@ class ARefusedCallWaits(_Decide, unittest.TestCase):
         """The record names this call by absence — an error, nothing billed,
         nothing said — and carries no statement of its cause, so neither the
         card nor the alert may name one (`standards/console-honesty.md` rules
-        1 and 2). "Busy", "refused" and "turned away" are causes."""
+        1 and 2). "Busy", "refused" and "turned away" are causes. The
+        `critic-refused:` log tag the alert points at is an internal name,
+        not a claim, so it is read past."""
         texts = {
             "note": self.decide()["note"],
             "closing": pc.RETRY_LATER_CLOSING,
@@ -331,13 +333,14 @@ class ARefusedCallWaits(_Decide, unittest.TestCase):
             "body": pc.refused_notice_body(9, RUN_URL),
         }
         for where, text in texts.items():
-            lowered = text.lower()
+            lowered = text.replace(pc.REFUSED_TAG, "").lower()
             for cause in ("busy", "refus", "turned", "turn away", "turns away"):
                 with self.subTest(where=where, cause=cause):
                     self.assertNotIn(cause, lowered)
         self.assertIn("no model was billed", texts["note"])
         self.assertIn("nothing was said", texts["note"])
-        self.assertIn("came back empty", texts["body"])
+        self.assertIn("come back empty", texts["body"])
+        self.assertIn("names no cause", texts["body"])
 
     def test_a_refusal_spends_no_send_back_round(self):
         got = self.decide()
