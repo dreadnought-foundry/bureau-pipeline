@@ -1078,3 +1078,139 @@ def test_the_card_and_the_document_say_a_hand_cut_tag_closes_it():
     assert "`current`" in section and "released the deferred commit" in section
     on_disk = (ROOT / "docs" / "release-train.md").read_text(encoding="utf-8")
     assert on_disk == release_train.render_markdown()
+
+
+# --------------------------------------------------------------------------
+# 11. An infrastructure deferral on a surface that declares `infra` deploys
+#     itself (DRE-10151): its card tells no one to deploy by hand and holds
+#     no one. Every other deferral is filed exactly as before.
+# --------------------------------------------------------------------------
+
+INFRA_LINE = ("deferred: infrastructure-changed: PortalsStack would update 2 "
+              "resources at 3f2a1bc — run deploy.sh")
+INFRA_REASON = INFRA_LINE[len("deferred: "):]
+
+
+def report_infra(decision, *, infra, repo=PORTICO, surface="portals", sha=SHA):
+    lines: list[str] = []
+    release_deferral.report(decision, repo=repo, surface=surface, sha=sha,
+                            warning=release_train._warning,
+                            step_summary=release_train._step_summary,
+                            out=lines.append, infra=infra)
+    return lines
+
+
+def test_the_infra_labels_are_declared_beside_the_unchanged_card_labels():
+    assert release_deferral.CARD_LABELS == (
+        linear_ops.NO_CODE_LABEL, "needs-human", "agent:ops")
+    assert release_deferral.INFRA_CARD_LABELS == (linear_ops.NO_CODE_LABEL, "agent:ops")
+    assert "needs-human" not in release_deferral.INFRA_CARD_LABELS
+    assert release_deferral.INFRA_OPENER == "deferred: infrastructure-changed:"
+
+
+def test_the_infra_keyword_defaults_off_on_both_entry_points():
+    import inspect
+    for fn in (release_deferral.report, release_deferral.file_deferral):
+        param = inspect.signature(fn).parameters["infra"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY
+        assert param.default is False
+
+
+def test_an_infra_deferral_on_an_infra_surface_files_a_card_nobody_finishes(
+        fake, summary):
+    lines = report_infra(deferred(INFRA_LINE), infra=True)
+
+    assert len(fake.created) == 1, lines
+    card = fake.created[0]
+    assert card["labels"] == ("repo:portico", "no-code", "agent:ops")
+    assert "needs-human" not in card["labels"]
+    assert card["lane"] == "Green Light"
+    assert card["description"] == release_deferral.infra_body(INFRA_LINE, SHA, RUN_URL)
+    created = [l for l in tagged(lines) if " created in " in l]
+    assert created and "needs-human" not in created[0], lines
+
+
+def test_the_infra_body_says_it_deploys_itself_and_sends_no_one_to_deploy():
+    text = release_deferral.infra_body(INFRA_LINE, SHA, RUN_URL)
+
+    assert text.startswith(release_deferral._facts(INFRA_LINE, SHA, RUN_URL) + "\n\n")
+    assert "deploys itself from GitHub Actions" in text
+    assert "No one should run `deploy.sh` or any other hand deploy" in text
+    assert "same stacks the automatic deploy is changing" in text
+    assert "Only a delete stops it" in text and "CEO" in text
+    assert release_deferral.HAND_TOOL not in text
+    assert "run the tool it names" not in text
+    # The closing sentence is body()'s own.
+    assert text.endswith(release_deferral.body(INFRA_LINE, SHA, RUN_URL)
+                         .split("\n\n")[-1])
+    # The ordinary body still carries the instruction, word for word.
+    assert ("Read the reason, run the tool it names, and the next lap releases."
+            in release_deferral.body(INFRA_LINE, SHA, RUN_URL))
+
+
+@pytest.mark.parametrize("line,infra", [
+    (INFRA_LINE, False),
+    (LINE, True),
+    (LINE, False),
+], ids=["infra-line-no-infra-surface", "other-opener-infra-surface",
+        "other-opener-no-infra-surface"])
+def test_every_other_deferral_is_filed_exactly_as_before(line, infra, fake, summary):
+    report_infra(deferred(line), infra=infra)
+
+    assert len(fake.created) == 1
+    card = fake.created[0]
+    assert card["labels"] == ("repo:portico", *release_deferral.CARD_LABELS)
+    assert card["description"] == release_deferral.body(line, SHA, RUN_URL)
+
+
+def test_the_release_job_files_the_infra_card_for_a_surface_declaring_infra(
+        tmp_path, monkeypatch, capsys, fake, summary):
+    """The train reads `infra` off the surface's release.json entry and hands
+    it to `report`; the deploy it starts is stubbed here, never run."""
+    repo = _caller(tmp_path, _deferring(INFRA_LINE))
+    data_path = repo / ".github" / "bureau" / "release.json"
+    data = json.loads(data_path.read_text())
+    data["surfaces"]["portals"]["infra"] = {"script": "infra/release-portals.sh"}
+    data_path.write_text(json.dumps(data) + "\n")
+    _git(repo, "commit", "-qam", "declare infra")
+    monkeypatch.setattr(release_train, "linear_ops", fake)
+    started: list[tuple] = []
+    monkeypatch.setattr(release_train, "dispatch_infra_deploy",
+                        lambda *a, **kw: started.append((a, kw)) or "https://x/runs/1")
+    import infra_deploy
+    monkeypatch.setattr(infra_deploy, "read_runs", lambda *_a: [])
+
+    code, lines = _release_cli(repo, tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert [c["labels"] for c in fake.created] == [
+        ("repo:portico", "no-code", "agent:ops")]
+    assert len(started) == 1
+    assert lines[-1] == f"release-train: no-op {PORTICO} portals — {INFRA_LINE}"
+
+
+def test_a_failed_infra_dispatch_leaves_the_release_jobs_return_code(
+        tmp_path, monkeypatch, capsys, fake, summary):
+    repo = _caller(tmp_path, _deferring(INFRA_LINE))
+    data_path = repo / ".github" / "bureau" / "release.json"
+    data = json.loads(data_path.read_text())
+    data["surfaces"]["portals"]["infra"] = {"script": "infra/release-portals.sh"}
+    data_path.write_text(json.dumps(data) + "\n")
+    _git(repo, "commit", "-qam", "declare infra")
+    monkeypatch.setattr(release_train, "linear_ops", fake)
+
+    def refused(*_a, **_kw):
+        raise RuntimeError("HTTP 403: Resource not accessible by integration")
+    monkeypatch.setattr(release_train, "dispatch_infra_deploy", refused)
+    import infra_deploy
+    monkeypatch.setattr(infra_deploy, "read_runs", lambda *_a: [])
+
+    code, lines = _release_cli(repo, tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    not_started = [l for l in lines
+                   if l.startswith("release-train: [portals] infra deploy not started — ")]
+    assert len(not_started) == 1, lines
+    assert "caller stub lacks actions: write" in not_started[0]
+    assert len(warnings(lines, "Infra deploy not started")) == 1
+    assert lines[-1] == f"release-train: no-op {PORTICO} portals — {INFRA_LINE}"

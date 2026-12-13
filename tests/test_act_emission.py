@@ -974,6 +974,25 @@ def _drive_infra_deploy_failed(mp):
         out=lambda _line: None)
 
 
+@site("infra-deploy-start", "infra-deploy-start")
+def _drive_infra_deploy_started(mp):
+    """The train started the console's infrastructure deploy at 3b11dec, so
+    the open deferral card is told it runs by itself (DRE-10151). Frozen from
+    its first render: there was no earlier wording to read it off."""
+    import release_train  # noqa: PLC0415 — only this driver needs it
+
+    mp.setattr(release_train.linear_ops, "find_open_prefix",
+               lambda _prefix: {"identifier": "DRE-2", "description": "",
+                                "comments": {"nodes": []}})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(release_train.linear_ops, "cmd_comment", record)
+    release_train._note_started(
+        key="agent-bureau", surface="console", sha="3b11dec6" + "4f" * 16,
+        url="https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000003")
+
+
 #: The groomer's cancellation inside a live mandate (DRE-10084): four acts,
 #: each driven through the real posting function of scripts/mandate_cancel.py
 #: at a fixed clock. Frozen from their first render: there was no earlier
