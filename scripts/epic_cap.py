@@ -61,8 +61,9 @@ Five things live here and nowhere else:
     standing one while its own are under its `epics` and the fleet plus the
     dated initiatives' unused held slots is under the cap. Epics under no
     initiative, or under one with no live mandate, count toward the fleet and
-    hold nothing. The fleet never passes the cap whatever the mandates add up
-    to. The cap and the counting rule above do not change, and nothing calls
+    hold nothing. The split never starts an epic past the cap whatever the
+    mandates add up to — the fleet runs past it only when a set-aside epic
+    counts again (the set-aside rule above). The cap and the counting rule above do not change, and nothing calls
     the split yet: the start decision and the sweep still read the cap alone.
 
 The waiting line is every `Green Light` epic carrying `epic-queued`. The label
@@ -525,8 +526,9 @@ def room_for(initiative_name: str | None, split: Split) -> tuple[bool, str]:
     Its own epics in motion must be under its `epics`. Then a dated
     initiative needs the fleet under the cap; a standing one needs the fleet
     plus the dated initiatives' unused held slots under the cap — a free slot
-    nobody holds. So the fleet never passes the cap, whatever the mandates
-    add up to."""
+    nobody holds. So no start it allows takes the fleet past the cap,
+    whatever the mandates add up to; only a set-aside epic counting again
+    does (DRE-10455)."""
     if initiative_name is None or initiative_name not in split.epics:
         return False, f"{initiative_name or 'no initiative'} has no live mandate"
     own, epics = split.own.get(initiative_name, 0), split.epics[initiative_name]
@@ -742,9 +744,12 @@ def receipt_for(fleet: dict, identifier: str, epic: dict, *,
     if admission is not None and not admission[0]:
         return admission_queued_receipt(k, n, admission[1])
     ahead = line[0].get("identifier") if number == 3 else None
+    # The subject leaves the set-aside list as it leaves the count: a receipt
+    # never names its own epic among the epics not counted.
+    aside = [(e, b) for e, b in (fleet.get("set_aside") or ())
+             if (e or {}).get("identifier") != identifier]
     return queued_receipt(k, n, len(_others_in_motion(fleet, identifier)),
-                          fleet["cap"], ahead=ahead,
-                          set_aside=fleet.get("set_aside"))
+                          fleet["cap"], ahead=ahead, set_aside=aside)
 
 
 # --------------------------------------------------------------------------- #
