@@ -904,11 +904,17 @@ class TestTheRegistry:
     def test_the_registry_has_no_problem(self):
         assert pipeline_act.problems() == []
 
-    def test_the_writer_glossary_defines_the_deploy_workflow_and_no_lane_permits_it(self):
+    def test_the_writer_glossary_defines_the_deploy_workflow_and_two_lanes_permit_it(self):
+        """DRE-10150 landed the workflow and permitted it in the two lanes it
+        writes: Green Light, where it files the question, and Done, where it
+        closes the question its yes released."""
         contract = lane_contract.load()
         entry = contract["writers"]["infra-deploy.yml"]
         assert entry["path"] == ".github/workflows/infra-deploy.yml"
         assert "infra_question.ask" in entry["what"]
+        permitted = []
         for lane in contract["lanes"]:
             who = ((lane.get("clauses") or {}).get("writers") or {}).get("who") or []
-            assert "infra-deploy.yml" not in who, lane["name"]
+            if "infra-deploy.yml" in who:
+                permitted.append(lane["name"])
+        assert sorted(permitted) == ["Done", "Green Light"]

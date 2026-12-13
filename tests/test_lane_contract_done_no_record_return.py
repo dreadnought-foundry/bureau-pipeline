@@ -115,6 +115,8 @@ class TestNothingElseMoves:
             "release-train.yml",
             # The operator agent's close (DRE-8746), which the guard may return.
             "operator_agent_apply.py",
+            # The delete question a deploy's yes released (DRE-10150).
+            "infra-deploy.yml",
         )
 
     def test_queued_keeps_its_fields(self):
