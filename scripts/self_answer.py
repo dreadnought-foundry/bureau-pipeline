@@ -799,7 +799,7 @@ def replay(*, post: bool, now: datetime | None = None) -> int:
         if isinstance(initiative, epic_initiative.Initiative):
             in_use, entry = auto_start_replay.mandate_for(
                 initiative.name, comments.get(initiative.name), drafts, ceo, asked or read_at)
-            in_use = delegated_acts._with_repo(card, in_use)
+            in_use = delegated_acts.with_repo(card, in_use)
             if entry and entry not in used.setdefault(initiative.name, []):
                 used[initiative.name].append(entry)
             name = initiative.name

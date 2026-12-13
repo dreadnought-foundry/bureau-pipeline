@@ -12,7 +12,8 @@
 # refuses an `arm` block on such a row, so only the CEO's go turns one on —
 # the sweep's arm (DRE-9720) never does, however many clean runs it counts.
 #
-# THE SELF-ANSWER IS BUILT (DRE-10082); THE TWO GROOM ACTS ARE STILL STUBS.
+# THE SELF-ANSWER (DRE-10082) AND THE MANDATE CANCEL (DRE-10084) ARE BUILT;
+# THE MANDATE INTAKE EXIT IS STILL A STUB.
 # Each stub prints one line, `<tag>: not built yet — nothing read, nothing
 # moved`, and exits 0 for every command. The act cards replace each stub
 # with its act, and touch nothing else in this file but this paragraph.
