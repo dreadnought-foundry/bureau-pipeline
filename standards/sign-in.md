@@ -26,7 +26,8 @@ departures", never hidden.
    rule 1, named below.
 
 3. **Nobody is emailed unless they ask.** A password sign-in sends no email.
-   The "Email me a code instead" button is the only control that sends one.
+   Only "Email me a code instead" and "Forgot password?" send one, and both
+   are the person asking.
 
 4. **Tokens never reach page scripts.** Tokens live only in HttpOnly cookies
    set by the app's server. No page script reads, stores or logs one.
@@ -64,10 +65,16 @@ departures", never hidden.
      same body, the same cookies, a masked address the server makes from
      the email typed, and no further call to the pool. A code typed against
      such a step reads as a wrong code until the step expires, as a wrong
-     code on a real step does.
-   - **Lockout reads as lockout.** The user pool's lockout and throttling
-     answers read "Too many tries. Wait a few minutes and try again", never
-     "wrong password".
+     code on a real step does. A per-person limit on this step is
+     deliberately indistinguishable from a send, because telling it apart
+     would tell a caller the email belongs to someone; when the step expires
+     the person is shown what a real step's expiry shows and may ask for a
+     new code.
+   - **Lockout reads as lockout, on the password step.** On the password
+     step, the user pool's lockout and throttling answers read "Too many
+     tries. Wait a few minutes and try again", never "wrong password". The
+     emailed-code step never shows it for a per-person limit; that answer is
+     masked as a send, above.
    - **The limit counts each person's own address.** Where the browser calls
      the sign-in service directly, the user pool's firewall does. Where the
      app's server makes the calls, its sign-in routes carry their own limit

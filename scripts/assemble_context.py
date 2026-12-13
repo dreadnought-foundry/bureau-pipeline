@@ -57,18 +57,20 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # body, so they do not carry it.
     #
     # sign-in.md (DRE-10359) records the CEO's decision of 2026-12-12 that
-    # every app signs people in the same way. It goes to the eight roles that
-    # plan, build, fix or judge sign-in: the planner writes a sign-in plan,
+    # every app signs people in the same way. It goes to the nine roles that
+    # plan, build, fix, judge or verify sign-in: the planner writes a sign-in plan,
     # plan-critic-pre and plan-critic-post judge it before the CEO reads it,
     # engineer, frontend and devops build it, the critic judges its pull
     # requests, and fix edits those pull requests to answer the critic's
-    # findings, so it must not undo one rule while it repairs another. It
-    # sits just before whats-new.md, which stays last, and last for a role
-    # that carries no whats-new.md. The other four do not carry it: the
-    # verifier checks a built feature against its own card and design, and
-    # that card already carries the rule; the medic repairs failed runs, not
-    # features; proof observes a PROOF card's rows; and database-architect
-    # writes schema and migrations, never sign-in.
+    # findings, so it must not undo one rule while it repairs another; and
+    # the verifier drives a built sign-in live, which is the only place rules
+    # 3 and 5 can be checked, and the departures it must not fail a correct
+    # pull request over are recorded only in this standard, never on a card.
+    # It sits just before whats-new.md, which stays last, and last for a role
+    # that carries no whats-new.md. The other three do not carry it: the
+    # medic repairs failed runs, not features; proof observes a PROOF card's
+    # rows; and database-architect writes schema and migrations, never
+    # sign-in.
     #
     # Implementation agents build to the engineering floor + the system shape,
     # against the card contract, and report in the CEO's voice. They also
@@ -134,8 +136,9 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     "plan-critic-post": ["card-quality.md", "engineering.md", "architecture.md",
                          "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
     # The verifier proves the feature works (comms for its verdict) and checks
-    # UI against the design standard + the design-parity no-fake-states lens.
-    "verifier": ["design.md", "design-parity.md"],
+    # UI against the design standard + the design-parity no-fake-states lens,
+    # and drives sign-in against sign-in.md (DRE-10359).
+    "verifier": ["design.md", "design-parity.md", "sign-in.md"],
     # The fixing agent and the medic work to the engineering floor and report
     # in the CEO's voice. The fixer also reads whats-new.md: it is the agent
     # that puts a missing `What's new:` line into the body when the critic
