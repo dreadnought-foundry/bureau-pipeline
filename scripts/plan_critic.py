@@ -2883,7 +2883,9 @@ ONE_OFF_ACTIONS = (PROCEED, REVISE, ESCALATE, PARK, RERUN, RETRY_LATER)
 #
 # On 2026-12-13 ten DeltaSolv one-off critics were turned away in one burst,
 # each before it read a word (run 49137447078's record: an error, one turn,
-# $0, an empty `modelUsage`, nothing said). Every card was told "the critic
+# $0, an empty `modelUsage` — no model billed, which is
+# `planning_classify.answered_model`'s reading, not this module's — nothing
+# said). Every card was told "the critic
 # produced no result", and every one was a second refusal away from parking
 # in Triage for the operator under a reason that blamed the card. Which record
 # is such a call is `execution_result.refused_call`'s question, never this

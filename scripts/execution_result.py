@@ -224,7 +224,9 @@ def refusal_reading(execution: dict | None) -> str | None:
 
       (a) `is_error` is true;
       (b) `total_cost_usd` is 0;
-      (c) `modelUsage` is present and an empty object;
+      (c) `modelUsage` is present and an empty object — an object in which
+          `planning_classify.answered_model`, the one reader of which model a
+          run billed, finds none;
       (d) no existing reader names a cause waiting does not clear — a Claude
           usage or spend wall (`dead_run.limit_kind` over the `result` text or
           the record as JSON), a capped or revoked account
@@ -242,21 +244,22 @@ def refusal_reading(execution: dict | None) -> str | None:
     A record that misses any one keeps today's `NO_RESULT` handling, so a
     dead sign-in, a bad request and a usage wall reach a person as before.
 
-    The three readers are imported HERE: `death_cause` and `dead_run` import
-    this module (through `check_agent_result`), so importing them at the top
-    would be a cycle.
+    The readers are imported HERE: `death_cause` and `dead_run` import this
+    module (through `check_agent_result`), so importing them at the top would
+    be a cycle.
     """
     import dead_run
     import death_cause
     import vendor_wait
+    from planning_classify import answered_model
 
     if not isinstance(execution, dict) or execution.get("is_error") is not True:
         return "is_error is not true"
     cost = execution.get("total_cost_usd")
     if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost != 0:
         return "total_cost_usd is not 0"
-    usage = execution.get("modelUsage")
-    if not isinstance(usage, dict) or usage:
+    if (not isinstance(execution.get("modelUsage"), dict)
+            or answered_model(execution) is not None):
         return "modelUsage is not an empty object"
     result = execution.get("result")
     text = result if isinstance(result, str) else ""
