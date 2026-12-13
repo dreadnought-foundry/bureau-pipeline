@@ -2449,8 +2449,9 @@ def test_the_started_act_is_declared_before_the_two_last_rows():
     acts = json.loads(ACTS.read_text())["acts"]
     names = [a["name"] for a in acts]
     assert names[-2:] == ["hand-work-overdue", "promotion-stalled"]
-    assert names[-3] == "infra-deploy-start"
-    row = acts[-3]
+    at = names.index("infra-deploy-start")
+    assert names.index("infra-deploy-ask") < at < names.index("hand-work-overdue")
+    row = acts[at]
     assert (row["tag"], row["kind"], row["state"], row["next_actor"],
             row["subscriber"], row["cadence_s"]) == (
         "infra-deploy-started", "recovery", "dispatched", "infra-deploy.yml",

@@ -94,7 +94,12 @@ _TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated"})
 # for longer than it runs. The card declared it null with the console's act
 # (DRE-10169); a number here would render as overdue in a console that never
 # declared one. Named, not inferred, like the list above.
-_DISPATCHED_REPORTS_ITSELF = frozenset({"infra-deploy-start"})
+#
+# DRE-10155 named the second one: `infra-deploy-dispatch` is the reconcile
+# sweep starting the same `infra-deploy.yml` on the CEO's typed `deploy`, and
+# that run speaks for itself on the question card the same way — it closes the
+# card when it releases, or posts its own failure comment.
+_DISPATCHED_REPORTS_ITSELF = frozenset({"infra-deploy-start", "infra-deploy-dispatch"})
 
 
 def _doc() -> dict:
@@ -175,8 +180,11 @@ class TestEveryActDeclaresItsCadence:
         since DRE-10150 added the two comments the infrastructure deploy
         posts on a deferral card, the asked notice and the failure; and
         eighty-six since DRE-10151 added the comment the train posts on a
-        deferral card when it starts the infrastructure deploy itself."""
-        assert len(pipeline_act.acts()) == 86
+        deferral card when it starts the infrastructure deploy itself; and
+        eighty-eight since DRE-10155 added the two comments the reconcile
+        sweep's infra approval step posts on a delete question card, the
+        started deploy and the hold."""
+        assert len(pipeline_act.acts()) == 88
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
