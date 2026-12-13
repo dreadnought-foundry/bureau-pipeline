@@ -368,3 +368,32 @@ class TestTheFingerprint:
         self_answer.replay(post=True)
         assert "unchanged" not in capsys.readouterr().out
         assert len(stub.posted) == posted + 1
+
+
+class TestEveryBorrowedNameResolves:
+    """A merge can rename a sibling module's function under this act's
+    feet (#1758 turned `delegated_acts._with_repo` into `with_repo`), and
+    the replay only reaches the stale call on a row with an initiative —
+    so a frozen empty-window fixture stays green over it. Every
+    `<module>.<name>` this act reads off a sibling module in `scripts/`
+    must exist on that module."""
+
+    def test_each_sibling_module_attribute_exists(self):
+        import ast
+        import importlib
+
+        tree = ast.parse(Path(self_answer.__file__).read_text())
+        siblings = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    if (ROOT / "scripts" / f"{alias.name}.py").exists():
+                        siblings[alias.asname or alias.name] = alias.name
+        assert "delegated_acts" in siblings
+        missing = sorted(
+            f"{n.value.id}.{n.attr} (line {n.lineno})"
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+            and n.value.id in siblings
+            and not hasattr(importlib.import_module(siblings[n.value.id]), n.attr))
+        assert missing == []
