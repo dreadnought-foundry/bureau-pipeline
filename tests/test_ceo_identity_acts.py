@@ -223,7 +223,7 @@ class World:
              "created_at": "2026-12-10T03:10:06.000Z"}]
         self.mandates: list[dict] | Exception = []
         self.order: bureau_read.PlanningOrder | Exception = bureau_read.PlanningOrder(
-            order=["DRE-1"], set_at=None, set_by=ORDER_BY)
+            order=[], set_at=None, set_by=None)
         self.linear_error: Exception | None = None
         self.sent: list[tuple[str, dict, str]] = []
         self.anchor_reads: list[tuple[str, bool]] = []
@@ -804,17 +804,53 @@ def test_an_order_set_inside_the_day_counts_one_act(world):
     assert cia.act_name(result["acts"][0]) == "the planner line's order"
 
 
-@pytest.mark.parametrize("set_at", [None, "2026-12-09T08:00:00Z", "2026-12-11T08:00:00Z"],
-                         ids=["none", "the-day-before", "the-day-after"])
-def test_an_order_with_no_set_at_or_one_outside_the_day_is_no_act(world, set_at):
+@pytest.mark.parametrize("set_at", ["2026-12-09T08:00:00Z", "2026-12-11T08:00:00Z"],
+                         ids=["the-day-before", "the-day-after"])
+def test_an_order_set_outside_the_day_is_no_act(world, set_at):
     world.order = bureau_read.PlanningOrder(order=["DRE-1"], set_at=set_at, set_by=ORDER_BY)
     assert cia.day(STANDARD_DAY)["total"] == 0
+
+
+def test_an_order_naming_cards_with_no_set_at_makes_the_day_unread(world):
+    world.order = bureau_read.PlanningOrder(order=["DRE-1"], set_at=None, set_by=ORDER_BY)
+    with pytest.raises(cia.Unread) as raised:
+        cia.day(STANDARD_DAY)
+    assert "no set time" in str(raised.value)
+
+
+@pytest.mark.parametrize("on", [STANDARD_DAY, STANDARD_DAY + timedelta(days=1)],
+                         ids=["the-day", "the-next-day"])
+def test_no_order_set_and_no_set_at_is_no_act_on_any_day(world, on):
+    world.order = bureau_read.PlanningOrder(order=[], set_at=None, set_by=None)
+    result = cia.day(on)
+    assert result["total"] == 0
+    assert result["by_kind"]["console-order"] == 0
 
 
 def test_an_order_whose_set_at_is_not_a_time_makes_the_day_unread(world):
     world.order = bureau_read.PlanningOrder(order=["DRE-1"], set_at="yesterday-ish")
     with pytest.raises(cia.Unread):
         cia.day(STANDARD_DAY)
+
+
+def test_a_ceo_ids_config_that_does_not_say_a_list_makes_the_day_unread(world, monkeypatch):
+    def refuse(*a, **k):
+        raise ValueError("config/green-light-reply.json: `ceo_linear_user_ids` must be a list "
+                         f"of Linear user ids ({CEO_ID})")
+    monkeypatch.setattr(green_light_reply, "ceo_user_ids", refuse)
+    with pytest.raises(cia.Unread) as raised:
+        cia.day(STANDARD_DAY)
+    assert "declared Linear ids" in str(raised.value)
+    assert CEO_ID not in str(raised.value)
+
+
+def test_the_cli_prints_a_day_whose_ceo_ids_config_is_unreadable_as_not_read(
+        world, monkeypatch, capsys):
+    def refuse(*a, **k):
+        raise ValueError("not a list")
+    monkeypatch.setattr(green_light_reply, "ceo_user_ids", refuse)
+    assert cia.main(["day", STANDARD_DAY.isoformat()]) == 1
+    assert f"{STANDARD_DAY.isoformat()}: not read — " in capsys.readouterr().err
 
 
 def test_a_planning_order_read_the_door_refuses_makes_the_day_unread(world):
