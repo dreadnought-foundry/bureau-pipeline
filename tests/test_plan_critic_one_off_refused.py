@@ -208,6 +208,16 @@ class TheRule(unittest.TestCase):
         with mock.patch.object(vendor_wait, "_TRANSIENT_STATUSES", ()):
             self.assertFalse(execution_result.refused_call(_block(api_error_status=529)))
 
+    def test_an_empty_usage_is_read_through_the_one_model_seam(self):
+        """Which model a run billed is `planning_classify.answered_model`'s
+        reading (DRE-3083); condition (c) asks it rather than re-deriving it."""
+        import planning_classify
+
+        with mock.patch.object(planning_classify, "answered_model",
+                               return_value="claude-opus-5-5"):
+            self.assertEqual("modelUsage is not an empty object",
+                             execution_result.refusal_reading(_record(REFUSED)))
+
     def test_the_three_readers_are_imported_inside_the_function(self):
         source = open(os.path.join(SCRIPTS, "execution_result.py"), encoding="utf-8").read()
         top = source.split("def ", 1)[0]
