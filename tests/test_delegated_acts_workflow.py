@@ -1,4 +1,4 @@
-"""The Delegated Acts run and its three stubs (DRE-10080).
+"""The Delegated Acts run and its acts' stubs (DRE-10080).
 
 `.github/workflows/delegated-acts.yml` is the wiring the three acts of
 DRE-9959 run on: hourly on a minute no other workflow here fires on, and on a
@@ -10,11 +10,12 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-Two acts are still stubs: `scripts/self_answer.py` and
-`scripts/mandate_intake.py` print one line and exit 0 for every command.
-`scripts/mandate_cancel.py` is the groomer's cancellation (DRE-10084), tested
-in tests/test_mandate_cancel.py; here it is held to reading Linear only
-through its module, never with no switch set to write.
+Only `scripts/mandate_intake.py` is still a stub: it prints one line and
+exits 0 for every command. `scripts/self_answer.py` is the act itself since
+DRE-10082 (`tests/test_self_answer.py`), and `scripts/mandate_cancel.py` is the
+groomer's cancellation since DRE-10084, tested in tests/test_mandate_cancel.py;
+here that one is held to reading Linear only through its module, never with no
+switch set to write.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -324,9 +325,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
-#: The steps whose module is still a stub; the mandate cancel is built
-#: (DRE-10084).
-STUBS = {name: STEPS[name] for name in ("Self-answer", "Mandate Intake exit")}
+#: The steps whose module is still a stub; the self-answer (DRE-10082) and the
+#: mandate cancel (DRE-10084) are built.
+STUBS = {name: STEPS[name] for name in ("Mandate Intake exit",)}
 
 
 def _stub(module: str, argv: list[str], env: dict | None = None):
@@ -396,11 +397,20 @@ def test_the_proof_reach_declares_each_steps_log_lines():
         when = entry["when"]
         assert "DRE-10080" in when and "delegated-acts.yml" in when, tag
         assert f"`{name}`" in when, (tag, name)
-        assert f"`{tag} {STUB_WORDS}`" in when, tag
-        if name not in STUBS:
+        if name in STUBS:
+            assert f"`{tag} {STUB_WORDS}`" in when, tag
+        elif name == "Mandate cancel":
+            assert f"`{tag} {STUB_WORDS}`" in when, tag
             assert "Until DRE-10084 replaced the stub" in when, tag
             assert "Since DRE-10084" in when, tag
+        else:
+            assert STUB_WORDS not in when, tag
     assert proof_reach.check(ROOT) == []
+
+
+def test_the_self_answer_spells_its_tag_as_one_constant():
+    source = (ROOT / STEPS["Self-answer"][0]).read_text(encoding="utf-8")
+    assert re.search(r'^TAG = "self-answer:"$', source, re.M)
 
 
 # ── the watcher and the receipts check ──────────────────────────────────── #

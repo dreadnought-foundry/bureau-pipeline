@@ -933,6 +933,46 @@ def _drive_infra_question_superseded(mp):
                        descends=lambda _sha, _of: True)
 
 
+def _self_answer_recorder(mp):
+    import self_answer  # noqa: PLC0415 — only these drivers need it
+
+    def posted(_identifier, text, *_flags):
+        raise _Posted(text)
+
+    mp.setattr(self_answer.linear_ops, "cmd_comment", posted)
+    return self_answer
+
+
+@site("self-answer", "self-answer")
+def _drive_self_answer(mp):
+    """The self-answer's receipt (DRE-10082): the build agent's question took
+    its own recommendation under the mandate. Frozen from its first render:
+    there was no earlier wording to read it off."""
+    self_answer = _self_answer_recorder(mp)
+    self_answer.answer("DRE-1", initiative="Loops", label="Keep it a week",
+                       why="the export can be switched back on in a minute.",
+                       asked_at=datetime(2026, 12, 12, 15, 0, tzinfo=UTC))
+
+
+@site("self-answer-replay", "self-answer-replay")
+def _drive_self_answer_replay(mp):
+    """The self-answer's window replay (DRE-10082), over a window that holds
+    no card, with no draft and no mandate comment, so the fingerprint is the
+    committed window's alone. Frozen from its first render."""
+    import admission  # noqa: PLC0415
+    import delegated_acts  # noqa: PLC0415
+    import door_reads  # noqa: PLC0415
+    import mandate  # noqa: PLC0415
+
+    self_answer = _self_answer_recorder(mp)
+    mp.setattr(delegated_acts, "draft_mandates", lambda: {})
+    mp.setattr(mandate, "read", lambda *_a, **_k: {})
+    mp.setattr(door_reads, "linear_cards", lambda *_a, **_k: [])
+    mp.setattr(door_reads, "linear_lane_history", lambda *_a, **_k: [])
+    mp.setattr(admission, "read_between", lambda *_a, **_k: [])
+    self_answer.replay(post=True, now=datetime(2026, 12, 12, 20, 0, tzinfo=UTC))
+
+
 def _infra_deploy_desk(mp):
     """The deploy driver's deferral card on agent-bureau's console surface,
     open with no comment, and the recorder (DRE-10150)."""

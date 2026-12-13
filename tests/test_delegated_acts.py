@@ -735,8 +735,8 @@ import check_act_receipts  # noqa: E402
 NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
         "mandate-cancel-restored", "mandate-cancel-tally", "self-answer-replay",
         "mandate-intake-replay", "mandate-cancel-replay")
-
-
+#: The self-answer and its replay (DRE-10082) post from scripts/self_answer.py.
+LANDED = ("self-answer", "self-answer-replay")
 #: The acts whose poster has landed, and the module that posts them: the
 #: groomer's cancellation (DRE-10084) posts four.
 POSTED = {"mandate-cancel": "scripts/mandate_cancel.py",
@@ -744,7 +744,7 @@ POSTED = {"mandate-cancel": "scripts/mandate_cancel.py",
           "mandate-cancel-tally": "scripts/mandate_cancel.py",
           "mandate-cancel-replay": "scripts/mandate_cancel.py"}
 #: The rest, still declared before their writers exist.
-UNPOSTED = tuple(name for name in NINE if name not in POSTED)
+UNPOSTED = tuple(name for name in NINE if name not in POSTED and name not in LANDED)
 
 
 class TestTheNineActs:
@@ -762,7 +762,16 @@ class TestTheNineActs:
         assert not landed & pending
 
     def test_each_posted_act_is_no_longer_pending(self):
-        assert not set(POSTED) & check_act_receipts.pending_acts()
+        assert not (set(POSTED) | set(LANDED)) & check_act_receipts.pending_acts()
+
+    def test_each_landed_act_is_adopted_and_anchored_on_its_posting_call(self):
+        source = (ROOT / "scripts" / "self_answer.py").read_text(encoding="utf-8")
+        for name in LANDED:
+            row = pipeline_act.record(name)
+            assert row["adopted"] is True, name
+            assert row["emits"]["file"] == "scripts/self_answer.py", name
+            assert source.count(row["emits"]["anchor"]) == 1, name
+            assert f'"{row["tag"]}"' in source, name
 
     def test_each_unposted_act_declares_its_tag_not_yet_emitted(self):
         for name in UNPOSTED:
@@ -771,7 +780,7 @@ class TestTheNineActs:
 
     def test_each_unposted_act_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
-            if name in POSTED:
+            if name in POSTED or name in LANDED:
                 continue
             emits = pipeline_act.record(name)["emits"]
             if name == "reversible-check":

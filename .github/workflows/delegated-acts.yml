@@ -12,10 +12,11 @@
 # refuses an `arm` block on such a row, so only the CEO's go turns one on —
 # the sweep's arm (DRE-9720) never does, however many clean runs it counts.
 #
-# EVERY ACT IS STILL A STUB. Each module prints one line,
-# `<tag>: not built yet — nothing read, nothing moved`, and exits 0 for
-# every command. The act cards replace each stub with its act, and touch no
-# other file here.
+# THE SELF-ANSWER (DRE-10082) AND THE MANDATE CANCEL (DRE-10084) ARE BUILT;
+# THE MANDATE INTAKE EXIT IS STILL A STUB.
+# Each stub prints one line, `<tag>: not built yet — nothing read, nothing
+# moved`, and exits 0 for every command. The act cards replace each stub
+# with its act, and touch nothing else in this file but this paragraph.
 #
 # Each step runs `sweep` (one pass, shadow or live) and then `replay --post`
 # (the window replay, posted on `post_on` at most once per fingerprint). The
@@ -47,6 +48,17 @@
 #
 # WHAT IT COSTS LINEAR. A stub imports no Linear client and costs nothing.
 # Each act's own card estimates its pass and adds it here:
+#   Self-answer (DRE-10082), each `sweep`: one board read of `Green Light`
+#   (the read door's, else Linear's copy), one read of the non-epic Green
+#   Light cards' whole threads (50 cards a request, a long thread read to its
+#   end), one viewer read, and for the cards holding a question one
+#   initiative read and one mandate read. Live, at most `per_pass` (5) cards
+#   cost a comment, a lane write and a read back each. Each `replay --post`:
+#   one mandate read and `post_on`'s thread, and nothing more while the
+#   fingerprint is unchanged — the usual hour. A changed one adds the
+#   window's cards (one paged read), their lane histories (50 ids a
+#   request), the whole threads of the cards that sat in Green Light in the
+#   window, one initiative read and one comment.
 #   Mandate cancel (DRE-10084) — `sweep` reads each standing proposal card's
 #   whole thread once (six today, about one request per hundred comments
 #   each), one fresh read per Cancel row of the newest Intake proposal that
@@ -71,9 +83,12 @@
 # WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
 # if it stays red, diagnosed on a card. Each later step runs after an earlier
 # act's red step (`!cancelled()`), so one act's failure never costs another
-# its pass, and the job still ends red for the medic to read. While the acts
-# are stubs a retry writes nothing; each act's card says why its own retry is
-# safe. Retrying the `Mandate cancel` step is safe: a card already canceled
+# its pass, and the job still ends red for the medic to read. Each act's card
+# says why its own retry is safe. The self-answer's: a card it answered is In
+# Progress, out of the lane it reads, and a card holding its own
+# `🤝 self-answer:` receipt newer than the question is skipped, so a retry
+# never answers a card twice; its replay is posted once per fingerprint.
+# Retrying the `Mandate cancel` step is safe: a card already canceled
 # reads as no longer in Intake, a card a tally names is never canceled again
 # from the same proposal, a card in Intake carrying the act's own receipt
 # (restored since, or a lane write that was refused) is never canceled
@@ -112,7 +127,10 @@
 #      env value. Scheduled workflows in a repository with no activity for 60
 #      days are disabled, which does not apply here.
 #   Q5 our crash — a stub writes nothing, so a crash leaves nothing. Each
-#      act's card answers its own crash mid-write. The mandate cancel posts
+#      act's card answers its own crash mid-write. The self-answer posts its
+#      receipt before it moves the card: a crash between the two leaves the
+#      card in Green Light, in front of the CEO, with the receipt on it, and
+#      the next pass skips it and says so rather than answering it again. The mandate cancel posts
 #      its receipt before the lane write, so a crash between them, or a
 #      lane write a guard refuses, leaves a card in Intake carrying a
 #      receipt for a cancellation that did not happen. That receipt stays on
