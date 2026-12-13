@@ -17,8 +17,10 @@ tests pin, in order:
     name — the read door's seven Linear copies until DRE-9828 removes the
     fallback;
   * the rows kept by name after both sorts, each a table of its own: the
-    planning census's two (DRE-9688) and the sweep's four named reads
-    (DRE-9915), each pending until a later card lands its function;
+    planning census's two (DRE-9688), the sweep's four named reads
+    (DRE-9915), the automatic start's two (DRE-9975) and the
+    sandbox-initiative step's one (DRE-10506), each pending until a later
+    card lands its function;
   * each transport the scanner recognizes, on throwaway `scripts/` trees — and
     the shapes that are not sites (a mutation, a request to another host,
     `linear_ops`'s own plumbing, a new caller of a listed site);
@@ -488,6 +490,17 @@ AUTO_START_KEPT = {
         "2026-12-09, and only when the replay's result has changed (DRE-9942)."),
 }
 
+#: The sandbox-initiative step's read (DRE-10355), kept on Linear by name on
+#: DRE-10506 ahead of the code that makes it: pending until DRE-10355 lands
+#: `operator_do.sandbox_initiative`. The reason, word for word.
+SANDBOX_CARD = "DRE-10355"
+SANDBOX_KEPT = {
+    "operator_do.sandbox_initiative": (
+        "Kept on Linear by name: the console's store holds cards, and Linear's initiatives "
+        "and their labels are not cards. It reads one initiative by its exact name and "
+        "reads it back after the one initiativeUpdate it makes."),
+}
+
 #: Every row DRE-9551 names with its own identifier: 28 + 1 + 7.
 LAST_SORT_KEPT = frozenset({*DOOR_KEPT, SHADOW_ROW, *COPY_ROWS})
 #: The 53 rows DRE-9306 left waiting, which DRE-9551 sorted.
@@ -499,11 +512,12 @@ WAITING = frozenset({*DOOR_MOVING, *DOOR_KEPT, SHADOW_ROW})
 #: reads, DRE-9297's second card wrote the door's first five Linear copies,
 #: DRE-9553 writes its last two, DRE-9681 lands the planning census's two
 #: reads (DRE-9688), the two reader cards cut from DRE-9825 land the sweep's
-#: four (DRE-9915), and DRE-9947 and DRE-9948 land the automatic epic start's
-#: three (DRE-9975). Each is asserted pending only while the scan finds no
-#: site of its name, so no reader card edits this file.
+#: four (DRE-9915), DRE-9947 and DRE-9948 land the automatic epic start's
+#: three (DRE-9975), and DRE-10355 lands the sandbox-initiative step's one
+#: (DRE-10506). Each is asserted pending only while the scan finds no site of
+#: its name, so no reader card edits this file.
 PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS, *CENSUS_KEPT,
-                *SWEEP_KEPT, *AUTO_START_KEPT)
+                *SWEEP_KEPT, *AUTO_START_KEPT, *SANDBOX_KEPT)
 #: The sentence `_comment_look`'s reason carries while it is pending, and the
 #: one DRE-9310 writes in its place when the look sends its own read.
 LOOK_PENDING_SENTENCE = (
@@ -782,31 +796,35 @@ def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
 
 def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
     sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
-    # The census's two rows, the sweep's four and the automatic start's two
-    # came after both sorts, each a table of its own.
-    tables = (CENSUS_KEPT, SWEEP_KEPT, AUTO_START_KEPT)
+    # The census's two rows, the sweep's four, the automatic start's two and
+    # the sandbox-initiative step's one came after both sorts, each a table of
+    # its own.
+    tables = (CENSUS_KEPT, SWEEP_KEPT, AUTO_START_KEPT, SANDBOX_KEPT)
     for table in tables:
         assert set(table) <= set(rows)
         assert not set(table) & (sorted_rows | KEPT_BEFORE_THE_SORT)
     assert len({c for table in tables for c in table}) == sum(len(t) for t in tables)
     assert (set(rows) - sorted_rows - set(CENSUS_KEPT) - set(SWEEP_KEPT)
-            - set(AUTO_START_KEPT) == KEPT_BEFORE_THE_SORT)
+            - set(AUTO_START_KEPT) - set(SANDBOX_KEPT) == KEPT_BEFORE_THE_SORT)
     assert len(KEPT_BEFORE_THE_SORT) == 11
     for caller in KEPT_BEFORE_THE_SORT:
         assert rows[caller]["class"] == "kept", caller
         assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
 
 
-def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_one(rows):
+def test_the_ledger_holds_119_rows_24_moving_and_95_kept_until_a_reader_removes_one(rows):
     # The 112 rows at `76c935e` and the two new copy rows, less the two kept
     # rows DRE-9730 removed with their functions; each reader card of DRE-9299
     # removes the moving rows it moves, and no other row. The census's two
-    # kept rows (DRE-9688), the sweep's four (DRE-9915) and the automatic
-    # start's two (DRE-9975, less the `mandate.read` DRE-10263 removed) are
-    # counted on top, each a table of its own.
+    # kept rows (DRE-9688), the sweep's four (DRE-9915), the automatic start's
+    # two (DRE-9975, less the `mandate.read` DRE-10263 removed) and the
+    # sandbox-initiative step's one (DRE-10506) are counted on top, each a
+    # table of its own.
     assert len(SWEEP_KEPT) == 4
     assert len(AUTO_START_KEPT) == 2
-    after_the_sorts = len(CENSUS_KEPT) + len(SWEEP_KEPT) + len(AUTO_START_KEPT)
+    assert len(SANDBOX_KEPT) == 1
+    after_the_sorts = (len(CENSUS_KEPT) + len(SWEEP_KEPT) + len(AUTO_START_KEPT)
+                       + len(SANDBOX_KEPT))
     assert len(set(rows) | set(DOOR_MOVING)) == 112 + after_the_sorts
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
@@ -817,12 +835,14 @@ def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_
     assert {c for c in kept if rows[c]["card"] == CENSUS_CARD} == set(CENSUS_KEPT)
     assert {c for c in kept if rows[c]["card"] == SWEEP_CARD} == set(SWEEP_KEPT)
     assert {c for c in kept if rows[c]["card"] == AUTO_START_CARD} == set(AUTO_START_KEPT)
+    assert {c for c in kept if rows[c]["card"] == SANDBOX_CARD} == set(SANDBOX_KEPT)
     # The 54 kept at `76c935e` less DRE-9730's two, which the last sort leaves
     # as they were, the moving rows a reader card kept by name, the census's
-    # two, the sweep's four and the automatic start's two.
+    # two, the sweep's four, the automatic start's two and the
+    # sandbox-initiative step's one.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
                                      *READER_KEPT, *CENSUS_KEPT, *SWEEP_KEPT,
-                                     *AUTO_START_KEPT}
+                                     *AUTO_START_KEPT, *SANDBOX_KEPT}
     assert len(kept - LAST_SORT_KEPT) == 52 + len(READER_KEPT) + after_the_sorts
 
 
@@ -954,6 +974,20 @@ def test_the_automatic_starts_two_named_reads_are_kept_by_name_word_for_word(row
     assert set(AUTO_START_KEPT) <= set(callers)
 
 
+def test_the_sandbox_initiative_steps_read_is_kept_by_name_word_for_word(rows):
+    # DRE-10506 lands the row alone; DRE-10355 then lands the function it
+    # names and touches no row, so it reads pending until then.
+    assert set(SANDBOX_KEPT) == {"operator_do.sandbox_initiative"}
+    for caller, reason in SANDBOX_KEPT.items():
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": SANDBOX_CARD,
+                                "reason": reason}, caller
+        assert reason.startswith(SORT_OPENINGS[1]), caller
+        assert caller in PENDING_ROWS, caller
+    callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
+    assert callers == sorted(callers)
+    assert set(SANDBOX_KEPT) <= set(callers)
+
+
 def test_the_mandates_are_no_linear_read_any_more(rows):
     """DRE-10263: `mandate.read` reads the console's record through the read
     door's `/mandates`, so the ledger holds no row for it and the scan finds
@@ -995,6 +1029,8 @@ def test_every_row_carries_the_class_and_card_it_was_sorted_or_kept_with(rows):
             assert (row["class"], row["card"]) == ("kept", SWEEP_CARD), caller
         elif caller in AUTO_START_KEPT:
             assert (row["class"], row["card"]) == ("kept", AUTO_START_CARD), caller
+        elif caller in SANDBOX_KEPT:
+            assert (row["class"], row["card"]) == ("kept", SANDBOX_CARD), caller
         else:
             expected = _sorted_row(caller)
             assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller
