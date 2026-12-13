@@ -70,6 +70,30 @@ repository checked out at `RELEASE_SHA`. In return:
    decision, its receipt or the job's conclusion, and a card that cannot be
    filed is one more warning, never a red run.
 
+   **A surface that declares `infra` deploys an infrastructure change by
+   itself** (DRE-10151). When its script defers with a line opening
+   `deferred: infrastructure-changed:`, the train starts the caller's
+   `infra-deploy.yml` stub itself, at the same commit, under its own
+   `github.token` — the stub's `actions: write`, the grant the re-arm uses.
+   The deferral card it files then carries `repo:<repo>`, `no-code` and
+   `agent:ops`, without `needs-human`, and tells no one to deploy by hand: a
+   hand deploy would change the same stacks the automatic deploy is
+   changing. A card already open from before keeps its words and its label,
+   and the train's one `🚀 infra-deploy-started:` comment on it says that its
+   instruction no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE
+   BROKEN:` card on the repo, or a Linear read that fails, starts nothing,
+   and the next lap tries again. The train is the one owner of every retry
+   at a commit, and it decides through `infra_deploy.run_state`: a run that
+   is live, or a newest run that concluded `success`, counts as started; a
+   cancelled deploy is started again, because GitHub cancels a pending
+   deploy when a newer train lap queues behind it; and a commit is tried at
+   most twice, a deploy the CEO's yes started included, after which the next
+   merge is tried by itself. Of everything a deploy can meet, only a delete
+   waits for the CEO. Every outcome is one `release-train: [<surface>] infra
+   deploy …` line in the surface job's `Run the surface` step, and a
+   dispatch that fails is one more warning, never a red run. A surface that
+   declares no `infra` is unchanged.
+
 Anything else the surface needs — a smoke test, a cache invalidation — stays
 inside the script, where it already is.
 
