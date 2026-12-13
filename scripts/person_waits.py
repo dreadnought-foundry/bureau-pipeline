@@ -18,10 +18,10 @@ READ-ONLY: it moves no card, posts no comment and writes no file.
   the day are not in it.
 * **The day's moves**: `read_day_moves(day)`, which asks Linear directly and
   on purpose (kept in `config/linear-direct-reads.json` by DRE-10451). It
-  never goes through the read door's Linear copies,
-  `door_reads.linear_lane_history` or `door_reads.lane_history`: DRE-9828
-  removes those copies, and a read through them would break with it. So this
-  module imports and calls nothing in `door_reads`.
+  never goes through the read door's lane-history reads, its
+  `linear_lane_history` copy or the `lane_history` wrapper beside it: DRE-9828
+  removes the door's Linear copies, and a read through them would break with
+  it. So this module imports and calls nothing in the read door's module.
 * **The mandates of the Intake cards**: one `delegated_acts.mandates_for`
   call, through `epic_initiative.read` and `mandate.read`.
 
