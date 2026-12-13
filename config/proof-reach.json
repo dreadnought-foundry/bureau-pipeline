@@ -516,6 +516,12 @@
       "printed_by": "scripts/infra_deploy.py",
       "constant": "TAG",
       "when": "since DRE-10150, on stdout in the `Pass the train's gates` and `Deploy the surface` step logs of a product repo's Infra deploy run (the stub `.github/workflows/infra-deploy.yml`, run name `Infra deploy <surface> at <sha>`, calling bureau-pipeline's reusable `.github/workflows/infra-deploy.yml`). Every decision is one line: `infra-deploy: [<surface>] refused — <why>` (a gate before the role is assumed, the run red), `infra-deploy: [<surface>] proceed — <n> change(s) at <short sha>, none deletes or replaces anything — applying`, `infra-deploy: [<surface>] stop — asked on <card> (base <tag>)`, `infra-deploy: [<surface>] held — <card> answered hold or left Green Light without a yes`, `infra-deploy: [<surface>] approved by the CEO on <card> at <time PT> PT — applying`, `infra-deploy: [<surface>] released <tag>`, `infra-deploy: [<surface>] nothing to apply — the plan holds no change set at <short sha>` (nothing applied, the run green) and `infra-deploy: [<surface>] failed at <step> — try <n> of 2` (the run red). A release also prints its decision message's clause as `infra-deploy: [<surface>] decision recorded: …` or `decision not recorded: …`, and a record, comment or read that failed prints `infra-deploy: [<surface>] WARNING …` — none of them changes the run's conclusion"
+    },
+    {
+      "tag": "drain-pace:",
+      "printed_by": "scripts/groomer.py",
+      "constant": "DRAIN_PACE_TAG",
+      "when": "every groom drain since DRE-10530, one line on stdout in the Groom step's log of a drain run, before the first move"
     }
   ],
   "causes": [

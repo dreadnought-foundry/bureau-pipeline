@@ -409,8 +409,33 @@ jobs:
             # the approved proposal comment on the card, so there is nothing
             # for --capacity/--batch-cycles/--priority to shape. `--lane` is
             # only the fallback for a record whose own lane line is unreadable.
+            #
+            # A STOPPED DRAIN SAYS SO (DRE-10530). A cancel signals this shell,
+            # never the drain under it, so the drain runs in the background and
+            # the trap forwards INT and TERM to it as SIGTERM: a background job
+            # starts with SIGINT ignored. The drain writes to a named pipe that
+            # `tee` reads, so `$!` is the drain's own pid. Every wait is guarded
+            # against errexit and repeated while a trap cut it short, so the
+            # drain's refusal is written and the step summary still runs; the
+            # step's last line exits with the drain's own status.
+            rm -f drain.out
+            mkfifo drain.out
+            tee proposal.txt < drain.out &
+            TEE=$!
             python3 .bureau-pipeline/scripts/groomer.py drain \
-              --card "$CARD" --lane "$LANE" | tee proposal.txt
+              --card "$CARD" --lane "$LANE" > drain.out &
+            DRAIN=$!
+            TRAPPED=0
+            trap 'TRAPPED=1; kill -TERM "$DRAIN" 2>/dev/null || true' INT TERM
+            while :; do
+              TRAPPED=0
+              DRAIN_RC=0
+              wait "$DRAIN" || DRAIN_RC=$?
+              [ "$TRAPPED" = 1 ] || break
+            done
+            trap - INT TERM
+            wait "$TEE" || true
+            rm -f drain.out
           else
             # COMPUTE, NEVER POST (DRE-4972). `--card` reads the card's whole
             # thread — a held repo, an excluded card, an open decline — and
@@ -463,6 +488,10 @@ jobs:
             echo
             cat proposal.txt
           } >> "$GITHUB_STEP_SUMMARY"
+          # The drain's own status (DRE-10530), after the summary is written:
+          # a refused or stopped drain still ends the step red, and a propose,
+          # which never sets DRAIN_RC, ends as it always has.
+          exit "${DRAIN_RC:-0}"
 
       # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
       # attempt's artifact instead of adding a second one with the same name.
