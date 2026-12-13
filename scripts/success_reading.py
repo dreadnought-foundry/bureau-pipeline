@@ -46,7 +46,14 @@ composed with `pipeline_act.receipt` and read back by its trailer. A pass that
 finds the verdict reads nothing else and ends the reading; one that finds
 day 1 never searches again, and each later day is read once, in the pass that
 posts it. Each day comment states its five conditions on lines the verdict
-reads back, so a day already posted is never read again.
+reads back, so a day already posted is never read again. A later day's date
+is taken from its own comment and is not checked against day 1's: the two can
+only disagree if day 1's comment stops being readable mid-window, and the
+next pass would then search for a new day 1.
+
+A comment Linear refuses for a full thread stops the pass (exit 3); a write
+that raises stops it with a `success-reading: waiting — ` line (exit 1), and
+the next pass posts what did not land.
 
 A pass that ends the reading prints a line opening `success-reading: done — `
 and, with `--post`, appends `finished=true` to the file `$GITHUB_OUTPUT`
@@ -664,6 +671,14 @@ def _show(card: str, body: str, what: str) -> None:
         _say(f"  {line}")
 
 
+def _unposted(card: str, what: str, exc: Exception) -> int:
+    """A comment write that raised: said with the module's own line. Nothing is
+    lost by waiting: the thread is the state, so the next pass posts whatever
+    did not land."""
+    _say(f"waiting — {what} could not be posted on {card}: {_why(exc)}")
+    return 1
+
+
 def _landed(card: str, refused, what: str, post: bool) -> bool:
     if refused:
         _say(f"{card} took no comment for {what} ({refused}) — nothing more posted")
@@ -734,8 +749,11 @@ def run(*, now: datetime | None = None, post: bool = False, cfg: dict | None = N
         body = pipeline_act.receipt(DAY_ACT, detail)
         refused = None
         if post:
-            with contextlib.redirect_stdout(sys.stderr):
-                refused = linear_ops.cmd_comment(card, body)
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    refused = linear_ops.cmd_comment(card, body)
+            except Exception as exc:  # noqa: BLE001 — said, never a traceback
+                return _unposted(card, what, exc)
         else:
             _show(card, body, what)
         if not _landed(card, refused, what, post):
@@ -751,8 +769,11 @@ def run(*, now: datetime | None = None, post: bool = False, cfg: dict | None = N
     body = pipeline_act.receipt(VERDICT_ACT, verdict_detail(results, cfg))
     refused = None
     if post:
-        with contextlib.redirect_stdout(sys.stderr):
-            refused = linear_ops.cmd_comment(card, body)
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                refused = linear_ops.cmd_comment(card, body)
+        except Exception as exc:  # noqa: BLE001 — said, never a traceback
+            return _unposted(card, "the verdict", exc)
     else:
         _show(card, body, "the verdict")
     if not _landed(card, refused, "the verdict", post):
