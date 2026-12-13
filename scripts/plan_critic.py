@@ -216,6 +216,14 @@ CLI:
                                      `released`, `not-run`, `held`, `died`,
                                      whatever `post_release` answers; thread
                                      on stdin (DRE-5276). Never exits non-zero.
+  refused --execution-file F         one `critic-refused: yes|no · …` line:
+                                     was the run's critic call one the model
+                                     refused before it read a word, and if
+                                     not, why not (DRE-10531). Always 0.
+  refused-notice --mode raise|resolve --card C --repo OWNER/NAME --streak K
+                 --run-url U         raise or resolve the card's
+                                     `critic-refusals:` console alert
+                                     (DRE-10531). Always 0.
 """
 
 from __future__ import annotations
@@ -2857,7 +2865,8 @@ def at_bound(action: str, prior_send_backs: int, result: str,
 #: and asks for the read again; `park` moves the card to BOUND_PARK_LANE, at
 #: the bound or for a critic that decided nothing twice in a row (DRE-8772);
 #: `rerun` asks for the read again with the card as it stands, after a first
-#: no-result (DRE-7491).
+#: no-result (DRE-7491); `retry-later` asks for it again after a backoff,
+#: when the model refused the critic's call before it read a word (DRE-10531).
 #: Distinct values, so the run's own output
 #: says which happened and nothing downstream has to re-derive it — and
 #: `tests/test_plan_critic_one_off_revise.py` derives plan.yml's gates from
@@ -2867,7 +2876,110 @@ ESCALATE = "escalate"
 REVISE = "revise"
 PARK = "park"
 RERUN = "rerun"
-ONE_OFF_ACTIONS = (PROCEED, REVISE, ESCALATE, PARK, RERUN)
+RETRY_LATER = "retry-later"
+ONE_OFF_ACTIONS = (PROCEED, REVISE, ESCALATE, PARK, RERUN, RETRY_LATER)
+
+# --- A call the model refused is a wait, not a no-result (DRE-10531) ---------
+#
+# On 2026-12-13 ten DeltaSolv one-off critics were turned away in one burst,
+# each before it read a word (run 49137447078's record: an error, one turn,
+# $0, an empty `modelUsage`, nothing said). Every card was told "the critic
+# produced no result", and every one was a second refusal away from parking
+# in Triage for the operator under a reason that blamed the card. Which record
+# is such a call is `execution_result.refused_call`'s question, never this
+# module's. Here it is recorded under its own word, waits a growing backoff
+# inside the plan job, and is read again — never parked, and never counted
+# toward the no-result rule's "read once more, then park".
+
+#: The round result word a refused call is recorded under.
+MODEL_REFUSED = "MODEL_REFUSED"
+#: The first wait, its ceiling and the jitter's span, in seconds. The jitter
+#: is the run id's remainder, so a burst of refused cards does not retry in
+#: the same second, and no wait exceeds `REFUSED_BACKOFF_CAP +
+#: REFUSED_JITTER - 1` (1,019 s), the bound on the runner the wait holds.
+REFUSED_BACKOFF_BASE = 120
+REFUSED_BACKOFF_CAP = 900
+REFUSED_JITTER = 120
+#: Refusals in a row before one console alert names the card — about 74
+#: minutes of waiting (120 + 240 + 480 + 900 × 4 s before the eighth read).
+REFUSED_NOTICE_AFTER = 8
+#: The one log line `plan_critic.py refused` prints, which the proof reads
+#: (`config/proof-reach.json`).
+REFUSED_TAG = "critic-refused:"
+#: The console alert's key prefix, severity and the warning a lost raise
+#: prints. One alert per card per streak: a raise of the same key refreshes it.
+REFUSED_NOTICE_PREFIX = "critic-refusals"
+REFUSED_NOTICE_SEVERITY = "WARN"
+REFUSED_NOTICE_LOST = "::warning title=Refused-call alert not raised::"
+#: What the thread comment says next on `retry-later`.
+RETRY_LATER_CLOSING = (
+    "This card is not going to the build queue yet, and nothing here is for "
+    "the CEO — it stays in Planning, and the critic reads it again after the "
+    "wait above. A busy model never sends this card to the operator."
+)
+
+
+def refused_backoff(streak: int, run_id) -> int:
+    """Seconds to wait before the next read of a refused card:
+    `min(900, 120 × 2^(k−1)) + jitter`, `k` the refusals in a row this one
+    included, `jitter` the run id's remainder by 120 — 0 when there is no run
+    id. Deterministic, so a test can bound every value it can take."""
+    k = max(1, int(streak))
+    wait = min(REFUSED_BACKOFF_CAP,
+               REFUSED_BACKOFF_BASE * 2 ** min(k - 1, 16))
+    digits = str(run_id or "").strip()
+    jitter = int(digits) % REFUSED_JITTER if digits.isdigit() else 0
+    return wait + jitter
+
+
+def _refused_streak(rounds) -> int:
+    """`MODEL_REFUSED` one-off rounds at the END of `rounds`, oldest→newest."""
+    streak = 0
+    for r in reversed(list(rounds)):
+        if r["result"] != MODEL_REFUSED:
+            break
+        streak += 1
+    return streak
+
+
+def _wait_words(seconds) -> str:
+    if not isinstance(seconds, int) or seconds <= 0:
+        return "after a short wait"
+    minutes = max(1, round(seconds / 60))
+    return f"in about {minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def one_off_refused_note(wait_seconds=None) -> str:
+    """What the card says when the model turned the critic's call away."""
+    return (
+        "the model was busy and turned the critic's call away before it read "
+        "this card. That is not a judgement on this card and it does not count "
+        f"against it: the critic reads it again {_wait_words(wait_seconds)}, "
+        "and a busy model does not send this card to the operator"
+    )
+
+
+def refused_notice_key(repo: str, card: str) -> str:
+    """`critic-refusals:<repo name, lowercased>:<card>`."""
+    name = (repo or "").rsplit("/", 1)[-1].lower()
+    return f"{REFUSED_NOTICE_PREFIX}:{name}:{card}"
+
+
+def refused_notice_title(card: str, streak) -> str:
+    return f"{card}: the model has turned its critic away {streak} times in a row"
+
+
+def refused_notice_body(streak, run_url: str) -> str:
+    return "\n\n".join([
+        f"The model has refused this card's pre-approval critic {streak} times "
+        f"in a row. The newest run is {run_url}.",
+        "The card is not at fault. It stays in Planning, and the critic reads "
+        "it again about every 15 minutes.",
+        f"The `{REFUSED_TAG}` line in that run's log says what the run saw.",
+        "Check whether the fleet's Claude sign-in and model are answering.",
+        "This alert resolves itself at the card's first critic call that is "
+        "not refused.",
+    ])
 
 #: What the run records when the critic produced nothing usable on the first
 #: such read in a row, which is read once more before anything goes to a
@@ -3016,7 +3128,9 @@ def one_off_decide(result: str, reason: str = "",
                    prior_send_backs: int = 0, ran_out=None, *,
                    finding: str = "",
                    precheck: str | None = None,
-                   rerun_spent: bool = True, runs=()) -> tuple[str, str]:
+                   rerun_spent: bool = True, runs=(),
+                   refused: bool = False,
+                   wait_seconds: int | None = None) -> tuple[str, str]:
     """`(action, note)` for a one-off exit — `proceed` moves it, `revise` hands
     it back to the planner, `escalate` asks the CEO a question, `park` sends it
     to the operator.
@@ -3068,6 +3182,12 @@ def one_off_decide(result: str, reason: str = "",
     the two reads for its note — the earlier no-result's run id, or None when
     its record predates the field, and this run's. It changes no other
     branch, and its default is the spent rerun.
+
+    `refused` says the model turned the critic's call away before it read a
+    word (`execution_result.refused_call`, DRE-10531). It is read AFTER the
+    precheck and every decided verdict, and before the turn cap: such a round
+    is `retry-later` — read again after a backoff of `wait_seconds`, never
+    parked, spending nothing — whatever `rerun_spent` says.
     """
     if precheck:
         action, note = one_off_decide(SEND_BACK, precheck,
@@ -3104,6 +3224,8 @@ def one_off_decide(result: str, reason: str = "",
                 "revises the card in place and the critic reads it again."
             )
         return PARK, _one_off_park_note(failed)
+    if refused:
+        return RETRY_LATER, one_off_refused_note(wait_seconds)
     if _ran_out_of_turns(result, reason, ran_out):
         if not rerun_spent:
             return RERUN, one_off_ran_out_note(ran_out)
@@ -4092,6 +4214,54 @@ def _execution_row(execution_file: str | None, ceiling) -> dict | None:
     }
 
 
+def _execution_record(execution_file: str | None) -> dict | None:
+    """The final result record `execution_result.load_execution` reads, or
+    None when no file was named — a missing file is no record (DRE-10531)."""
+    if not execution_file:
+        return None
+    return execution_result.load_execution(execution_file)
+
+
+def _cmd_refused(args) -> int:
+    """One `critic-refused:` line saying whether the run's critic call was
+    one the model refused, and if not, the first condition it failed
+    (DRE-10531). Always 0: it is a reading for the log, never a gate."""
+    why = execution_result.refusal_reading(_execution_record(args.execution_file))
+    if why is None:
+        print(f"{REFUSED_TAG} yes · is_error=true · total_cost_usd=0 · modelUsage={{}}")
+    else:
+        print(f"{REFUSED_TAG} no · {why}")
+    return 0
+
+
+def _cmd_refused_notice(args) -> int:
+    """Raise or resolve the one console alert for a card whose critic calls
+    the model keeps refusing (DRE-10531). Always 0, and never moves the card:
+    a raise the door does not take prints a warning and the card keeps
+    waiting as before."""
+    import pipeline_notice  # late: the door's client is needed only here
+
+    key = refused_notice_key(args.repo, args.card)
+    try:
+        if args.mode == "raise":
+            outcome = pipeline_notice.raise_notice(
+                key, severity=REFUSED_NOTICE_SEVERITY,
+                title=refused_notice_title(args.card, args.streak),
+                body=refused_notice_body(args.streak, args.run_url),
+                action_url=args.run_url or None, fallback=None)
+            if outcome == "lost":
+                print(f"{REFUSED_NOTICE_LOST}{args.card}: the console did not take "
+                      f"the alert for {args.streak} refusals in a row — the card "
+                      "keeps waiting in Planning")
+        else:
+            outcome = pipeline_notice.resolve_notice(key)
+        print(f"plan critic: refused-call alert {args.mode} for {args.card} — {outcome}")
+    except Exception as exc:  # noqa: BLE001 — an alert never fails the run
+        print(f"{REFUSED_NOTICE_LOST}{args.card}: the {args.mode} failed — "
+              f"{type(exc).__name__}: {one_line(exc)}")
+    return 0
+
+
 def _precheck_card(args) -> tuple[dict | None, str]:
     """The card the one-off precheck reads, or `(None, why it was not read)`
     (DRE-6380).
@@ -4200,8 +4370,14 @@ def _cmd_decide(args) -> int:
     # trusted thread — this route posts no boundary — and this stage alone.
     one_off_rounds = [r for r in parse_markers(thread)
                       if r["stage"] == STAGE_ONE_OFF]
-    newest = one_off_rounds[-1] if one_off_rounds else None
+    # A refused call (DRE-10531) neither starts nor breaks a run of
+    # no-results: the newest round read here is the newest one that is not
+    # `MODEL_REFUSED`, and so is the earlier run the park note names.
+    counted = [r for r in one_off_rounds if r["result"] != MODEL_REFUSED]
+    newest = counted[-1] if counted else None
     rerun_spent = bool(newest and newest["result"] == NO_RESULT)
+    # The refusals in a row that ended just before this round.
+    prior_refused = _refused_streak(one_off_rounds)
     if args.stage == STAGE_ONE_OFF:
         # The bound on THIS route is the card's whole send-back history
         # (DRE-4058): `prior` is how many times the card has already been sent
@@ -4239,12 +4415,27 @@ def _cmd_decide(args) -> int:
         # critic wrote, and the finding is the first item the planner gets.
         precheck = _one_off_precheck_finding(args)
         finding = read_finding(result_text, cut=False)
+        # A round the critic decided nothing on, whose call the model refused
+        # before it read a word (DRE-10531), waits and is read again. Asked of
+        # the record the one loader reads; no file is never a refusal. The
+        # precheck still decides first — `one_off_decide` reads it before
+        # `refused`, so a card the planner has to rewrite spends no backoff.
+        refused = (not one_off_decided(result, reason)
+                   and execution_result.refused_call(
+                       _execution_record(args.execution_file)))
         prior = send_backs(since_bound_rewrite(cycle), args.stage)
         action, note = one_off_decide(result, reason, prior, ran_out,
                                       finding=finding, precheck=precheck,
                                       rerun_spent=rerun_spent,
                                       runs=(newest["run"] if newest else None,
-                                            run_id))
+                                            run_id),
+                                      refused=refused,
+                                      wait_seconds=refused_backoff(
+                                          prior_refused + 1, run_id))
+        # Recorded, and told, under its own word: never NO_RESULT, so the
+        # rerun rule never reads it and the ⚠️ no-result icon never fires.
+        if action == RETRY_LATER:
+            result = MODEL_REFUSED
         # The second no-result's park (DRE-8772) is not the bound: no finding
         # is open from these reads, so it carries no list and no rewrite ask.
         undecided_park = (action == PARK and not precheck
@@ -4306,8 +4497,28 @@ def _cmd_decide(args) -> int:
     # records its deaths through its own tombstone step.
     if args.stage == STAGE_ONE_OFF:
         _write_outputs(args.github_output, [
-            ("ran_out", "true" if _ran_out_of_turns(result, reason, ran_out)
+            ("ran_out", "true" if action != RETRY_LATER
+                        and _ran_out_of_turns(result, reason, ran_out)
                         else "false"),
+        ])
+        # The refused call's wait and its alert (DRE-10531). `refused_streak`
+        # is the `MODEL_REFUSED` rounds at the end of the thread, this one
+        # included, and 0 when this round is not one; `refused_notice` raises
+        # at `REFUSED_NOTICE_AFTER` in a row and resolves at the first round
+        # after such a run that is not refused.
+        this_refused = action == RETRY_LATER
+        streak = prior_refused + 1 if this_refused else 0
+        if this_refused and streak >= REFUSED_NOTICE_AFTER:
+            refused_notice = "raise"
+        elif not this_refused and prior_refused >= REFUSED_NOTICE_AFTER:
+            refused_notice = "resolve"
+        else:
+            refused_notice = "none"
+        _write_outputs(args.github_output, [
+            ("refused_streak", str(streak)),
+            ("refused_notice", refused_notice),
+            ("backoff_seconds",
+             str(refused_backoff(streak, run_id) if this_refused else 0)),
         ])
     # The note, wider: the park comment is built from it and it names every
     # finding still open (DRE-4115). Still ONE line.
@@ -4323,7 +4534,8 @@ def _cmd_decide(args) -> int:
         icon = "⚠️"
     else:
         icon = {"hold": "🛑", "proceed": "✅", ESCALATE: "🙋",
-                REVISE: "🔁", PARK: "🛑", RERUN: "⚠️"}[action]
+                REVISE: "🔁", PARK: "🛑", RERUN: "⚠️",
+                RETRY_LATER: "⏳"}[action]
     seen = stats["rounds"]
     rate_text = (
         f"send-back rate at this critic so far on this planning attempt: "
@@ -4361,6 +4573,7 @@ def _cmd_decide(args) -> int:
                    "and the critic reads this card again on a fresh planning "
                    "run, which has been started. If that read decides nothing "
                    "too, the card goes to the operator, not the CEO.",
+            RETRY_LATER: RETRY_LATER_CLOSING,
         }.get(action, "This card is not going to the build queue — it is with "
                       "a person, in the decision queue, with the reason above.")
         if undecided_park:
@@ -4909,6 +5122,18 @@ def main(argv: list[str]) -> int:
     w.add_argument("--model", default="")
     w.set_defaults(fn=_cmd_review_turns)
 
+    f = sub.add_parser("refused",
+                       help="one critic-refused: line for a run's execution file")
+    f.add_argument("--execution-file", default=None)
+    f.set_defaults(fn=_cmd_refused)
+    n = sub.add_parser("refused-notice",
+                       help="raise or resolve a card's refused-call console alert")
+    n.add_argument("--mode", required=True, choices=("raise", "resolve"))
+    n.add_argument("--card", required=True)
+    n.add_argument("--repo", required=True)
+    n.add_argument("--streak", default="")
+    n.add_argument("--run-url", default="")
+    n.set_defaults(fn=_cmd_refused_notice)
     g = sub.add_parser("died", help="the tombstone for a review that ended without deciding")
     g.add_argument("--stage", required=True, choices=sorted(STAGES))
     g.add_argument("--epic", required=True)

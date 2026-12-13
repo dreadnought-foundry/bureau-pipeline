@@ -368,6 +368,30 @@ unbroken run of no-results, and the loop ends in a lane only a person leaves.
 It spends no send-back round, as no no-result does. The second critic's own
 once-more rule, below, is the precedent. DRE-2498 went to the CEO on
 2026-10-13 from one empty result, and the read after his answer passed it.
+A critic call the model REFUSED before it read a word is not one of those
+(DRE-10531). It is named by six conditions that all have to be present
+(`execution_result.refusal_reading`): `is_error` is true; `total_cost_usd` is
+0; `modelUsage` is present and empty; no existing reader names a cause that
+waiting does not clear — a Claude usage wall (`dead_run.limit_kind`), a capped
+or revoked account (`death_cause.cause`), a sign-in or a rotation
+(`vendor_wait.kind`); `api_error_status` is absent or a busy status (the 429
+`death_cause` owns, the 529 and 5xx `vendor_wait` owns); and the record carries
+no `result` text and no `errors`. Run 49137447078 is the shape, from a burst of
+ten refused cards on 2026-12-13. A dead sign-in, a bad request and a usage wall
+are not refused calls, and keep the no-result handling above, so they still
+reach a person. A refused call is recorded `MODEL_REFUSED`, answers
+`retry-later`, and is read again after a backoff that grows per refusal in a
+row — 120 s, doubled each time, capped at 900 s, plus a jitter of the run id's
+remainder by 120 — so it never parks and counts toward neither the re-run nor
+the park; the newest round the re-run rule reads is the newest that is not
+`MODEL_REFUSED`. After `REFUSED_NOTICE_AFTER` (eight) refusals in a row the
+`critic-refusals:` console alert names the card while it keeps waiting in
+Planning, and the card's first call that is not refused resolves it. The wait
+is held inside the plan job, on its runner, for at most about 17 minutes
+(1,019 s), and a run lost during it is restarted by the sweep's plan-restart
+pass, which keeps a one-off whose newest round is `MODEL_REFUSED`. The
+precheck still decides first: a card whose own text sends it to the planner is
+revised whatever the critic's call did.
 That does not contradict "a
 crash is not a rejection" — it is the same rule read in a different place.
 On the epic route, a first critic that decided nothing must not stop the plan,

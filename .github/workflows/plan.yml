@@ -1720,6 +1720,12 @@ jobs:
               [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
               ;;
           esac
+          # Whether the model refused the critic's call before it read a
+          # word (DRE-10531), as one `critic-refused:` line for the log — the
+          # line the refused-call alert points a person at. A reading, never a
+          # gate: it always exits 0, and `decide` asks the same rule itself.
+          python3 .bureau-pipeline/scripts/plan_critic.py refused \
+            --execution-file "$EXEC_FILE" || true
           # --with-authors: the round record this writes is a credential, and a
           # decider fed an anonymous thread believes every commenter equally.
           python3 .bureau-pipeline/scripts/linear_ops.py dump-comments "$CARD" \
@@ -1787,6 +1793,34 @@ jobs:
           python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
             --body-file="${{ runner.temp }}/one-off-ran-out-record.txt"
 
+      # --- A refused call that has not cleared is told to a person ----------
+      #
+      # DRE-10531. A critic call the model turned away before it read a word
+      # is `retry-later`: recorded MODEL_REFUSED, never parked, read again
+      # after a backoff by the two steps below. A refusal that keeps coming
+      # back is the one thing a person should hear about — the fleet's sign-in
+      # or model may not be answering — so `decide` writes `refused_notice`:
+      # `raise` once the card has been refused `REFUSED_NOTICE_AFTER` times in
+      # a row (every later refusal raises the same key again, which refreshes
+      # the alert and delivers nothing new), and `resolve` at its first call
+      # that is not refused. The card itself is never moved by this.
+      #
+      # Q1/Q2 (standards/vendor-boundaries.md): the console's notice door, on
+      # the job's own Actions OIDC token (the stub's `id-token: write`) and
+      # the job's `BUREAU_READ_URL` — no secret. Q5: a door that is down or
+      # unset loses the alert, which prints a `::warning` and a
+      # `pipeline-notice: lost` line; the step still exits 0 and the card
+      # keeps waiting.
+      - name: One-off critic — a refusal that has not cleared
+        if: ${{ !cancelled() && (steps.oneoff.outputs.refused_notice == 'raise' || steps.oneoff.outputs.refused_notice == 'resolve') }}
+        run: |
+          python3 .bureau-pipeline/scripts/plan_critic.py refused-notice \
+            --mode "${{ steps.oneoff.outputs.refused_notice }}" \
+            --card "${{ github.event.client_payload.identifier }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --streak "${{ steps.oneoff.outputs.refused_streak }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
       # --- A critic that decided nothing is read ONCE more (DRE-7491) --------
       #
       # DRE-2498, 2026-10-13: round 2's result file was empty (run
@@ -1810,9 +1844,21 @@ jobs:
       # token (DRE-3940),
       # `agent-plan` by name, fired for the lane the card stays in, and the
       # receipt hangs off the dispatch's exit status, red when it fails.
+      #
+      # The same two steps carry `retry-later` (DRE-10531): a critic call the
+      # model refused before it read a word. It is not a no-result — it counts
+      # toward neither the re-read once more nor the park — and the re-read
+      # step first sleeps `backoff_seconds`, which `decide` computes, growing
+      # per refusal in a row and capped at about 17 minutes with its jitter.
+      # Q3: the sleep holds this job's runner for the whole wait, accepted
+      # because Actions has no delayed dispatch and the sweep's cron would
+      # stretch the short waits to 15 minutes; a refused card holds at most
+      # one sleeping job at a time. Q5: a run lost during the wait is
+      # restarted by the sweep's plan-restart pass, which keeps a one-off
+      # whose newest round is MODEL_REFUSED.
       - name: Re-mint bot token — one-off no-result re-read
         id: app_oorerun
-        if: steps.oneoff.outputs.action == 'rerun'
+        if: steps.oneoff.outputs.action == 'rerun' || steps.oneoff.outputs.action == 'retry-later'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: >-
@@ -1827,13 +1873,25 @@ jobs:
              || secrets.BUREAU_APP_PRIVATE_KEY }}
 
       - name: One-off critic — read it again after no result
-        if: steps.oneoff.outputs.action == 'rerun'
+        if: steps.oneoff.outputs.action == 'rerun' || steps.oneoff.outputs.action == 'retry-later'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           GH_TOKEN: ${{ steps.app_oorerun.outputs.token }}
         run: |
           CARD="${{ github.event.client_payload.identifier }}"
+          # A refused call (DRE-10531) waits out its backoff HERE, on this
+          # job's runner, before the next read is asked for: `decide` wrote
+          # the wait, and no number for it lives in this file.
+          if [ "${{ steps.oneoff.outputs.action }}" = "retry-later" ]; then
+            WAIT="${{ steps.oneoff.outputs.backoff_seconds }}"
+            if [[ "$WAIT" =~ ^[0-9]+$ ]]; then
+              echo "one-off critic: the model turned the critic's call away — waiting ${WAIT}s before the next read"
+              sleep "$WAIT"
+            else
+              echo "::warning::no readable backoff (${WAIT}) — asking for the next read now"
+            fi
+          fi
           if ! python3 .bureau-pipeline/scripts/review_rerun.py dispatch \
                --epic "$CARD" \
                --repo "$GITHUB_REPOSITORY" \

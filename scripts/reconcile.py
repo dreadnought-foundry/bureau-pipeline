@@ -19922,7 +19922,13 @@ def restart_dead_plan_runs() -> None:
     classifier has shaped yet: a new card is an epic only once its first plan
     run's classifier stamps it, so a run that died before classifying leaves
     an unshaped card. A card shaped anything else (a one-off) is left alone,
-    because its run classifies and moves it and plans nothing. Then, cheapest
+    because its run classifies and moves it and plans nothing — except a
+    one-off whose newest `stage=one-off` round record is `MODEL_REFUSED`
+    (DRE-10531): its plan run is waiting out a backoff before the critic reads
+    it again, and a run lost during that wait would leave it under a promise
+    of a re-read nothing starts, for the stall exit to park for the operator.
+    Its records are read with `plan_critic.parse_markers`, the reader
+    `decide` uses, and it goes on through every check below. Then, cheapest
     first: not another repo's card (`_another_repos_card`, Planning's one
     reading — an unlabelled card is everybody's, since assigning a `repo:`
     label is what Planning does); no `needs-human` or `hand-built`; not
@@ -19982,9 +19988,17 @@ def restart_dead_plan_runs() -> None:
         bodies = card_comment_bodies(card)
         shape = routing_verdict.shape_of(bodies)
         if shape is not None and not card_is_epic(card, bodies):
-            say(f"{ident} is stamped {shape} — its run classifies and moves it "
-                "and plans nothing, so it is not restarted")
-            return False
+            import planning_route  # noqa: PLC0415 — the shape's one spelling
+            rounds = [r for r in plan_critic.parse_markers(bodies)
+                      if r["stage"] == plan_critic.STAGE_ONE_OFF]
+            if not (shape == planning_route.ONE_OFF_SHAPE and rounds
+                    and rounds[-1]["result"] == plan_critic.MODEL_REFUSED):
+                say(f"{ident} is stamped {shape} — its run classifies and moves it "
+                    "and plans nothing, so it is not restarted")
+                return False
+            say(f"{ident} is stamped one-off and its newest critic round is "
+                f"{plan_critic.MODEL_REFUSED} — its re-read is restarted if its "
+                "run died")
         slug = card_repo(card)
         if _another_repos_card(card):
             say(f"{ident} is labeled repo:{slug} — that repo's sweep restarts its "
