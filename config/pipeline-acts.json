@@ -1691,7 +1691,7 @@
       "discharges": null,
       "subscriber": "release-train.yml",
       "cadence_s": null,
-      "cadence_why": "Null: the deploy run reports back on its own cards — the `🛑 infra-deploy-asked:` and `❌ infra-deploy-failed:` comments and the release it records — and the train re-reads the run by its title on its next lap, so no silence after this comment is a number this act declares.",
+      "cadence_why": "Null: the deploy run reports back on its own cards — scripts/infra_deploy.py posts the `🛑 infra-deploy-asked:` and `❌ infra-deploy-failed:` comments and records the release it cuts — and the train re-reads the run by its title on its next lap of .github/workflows/release-train.yml, so no silence after this comment is a number this act declares.",
       "why": "DRE-10151, epic DRE-10145. An infrastructure change held the release for a person to run `deploy.sh` or `make deploy-console` from a Mac; the train now starts the deploy itself, and the deferral card must not send an operator to deploy by hand against the same stacks. RECOVERY: the pipeline moves the held release on with no person. The tag is a live key: scripts/release_train.py posts nothing on a deferral card that already carries a comment opening `🚀 infra-deploy-started: <surface> at <short sha>`, so a second dispatch at the commit adds no second comment. Nothing is discharged. The console learned the act first (DRE-10169).",
       "emits": {
         "file": "scripts/release_train.py",
