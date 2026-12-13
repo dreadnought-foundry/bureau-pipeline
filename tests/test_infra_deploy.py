@@ -1432,6 +1432,37 @@ class TestTheTagOnOrigin:
         assert pipeline_act.read_trailer(body)["next"] == "operator"
         assert records.calls == []
 
+    def test_a_tag_refusal_on_the_question_card_offers_no_further_try(
+            self, caller, desk, records, questions, runs, tmp_path):
+        """His yes applied the change, so the comment on his card at try 2
+        never offers one more try at this commit: that try finds nothing to
+        apply and posts nothing. It says what his yes bought instead."""
+        _bare_origin(caller, tmp_path)
+        runs.extend([_ok(1, "2026-12-13T10:00:00Z"), _bad(2, "2026-12-13T11:00:00Z")])
+        caller.plans(change_set(REMOVE))
+        desk.deferral()
+        questions.answer = ("deploy", False, "Green Light")
+        assert deploy(caller, lines=[]) != 0
+        body = desk.on("DRE-900")[0]
+        assert "· try 2 of 2" in body.splitlines()[0]
+        assert _field(body, "Production") == infra_deploy._APPLIED_UNTAGGED
+        assert "still stands" not in body
+        assert "reply deploy again" not in body.lower()
+        assert "one more try" not in body
+        assert "the change you approved is live" in body
+
+    @pytest.mark.parametrize("production", ["_APPLIED_UNTAGGED", "_TAG_NOT_KNOWN"])
+    def test_a_live_change_never_offers_the_ceo_another_try(self, production):
+        line = getattr(infra_deploy, production)
+        body = infra_deploy._failure_detail(
+            surface=SURFACE, repo=REPO, sha="9536f39" * 6, n=infra_deploy.TRIES,
+            what="the release tag", production=line, branch="main",
+            run_url="https://example.invalid/run", for_question=True)
+        assert "still stands" not in body
+        assert "reply deploy again" not in body.lower()
+        assert "the change you approved is live" in body
+        assert _field(body, "Who acts next").startswith("the operator, now")
+
     def test_the_next_try_on_a_live_untagged_release_ends_green_and_records_nothing(
             self, caller, desk, records, questions, runs, tmp_path):
         """Why the operator is named: the next try's plan holds no change
