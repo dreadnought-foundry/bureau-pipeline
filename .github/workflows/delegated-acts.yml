@@ -60,7 +60,7 @@
 #   window's cards (one paged read), their lane histories (50 ids a
 #   request), the whole threads of the cards that sat in Green Light in the
 #   window, one initiative read and one comment.
-
+#
 #   Mandate Intake exit `sweep` — the proposal card's whole thread (one
 #   request per 50 comments), one cycles read, one card read per row of the
 #   Planning list, one initiative read and one mandate read for all of them;
@@ -102,13 +102,12 @@
 # `🤝 self-answer:` receipt newer than the question is skipped, so a retry
 # never answers a card twice; its replay is posted once per fingerprint.
 # Retrying the `Mandate cancel` step is safe: a card already canceled
-# canceled reads as no longer in Intake, a card a tally names is never
+# reads as no longer in Intake, a card a tally names is never
 # canceled again from the same proposal, a card in Intake carrying the act's
 # own receipt (restored since, or a lane write that was refused) is never
 # canceled again, so no second receipt is ever posted on it, a restore refuses
 # a card no longer in Canceled, and the replay posts at most once per
 # fingerprint.
-
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -129,15 +128,16 @@
 #      token, for the variable's audience, that the console's read door
 #      takes. With `BUREAU_READ` unset the job reads `off`. No model
 #      credential is handed in: no act calls a model.
-#   Q3 re-run — each act's card makes its own writes safe to repeat (a receipt read before each
-#      write, a replay posted once per fingerprint): the self-answer never answers
-#      a card twice; the Intake exit never
-#      moves a card whose thread holds its own receipt, and a moved card is no
-#      longer in Intake; the mandate cancel never cancels a card twice, as
-#      WATCHED BY THE MEDIC above spells out. The concurrency group never
-#      cancels the run in flight: GitHub holds at most one run pending behind
-#      it and cancels an older pending one when a newer arrives, so two runs
-#      never act at once. A restore dispatch waits its turn the same way.
+#   Q3 re-run — each act's card makes its own writes safe to repeat (a
+#      receipt read before each write, a replay posted once per
+#      fingerprint): the self-answer never answers a card twice; the Intake
+#      exit never moves a card whose thread holds its own receipt, and a
+#      moved card is no longer in Intake; the mandate cancel never cancels
+#      a card twice, as WATCHED BY THE MEDIC above spells out. The
+#      concurrency group never cancels the run in flight: GitHub holds at
+#      most one run pending behind it and cancels an older pending one when
+#      a newer arrives, so two runs never act at once. A restore dispatch
+#      waits its turn the same way.
 #   Q4 limits — GitHub may delay or skip a scheduled run under load; the next
 #      hourly run covers it. A `workflow_dispatch` input is a free string up
 #      to GitHub's size limit, which is why it reaches the module only as one

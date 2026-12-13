@@ -121,6 +121,7 @@ import intake_controls  # noqa: E402 — the Intake hold
 import linear_ops  # noqa: E402 — the one write path
 import mandate  # noqa: E402 — the mandate comments
 import pipeline_act  # noqa: E402 — the receipt writer
+import routing_verdict  # noqa: E402 — the hand-built label, spelled once
 
 #: The log tag every line of this act opens with (`config/proof-reach.json`).
 TAG = "mandate-intake:"
@@ -138,7 +139,7 @@ INTAKE = "Intake"
 PLANNING = "Planning"
 
 #: The label that keeps a card out of every automated move.
-HAND_BUILT = "hand-built"
+HAND_BUILT = routing_verdict.HAND_BUILT_LABEL
 
 #: The per-card decisions that keep a row in Intake.
 KEPT_KINDS = ("excluded", "held")
