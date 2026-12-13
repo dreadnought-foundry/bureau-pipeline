@@ -60,11 +60,14 @@ registry first when a lock file names one of its packages (section 3).
   tag to `origin` before it exits 0, because the deploy verifies it there:
   the release train's own check, then `git ls-remote` on `origin`, which must
   name the same object as the checkout's tag, or the deploy refuses
-  `tag-not-pushed`. An `origin` that cannot be read is asked three times
-  before the deploy refuses `tag-origin-unread`. That comment says whether
-  the tag reached `origin` is not known, never that it is not there, and
-  names the operator now: the change is live, and a later try finds nothing
-  to apply, so no run records the release by itself.
+  `tag-not-pushed`. An `origin` that cannot be read is asked `ORIGIN_READS`
+  times (`scripts/infra_deploy.py`) before the deploy refuses
+  `tag-origin-unread`. That comment says whether the tag reached `origin` is
+  not known, never that it is not there. Every refusal at the tag — `no-tag`,
+  `tag-not-annotated`, `tag-elsewhere`, `tag-not-pushed` and
+  `tag-origin-unread` — comes after the apply succeeded, so its comment names
+  the operator now, on every try: the change is live, and a later try finds
+  nothing to apply, so no run records the release by itself.
 
 On any failure, in either mode, the script prints one line and exits non-zero:
 

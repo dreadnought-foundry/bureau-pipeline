@@ -114,10 +114,10 @@ twice. A refusal at the tag comes after the apply succeeded, so the change is
 live and no records are written: the second try's plan holds no change set,
 and it ends green on `nothing to apply` with no tag, no records and no
 comment, the deferral card still open. No run recovers that release's
-record by itself, so every refusal at the tag that leaves the record unknown
-names the operator, now: they read the run, and `whats_new_release.py
-publish` writes the release's `whats-new.json` by hand; its Linear release
-and decision message are not written again.
+record by itself, so every refusal at the tag names the operator, now, on
+every try: they read the run, and `whats_new_release.py publish` writes the
+release's `whats-new.json` by hand; its Linear release and decision message
+are not written again.
 
 CLI:
 
@@ -583,6 +583,10 @@ def _who_next(*, n: int, production: str, branch: str) -> str:
     if production == _TAG_NOT_KNOWN:
         return ("the operator, now: read the linked run to see whether the tag reached "
                 "origin. The change is live, and a later try finds nothing to apply, so "
+                "no run records this release by itself.")
+    if production == _APPLIED_UNTAGGED:
+        return ("the operator, now: read the linked run to see why the release tag failed "
+                "the check. The change is live, and a later try finds nothing to apply, so "
                 "no run records this release by itself.")
     if production in (_ROLLBACK_FAILED, _NOT_KNOWN):
         return ("the operator, now: read the linked run to see what is live in "
