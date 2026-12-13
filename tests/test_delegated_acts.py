@@ -738,14 +738,17 @@ NINE = ("reversible-check", "self-answer", "mandate-intake", "mandate-cancel",
 
 #: The acts whose poster has landed, and the module that posts each: a
 #: sibling card's poster ends its act's exemption and points `emits` at its
-#: posting call (DRE-10083: the mandate Intake exit and its replay).
+#: posting call (DRE-10083: the mandate Intake exit and its replay). These
+#: stay `adopted: false`, because their module never spells the registry's
+#: `tag`; an act whose module does spell it belongs in POSTED below instead.
 LANDED = {"mandate-intake": "scripts/mandate_intake.py",
           "mandate-intake-replay": "scripts/mandate_intake.py",
           "reversible-check": "scripts/reversible_check.py"}
 
 
-#: The acts whose poster has landed, and the module that posts them: the
-#: groomer's cancellation (DRE-10084) posts four.
+#: The acts whose poster has landed and whose registry row is `adopted: true`,
+#: and the module that posts them: the groomer's cancellation (DRE-10084)
+#: posts four.
 POSTED = {"mandate-cancel": "scripts/mandate_cancel.py",
           "mandate-cancel-restored": "scripts/mandate_cancel.py",
           "mandate-cancel-tally": "scripts/mandate_cancel.py",
@@ -763,7 +766,7 @@ class TestTheNineActs:
         # comment, so the emission guards have nothing to prove; the exemption
         # closes by itself when a sibling card's poster spells the act's name.
         pending = check_act_receipts.pending_acts()
-        assert set(UNPOSTED) - set(LANDED) <= pending
+        assert set(UNPOSTED) <= pending
         assert not set(LANDED) & pending, "a landed poster ends its act's exemption"
 
     def test_each_posted_act_is_no_longer_pending(self):

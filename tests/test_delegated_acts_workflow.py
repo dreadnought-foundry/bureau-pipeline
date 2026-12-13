@@ -62,9 +62,6 @@ PROPOSAL_CARD = "${{ vars.GROOM_PROPOSAL_CARD }}"
 INTAKE_HOLD = "${{ vars.INTAKE_HOLD }}"
 RESTORE = "${{ inputs.restore_card }}"
 STUB_WORDS = "not built yet — nothing read, nothing moved"
-#: The steps whose module is still a stub. An act's own card takes its step
-#: out of here when it replaces the stub (DRE-10083: the Intake exit).
-STUBS = ("Self-answer",)
 READ_DOOR_ENV = {
     "BUREAU_READ": "${{ vars.BUREAU_READ || 'off' }}",
     "BUREAU_READ_URL": "${{ vars.BUREAU_READ_URL }}",
@@ -328,8 +325,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
-#: The steps whose module is still a stub; the mandate cancel is built
-#: (DRE-10084).
+#: The steps whose module is still a stub. An act's own card takes its step
+#: out of here when it replaces the stub — DRE-10083 took out the Intake exit,
+#: DRE-10084 the mandate cancel.
 STUBS = {name: STEPS[name] for name in ("Self-answer",)}
 
 
@@ -433,6 +431,19 @@ def test_the_medic_watches_it_and_says_why_a_retry_is_safe():
     found = re.search(r"#\s*Delegated Acts \(DRE-10080\)(.*?)(?:\n#\s*\n|\Z)", header, re.S)
     assert found, "the medic stub's header has no Delegated Acts paragraph"
     assert "Retrying it is safe" in found.group(1)
+
+
+def test_the_header_calls_each_stub_a_stub_and_no_built_act_one():
+    # The header is what an operator reads to judge a re-run or a switch: an act
+    # it calls a stub reads as writing nothing, so it must name exactly STUBS.
+    header = WORKFLOW.read_text(encoding="utf-8").split("\nname:", 1)[0]
+    flat = re.sub(r"\s*\n#\s*", " ", header)
+    named = re.findall(r"THE ([A-Z][A-Z -]*?) IS STILL A STUB", flat)
+    assert sorted(n.lower() for n in named) == sorted(n.lower() for n in STUBS), named
+    assert "STILL STUBS" not in flat
+    for name in STEPS:
+        if name not in STUBS:
+            assert f"THE {name.upper()} IS STILL A STUB" not in flat, name
 
 
 def test_the_header_carries_the_premortem_the_cost_and_how_to_stop_it():
