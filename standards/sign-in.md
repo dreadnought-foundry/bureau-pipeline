@@ -154,8 +154,9 @@ Each is named here so nobody mistakes it for the rule.
   passkey to the product's own address, and AWS says people must then
   register their passkey again.
 - **Rule 1, every app.** After "Forgot password?", every app shows the user
-  pool's own sign-in page once, because AWS ends the reset there (rule 2). No
-  reset page is drawn yet.
+  pool's own sign-in page once, because AWS ends the reset there (rule 2). The
+  specification draws Keel's own reset screens. They are not built, and
+  DRE-10566's plan decides whether that epic builds them.
 - **Rule 5, Portico.** Portico's emailed-code button calls the user pool from
   the browser, so a caller sees the pool's own answer, which for an unknown
   email may be another challenge type. No page can hide that, so rule 5's
