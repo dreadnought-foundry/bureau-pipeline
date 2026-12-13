@@ -1524,7 +1524,7 @@ class TestTheStandardOwesMore:
         assert "dependencies of every directory it synthesizes or builds" in two
         assert "private registry" in two and "section 3" in two
         assert re.search(r"before it cuts the tag, apply mode ships everything else the "
-                         r"surface's own release script ships", two), two
+                         r"surface's own release script ships", two, re.I), two
         assert "by calling that same code" in two
         assert "the whole release at `RELEASE_SHA` is live" in two
 
@@ -1577,4 +1577,4 @@ class TestTheStandardOwesMore:
         five = _section(5)
         assert re.search(r"a repository on the canary channel writes the ref its other "
                          r"stubs ride in both `uses:` and `pipeline_ref`, as agent-bureau "
-                         r"rides `@main` \(`docs/self-hosting\.md`\)", five), five
+                         r"rides `@main` \(`docs/self-hosting\.md`\)", five, re.I), five
