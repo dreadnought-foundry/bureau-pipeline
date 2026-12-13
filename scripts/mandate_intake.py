@@ -81,7 +81,12 @@ variable>)` names, so a rotation of the standing card inside the window loses
 none. For each Planning-list row under a mandate — the initiative as it
 stands today, and the mandate the CEO had signed when the proposal was
 posted, else the committed draft (`delegated_acts.draft_mandates`), named as
-a draft — it says what would have happened: the row would have left Intake
+a draft — it says what would have happened. The console keeps one record per
+initiative, its newest press (DRE-10263), so a record newer than the proposal
+hides what was signed then: unless a record from before the proposal reads
+live, the row says the mandate then is unknown and what would have happened
+is unknown, never "no mandate" (`standards/console-honesty.md` rule 2), and
+no draft stands in for it. Otherwise the row would have left Intake
 when the proposal was posted, how many hours earlier that was than its
 actual move (Linear's lane history), or that it never moved; or that it would
 have stayed, because the CEO excluded or held it, switched its repo off or
@@ -112,14 +117,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import delegated_acts  # noqa: E402 — the config, the mandates, the decline, the openers
 import door_reads  # noqa: E402 — Linear's lane history, for the replay
 import epic_initiative  # noqa: E402 — a card's initiative today
-import green_light_reply  # noqa: E402 — the CEO's ids, declared once
 import groom_memory  # noqa: E402 — every standing card, oldest first
 import groom_sandbox  # noqa: E402 — the sandbox card's label
 import groom_schedule_gate  # noqa: E402 — the proposal card's variable, named once
 import groomer  # noqa: E402 — the drain's readers
 import intake_controls  # noqa: E402 — the Intake hold
 import linear_ops  # noqa: E402 — the one write path
-import mandate  # noqa: E402 — the mandate comments
+import mandate  # noqa: E402 — the console's mandate records
 import pipeline_act  # noqa: E402 — the receipt writer
 import routing_verdict  # noqa: E402 — the hand-built label, spelled once
 
@@ -452,11 +456,26 @@ def window_proposals(lops, cards, window: Window) -> list[Posted]:
     return out
 
 
-def _signed_then(initiative, comments, ceo, at: datetime):
+@dataclass(frozen=True)
+class Unknown:
+    """The mandate in force at a moment the console's records cannot say:
+    a record newer than that moment replaced whatever was signed then."""
+    newest: datetime
+
+
+def _signed_then(initiative, records, at: datetime):
     """The mandate the CEO had signed for `initiative` when `at` came: its
-    comments created by then, judged on that day."""
-    then = [c for c in comments or () if (_at(c.get("createdAt")) or _EPOCH) <= at]
-    return mandate.live(initiative, then, ceo_ids=ceo, on=at)
+    records created by then, judged on that day. When none of those reads
+    live and a record created after `at` exists, the console's one record per
+    initiative has replaced what was signed then: `Unknown`."""
+    then, later = [], []
+    for rec in records or ():
+        when = _at(rec.get("createdAt"))
+        (later if when is not None and when > at else then).append(rec)
+    found = mandate.live(initiative, then, on=at)
+    if isinstance(found, mandate.Mandate) or not later:
+        return found
+    return Unknown(max(_at(rec.get("createdAt")) for rec in later))
 
 
 def _left_intake(moves, after: datetime) -> datetime | None:
@@ -494,6 +513,24 @@ class Row:
     mandate: str
     stays: str | None    # why it would have stayed, or None when it would have left
     against: str
+    unknown: bool = False  # the mandate then is unknown, so the outcome is too
+
+
+#: What a row whose mandate then is unknown says of it.
+UNKNOWN_OUTCOME = "unknown — the mandate in force then is not kept"
+#: Opens the replay's line counting those rows, per initiative; the counts
+#: in the table above it leave them out.
+UNKNOWN_NOTE = ("Rows whose mandate then is unknown — the console keeps only each "
+                "initiative's newest mandate record, and it is newer than their "
+                "proposal; not counted above: ")
+
+
+def _outcome(r: Row) -> str:
+    if r.unknown:
+        return UNKNOWN_OUTCOME
+    if r.stays is None:
+        return f"would have left Intake at {_pt(r.posted)}"
+    return f"stays — {r.stays}"
 
 
 def replay_rows(lops, proposals: list[Posted]) -> list[Row]:
@@ -504,16 +541,20 @@ def replay_rows(lops, proposals: list[Posted]) -> list[Row]:
     ids = list(dict.fromkeys(i.id for i in initiatives.values()
                              if isinstance(i, epic_initiative.Initiative)))
     groups = mandate.read(ids) if ids else {}
-    ceo = green_light_reply.ceo_user_ids() if ids else frozenset()
     drafts = delegated_acts.draft_mandates()
 
-    under: list[tuple[Posted, dict, epic_initiative.Initiative, mandate.Mandate, str]] = []
+    under: list[tuple[Posted, dict, epic_initiative.Initiative, object, str]] = []
     for p in proposals:
         for row in p.record["batch"]:
             initiative = initiatives.get(row["identifier"])
             if not isinstance(initiative, epic_initiative.Initiative):
                 continue
-            found = _signed_then(initiative, groups.get(initiative.id) or [], ceo, p.at)
+            found = _signed_then(initiative, groups.get(initiative.id) or [], p.at)
+            if isinstance(found, Unknown):
+                named = (f"unknown then — the console keeps only its newest record, "
+                         f"from {_pt(found.newest)}")
+                under.append((p, row, initiative, found, named))
+                continue
             if isinstance(found, mandate.Mandate):
                 named = f"signed {_pt(_at(found.signed_at))}"
             else:
@@ -526,7 +567,7 @@ def replay_rows(lops, proposals: list[Posted]) -> list[Row]:
     histories = _histories(lops, [row["identifier"] for _p, row, *_ in under])
     decisions: dict[str, tuple] = {}
     out: list[Row] = []
-    for p, row, initiative, _found, named in under:
+    for p, row, initiative, found, named in under:
         pid = p.record["id"]
         if pid not in decisions:
             records = list(p.records)
@@ -550,7 +591,7 @@ def replay_rows(lops, proposals: list[Posted]) -> list[Row]:
             hours = (left - p.at).total_seconds() / 3600
             against = f"{hours:.1f} hours earlier than its move at {_pt(left)}"
         out.append(Row(pid, p.card, p.at, row["identifier"], initiative.name, named,
-                       stays, against))
+                       stays, against, unknown=isinstance(found, Unknown)))
     return out
 
 
@@ -574,12 +615,21 @@ def replay_body(cfg: dict, proposals: list[Posted], rows: list[Row], cards) -> t
         "| Initiative | Rows under a mandate | Would have left | Would have stayed |",
         "|---|---|---|---|",
     ]
+    unknown: dict[str, int] = {}
     for name in dict.fromkeys(r.initiative for r in rows):
-        mine = [r for r in rows if r.initiative == name]
+        mine = [r for r in rows if r.initiative == name and not r.unknown]
         left = sum(1 for r in mine if r.stays is None)
         lines.append(f"| {_cell(name)} | {len(mine)} | {left} | {len(mine) - left} |")
+        missing = sum(1 for r in rows if r.initiative == name and r.unknown)
+        if missing:
+            unknown[name] = missing
     if not rows:
         lines.append("| — | 0 | 0 | 0 |")
+    if unknown:
+        # Only when a row's mandate then is unknown, so a replay with none
+        # posts the wording it always did.
+        lines += ["", (UNKNOWN_NOTE + ", ".join(f"{_cell(n)} {k}" for n, k in unknown.items())
+                       + ".")]
     lines += [
         "",
         "## Rows",
@@ -589,10 +639,8 @@ def replay_body(cfg: dict, proposals: list[Posted], rows: list[Row], cards) -> t
         "|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        outcome = (f"would have left Intake at {_pt(r.posted)}" if r.stays is None
-                   else f"stays — {r.stays}")
         lines.append(f"| `{r.proposal}` on {r.card} | {_pt(r.posted)} | {r.identifier} | "
-                     f"{_cell(r.initiative)} | {_cell(r.mandate)} | {_cell(outcome)} | "
+                     f"{_cell(r.initiative)} | {_cell(r.mandate)} | {_cell(_outcome(r))} | "
                      f"{_cell(r.against)} |")
     lines += ["", "Moved 0 cards; this comment is the replay's only write."]
     rest = "\n".join(lines)
@@ -629,7 +677,7 @@ def replay(*, post: bool = False, lops=None, env=None, now: datetime | None = No
     _say(f"replay — {body.splitlines()[0]}")
     for r in rows:
         _say(f"replay {r.identifier} on proposal {r.proposal} ({r.initiative}, {r.mandate}): "
-             f"{'would have left' if r.stays is None else 'stays — ' + r.stays}; {r.against}")
+             f"{_outcome(r)}; {r.against}")
     if not post:
         _say("replay — not posted (no --post)")
         return 0
