@@ -1727,7 +1727,7 @@
       "discharges": null,
       "subscriber": "reconcile.yml",
       "cadence_s": null,
-      "cadence_why": "Null: only the CEO reopening the card ends this hold — moving it back to Green Light and answering `deploy` — and nothing bounds when he does, the same null every hold that ends with a person carries.",
+      "cadence_why": "Null: only the CEO reopening the card ends this hold — moving it back to Green Light and answering `deploy`, which scripts/infra_approval.py reads on its next pass — and nothing bounds when he does, the same null every hold that ends with a person carries.",
       "why": "DRE-10155, epic DRE-10145. A held question must leave the CEO's queue once he has decided, and the decision must be written down where he will find it. A HOLD: nothing is applied and nothing is started; the deploy reads the same `hold` on its next run at that release and applies nothing (`infra_question.find`). Written on the card it cancels, after the move, so a card that left its lane since the read is not touched. Nothing is discharged. The console learned the act first (DRE-10169).",
       "emits": {
         "file": "scripts/infra_approval.py",
