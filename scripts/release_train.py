@@ -2378,6 +2378,9 @@ def _infra_dispatch_failure(detail: str) -> str:
     if "not accessible by integration" in text or "HTTP 403" in text:
         return (f"{LACKS_ACTIONS_WRITE} — the train's token cannot dispatch "
                 f"{INFRA_STUB} (standards/release-train.md)")
+    if "Unexpected inputs" in text:
+        return (f"the caller's {INFRA_STUB} does not declare the `sha` and "
+                "`surface` inputs (standards/infra-deploy.md)")
     return f"the dispatch failed: {text[:300] or 'no reason given'}"
 
 
@@ -2425,7 +2428,10 @@ def start_infra_deploy(decision: Decision, *, entry: Surface, repo: str, sha: st
     `RELEASE ROLLED BACK:` / `RELEASE BROKEN:` card on the repo, or a read
     that fails, starts nothing; otherwise the runs titled
     `Infra deploy <surface> at <sha>` go to `infra_deploy.run_state`, the
-    one statement of the retry rule, and only its `dispatch` dispatches."""
+    one statement of the retry rule, and only its `dispatch` dispatches.
+    Every lap that reaches `run_state` tries the open deferral card's one
+    `🚀 infra-deploy-started:` comment, so a comment one lap could not post
+    is posted by the next."""
     if (decision.code != "deferred" or not entry.infra
             or not release_deferral.is_infra(decision.reason)):
         return
@@ -2458,13 +2464,31 @@ def start_infra_deploy(decision: Decision, *, entry: Surface, repo: str, sha: st
             line(f"not started — the {INFRA_STUB} runs could not be read "
                  f"({_why(error)}); the next lap tries again")
             return
+        stub_runs = f"https://github.com/{repo}/actions/workflows/{INFRA_STUB}"
+
+        def note(url: str, *, lap_started: bool) -> str:
+            # Attempted on every lap, not only the one that dispatches: a
+            # comment that lap could not post, or a deploy started before the
+            # train saw the deferral, would otherwise leave an open card
+            # telling a person to deploy by hand beside the automatic deploy.
+            # `_note_started` posts at most once per surface and commit.
+            try:
+                ending = _note_started(key=key, surface=name, sha=sha, url=url)
+            except Exception as error:  # noqa: BLE001 — the deploy is started
+                return f" — the deferral card took no comment ({_why(error)})"
+            # That no card is open is said once, on the lap that started it.
+            return ending if lap_started else ending.replace(f" — {NO_DEFERRAL_CARD}", "")
+
         state = infra_deploy.run_state(runs)
         if state.action == infra_deploy.STARTED:
-            line(f"already started at {short} — {state.newest_url or 'no run link'}")
+            ending = note(state.newest_url or stub_runs, lap_started=False)
+            line(f"already started at {short} — {state.newest_url or 'no run link'}"
+                 f"{ending}")
             return
         if state.action != infra_deploy.DISPATCH:
+            ending = note(state.newest_url or stub_runs, lap_started=False)
             line(f"not retried at {short} — failed twice — "
-                 f"{state.newest_url or 'no run link'}")
+                 f"{state.newest_url or 'no run link'}{ending}")
             return
         try:
             url = dispatch_infra_deploy(repo, ref, surface=name, sha=sha)
@@ -2473,12 +2497,8 @@ def start_infra_deploy(decision: Decision, *, entry: Surface, repo: str, sha: st
             _warning(INFRA_WARNING, f"{name} at {short} — {why}", out=out)
             line(f"not started — {why}")
             return
-        url = url or (f"https://github.com/{repo}/actions/workflows/{INFRA_STUB}")
-        try:
-            ending = _note_started(key=key, surface=name, sha=sha, url=url)
-        except Exception as error:  # noqa: BLE001 — the deploy is started
-            ending = f" — the deferral card took no comment ({_why(error)})"
-        line(f"started at {short} — {url}{ending}")
+        url = url or stub_runs
+        line(f"started at {short} — {url}{note(url, lap_started=True)}")
     except Exception as error:  # noqa: BLE001 — a notice never fails a run
         _warning(INFRA_WARNING, f"{name} at {short} — {_why(error)}", out=out)
         line(f"not started — {_why(error)}")
