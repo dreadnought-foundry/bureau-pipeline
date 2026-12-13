@@ -627,7 +627,13 @@ def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
         f"Production: {production}",
         f"Who acts next: {who}",
     ]
-    if for_question and n >= TRIES:
+    if for_question and n >= TRIES and production in (_APPLIED_UNTAGGED, _TAG_NOT_KNOWN):
+        # His yes applied the change: a further try at this commit finds
+        # nothing to apply and posts nothing, so none is offered (DRE-10461).
+        lines += ["", "Your yes did its work: the change you approved is live. What is "
+                      "missing is the release's record, and the operator named above "
+                      "makes it."]
+    elif for_question and n >= TRIES:
         lines += ["", f"Your yes still stands: the next merge to {branch} deploys on it "
                       "by itself. If you want one more try at this commit before then, "
                       "reply deploy again on this card, and the sweep starts it once."]

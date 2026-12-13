@@ -67,7 +67,9 @@ registry first when a lock file names one of its packages (section 3).
   `tag-not-annotated`, `tag-elsewhere`, `tag-not-pushed` and
   `tag-origin-unread` — comes after the apply succeeded, so its comment names
   the operator now, on every try: the change is live, and a later try finds
-  nothing to apply, so no run records the release by itself.
+  nothing to apply, so no run records the release by itself. On the CEO's
+  question card it never offers him one more try at that commit, because that
+  try would find nothing to apply and post nothing.
 
 On any failure, in either mode, the script prints one line and exits non-zero:
 
