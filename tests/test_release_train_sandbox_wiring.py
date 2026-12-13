@@ -197,8 +197,10 @@ def test_no_job_declares_permissions():
 
 
 def test_workflow_call_declares_no_new_secret():
+    # The sandbox read added no secret. The two Expo pass-throughs came later,
+    # by their own card (DRE-10342, tests/test_release_train_expo_secrets.py).
     secrets = _on(_doc())["workflow_call"]["secrets"]
-    assert set(secrets) == SECRETS_BEFORE
+    assert set(secrets) - {"EXPO_TOKEN", "EAS_PROJECT_ID"} == SECRETS_BEFORE
 
 
 # --------------------------------------------------------------------------
