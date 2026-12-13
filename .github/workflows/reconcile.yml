@@ -829,6 +829,52 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
+      # DRE-10155: the CEO answers a delete question (DRE-10165) by typing
+      # `deploy` or `hold`, and his words move nothing. This step reads them:
+      # `deploy` starts the caller's `infra-deploy.yml` once per answer, and
+      # `hold`, or a superseded question, moves the card to Canceled. It reads
+      # the caller's release.json from this checkout first, and where no
+      # surface declares `infra` it reads nothing else at all. Otherwise ONE
+      # board read through the door, under the Sweep step's read-door
+      # environment. Its process exits 0 on every Linear, door or GitHub
+      # failure, each one `infra-approval:` line.
+      - name: Start the deploy the CEO answered
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        env:
+          LINEAR_API_KEY: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          BUREAU_READ_LINES_FILE: ${{ runner.temp }}/sweep-read-lines.log
+          # The one GitHub write is the `infra-deploy.yml` dispatch, so this
+          # step's token is the one the Sweep step dispatches with: the
+          # workflow's own token, which the stub grants `actions: write`.
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          set -o pipefail
+          STATUS=0
+          python3 .bureau-pipeline/scripts/infra_approval.py 2>&1 | tee infra-approval.log || STATUS=$?
+          SUMMARY=$(grep '^infra-approval:' infra-approval.log || true)
+          BUDGET=$(grep '^linear-budget:' infra-approval.log || true)
+          {
+            echo "### Infra approval"
+            echo
+            echo '```'
+            if [ -n "$SUMMARY" ]; then
+              printf '%s\n' "$SUMMARY"
+            else
+              echo "no infra-approval: line — the step exited before it"
+            fi
+            if [ -n "$BUDGET" ]; then printf '%s\n' "$BUDGET"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
       # THE RUN'S DEATH-CAUSE RECEIPT (DRE-4340, wired here for DRE-9341). The
       # Sweep step holds `CLAUDE_CODE_OAUTH_TOKEN` for the promotion pass's
       # sign-in probe — one `max_tokens` 1 call — so this job can spend the

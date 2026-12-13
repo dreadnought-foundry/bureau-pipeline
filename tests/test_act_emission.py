@@ -1081,6 +1081,62 @@ def _drive_infra_deploy_started(mp):
         url="https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000003")
 
 
+def _infra_approval_pass(mp, tmp: Path, answer: str):
+    """One pass of the sweep's infra approval step (DRE-10155) over one
+    delete question for agent-bureau's console surface, answered `answer` in
+    Linear by the CEO, with the recorder in place of the comment write."""
+    import infra_approval  # noqa: PLC0415 — only these drivers need it
+    import infra_question  # noqa: PLC0415
+
+    release = tmp / "release.json"
+    release.write_text(json.dumps({"surfaces": {"console": {
+        "tag_series": ["console-v*"], "paths": [], "script": "infra/release.sh",
+        "infra": {"script": "infra/infra.sh"}}}}), encoding="utf-8")
+    title = "agent-bureau: console infrastructure delete waits for the CEO — 1 resource(s)"
+    node = {"identifier": "DRE-3", "title": title, "state": {"name": "Green Light"},
+            "labels": {"nodes": [{"name": "repo:agent-bureau"}, {"name": "no-code"}]},
+            "description": ("🛑 infra-delete-question: console at 3b11dec · "
+                            "base=console/v1.4.0 · fingerprint=" + "a1" * 32 + "\n\n"
+                            "commit: 3b11dec6" + "4f" * 16),
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"body": answer, "createdAt": "2026-12-12T18:30:00.000Z",
+                 "user": {"id": "user-ceo"}}]}}
+    mp.setattr(infra_approval.door_reads, "board", lambda *_a, **_k: [node])
+    mp.setattr(infra_approval.linear_ops, "viewer_id", lambda: "user-pipeline")
+    mp.setattr(infra_approval.linear_ops, "cmd_state", lambda *_a, **_k: True)
+    mp.setattr(infra_question, "ceo_ids", lambda: frozenset({"user-ceo"}))
+    mp.setattr(infra_approval, "dispatch", lambda *_a, **_k: (
+        "https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000004"))
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_approval.linear_ops, "cmd_comment", record)
+    infra_approval.run(repo="dreadnought-foundry/agent-bureau", slug="agent-bureau",
+                       data_path=release, branch="main", out=lambda _line: None)
+
+
+@site("infra-deploy-dispatch", "infra-deploy-dispatch")
+def _drive_infra_deploy_dispatched(mp):
+    """The CEO answered deploy on DRE-3, so the sweep started the console's
+    deploy at 3b11dec (DRE-10155). Frozen from its first render: there was no
+    earlier wording to read it off."""
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _infra_approval_pass(mp, Path(tmp), "deploy")
+
+
+@site("infra-delete-hold", "infra-delete-hold")
+def _drive_infra_delete_held(mp):
+    """The CEO answered hold on DRE-3, so the sweep canceled it (DRE-10155).
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _infra_approval_pass(mp, Path(tmp), "hold")
+
+
 #: The groomer's cancellation inside a live mandate (DRE-10084): four acts,
 #: each driven through the real posting function of scripts/mandate_cancel.py
 #: at a fixed clock. Frozen from their first render: there was no earlier

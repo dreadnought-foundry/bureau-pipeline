@@ -62,6 +62,9 @@ LINES_FILE_STEPS = (
     "Close proof records that cannot merge",
     "Proof overdue",
     "Reply to the CEO's Green Light comments",
+    # DRE-10155: the infra approval step's one board read goes through the
+    # door, so its fallback lines reach the alert too.
+    "Start the deploy the CEO answered",
     "Read the switches",
 )
 LINES_FILE = "${{ runner.temp }}/sweep-read-lines.log"
