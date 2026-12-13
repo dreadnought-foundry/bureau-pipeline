@@ -27,7 +27,8 @@ the surface's Node and installs nothing (section 6). It signs in to a private
 registry first when a lock file names one of its packages (section 3).
 
 - **`bash <path> --surface <name> --plan <dir>`** creates the change sets and
-  executes nothing. It writes one `aws cloudformation describe-change-set`
+  executes nothing. It saves what each changed stack holds now into
+  `<dir>.previous/` for the rollback (below). It writes one `aws cloudformation describe-change-set`
   JSON per change set into `<dir>`. A stack with nested stacks is planned with
   `--include-nested-stacks`, and the plan mode writes every nested stack's
   change set too, read by the `ChangeSetId` its parent's change names, at any
@@ -59,7 +60,11 @@ registry first when a lock file names one of its packages (section 3).
   tag to `origin` before it exits 0, because the deploy verifies it there:
   the release train's own check, then `git ls-remote` on `origin`, which must
   name the same object as the checkout's tag, or the deploy refuses
-  `tag-not-pushed`.
+  `tag-not-pushed`. An `origin` that cannot be read is asked three times
+  before the deploy refuses `tag-origin-unread`. That comment says whether
+  the tag reached `origin` is not known, never that it is not there, and
+  names the operator now: the change is live, and a later try finds nothing
+  to apply, so no run records the release by itself.
 
 On any failure, in either mode, the script prints one line and exits non-zero:
 
