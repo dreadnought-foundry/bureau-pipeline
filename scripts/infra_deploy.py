@@ -57,7 +57,22 @@ directory (`--plan <dir>`), executing nothing, nested stacks' included;
     open deferral card — or, with none open, on the repo's open
     `RELEASE ROLLED BACK:` / `RELEASE BROKEN:` card — and, when the run was
     applying on the CEO's yes, on his question card too. Its try number comes
-    from `run_state`, so it is the count the train retries on.
+    from `run_state`, so it is the count the train retries on. The comment's
+    "Production" line is one of four. A failed plan or read applied nothing.
+    An apply whose `infra-apply-failed:` line names any step but `rollback`
+    restored everything it changed (standards/infra-deploy.md section 2, "What
+    the rollback restores"), so every stack and every part of the release are
+    as they were, and only a database migration that ran stays applied, as on
+    a hand deploy. One naming `rollback` did not restore everything — a stack
+    the stop rule would not let it put back, or a restore that failed — so
+    production may be partly changed and the operator reads the run. An apply
+    that printed no such line leaves it unknown. A tag the train's check
+    refuses, or one not on `origin` (`tag-not-pushed`), is an applied change
+    with no release recorded. A refused plan quotes the plan mode's own
+    `infra-apply-failed:` line; when it also printed an `infra-needs:` line —
+    `code-change` or `operator`, for a refusal retrying at a later commit
+    cannot clear — "Who acts next" names the operator and quotes it on every
+    try, where it would otherwise say nobody acts yet.
 
 THE RETRY RULE (`run_state`). One pure function, which the train (DRE-10151)
 calls to decide whether to start a deploy again at a commit and this driver
@@ -66,7 +81,9 @@ calls for its try number, so the two can never count differently. The sweep
 
 NO COMMENT SENDS ANYONE TO DEPLOY BY HAND. While this path owns a surface, a
 hand deploy would change the stacks the automatic deploy is changing. After a
-failed rollback the operator is told to read the linked run.
+failed rollback the operator is told to read the linked run. The one exception
+is the infra script's own `infra-needs: operator` line naming a hand step:
+plan mode then applied nothing, and the comment passes on the script's words.
 
 THE RECORDS. The train writes a release's `whats-new.json`, its Linear release
 and its decision message from `release_train._cmd_release`'s hooks, which this
@@ -141,11 +158,19 @@ STUB_WORKFLOW = "infra-deploy.yml"
 APPLY_FAILED = "infra-apply-failed:"
 ROLLBACK_STEP = "rollback"
 
+#: The plan mode's one more line for a refusal retrying cannot clear, and the
+#: two words it may carry (DRE-10461).
+NEEDS = "infra-needs:"
+NEEDS_CODE_CHANGE = "code-change"
+NEEDS_OPERATOR = "operator"
+
 #: What production is after each kind of failure.
 _NOTHING_APPLIED = "Nothing was applied, so production is as it was."
-_ROLLED_BACK = "The change was rolled back, so production is as it was."
-_ROLLBACK_FAILED = ("Not as it was: the rollback itself failed, so production "
-                    "may be partly changed.")
+_ROLLED_BACK = ("The change was rolled back: every stack and every part of the "
+                "release are as they were. A database migration that ran stays "
+                "applied, as on a hand deploy.")
+_ROLLBACK_FAILED = ("Not as it was: the rollback did not restore everything, so "
+                    "production may be partly changed.")
 _NOT_KNOWN = ("The infra script printed no failure line, so whether it rolled "
               "back is not known.")
 _APPLIED_UNTAGGED = ("The change was applied, but the release tag failed the "
@@ -389,10 +414,44 @@ def _apply_failure(lines: list[str]) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _plan_needs(lines: list[str]) -> tuple[str, str] | None:
+    """(word, text) off the plan mode's last `infra-needs: <word> — <text>`
+    line whose word is `code-change` or `operator`. Any other word is no
+    marker at all, so a misspelled one never hides the failure."""
+    for line in reversed(lines):
+        text = line.strip()
+        if not text.startswith(NEEDS):
+            continue
+        word, sep, said = text[len(NEEDS):].strip().partition(" — ")
+        if sep and word.strip() in (NEEDS_CODE_CHANGE, NEEDS_OPERATOR) and said.strip():
+            return word.strip(), said.strip()
+    return None
+
+
+def _on_origin(repo_root, tag: str) -> str | None:
+    """None when `origin` holds `tag` at the object the checkout holds it at;
+    otherwise why not. The train reads the tag on `origin`, never on this
+    checkout, so a tag cut and never pushed is no release."""
+    ref = f"refs/tags/{tag}"
+    done = subprocess.run(["git", "-C", str(repo_root), "ls-remote", "--tags", "origin", ref],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return f"git ls-remote could not read origin: {' '.join(done.stderr.split())}"
+    remote = [row.split("\t", 1)[0] for row in done.stdout.splitlines()
+              if row.split("\t", 1)[-1].strip() == ref]
+    if not remote:
+        return "origin holds no such tag"
+    local = release_train._git(repo_root, "rev-parse", ref, check=False)
+    if remote[0] != local:
+        return f"origin holds it at {remote[0][:7]}, not at {local[:7]}"
+    return None
+
+
 def verify_tag(declared, *, repo_root, sha: str, before: str | None):
     """The train's tag check, through its own reads: a NEW tag in the
     surface's series, annotated, at `sha` — the same three refusals
-    `release_train.run_surface` makes after a surface script."""
+    `release_train.run_surface` makes after a surface script — and then on
+    `origin` at the same object, or `tag-not-pushed` (DRE-10461)."""
     after, _ = release_train.newest_tag(repo_root, declared.tag_series)
     if not after or after == before:
         return release_train.Decision(
@@ -407,6 +466,12 @@ def verify_tag(declared, *, repo_root, sha: str, before: str | None):
         return release_train.Decision(
             release_train.REFUSE, "tag-elsewhere",
             f"{after} points at {target[:7]}, not at the released commit {sha[:7]}")
+    missing = _on_origin(repo_root, after)
+    if missing is not None:
+        return release_train.Decision(
+            release_train.REFUSE, "tag-not-pushed",
+            f"{after} is not on origin — the tag IS the deployment record, and the train "
+            f"reads it there ({missing})")
     return release_train.Decision(
         release_train.RELEASE, "released",
         f"{declared.name} released at {sha[:7]} as {after}", tag=after, sha=sha)
@@ -475,8 +540,24 @@ def _who_next(*, n: int, production: str, branch: str) -> str:
             "arrives as a new commit.")
 
 
+def _needs_next(needs: tuple[str, str]) -> str:
+    """"Who acts next" for a plan refusal the infra script marked
+    `infra-needs:` — on every try, because retrying cannot clear it."""
+    word, said = needs
+    said = said.rstrip(".")
+    if word == NEEDS_CODE_CHANGE:
+        return (f"the operator, to file this code change as a card: {said}. This release "
+                "cannot deploy at this commit or at any later commit that carries the same "
+                "change, so this surface releases nothing until that change merges.")
+    return (f"the operator: {said}. Until then, every later commit that carries the same "
+            "change fails here the same way.")
+
+
 def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
-                    production: str, branch: str, run_url: str, for_question: bool) -> str:
+                    production: str, branch: str, run_url: str, for_question: bool,
+                    needs: tuple[str, str] | None = None) -> str:
+    who = (_needs_next(needs) if needs is not None
+           else _who_next(n=n, production=production, branch=branch))
     lines = [
         f"{FAILED_OPENER} {surface} at {sha[:7]} · try {n} of {TRIES}",
         "",
@@ -484,7 +565,7 @@ def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
         "",
         f"What failed: {what}",
         f"Production: {production}",
-        f"Who acts next: {_who_next(n=n, production=production, branch=branch)}",
+        f"Who acts next: {who}",
     ]
     if for_question and n >= TRIES:
         lines += ["", f"Your yes still stands: the next merge to {branch} deploys on it "
@@ -495,7 +576,8 @@ def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
 
 
 def _fail(*, repo: str, key: str | None, surface: str, sha: str, step: str, what: str,
-          production: str, question: str | None, branch: str, env, out) -> int:
+          production: str, question: str | None, branch: str, env, out,
+          needs: tuple[str, str] | None = None) -> int:
     """One `❌ infra-deploy-failed:` comment on the card that speaks for the
     deferral, and on the question card when the run applied his yes; then
     the failed line. Returns the run's non-zero exit."""
@@ -517,7 +599,7 @@ def _fail(*, repo: str, key: str | None, surface: str, sha: str, step: str, what
                 _post(card, FAILURE_ACT, _failure_detail(
                     surface=surface, repo=repo, sha=sha, n=n, what=what,
                     production=production, branch=branch, run_url=url,
-                    for_question=for_question))
+                    for_question=for_question, needs=needs))
             except Exception as error:  # noqa: BLE001
                 out(_line(surface, f"WARNING {card} took no failure comment "
                                    f"({_why(error)})"))
@@ -575,10 +657,10 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
     key = release_deferral.repo_key(repo)
     plan_dir = _plan_dir(env, surface, sha)
 
-    def fail(step, what, production, question=None) -> int:
+    def fail(step, what, production, question=None, needs=None) -> int:
         return _fail(repo=repo, key=key, surface=surface, sha=sha, step=step, what=what,
                      production=production, question=question, branch=branch, env=env,
-                     out=out)
+                     out=out, needs=needs)
 
     def apply(question: str | None) -> int:
         code, lines = _run_script(repo_root=repo_root, script=script, surface=surface,
@@ -614,11 +696,14 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
         out(_line(surface, f"released {tag}"))
         return 0
 
-    code, _ = _run_script(repo_root=repo_root, script=script, surface=surface,
-                          mode="--plan", plan_dir=plan_dir, sha=sha, env=env, out=out)
+    code, lines = _run_script(repo_root=repo_root, script=script, surface=surface,
+                              mode="--plan", plan_dir=plan_dir, sha=sha, env=env, out=out)
     if code != 0:
-        return fail("plan", f"planning the change — the infra script's plan mode exited "
-                            f"{code}", _NOTHING_APPLIED)
+        _, said = _apply_failure(lines)
+        what = (f"planning the change — `{said}`" if said is not None else
+                f"planning the change — the infra script's plan mode exited {code} with no "
+                f"`{APPLY_FAILED}` line")
+        return fail("plan", what, _NOTHING_APPLIED, needs=_plan_needs(lines))
     verdict = _classify(plan_dir)
     out(infra_stop_rule.render(verdict))
     if verdict.proceed:
