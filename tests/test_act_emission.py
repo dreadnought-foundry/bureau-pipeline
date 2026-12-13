@@ -1190,6 +1190,108 @@ def _drive_mandate_cancel_replay(mp):
         comment_records=lambda *_a, **_k: []))
 
 
+#: The seven-day success reading (DRE-10442): two acts, each driven through
+#: `success_reading.run` at a fixed clock and a fixed config, with every read
+#: stubbed so the driver stops at the `linear_ops.cmd_comment` write. 00:30 PST
+#: on 2026-12-09, so yesterday is 2026-12-08. Frozen from their first render:
+#: there was no earlier wording to read them off.
+_READING_NOW = datetime(2026, 12, 9, 8, 30, tzinfo=UTC)
+_READING_CFG = {
+    "card": "DRE-9946", "threshold_card": "DRE-9960",
+    "threshold_line": "Hand-work threshold: at most 5 cards",
+    "acts_max": 0, "mandated_done_min": 1, "hand_work_max": 5, "board_late_hours": 6,
+    "day1_search_days": 7, "give_up_days": 30,
+}
+
+
+def _reading_seams(mp, thread: list[dict]):
+    """DRE-9946's thread is `thread`; DRE-9960 carries the threshold, recorded
+    on 2026-11-28; the write raises `_Posted`."""
+    import success_reading  # noqa: PLC0415 — only these drivers need it
+
+    threshold = {"body": "Plan\n\n- Hand-work threshold: at most 5 cards (today: 3)",
+                 "authored_by_pipeline": True, "created_at": "2026-11-28T18:30:00Z"}
+
+    def records(identifier, *, whole_thread=False):
+        return [dict(r) for r in (thread if identifier == "DRE-9946" else [threshold])]
+
+    def posted(_identifier, body, *_flags):
+        raise _Posted(body)
+
+    mp.setattr(success_reading.linear_ops, "comment_records", records)
+    mp.setattr(success_reading.linear_ops, "cmd_comment", posted)
+    return success_reading
+
+
+@site("success-reading-day", "success-reading-day")
+def _drive_success_reading_day(mp):
+    """A thread with no day posted and one live day, 2026-12-08, the first
+    since the daily run started: the pass posts it as day 1."""
+    import ceo_identity_acts  # noqa: PLC0415
+    import mandate  # noqa: PLC0415
+    import person_waits  # noqa: PLC0415
+
+    sr = _reading_seams(mp, [])
+    first_run = "2026-12-07T18:00:00Z"
+    lines = ("self-answer: live — 0 questions read, 0 answered, 0 left for the CEO",
+             "mandate-intake: live — proposal p-1: 0 rows under a mandate, 0 moved",
+             "mandate-cancel: live — proposal p-1: 0 Cancel rows under a mandate, 0 canceled")
+
+    def gh(argv):
+        if argv[:3] == ["gh", "run", "list"] and "success-reading.yml" in argv:
+            before = argv[argv.index("--created") + 1][1:]
+            return json.dumps([{"databaseId": 1, "createdAt": first_run}]
+                              if first_run < before else [])
+        if argv[:3] == ["gh", "run", "list"]:
+            return json.dumps([{"databaseId": 101, "event": "schedule", "status": "completed",
+                                "conclusion": "success", "createdAt": "2026-12-08T16:39:00Z"}])
+        assert argv == ["gh", "run", "view", "101", "--log"], argv
+        return "".join(f"read\tstep\t2026-12-08T16:39:01.0000000Z {x}\n" for x in lines)
+
+    signed = mandate.Mandate(
+        initiative="Loops", epics=2, cards_per_epic=12, repos=("bureau-pipeline",),
+        ends=mandate.STANDING, kept_acts=(), standing=True, comment_id="m1",
+        signed_at="2026-11-01T16:00:00.000Z")
+    mp.setattr(sr, "_gh", gh)
+    mp.setattr(sr.ceo_identity_acts, "day", lambda on: {
+        "day": on.isoformat(), "total": 0, "acts": [],
+        "by_kind": {k: 0 for k in ceo_identity_acts.KINDS},
+        "not_read": ceo_identity_acts.not_read()})
+    mp.setattr(sr, "read_completed", lambda day: [
+        {"identifier": "DRE-100", "labels": {"nodes": [{"name": "repo:bureau-pipeline"}]}}])
+    mp.setattr(sr.delegated_acts, "mandates_for",
+               lambda cards, *, on: {c["identifier"]: signed for c in cards})
+    mp.setattr(sr.person_waits, "read", lambda day, now: {
+        "hand_work": {"count": 2}, "limits": person_waits.LIMITS, "waiting": [
+            {"card": "DRE-301", "lane": "Green Light", "on_list": True, "why": "Green Light",
+             "when": "at the reading"},
+            {"card": "DRE-302", "lane": "Hand-work", "on_list": True, "why": "kept act aws",
+             "when": "at the reading"}]})
+    sr.run(post=True, now=_READING_NOW, cfg=dict(_READING_CFG))
+
+
+@site("success-reading-verdict", "success-reading-verdict")
+def _drive_success_reading_verdict(mp):
+    """A thread already carrying days 1 to 7, 2026-12-02 to 2026-12-08, each
+    met on all five conditions: the pass reads nothing more and posts the
+    verdict."""
+    import pipeline_act as acts  # noqa: PLC0415
+
+    conditions = ("no off-list card", "acts by his identities", "mandated Done", "Hand-work",
+                  "acts live")
+    thread = [{"body": acts.receipt("success-reading-day", "\n".join(
+        [f"📏 success-reading: day {n} of 7 — 2026-12-0{n + 1} PT", "", "Conditions:",
+         *(f"- {c}: met" for c in conditions)])), "authored_by_pipeline": True,
+        "created_at": f"2026-12-0{n + 2}T08:30:00Z"} for n in range(1, 8)]
+    sr = _reading_seams(mp, thread)
+
+    def no_gh(argv):
+        raise AssertionError(f"the verdict pass reads no run: {argv}")
+
+    mp.setattr(sr, "_gh", no_gh)
+    sr.run(post=True, now=_READING_NOW, cfg=dict(_READING_CFG))
+
+
 #: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of
 #: them through `hygiene.receipt` and posts it through its one comment seam,
 #: `hygiene.send`; WHICH act a pass takes is a lane module's decision, and the

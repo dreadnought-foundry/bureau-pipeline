@@ -511,6 +511,15 @@ def test_a_held_intake_leaves_no_live_intake_line_and_the_day_is_not_live(monkey
     assert found.state == "not live"
     assert "mandate-intake: live — " in str(found)
     assert "lacked" in str(found)
+    assert str(found).endswith("line, and printed the Intake hold's notice")
+
+
+def test_a_missing_intake_line_without_the_hold_notice_names_no_hold(monkeypatch):
+    runs = scheduled(DAY, lines=(SELF_LIVE, CANCEL_LIVE))
+    one_day(monkeypatch, runs)
+    found = sr.live_day(DAY)
+    assert found.state == "not live" and "lacked a `mandate-intake: live — ` line" in str(found)
+    assert "hold" not in str(found)
 
 
 @pytest.mark.parametrize("text", [
@@ -678,6 +687,21 @@ def test_ten_live_days_stop_the_search_at_its_bound(world, first):
         f"📏 success-reading: day 1 of 7 — {today - timedelta(days=7)} PT")
     assert posted[0].splitlines()[1] == BOUND_LINE
     assert all(BOUND_LINE not in b for b in posted[1:])
+
+
+def test_a_day_1_found_at_the_bound_posts_a_verdict_that_shows_neither_test(world):
+    """At the bound all seven days post in one pass, six of them read late,
+    so the verdict that pass writes answers neither test — said, not passed."""
+    actions, board = world(WINTER)
+    today = WINTER + timedelta(days=11)
+    pass_on(today)
+    assert len(day_comments(board)) == 7
+    assert sum("not read — read late at " in b for b in day_comments(board)) == 6
+    (verdict,) = verdicts(board)
+    rows = lines_of(verdict)
+    assert "Test one not shown." in rows and "Test two not shown." in rows
+    assert "Test one passed." not in rows
+    assert "Test two passed within what was read." not in rows
 
 
 def test_a_pass_with_day_1_posted_lists_no_day_before_it_and_never_gives_up(world, capsys):
@@ -975,6 +999,272 @@ def test_no_verdict_ever_carries_the_bare_passing_line(world):
         daily_passes(WINTER, 7)
         (verdict,) = verdicts(board)
         assert "Test two passed." not in lines_of(verdict)
+
+
+# --------------------------------------------------------------------------- #
+# the verdict's two tie-breaks                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def unrecord_threshold(board: Board) -> None:
+    board.threshold[0]["created_at"] = stamp(midnight(WINTER + timedelta(days=3)))
+
+
+def test_a_hand_work_breach_without_a_threshold_recorded_beforehand_is_not_a_failure(world):
+    """With no threshold recorded before day 1, a Hand-work count over it
+    fails nothing: test two is not shown, never failed."""
+    actions, board = world(WINTER)
+    unrecord_threshold(board)
+    d3 = WINTER + timedelta(days=3)
+    board.waits[d3] = waits_of(d3, count=6)
+    daily_passes(WINTER, 7)
+    assert "- Hand-work: not met — 6 cards, at most 5" in day_comments(board)[2]
+    rows = lines_of(verdicts(board)[0])
+    assert "Test two not shown — threshold not recorded beforehand." in rows
+    assert "Test two failed." not in rows
+
+
+def test_a_hand_work_breach_with_the_threshold_recorded_fails_test_two(world):
+    actions, board = world(WINTER)
+    d3 = WINTER + timedelta(days=3)
+    board.waits[d3] = waits_of(d3, count=6)
+    daily_passes(WINTER, 7)
+    rows = lines_of(verdicts(board)[0])
+    assert "Test two failed." in rows
+    assert f"- day 3 ({d3} PT): Hand-work not met — 6 cards, at most 5" in rows
+
+
+def test_another_breach_fails_test_two_even_with_no_threshold_recorded(world):
+    """The unrecorded threshold excuses only Hand-work: an act on another day
+    still fails test two, and the Hand-work day is not named among the
+    failures."""
+    actions, board = world(WINTER)
+    unrecord_threshold(board)
+    d3, d5 = WINTER + timedelta(days=3), WINTER + timedelta(days=5)
+    board.waits[d3] = waits_of(d3, count=6)
+    board.acts[d5] = acts_of(d5, {"card": "DRE-77", "initiative": None,
+                                  "kind": "linear-comment", "at": f"{d5} 11:00 PT"})
+    daily_passes(WINTER, 7)
+    verdict = verdicts(board)[0]
+    rows = lines_of(verdict)
+    assert "Test two failed." in rows
+    assert f"- day 5 ({d5} PT): acts by his identities not met — 1 act, at most 0" in rows
+    assert "Hand-work not met" not in verdict
+    assert "Test two not shown — threshold not recorded beforehand." not in rows
+
+
+def test_an_off_list_day_fails_test_one_though_another_day_was_not_read(world):
+    actions, board = world(WINTER)
+    d3, d5 = WINTER + timedelta(days=3), WINTER + timedelta(days=5)
+    board.waits[d3] = waits_of(d3, waiting=[
+        {"card": "DRE-501", "title": "x", "lane": "Triage", "on_list": False,
+         "why": "Triage — none", "when": "at the reading"}])
+    board.waits[d5] = person_waits.Unread("the board could not be read: bang")
+    daily_passes(WINTER, 7)
+    rows = lines_of(verdicts(board)[0])
+    assert "Test one failed." in rows
+    assert "Test one not shown." not in rows
+    assert f"- DRE-501 waited on a person off his list on day 3 ({d3} PT)" in rows
+
+
+def test_an_act_fails_test_two_though_another_day_was_not_read(world):
+    actions, board = world(WINTER)
+    d3, d6 = WINTER + timedelta(days=3), WINTER + timedelta(days=6)
+    board.acts[d3] = acts_of(d3, {"card": "DRE-77", "initiative": None,
+                                  "kind": "linear-comment", "at": f"{d3} 11:00 PT"})
+    actions.days[d6] = scheduled(d6, 200)
+    daily_passes(WINTER, 7)
+    assert "acts live: not read — 200 runs listed" in day_comments(board)[5]
+    rows = lines_of(verdicts(board)[0])
+    assert "Test two failed." in rows
+    assert "Test two not shown." not in rows
+    assert f"- day 3 ({d3} PT): acts by his identities not met — 1 act, at most 0" in rows
+
+
+# --------------------------------------------------------------------------- #
+# the thread: only the pipeline's own receipts count                           #
+# --------------------------------------------------------------------------- #
+
+
+def day_body(n: int, d: date, *, skip: str | None = None) -> str:
+    """A posted day comment, receipt and all, met on each condition but `skip`."""
+    conds = [f"- {c}: met" for c in sr.CONDITIONS if c != skip]
+    return pipeline_act.receipt(sr.DAY_ACT, "\n".join(
+        [f"📏 success-reading: day {n} of 7 — {d} PT", "", "Conditions:", *conds]))
+
+
+def verdict_body(first: date, last: date) -> str:
+    return pipeline_act.receipt(sr.VERDICT_ACT, f"📏 success-reading-verdict: {first} to "
+                                                f"{last} PT\n\nTest one passed.")
+
+
+def posted_week(*, skip: tuple[int, str] | None = None, by_pipeline=True) -> list[dict]:
+    """Days 1 to 7, WINTER + 1 to WINTER + 7, as the thread holds them."""
+    out = []
+    for n in range(1, 8):
+        d = WINTER + timedelta(days=n)
+        out.append({"body": day_body(n, d, skip=skip[1] if skip and skip[0] == n else None),
+                    "authored_by_pipeline": by_pipeline,
+                    "created_at": stamp(midnight(d + timedelta(days=1)))})
+    return out
+
+
+def test_a_strangers_copied_receipts_are_not_the_readings_state():
+    first, last = WINTER + timedelta(days=1), WINTER + timedelta(days=7)
+    strangers = [*posted_week(by_pipeline=False),
+                 {"body": verdict_body(first, last), "authored_by_pipeline": False,
+                  "created_at": stamp(midnight(last + timedelta(days=1)))}]
+    for record in strangers:
+        assert pipeline_act.read_trailer(record["body"])["act"] in (sr.DAY_ACT, sr.VERDICT_ACT)
+    assert sr.thread_state(strangers) == (False, {})
+
+
+def test_a_pass_over_a_strangers_receipts_still_searches_for_day_1(world, capsys, monkeypatch,
+                                                                   tmp_path):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    actions, board = world(WINTER)
+    first, last = WINTER + timedelta(days=1), WINTER + timedelta(days=7)
+    board.thread = [*posted_week(by_pipeline=False),
+                    {"body": verdict_body(first, last), "authored_by_pipeline": False,
+                     "created_at": stamp(midnight(last + timedelta(days=1)))}]
+    pass_on(WINTER + timedelta(days=3))
+    assert actions.listings("success-reading.yml")
+    assert [b.splitlines()[0] for b in day_comments(board)] == [
+        f"📏 success-reading: day 1 of 7 — {WINTER + timedelta(days=1)} PT",
+        f"📏 success-reading: day 2 of 7 — {WINTER + timedelta(days=2)} PT"]
+    assert "success-reading: done" not in capsys.readouterr().out
+    assert not out.exists()
+
+
+def test_a_verdict_trailer_under_another_head_is_not_the_verdict():
+    record = {"body": pipeline_act.receipt(sr.VERDICT_ACT, "Test one passed."),
+              "authored_by_pipeline": True, "created_at": "2026-12-09T08:30:00Z"}
+    assert sr.thread_state([record]) == (False, {})
+
+
+def test_a_day_trailer_under_a_head_that_is_no_day_is_skipped():
+    records = [{"body": pipeline_act.receipt(sr.DAY_ACT, head), "authored_by_pipeline": True,
+                "created_at": "2026-12-09T08:30:00Z"}
+               for head in ("📏 success-reading: day 8 of 7 — 2026-12-09 PT",
+                            "📏 success-reading: day 1 of 7 — yesterday PT",
+                            "a note about day 1")]
+    assert sr.thread_state(records) == (False, {})
+
+
+def test_a_condition_a_posted_day_does_not_state_reads_not_read():
+    found = sr.read_back(day_body(4, WINTER + timedelta(days=4), skip=sr.HAND_WORK))
+    assert found[sr.HAND_WORK] == ("not read", "the day comment does not say")
+    assert found[sr.ACTS] == ("met", "")
+
+
+def test_a_posted_day_missing_a_condition_leaves_test_two_not_shown(world):
+    actions, board = world(WINTER)
+    board.thread = posted_week(skip=(4, sr.HAND_WORK))
+    pass_on(WINTER + timedelta(days=9))
+    assert actions.calls == [] and board.board_reads() == 0
+    rows = lines_of(verdicts(board)[0])
+    assert "Test two not shown." in rows
+    d4 = WINTER + timedelta(days=4)
+    assert f"- day 4 ({d4} PT): Hand-work not read — the day comment does not say" in rows
+
+
+# --------------------------------------------------------------------------- #
+# the threshold's record                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_threshold_line_not_by_the_pipeline_is_no_record(world):
+    actions, board = world(WINTER)
+    board.threshold[0]["authored_by_pipeline"] = False
+    daily_passes(WINTER, 7)
+    rows = lines_of(verdicts(board)[0])
+    assert "Test two not shown — threshold not recorded beforehand." in rows
+
+
+def test_the_verdict_quotes_the_oldest_threshold_record(world):
+    actions, board = world(WINTER)
+    board.threshold = [
+        {"body": f"Later\n\n- {THRESHOLD_LINE} (restated)", "authored_by_pipeline": True,
+         "created_at": "2026-11-28T18:30:00Z"},
+        {"body": f"First\n\n- {THRESHOLD_LINE} (today: 3)", "authored_by_pipeline": True,
+         "created_at": "2026-11-20T18:30:00Z"}]
+    daily_passes(WINTER, 7)
+    verdict = verdicts(board)[0]
+    assert f"\"- {THRESHOLD_LINE} (today: 3)\"" in verdict and "2026-11-20 10:30 PT" in verdict
+    assert "(restated)" not in verdict
+
+
+# --------------------------------------------------------------------------- #
+# a thread that cannot be read, a comment refused or failed                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_an_unreadable_thread_waits_and_reads_nothing_else(world, capsys, monkeypatch):
+    actions, board = world(WINTER)
+
+    def broken(identifier, *, whole_thread=False):
+        raise linear_ops.LinearError("HTTP 503")
+
+    monkeypatch.setattr(linear_ops, "comment_records", broken)
+    assert pass_on(WINTER + timedelta(days=3)) == 1
+    assert "success-reading: waiting — DRE-9946's thread could not be read: LinearError: HTTP 503" in (
+        capsys.readouterr().out.splitlines())
+    assert actions.calls == [] and board.posted == []
+
+
+def test_a_day_comment_refused_by_the_cap_stops_the_pass(world, capsys, monkeypatch):
+    actions, board = world(WINTER)
+    tried = []
+    def refused(_card, body, *_flags):
+        tried.append(body)
+        return linear_ops.COMMENT_CAP_CONDITION
+
+    monkeypatch.setattr(linear_ops, "cmd_comment", refused)
+    assert pass_on(WINTER + timedelta(days=3)) == 3
+    assert len(tried) == 1
+    printed = capsys.readouterr().out.splitlines()
+    assert (f"success-reading: DRE-9946 took no comment for day 1 of 7 "
+            f"({WINTER + timedelta(days=1)} PT) ({linear_ops.COMMENT_CAP_CONDITION}) — "
+            "nothing more posted") in printed
+
+
+def test_a_verdict_refused_by_the_cap_does_not_end_the_reading(world, capsys, monkeypatch,
+                                                                tmp_path):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    actions, board = world(WINTER)
+    board.thread = posted_week()
+    monkeypatch.setattr(linear_ops, "cmd_comment",
+                        lambda *a: linear_ops.COMMENT_CAP_CONDITION)
+    assert pass_on(WINTER + timedelta(days=9)) == 3
+    printed = capsys.readouterr().out
+    assert "success-reading: DRE-9946 took no comment for the verdict" in printed
+    assert "success-reading: done" not in printed
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("what", ["day", "verdict"])
+def test_a_comment_that_fails_to_post_waits_with_the_modules_own_line(world, capsys,
+                                                                      monkeypatch, tmp_path,
+                                                                      what):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    actions, board = world(WINTER)
+    if what == "verdict":
+        board.thread = posted_week()
+
+    def failed(*_a):
+        raise linear_ops.LinearError("HTTP 502: Bad Gateway")
+
+    monkeypatch.setattr(linear_ops, "cmd_comment", failed)
+    rc = pass_on(WINTER + timedelta(days=9 if what == "verdict" else 3))
+    assert rc == 1
+    printed = capsys.readouterr().out.splitlines()
+    named = "the verdict" if what == "verdict" else f"day 1 of 7 ({WINTER + timedelta(days=1)} PT)"
+    assert printed[-1] == (f"success-reading: waiting — {named} could not be posted on "
+                           "DRE-9946: LinearError: HTTP 502: Bad Gateway")
+    assert not out.exists()
 
 
 # --------------------------------------------------------------------------- #
