@@ -326,12 +326,6 @@
       "card": "DRE-9172"
     },
     {
-      "caller": "mandate.read",
-      "class": "kept",
-      "reason": "Kept on Linear by name: the console's store holds cards, and the comments on a Linear initiative are on no card. It reads the comments of every initiative it is asked about in one paged read, for the automatic epic start's mandates (DRE-9942).",
-      "card": "DRE-9975"
-    },
-    {
       "caller": "name_roster._linear_users",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and Linear's users are not cards.",

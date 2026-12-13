@@ -3,57 +3,56 @@
 
 The automatic epic start (DRE-9942) starts an epic only inside the limits the
 CEO signed for its initiative. This module reads those limits and acts on
-nothing: it moves no card, posts no comment, and the sweep does not call it
-yet.
+nothing: it moves no card and posts no comment.
 
-## The mandate comment (the contract shared with DRE-9942's cards)
+## The record (DRE-10263)
 
-A mandate is one comment on the **Linear initiative itself**
-(`Comment.initiative`), holding one fenced block with the info-string
-`mandate` and one JSON object:
+A mandate is the console's own record of it, which the read door serves at
+`/mandates` (`bureau_read.mandates()`, agent-bureau's DRE-10261). No Linear
+comment is read for a mandate: the mandates the CEO signed in Linear were
+carried into the console's record as `signed`, each naming the comment it was
+carried from (`carried_from`). `read` groups the door's entries by initiative
+id, each as one record:
 
-    ```mandate
-    {"initiative": "DeltaSolv MVP", "status": "signed", "epics": 2, "cards_per_epic": 12, "repos": ["deltasolv", "foundry"], "ends": "2026-12-31", "kept_acts": []}
-    ```
+    {"id": <record_id>, "createdAt": <at>, "initiative": {"id", "name"},
+     "status", "epics", "cards_per_epic", "repos", "ends", "kept_acts", "by",
+     "carried_from"}
 
-Linear's editor may drop or rewrite a code block's language, and nobody has
-confirmed it keeps `mandate`. So `parse` reads a fenced block as the mandate
-block when its info-string is `mandate`, and also when it has none or another
-one and its text carries both `"initiative"` and `"status"`. A block it reads
-that is not one JSON object carrying exactly the seven keys reads
-`malformed: <what>`:
+`id`, `createdAt` and `initiative {id name}` are the keys a comment carried,
+kept under those names for the callers that read them (the replay's and the
+self-answer's fingerprints, `reconcile`'s initiative names). A record carries
+no `body` and no `user`. The limits are checked as they always were
+(`problem`):
 
   * `initiative` — the initiative's Linear name, word for word.
-  * `status` — `signed` or `draft`.
+  * `status` — `signed`, `draft` or `revoked`.
   * `epics` — a positive whole number: how many epics may be in motion.
   * `cards_per_epic` — a whole number from 1 to 12.
   * `repos` — keys of `config/repo-map.json`, at least one.
   * `ends` — `standing`, or a date `YYYY-MM-DD`: live through that day in PT.
   * `kept_acts` — ids from `operator_rules.KEPT_ACTS`; may be empty.
 
-It is **live** only when it is signed, its author's Linear user id is one of
-`green_light_reply.ceo_user_ids()` (the ids declared in
-`config/green-light-reply.json` — none is restated here), it names this
-initiative, it is well formed, and `ends` is `standing` or not yet past. Of
-several live comments the newest wins. With none live, the reason is the one
-for the newest comment `parse` reads a block from, and `no mandate comment`
-when it reads a block from none.
+A record is **live** only when its `status` is `signed`, it names this
+initiative, it is well formed, and `ends` is `standing` or not yet past. The
+console's owner rule is the signature, so no author is checked here:
+`live`'s `ceo_ids` is accepted and ignored. Of several live records the newest
+wins. With none live, the reason is the newest record's, and `no mandate in
+the console` when there is none.
 
-## The one Linear read
+## The one read
 
-`read(initiative_ids=None)` reads the comments on the asked initiatives in one
-paged read and groups them by initiative id; with `None` it reads the comments
-on every initiative. It is the only function here that sends Linear anything —
-the site `mandate.read` in `config/linear-direct-reads.json` (DRE-9975). A
-comment under one of an initiative's **updates** belongs to the update
-(`Comment.initiativeUpdate`), and the `initiative` filter does not return it.
+`read(initiative_ids=None)` asks the door once. Given ids, every asked id is a
+key (`[]` when it has no record); given None, every initiative the door
+serves is. A door that cannot be read raises `bureau_read.ReadUnknown` —
+never "no mandates" — so a caller fails closed. This module sends Linear
+nothing.
 
 ## CLI
 
     mandate.py show "<initiative name>" [--on YYYY-MM-DD]
         `mandate: <name> live — …` or `mandate: <name> none — <reason>`, read
-        on `--on` (default: today in PT). Exit 0 read, 1 when Linear or the
-        CEO's ids could not be read, 2 on a usage error.
+        on `--on` (default: today in PT). Exit 0 read, 1 when the door could
+        not be read, 2 on a usage error.
 """
 
 from __future__ import annotations
@@ -71,9 +70,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import linear_ops  # noqa: E402
+import bureau_read  # noqa: E402 — the read door's `/mandates`
 import operator_rules  # noqa: E402
-from green_light_reply import ceo_user_ids  # noqa: E402 — the CEO's ids, declared once
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_MAP = ROOT / "config" / "repo-map.json"
@@ -81,45 +79,24 @@ REPO_MAP = ROOT / "config" / "repo-map.json"
 #: Opens every line `show` prints.
 PREFIX = "mandate:"
 
-INFO_STRING = "mandate"
 KEYS = ("initiative", "status", "epics", "cards_per_epic", "repos", "ends", "kept_acts")
-STATUSES = ("signed", "draft")
+SIGNED = "signed"
+REVOKED = "revoked"
+STATUSES = (SIGNED, "draft", REVOKED)
 STANDING = "standing"
 MAX_CARDS_PER_EPIC = 12
 
-#: The reasons a comment, or an initiative, has no live mandate.
-NO_COMMENT = "no mandate comment"
+#: The reasons a record, or an initiative, has no live mandate. `NO_COMMENT`
+#: keeps the name it had when a mandate was a Linear comment.
+NO_COMMENT = "no mandate in the console"
 DRAFT = "draft, not signed"
-NOT_CEO = "not posted by the CEO"
 ANOTHER = "names another initiative"
+#: No longer a reason `live` gives (DRE-10263: the console's owner rule is the
+#: signature); kept while a caller still names it.
+NOT_CEO = "not posted by the CEO"
 
 _PT = ZoneInfo("America/Los_Angeles")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-#: One page of comments, every field `live` reads, and the initiative each is
-#: on — its `name` too, so `show` can find an initiative by the name it is given.
-_SELECTION = """
-    nodes { id createdAt body user { id } initiative { id name } }
-    pageInfo { hasNextPage endCursor }
-"""
-
-#: The comments on the asked initiatives.
-QUERY_ASKED = (
-    "query MandateComments($ids: [ID!], $after: String) {\n"
-    "  comments(first: 100, after: $after, filter: {initiative: {id: {in: $ids}}}) {"
-    f"{_SELECTION}"
-    "  }\n"
-    "}\n"
-)
-
-#: The comments on every initiative (the plan ran this filter on 2026-12-09).
-QUERY_EVERY = (
-    "query MandateCommentsEvery($after: String) {\n"
-    "  comments(first: 100, after: $after, filter: {initiative: {null: false}}) {"
-    f"{_SELECTION}"
-    "  }\n"
-    "}\n"
-)
 
 
 @dataclass(frozen=True)
@@ -132,8 +109,9 @@ class Mandate:
     ends: object  # `STANDING`, or the `date` it is live through in PT
     kept_acts: tuple
     standing: bool
-    comment_id: str
-    signed_at: str  # the comment's `createdAt`
+    comment_id: str  # the console record's id (its name from when it was a comment's)
+    signed_at: str  # the record's `at`
+    by: str = ""  # who pressed, as the console records it
 
 
 @dataclass(frozen=True)
@@ -145,32 +123,6 @@ class NoMandate:
 # --------------------------------------------------------------------------- #
 # the pure parts                                                               #
 # --------------------------------------------------------------------------- #
-
-
-_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
-
-
-def _blocks(body: str):
-    """Every fenced block in `body`, as `(info-string, text)`. An unclosed
-    fence runs to the end, as Markdown reads it."""
-    lines = body.splitlines()
-    i = 0
-    while i < len(lines):
-        match = _OPEN.match(lines[i])
-        if not match or (match.group(2)[0] == "`" and "`" in match.group(3)):
-            i += 1
-            continue
-        indent, fence, info = len(match.group(1)), match.group(2), match.group(3).strip()
-        close = re.compile(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
-        text = []
-        i += 1
-        while i < len(lines) and not close.match(lines[i]):
-            line = lines[i]
-            strip = len(line) - len(line.lstrip(" "))
-            text.append(line[min(indent, strip):])
-            i += 1
-        i += 1
-        yield info, "\n".join(text)
 
 
 @lru_cache(maxsize=1)
@@ -223,30 +175,13 @@ def problem(obj) -> str | None:
     return None
 
 
-def parse(body: str | None) -> dict | NoMandate | None:
-    """The mandate block in one comment body.
-
-    The JSON object when the block is well formed, `NoMandate("malformed:
-    <what>")` when it is read and is not, and None when the body holds no
-    mandate block. A block with the info-string `mandate` is read first; with
-    none, the first block of no or another info-string whose text carries
-    both `"initiative"` and `"status"`."""
-    blocks = list(_blocks(body or ""))
-    chosen = next((text for info, text in blocks
-                   if info.split()[:1] and info.split()[0].lower() == INFO_STRING), None)
-    if chosen is None:
-        chosen = next((text for info, text in blocks
-                       if '"initiative"' in text and '"status"' in text), None)
-    if chosen is None:
-        return None
-    try:
-        obj = json.loads(chosen)
-    except ValueError as exc:
-        return NoMandate(f"malformed: not JSON ({exc})")
-    what = problem(obj)
-    if what:
-        return NoMandate(f"malformed: {what}")
-    return obj
+def record(entry: dict) -> dict:
+    """One `/mandates` entry as the record `read` groups — see the module
+    docstring for its keys."""
+    return {"id": entry.get("record_id"), "createdAt": entry.get("at"),
+            "initiative": {"id": entry.get("initiative_id"), "name": entry.get("initiative")},
+            **{k: entry.get(k) for k in ("status", "epics", "cards_per_epic", "repos", "ends",
+                                         "kept_acts", "by", "carried_from")}}
 
 
 def pt_day(on) -> date:
@@ -265,8 +200,10 @@ def _name(initiative) -> str:
     return initiative if isinstance(initiative, str) else getattr(initiative, "name", "")
 
 
-def _when(comment: dict) -> datetime:
-    stamp = str(comment.get("createdAt") or "")
+def _when(rec) -> datetime:
+    """When a record was pressed (`createdAt`); the earliest moment for one
+    that says no time, or is no record."""
+    stamp = str((rec.get("createdAt") if isinstance(rec, dict) else None) or "")
     try:
         when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
@@ -274,16 +211,28 @@ def _when(comment: dict) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _judge(name: str, comment: dict, obj: dict | NoMandate, ceo_ids, day: date):
-    if isinstance(obj, NoMandate):
-        return obj
+def _limits(rec: dict) -> dict:
+    """The record's limits as the object `problem` checks."""
+    out = {k: rec[k] for k in KEYS[1:] if k in rec}
+    if "initiative" in rec:
+        out["initiative"] = (rec.get("initiative") or {}).get("name")
+    return out
+
+
+def _judge(name: str, rec, day: date) -> Mandate | NoMandate:
+    if not isinstance(rec, dict):
+        return NoMandate("malformed: not one record")
+    obj = _limits(rec)
+    what = problem(obj)
+    if what:
+        return NoMandate(f"malformed: {what}")
     if obj["initiative"] != name:
         return NoMandate(ANOTHER)
-    if obj["status"] != "signed":
+    if obj["status"] == REVOKED:
+        return NoMandate(f"revoked by {rec.get('by') or 'nobody named'} on "
+                         f"{pt_day(_when(rec)).isoformat()}")
+    if obj["status"] != SIGNED:
         return NoMandate(DRAFT)
-    author = (comment.get("user") or {}).get("id")
-    if not author or author not in ceo_ids:
-        return NoMandate(NOT_CEO)
     standing = obj["ends"] == STANDING
     ends = STANDING if standing else date.fromisoformat(obj["ends"])
     if not standing and day > ends:
@@ -291,27 +240,25 @@ def _judge(name: str, comment: dict, obj: dict | NoMandate, ceo_ids, day: date):
     return Mandate(initiative=obj["initiative"], epics=obj["epics"],
                    cards_per_epic=obj["cards_per_epic"], repos=tuple(obj["repos"]),
                    ends=ends, kept_acts=tuple(obj["kept_acts"]), standing=standing,
-                   comment_id=comment.get("id") or "",
-                   signed_at=comment.get("createdAt") or "")
+                   comment_id=str(rec.get("id") or ""),
+                   signed_at=str(rec.get("createdAt") or ""), by=str(rec.get("by") or ""))
 
 
-def live(initiative, comments, *, ceo_ids, on) -> Mandate | NoMandate:
+def live(initiative, records, *, on, ceo_ids=None) -> Mandate | NoMandate:
     """The live mandate on one initiative, read on `on` (a date, or a moment
     read as its day in PT), or why there is none.
 
     `initiative` is its Linear name, or anything carrying `.name`
-    (`epic_initiative.Initiative`). `comments` are the records `read` groups
-    for it: `{id, createdAt, body, user {id}}`. `ceo_ids` is
-    `green_light_reply.ceo_user_ids()`."""
+    (`epic_initiative.Initiative`). `records` are the ones `read` groups for
+    it. `ceo_ids` is accepted and ignored: the console's owner rule is the
+    signature now (DRE-10263), so a call passing it gets exactly the answer
+    the same call without it gets."""
+    del ceo_ids
     name = _name(initiative)
     day = pt_day(on)
-    ceo = frozenset(ceo_ids)
     newest_reason: NoMandate | None = None
-    for comment in sorted(comments or [], key=_when, reverse=True):
-        obj = parse(comment.get("body"))
-        if obj is None:
-            continue
-        verdict = _judge(name, comment, obj, ceo, day)
+    for rec in sorted(records or [], key=_when, reverse=True):
+        verdict = _judge(name, rec, day)
         if isinstance(verdict, Mandate):
             return verdict
         if newest_reason is None:
@@ -319,48 +266,28 @@ def live(initiative, comments, *, ceo_ids, on) -> Mandate | NoMandate:
     return newest_reason or NoMandate(NO_COMMENT)
 
 
-def draft_body(initiative, *, epics: int, cards_per_epic: int, repos,
-               ends, kept_acts=()) -> str:
-    """A draft mandate comment in exactly the contract's shape, for the CEO to
-    sign. Refuses (ValueError) a mandate `parse` would read as malformed."""
-    obj = {
-        "initiative": _name(initiative),
-        "status": "draft",
-        "epics": epics,
-        "cards_per_epic": cards_per_epic,
-        "repos": list(repos),
-        "ends": ends.isoformat() if isinstance(ends, date) else ends,
-        "kept_acts": list(kept_acts),
-    }
-    what = problem(obj)
-    if what:
-        raise ValueError(f"draft_body: {what}")
-    return f"```{INFO_STRING}\n{json.dumps(obj, ensure_ascii=False)}\n```"
-
-
 # --------------------------------------------------------------------------- #
-# the one Linear read                                                          #
+# the one read                                                                 #
 # --------------------------------------------------------------------------- #
 
 
 def read(initiative_ids=None) -> dict[str, list[dict]]:
-    """The comments on Linear initiatives, grouped by initiative id, in one
-    paged read. Given ids, every asked initiative is a key (`[]` when it holds
-    no comment); given None, every initiative holding a comment is."""
+    """The console's mandate records, grouped by initiative id, from one read
+    of the door's `/mandates`. Given ids, every asked initiative is a key
+    (`[]` when it has no record) and nothing is asked for none; given None,
+    every initiative the door serves is. Raises `bureau_read.ReadUnknown`
+    when the door cannot be read."""
     if initiative_ids is None:
-        nodes = linear_ops.gql_paged(QUERY_EVERY, connection="comments")
         out: dict[str, list[dict]] = {}
     else:
-        ids = list(dict.fromkeys(initiative_ids))
-        if not ids:
+        out = {i: [] for i in dict.fromkeys(initiative_ids)}
+        if not out:
             return {}
-        nodes = linear_ops.gql_paged(QUERY_ASKED, {"ids": ids}, connection="comments")
-        out = {i: [] for i in ids}
-    for node in nodes:
-        iid = ((node or {}).get("initiative") or {}).get("id")
+    for entry in bureau_read.mandates()["mandates"]:
+        iid = entry.get("initiative_id")
         if not iid or (initiative_ids is not None and iid not in out):
             continue
-        out.setdefault(iid, []).append(node)
+        out.setdefault(iid, []).append(record(entry))
     return out
 
 
@@ -377,7 +304,8 @@ def line(name: str, answer: Mandate | NoMandate) -> str:
     acts = ", ".join(answer.kept_acts) or "none"
     return (f"{PREFIX} {name} live — epics {answer.epics} · cards_per_epic "
             f"{answer.cards_per_epic} · repos {', '.join(answer.repos)} · ends {ends} · "
-            f"kept_acts {acts} · comment {answer.comment_id} · signed {answer.signed_at}")
+            f"kept_acts {acts} · record {answer.comment_id} · signed {answer.signed_at} "
+            f"by {answer.by}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -392,18 +320,17 @@ def main(argv: list[str] | None = None) -> int:
 
     on = args.on or pt_day(datetime.now(timezone.utc))
     try:
-        ceo = ceo_user_ids()
         groups = read()
     except Exception as exc:  # noqa: BLE001 — any failed read is reported, not raised
         print(f"{PREFIX} {args.name} unknown — could not read: {exc}", file=sys.stderr)
         return 1
-    named = [iid for iid, comments in groups.items()
-             if any(((c.get("initiative") or {}).get("name")) == args.name for c in comments)]
+    named = [iid for iid, records in groups.items()
+             if any(((r.get("initiative") or {}).get("name")) == args.name for r in records)]
     if len(named) > 1:
         print(line(args.name, NoMandate(f"{len(named)} initiatives carry that name")))
         return 0
-    comments = groups[named[0]] if named else []
-    print(line(args.name, live(args.name, comments, ceo_ids=ceo, on=on)))
+    records = groups[named[0]] if named else []
+    print(line(args.name, live(args.name, records, on=on)))
     return 0
 
 

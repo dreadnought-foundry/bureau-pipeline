@@ -62,9 +62,9 @@ on the result's `History cut short:` line, from the PT time they are read from.
     initiative, as the sweep's shadow decides it (DRE-10068);
   * the mandate: the initiative's live signed mandate (`mandate.live`, on T's
     day) when one exists, else the committed draft in
-    `config/auto-start-replay.json`, named as a draft. A comment `mandate.parse`
-    reads that `mandate.live` does not take is named beside the draft, with
-    its time and reason. A bug's standing initiative takes its mandate from
+    `config/auto-start-replay.json`, named as a draft. A console record
+    (`mandate.read`, DRE-10263) that `mandate.live` does not take is named
+    beside the draft, with its time and reason. A bug's standing initiative takes its mandate from
     `config/bug-initiative.json` as committed today
     (`bug_initiative.mandate_of`), merged into that approval's split, and is
     named on no `Mandates used:` entry;
@@ -95,8 +95,11 @@ cap is asked at each cap the result shows: the chosen one in
 ## The fingerprint
 
 A hash of the window, the chosen cap and its `decided`, the candidate caps,
-the drafts, and the id and `createdAt` of every comment `mandate.parse` reads
-a block from, on any initiative — so any mandate posted anywhere changes it.
+the drafts, and the id and `createdAt` of every mandate record the console
+serves (`mandate.read()`), on any initiative — so any mandate signed, drafted
+or revoked anywhere changes it. A record carries no `body`: filtered through
+a comment parser, as it was when a mandate was a Linear comment, it would
+hash nothing and never change (DRE-10263).
 `run` reads it first (the config, one `mandate.read()`, and `post_on`'s whole
 thread) and stops there, writing nothing, when the newest replay comment on
 `post_on` carries the same one. `post` reads `post_on`'s thread again and
@@ -116,7 +119,9 @@ line once per copy read, the honest record of that run.
 This module never sends Linear a document itself, so it has no row in
 `config/linear-direct-reads.json`. In order, `run` reads:
 
-  1. the fingerprint — `mandate.read()` with no ids, and
+  1. the fingerprint — `mandate.read()` with no ids, the console's records
+     through the read door's `/mandates` (DRE-10263: a door that cannot be
+     read fails the run, and nothing is posted), and
      `door_reads.linear_cards([post_on], comments="all")`;
   2. the window's cards — `admission.read_between(<opens>, <closes>)`;
   3. every epic's lane history — `door_reads.linear_lane_history(<≤50 ids>,
@@ -136,7 +141,7 @@ answer and the histories its `history-unproved` answer, as `reconcile` does
 ## The comment
 
     🔁 auto-start-replay: window <from> to <to> PT · read <n> approvals · fingerprint <hex>
-    Mandates used: <initiative> — signed <time PT> | draft (committed)[; comment of <time PT> not used: <reason>] · …
+    Mandates used: <initiative> — signed <time PT> | draft (committed)[; record of <time PT> not used: <reason>] · …
     Admission cap: <cap>, decided <time PT> (chosen) · also shown at <caps>
     History cut short: <DRE-N from <time PT>, …> (rows marked † …) | none
     Thread not read whole: <DRE-N (card not returned | thread not whole), …> — no approval counted for these | none
@@ -186,9 +191,8 @@ import bug_level  # noqa: E402 — a bug's confirmed level (DRE-10068)
 import door_reads  # noqa: E402 — Linear's copies, read on purpose
 import epic_cap  # noqa: E402 — the fleet rule and the split (DRE-9949)
 import epic_initiative  # noqa: E402 — each epic's initiative (DRE-9947)
-import green_light_reply  # noqa: E402 — the CEO's ids, declared once
 import linear_ops  # noqa: E402
-import mandate  # noqa: E402 — the mandate comments (DRE-9947)
+import mandate  # noqa: E402 — the console's mandate records (DRE-9947, DRE-10263)
 import mid_epic  # noqa: E402 — ONE rule for "a card is an epic"
 
 ROOT = os.path.dirname(_HERE)
@@ -364,9 +368,10 @@ def _say(text: str) -> None:
 # --------------------------------------------------------------------------- #
 
 def mandate_comments(groups: dict) -> list[dict]:
-    """Every comment, on any initiative, `mandate.parse` reads a block from."""
-    return [c for comments in (groups or {}).values() for c in comments or ()
-            if mandate.parse((c or {}).get("body")) is not None]
+    """Every mandate record `mandate.read()` served, on any initiative. Its
+    name is from when a mandate was a Linear comment (DRE-10263)."""
+    return [r for records in (groups or {}).values() for r in records or ()
+            if isinstance(r, dict)]
 
 
 def fingerprint(cfg: dict, cap_doc: dict, groups: dict) -> str:
@@ -573,26 +578,26 @@ def fleet_at(at: datetime, epics, kids, pages, cuts, initiatives, deciding: str)
 # the mandates at T                                                            #
 # --------------------------------------------------------------------------- #
 
-def mandate_for(name: str, comments, drafts: dict, ceo, at: datetime):
+def mandate_for(name: str, records, drafts: dict, at: datetime):
     """`(the mandate in use or the NoMandate, the Mandates used entry or
     None)`: the live signed one, else the committed draft, else none."""
-    found = mandate.live(name, comments, ceo_ids=ceo, on=at)
+    found = mandate.live(name, records, on=at)
     if isinstance(found, mandate.Mandate):
         return found, f"{name} — signed {_pt(_at(found.signed_at))}"
     draft = drafts.get(name)
     if draft is None:
         return found, None
     entry = f"{name} — draft (committed)"
-    read = [c for c in comments or () if mandate.parse(c.get("body")) is not None]
+    read = [r for r in records or () if isinstance(r, dict)]
     if read:
-        newest = max(read, key=lambda c: _at(c.get("createdAt")) or _EPOCH)
-        entry += f"; comment of {_pt(_at(newest.get('createdAt')))} not used: {found.reason}"
+        newest = max(read, key=lambda r: _at(r.get("createdAt")) or _EPOCH)
+        entry += f"; record of {_pt(_at(newest.get('createdAt')))} not used: {found.reason}"
     return draft, entry
 
 
 def _comments_by_name(groups: dict, initiatives: dict, names) -> dict[str, list]:
-    """Each initiative's comments by its name: the group of the id step 5
-    read for it, else of the id its comments name."""
+    """Each initiative's mandate records by its name: the group of the id
+    step 5 read for it, else of the id its records name."""
     ids: dict[str, str] = {}
     for found in initiatives.values():
         if isinstance(found, epic_initiative.Initiative):
@@ -770,7 +775,6 @@ def run(out: str, *, config_path: str | None = None) -> int:
     names = list(drafts) + sorted({i.name for i in initiatives.values()
                                    if isinstance(i, epic_initiative.Initiative)} - set(drafts))
     comments = _comments_by_name(groups, initiatives, names)
-    ceo = green_light_reply.ceo_user_ids()
     epic_slots = epic_cap.load()["cap"]
     caps = caps_shown(cap_doc["cap"], cfg["candidate_caps"])
 
@@ -780,7 +784,7 @@ def run(out: str, *, config_path: str | None = None) -> int:
         in_use: dict[str, mandate.Mandate] = {}
         none: dict[str, object] = {}
         for name in names:
-            found, entry = mandate_for(name, comments[name], drafts, ceo, at)
+            found, entry = mandate_for(name, comments[name], drafts, at)
             if isinstance(found, mandate.Mandate):
                 in_use[name] = found
             else:
@@ -830,7 +834,7 @@ def run(out: str, *, config_path: str | None = None) -> int:
 
     if not approvals:
         for name in names:
-            _, entry = mandate_for(name, comments[name], drafts, ceo, window.closes)
+            _, entry = mandate_for(name, comments[name], drafts, window.closes)
             if entry:
                 entries.setdefault(name, []).append(entry)
     used = [" / ".join(entries[name]) for name in names if entries.get(name)]
