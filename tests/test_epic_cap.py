@@ -578,7 +578,7 @@ def test_the_contract_constants():
     assert epic_cap.QUEUED_ACT == "epic-approval-queued"
     assert epic_cap.STARTED_ACT == "epic-queue-started"
     assert epic_cap.REDISPATCHED_ACT == "epic-start-redispatched"
-    assert epic_cap.IN_MOTION_PAGE == 4
+    assert epic_cap.IN_MOTION_PAGE == 2
     assert epic_cap.WAITING_PAGE == 16
     assert epic_cap.START_OWNER_SLUG == "bureau-pipeline"
 
@@ -629,7 +629,12 @@ def test_the_in_motion_query_asks_for_its_page_and_its_fields():
     for field in ("identifier title priority createdAt state { name }",
                   "children(first: 100) { nodes { identifier title state { name } "
                   "labels(first: 10) { nodes { name } pageInfo { hasNextPage } } "
-                  "children(first: 1) { nodes { id } } } pageInfo { hasNextPage } }"):
+                  "children(first: 1) { nodes { id } } "
+                  # Each child's blockers, the shape `prose_blockers` reads,
+                  # so an epic waiting only outside is set aside (DRE-10455).
+                  "inverseRelations(first: 10) { nodes { type issue { identifier "
+                  "state { name } } } pageInfo { hasNextPage } } "
+                  "} pageInfo { hasNextPage } }"):
         assert field in q, field
 
 
@@ -643,7 +648,9 @@ def test_the_waiting_query_asks_for_its_page_and_its_fields():
 
 def test_an_in_motion_page_weighs_no_more_than_linear_answers():
     weight = _node_weight(epic_cap.IN_MOTION_NODE)
-    assert weight == 100 + 100 * 10 + 100 * 1
+    # 100 children, 100 × 10 labels, 100 × 1 grandchild probes and 100 × 10
+    # inverse relations (DRE-10455): 2,200 a node, 4,400 a page of two.
+    assert weight == 100 + 100 * 10 + 100 * 1 + 100 * 10 == 2_200
     assert epic_cap.IN_MOTION_PAGE * weight <= KNOWN_ANSWERED_WEIGHT, (
         f"{epic_cap.IN_MOTION_PAGE} × {weight} = {epic_cap.IN_MOTION_PAGE * weight}"
     )
@@ -776,7 +783,7 @@ def _board_of_2026_09_28():
     return epics + cards
 
 
-def test_fleet_state_pages_55_in_progress_issues_in_14_requests(board, capsys):
+def test_fleet_state_pages_55_in_progress_issues_in_28_requests(board, capsys):
     waiting = [
         _approved("DRE-60", "2026-09-20T10:00:00.000Z", priority=3),
         _approved("DRE-61", "2026-09-21T10:00:00.000Z", priority=1),
@@ -784,14 +791,15 @@ def test_fleet_state_pages_55_in_progress_issues_in_14_requests(board, capsys):
     ]
     fake = board(in_progress=_board_of_2026_09_28(), waiting=waiting)
     fleet = epic_cap.fleet_state()
-    assert fake.count("in_motion") == 14
+    # Two a page since each child carries its blockers (DRE-10455).
+    assert fake.count("in_motion") == 28
     assert fake.count("waiting") == 1
     assert fleet["cap"] == 15 and fleet["count_rollup_parents"] is False
     assert len(fleet["in_motion"]) == 14
     assert [e["identifier"] for e in fleet["waiting"]] == ["DRE-61", "DRE-62", "DRE-60"]
     err = capsys.readouterr().err
-    assert "15 Linear request" in err
-    assert "14 for 55 In Progress" in err and "1 for 3 waiting" in err
+    assert "29 Linear request" in err
+    assert "28 for 55 In Progress" in err and "1 for 3 waiting" in err
 
 
 def test_waiting_line_is_one_request_in_queue_order(board, monkeypatch):
