@@ -1609,6 +1609,42 @@
       }
     },
     {
+      "name": "success-reading-day",
+      "tag": "success-reading-day-posted",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "One Pacific day's reading of DRE-9946's two tests of success, posted on DRE-9946 as `📏 success-reading: day <n> of 7 — <YYYY-MM-DD> PT`, at most once per day.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "success-reading.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing. Nothing waits on this receipt's silence; its writer is scripts/success_reading.py, run by the daily Success Reading run.",
+      "why": "DRE-9960 reads DRE-9946's two tests of success over seven Pacific days. The tag is adopted because the module spells it as a constant and reads its own receipts back as the reading's state. The console learned the tag first (DRE-10452).",
+      "emits": {
+        "file": "scripts/success_reading.py",
+        "anchor": "pipeline_act.receipt(DAY_ACT,"
+      }
+    },
+    {
+      "name": "success-reading-verdict",
+      "tag": "success-reading-verdict-posted",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "The verdict on both tests once day 7 is posted, posted on DRE-9946 once, as `📏 success-reading-verdict: <day 1> to <day 7> PT`.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "success-reading.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing. Nothing waits on this receipt's silence; its writer is scripts/success_reading.py, run by the daily Success Reading run.",
+      "why": "DRE-9960 reads DRE-9946's two tests of success over seven Pacific days. The tag is adopted because the module spells it as a constant and reads its own receipts back as the reading's state. The console learned the tag first (DRE-10452).",
+      "emits": {
+        "file": "scripts/success_reading.py",
+        "anchor": "pipeline_act.receipt(VERDICT_ACT,"
+      }
+    },
+    {
       "name": "infra-delete-question-move",
       "tag": "infra-delete-question-moved",
       "adopted": true,

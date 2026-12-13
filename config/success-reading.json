@@ -1,0 +1,12 @@
+{
+  "_readme": "The seven-day reading of DRE-9946's two tests of success (DRE-10442, scripts/success_reading.py). Every number here is fixed before any day is read, and DRE-9960's plan shows the CEO the same four: acts by his identities at most `acts_max` a day, at least `mandated_done_min` cards under a mandate reaching Done a day, Hand-work at most `hand_work_max` cards just after the day ends, and the line `threshold_line` recorded on `threshold_card` before day 1 began. `board_late_hours` is how soon after a day ends its board must be read, or the board half reads not read. `day1_search_days` bounds the walk back from yesterday that finds day 1, and `give_up_days` ends the reading when no live day 1 came in that many days since the daily run first ran.",
+  "card": "DRE-9946",
+  "acts_max": 0,
+  "mandated_done_min": 1,
+  "hand_work_max": 5,
+  "threshold_line": "Hand-work threshold: at most 5 cards",
+  "threshold_card": "DRE-9960",
+  "board_late_hours": 6,
+  "day1_search_days": 7,
+  "give_up_days": 30
+}
