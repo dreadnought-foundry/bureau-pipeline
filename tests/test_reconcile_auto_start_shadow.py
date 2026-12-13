@@ -9,9 +9,12 @@ never turns the sweep red.
 
 Every fake here is Linear itself, as a counting `linear_ops.gql`: the phase's
 reads run through their real code (`active_cards`, `door_reads`,
-`epic_cap.fleet_state`, `epic_initiative.read`, `mandate.read`,
-`admission.read`), so a read the phase makes twice, or through the wrong
-door, shows up as a request or as a query this fake does not answer.
+`epic_cap.fleet_state`, `epic_initiative.read`, `admission.read`), so a read
+the phase makes twice, or through the wrong door, shows up as a request or as
+a query this fake does not answer. The mandates are the one read that is not
+Linear's: `mandate.read` runs for real over a stubbed `bureau_read.mandates`,
+the console's records as the read door serves them (DRE-10263), so a mandate
+read sent to Linear is a query this fake does not answer.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_reconcile_auto_start_shadow.py -v
 """
@@ -143,14 +146,14 @@ class Epic:
                 "pageInfo": {"hasNextPage": len(self.thread) > 50, "endCursor": None}}
 
 
-def _mandate_comment(initiative, *, epics=3, standing=False, user=CEO) -> dict:
+def _mandate_record(initiative, *, epics=3, standing=False, status="signed") -> dict:
+    """One initiative's mandate as the read door serves it at `/mandates`."""
     iid, name = initiative
-    obj = {"initiative": name, "status": "signed", "epics": epics,
-           "cards_per_epic": 5, "repos": ["bureau-pipeline"],
-           "ends": "standing" if standing else "2099-12-31", "kept_acts": []}
-    return {"id": f"comment-{iid}", "createdAt": _iso(5_000),
-            "body": f"```mandate\n{json.dumps(obj)}\n```",
-            "user": {"id": user}, "initiative": {"id": iid, "name": name}}
+    return {"initiative_id": iid, "initiative": name, "status": status, "epics": epics,
+            "cards_per_epic": 5, "repos": ["bureau-pipeline"],
+            "ends": "standing" if standing else "2099-12-31", "kept_acts": [],
+            "by": "the CEO", "at": _iso(5_000), "record_id": f"record-{iid}",
+            "carried_from": None}
 
 
 def _in_progress(ident: str) -> dict:
@@ -172,7 +175,8 @@ class Linear:
     """Linear as the phase reads it, one `gql` request at a time, counted.
 
     `epics` wait in Green Light; `moving` is `{identifier: initiative or None}`
-    for the epics in motion; `mandates` the comments on the initiatives;
+    for the epics in motion; `mandates` the console's records, served by the
+    stubbed `bureau_read.mandates`, never by Linear;
     `board` the open cards the admission count reads. `fail` names a read
     that raises."""
 
@@ -181,7 +185,7 @@ class Linear:
         self.epics = {e.ident: e for e in epics}
         self.moving = dict(moving or {})
         self.mandates = list(mandates if mandates is not None
-                             else [_mandate_comment(DELTA)])
+                             else [_mandate_record(DELTA)])
         self.board = list(board)
         self.viewer = viewer
         self.fail = fail
@@ -197,6 +201,15 @@ class Linear:
         self.asked.append(kind)
         if kind == self.fail:
             raise linear_ops.LinearError(f"the {kind} read was refused")
+
+    def door_mandates(self):
+        """`bureau_read.mandates()`: the door's answer, never a Linear request."""
+        self.asked.append("mandates")
+        if self.fail == "mandates":
+            raise bureau_read.ReadUnknown("unavailable", "the mandates read was refused",
+                                          unavailable=True)
+        return {"schema": bureau_read.SCHEMA, "read_at": _iso(0),
+                "mandates": copy.deepcopy(self.mandates)}
 
     def gql(self, query, variables=None, **_):
         self.requests += 1
@@ -220,13 +233,6 @@ class Linear:
                                                "targetDate": None}]}}
                 nodes.append({"identifier": ident, "project": project})
             return {"issues": {"nodes": nodes}}
-        if "MandateCommentsEvery" in query:
-            self._ask("mandates")
-            return _page([c for c in self.mandates if c.get("initiative")], key="comments")
-        if "MandateComments" in query:
-            self._ask("mandates")
-            return _page([c for c in self.mandates
-                          if c["initiative"]["id"] in v["ids"]], key="comments")
         if "$teams" in query:
             self._ask("fleet")
             if 'eq: "In Progress"' in query:
@@ -272,8 +278,7 @@ class Linear:
             enter = stack.enter_context
             enter(mock.patch.object(linear_ops, "gql", self.gql))
             enter(mock.patch.object(linear_ops, "requests_made", self.requests_made))
-            enter(mock.patch.object(green_light_reply, "ceo_user_ids",
-                                    lambda *a, **k: frozenset({CEO})))
+            enter(mock.patch.object(bureau_read, "mandates", self.door_mandates))
             for name in WRITES:
                 if hasattr(linear_ops, name):
                     enter(mock.patch.object(linear_ops, name, side_effect=AssertionError(
@@ -363,7 +368,7 @@ def test_a_queued_epic_is_read_too_and_a_card_that_is_no_epic_is_not(capsys):
 
 def test_no_slot_for_the_initiative_is_queued(capsys):
     linear = Linear([Epic("DRE-101")], moving={"DRE-201": DELTA, "DRE-202": DELTA},
-                    mandates=[_mandate_comment(DELTA, epics=2)])
+                    mandates=[_mandate_record(DELTA, epics=2)])
     lines = _tagged(_shadow(linear, capsys))
     assert _epic_lines(lines)[0].startswith(
         "auto-start: DRE-101 would wait (queued) — condition 3 fits-mandate: ")
@@ -378,8 +383,8 @@ def test_a_dated_mandate_with_nothing_in_motion_still_holds_its_slots(capsys):
     cap = epic_cap.load()["cap"]
     moving = {f"DRE-{200 + n}": None for n in range(cap - 3)}
     linear = Linear([Epic("DRE-101", initiative=FOUNDRY)], moving=moving,
-                    mandates=[_mandate_comment(FOUNDRY, epics=3, standing=True),
-                              _mandate_comment(DELTA, epics=4)])
+                    mandates=[_mandate_record(FOUNDRY, epics=3, standing=True),
+                              _mandate_record(DELTA, epics=4)])
     lines = _tagged(_shadow(linear, capsys))
     assert _epic_lines(lines) == [
         "auto-start: DRE-101 would wait (queued) — condition 3 fits-mandate: no slot "
@@ -396,7 +401,7 @@ def test_room_for_one_starts_one_and_queues_the_rest_in_line_order(capsys):
     urgent.card["priority"] = 1
     linear = Linear([Epic("DRE-101"), Epic("DRE-102"), urgent],
                     moving={"DRE-201": DELTA},
-                    mandates=[_mandate_comment(DELTA, epics=2)])
+                    mandates=[_mandate_record(DELTA, epics=2)])
     lines = _tagged(_shadow(linear, capsys))
     epics = _epic_lines(lines)
     assert [l.split()[1] for l in epics] == ["DRE-103", "DRE-101", "DRE-102"]
@@ -417,7 +422,7 @@ def test_the_earlier_approved_epic_takes_the_last_slot_not_the_earlier_filed(cap
     older.card["createdAt"] = "2026-01-01T00:00:00.000Z"
     newer = Epic("DRE-102", queued=True, approved="2026-12-01T00:00:00.000Z")
     newer.card["createdAt"] = "2026-11-01T00:00:00.000Z"
-    linear = Linear([older, newer], mandates=[_mandate_comment(DELTA, epics=1)])
+    linear = Linear([older, newer], mandates=[_mandate_record(DELTA, epics=1)])
     lines = _tagged(_shadow(linear, capsys))
     epics = _epic_lines(lines)
     assert [l.split()[1] for l in epics] == ["DRE-102", "DRE-101"]
@@ -436,7 +441,7 @@ def test_an_epic_not_in_the_line_falls_back_to_its_filing_time(capsys):
     fresh.card["createdAt"] = "2026-01-01T00:00:00.000Z"
     queued = Epic("DRE-101", queued=True, approved="2026-12-01T00:00:00.000Z")
     queued.card["createdAt"] = "2025-06-01T00:00:00.000Z"
-    linear = Linear([queued, fresh], mandates=[_mandate_comment(DELTA, epics=1)])
+    linear = Linear([queued, fresh], mandates=[_mandate_record(DELTA, epics=1)])
     epics = _epic_lines(_tagged(_shadow(linear, capsys)))
     assert [l.split()[1] for l in epics] == ["DRE-102", "DRE-101"]
     assert epics[0].startswith("auto-start: DRE-102 would start — ")
@@ -449,7 +454,7 @@ def test_a_start_takes_a_fleet_slot_another_initiative_then_lacks(capsys):
     moving = {f"DRE-{200 + n}": None for n in range(cap - 1)}
     linear = Linear([Epic("DRE-101"), Epic("DRE-102", initiative=FOUNDRY)],
                     moving=moving,
-                    mandates=[_mandate_comment(DELTA), _mandate_comment(FOUNDRY)])
+                    mandates=[_mandate_record(DELTA), _mandate_record(FOUNDRY)])
     lines = _tagged(_shadow(linear, capsys))
     epics = _epic_lines(lines)
     assert epics[0].startswith("auto-start: DRE-101 would start — all five hold: ")
@@ -618,24 +623,68 @@ def test_a_failed_read_prints_one_line_and_no_shadow_lines(read, capsys):
     assert reconcile._write_failures == [] and reconcile._read_failures == []
 
 
-def test_an_unreadable_ceo_ids_file_names_it_and_prints_no_shadow_lines(capsys):
-    """`green_light_reply.ceo_user_ids` reads a config file, not Linear, and
-    raises `ValueError` when it does not say a list of ids."""
+def test_the_ceo_ids_are_not_read_the_console_record_is_the_signature(capsys):
+    """The console's owner rule is the signature (DRE-10263): the shadow no
+    longer reads `green_light_reply.ceo_user_ids`, so a file that cannot say
+    them changes no line."""
     linear = Linear([Epic("DRE-101")], moving={"DRE-201": DELTA})
 
     def unreadable(*_a, **_k):
-        raise ValueError("config/green-light-reply.json: ceo_user_ids is not a list")
+        raise AssertionError("the shadow read the CEO ids")
 
     capsys.readouterr()
     with linear.patched(), mock.patch.object(green_light_reply, "ceo_user_ids", unreadable):
         reconcile.shadow_auto_start()
     lines = _tagged(capsys.readouterr().out.splitlines())
+    assert not any(l.startswith("auto-start: shadow skipped — ") for l in lines), lines
+    (line,) = _epic_lines(lines)
+    assert line.startswith("auto-start: DRE-101 would start — all five hold: ")
+
+
+def test_a_mandates_read_the_door_cannot_answer_starts_nothing(capsys):
+    """A 404 — a console release that does not serve `/mandates` yet — is a
+    failed read, never "no mandates": the shadow says so and decides nothing."""
+    linear = Linear([Epic("DRE-101")])
+
+    def not_served():
+        raise bureau_read.ReadUnknown("unavailable", "HTTP 404 not found", status=404,
+                                      unavailable=True)
+
+    capsys.readouterr()
+    with linear.patched(), mock.patch.object(bureau_read, "mandates", not_served):
+        reconcile.shadow_auto_start()
+    lines = _tagged(capsys.readouterr().out.splitlines())
     assert _epic_lines(lines) == []
-    assert not any(" in Green Light, " in l for l in lines)
     (failed,) = [l for l in lines if l.startswith("auto-start: shadow skipped — ")]
-    assert failed.startswith("auto-start: shadow skipped — the CEO ids read failed (")
-    assert "ceo_user_ids is not a list" in failed
-    assert reconcile._write_failures == [] and reconcile._read_failures == []
+    assert failed.startswith("auto-start: shadow skipped — the mandates read failed (")
+    assert "HTTP 404" in failed
+
+
+# --------------------------------------------------------------------------- #
+# condition 2 over the console's records                                       #
+# --------------------------------------------------------------------------- #
+
+def test_an_initiative_with_no_console_record_waits_on_condition_2_named(capsys):
+    linear = Linear([Epic("DRE-101", initiative=FOUNDRY)], mandates=[_mandate_record(DELTA)])
+    (line,) = _epic_lines(_shadow(linear, capsys))
+    assert line.startswith(
+        "auto-start: DRE-101 would wait (left for the CEO) — condition 2 live-mandate: ")
+    assert line.endswith("Foundry has no live mandate — no mandate in the console"), line
+
+
+def test_a_signed_in_date_console_record_passes_condition_2(capsys):
+    linear = Linear([Epic("DRE-101", initiative=FOUNDRY)],
+                    mandates=[_mandate_record(FOUNDRY)])
+    (line,) = _epic_lines(_shadow(linear, capsys))
+    assert "live-mandate" not in line
+    assert line.startswith("auto-start: DRE-101 would start — all five hold: ")
+
+
+def test_a_draft_console_record_waits_on_condition_2_named(capsys):
+    linear = Linear([Epic("DRE-101")], mandates=[_mandate_record(DELTA, status="draft")])
+    (line,) = _epic_lines(_shadow(linear, capsys))
+    assert " — condition 2 live-mandate: " in line
+    assert line.endswith("draft, not signed"), line
 
 
 def test_a_failed_admission_read_names_it_and_prints_no_shadow_lines(capsys):
@@ -716,8 +765,10 @@ def test_the_last_line_is_the_requests_the_phase_made(capsys):
     lines = _tagged(_shadow(linear, capsys))
     made = linear.requests - BEFORE
     # green light, threads, viewer, two children, fleet (two pages),
-    # initiatives, mandates, the admission board
-    assert made == len(linear.asked) == 10
+    # initiatives, the admission board — and the mandates, which are the
+    # door's and no Linear request (DRE-10263)
+    assert len(linear.asked) == 10 and "mandates" in linear.asked
+    assert made == len([a for a in linear.asked if a != "mandates"]) == 9
     assert lines[-1] == f"auto-start: shadow read made {made} Linear request(s)"
 
 

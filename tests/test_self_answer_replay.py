@@ -35,7 +35,7 @@ import pipeline_act  # noqa: E402
 import self_answer  # noqa: E402
 import spoken_thread  # noqa: E402
 from test_self_answer import (  # noqa: E402
-    CEO, ESCALATION, LABEL, ME, PRESS, _PassingVerifier, ceo_answer, iso, question)
+    ESCALATION, LABEL, ME, PRESS, _PassingVerifier, ceo_answer, iso, question)
 
 UTC = timezone.utc
 POST_ON = delegated_acts.config()["post_on"]
@@ -73,12 +73,14 @@ def thread(ident: str, comments: list[dict], *, title: str | None = None,
                          "nodes": sorted(comments, key=lambda n: n["createdAt"], reverse=True)}}
 
 
-def mandate_comment() -> dict:
-    obj = {"initiative": "Loops", "status": "signed", "epics": 2, "cards_per_epic": 12,
-           "repos": ["bureau-pipeline"], "ends": "standing", "kept_acts": []}
-    return {"id": "m1", "createdAt": "2026-11-01T16:00:00Z",
-            "body": f"```mandate\n{json.dumps(obj)}\n```", "user": {"id": CEO},
-            "initiative": {"id": "i1", "name": "Loops"}}
+def mandate_record(rid: str = "m1", at: str = "2026-11-01T16:00:00Z",
+                   iid: str = "i1", name: str = "Loops") -> dict:
+    """One console record, as `mandate.read` groups it: no `body`, no `user`
+    (DRE-10263)."""
+    return {"id": rid, "createdAt": at, "initiative": {"id": iid, "name": name},
+            "status": "signed", "epics": 2, "cards_per_epic": 12,
+            "repos": ["bureau-pipeline"], "ends": "standing", "kept_acts": [],
+            "by": "the CEO", "carried_from": None}
 
 
 def answered(ident: str, asked: datetime, replied: datetime, *, text: str = LABEL,
@@ -100,7 +102,7 @@ class Linear:
 
     def mandate_read(self, ids=None):
         self.reads.append(("mandate.read", ids))
-        return {"i1": [mandate_comment()]}
+        return {"i1": [mandate_record()]}
 
     def linear_cards(self, ids, *, comments=50, **_):
         self.reads.append(("cards", tuple(ids)))
@@ -144,7 +146,10 @@ def linear(monkeypatch):
         monkeypatch.setattr(door_reads, "linear_lane_history", stub.lane_history)
         monkeypatch.setattr(admission, "read_between", stub.read_between)
         monkeypatch.setattr(epic_initiative, "read", stub.initiatives)
-        monkeypatch.setattr(green_light_reply, "ceo_user_ids", lambda *a, **k: frozenset({CEO}))
+        # The console's owner rule is the signature (DRE-10263): the replay
+        # never reads the CEO's Linear ids.
+        monkeypatch.setattr(green_light_reply, "ceo_user_ids",
+                            lambda *a, **k: pytest.fail("the replay read the CEO ids"))
         monkeypatch.setattr(linear_ops, "viewer_id", lambda: ME)
         monkeypatch.setattr(linear_ops, "cmd_comment", stub.comment)
         monkeypatch.setattr(spoken_thread, "_VERIFIER", _PassingVerifier())
@@ -355,6 +360,21 @@ class TestTheFingerprint:
         cfg = delegated_acts.config()
         assert self_answer.fingerprint(cfg, {}, {}) == self_answer.fingerprint(
             json.loads(json.dumps(cfg)), {}, {})
+
+    def test_every_record_with_no_body_is_in_the_hash(self):
+        """A console record carries no `body`: filtered through a comment
+        parser it would hash nothing and never change (DRE-10263)."""
+        cfg = delegated_acts.config()
+        groups = {"i1": [mandate_record("rec-a", "2026-12-10T10:00:00Z")],
+                  "i2": [mandate_record("rec-b", "2026-12-11T10:00:00Z", "i2", "Forge")]}
+        fp = self_answer.fingerprint(cfg, {}, groups)
+        for drop in ("i1", "i2"):
+            fewer = {k: v for k, v in groups.items() if k != drop}
+            assert self_answer.fingerprint(cfg, {}, fewer) != fp, f"{drop} is not in the hash"
+        assert self_answer.fingerprint(cfg, {}, {}) != fp
+        moved = {**groups, "i2": [mandate_record("rec-b", "2026-12-12T10:00:00Z", "i2",
+                                                 "Forge")]}
+        assert self_answer.fingerprint(cfg, {}, moved) != fp
 
     def test_a_tuned_threshold_is_replayed_not_unchanged(self, linear, capsys, monkeypatch):
         stub = linear(*one_question())
