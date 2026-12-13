@@ -162,7 +162,8 @@ class TheFirstNoResultIsReadAgain(unittest.TestCase):
     def test_rerun_is_a_fifth_action(self):
         self.assertEqual("rerun", pc.RERUN)
         self.assertIn(pc.RERUN, pc.ONE_OFF_ACTIONS)
-        self.assertEqual(5, len(set(pc.ONE_OFF_ACTIONS)))
+        # Six since DRE-10531 added `retry-later` for a refused call.
+        self.assertEqual(6, len(set(pc.ONE_OFF_ACTIONS)))
 
     def test_a_first_no_result_reruns(self):
         for result in (pc.NO_RESULT, "", "MAYBE"):
@@ -454,6 +455,10 @@ class DRE7066StillReachesTheCEO(_Cli, unittest.TestCase):
 RERUN_STEP = "One-off critic — read it again after no result"
 DECISION_STEP = "One-off critic — decision"
 TOMBSTONE_STEP = "One-off critic — the read that ran out of turns"
+#: The re-read's gate: a first no-result (DRE-7491) or a call the model
+#: refused, read again after its backoff (DRE-10531).
+REREAD_GATE = (f"steps.oneoff.outputs.action == '{pc.RERUN}' || "
+               f"steps.oneoff.outputs.action == '{pc.RETRY_LATER}'")
 
 
 def _steps() -> list[dict]:
@@ -472,8 +477,7 @@ class TheRailCarriesTheRerun(unittest.TestCase):
 
     def test_the_step_is_gated_on_rerun_alone(self):
         step = _steps()[_index(RERUN_STEP)]
-        self.assertEqual(f"steps.oneoff.outputs.action == '{pc.RERUN}'",
-                         str(step.get("if")).strip())
+        self.assertEqual(REREAD_GATE, str(step.get("if")).strip())
 
     def test_it_dispatches_a_planning_run_and_writes_no_lane(self):
         run = str(_steps()[_index(RERUN_STEP)].get("run"))
@@ -500,8 +504,7 @@ class TheRailCarriesTheRerun(unittest.TestCase):
         n, s = mint[0]
         self.assertLess(n, i)
         self.assertIn("create-github-app-token", str(s.get("uses")))
-        self.assertEqual(f"steps.oneoff.outputs.action == '{pc.RERUN}'",
-                         str(s.get("if")).strip())
+        self.assertEqual(REREAD_GATE, str(s.get("if")).strip())
 
     def test_the_tombstone_is_posted_before_the_rerun_is_asked_for(self):
         """The re-run's ceiling is sized from the tombstone (DRE-4381), so it

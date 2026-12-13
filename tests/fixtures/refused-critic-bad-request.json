@@ -1,0 +1,14 @@
+[
+  {
+    "type": "result",
+    "subtype": "success",
+    "is_error": true,
+    "duration_ms": 2136,
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "permission_denials_count": 0,
+    "modelUsage": {},
+    "api_error_status": 400,
+    "result": "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}"
+  }
+]

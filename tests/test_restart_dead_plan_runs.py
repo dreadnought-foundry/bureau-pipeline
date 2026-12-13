@@ -874,3 +874,79 @@ def test_the_planning_lane_contract_names_the_same_pass_restart_skip():
     text = planning["clauses"]["exit"]["text"]
     assert "DRE-9492" in text, text[-600:]
     assert "plan-run-restarted" in text, text[-600:]
+
+
+# --------------------------------------------------------------------------
+# DRE-10531: a one-off whose critic call the model refused is waiting out a
+# backoff inside its plan run. A run lost during that wait is restarted, so
+# the card is read again rather than parked for the operator.
+# --------------------------------------------------------------------------
+REFUSED_ONE_OFF = "DRE-10531"
+
+
+def one_off_round(result: str, n: int = 1, run_id: int = 49137447078) -> str:
+    """The round record `plan_critic.py decide --stage one-off` writes."""
+    import plan_critic
+    return plan_critic.marker(plan_critic.STAGE_ONE_OFF, n, result, run_id=run_id)
+
+
+def refused_one_off(*more):
+    import plan_critic
+    return mine(REFUSED_ONE_OFF, one_off_stamp(),
+                one_off_round(plan_critic.NO_RESULT, 1, 49137447000),
+                one_off_round(plan_critic.MODEL_REFUSED, 2), *more)
+
+
+def test_a_refused_one_offs_lost_re_read_is_restarted_once(capsys):
+    """The run sleeping out its backoff was cancelled 20 minutes ago, and the
+    card entered Planning 20 minutes ago: its run is re-run once, under one
+    receipt, and its line says why a one-off was read at all."""
+    one_off = refused_one_off()
+    p = Pass([one_off], runs={REFUSED_ONE_OFF: plan(conclusion="cancelled")}).run()
+    assert p.rerun_calls() == [("run", "rerun", RUN, "--failed", "--repo", REPO)]
+    assert len(p.receipts(REFUSED_ONE_OFF)) == 1, p.posted
+    line = _line_for(capsys.readouterr().out, REFUSED_ONE_OFF)
+    assert "MODEL_REFUSED" in line, line
+    assert (f"{REFUSED_ONE_OFF} is stamped one-off and its newest critic round is "
+            "MODEL_REFUSED — its re-read is restarted if its run died") in line, line
+    assert REFUSED_ONE_OFF in reconcile._plan_restarted
+
+    posted = p.receipts(REFUSED_ONE_OFF)[0]
+    reconcile.reset_sweep_cards()
+    again = Pass([refused_one_off(posted)],
+                 runs={REFUSED_ONE_OFF: plan(conclusion="cancelled")}).run()
+    _assert_left_alone(again, REFUSED_ONE_OFF)
+    assert "already restarted once" in _line_for(capsys.readouterr().out, REFUSED_ONE_OFF)
+
+
+def test_a_refused_one_off_still_sleeping_is_not_restarted(capsys):
+    sleeping = promotion_stall.PlanRun(RUN, "in_progress", None, None)
+    p = Pass([refused_one_off()], runs={REFUSED_ONE_OFF: sleeping}).run()
+    _assert_left_alone(p, REFUSED_ONE_OFF)
+    assert "Planning is working" in _line_for(capsys.readouterr().out, REFUSED_ONE_OFF)
+
+
+@pytest.mark.parametrize("rounds", [
+    pytest.param(("NO_RESULT",), id="newest-round-no-result"),
+    pytest.param(("MODEL_REFUSED", "NO_RESULT"), id="refused-then-no-result"),
+    pytest.param((), id="no-round"),
+])
+def test_every_other_one_off_is_still_left_alone(capsys, rounds):
+    one_off = mine(REFUSED_ONE_OFF, one_off_stamp(),
+                   *[one_off_round(r, i + 1) for i, r in enumerate(rounds)])
+    p = Pass([one_off], runs={REFUSED_ONE_OFF: plan(conclusion="cancelled")}).run()
+    _assert_left_alone(p, REFUSED_ONE_OFF)
+    assert p.run_reads == []
+    line = _line_for(capsys.readouterr().out, REFUSED_ONE_OFF)
+    assert f"{REFUSED_ONE_OFF} is stamped one-off — its run classifies" in line, line
+    assert "MODEL_REFUSED —" not in line, line
+
+
+def test_a_refused_one_off_still_passes_every_later_check(capsys):
+    """The kept one-off goes through the same checks as any card: a person's
+    label stands the pass down."""
+    held = refused_one_off()
+    held["labels"]["nodes"].append({"name": reconcile.HOLD_LABEL})
+    p = Pass([held], runs={REFUSED_ONE_OFF: plan(conclusion="cancelled")}).run()
+    _assert_left_alone(p, REFUSED_ONE_OFF)
+    assert "a person owns it" in _line_for(capsys.readouterr().out, REFUSED_ONE_OFF)
