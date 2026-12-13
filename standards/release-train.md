@@ -312,6 +312,17 @@ a repo can only ever deploy itself. The two Linear keys are optional and pass
 through to the script's environment; `LINEAR_API_KEY` is also what the train
 writes a declared surface's Linear release with.
 
+**The two Expo secrets are optional too, and the train never reads them
+(DRE-10342).** `EXPO_TOKEN` and `EAS_PROJECT_ID` are Expo's access token and
+the EAS project ID, for a surface that publishes a phone app's over-the-air
+update; DeltaSolv's `mobile` surface is the first caller. They pass through to
+the surface script's environment only — the `Run the surface` step's `env:`,
+and no other step, job or `with:` — and the script owns every Expo call and
+never prints either value. A stub maps them, one per line from its own
+repository secrets and never with `inherit`, only when its surface publishes a
+phone app. A stub that passes neither hands the train empty strings and runs
+exactly as before, which is why the stub above carries neither.
+
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are
 the worker App's (agent-bureau-bot) — every onboarded repo already holds them,
