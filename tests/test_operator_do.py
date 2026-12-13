@@ -1041,12 +1041,14 @@ def test_a_sandbox_command_exits_1_when_linear_refuses_a_read(monkeypatch, argv,
 
 def test_the_sandbox_commands_add_no_linear_read_site():
     """`scripts/check_linear_reads.py` refuses a new function that sends
-    Linear a read: the functions behind both commands call neither `gql` nor
-    `gql_paged`, only `linear_ops.find_open`, `create_card` and `cmd_state`."""
+    Linear a read: the functions behind both fixture-card commands call
+    neither `gql` nor `gql_paged`, only `linear_ops.find_open`, `create_card`
+    and `cmd_state`. The initiative commands' one function is a read site of
+    its own, kept in the ledger (DRE-10355)."""
     tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
     functions = {node.name: node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef)}
-    behind = [name for name in functions if "sandbox" in name]
+    behind = [name for name in functions if "sandbox_card" in name]
     assert {"sandbox_card_file", "sandbox_card_cancel"} <= set(behind)
     called_by_any = set()
     for name in behind:
@@ -1059,6 +1061,8 @@ def test_the_sandbox_commands_add_no_linear_read_site():
         assert not {"gql", "gql_paged"} & called, name
         called_by_any |= called
     assert {"find_open", "create_card", "cmd_state"} <= called_by_any
+    ledger = json.loads((ROOT / "config" / "linear-direct-reads.json").read_text(encoding="utf-8"))
+    assert "operator_do.sandbox_initiative" in {r["caller"] for r in ledger["reads"]}
 
 
 # --------------------------------------------------------------------------- #
@@ -1072,7 +1076,8 @@ def test_the_docstring_names_every_linear_read_and_its_bound():
     for said in ("two reads per `project-status` op", "one read of the key's user",
                  "linear-calls:", "linear-budget:", "DRE-8789", "DRE-8790",
                  "one find_open read per sandbox-card-file op",
-                 "two find_open reads per sandbox-card-cancel op"):
+                 "two find_open reads per sandbox-card-cancel op",
+                 "two reads per sandbox-initiative-mark or sandbox-initiative-retire op"):
         assert said in doc, said
     # `read` went with the Operator Agent's model path (DRE-9730), and its
     # two reads with it.
@@ -1100,11 +1105,12 @@ def test_the_module_names_no_email_and_no_sign_in_and_says_the_ceo():
 
 def test_every_write_the_executor_holds_is_the_project_status_update_and_the_sandbox_two():
     """The claim, the receipt and the close stay in operator_agent_apply.py.
-    Its own writes are the one `projectUpdate` and, for the sandbox fixture
-    card, `linear_ops.create_card` and `linear_ops.cmd_state`."""
+    Its own writes are the one `projectUpdate`, for the sandbox fixture card
+    `linear_ops.create_card` and `linear_ops.cmd_state`, and for a demo or
+    proof initiative the one `initiativeUpdate` (DRE-10355)."""
     source = MODULE_PATH.read_text(encoding="utf-8")
-    assert source.count("mutation") == 1
-    assert "projectUpdate" in source
+    assert source.count("mutation") == 2
+    assert "projectUpdate" in source and "initiativeUpdate" in source
     assert "linear_ops.create_card(" in source and "linear_ops.cmd_state(" in source
     for call in ("commentCreate", "issueUpdate", "cmd_comment", "add_label"):
         assert call not in source, call
