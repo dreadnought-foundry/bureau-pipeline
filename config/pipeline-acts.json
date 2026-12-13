@@ -1493,11 +1493,11 @@
       "discharges": null,
       "subscriber": "delegated-acts.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is in Planning, where it is classified like any other. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
-      "why": "DRE-9959, the mandate Intake exit. The CEO's morning email lists it as `intake-exit` (config/decided-for-you.json). A row he excluded, held, or whose repo he switched off, or a proposal he declined, never moves. It is written only while `MANDATE_INTAKE_LIVE` is exactly `true`. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's whole name or its tag outside a docstring, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: The card is in Planning, where it is classified like any other. Nothing waits on this receipt's silence; its writer is scripts/mandate_intake.py, run by the hourly Delegated Acts run (DRE-10083).",
+      "why": "DRE-9959, the mandate Intake exit. The CEO's morning email lists it as `intake-exit` (config/decided-for-you.json). A row he excluded, held, or whose repo he switched off, or a proposal he declined, never moves. It is written only while `MANDATE_INTAKE_LIVE` is exactly `true`. Its poster is scripts/mandate_intake.py (DRE-10083), and `emits` points at its one posting call there. The row stays `adopted: false`: its tag is the registry's own name for the act, not an idempotency key the code carried before this act existed.",
       "emits": {
-        "file": "scripts/delegated_acts.py",
-        "anchor": "INTAKE_OPENER = \"🚪 mandate-intake:\""
+        "file": "scripts/mandate_intake.py",
+        "anchor": "pipeline_act.receipt(\"mandate-intake\","
       }
     },
     {
@@ -1583,11 +1583,11 @@
       "discharges": null,
       "subscriber": "delegated-acts.yml",
       "cadence_s": null,
-      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence, and its writer, run by the hourly Delegated Acts run, is declared in scripts/delegated_acts.py until its sibling card lands it.",
-      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay reads every standing proposal card, moves nothing and posts only this receipt, once per fingerprint. Its poster is a sibling card of epic DRE-9959, so the row is declared before any writer exists (DRE-10079): `adopted: false`, because nothing emits the tag yet, and `emits` anchored on the opener's one assignment in scripts/delegated_acts.py, the shared library every act of the epic reads its openers from. Until a file that posts comments spells the act's whole name or its tag outside a docstring, `check_act_receipts.pending_acts` exempts it from the emission guards; the card that lands the poster points `emits` at its posting call and flips `adopted`.",
+      "cadence_why": "Null, by the registry's rule that only a `dispatched` act carries a run's timeout: It moves nothing; a person reads it before the act's switch is turned on. Nothing waits on this receipt's silence; its writer is scripts/mandate_intake.py, run by the hourly Delegated Acts run (DRE-10083).",
+      "why": "DRE-9959 proves each act on past cards before its switch is turned on. The replay reads every standing proposal card, moves nothing and posts only this receipt, once per fingerprint. Its poster is scripts/mandate_intake.py (DRE-10083), and `emits` points at its one posting call there. The row stays `adopted: false`: its tag is the registry's own name for the act, not an idempotency key the code carried before this act existed.",
       "emits": {
-        "file": "scripts/delegated_acts.py",
-        "anchor": "INTAKE_REPLAY_OPENER = \"🔁 mandate-intake-replay:\""
+        "file": "scripts/mandate_intake.py",
+        "anchor": "pipeline_act.receipt(\"mandate-intake-replay\","
       }
     },
     {
@@ -1678,6 +1678,24 @@
       "emits": {
         "file": "scripts/infra_deploy.py",
         "anchor": "FAILED_OPENER = \"❌ infra-deploy-failed:\""
+      }
+    },
+    {
+      "name": "infra-deploy-start",
+      "tag": "infra-deploy-started",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "A surface that declares `infra` deferred its release with a `deferred: infrastructure-changed:` line, so the release train started the caller's `infra-deploy.yml` at the same commit itself (DRE-10151) — once no open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card held the repo and `infra_deploy.run_state` answered that a deploy was owed — and the open deferral card gets one comment opening `🚀 infra-deploy-started: <surface> at <short sha>`, once per surface and commit, saying in plain words that the deploy started by itself, that no one needs to run anything or should run a hand deploy, that only a delete would stop it for the CEO, and linking the run; on a card filed with the old instruction to run the tool it names, it also says that instruction no longer applies.",
+      "state": "dispatched",
+      "next_actor": "infra-deploy.yml",
+      "discharges": null,
+      "subscriber": "release-train.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: the deploy run reports back on its own cards — scripts/infra_deploy.py posts the `🛑 infra-deploy-asked:` and `❌ infra-deploy-failed:` comments and records the release it cuts — and the train re-reads the run by its title on its next lap of .github/workflows/release-train.yml, so no silence after this comment is a number this act declares.",
+      "why": "DRE-10151, epic DRE-10145. An infrastructure change held the release for a person to run `deploy.sh` or `make deploy-console` from a Mac; the train now starts the deploy itself, and the deferral card must not send an operator to deploy by hand against the same stacks. RECOVERY: the pipeline moves the held release on with no person. The tag is a live key: scripts/release_train.py posts nothing on a deferral card that already carries a comment opening `🚀 infra-deploy-started: <surface> at <short sha>`, so a second dispatch at the commit adds no second comment. Nothing is discharged. The console learned the act first (DRE-10169).",
+      "emits": {
+        "file": "scripts/release_train.py",
+        "anchor": "INFRA_STARTED_OPENER = \"🚀 infra-deploy-started:\""
       }
     },
     {

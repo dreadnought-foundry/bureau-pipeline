@@ -242,7 +242,9 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import intake_controls  # noqa: E402
+import linear_ops  # noqa: E402 — the deferral card the infra deploy comments on (DRE-10151)
 import merge_gate  # noqa: E402
+import pipeline_act  # noqa: E402 — the `🚀 infra-deploy-started:` receipt (DRE-10151)
 import release_decision  # noqa: E402 — the decision, as a message GitHub delivers (DRE-4768)
 import release_deferral  # noqa: E402 — a deferral is loud and files its card (DRE-5235)
 import release_linear  # noqa: E402 — the Linear release every declared surface gets (DRE-3854)
@@ -384,7 +386,11 @@ CHANNEL_UNKNOWN = "unknown"
 
 #: Opens the ONE receipt line the train and promote-channel both print for the
 #: channel; agent-bureau's console parses it (`release_train_health.py`).
-CHANNEL_RECEIPT_TAG = "pipeline-channel"
+#: The value is in parentheses deliberately, as `linear_ops.READ_TAG`'s is:
+#: since DRE-10151 this file emits an act, so `pipeline_act.problems()` reads
+#: every `*_TAG = "…"` here as an act the registry must declare, and this is
+#: a log line, not an act.
+CHANNEL_RECEIPT_TAG = ("pipeline-channel")
 
 #: The gate conclusions whose run log carries a `== harness summary ==` block
 #: worth reading for scenario names. A cancelled run never reached one.
@@ -490,6 +496,18 @@ SCHEMA: tuple[Field, ...] = (
           "gets no Node step. Never absolute, never `..`, and the schema check "
           "refuses one with no `.nvmrc` under it.",
           optional=True),
+    Field("infra", "object `{\"script\": \"<path>\"}`",
+          "The surface's infrastructure deploy (DRE-10151, epic DRE-10145): "
+          "`script` names the caller's infra script, which the shared "
+          "`infra-deploy.yml` runs to plan and apply the surface's stacks. "
+          "Declared, a `deferred: infrastructure-changed:` line is no longer "
+          "a person's job: the train starts the caller's `infra-deploy.yml` "
+          "stub itself at the same commit, and the deferral card tells no one "
+          "to deploy by hand. **Optional** — omit it and an infrastructure "
+          "deferral is filed for a person as before. Any other shape, a "
+          "missing `script` or a script this repository does not carry is "
+          "refused, naming `infra`.",
+          optional=True),
 )
 
 REQUIRED_FIELDS = tuple(f.name for f in SCHEMA
@@ -520,6 +538,9 @@ class Surface(NamedTuple):
     #: The caller directory whose `.nvmrc` names the script's Node (DRE-8463),
     #: or `""` when the surface declares none and gets no Node step.
     node_dir: str = ""
+    #: The infra script the surface's `infra` object names (DRE-10151), or
+    #: `""` when it declares none and the train starts no deploy.
+    infra: str = ""
 
 
 class Channel(NamedTuple):
@@ -668,7 +689,14 @@ def surface(name: str, data: dict) -> Surface:
                 else DOCUMENTATION_IGNORE),
         node_dir=(data["node_dir"] if isinstance(data.get("node_dir"), str)
                   else ""),
+        infra=_infra_script(data.get("infra")),
     )
+
+
+def _infra_script(infra) -> str:
+    """The `script` an `infra` object names, or `""`."""
+    script = infra.get("script") if isinstance(infra, dict) else None
+    return script.strip() if isinstance(script, str) else ""
 
 
 def surfaces(data: dict) -> dict:
@@ -825,7 +853,28 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
         for said in _node_dir_problems(entry["node_dir"], repo_root):
             bad("node_dir", said)
 
+    if "infra" in entry:
+        for said in _infra_problems(entry["infra"], repo_root):
+            bad("infra", said)
+
     return problems
+
+
+def _infra_problems(infra, repo_root=None) -> list:
+    """What is wrong with a surface's `infra` (DRE-10151), unprefixed: an
+    object whose one key, `script`, names a file the caller carries."""
+    if not isinstance(infra, dict):
+        return ['must be an object `{"script": "<path>"}`']
+    extra = sorted(k for k in infra if k != "script")
+    if extra:
+        return [f"carries {', '.join(extra)}, which is not a key of `infra` — "
+                f"its one key is `script`"]
+    script = infra.get("script")
+    if not isinstance(script, str) or not script.strip():
+        return ["must name its `script`, a non-empty path in this repository"]
+    if repo_root and not (Path(repo_root) / script).is_file():
+        return [f"names {script}, which this repository does not carry"]
+    return []
 
 
 def _node_dir_problems(node_dir, repo_root=None) -> list:
@@ -1727,8 +1776,9 @@ def wake_head(repo_root, branch: str, dispatched_at: str, not_before) -> Woken:
 
 #: Opens every line `wake-owners` prints. NOT `TAG`: these lines are about
 #: repos rather than surfaces, and the console parses `release-train:` lines
-#: as a surface's decision.
-FLEET_TAG = "fleet-roster"
+#: as a surface's decision. In parentheses for the reason
+#: `CHANNEL_RECEIPT_TAG` gives: a log line, not an act.
+FLEET_TAG = ("fleet-roster")
 
 #: The roster — the same snapshot the relay routes on and `validate_card.py`
 #: derives `VALID_SLUGS` from. Never a list in a workflow file: a repo
@@ -2285,6 +2335,180 @@ def matrix(planned) -> list:
 
 
 # ---------------------------------------------------------------------------
+# The infrastructure deploy the train starts (DRE-10151)
+# ---------------------------------------------------------------------------
+
+#: The caller's stub the train dispatches — `infra_deploy.STUB_WORKFLOW`,
+#: named here too because `infra_deploy` is imported only where it is used.
+INFRA_STUB = "infra-deploy.yml"
+#: The warning a refused dispatch raises on the run.
+INFRA_WARNING = "Infra deploy not started"
+#: The opener of the one comment the train adds to the open deferral card,
+#: once per surface and commit (`config/pipeline-acts.json`).
+INFRA_STARTED_OPENER = "🚀 infra-deploy-started:"
+#: What the started line ends with when no deferral card is open.
+NO_DEFERRAL_CARD = "no deferral card to comment on"
+
+
+def dispatch_infra_deploy(repo: str, ref: str, *, surface: str, sha: str) -> str | None:
+    """Dispatch the caller's `infra-deploy.yml` stub once on `ref` with
+    `sha` and `surface`, under the train's own token (`GH_TOKEN`, the stub's
+    `actions: write`), and return the run's link when GitHub names it. A
+    `RuntimeError` carrying GitHub's answer on refusal."""
+    done = subprocess.run(
+        ["gh", "api", "--method", "POST",
+         f"repos/{repo}/actions/workflows/{INFRA_STUB}/dispatches",
+         "-f", f"ref={ref}", "-f", f"inputs[sha]={sha}",
+         "-f", f"inputs[surface]={surface}", "-F", "return_run_details=true"],
+        capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(done.stderr.strip()
+                           or f"gh api exited {done.returncode}")
+    try:
+        answer = json.loads(done.stdout or "{}")
+    except ValueError:
+        answer = {}
+    url = answer.get("html_url") if isinstance(answer, dict) else None
+    return url if isinstance(url, str) and url else None
+
+
+def _infra_dispatch_failure(detail: str) -> str:
+    """A refused dispatch as the one reason the not-started line names."""
+    text = " ".join(str(detail or "").split())
+    if "not accessible by integration" in text or "HTTP 403" in text:
+        return (f"{LACKS_ACTIONS_WRITE} — the train's token cannot dispatch "
+                f"{INFRA_STUB} (standards/release-train.md)")
+    if "Unexpected inputs" in text:
+        return (f"the caller's {INFRA_STUB} does not declare the `sha` and "
+                "`surface` inputs (standards/infra-deploy.md)")
+    return f"the dispatch failed: {text[:300] or 'no reason given'}"
+
+
+def _note_started(*, key: str, surface: str, sha: str, url: str) -> str:
+    """The one `🚀 infra-deploy-started:` comment on the open deferral card,
+    once per surface and commit. Returns what the started line ends with:
+    nothing, or that no deferral card is open. Raises on a Linear failure."""
+    short = _short(sha)
+    found = linear_ops.find_open_prefix(release_deferral.title_prefix(key, surface))
+    if found is None:
+        return f" — {NO_DEFERRAL_CARD}"
+    opener = f"{INFRA_STARTED_OPENER} {surface} at {short}"
+    for node in linear_ops.window_nodes(found.get("comments")):
+        first = (node.get("body") or "").lstrip().split("\n", 1)[0].rstrip()
+        if first == opener:
+            return ""
+    detail = (
+        f"{opener}\n\n"
+        f"The {surface} infrastructure deploy started by itself at {short}, "
+        f"from GitHub Actions: {url}\n\n"
+        "No one needs to run anything. No one should run `deploy.sh` or any "
+        "other hand deploy for this release, because it would change the same "
+        "stacks the automatic deploy is changing. Only a delete would stop it, "
+        "and then the CEO is asked on a card of its own.")
+    if release_deferral.HAND_TOOL in (found.get("description") or ""):
+        detail += (
+            "\n\nThis card's instruction to run the tool it names no longer "
+            "applies: no one should run a hand deploy. The card closes on the "
+            "next verified tag, as before.")
+    failed = linear_ops.cmd_comment(found["identifier"],
+                                    pipeline_act.receipt("infra-deploy-start", detail))
+    if failed:
+        raise linear_ops.LinearError(f"{found['identifier']} took no comment: {failed}")
+    return ""
+
+
+def start_infra_deploy(decision: Decision, *, entry: Surface, repo: str, sha: str,
+                       ref: str, out=print) -> None:
+    """Start the surface's infrastructure deploy at `sha` when its release is
+    held for an infrastructure change (DRE-10151). Never raises, and never
+    changes the decision or the job's conclusion.
+
+    Only a deferral whose line opens `deferred: infrastructure-changed:`, on
+    a surface that declares `infra`, reads anything. Then: an open
+    `RELEASE ROLLED BACK:` / `RELEASE BROKEN:` card on the repo, or a read
+    that fails, starts nothing; otherwise the runs titled
+    `Infra deploy <surface> at <sha>` go to `infra_deploy.run_state`, the
+    one statement of the retry rule, and only its `dispatch` dispatches.
+    Every lap that reaches `run_state` tries the open deferral card's one
+    `🚀 infra-deploy-started:` comment, so a comment one lap could not post
+    is posted by the next."""
+    if (decision.code != "deferred" or not entry.infra
+            or not release_deferral.is_infra(decision.reason)):
+        return
+    name, short = entry.name, _short(sha)
+
+    def line(said: str) -> None:
+        out(f"{TAG}: [{name}] infra deploy {said}")
+
+    try:
+        # Here, not at the top: `infra_deploy` imports this module.
+        import infra_deploy  # noqa: PLC0415
+
+        key = release_deferral.repo_key(repo)
+        try:
+            if key is None:
+                raise LookupError(f"{repo} is not named in config/repo-map.json")
+            owner = release_deferral.surface_card(key)
+        except Exception as error:  # noqa: BLE001 — nothing is started blind
+            line(f"not started — the open-card read failed ({_why(error)}); "
+                 "the next lap tries again")
+            return
+        if owner is not None:
+            line(f"not started — {owner['identifier']} ({owner.get('state')}) is "
+                 f"open on repo:{key} and holds every release on it until a "
+                 "person closes it; the first lap after it closes starts the deploy")
+            return
+        try:
+            runs = infra_deploy.read_runs(repo, infra_deploy.run_title(name, sha))
+        except Exception as error:  # noqa: BLE001 — nothing is started blind
+            line(f"not started — the {INFRA_STUB} runs could not be read "
+                 f"({_why(error)}); the next lap tries again")
+            return
+        stub_runs = f"https://github.com/{repo}/actions/workflows/{INFRA_STUB}"
+
+        def note(url: str, *, lap_started: bool) -> str:
+            # Attempted on every lap, not only the one that dispatches: a
+            # comment that lap could not post, or a deploy started before the
+            # train saw the deferral, would otherwise leave an open card
+            # telling a person to deploy by hand beside the automatic deploy.
+            # `_note_started` posts at most once per surface and commit.
+            try:
+                ending = _note_started(key=key, surface=name, sha=sha, url=url)
+            except Exception as error:  # noqa: BLE001 — the deploy is started
+                return f" — the deferral card took no comment ({_why(error)})"
+            # That no card is open is said once, on the lap that started it.
+            return ending if lap_started else ending.replace(f" — {NO_DEFERRAL_CARD}", "")
+
+        state = infra_deploy.run_state(runs)
+        if state.action == infra_deploy.STARTED:
+            ending = note(state.newest_url or stub_runs, lap_started=False)
+            line(f"already started at {short} — {state.newest_url or 'no run link'}"
+                 f"{ending}")
+            return
+        if state.action != infra_deploy.DISPATCH:
+            ending = note(state.newest_url or stub_runs, lap_started=False)
+            line(f"not retried at {short} — failed twice — "
+                 f"{state.newest_url or 'no run link'}{ending}")
+            return
+        try:
+            url = dispatch_infra_deploy(repo, ref, surface=name, sha=sha)
+        except Exception as error:  # noqa: BLE001 — never a red train (DRE-3263)
+            why = _infra_dispatch_failure(str(error))
+            _warning(INFRA_WARNING, f"{name} at {short} — {why}", out=out)
+            line(f"not started — {why}")
+            return
+        url = url or stub_runs
+        line(f"started at {short} — {url}{note(url, lap_started=True)}")
+    except Exception as error:  # noqa: BLE001 — a notice never fails a run
+        _warning(INFRA_WARNING, f"{name} at {short} — {_why(error)}", out=out)
+        line(f"not started — {_why(error)}")
+
+
+def _why(error: BaseException) -> str:
+    return " ".join(f"{type(error).__name__}: {error}".split())
+
+
+# ---------------------------------------------------------------------------
 # The document, rendered from the schema
 # ---------------------------------------------------------------------------
 
@@ -2605,6 +2829,35 @@ def render_markdown() -> str:
         "no Linear key, an API error, the budget — is one more `::warning::` "
         f"and one `{release_deferral.TAG}: card not filed — <why>` line, and "
         "never a red run."
+    )
+    w("")
+    w(
+        "**A surface that declares `infra` deploys an infrastructure change"
+        " by itself** (DRE-10151). When its script defers with a line "
+        "opening `deferred: infrastructure-changed:`, the train starts the "
+        "caller's `infra-deploy.yml` stub itself, at the same commit, under"
+        " its own `github.token` — the stub's `actions: write`, the grant "
+        "the re-arm uses. The deferral card it files then carries "
+        "`repo:<repo>`, `no-code` and `agent:ops`, without `needs-human`, "
+        "and tells no one to deploy by hand: a hand deploy would change the"
+        " same stacks the automatic deploy is changing. A card already open"
+        " from before keeps its words and its label, and the train's one `🚀"
+        " infra-deploy-started:` comment on it says that its instruction no"
+        " longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE "
+        "BROKEN:` card on the repo, or a Linear read that fails, starts "
+        "nothing, and the next lap tries again. The train is the one owner "
+        "of every retry at a commit, and it decides through "
+        "`infra_deploy.run_state`: a run that is live, or a newest run that"
+        " concluded `success`, counts as started; a cancelled deploy is "
+        "started again, because GitHub cancels a pending deploy when a "
+        "newer train lap queues behind it; and a commit is tried at most "
+        "twice, a deploy the CEO's yes started included, after which the "
+        "next merge is tried by itself. Of everything a deploy can meet, "
+        "only a delete waits for the CEO. Every outcome is one "
+        "`release-train: [<surface>] infra deploy …` line in the surface "
+        "job's `Run the surface` step, and a dispatch that fails is one "
+        "more warning, never a red run. A surface that declares no `infra` "
+        "is unchanged."
     )
     w("")
     w("## The trigger, and what the stub must declare")
@@ -3162,7 +3415,13 @@ def _cmd_release(args) -> int:
             release_deferral.report(decided, repo=args.repo,
                                     surface=args.surface, sha=args.sha,
                                     warning=_warning,
-                                    step_summary=_step_summary)
+                                    step_summary=_step_summary,
+                                    infra=bool(entry.infra))
+            # After the card, whether or not one was filed (DRE-10151): an
+            # infrastructure deferral of a surface declaring `infra` starts
+            # its own deploy at this commit. Never raises.
+            start_infra_deploy(decided, entry=entry, repo=args.repo,
+                               sha=args.sha, ref=args.default_branch)
 
     def after_release(previous, decided: Decision) -> None:
         """The surface is live: publish its `whats-new.json`, then write the

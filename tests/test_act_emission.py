@@ -933,6 +933,54 @@ def _drive_infra_question_superseded(mp):
                        descends=lambda _sha, _of: True)
 
 
+def _mandate_intake_recorder(mp):
+    """The mandate Intake exit posts through the `lops` it is handed, which
+    is the module's own `linear_ops` in production; the recorder stands in
+    for exactly that call."""
+    import mandate_intake  # noqa: PLC0415 — only these drivers need it
+
+    def posted(_identifier, body, *_flags):
+        raise _Posted(body)
+
+    return mandate_intake, SimpleNamespace(
+        cmd_comment=posted, comment_records=lambda *_a, **_k: [])
+
+
+@site("mandate-intake", "mandate-intake")
+def _drive_mandate_intake(mp):
+    """The mandate Intake exit's live move (DRE-10083): the receipt is the
+    first write, before the cycle and the lane. Frozen from its first
+    render: there was no earlier wording to read it off."""
+    import mandate  # noqa: PLC0415
+
+    mandate_intake, lops = _mandate_intake_recorder(mp)
+    signed = mandate.Mandate(
+        initiative="Loops", epics=2, cards_per_epic=12, repos=("bureau-pipeline",),
+        ends=mandate.STANDING, kept_acts=(), standing=True, comment_id="m1",
+        signed_at="2026-11-01T16:00:00.000Z")
+    mandate_intake._move(lops, "DRE-1", {"id": "uuid-1", "identifier": "DRE-1"},
+                         signed, "a1b2c3d4", "cycle-uuid-42")
+
+
+@site("mandate-intake-replay", "mandate-intake-replay")
+def _drive_mandate_intake_replay(mp):
+    """The window replay posted on `post_on` (DRE-10083), over a window with
+    no Intake proposal in it, at a fixed config so a later change to the
+    committed window is not read as a reworded receipt. Frozen from its
+    first render: there was no earlier wording to read it off."""
+    import delegated_acts  # noqa: PLC0415
+    import groom_memory  # noqa: PLC0415
+
+    mandate_intake, lops = _mandate_intake_recorder(mp)
+    cfg = delegated_acts.config()
+    cfg["window"] = {"from": "2026-11-10", "to": "2026-12-09",
+                     "zone": "America/Los_Angeles"}
+    cfg["post_on"] = "DRE-2"
+    mp.setattr(mandate_intake.delegated_acts, "config", lambda *_a, **_k: cfg)
+    mp.setattr(groom_memory, "STANDING_CARDS", ("DRE-3",))
+    mandate_intake.replay(post=True, lops=lops, env={"GROOM_PROPOSAL_CARD": "DRE-4"})
+
+
 def _self_answer_recorder(mp):
     import self_answer  # noqa: PLC0415 — only these drivers need it
 
@@ -1012,6 +1060,25 @@ def _drive_infra_deploy_failed(mp):
         env={"GITHUB_RUN_ID": "48600000002", "GITHUB_REPOSITORY": "dreadnought-foundry/agent-bureau",
              "GITHUB_SERVER_URL": "https://github.com"},
         out=lambda _line: None)
+
+
+@site("infra-deploy-start", "infra-deploy-start")
+def _drive_infra_deploy_started(mp):
+    """The train started the console's infrastructure deploy at 3b11dec, so
+    the open deferral card is told it runs by itself (DRE-10151). Frozen from
+    its first render: there was no earlier wording to read it off."""
+    import release_train  # noqa: PLC0415 — only this driver needs it
+
+    mp.setattr(release_train.linear_ops, "find_open_prefix",
+               lambda _prefix: {"identifier": "DRE-2", "description": "",
+                                "comments": {"nodes": []}})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(release_train.linear_ops, "cmd_comment", record)
+    release_train._note_started(
+        key="agent-bureau", surface="console", sha="3b11dec6" + "4f" * 16,
+        url="https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000003")
 
 
 #: The groomer's cancellation inside a live mandate (DRE-10084): four acts,

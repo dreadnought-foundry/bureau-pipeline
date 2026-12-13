@@ -1923,3 +1923,571 @@ def test_the_standard_says_documentation_never_owes_a_release():
     body = STANDARD.read_text()
     assert "DRE-5375" in body
     assert "documentation" in body.lower() and "`ignore`" in body
+
+
+# --------------------------------------------------------------------------
+# DRE-10151. The train starts the infrastructure deploy itself when a
+# release is held for an infrastructure change, at the same commit, and is
+# the one owner of every retry of it there.
+# --------------------------------------------------------------------------
+
+import infra_deploy  # noqa: E402
+import linear_ops  # noqa: E402
+import pipeline_act  # noqa: E402
+import release_deferral  # noqa: E402
+
+AB = "dreadnought-foundry/agent-bureau"
+INFRA_SHA = "3b11dec6" + "4f" * 16
+INFRA_LINE = ("deferred: infrastructure-changed: ConsoleStack would update 2 "
+              "resources — run deploy.sh")
+DEFERRAL_PREFIX_AB = "agent-bureau: console release deferred"
+STARTED_RUN = "https://github.com/dreadnought-foundry/agent-bureau/actions/runs/777"
+
+
+class _InfraLinear:
+    """`linear_ops` as the train and `release_deferral` reach it for an
+    infrastructure deferral: the two reads and the one write, recorded."""
+
+    window_nodes = staticmethod(linear_ops.window_nodes)
+    LinearError = linear_ops.LinearError
+    NO_CODE_LABEL = linear_ops.NO_CODE_LABEL
+
+    def __init__(self):
+        self.cards: list[dict] = []
+        self.comments: list[tuple] = []
+        self.reads: list[str] = []
+        self.fail: Exception | None = None
+        #: What `cmd_comment` answers when a write fails (a 5xx, the budget).
+        self.fail_comment: str | None = None
+
+    def add(self, title, *, state="Green Light", description="", repo="agent-bureau"):
+        ident = f"DRE-{9100 + len(self.cards)}"
+        self.cards.append({"identifier": ident, "title": title, "state": state,
+                           "repo": repo, "description": description,
+                           "createdAt": "2026-12-01T00:00:00.000Z", "comments": []})
+        return ident
+
+    def card(self, ident):
+        return next(c for c in self.cards if c["identifier"] == ident)
+
+    def repo_cards_by_title_prefix(self, prefix, *, repo_slug, since):
+        self.reads.append(prefix)
+        if self.fail is not None:
+            raise self.fail
+        return [{"identifier": c["identifier"], "state": c["state"],
+                 "createdAt": c["createdAt"], "description": c["description"]}
+                for c in self.cards
+                if c["title"].startswith(prefix) and c["repo"] == repo_slug]
+
+    def find_open_prefix(self, prefix):
+        self.reads.append(prefix)
+        if self.fail is not None:
+            raise self.fail
+        for c in self.cards:
+            if c["title"].startswith(prefix) and c["state"] not in (
+                    "Done", "Canceled", "Duplicate"):
+                return {"identifier": c["identifier"], "description": c["description"],
+                        "comments": {"pageInfo": {"hasNextPage": False},
+                                     "nodes": [{"body": b} for b in reversed(c["comments"])]},
+                        "duplicates": []}
+        return None
+
+    def cmd_comment(self, ident, body, *_flags):
+        if self.fail_comment is not None:
+            return self.fail_comment
+        self.comments.append((ident, body))
+        self.card(ident)["comments"].append(body)
+        return None
+
+
+def _infra_run(sha=INFRA_SHA, *, status="completed", conclusion=None, at="2026-12-13T10:00:00Z",
+         n=1):
+    return {"id": n, "status": status, "conclusion": conclusion, "created_at": at,
+            "html_url": f"https://github.com/{AB}/actions/runs/{n}",
+            "display_title": f"Infra deploy console at {sha}"}
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    """The fake Linear, the caller's stub runs, and a dispatch recorder."""
+    linear = _InfraLinear()
+    monkeypatch.setattr(release_deferral, "linear_ops", linear)
+    monkeypatch.setattr(release_train, "linear_ops", linear)
+    state = {"runs": [], "dispatched": [], "refuse": None, "titles": [],
+             "url": STARTED_RUN}
+
+    def read_runs(repo, title):
+        state["titles"].append((repo, title))
+        return [r for r in state["runs"] if r["display_title"] == title]
+
+    def dispatch(repo, ref, *, surface, sha):
+        if state["refuse"] is not None:
+            raise RuntimeError(state["refuse"])
+        state["dispatched"].append({"repo": repo, "ref": ref, "surface": surface,
+                                    "sha": sha})
+        return state["url"]
+
+    monkeypatch.setattr(infra_deploy, "read_runs", read_runs)
+    monkeypatch.setattr(release_train, "dispatch_infra_deploy", dispatch)
+    state["linear"] = linear
+    return state
+
+
+def _infra_surface(infra=True):
+    data = dict(AGENT_BUREAU_CONSOLE)
+    if infra:
+        data["infra"] = {"script": "infra/deploy-infra.sh"}
+    return release_train.surface("console", data)
+
+
+def _start(line=INFRA_LINE, *, infra=True, code="deferred"):
+    lines: list[str] = []
+    decision = release_train.Decision(release_train.NO_OP, code, line)
+    release_train.start_infra_deploy(decision, entry=_infra_surface(infra), repo=AB,
+                                     sha=INFRA_SHA, ref="main", out=lines.append)
+    return lines
+
+
+def _infra_lines(lines):
+    return [l for l in lines if l.startswith("release-train: [console] infra deploy ")]
+
+
+def test_an_infra_deferral_dispatches_once_prints_started_and_comments_once(desk):
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed")
+    lines = _start()
+
+    assert desk["dispatched"] == [{"repo": AB, "ref": "main", "surface": "console",
+                                   "sha": INFRA_SHA}]
+    assert desk["titles"] == [(AB, f"Infra deploy console at {INFRA_SHA}")]
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy started at 3b11dec — {STARTED_RUN}"]
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    body = desk["linear"].comments[0][1]
+    assert body.split("\n", 1)[0] == "🚀 infra-deploy-started: console at 3b11dec"
+    assert STARTED_RUN in body
+    assert "started by itself" in body
+    assert "No one needs to run anything" in body
+    assert "hand deploy" in body
+    assert "Only a delete would stop it" in body
+    assert body.endswith(pipeline_act.trailer("infra-deploy-start"))
+
+
+def test_with_no_deferral_card_open_it_still_dispatches_and_comments_nowhere(desk):
+    lines = _start()
+
+    assert len(desk["dispatched"]) == 1
+    assert desk["linear"].comments == []
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy started at 3b11dec — {STARTED_RUN} "
+        "— no deferral card to comment on"]
+
+
+@pytest.mark.parametrize("prefix", ["RELEASE ROLLED BACK:", "RELEASE BROKEN:"])
+def test_an_open_rollback_card_on_the_repo_starts_nothing(prefix, desk):
+    owner = desk["linear"].add(f"{prefix} console at 1234567")
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    found = _infra_lines(lines)
+    assert len(found) == 1 and found[0].startswith(
+        "release-train: [console] infra deploy not started — "), lines
+    assert owner in found[0]
+
+
+def test_a_linear_read_that_raises_starts_nothing(desk):
+    desk["linear"].fail = linear_ops.LinearError("budget spent")
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    found = _infra_lines(lines)
+    assert len(found) == 1 and found[0].startswith(
+        "release-train: [console] infra deploy not started — "), lines
+    assert "budget spent" in found[0]
+
+
+@pytest.mark.parametrize("run", [
+    _infra_run(status="queued"), _infra_run(status="in_progress"), _infra_run(status="waiting"),
+    _infra_run(conclusion="success"),
+], ids=["queued", "in-progress", "waiting", "success"])
+def test_a_run_that_already_counts_dispatches_nothing(run, desk):
+    desk["runs"] = [run]
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy already started at 3b11dec — "
+        f"{run['html_url']}"]
+
+
+@pytest.mark.parametrize("runs,dispatched", [
+    ([_infra_run(conclusion="cancelled")], True),
+    ([_infra_run(conclusion="cancelled", n=1), _infra_run(conclusion="skipped", n=2,
+                                              at="2026-12-13T11:00:00Z")], True),
+    ([_infra_run(conclusion="failure")], True),
+    ([_infra_run(conclusion="failure", n=1),
+      _infra_run(conclusion="failure", n=2, at="2026-12-13T11:00:00Z")], False),
+    ([_infra_run(sha="a" * 40, conclusion="failure", n=1),
+      _infra_run(sha="a" * 40, conclusion="failure", n=2, at="2026-12-13T11:00:00Z")], True),
+], ids=["cancelled", "cancelled-and-skipped", "one-failure", "two-failures",
+        "another-commit"])
+def test_cancelled_never_counts_and_two_failures_stop_the_retries(runs, dispatched, desk):
+    desk["runs"] = runs
+    lines = _start()
+
+    assert bool(desk["dispatched"]) is dispatched, lines
+    if not dispatched:
+        assert _infra_lines(lines) == [
+            "release-train: [console] infra deploy not retried at 3b11dec — failed "
+            f"twice — https://github.com/{AB}/actions/runs/2"]
+
+
+_ASKED = _infra_run(conclusion="success", n=1, at="2026-12-13T09:00:00Z")
+
+
+@pytest.mark.parametrize("newer,dispatched", [
+    ([_infra_run(conclusion="cancelled", n=2)], True),
+    ([_infra_run(conclusion="failure", n=2)], True),
+    ([_infra_run(conclusion="failure", n=2),
+      _infra_run(conclusion="failure", n=3, at="2026-12-13T11:00:00Z")], False),
+], ids=["yes-then-cancelled", "yes-then-one-failure", "yes-then-two-failures"])
+def test_after_a_yes_the_train_owns_the_retries(newer, dispatched, desk):
+    desk["runs"] = [_ASKED, *newer]
+    lines = _start()
+
+    assert bool(desk["dispatched"]) is dispatched, lines
+    if not dispatched:
+        assert _infra_lines(lines) == [
+            "release-train: [console] infra deploy not retried at 3b11dec — failed "
+            f"twice — https://github.com/{AB}/actions/runs/3"]
+
+
+@pytest.mark.parametrize("answer,dispatched", [
+    (infra_deploy.DISPATCH, True), (infra_deploy.STARTED, False),
+    (infra_deploy.NOT_RETRIED, False)])
+def test_the_train_decides_through_run_state_and_no_copy_of_it(answer, dispatched,
+                                                                desk, monkeypatch):
+    """The runs here would read `dispatch`; the train obeys what
+    `infra_deploy.run_state` answers instead, so the rule is stated once."""
+    desk["runs"] = [_infra_run(conclusion="cancelled")]
+    seen: list = []
+
+    def spy(runs):
+        seen.append(list(runs))
+        return infra_deploy.RunState(answer, 2, "https://x/runs/9")
+    monkeypatch.setattr(infra_deploy, "run_state", spy)
+    _start()
+
+    assert seen == [desk["runs"]]
+    assert bool(desk["dispatched"]) is dispatched
+
+
+def test_a_second_dispatch_at_the_commit_adds_no_second_comment(desk):
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed")
+    _start()
+    desk["runs"] = [_infra_run(conclusion="cancelled")]
+    lines = _start()
+
+    assert len(desk["dispatched"]) == 2
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy started at 3b11dec — {STARTED_RUN}"]
+
+
+def test_the_comment_on_a_card_filed_with_the_old_instruction_withdraws_it(desk):
+    old = release_deferral.body(INFRA_LINE, INFRA_SHA, "https://x/runs/1")
+    assert "run the tool it names" in old
+    desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed", description=old)
+    _start()
+
+    body = desk["linear"].comments[0][1]
+    assert "no longer applies" in body
+    assert "no one should run a hand deploy" in body.lower()
+
+
+def test_the_comment_on_an_infra_card_says_no_hand_deploy_and_withdraws_nothing(desk):
+    fresh = release_deferral.infra_body(INFRA_LINE, INFRA_SHA, "https://x/runs/1")
+    desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed", description=fresh)
+    _start()
+
+    body = desk["linear"].comments[0][1]
+    assert "hand deploy" in body
+    assert "no longer applies" not in body
+
+
+STUB_RUNS = f"https://github.com/{AB}/actions/workflows/infra-deploy.yml"
+
+
+def test_a_comment_that_failed_on_the_started_lap_is_posted_on_the_next_lap(desk):
+    """The dispatch is not the marker: a comment the dispatching lap could not
+    post is posted by the next lap at the commit, which reads `started`."""
+    old = release_deferral.body(INFRA_LINE, INFRA_SHA, "https://x/runs/1")
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed",
+                              description=old)
+    desk["linear"].fail_comment = "HTTP 502 from Linear"
+    first = _start()
+
+    assert len(desk["dispatched"]) == 1
+    assert desk["linear"].comments == []
+    [said] = _infra_lines(first)
+    assert said.startswith(
+        f"release-train: [console] infra deploy started at 3b11dec — {STARTED_RUN} "
+        "— the deferral card took no comment ("), said
+    assert "HTTP 502 from Linear" in said
+
+    desk["linear"].fail_comment = None
+    live = _infra_run(status="in_progress", n=5)
+    desk["runs"] = [live]
+    second = _start()
+
+    assert len(desk["dispatched"]) == 1
+    assert _infra_lines(second) == [
+        f"release-train: [console] infra deploy already started at 3b11dec — "
+        f"{live['html_url']}"]
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    body = desk["linear"].comments[0][1]
+    assert body.split("\n", 1)[0] == "🚀 infra-deploy-started: console at 3b11dec"
+    assert live["html_url"] in body
+    assert "no longer applies" in body
+
+    _start()
+    assert [i for i, _ in desk["linear"].comments] == [card]
+
+
+def test_a_deploy_started_before_the_train_saw_the_deferral_still_comments(desk):
+    """A run at the commit already — the sweep started the CEO's yes, or a
+    person dispatched the stub — and the open card is told all the same."""
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed")
+    live = _infra_run(status="queued", n=4)
+    desk["runs"] = [live]
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy already started at 3b11dec — "
+        f"{live['html_url']}"]
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    assert live["html_url"] in desk["linear"].comments[0][1]
+
+
+def test_after_two_failures_the_stale_card_is_still_told_no_hand_deploy(desk):
+    old = release_deferral.body(INFRA_LINE, INFRA_SHA, "https://x/runs/1")
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed",
+                              description=old)
+    desk["runs"] = [_infra_run(conclusion="failure", n=1),
+                    _infra_run(conclusion="failure", n=2, at="2026-12-13T11:00:00Z")]
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    assert _infra_lines(lines) == [
+        "release-train: [console] infra deploy not retried at 3b11dec — failed "
+        f"twice — https://github.com/{AB}/actions/runs/2"]
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    body = desk["linear"].comments[0][1]
+    assert "no longer applies" in body
+    assert f"https://github.com/{AB}/actions/runs/2" in body
+
+
+def test_a_comment_refused_on_an_already_started_lap_says_so_and_never_raises(desk):
+    desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed")
+    live = _infra_run(status="in_progress", n=5)
+    desk["runs"] = [live]
+    desk["linear"].fail_comment = "HTTP 502 from Linear"
+    lines = _start()
+
+    assert desk["dispatched"] == []
+    [said] = _infra_lines(lines)
+    assert said.startswith(
+        f"release-train: [console] infra deploy already started at 3b11dec — "
+        f"{live['html_url']} — the deferral card took no comment ("), said
+    assert "HTTP 502 from Linear" in said
+    assert [l for l in lines if l.startswith("::warning")] == []
+
+
+def test_a_dispatch_github_names_no_run_for_links_the_stub_runs_page(desk):
+    card = desk["linear"].add(f"{DEFERRAL_PREFIX_AB} — infrastructure-changed")
+    desk["url"] = None
+    lines = _start()
+
+    assert len(desk["dispatched"]) == 1
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy started at 3b11dec — {STUB_RUNS}"]
+    assert [i for i, _ in desk["linear"].comments] == [card]
+    assert STUB_RUNS in desk["linear"].comments[0][1]
+
+
+def test_a_stub_without_the_two_inputs_is_refused_by_name(desk):
+    desk["refuse"] = ('HTTP 422: Unexpected inputs provided: ["sha", "surface"] '
+                      "(https://api.github.com/...)")
+    lines = _start()
+
+    why = ("the caller's infra-deploy.yml does not declare the `sha` and "
+           "`surface` inputs (standards/infra-deploy.md)")
+    assert _infra_lines(lines) == [
+        f"release-train: [console] infra deploy not started — {why}"]
+    assert [l for l in lines if l.startswith("::warning")] == [
+        f"::warning title=Infra deploy not started::console at 3b11dec — {why}"]
+
+
+@pytest.mark.parametrize("line,infra,code", [
+    ("deferred: portals at 3f2a1bc — the documents arm refused", True, "deferred"),
+    (INFRA_LINE, False, "deferred"),
+    (INFRA_LINE, True, "spacing"),
+], ids=["other-opener", "no-infra", "not-a-deferral"])
+def test_anything_else_starts_nothing_and_reads_nothing(line, infra, code, desk):
+    lines = _start(line, infra=infra, code=code)
+
+    assert desk["dispatched"] == [] and desk["titles"] == []
+    assert desk["linear"].reads == []
+    assert _infra_lines(lines) == []
+
+
+def test_a_refused_dispatch_is_one_warning_and_one_line_and_never_raises(desk):
+    desk["refuse"] = "HTTP 403: Resource not accessible by integration"
+    lines = _start()
+
+    assert [l for l in lines if l.startswith("::warning")] == [
+        "::warning title=Infra deploy not started::console at 3b11dec — "
+        "caller stub lacks actions: write — the train's token cannot dispatch "
+        "infra-deploy.yml (standards/release-train.md)"]
+    assert _infra_lines(lines) == [
+        "release-train: [console] infra deploy not started — caller stub lacks "
+        "actions: write — the train's token cannot dispatch infra-deploy.yml "
+        "(standards/release-train.md)"]
+    assert desk["linear"].comments == []
+
+
+def test_the_dispatch_names_the_stub_its_inputs_and_returns_the_run(monkeypatch):
+    seen: list = []
+
+    class Done:
+        returncode = 0
+        stdout = json.dumps({"workflow_run_id": 777, "html_url": STARTED_RUN})
+        stderr = ""
+
+    monkeypatch.setattr(release_train.subprocess, "run",
+                        lambda argv, **_kw: seen.append(argv) or Done())
+    url = release_train.dispatch_infra_deploy(AB, "main", surface="console", sha=INFRA_SHA)
+
+    assert url == STARTED_RUN
+    argv = seen[0]
+    assert argv[:2] == ["gh", "api"]
+    assert f"repos/{AB}/actions/workflows/infra-deploy.yml/dispatches" in argv
+    for field in ("ref=main", f"inputs[sha]={INFRA_SHA}", "inputs[surface]=console"):
+        assert field in argv, argv
+
+
+@pytest.mark.parametrize("stdout", ["", "not json", json.dumps({"workflow_run_id": 777}),
+                                    json.dumps([STARTED_RUN])],
+                         ids=["no-content", "not-json", "no-html-url", "not-an-object"])
+def test_a_dispatch_answer_naming_no_run_returns_none(stdout, monkeypatch):
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    Done.stdout = stdout
+    monkeypatch.setattr(release_train.subprocess, "run", lambda *_a, **_kw: Done())
+
+    assert release_train.dispatch_infra_deploy(
+        AB, "main", surface="console", sha=INFRA_SHA) is None
+
+
+def test_a_dispatch_gh_refuses_raises_with_its_answer(monkeypatch):
+    class Refused:
+        returncode = 1
+        stdout = ""
+        stderr = "HTTP 403: Resource not accessible by integration"
+
+    monkeypatch.setattr(release_train.subprocess, "run", lambda *_a, **_kw: Refused())
+    with pytest.raises(RuntimeError, match="not accessible by integration"):
+        release_train.dispatch_infra_deploy(AB, "main", surface="console", sha=INFRA_SHA)
+
+
+# The schema: `infra` is an optional object naming a script that exists.
+
+def test_a_valid_infra_object_is_accepted(tmp_path):
+    (tmp_path / "infra").mkdir()
+    (tmp_path / "infra" / "release-console.sh").write_text("#!/usr/bin/env bash\n")
+    (tmp_path / "infra" / "deploy-infra.sh").write_text("#!/usr/bin/env bash\n")
+    data = {"surfaces": {"console": {**AGENT_BUREAU_CONSOLE,
+                                     "infra": {"script": "infra/deploy-infra.sh"}}}}
+    assert release_train.check_schema(data, repo_root=tmp_path) == []
+    assert release_train.surfaces(data)["console"].infra == "infra/deploy-infra.sh"
+    assert release_train.surfaces(
+        {"surfaces": {"console": AGENT_BUREAU_CONSOLE}})["console"].infra == ""
+    field = next(f for f in release_train.SCHEMA if f.name == "infra")
+    assert field.optional and "infra" not in release_train.REQUIRED_FIELDS
+
+
+@pytest.mark.parametrize("bad", [
+    "infra/deploy-infra.sh", ["infra/deploy-infra.sh"], None, {}, {"script": ""},
+    {"script": 3}, {"script": "infra/deploy-infra.sh", "stacks": ["A"]},
+], ids=["string", "list", "null", "empty", "empty-script", "number", "extra-key"])
+def test_a_malformed_infra_is_refused_naming_infra(bad):
+    problems = release_train.check_schema(
+        {"surfaces": {"console": {**AGENT_BUREAU_CONSOLE, "infra": bad}}})
+    assert any(p.startswith("console.infra:") for p in problems), problems
+
+
+def test_an_infra_script_the_caller_does_not_carry_is_refused_naming_infra(tmp_path):
+    (tmp_path / "infra").mkdir()
+    (tmp_path / "infra" / "release-console.sh").write_text("#!/usr/bin/env bash\n")
+    data = {"surfaces": {"console": {**AGENT_BUREAU_CONSOLE,
+                                     "infra": {"script": "infra/deploy-infra.sh"}}}}
+    problems = release_train.check_schema(data, repo_root=tmp_path)
+    assert problems == [
+        "console.infra: names infra/deploy-infra.sh, which this repository does "
+        "not carry"], problems
+
+
+# The act, the proof-reach line, the standard and the document.
+
+ACTS = ROOT / "config" / "pipeline-acts.json"
+PROOF_REACH = ROOT / "config" / "proof-reach.json"
+
+
+def test_the_started_act_is_declared_before_the_two_last_rows():
+    acts = json.loads(ACTS.read_text())["acts"]
+    names = [a["name"] for a in acts]
+    assert names[-2:] == ["hand-work-overdue", "promotion-stalled"]
+    assert names[-3] == "infra-deploy-start"
+    row = acts[-3]
+    assert (row["tag"], row["kind"], row["state"], row["next_actor"],
+            row["subscriber"], row["cadence_s"]) == (
+        "infra-deploy-started", "recovery", "dispatched", "infra-deploy.yml",
+        "release-train.yml", None)
+    assert row["emits"]["file"] == "scripts/release_train.py"
+    source = (ROOT / "scripts" / "release_train.py").read_text()
+    assert source.count(row["emits"]["anchor"]) == 1
+    assert pipeline_act.problems() == []
+
+
+def test_the_four_lines_are_declared_in_the_run_the_surface_step():
+    rows = [r for r in json.loads(PROOF_REACH.read_text())["log_lines"]
+            if r["tag"] == "release-train:"]
+    when = rows[0]["when"]
+    assert "DRE-10151" in when and "`Run the surface`" in when
+    for said in ("infra deploy started at <short sha> — <run url>",
+                 "infra deploy already started at <short sha> — <run url>",
+                 "infra deploy not retried at <short sha> — failed twice — <run url>",
+                 "infra deploy not started — <why>"):
+        assert said in when, said
+    steps = [s.get("name") for job in yaml.safe_load(WORKFLOW.read_text())["jobs"].values()
+             for s in job.get("steps") or []]
+    assert "Run the surface" in steps
+
+
+@pytest.mark.parametrize("path", [STANDARD, DOC], ids=["standard", "document"])
+def test_rule_6_says_an_infra_surface_deploys_itself(path):
+    text = " ".join(path.read_text().split())
+    assert "DRE-10151" in text
+    assert "deploys an infrastructure change by itself" in text
+    assert "without `needs-human`" in text
+    assert "tells no one to deploy by hand" in text
+    assert "a cancelled deploy is started again" in text
+    assert "at most twice" in text
+    assert "the CEO's yes started included" in text
+    assert "only a delete waits for the CEO" in text
+
+
+def test_the_document_is_rendered_from_the_code():
+    assert DOC.read_text() == release_train.render_markdown()

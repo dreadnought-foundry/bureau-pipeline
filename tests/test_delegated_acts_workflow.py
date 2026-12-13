@@ -10,12 +10,11 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-Only `scripts/mandate_intake.py` is still a stub: it prints one line and
-exits 0 for every command. `scripts/self_answer.py` is the act itself since
-DRE-10082 (`tests/test_self_answer.py`), and `scripts/mandate_cancel.py` is the
-groomer's cancellation since DRE-10084, tested in tests/test_mandate_cancel.py;
-here that one is held to reading Linear only through its module, never with no
-switch set to write.
+`scripts/self_answer.py` (DRE-10082, tests/test_self_answer.py),
+`scripts/mandate_intake.py` (DRE-10083, tests/test_mandate_intake.py) and
+`scripts/mandate_cancel.py` (DRE-10084, tests/test_mandate_cancel.py) are all
+built; no stub is left. The cancel is held to reading Linear only through its
+module, never with no switch set to write.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -325,9 +324,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
-#: The steps whose module is still a stub; the self-answer (DRE-10082) and the
-#: mandate cancel (DRE-10084) are built.
-STUBS = {name: STEPS[name] for name in ("Mandate Intake exit",)}
+#: The steps whose module is still a stub: none — DRE-10082 built the
+#: self-answer, DRE-10083 the Intake exit, DRE-10084 the mandate cancel.
+STUBS: dict = {}
 
 
 def _stub(module: str, argv: list[str], env: dict | None = None):
@@ -413,6 +412,13 @@ def test_the_self_answer_spells_its_tag_as_one_constant():
     assert re.search(r'^TAG = "self-answer:"$', source, re.M)
 
 
+def test_the_built_intake_exit_spells_its_tag_as_one_constant():
+    module, _switch, tag = STEPS["Mandate Intake exit"]
+    source = (ROOT / module).read_text(encoding="utf-8")
+    assert re.search(rf'^TAG = "{re.escape(tag)}"$', source, re.M), module
+    assert STUB_WORDS not in source
+
+
 # ── the watcher and the receipts check ──────────────────────────────────── #
 
 MEDIC_STUB = WORKFLOWS / "self-medic.yml"
@@ -428,6 +434,19 @@ def test_the_medic_watches_it_and_says_why_a_retry_is_safe():
     found = re.search(r"#\s*Delegated Acts \(DRE-10080\)(.*?)(?:\n#\s*\n|\Z)", header, re.S)
     assert found, "the medic stub's header has no Delegated Acts paragraph"
     assert "Retrying it is safe" in found.group(1)
+
+
+def test_the_header_calls_each_stub_a_stub_and_no_built_act_one():
+    # The header is what an operator reads to judge a re-run or a switch: an act
+    # it calls a stub reads as writing nothing, so it must name exactly STUBS.
+    header = WORKFLOW.read_text(encoding="utf-8").split("\nname:", 1)[0]
+    flat = re.sub(r"\s*\n#\s*", " ", header)
+    named = re.findall(r"THE ([A-Z][A-Z -]*?) IS STILL A STUB", flat)
+    assert sorted(n.lower() for n in named) == sorted(n.lower() for n in STUBS), named
+    assert "STILL STUBS" not in flat
+    for name in STEPS:
+        if name not in STUBS:
+            assert f"THE {name.upper()} IS STILL A STUB" not in flat, name
 
 
 def test_the_header_carries_the_premortem_the_cost_and_how_to_stop_it():
