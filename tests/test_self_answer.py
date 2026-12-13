@@ -16,7 +16,6 @@ writes, every one recorded.
 from __future__ import annotations
 
 import ast
-import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -252,11 +251,12 @@ def card(ident: str, comments: list[dict], *, title="Retire the old export",
                                          reverse=True)}}
 
 
-def mandate_comment(*, ends: str = "standing") -> dict:
-    obj = {"initiative": "Loops", "status": "signed", "epics": 2, "cards_per_epic": 12,
-           "repos": ["bureau-pipeline"], "ends": ends, "kept_acts": []}
+def mandate_record(*, ends: str = "standing") -> dict:
+    """The initiative's console record, as `mandate.read` groups it (DRE-10263)."""
     return {"id": "c1", "createdAt": "2026-12-01T16:00:00Z",
-            "body": f"```mandate\n{json.dumps(obj)}\n```", "user": {"id": CEO}}
+            "initiative": {"id": "i1", "name": "Loops"}, "status": "signed", "epics": 2,
+            "cards_per_epic": 12, "repos": ["bureau-pipeline"], "ends": ends,
+            "kept_acts": [], "by": "the CEO", "carried_from": None}
 
 
 class Linear:
@@ -284,7 +284,7 @@ class Linear:
                                               target_date=None) for i in identifiers}
 
     def mandate_read(self, ids=None):
-        return {i: [mandate_comment(ends=self.ends)] for i in ids or []}
+        return {i: [mandate_record(ends=self.ends)] for i in ids or []}
 
     def comment(self, ident, body, *flags):
         self.comments.append((ident, body))

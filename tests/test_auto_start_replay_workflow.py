@@ -36,9 +36,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
+import bureau_read  # noqa: E402
 import check_death_receipts  # noqa: E402
 import check_workflow_watchers  # noqa: E402
-import green_light_reply  # noqa: E402
 import linear_ops  # noqa: E402
 
 import auto_start_replay as replay  # noqa: E402
@@ -253,8 +253,9 @@ def board(monkeypatch, tmp_path):
     b = fixture.base_board()
     monkeypatch.setattr(linear_ops, "gql", b.gql)
     monkeypatch.setattr(linear_ops, "gql_paged", b.gql_paged)
-    monkeypatch.setattr(green_light_reply, "ceo_user_ids",
-                        lambda *a, **k: frozenset({fixture.CEO}))
+    # The mandates are the console's records, read through the door's
+    # `/mandates` whatever `BUREAU_READ` says (DRE-10263): stubbed here.
+    monkeypatch.setattr(bureau_read, "mandates", b.door_mandates)
     monkeypatch.setattr(linear_ops, "viewer_id", lambda: b.viewer)
     monkeypatch.setattr(replay, "CONFIG_PATH",
                         str(fixture.write_config(tmp_path / "replay.json")))

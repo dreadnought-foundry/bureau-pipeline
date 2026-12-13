@@ -96,7 +96,7 @@ None opens `shadow-run:`, the prefix DRE-9720's arm counts.
 answered through the console inside `config/delegated-acts.json`'s window,
 and posts one `🔁 self-answer-replay:` comment on `post_on`, at most once per
 fingerprint (the window, the act's own thresholds in `self_answer`, the
-committed drafts and every mandate comment read). It moves no card. It reads cheapest first and stops as early, as
+committed drafts and every mandate record read). It moves no card. It reads cheapest first and stops as early, as
 `auto_start_replay.run` does:
 
   1. the fingerprint — `mandate.read()` and `post_on`'s thread; an unchanged
@@ -154,7 +154,6 @@ import console_receipt  # noqa: E402 — the CEO's words in a console answer
 import delegated_acts  # noqa: E402 — the shared library (DRE-10079)
 import door_reads  # noqa: E402
 import epic_initiative  # noqa: E402
-import green_light_reply  # noqa: E402 — the CEO's ids, declared once
 import linear_ops  # noqa: E402
 import mandate  # noqa: E402
 import mid_epic  # noqa: E402 — ONE rule for "a card is an epic"
@@ -590,13 +589,16 @@ def sweep(*, now: datetime | None = None) -> int:
 
 def fingerprint(cfg: dict, drafts: dict, groups: dict) -> str:
     """A hash of the window, the act's own thresholds (`self_answer`, which
-    every row is computed from), the drafts and every mandate comment read."""
+    every row is computed from), the drafts and every mandate record read —
+    each record's `id` and `createdAt`, as the replay's own fingerprint
+    hashes them. A record carries no `body`, so none is filtered through a
+    comment parser (DRE-10263)."""
     payload = {
         "window": cfg["window"],
         "self_answer": cfg["self_answer"],
         "drafts": {name: dataclasses.asdict(m) for name, m in sorted(drafts.items())},
-        "mandate_comments": sorted([str(c.get("id") or ""), str(c.get("createdAt") or "")]
-                                   for c in auto_start_replay.mandate_comments(groups)),
+        "mandate_comments": sorted([str(r.get("id") or ""), str(r.get("createdAt") or "")]
+                                   for r in auto_start_replay.mandate_comments(groups)),
     }
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -788,7 +790,6 @@ def replay(*, post: bool, now: datetime | None = None) -> int:
     names = sorted({i.name for i in initiatives.values()
                     if isinstance(i, epic_initiative.Initiative)})
     comments = auto_start_replay._comments_by_name(groups, initiatives, names)
-    ceo = green_light_reply.ceo_user_ids() if row_ids else frozenset()
     used: dict[str, list[str]] = {}
     rows: list[Row] = []
     for ident, question, said in sorted(found, key=lambda f: (_at(f[1].created_at) or _EPOCH,
@@ -798,7 +799,7 @@ def replay(*, post: bool, now: datetime | None = None) -> int:
         initiative = initiatives.get(ident) or epic_initiative.NoInitiative("not read")
         if isinstance(initiative, epic_initiative.Initiative):
             in_use, entry = auto_start_replay.mandate_for(
-                initiative.name, comments.get(initiative.name), drafts, ceo, asked or read_at)
+                initiative.name, comments.get(initiative.name), drafts, asked or read_at)
             in_use = delegated_acts.with_repo(card, in_use)
             if entry and entry not in used.setdefault(initiative.name, []):
                 used[initiative.name].append(entry)

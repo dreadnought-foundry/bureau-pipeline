@@ -468,10 +468,12 @@ SWEEP_KEPT = {
         "conflicted pull request's card falls back. The job has to stay on that event."),
 }
 
-#: The automatic epic start's three named reads (DRE-9942), kept on Linear by
-#: name on DRE-9975 ahead of the code that makes them: each pending until
-#: DRE-9947 lands `epic_initiative.read` and `mandate.read`, and DRE-9948
-#: lands `admission.read_between`. Each reason, word for word.
+#: The automatic epic start's named reads (DRE-9942), kept on Linear by name
+#: on DRE-9975 ahead of the code that makes them: each pending until DRE-9947
+#: lands `epic_initiative.read`, and DRE-9948 lands `admission.read_between`.
+#: Each reason, word for word. DRE-9975 kept a third, `mandate.read`, which
+#: DRE-10263 removed with its read: the mandates are the read door's
+#: `/mandates` now, the console's own record, and no Linear comment.
 AUTO_START_CARD = "DRE-9975"
 AUTO_START_KEPT = {
     "epic_initiative.read": (
@@ -479,10 +481,6 @@ AUTO_START_KEPT = {
         "that project's initiatives are not on the card it holds. It reads the initiative of "
         "many epics in one request per 50 epics, for the automatic epic start's shadow and "
         "its replay (DRE-9942)."),
-    "mandate.read": (
-        "Kept on Linear by name: the console's store holds cards, and the comments on a "
-        "Linear initiative are on no card. It reads the comments of every initiative it is "
-        "asked about in one paged read, for the automatic epic start's mandates (DRE-9942)."),
     "admission.read_between": (
         "Kept on Linear by name: the console does not serve the closed lanes (Done, "
         "Canceled) on the board, nor when a card closed, which DRE-9258 does not add. It "
@@ -784,7 +782,7 @@ def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
 
 def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
     sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
-    # The census's two rows, the sweep's four and the automatic start's three
+    # The census's two rows, the sweep's four and the automatic start's two
     # came after both sorts, each a table of its own.
     tables = (CENSUS_KEPT, SWEEP_KEPT, AUTO_START_KEPT)
     for table in tables:
@@ -804,9 +802,10 @@ def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_
     # rows DRE-9730 removed with their functions; each reader card of DRE-9299
     # removes the moving rows it moves, and no other row. The census's two
     # kept rows (DRE-9688), the sweep's four (DRE-9915) and the automatic
-    # start's three (DRE-9975) are counted on top, each a table of its own.
+    # start's two (DRE-9975, less the `mandate.read` DRE-10263 removed) are
+    # counted on top, each a table of its own.
     assert len(SWEEP_KEPT) == 4
-    assert len(AUTO_START_KEPT) == 3
+    assert len(AUTO_START_KEPT) == 2
     after_the_sorts = len(CENSUS_KEPT) + len(SWEEP_KEPT) + len(AUTO_START_KEPT)
     assert len(set(rows) | set(DOOR_MOVING)) == 112 + after_the_sorts
     assert not set(rows) & set(MOVING)
@@ -820,7 +819,7 @@ def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_
     assert {c for c in kept if rows[c]["card"] == AUTO_START_CARD} == set(AUTO_START_KEPT)
     # The 54 kept at `76c935e` less DRE-9730's two, which the last sort leaves
     # as they were, the moving rows a reader card kept by name, the census's
-    # two, the sweep's four and the automatic start's three.
+    # two, the sweep's four and the automatic start's two.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
                                      *READER_KEPT, *CENSUS_KEPT, *SWEEP_KEPT,
                                      *AUTO_START_KEPT}
@@ -940,11 +939,10 @@ def test_the_planning_censuss_two_reads_are_kept_by_name_word_for_word(rows):
     assert set(CENSUS_KEPT) <= set(callers)
 
 
-def test_the_automatic_starts_three_named_reads_are_kept_by_name_word_for_word(rows):
-    # DRE-9975 lands the rows alone; DRE-9947 and DRE-9948 then land the three
+def test_the_automatic_starts_two_named_reads_are_kept_by_name_word_for_word(rows):
+    # DRE-9975 lands the rows alone; DRE-9947 and DRE-9948 then land the
     # functions they name and touch no row, so each reads pending until then.
-    assert set(AUTO_START_KEPT) == {"epic_initiative.read", "mandate.read",
-                                    "admission.read_between"}
+    assert set(AUTO_START_KEPT) == {"epic_initiative.read", "admission.read_between"}
     for caller, reason in AUTO_START_KEPT.items():
         assert rows[caller] == {"caller": caller, "class": "kept", "card": AUTO_START_CARD,
                                 "reason": reason}, caller
@@ -954,6 +952,15 @@ def test_the_automatic_starts_three_named_reads_are_kept_by_name_word_for_word(r
     callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
     assert callers == sorted(callers)
     assert set(AUTO_START_KEPT) <= set(callers)
+
+
+def test_the_mandates_are_no_linear_read_any_more(rows):
+    """DRE-10263: `mandate.read` reads the console's record through the read
+    door's `/mandates`, so the ledger holds no row for it and the scan finds
+    no Linear site of that name — the sweep's `linear-read:` lines never
+    name `site=mandate.read` again."""
+    assert "mandate.read" not in rows
+    assert "mandate.read" not in clr.scan(ROOT)
 
 
 def test_the_three_door_served_test_files_assert_no_waiting_reason():

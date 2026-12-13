@@ -36,7 +36,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_reconcile_auto_start_shadow as shadow  # noqa: E402
 from test_reconcile_auto_start_shadow import (  # noqa: E402
     BEFORE,
-    CEO,
     DELTA,
     OWNER,
     WRITES,
@@ -44,15 +43,15 @@ from test_reconcile_auto_start_shadow import (  # noqa: E402
     Linear,
     _admission_line,
     _labels,
-    _mandate_comment,
+    _mandate_record,
     _world,  # noqa: F401 — the autouse fixture: the owner's slug, clean ledgers
 )
 
 import admission  # noqa: E402
 import auto_start  # noqa: E402
 import auto_start_switch  # noqa: E402
+import bureau_read  # noqa: E402
 import epic_cap  # noqa: E402
-import green_light_reply  # noqa: E402
 import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
 import reconcile  # noqa: E402
@@ -128,8 +127,7 @@ class LiveLinear(Linear):
             enter = stack.enter_context
             enter(mock.patch.object(linear_ops, "gql", self.gql))
             enter(mock.patch.object(linear_ops, "requests_made", self.requests_made))
-            enter(mock.patch.object(green_light_reply, "ceo_user_ids",
-                                    lambda *a, **k: frozenset({CEO})))
+            enter(mock.patch.object(bureau_read, "mandates", self.door_mandates))
             enter(mock.patch.object(auto_start_switch, "live", lambda path=None: live))
             mine = {"get_issue": self.get_issue, "cmd_advance": self.cmd_advance,
                     "cmd_comment": self.cmd_comment}
@@ -271,7 +269,7 @@ def test_condition_5_on_its_own_queues_and_moves_nothing(capsys):
 
 def test_condition_3_slot_half_on_its_own_queues_and_moves_nothing(capsys):
     linear = LiveLinear([Epic("DRE-105")], moving={"DRE-201": DELTA, "DRE-202": DELTA},
-                        mandates=[_mandate_comment(DELTA, epics=2)])
+                        mandates=[_mandate_record(DELTA, epics=2)])
     lines = _tagged(_live(linear, capsys))
     (line,) = _epic_lines(lines)
     assert line.startswith("auto-start: DRE-105 waits (queued) — condition 3 fits-mandate: "
@@ -400,7 +398,7 @@ def test_the_line_then_the_automatic_start_ends_at_fifteen_never_sixteen(capsys)
     linear = LiveLinear([Epic("DRE-100", queued=True), Epic("DRE-105"),
                          Epic("DRE-106"), Epic("DRE-107")],
                         moving=_moving(CAP - 2),
-                        mandates=[_mandate_comment(DELTA, epics=5)])
+                        mandates=[_mandate_record(DELTA, epics=5)])
     capsys.readouterr()
     # `tests/conftest.py` answers the line empty for every suite; this one
     # reads it through the fake, as the sweep would.
@@ -444,9 +442,11 @@ def test_the_last_line_is_the_requests_the_phase_made(capsys):
                         moving={"DRE-201": DELTA})
     lines = _tagged(_live(linear, capsys))
     made = linear.requests - BEFORE
-    # the shadow's ten reads, then the fresh re-read, the move, the
+    # the shadow's nine Linear reads (its mandates read is the door's, no
+    # Linear request: DRE-10263), then the fresh re-read, the move, the
     # confirming read and the receipt for DRE-105
-    assert made == len(linear.asked) + 4 == 14
+    assert "mandates" in linear.asked
+    assert made == len([a for a in linear.asked if a != "mandates"]) + 4 == 13
     assert lines[-1] == f"auto-start: live read made {made} Linear request(s)"
 
 

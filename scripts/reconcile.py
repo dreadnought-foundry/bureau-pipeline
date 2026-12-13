@@ -11653,7 +11653,6 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
     Linear initiative and mandate, with no level. The fleet's in-motion read
     carries no epic labels, so a Bugs and defects initiative counts only the
     starts of this pass as its own epics in motion."""
-    import green_light_reply  # noqa: PLC0415 — the CEO's declared Linear ids
     import bug_initiative  # noqa: PLC0415 — the standing Bugs and defects initiative (DRE-10068)
 
     ids = [c["identifier"] for c in green]
@@ -11680,18 +11679,19 @@ def _shadow_decisions(green: list[dict], count, admission_cap: int, *,
     initiatives = _shadow_read("initiatives", epic_initiative.read, ids + moving)
     found = {a.id: a for a in initiatives.values()
              if isinstance(a, epic_initiative.Initiative)}
-    # EVERY initiative's comments, not only the ones these epics reach:
+    # EVERY initiative's mandate, not only the ones these epics reach:
     # `epic_cap.split` is defined over every live mandate, and a dated one
     # with no epic in motion still holds its slots, which a standing
-    # initiative may not borrow (`epic_cap.room_for`). Still one paged read;
-    # each comment names its initiative, so no other read is needed.
+    # initiative may not borrow (`epic_cap.room_for`). One read of the
+    # console's record through the read door (DRE-10263); each record names
+    # its initiative, so no other read is needed, and the console's owner
+    # rule is the signature, so no CEO ids are read.
     on_record = _shadow_read("mandates", mandate.read)
-    ceo = _shadow_read("CEO ids", green_light_reply.ceo_user_ids)
     today = mandate.pt_day(datetime.now(UTC))
-    names = {iid: ((comments[0].get("initiative") or {}).get("name") or "")
-             for iid, comments in on_record.items() if comments}
+    names = {iid: ((records[0].get("initiative") or {}).get("name") or "")
+             for iid, records in on_record.items() if records}
     names.update({iid: init.name for iid, init in found.items()})
-    lives = {iid: mandate.live(name, on_record.get(iid) or [], ceo_ids=ceo, on=today)
+    lives = {iid: mandate.live(name, on_record.get(iid) or [], on=today)
              for iid, name in names.items() if name}
     mandates = {names[iid]: m for iid, m in lives.items()
                 if isinstance(m, mandate.Mandate) and iid not in found}

@@ -19,7 +19,6 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_mandate_intake.py -v
 from __future__ import annotations
 
 import copy
-import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +32,6 @@ import decided_for_you  # noqa: E402
 import delegated_acts  # noqa: E402
 import door_reads  # noqa: E402
 import epic_initiative  # noqa: E402
-import green_light_reply  # noqa: E402
 import groom_memory  # noqa: E402
 import groom_sandbox  # noqa: E402
 import groomer  # noqa: E402
@@ -47,7 +45,6 @@ OLDER_CARD = "DRE-7000"      # a standing card the proposals were posted on befo
 POST_ON = "DRE-9959"
 PID = "a1b2c3d4"
 OTHER_PID = "b2c3d4e5"
-CEO = "ceo-id-for-this-test"
 CYCLE = 42
 CYCLE_ID = "cycle-uuid-42"
 NOW = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
@@ -172,13 +169,14 @@ class FakeLops:
         return [w for w in self.writes if w[0] in ("comment", "state", "cycle")]
 
 
-def _mandate_comment(name: str, *, status: str = "signed", repos=(REPO,),
-                     author: str = CEO, created: str = "2026-11-01T16:00:00Z",
-                     cid: str = "m1") -> dict:
-    obj = {"initiative": name, "status": status, "epics": 2, "cards_per_epic": 12,
-           "repos": list(repos), "ends": "standing", "kept_acts": []}
-    return {"id": cid, "createdAt": created,
-            "body": f"```mandate\n{json.dumps(obj)}\n```", "user": {"id": author}}
+def _mandate_record(name: str, *, status: str = "signed", repos=(REPO,),
+                    by: str = "the CEO", created: str = "2026-11-01T16:00:00Z",
+                    rid: str = "m1", iid: str = "i1") -> dict:
+    """One console record as `mandate.read` groups it (DRE-10263): no `body`
+    and no `user` — the console's owner rule is the signature."""
+    return {"id": rid, "createdAt": created, "initiative": {"id": iid, "name": name},
+            "status": status, "epics": 2, "cards_per_epic": 12, "repos": list(repos),
+            "ends": "standing", "kept_acts": [], "by": by, "carried_from": None}
 
 
 def _initiative(iid: str, name: str) -> epic_initiative.Initiative:
@@ -192,7 +190,7 @@ FORGE = _initiative("i2", "Forge")
 @pytest.fixture
 def mandates(monkeypatch):
     """Install the initiatives each card sits under and each initiative's
-    mandate comments; the CEO's id is `CEO`."""
+    console mandate records."""
     def install(initiatives: dict, comments: dict | None = None):
         def read_initiatives(identifiers):
             return {i: initiatives.get(i, epic_initiative.NoInitiative("in no project"))
@@ -203,12 +201,10 @@ def mandates(monkeypatch):
 
         monkeypatch.setattr(epic_initiative, "read", read_initiatives)
         monkeypatch.setattr(mandate, "read", read_mandates)
-        monkeypatch.setattr(green_light_reply, "ceo_user_ids",
-                            lambda *a, **k: frozenset({CEO}))
     return install
 
 
-SIGNED = {"i1": [_mandate_comment("Loops")]}
+SIGNED = {"i1": [_mandate_record("Loops")]}
 
 
 def env(*, live: str | None = "true", card: str | None = CARD, hold: str = "") -> dict:
@@ -488,8 +484,8 @@ def test_a_card_with_no_intake_proposal_acts_on_nothing(capsys):
 
 def test_rows_with_no_initiative_no_live_mandate_or_a_repo_outside_it_stay(mandates, capsys):
     mandates({"DRE-102": LOOPS, "DRE-103": FORGE, "DRE-104": LOOPS},
-             {"i1": [_mandate_comment("Loops", repos=("agent-bureau",))],
-              "i2": [_mandate_comment("Forge", status="draft", cid="m2")]})
+             {"i1": [_mandate_record("Loops", repos=("agent-bureau",))],
+              "i2": [_mandate_record("Forge", status="draft", rid="m2", iid="i2")]})
     rows = [("DRE-101", REPO), ("DRE-102", REPO), ("DRE-103", REPO)]
     lops = FakeLops({CARD: [proposal(rows)]}, {i: issue(i) for i, _ in rows})
     out = sweep(lops, capsys)
@@ -502,10 +498,17 @@ def test_rows_with_no_initiative_no_live_mandate_or_a_repo_outside_it_stay(manda
     assert lops.card_writes() == []
 
 
-def test_a_mandate_not_signed_by_the_ceo_moves_nothing(mandates, capsys):
-    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_comment("Loops", author="someone-else")]})
-    out = sweep(one_row(), capsys)
-    assert out[1] == "mandate-intake: DRE-101 stays — no live mandate: not posted by the CEO"
+def test_the_consoles_signature_is_the_owner_rule_and_no_author_is_checked(
+        mandates, capsys):
+    """DRE-10263 retires the author check (`mandate.NOT_CEO`): a signed
+    console record counts whoever the console names as pressing it, because
+    the console only lets its owner sign."""
+    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_record("Loops", by="someone-else")]})
+    lops = one_row()
+    out = sweep(lops, capsys)
+    assert out[0] == (f"mandate-intake: live — proposal {PID}: 1 rows under a mandate, "
+                      f"1 moved, 0 stay")
+    assert mandate.NOT_CEO not in "\n".join(out)
 
 
 # --------------------------------------------------------------------------- #
@@ -587,7 +590,7 @@ def test_with_the_intake_hold_set_nothing_moves_and_the_notice_prints(mandates, 
 
 def test_a_decider_repo_hold_after_the_proposal_keeps_the_row(mandates, capsys):
     mandates({"DRE-101": LOOPS, "DRE-102": LOOPS},
-             {"i1": [_mandate_comment("Loops", repos=(REPO, "atlas"))]})
+             {"i1": [_mandate_record("Loops", repos=(REPO, "atlas"))]})
     rows = [("DRE-101", "atlas"), ("DRE-102", REPO)]
     lops = FakeLops({CARD: [
         proposal(rows),
@@ -600,7 +603,7 @@ def test_a_decider_repo_hold_after_the_proposal_keeps_the_row(mandates, capsys):
 
 
 def test_a_later_release_lets_the_row_move(mandates, capsys):
-    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_comment("Loops", repos=("atlas",))]})
+    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_record("Loops", repos=("atlas",))]})
     lops = one_row(repo="atlas", extra=[
         decider(repo_switch(groomer.REPO_HOLD_TAG, "atlas"), "2026-11-21T00:00:00Z"),
         decider(repo_switch(groomer.REPO_RELEASE_TAG, "atlas"), "2026-11-22T00:00:00Z"),
@@ -610,7 +613,7 @@ def test_a_later_release_lets_the_row_move(mandates, capsys):
 
 
 def test_a_repo_hold_the_pipeline_wrote_keeps_nothing_back(mandates, capsys):
-    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_comment("Loops", repos=("atlas",))]})
+    mandates({"DRE-101": LOOPS}, {"i1": [_mandate_record("Loops", repos=("atlas",))]})
     lops = one_row(repo="atlas", extra=[
         fleet(repo_switch(groomer.REPO_HOLD_TAG, "atlas"), "2026-11-21T00:00:00Z")])
     out = sweep(lops, capsys)
@@ -801,7 +804,7 @@ def test_replay_without_post_posts_nothing(mandates, standing, monkeypatch, caps
 def test_replay_names_a_repo_held_before_its_batch_drained(mandates, standing, monkeypatch,
                                                            capsys):
     mandates({"DRE-101": LOOPS, "DRE-102": LOOPS},
-             {"i1": [_mandate_comment("Loops", repos=(REPO, "atlas", "portico"))]})
+             {"i1": [_mandate_record("Loops", repos=(REPO, "atlas", "portico"))]})
     monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
     lops = FakeLops({CARD: [
         proposal([("DRE-101", "atlas"), ("DRE-102", "portico")]),
@@ -860,6 +863,65 @@ def test_replay_skips_another_lanes_proposal_and_one_outside_the_window(
     (body,) = posted(lops)
     assert "read 1 proposals and 1 rows" in body.splitlines()[0]
     assert "DRE-301" not in body and "DRE-401" not in body
+
+
+def test_replay_says_unknown_when_the_consoles_record_is_newer_than_the_proposal(
+        mandates, standing, monkeypatch, capsys):
+    """The console keeps one record per initiative, its newest press
+    (DRE-10263). A re-sign after the proposal was posted hides what was
+    signed then, so the row says the mandate then is unknown — never "no
+    mandate", never a guess at what would have happened."""
+    mandates({"DRE-101": LOOPS},
+             {"i1": [_mandate_record("Loops", created="2026-12-12T20:00:00Z")]})
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [proposal([("DRE-101", REPO)])]}, {})
+    code, out = replay(lops, capsys)
+    assert code == 0
+    (body,) = posted(lops)
+    row = next(line for line in body.splitlines() if "| DRE-101 |" in line)
+    assert ("| unknown then — the console keeps only its newest record, "
+            "from 2026-12-12 12:00 PT |") in row
+    assert "| unknown — the mandate in force then is not kept |" in row
+    assert "would have left" not in row and "stays" not in row
+    assert "| Loops | 0 | 0 | 0 |" in body
+    assert ("Rows whose mandate then is unknown — the console keeps only each "
+            "initiative's newest mandate record, and it is newer than their "
+            "proposal; not counted above: Loops 1.") in body.splitlines()
+    assert "replay DRE-101 on proposal" in out and "unknown — the mandate" in out
+
+
+def test_replay_reads_a_record_older_than_the_proposal_as_signed_then(
+        mandates, standing, monkeypatch, capsys):
+    mandates({"DRE-101": LOOPS},
+             {"i1": [_mandate_record("Loops", created="2026-11-15T20:00:00Z")]})
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [proposal([("DRE-101", REPO)])]}, {})
+    replay(lops, capsys)
+    (body,) = posted(lops)
+    row = next(line for line in body.splitlines() if "| DRE-101 |" in line)
+    assert "signed 2026-11-15" in row and "would have left" in row
+    assert "| Loops | 1 | 1 | 0 |" in body
+    assert "mandate then is unknown" not in body
+
+
+def test_replay_does_not_read_the_ceo_ids_config(mandates, standing, monkeypatch, capsys):
+    """The author check is retired (DRE-10263), so a malformed
+    `config/green-light-reply.json` cannot fail the replay."""
+    import green_light_reply
+
+    def broken(*_a, **_k):
+        raise ValueError("config/green-light-reply.json is malformed")
+
+    monkeypatch.setattr(green_light_reply, "ceo_user_ids", broken)
+    mandates({"DRE-101": LOOPS}, SIGNED)
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [proposal([("DRE-101", REPO)])]}, {})
+    code, _out = replay(lops, capsys)
+    assert code == 0
+    (body,) = posted(lops)
+    assert "| DRE-101 |" in body
+    assert "green_light_reply" not in (ROOT / "scripts" / "mandate_intake.py").read_text(
+        encoding="utf-8")
 
 
 def test_replay_uses_a_committed_draft_and_names_it_a_draft(mandates, standing, monkeypatch,
