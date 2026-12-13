@@ -265,6 +265,33 @@ def test_with_none_live_the_newest_records_reason_is_given():
     assert _live([draft, revoked]) == mandate.NoMandate("revoked by the CEO on 2026-12-05")
 
 
+def test_a_newer_revoke_is_not_overridden_by_an_older_in_date_signed_record():
+    """A revoke is the CEO's stop: whether the console keeps one record per
+    initiative or a history, an older signed record never outlives it."""
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-08T20:00:00.000Z")
+    revoked = _record(rid="r", status="revoked", by="the CEO",
+                      at="2026-12-12T20:00:00.000Z")
+    for order in ([revoked, signed], [signed, revoked]):
+        assert _live(order) == mandate.NoMandate("revoked by the CEO on 2026-12-12")
+
+
+def test_a_signed_record_newer_than_a_revoke_reads_live():
+    """A re-sign after a revoke is the newest word, so it stands."""
+    revoked = _record(rid="r", status="revoked", by="the CEO",
+                      at="2026-12-08T20:00:00.000Z")
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-12T20:00:00.000Z")
+    got = _live([revoked, signed])
+    assert isinstance(got, mandate.Mandate) and got.comment_id == "s"
+
+
+def test_a_revoke_naming_another_initiative_does_not_stop_the_walk():
+    other = _record(rid="o", status="revoked", name="Some other initiative",
+                    at="2026-12-12T20:00:00.000Z")
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-08T20:00:00.000Z")
+    got = _live([other, signed])
+    assert isinstance(got, mandate.Mandate) and got.comment_id == "s"
+
+
 # --------------------------------------------------------------------------- #
 # read — one door read, grouped by initiative, and nothing sent to Linear       #
 # --------------------------------------------------------------------------- #

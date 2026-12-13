@@ -21,10 +21,10 @@ What this file proves, one section per acceptance criterion:
   4. `question_of` picks the three-line question, never the check's receipt
      posted after it, and `verdict_for` reads the receipt; neither ever
      returns a person's comment.
-  5. `mandates_for` still hands `mandate.live` the CEO's ids from
-     `green_light_reply.ceo_user_ids()`, and they change no answer: a signed,
-     in-date console record reads live whatever they are (DRE-10263). The
-     module holds no Linear user id of its own.
+  5. `mandates_for` reads no CEO ids at all — the console's owner rule is the
+     signature (DRE-10263), so `green_light_reply.ceo_user_ids()` is never
+     called, and a malformed `config/green-light-reply.json` cannot fail it.
+     The module holds no Linear user id of its own.
   6. A Bug card under no initiative reads a `NoMandate`, and the module reads
      no bug-mandate config.
   7. `declined` reads the CEO's decline of one proposal the way the drain does.
@@ -76,10 +76,6 @@ CONTRACT_CONFIG = {
     "reversible_check": {"per_run": 5},
 }
 
-# Placeholder ids — any string stands for a Linear user id here; none is a
-# real person's, and none is UUID-shaped.
-CEO = "ceo-id-for-this-test"
-SOMEONE_ELSE = "someone-else-id"
 ON = date(2026, 12, 10)
 
 
@@ -133,12 +129,14 @@ class Linear:
 
 @pytest.fixture
 def linear(monkeypatch):
-    def install(initiatives: dict, comments: dict, ceo=(CEO,)) -> Linear:
+    def install(initiatives: dict, comments: dict) -> Linear:
         stub = Linear(initiatives, comments)
         monkeypatch.setattr(epic_initiative, "read", stub.epic_initiative_read)
         monkeypatch.setattr(mandate, "read", stub.mandate_read)
-        monkeypatch.setattr(green_light_reply, "ceo_user_ids",
-                            lambda *a, **k: frozenset(ceo))
+
+        def no_ceo_ids(*_a, **_k):
+            raise AssertionError("mandates_for read green_light_reply.ceo_user_ids()")
+        monkeypatch.setattr(green_light_reply, "ceo_user_ids", no_ceo_ids)
         return stub
     return install
 
@@ -219,7 +217,7 @@ class TestMandatesFor:
 
 
 # --------------------------------------------------------------------------- #
-# 5. the CEO's ids come from green_light_reply, and from nowhere else          #
+# 5. no CEO ids are read: the console's owner rule is the signature          #
 # --------------------------------------------------------------------------- #
 
 
@@ -229,20 +227,18 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za
 
 
 class TestTheCeosIds:
-    @pytest.mark.parametrize("ceo", [("the-one-id",), (SOMEONE_ELSE,), (CEO, SOMEONE_ELSE), ()])
-    def test_a_signed_in_date_record_reads_live_whatever_ids_are_patched(self, linear, ceo):
+    def test_a_signed_in_date_record_reads_live_with_no_ceo_ids_read(self, linear):
         """The console's owner rule is the signature now (DRE-10263): the
-        ids `mandates_for` still hands `mandate.live` change no answer."""
+        `linear` fixture fails the test if `ceo_user_ids()` is called."""
         linear({"DRE-1": _initiative("i1", "Loops")},
-               {"i1": [_mandate_record("Loops", ends="2026-12-31")]}, ceo=ceo)
+               {"i1": [_mandate_record("Loops", ends="2026-12-31")]})
         out = delegated_acts.mandates_for([_card("DRE-1", "bureau-pipeline")], on=ON)
         assert isinstance(out["DRE-1"], mandate.Mandate)
         assert out["DRE-1"].comment_id == "c1" and out["DRE-1"].by == "the CEO"
 
-    @pytest.mark.parametrize("ceo", [("the-one-id",), (SOMEONE_ELSE,), ()])
-    def test_a_draft_record_reads_draft_not_signed_whatever_ids_are_patched(self, linear, ceo):
+    def test_a_draft_record_reads_draft_not_signed_with_no_ceo_ids_read(self, linear):
         linear({"DRE-1": _initiative("i1", "Loops")},
-               {"i1": [_mandate_record("Loops", status="draft")]}, ceo=ceo)
+               {"i1": [_mandate_record("Loops", status="draft")]})
         out = delegated_acts.mandates_for([_card("DRE-1", "bureau-pipeline")], on=ON)
         assert out["DRE-1"] == mandate.NoMandate("draft, not signed")
 
