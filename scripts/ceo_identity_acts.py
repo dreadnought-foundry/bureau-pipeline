@@ -41,7 +41,8 @@ mean writing it here.
 * `console-mandate` — a `/mandates` record whose `at` is inside the day,
   whatever its status, named by its initiative.
 * `console-order` — the planner line's order, when its `set_at` is inside the
-  day, named `the planner line's order`.
+  day, named `the planner line's order`. No order set (an empty `order`) is no
+  act; an order naming cards with no `set_at` cannot be placed and is `Unread`.
 
 A comment that is both a declared id's and a verified console receipt counts
 once, as the console act.
@@ -136,7 +137,9 @@ KINDS = ("linear-comment", "linear-created", "linear-change", "console-answer",
          "console-groom", "console-press", "console-mandate", "console-order")
 
 #: The first line of a console press that leaves an unsigned comment, such as
-#: `Approved by [the CEO] (…) via the console`.
+#: `Approved by [the CEO] (…) via the console`. Wider than the Approve on
+#: purpose: any `<Verb> by … via the console` line counts, so a press of that
+#: shape is counted rather than missed — the safe direction for this count.
 CONSOLE_PRESS_LINE = re.compile(r"^[A-Z][a-z]+ by .+ via the console\.?$")
 
 #: The card holding a known console Approve, checked before any press counts.
@@ -487,6 +490,11 @@ def _mandate_acts(records_by_initiative, start, end) -> list[dict]:
 def _order_acts(order, start, end) -> list[dict]:
     set_at = getattr(order, "set_at", None)
     if set_at is None:
+        # No order set is nothing pressed; an order naming cards with no set
+        # time is a press nobody can place in a day — never a zero.
+        if getattr(order, "order", None):
+            raise Unread("the planner line's order carries no set time, so it cannot be "
+                         "placed in a day")
         return []
     moment = _moment(set_at)
     if moment is None:
@@ -521,7 +529,11 @@ def day(on: date) -> dict:
     """The acts the CEO's identities made in the Pacific day `on`, or `Unread`."""
     on = date(on.year, on.month, on.day)
     start, end = _bounds(on)
-    ceo_ids = green_light_reply.ceo_user_ids()
+    try:
+        ceo_ids = green_light_reply.ceo_user_ids()
+    except Exception as exc:  # noqa: BLE001
+        raise Unread(f"the CEO's declared Linear ids could not be read from "
+                     f"config/{green_light_reply.CONFIG.name}: {type(exc).__name__}") from exc
     try:
         viewer = linear_ops.viewer_id()
     except Exception as exc:  # noqa: BLE001
