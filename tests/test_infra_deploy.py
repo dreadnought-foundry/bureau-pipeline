@@ -1311,17 +1311,93 @@ class TestTheTagOnOrigin:
                 != _git(caller.root, "rev-parse", "refs/tags/console-v1.1.0"))
         self._refused(caller, desk, records, questions, card, lines)
 
-    def test_an_origin_that_cannot_be_read_refuses_naming_the_error(self, caller, tmp_path):
+    def test_an_origin_that_cannot_be_read_is_not_known_never_not_pushed(self, caller, tmp_path):
+        """Unreadable is not absent: its own code, and the read is asked
+        `ORIGIN_READS` times, paused between, before it says so."""
         _git(caller.root, "tag", "-a", "console-v1.1.0", "-m", "release", caller.c2)
         _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+        paused: list = []
         decision = infra_deploy.verify_tag(
             release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
-            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG)
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG, sleep=paused.append)
         assert decision.act == release_train.REFUSE
-        assert decision.code == "tag-not-pushed"
-        assert decision.reason.startswith("console-v1.1.0 is not on origin — the tag IS the "
-                                          "deployment record, and the train reads it there")
+        assert decision.code == infra_deploy.TAG_ORIGIN_UNREAD == "tag-origin-unread"
+        assert decision.reason.startswith("whether console-v1.1.0 is on origin is not known")
+        assert "is not on origin" not in decision.reason
         assert "no-such-origin" in decision.reason
+        assert f"in {infra_deploy.ORIGIN_READS} tries" in decision.reason
+        assert len(paused) == infra_deploy.ORIGIN_READS - 1
+        assert infra_deploy.ORIGIN_READS > 1
+
+    def test_a_read_that_fails_once_and_then_answers_releases(self, caller, tmp_path):
+        """A brief hiccup reading origin is asked again, not refused."""
+        bare = _bare_origin(caller, tmp_path)
+        _git(caller.root, "tag", "-a", "console-v1.1.0", "-m", "release", caller.c2)
+        _git(caller.root, "push", "-q", "origin", "refs/tags/console-v1.1.0")
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+
+        def mend(_seconds):
+            _git(caller.root, "remote", "set-url", "origin", str(bare))
+
+        decision = infra_deploy.verify_tag(
+            release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG, sleep=mend)
+        assert decision.act == release_train.RELEASE, decision
+        assert decision.tag == "console-v1.1.0"
+
+    def test_an_unreadable_origin_and_a_missing_tag_render_differently(
+            self, caller, desk, records, questions, runs, monkeypatch, tmp_path):
+        """The comment for an origin that could not be read says the tag's
+        whereabouts are not known and names the operator now; the one for a
+        tag origin lacks says it is not there and that nobody acts yet."""
+        monkeypatch.setattr(infra_deploy, "ORIGIN_READ_PAUSES", (0.0, 0.0))
+        _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        missing_card = desk.deferral()
+        assert deploy(caller, lines=[]) != 0
+        missing = desk.on(missing_card)[0]
+
+        _git(caller.root, "tag", "-d", "console-v1.1.0")
+        lines: list = []
+        passed = gate(caller, caller.c2, lines=lines)
+        assert passed.ok, lines
+        # origin goes unreadable after the gate read it, as an expiring
+        # credential does late in the job.
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+        assert infra_deploy.deploy(repo=REPO, surface=SURFACE, sha=caller.c2,
+                                   base=passed.base, repo_root=caller.root,
+                                   data=caller.data, out=lines.append) != 0
+        unread = [body for body in desk.on(missing_card)
+                  if body.startswith("❌ infra-deploy-failed:")][-1]
+        assert unread != missing
+
+        assert _field(missing, "Production") == infra_deploy._APPLIED_UNTAGGED
+        assert "is not on origin" in _field(missing, "What failed")
+        assert _field(missing, "Who acts next").startswith("nobody yet")
+
+        assert _field(unread, "Production") == infra_deploy._TAG_NOT_KNOWN
+        assert "not known" in _field(unread, "Production")
+        assert "whether console-v1.1.0 is on origin is not known" in _field(
+            unread, "What failed")
+        assert "is not on origin" not in _field(unread, "What failed")
+        who = _field(unread, "Who acts next")
+        assert who.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who
+        assert decisions(lines)[-1].startswith(f"infra-deploy: [{SURFACE}] failed at tag")
+        assert records.calls == []
+        assert questions.closed == []
+
+    def test_the_premortem_answers_q3_and_q5_for_the_read_on_origin(self):
+        doc = " ".join((infra_deploy.__doc__ or "").split())
+        premortem = doc[doc.index("VENDOR PREMORTEM"):doc.index("CLI:")]
+        q3 = premortem[premortem.index("Q3:"):premortem.index("Q4:")]
+        q5 = premortem[premortem.index("Q5:"):]
+        assert "`git ls-remote`" in q3
+        assert "`ORIGIN_READS`" in q3
+        assert "`tag-origin-unread`" in q3
+        assert "nothing to apply" in q5
+        assert "No run recovers that release's record by itself" in q5
+        assert "`whats_new_release.py publish`" in q5
 
     def test_the_three_older_refusals_come_first(self, caller, tmp_path):
         """A lightweight tag is still `tag-not-annotated`, not `tag-not-pushed`."""
