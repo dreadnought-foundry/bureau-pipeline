@@ -67,7 +67,7 @@ class MappingTest(unittest.TestCase):
         # (DRE-5510) goes, last, to every role that writes or judges a pull
         # request body — the four build roles, the critic, and the fix agent
         # that adds a missing line when the critic sends a pull request back.
-        # sign-in.md (DRE-10359) goes to the eight roles that plan, build, fix
+        # sign-in.md (DRE-10359) goes to the nine roles that plan, build, fix
         # or judge sign-in — just before whats-new.md where a role carries
         # it, and last where it does not.
         expected = {
@@ -77,7 +77,7 @@ class MappingTest(unittest.TestCase):
             "database-architect": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
             "planner": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md"],
             "critic": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "whats-new.md"],
-            "verifier": ["comms.md", "untrusted-content.md", "design.md", "design-parity.md"],
+            "verifier": ["comms.md", "untrusted-content.md", "design.md", "design-parity.md", "sign-in.md"],
             # The two plan critics (DRE-2721). Different questions, so
             # different context: the pre stage judges the SHAPE of a plan that
             # is still moving and is deliberately NOT given the engineering
@@ -600,11 +600,13 @@ class WhatsNewReadmeTest(unittest.TestCase):
         self.assertNotIn("not injected", rows[0])
 
 
-# The eight roles that plan, build, fix or judge sign-in (DRE-10359), and
-# the four that do not.
+# The nine roles that plan, build, fix, judge or verify sign-in
+# (DRE-10359), and the three that do not. The verifier drives sign-in live,
+# and the departures it must not fail a correct pull request over are
+# recorded only in the standard, so it carries it too.
 SIGN_IN_ROLES = ("planner", "plan-critic-pre", "plan-critic-post", "engineer",
-                 "frontend", "devops", "critic", "fix")
-NO_SIGN_IN_ROLES = ("verifier", "medic", "proof", "database-architect")
+                 "frontend", "devops", "critic", "fix", "verifier")
+NO_SIGN_IN_ROLES = ("medic", "proof", "database-architect")
 SIGN_IN_FENCE = "===== BEGIN standards/sign-in.md ====="
 
 
@@ -654,6 +656,16 @@ class SignInStandardTest(unittest.TestCase):
                 self.assertIn("Sign-in standard", run.stdout, role)
             else:
                 self.assertNotIn(SIGN_IN_FENCE, run.stdout, role)
+
+    def test_the_standards_index_row_names_every_sign_in_role(self):
+        rows = [line for line in _read_repo("standards", "README.md").splitlines()
+                if line.startswith("| `sign-in.md` |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Injected into the nine roles", rows[0])
+        for role in SIGN_IN_ROLES:
+            self.assertIn(role, rows[0], role)
+        for role in NO_SIGN_IN_ROLES:
+            self.assertNotIn(role, rows[0], role)
 
 
 class SignInStandardTextTest(unittest.TestCase):
@@ -755,12 +767,43 @@ class SignInStandardTextTest(unittest.TestCase):
         self.assertIn("https://docs.aws.amazon.com/cognito-user-identity-pools/"
                       "latest/APIReference/API_ForgotPassword.html", self.text)
 
-    def test_it_never_claims_everyone_can_set_a_password(self):
-        lowered = self.flat.lower()
-        for claim in ("anyone can set a password",
-                      "everyone can set a password",
-                      "every person can set a password"):
-            self.assertNotIn(claim, lowered)
+    def test_rule_six_names_who_forgot_password_cannot_serve(self):
+        # The positive claim, not the absence of a phrase nobody writes: the
+        # FORCE_CHANGE_PASSWORD case is named with AWS's words, and each
+        # app's plan must state which case its people are in. The heading
+        # says the answer depends on how the app made them, never that
+        # everyone can reset.
+        self.assertSays('Whether "Forgot password?" can give them one depends '
+                        "on how the app made them, and this standard says only "
+                        "what AWS says.")
+        self.assertSays("A person in `FORCE_CHANGE_PASSWORD`, made with a "
+                        "temporary password, \"can't use the ForgotPassword "
+                        "API call")
+        self.assertSays("So each app's plan reads how it makes its people and "
+                        "states which of these they are.")
+        self.assertSays("cannot set a password through \"Forgot password?\" "
+                        "until it names another way")
+
+    def test_rule_three_names_both_controls_that_send_mail(self):
+        # Rule 2 puts "Forgot password?" on the first screen and it mails a
+        # reset code, so rule 3 cannot call the emailed-code button the only
+        # control that sends one.
+        self.assertNotIn("is the only control that sends one", self.flat)
+        self.assertSays('Only "Email me a code instead" and "Forgot password?" '
+                        "send one, and both are the person asking.")
+
+    def test_rule_five_decides_the_per_person_limit_once(self):
+        # A per-person limit on the emailed-code step is masked as a send;
+        # lockout reads as lockout only on the password step, so the two
+        # bullets never claim the same answer.
+        clause = self.flat.split("answers every email alike", 1)[1]
+        clause = clause.split("Lockout reads as lockout", 1)[0]
+        self.assertIn("a per-person limit", clause)
+        self.assertIn("deliberately indistinguishable from a send", clause)
+        self.assertIn("when the step expires", clause)
+        self.assertSays("Lockout reads as lockout, on the password step.** "
+                        "On the password step, the user pool's lockout and "
+                        "throttling answers read")
 
 
 if __name__ == "__main__":
