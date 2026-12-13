@@ -98,6 +98,15 @@ def _no_planning_move_wait(monkeypatch) -> None:
         monkeypatch.setattr(mid_epic, "_sleep", lambda _seconds: None)
 
 
+def _no_drain_pace_wait(monkeypatch) -> None:
+    """The groom drain waits between paced groups of cards it moves into
+    Planning (DRE-10530). Every suite that drives a drain is about something
+    else, so none of them sleeps for it. `tests/test_groomer_drain_pacing.py`
+    passes its own recording `sleep` to every drain it drives."""
+    groomer = sys.modules.get("groomer")
+    if getattr(groomer, "_sleep", None) is not None:
+        monkeypatch.setattr(groomer, "_sleep", lambda _seconds: None)
+
 def _empty_epic_queue(monkeypatch) -> None:
     """The sweep's two epic-queue phases read Linear directly, not through the
     pass's board snapshot (DRE-5152): `epic_cap.labeled_elsewhere` in every
@@ -348,6 +357,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _own_agent_notes(monkeypatch, tmp_path_factory)
     _no_ask_again_wait(monkeypatch)
     _no_planning_move_wait(monkeypatch)
+    _no_drain_pace_wait(monkeypatch)
     _empty_epic_queue(monkeypatch)
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)

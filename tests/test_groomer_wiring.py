@@ -109,10 +109,13 @@ RECEIPT_STEP = "Judgement receipt — the model that answered"
 #: DRE-4972: the step of the `post` job that posts the verified record.
 POST_STEP = "Post the verified proposal"
 
-#: The drain branch of the Groom step, verbatim as it stood before DRE-4972
-#: split the propose branch into compute, verify and post. The split touches
-#: `propose` only; a drain that changed with it would be a change nobody
-#: reviewed as one.
+#: The drain branch of the Groom step, verbatim as DRE-10530 set it. DRE-4972
+#: split the propose branch into compute, verify and post and left this
+#: branch alone; DRE-10530 runs the drain in the background behind a named
+#: pipe, forwards the runner's INT and TERM to it as SIGTERM, and waits for
+#: it under errexit, so a canceled drain writes its `stopped partway`
+#: refusal. The propose branch is untouched by that card. A drain that
+#: changed again would be a change nobody reviewed as one.
 DRAIN_BRANCH = (
     'if [ "$MODE" = "drain" ]; then\n'
     '  if [ -z "$CARD" ]; then\n'
@@ -123,9 +126,39 @@ DRAIN_BRANCH = (
     '  # the approved proposal comment on the card, so there is nothing\n'
     '  # for --capacity/--batch-cycles/--priority to shape. `--lane` is\n'
     '  # only the fallback for a record whose own lane line is unreadable.\n'
+    '  #\n'
+    '  # A STOPPED DRAIN SAYS SO (DRE-10530). A cancel signals this shell,\n'
+    '  # never the drain under it, so the drain runs in the background and\n'
+    '  # the trap forwards INT and TERM to it as SIGTERM: a background job\n'
+    '  # starts with SIGINT ignored. The drain writes to a named pipe that\n'
+    '  # `tee` reads, so `$!` is the drain\'s own pid. Every wait is guarded\n'
+    '  # against errexit and repeated while a trap cut it short, so the\n'
+    '  # drain\'s refusal is written and the step summary still runs; the\n'
+    '  # step\'s last line exits with the drain\'s own status.\n'
+    '  rm -f drain.out\n'
+    '  mkfifo drain.out\n'
+    '  tee proposal.txt < drain.out &\n'
+    '  TEE=$!\n'
     '  python3 .bureau-pipeline/scripts/groomer.py drain \\\n'
-    '    --card "$CARD" --lane "$LANE" | tee proposal.txt\n'
+    '    --card "$CARD" --lane "$LANE" > drain.out &\n'
+    '  DRAIN=$!\n'
+    '  TRAPPED=0\n'
+    '  trap \'TRAPPED=1; kill -TERM "$DRAIN" 2>/dev/null || true\' INT TERM\n'
+    '  while :; do\n'
+    '    TRAPPED=0\n'
+    '    DRAIN_RC=0\n'
+    '    wait "$DRAIN" || DRAIN_RC=$?\n'
+    '    [ "$TRAPPED" = 1 ] || break\n'
+    '  done\n'
+    '  trap - INT TERM\n'
+    '  wait "$TEE" || true\n'
+    '  rm -f drain.out\n'
 )
+
+#: The Groom step's last line since DRE-10530: the step ends with the drain's
+#: own status, after the step summary is written. A propose never sets
+#: `DRAIN_RC`, so it ends exactly as before.
+LAST_LINE = 'exit "${DRAIN_RC:-0}"'
 
 #: The Judgement receipt's condition, unchanged by its move into `post`.
 RECEIPT_IF = ("inputs.mode != 'drain' && inputs.card != '' "
@@ -1123,8 +1156,16 @@ class ComputeVerifyPostTest(unittest.TestCase):
                           _expression(self.jobs[name].get("if")),
                           f"the {name} job runs on a drain")
 
-    def test_the_drain_branch_of_the_groom_step_is_unchanged(self):
+    def test_the_drain_branch_of_the_groom_step_is_the_one_dre_10530_set(self):
+        # The whole branch, word for word: DRE-10530's signal forwarding and
+        # nothing else. The propose branch is untouched by that card.
         self.assertIn(DRAIN_BRANCH, self.run)
+
+    def test_the_groom_step_ends_with_the_drains_own_status(self):
+        lines = self.run.rstrip("\n").splitlines()
+        self.assertEqual(lines[-1], LAST_LINE)
+        summary = self.run.index('>> "$GITHUB_STEP_SUMMARY"')
+        self.assertGreater(self.run.rindex(LAST_LINE), summary)
 
     def test_the_judgement_receipt_lives_in_post_with_its_condition(self):
         names = {name: [s.get("name") for s in job.get("steps") or []]
