@@ -799,6 +799,9 @@ class TestFailure:
         monkeypatch.setenv("APPLY_FAIL", step)
         deploy(caller)
         for _, body in desk.comments:
+            # The rolled-back line compares a migration with a hand deploy's
+            # (DRE-10461); it sends nobody to make one.
+            body = body.replace(ROLLED_BACK, "")
             assert "deploy.sh" not in body
             assert "by hand" not in body.lower()
             assert "hand deploy" not in body.lower()
@@ -1486,7 +1489,7 @@ class TestTheSurfaceNode:
         assert read["env"]["SURFACE"] == "${{ inputs.surface }}"
         run = read["run"]
         assert "${{" not in run and "inputs.surface" not in run
-        assert 'release_train.py \\\n    --repo "$GITHUB_REPOSITORY" node-dir --surface "$SURFACE"' \
+        assert 'release_train.py \\\n  --repo "$GITHUB_REPOSITORY" node-dir --surface "$SURFACE"' \
             in run
         assert 'consumer_node.py "$NODE_DIR"' in run
         train = _train_step("Read the surface's node")
