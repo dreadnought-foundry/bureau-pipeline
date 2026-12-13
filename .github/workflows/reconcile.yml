@@ -788,6 +788,47 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
+      # DRE-9470: the `Proof overdue` step's alarm, in a step of its own.
+      # Inside that step it would spend the act's share of the one 120 s
+      # budget, and lengthen the very step its look-back measures. It judges
+      # this pass from `proof-overdue.log`: cut when the sweep's or the act's
+      # command left a `proof-step-limit: cut` line (DRE-9101), clean
+      # otherwise. It reads past passes by the step's own name, `Proof
+      # overdue`, a past pass counting cut when that step ran its whole 120 s
+      # budget. 8 cut of the last 12 full passes raise one WARN console
+      # notice, `proof-overdue-cut:<slug>`, and three passes in a row that end
+      # by themselves resolve it. No log (no proof-run stub) reads nothing and
+      # raises nothing. It exits 0 whatever it read, and its look-back and
+      # notice call share one `ALARM_TIMEOUT`, which the job's arithmetic
+      # counts (tests/test_proof_step_limit.py). It writes nothing to GitHub
+      # or Linear: the reads go out as the pool App, the notice with the job's
+      # OIDC token.
+      - name: Proof overdue alarm
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        env:
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          set -o pipefail
+          STATUS=0
+          python3 .bureau-pipeline/scripts/proof_step_limit.py alarm --key-prefix proof-overdue-cut --step "Proof overdue" --budget 120 --log proof-overdue.log 2>&1 | tee proof-overdue-alarm.log || STATUS=$?
+          SUMMARY=$(grep '^proof-step-limit:' proof-overdue-alarm.log || true)
+          {
+            echo "### Proof overdue alarm"
+            echo
+            echo '```'
+            if [ -n "$SUMMARY" ]; then
+              printf '%s\n' "$SUMMARY"
+            else
+              echo "no proof-step-limit: line — the alarm exited before it"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
       # DRE-10155: the CEO answers a delete question (DRE-10165) by typing
       # `deploy` or `hold`, and his words move nothing. This step reads them:
       # `deploy` starts the caller's `infra-deploy.yml` once per answer, and
@@ -831,47 +872,6 @@ jobs:
               echo "no infra-approval: line — the step exited before it"
             fi
             if [ -n "$BUDGET" ]; then printf '%s\n' "$BUDGET"; fi
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$STATUS"
-      # DRE-9470: the `Proof overdue` step's alarm, in a step of its own.
-      # Inside that step it would spend the act's share of the one 120 s
-      # budget, and lengthen the very step its look-back measures. It judges
-      # this pass from `proof-overdue.log`: cut when the sweep's or the act's
-      # command left a `proof-step-limit: cut` line (DRE-9101), clean
-      # otherwise. It reads past passes by the step's own name, `Proof
-      # overdue`, a past pass counting cut when that step ran its whole 120 s
-      # budget. 8 cut of the last 12 full passes raise one WARN console
-      # notice, `proof-overdue-cut:<slug>`, and three passes in a row that end
-      # by themselves resolve it. No log (no proof-run stub) reads nothing and
-      # raises nothing. It exits 0 whatever it read, and its look-back and
-      # notice call share one `ALARM_TIMEOUT`, which the job's arithmetic
-      # counts (tests/test_proof_step_limit.py). It writes nothing to GitHub
-      # or Linear: the reads go out as the pool App, the notice with the job's
-      # OIDC token.
-      - name: Proof overdue alarm
-        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
-        env:
-          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
-          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
-          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          export REPO_SLUG
-          set -o pipefail
-          STATUS=0
-          python3 .bureau-pipeline/scripts/proof_step_limit.py alarm --key-prefix proof-overdue-cut --step "Proof overdue" --budget 120 --log proof-overdue.log 2>&1 | tee proof-overdue-alarm.log || STATUS=$?
-          SUMMARY=$(grep '^proof-step-limit:' proof-overdue-alarm.log || true)
-          {
-            echo "### Proof overdue alarm"
-            echo
-            echo '```'
-            if [ -n "$SUMMARY" ]; then
-              printf '%s\n' "$SUMMARY"
-            else
-              echo "no proof-step-limit: line — the alarm exited before it"
-            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
