@@ -231,7 +231,7 @@ def _repos(card: dict) -> list[str]:
             for n in nodes if str(n.get("name") or "").startswith("repo:")]
 
 
-def _with_repo(card: dict, found):
+def with_repo(card: dict, found):
     """`found`, or the `NoMandate` naming the card's repo a live mandate does
     not hold. A card with no `repo:` label has nothing a mandate can hold."""
     if not isinstance(found, mandate.Mandate):
@@ -274,7 +274,7 @@ def mandates_for(cards, *, on) -> dict:
             out[identifier] = mandate.NoMandate(initiative.reason)
             continue
         found = mandate.live(initiative, groups.get(initiative.id) or [], ceo_ids=ceo, on=on)
-        out[identifier] = _with_repo(card, found)
+        out[identifier] = with_repo(card, found)
     return out
 
 

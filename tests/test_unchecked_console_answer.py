@@ -477,6 +477,8 @@ OTHER_READERS = {
     "test_an_unchecked_console_answer_reads_withheld_and_shows_none_of_its_text",
     "infra_question.py": "tests/test_infra_question.py::"
     "test_an_unchecked_answer_after_his_deploy_withholds_it",
+    "mandate_cancel.py": "tests/test_mandate_cancel.py::"
+    "test_an_unchecked_console_answer_restores_nothing_and_says_why",
     "groom_priority.py": "tests/test_groom_priority.py::"
     "test_an_unchecked_console_confirmation_keeps_the_band_and_names_the_card",
     "parts_provisional.py": "tests/test_parts_provisional.py::"

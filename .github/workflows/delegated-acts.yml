@@ -46,7 +46,7 @@
 # write them.
 #
 # WHAT IT COSTS LINEAR. A stub imports no Linear client and costs nothing.
-# Each act's own card estimates its pass and adds it here.
+# Each act's own card estimates its pass and adds it here:
 #   Self-answer (DRE-10082), each `sweep`: one board read of `Green Light`
 #   (the read door's, else Linear's copy), one read of the non-epic Green
 #   Light cards' whole threads (50 cards a request, a long thread read to its
@@ -58,6 +58,21 @@
 #   window's cards (one paged read), their lane histories (50 ids a
 #   request), the whole threads of the cards that sat in Green Light in the
 #   window, one initiative read and one comment.
+#   Mandate cancel (DRE-10084) — `sweep` reads each standing proposal card's
+#   whole thread once (six today, about one request per hundred comments
+#   each), one fresh read per Cancel row of the newest Intake proposal that
+#   passes the proposal card's checks, one initiative and one mandate read
+#   for those rows, one thread read per row about to be canceled, and one
+#   thread read per card a tally of the last 30 days names. That last read
+#   is uncapped and grows with the cap: at `weekly_cap` 10 one initiative's
+#   tallies can name about 43 cards in 30 days, so about 45 to 50 requests
+#   an hour per live initiative. A live cancel adds a comment, a lane write
+#   and a read back; a restore adds the reopen's own reads, its write and a
+#   comment. `replay --post` reads the same threads again, one card read per
+#   Cancel row in the window and its mandates, and posts at most once per
+#   fingerprint. Roughly 20 to 60 requests an hour with no initiative at
+#   its cap, and up to about 200 with three at it — inside the shared
+#   2,500-an-hour workspace quota (`scripts/check_linear_budget.py`).
 #
 # NO RECEIPT SITE HERE. The repo's `check_act_receipts` check reads comment
 # writes in workflows by their shell forms; this file uses none of them. The
@@ -67,12 +82,17 @@
 # WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
 # if it stays red, diagnosed on a card. Each later step runs after an earlier
 # act's red step (`!cancelled()`), so one act's failure never costs another
-# its pass, and the job still ends red for the medic to read. A stub's retry
-# writes nothing; each act's card says why its own retry is safe. The
-# self-answer's: a card it answered is In Progress, out of the lane it reads,
-# and a card holding its own `🤝 self-answer:` receipt newer than the
-# question is skipped, so a retry never answers a card twice; its replay is
-# posted once per fingerprint.
+# its pass, and the job still ends red for the medic to read. Each act's card
+# says why its own retry is safe. The self-answer's: a card it answered is In
+# Progress, out of the lane it reads, and a card holding its own
+# `🤝 self-answer:` receipt newer than the question is skipped, so a retry
+# never answers a card twice; its replay is posted once per fingerprint.
+# Retrying the `Mandate cancel` step is safe: a card already canceled
+# reads as no longer in Intake, a card a tally names is never canceled again
+# from the same proposal, a card in Intake carrying the act's own receipt
+# (restored since, or a lane write that was refused) is never canceled
+# again, so no second receipt is ever posted on it, a restore refuses a card
+# no longer in Canceled, and the replay posts at most once per fingerprint.
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -93,7 +113,7 @@
 #      token, for the variable's audience, that the console's read door
 #      takes. With `BUREAU_READ` unset the job reads `off`. No model
 #      credential is handed in: no act calls a model.
-#   Q3 re-run — while the acts are stubs a re-run writes nothing. Each act's
+#   Q3 re-run — a stub writes nothing on a re-run. Each act's
 #      card makes its own writes safe to repeat (a receipt read before each
 #      write, a replay posted once per fingerprint). The concurrency group
 #      never cancels the run in flight: GitHub holds at most one run pending
@@ -109,7 +129,17 @@
 #      act's card answers its own crash mid-write. The self-answer posts its
 #      receipt before it moves the card: a crash between the two leaves the
 #      card in Green Light, in front of the CEO, with the receipt on it, and
-#      the next pass skips it and says so rather than answering it again.
+#      the next pass skips it and says so rather than answering it again. The mandate cancel posts
+#      its receipt before the lane write, so a crash between them, or a
+#      lane write a guard refuses, leaves a card in Intake carrying a
+#      receipt for a cancellation that did not happen. That receipt stays on
+#      the CEO's decided-for-you list, once: every later pass reads it on
+#      the card's thread and refuses the row, posting no second receipt, and
+#      the restore's reopen refuses a receipt with no move after it. The
+#      card stays on the CEO's own Cancel list. A crash before the tally
+#      leaves canceled cards uncounted for the week, and restorable only by
+#      `restore_card`. A refused `restore_card` exits 1, so the step shows
+#      red when it moved nothing.
 #
 # tests/test_delegated_acts_workflow.py pins this file.
 name: Delegated Acts

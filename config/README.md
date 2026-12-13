@@ -357,9 +357,10 @@ mints (see `models.yaml` below).
   acts' (DRE-10079, epic DRE-9959): `self-answered`, `intake-exit` and
   `groomer-canceled`, read from the `🤝 self-answer:`, `🚪 mandate-intake:` and
   `🗑 mandate-cancel:` receipts. The `🤝 self-answer:` receipt's poster is
-  `scripts/self_answer.py` (DRE-10082), and the suite reads its live render;
-  the other two posters are that epic's sibling cards — until they land, the
-  suite holds those openers to the receipt first lines the epic's contract
+  `scripts/self_answer.py` (DRE-10082) and the `🗑 mandate-cancel:` receipt's
+  is `scripts/mandate_cancel.py` (DRE-10084), and the suite reads their live
+  render; the other's poster is that epic's sibling card — until it lands, the
+  suite holds that opener to the receipt first line the epic's contract
   states. `scripts/decided_for_you.py`
   reads it (`kinds()`, `kind_of(body)`, and `decisions_on(comment_records)` for
   a whole thread). A body of a kind is an entry only when a pipeline writer
