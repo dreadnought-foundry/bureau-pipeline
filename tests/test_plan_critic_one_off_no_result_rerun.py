@@ -475,7 +475,7 @@ def _index(name: str) -> int:
 
 class TheRailCarriesTheRerun(unittest.TestCase):
 
-    def test_the_step_is_gated_on_rerun_alone(self):
+    def test_the_step_is_gated_on_rerun_or_retry_later(self):
         step = _steps()[_index(RERUN_STEP)]
         self.assertEqual(REREAD_GATE, str(step.get("if")).strip())
 

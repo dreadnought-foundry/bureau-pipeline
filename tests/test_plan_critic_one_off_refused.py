@@ -203,9 +203,9 @@ class TheRule(unittest.TestCase):
         import death_cause
         import vendor_wait
 
-        with mock.patch.object(death_cause, "_THROTTLED_STATUSES", ()):
+        with mock.patch.object(death_cause, "THROTTLED_STATUSES", ()):
             self.assertFalse(execution_result.refused_call(_block(api_error_status=429)))
-        with mock.patch.object(vendor_wait, "_TRANSIENT_STATUSES", ()):
+        with mock.patch.object(vendor_wait, "TRANSIENT_STATUSES", ()):
             self.assertFalse(execution_result.refused_call(_block(api_error_status=529)))
 
     def test_an_empty_usage_is_read_through_the_one_model_seam(self):
@@ -296,7 +296,7 @@ class ARefusedCallWaits(_Decide, unittest.TestCase):
         self.assertEqual("121", out["backoff_seconds"])
         self.assertEqual("false", out["ran_out"])
         self.assertIn("result=MODEL_REFUSED", got["record"])
-        self.assertIn("busy", got["note"])
+        self.assertIn("came back with nothing at all", got["note"])
         self.assertNotIn("produced no result", got["note"])
         self.assertEqual("", got["escalation"])
 
@@ -313,11 +313,31 @@ class ARefusedCallWaits(_Decide, unittest.TestCase):
         self.assertIn(pc.RETRY_LATER_CLOSING, note)
         self.assertNotIn("decision queue", note)
 
-    def test_the_note_says_it_is_no_judgement_and_names_the_wait(self):
+    def test_the_note_says_it_is_no_judgment_and_names_the_wait(self):
         note = self.decide()["note"]
-        self.assertIn("not a judgement", note)
+        self.assertIn("not a judgment", note)
         self.assertIn("about 2 minutes", note)
         self.assertIn("operator", note)
+
+    def test_the_note_states_only_what_the_record_shows(self):
+        """The record names this call by absence — an error, nothing billed,
+        nothing said — and carries no statement of its cause, so neither the
+        card nor the alert may name one (`standards/console-honesty.md` rules
+        1 and 2). "Busy", "refused" and "turned away" are causes."""
+        texts = {
+            "note": self.decide()["note"],
+            "closing": pc.RETRY_LATER_CLOSING,
+            "title": pc.refused_notice_title(CARD, 9),
+            "body": pc.refused_notice_body(9, RUN_URL),
+        }
+        for where, text in texts.items():
+            lowered = text.lower()
+            for cause in ("busy", "refus", "turned", "turn away", "turns away"):
+                with self.subTest(where=where, cause=cause):
+                    self.assertNotIn(cause, lowered)
+        self.assertIn("no model was billed", texts["note"])
+        self.assertIn("nothing was said", texts["note"])
+        self.assertIn("came back empty", texts["body"])
 
     def test_a_refusal_spends_no_send_back_round(self):
         got = self.decide()
@@ -516,7 +536,7 @@ class TheRefusedNotice(unittest.TestCase):
         self.assertEqual(f"critic-refusals:deltasolv:{CARD}", key)
         self.assertEqual("WARN", kw["severity"])
         self.assertEqual(
-            f"{CARD}: the model has turned its critic away 9 times in a row",
+            f"{CARD}: its critic's call has come back empty 9 times in a row",
             kw["title"])
         self.assertIn(RUN_URL, kw["body"])
         self.assertIn("stays in Planning", kw["body"])
@@ -645,7 +665,8 @@ class TheWorkflow(unittest.TestCase):
 # --- The documents ------------------------------------------------------------
 
 LANE_SENTENCE = (
-    "A critic call the model refused before reading a word is not one of "
+    "A critic call that came back empty before reading a word — an error "
+    "with no model billed and nothing said — is not one of "
     "those: it is recorded `MODEL_REFUSED` and read again after a growing "
     "backoff, it counts toward neither the read once more nor the park, it "
     "never leaves for Triage on that account, and after "
