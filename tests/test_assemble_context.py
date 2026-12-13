@@ -682,7 +682,7 @@ class SignInStandardTextTest(unittest.TestCase):
         self.assertIn(" ".join(phrase.split()), self.flat)
 
     def test_the_six_rules_in_order(self):
-        heads = ["Our own page", "Password first",
+        heads = ["One sign-in page, Keel's", "Password first",
                  "Nobody is emailed unless they ask",
                  "Tokens never reach page scripts",
                  "Guessing is limited per person",
@@ -709,6 +709,47 @@ class SignInStandardTextTest(unittest.TestCase):
             "password first, with an emailed code and Google as the other "
             "ways; nobody is emailed unless they ask, and Portico later "
             "changes to match.")
+
+    def test_the_2026_12_13_amendment_one_keel_sign_in_page(self):
+        # The CEO's decision of 2026-12-13: every product signs in through
+        # one Keel sign-in page, with passkeys on that page. Rules 1 and 2
+        # were first written to the 2026-12-12 answers and said the opposite
+        # on both points.
+        for words in ("2026-12-13", "docs/specs/keel-sign-in.md", "DRE-10553",
+                      "DRE-10566",
+                      "We should just make one style for all of them because "
+                      "we just need to repeat that pattern again and again "
+                      "and that should go in Keel"):
+            self.assertSays(words)
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        rule_one = rules.split("**Password first.**", 1)[0]
+        self.assertIn("Every product signs people in through the one Keel "
+                      "sign-in page", rule_one)
+        self.assertIn("draws none of these screens itself", rule_one)
+        self.assertNotIn("Each app draws its own sign-in page", rules)
+        rule_two = rules.split("**Password first.**", 1)[1].split(
+            "**Nobody is emailed unless they ask.**", 1)[0]
+        self.assertIn("A passkey signs in on that same page, tied to the "
+                      "product's own web address", rule_two)
+        self.assertNotIn("may hand off", rule_two)
+
+    def test_the_departures_the_amendment_leaves_standing(self):
+        # Named, not hidden: until Keel's page is built an app's own page and
+        # a passkey on the user pool's pages are departures, not the rule.
+        section = self.flat.split("Known departures", 1)[1]
+        self.assertIn("**Rule 1, DeltaSolv and Portico.**", section)
+        self.assertIn("**Rule 2, every app.**", section)
+        self.assertIn("a passkey signs in only on the user pool's own pages",
+                      section)
+
+    def test_the_standards_index_row_says_one_keel_page(self):
+        rows = [line for line in _read_repo("standards", "README.md").splitlines()
+                if line.startswith("| `sign-in.md` |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("one Keel sign-in page", rows[0])
+        self.assertIn("2026-12-13", rows[0])
+        self.assertNotIn("its own page", rows[0])
 
     def test_who_follows_it(self):
         for words in ("DeltaSolv", "DRE-10279", "/auth/sign-in/password",
