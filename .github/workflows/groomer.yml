@@ -414,10 +414,10 @@ jobs:
             # never the drain under it, so the drain runs in the background and
             # the trap forwards INT and TERM to it as SIGTERM: a background job
             # starts with SIGINT ignored. The drain writes to a named pipe that
-            # `tee` reads, so `$!` is the drain's own pid. Every wait is guarded
-            # against errexit and repeated while a trap cut it short, so the
-            # drain's refusal is written and the step summary still runs; the
-            # step's last line exits with the drain's own status.
+            # `tee` reads, so `$!` is the pid of the drain itself. Every wait is
+            # guarded against errexit and repeated while a trap cut it short, so
+            # the drain writes its refusal and the step summary still runs; the
+            # last line of the step exits with the status of the drain.
             rm -f drain.out
             mkfifo drain.out
             tee proposal.txt < drain.out &
@@ -488,7 +488,7 @@ jobs:
             echo
             cat proposal.txt
           } >> "$GITHUB_STEP_SUMMARY"
-          # The drain's own status (DRE-10530), after the summary is written:
+          # The status of the drain (DRE-10530), after the summary is written:
           # a refused or stopped drain still ends the step red, and a propose,
           # which never sets DRAIN_RC, ends as it always has.
           exit "${DRAIN_RC:-0}"
