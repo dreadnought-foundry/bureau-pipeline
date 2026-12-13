@@ -84,6 +84,18 @@ _PROGRESS = "progress"
 # planner run per child and then the CEO's green light on each.
 _TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated"})
 
+# A dispatched act whose run reports back through acts of its own, so nothing
+# is owed after THIS receipt and the console must read it as parked, never
+# overdue (DRE-10151). `infra-deploy-start` dispatches `infra-deploy.yml`, and
+# that run speaks for itself — `infra-deploy-ask` when it stops, and
+# `infra-deploy-failure` when it fails — while the train re-reads the run by
+# its title on its next lap. Its own job timeout would also be the wrong
+# bound: the run can queue in the surface's release lane behind a train lap
+# for longer than it runs. The card declared it null with the console's act
+# (DRE-10169); a number here would render as overdue in a console that never
+# declared one. Named, not inferred, like the list above.
+_DISPATCHED_REPORTS_ITSELF = frozenset({"infra-deploy-start"})
+
 
 def _doc() -> dict:
     return copy.deepcopy(pipeline_act.load())
@@ -161,8 +173,10 @@ class TestEveryActDeclaresItsCadence:
         cancellation, its restore and its weekly tally, and the three acts'
         window replays — before any of their writers exists; and eighty-five
         since DRE-10150 added the two comments the infrastructure deploy
-        posts on a deferral card, the asked notice and the failure."""
-        assert len(pipeline_act.acts()) == 85
+        posts on a deferral card, the asked notice and the failure; and
+        eighty-six since DRE-10151 added the comment the train posts on a
+        deferral card when it starts the infrastructure deploy itself."""
+        assert len(pipeline_act.acts()) == 86
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
@@ -216,6 +230,11 @@ class TestEveryActDeclaresItsCadence:
                     f"{name} is the last stage of its journey — nothing speaks "
                     "after it, so the console must read it as complete, not "
                     "overdue"
+                )
+            elif name in _DISPATCHED_REPORTS_ITSELF:
+                assert entry["state"] == _DISPATCHED and entry["cadence_s"] is None, (
+                    f"{name} is listed as a dispatched act whose run reports "
+                    "back on acts of its own, so it is dispatched and null"
                 )
             elif entry["state"] == _DISPATCHED or entry["kind"] == _PROGRESS:
                 assert isinstance(entry["cadence_s"], int), (
