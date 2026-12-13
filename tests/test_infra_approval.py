@@ -100,6 +100,7 @@ class Linear:
 
     LinearError = linear_ops.LinearError
     window_nodes = staticmethod(linear_ops.window_nodes)
+    window_is_partial = staticmethod(linear_ops.window_is_partial)
 
     def __init__(self, board):
         self.board = board
@@ -273,7 +274,7 @@ class TestTheRead:
         _, lines = run(desk)
         assert desk.linear.calls == []
         assert tally(lines) == [
-            "infra-approval: 0 question(s) — 0 dispatched, 0 held, 0 superseded, 0 waiting"]
+            "infra-approval: 0 question(s) — 0 dispatched, 0 held, 0 superseded, 0 waiting, 0 unread"]
 
     def test_the_step_never_names_the_title_prefix_read_or_a_card_read(self):
         source = SCRIPT.read_text(encoding="utf-8")
@@ -329,7 +330,7 @@ class TestDeploy:
         # The card stays where it is: the deploy closes it.
         assert desk.linear.moves() == []
         assert tally(lines)[-1] == (
-            "infra-approval: 1 question(s) — 1 dispatched, 0 held, 0 superseded, 0 waiting")
+            "infra-approval: 1 question(s) — 1 dispatched, 0 held, 0 superseded, 0 waiting, 0 unread")
 
     def test_the_receipt_says_the_deploy_started_and_the_card_closes_itself(self, desk):
         desk.board.put(fixture("approved-thread"))
@@ -344,7 +345,7 @@ class TestDeploy:
         _, lines = run(desk)
         assert len(desk.dispatch.calls) == 1
         assert len(desk.linear.comments()) == 1
-        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting")
+        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting, 0 unread")
 
     def test_a_deploy_by_someone_else_in_linear_dispatches_nothing(self, desk):
         node = fixture("approved-thread")
@@ -392,7 +393,7 @@ class TestNothingToDo:
         _, lines = run(desk)
         assert desk.dispatch.calls == []
         assert desk.linear.comments() == [] and desk.linear.moves() == []
-        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting")
+        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting, 0 unread")
 
     def test_a_deploy_with_a_newer_receipt_starts_nothing(self, desk):
         ident = desk.board.put(fixture("approved-thread"))
@@ -485,7 +486,7 @@ class TestCanceled:
         assert pipeline_act.read_trailer(body)["act"] == "infra-delete-hold"
         assert "Nothing was deleted" in body
         assert "Green Light" in body and "deploy" in body
-        assert tally(lines)[-1].endswith("0 dispatched, 1 held, 0 superseded, 0 waiting")
+        assert tally(lines)[-1].endswith("0 dispatched, 1 held, 0 superseded, 0 waiting, 0 unread")
 
     def test_an_unanswered_card_returned_to_queued_is_held(self, desk):
         ident = desk.board.put(fixture("guard-returned-thread"))
@@ -500,7 +501,7 @@ class TestCanceled:
         assert desk.dispatch.calls == []
         assert desk.linear.moves() == [("cmd_state", ident, "Canceled", ("Green Light",))]
         assert desk.linear.comments() == []
-        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 1 superseded, 0 waiting")
+        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 1 superseded, 0 waiting, 0 unread")
 
     def test_a_superseded_card_answered_deploy_is_canceled_not_dispatched(self, desk):
         ident = desk.board.put(fixture("superseded-thread"))
@@ -539,7 +540,7 @@ class TestFailures:
         assert code == 0
         assert desk.linear.comments() == []
         assert any("warning" in line and "HTTP 403" in line for line in tally(lines))
-        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting")
+        assert tally(lines)[-1].endswith("0 dispatched, 0 held, 0 superseded, 1 waiting, 0 unread")
 
     def test_a_receipt_that_fails_is_a_warning(self, desk):
         desk.board.put(fixture("approved-thread"))
@@ -548,6 +549,44 @@ class TestFailures:
         assert code == 0
         assert len(desk.dispatch.calls) == 1
         assert any("warning" in line for line in tally(lines))
+
+    def test_a_thread_longer_than_the_window_is_not_decided(self, desk):
+        """His `deploy` lies beyond the newest-50 window: the card is named as
+        unread, never counted as waiting, and nothing is started."""
+        node = fixture("approved-thread")
+        moves = [{"body": pipeline_act.receipt(
+                      infra_question.MOVE_ACT, infra_question._moved_detail(NEWER)),
+                  "createdAt": f"2026-12-12T19:{i:02d}:00.000Z", "user": {"id": PIPE}}
+                 for i in range(linear_ops.COMMENT_WINDOW)]
+        node["comments"] = {"pageInfo": {"hasNextPage": True},
+                            "nodes": list(reversed(moves))}
+        ident = desk.board.put(node)
+        code, lines = run(desk)
+        assert code == 0
+        assert desk.dispatch.calls == []
+        assert desk.linear.comments() == [] and desk.linear.moves() == []
+        assert any(line.startswith("infra-approval: warning — ") and ident in line
+                   and "whole thread could not be read" in line for line in tally(lines))
+        assert tally(lines)[-1] == ("infra-approval: 1 question(s) — 0 dispatched, "
+                                    "0 held, 0 superseded, 0 waiting, 1 unread")
+
+    def test_a_partial_thread_is_not_canceled_either(self, desk):
+        node = fixture("hold-thread")
+        node["comments"]["pageInfo"] = {"hasNextPage": True}
+        desk.board.put(node)
+        _, lines = run(desk)
+        assert desk.linear.moves() == [] and desk.linear.comments() == []
+        assert tally(lines)[-1].endswith("0 held, 0 superseded, 0 waiting, 1 unread")
+
+    def test_one_partial_thread_does_not_blind_the_others(self, desk):
+        long = fixture("hold-thread")
+        long["comments"]["pageInfo"] = {"hasNextPage": True}
+        desk.board.put(long)
+        desk.board.put(fixture("approved-thread"))
+        _, lines = run(desk)
+        assert [c["sha"] for c in desk.dispatch.calls] == [SHA]
+        assert tally(lines)[-1] == ("infra-approval: 2 question(s) — 1 dispatched, "
+                                    "0 held, 0 superseded, 0 waiting, 1 unread")
 
     def test_an_unreadable_release_json_is_one_line(self, desk):
         desk.path.write_text("{not json", encoding="utf-8")

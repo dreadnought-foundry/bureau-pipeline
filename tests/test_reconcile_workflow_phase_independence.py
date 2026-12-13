@@ -67,7 +67,7 @@ LINES_FILE_STEPS = (
     "Start the deploy the CEO answered",
     "Read the switches",
 )
-LINES_FILE ="${{ runner.temp }}/sweep-read-lines.log"
+LINES_FILE = "${{ runner.temp }}/sweep-read-lines.log"
 #: The door's variables the Settle step carries as the Sweep step does.
 DOOR_VARIABLES = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE",
                   "BUREAU_PIPELINE_REF")
