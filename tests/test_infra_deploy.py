@@ -1,0 +1,1162 @@
+"""RED-first: a held release deploys its own infrastructure change from GitHub
+Actions, and a delete stops for one question (DRE-10150, epic DRE-10145).
+
+`scripts/infra_deploy.py` is the driver of the shared reusable workflow
+`.github/workflows/infra-deploy.yml`. What is held here:
+
+  * the gates — a commit that is not green, not on the default branch's
+    first-parent line, already inside the surface's newest tag, or a surface
+    that declares no `infra`, is refused with one line, before any role, and
+    no comment;
+  * proceed — the infra script plans, the stop rule passes, the script
+    applies the SAME directory, the tag is verified with the train's check,
+    the release's three records are written, the deferral card closes and
+    `close_released(applied=None)` runs;
+  * stop — nothing applied, the question asked once from `ask_on_stop`, one
+    `🛑 infra-deploy-asked:` comment per question card on the open deferral
+    card, and the CEO's `deploy`, `hold` or silence read back;
+  * a yes is spent by the release it was asked for, on a fake board;
+  * failure — one `❌ infra-deploy-failed:` comment naming the step, what
+    production is, and who acts next for try 1 and try 2, never a hand deploy;
+  * `run_state` — the one retry rule the train and the driver share;
+  * the workflow, the standard, the act rows, the proof-reach line and the
+    lane contract.
+
+Run: cd bureau-pipeline && python3 -m pytest tests/test_infra_deploy.py -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+os.environ.setdefault("LINEAR_API_KEY", "test-key")
+os.environ.setdefault("GH_TOKEN", "x")
+
+import infra_deploy  # noqa: E402
+import infra_question  # noqa: E402
+import infra_stop_rule  # noqa: E402
+import lane_contract  # noqa: E402
+import linear_ops  # noqa: E402
+import pipeline_act  # noqa: E402
+import release_decision  # noqa: E402
+import release_deferral  # noqa: E402
+import release_linear  # noqa: E402
+import release_train  # noqa: E402
+import whats_new_release  # noqa: E402
+from test_infra_question import CEO, FakeDoor, FakeLinear  # noqa: E402
+
+REPO = "dreadnought-foundry/agent-bureau"
+KEY = "agent-bureau"
+SURFACE = "console"
+FIRST_TAG = "console-v1.0.0"
+WORKFLOW = ROOT / ".github" / "workflows" / "infra-deploy.yml"
+STANDARD = ROOT / "standards" / "infra-deploy.md"
+
+INFRA_SCRIPT = r"""#!/usr/bin/env bash
+set -u
+mode="$3"
+dir="$4"
+echo "$mode $dir $RELEASE_SHA" >> "$INFRA_LOG"
+if [ "$mode" = "--plan" ]; then
+  if [ -n "${PLAN_FAIL:-}" ]; then echo "the plan broke" >&2; exit 2; fi
+  cp "$INFRA_FIXTURES"/*.json "$dir"/
+  exit 0
+fi
+if [ -n "${APPLY_FAIL:-}" ]; then
+  echo "infra-apply-failed: $APPLY_FAIL — the check went red"
+  exit 1
+fi
+if [ -n "${NO_TAG:-}" ]; then exit 0; fi
+n=$(git tag -l 'console-v*' | wc -l | tr -d ' ')
+git tag -a "console-v1.$n.0" -m "release" "$RELEASE_SHA"
+"""
+
+
+def _git(root, *args, env=None):
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                          text=True, env=env)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def change_set(*changes, stack="ConsoleStack", cs_id="arn:cs/root"):
+    return {"StackName": stack, "ChangeSetId": cs_id, "Status": "CREATE_COMPLETE",
+            "ExecutionStatus": "AVAILABLE",
+            "Changes": [{"ResourceChange": c} for c in changes]}
+
+
+ADD = {"Action": "Add", "LogicalResourceId": "NewQueue", "ResourceType": "AWS::SQS::Queue"}
+REMOVE = {"Action": "Remove", "LogicalResourceId": "LegacyQueue",
+          "ResourceType": "AWS::SQS::Queue"}
+
+
+class Caller:
+    """A product repo: a default branch with a tagged first commit, a merged
+    side branch, a release.json declaring `infra` on one surface, and a fake
+    infra script that plans from fixtures and cuts an annotated tag."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.fixtures = root.parent / "change-sets"
+        self.fixtures.mkdir()
+        self.log = root.parent / "infra.log"
+        root.mkdir()
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "config", "user.email", "t@example.com")
+        _git(root, "config", "user.name", "t")
+        (root / "infra").mkdir()
+        (root / "infra" / "infra.sh").write_text(INFRA_SCRIPT, encoding="utf-8")
+        (root / "infra" / "release.sh").write_text("exit 0\n", encoding="utf-8")
+        (root / ".github" / "bureau").mkdir(parents=True)
+        self.data = {"surfaces": {
+            SURFACE: {"tag_series": ["console-v*"], "paths": [], "script": "infra/release.sh",
+                      "rollback": "make rollback", "spacing_minutes": 0, "auto": True,
+                      "identity": "release", "infra": {"script": "infra/infra.sh"}},
+            "web": {"tag_series": ["web-v*"], "paths": [], "script": "infra/release.sh",
+                    "rollback": "make rollback", "spacing_minutes": 0, "auto": True,
+                    "identity": "release"},
+        }}
+        (root / ".github" / "bureau" / "release.json").write_text(
+            json.dumps(self.data), encoding="utf-8")
+        self.c0 = self.commit("first")
+        old = dict(os.environ, GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
+        _git(root, "tag", "-a", FIRST_TAG, "-m", "first", self.c0, env=old)
+        self.c1 = self.commit("second")
+        _git(root, "checkout", "-q", "-b", "side")
+        self.side = self.commit("side")
+        _git(root, "checkout", "-q", "main")
+        _git(root, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+        self.c2 = _git(root, "rev-parse", "HEAD")
+        _git(root, "remote", "add", "origin", str(root))
+
+    def commit(self, name: str) -> str:
+        (self.root / f"{name}.txt").write_text(name, encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-q", "-m", name)
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def plans(self, *sets):
+        for old in self.fixtures.glob("*.json"):
+            old.unlink()
+        for i, cs in enumerate(sets):
+            (self.fixtures / f"cs{i}.json").write_text(json.dumps(cs), encoding="utf-8")
+
+    def calls(self) -> list[list[str]]:
+        if not self.log.exists():
+            return []
+        return [line.split() for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def tags(self) -> list[str]:
+        return _git(self.root, "tag", "-l", "console-v*").split()
+
+
+class Desk:
+    """`linear_ops` as the driver and `release_deferral` reach it for the
+    deferral card and the repo's rollback card: the open-card read, the
+    surface-card read, and the comment and move."""
+
+    NO_CODE_LABEL = linear_ops.NO_CODE_LABEL
+    LinearError = linear_ops.LinearError
+    window_nodes = staticmethod(linear_ops.window_nodes)
+
+    def __init__(self):
+        self.cards: dict[str, dict] = {}
+        self.comments: list[tuple[str, str]] = []
+        self.moves: list[tuple[str, str]] = []
+
+    def open(self, ident: str, title: str, state: str = "Green Light") -> str:
+        self.cards[ident] = {"identifier": ident, "title": title, "state": state,
+                             "description": "", "createdAt": "2026-12-12T00:00:00.000Z",
+                             "comments": []}
+        return ident
+
+    def deferral(self, ident: str = "DRE-500") -> str:
+        return self.open(ident, f"{release_deferral.title_prefix(KEY, SURFACE)} — x")
+
+    def _live(self, card):
+        return card["state"] not in ("Done", "Canceled", "Duplicate")
+
+    def find_open_prefix(self, prefix):
+        found = [c for c in self.cards.values()
+                 if c["title"].startswith(prefix) and self._live(c)]
+        if not found:
+            return None
+        card = found[0]
+        return {**card, "comments": {"nodes": [{"body": b} for i, b in
+                                               reversed(self.comments) if i == card["identifier"]]},
+                "duplicates": []}
+
+    def repo_cards_by_title_prefix(self, prefix, *, repo_slug, since):
+        return [{"identifier": c["identifier"], "title": c["title"], "state": c["state"],
+                 "description": "", "createdAt": c["createdAt"], "completedAt": ""}
+                for c in self.cards.values() if c["title"].startswith(prefix)]
+
+    def cmd_comment(self, ident, body, *flags):
+        self.comments.append((ident, body))
+        return None
+
+    def cmd_state(self, ident, state, *flags, **kw):
+        self.moves.append((ident, state))
+        if ident in self.cards:
+            self.cards[ident]["state"] = state
+        return True
+
+    def on(self, ident: str) -> list[str]:
+        return [b for i, b in self.comments if i == ident]
+
+
+class Records:
+    """The three release records, recorded."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.raise_on: set[str] = set()
+        self.problem = None
+
+    def whats_new(self, **kw):
+        self.calls.append(("whats_new", kw))
+        if "whats_new" in self.raise_on:
+            raise RuntimeError("whats-new broke")
+        return {"items": [{"title": "a change"}], "problem": self.problem}
+
+    def linear(self, **kw):
+        self.calls.append(("linear", kw))
+        if "linear" in self.raise_on:
+            raise RuntimeError("linear release broke")
+        return {"problem": self.problem}
+
+    def decision(self, record, *, repo, gh=None, out=print):
+        self.calls.append(("decision", record, repo))
+        if "decision" in self.raise_on:
+            raise RuntimeError("deployment broke")
+        return "decision recorded: deployment 7 (success)"
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+class Questions:
+    """`infra_question` as the driver reaches it, recorded."""
+
+    def __init__(self):
+        self.asked: list[dict] = []
+        self.closed: list[tuple] = []
+        self.answer = None
+        self.card = "DRE-900"
+
+    def ask(self, **kw):
+        self.asked.append(kw)
+        return self.card
+
+    def find(self, repo, surface, base, fingerprint):
+        if self.answer is None:
+            return infra_question.Question(
+                card=self.card, surface=surface, base=base or "none", sha="", fingerprint=fingerprint,
+                answer=None, answered_at=None, lane="Green Light", held=False,
+                superseded=False, released=False)
+        answer, held, lane = self.answer
+        return infra_question.Question(
+            card=self.card, surface=surface, base=base or "none", sha="", fingerprint=fingerprint,
+            answer=answer, answered_at="2026-12-13T18:30:00.000Z" if answer else None,
+            lane=lane, held=held, superseded=False, released=False)
+
+    def close_released(self, repo, surface, tag, *, applied):
+        self.closed.append((repo, surface, tag, applied))
+
+
+@pytest.fixture
+def caller(tmp_path, monkeypatch):
+    c = Caller(tmp_path / "caller")
+    monkeypatch.setenv("INFRA_LOG", str(c.log))
+    monkeypatch.setenv("INFRA_FIXTURES", str(c.fixtures))
+    for name in ("PLAN_FAIL", "APPLY_FAIL", "NO_TAG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
+    (tmp_path / "runner").mkdir()
+    monkeypatch.setenv("GITHUB_RUN_ID", "4242")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setattr(release_train, "fetch_checks",
+                        lambda repo, sha: release_train.Checks("green", "3 gating check runs green"))
+    return c
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    d = Desk()
+    monkeypatch.setattr(infra_deploy, "linear_ops", d)
+    monkeypatch.setattr(release_deferral, "linear_ops", d)
+    return d
+
+
+@pytest.fixture
+def records(monkeypatch):
+    r = Records()
+    monkeypatch.setattr(whats_new_release, "write", r.whats_new)
+    monkeypatch.setattr(release_linear, "write", r.linear)
+    monkeypatch.setattr(release_decision, "write", r.decision)
+    return r
+
+
+@pytest.fixture
+def questions(monkeypatch):
+    q = Questions()
+    monkeypatch.setattr(infra_question, "ask", q.ask)
+    monkeypatch.setattr(infra_question, "find", q.find)
+    monkeypatch.setattr(infra_question, "close_released", q.close_released)
+    return q
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """The earlier runs at the commit, as the driver reads them for the try."""
+    seen: list = []
+    monkeypatch.setattr(infra_deploy, "read_runs", lambda repo, title: list(seen))
+    return seen
+
+
+def gate(caller, sha=None, surface=SURFACE, lines=None):
+    out = lines if lines is not None else []
+    return infra_deploy.gate(repo=REPO, surface=surface, sha=sha or caller.c2,
+                             repo_root=caller.root, branch="main", data=caller.data,
+                             out=out.append)
+
+
+def deploy(caller, sha=None, lines=None):
+    out = lines if lines is not None else []
+    sha = sha or caller.c2
+    passed = gate(caller, sha, lines=out)
+    assert passed.ok, out
+    return infra_deploy.deploy(repo=REPO, surface=SURFACE, sha=sha, base=passed.base,
+                               repo_root=caller.root, data=caller.data, out=out.append)
+
+
+def decisions(lines):
+    return [line for line in lines if line.startswith("infra-deploy:")]
+
+
+# --------------------------------------------------------------------------- #
+# the gates                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+class TestTheGates:
+    def test_a_green_commit_on_the_line_newer_than_the_tag_passes_with_its_base(self, caller):
+        passed = gate(caller)
+        assert passed.ok
+        assert passed.base == FIRST_TAG
+
+    def test_no_tag_yet_is_base_none(self, caller):
+        _git(caller.root, "tag", "-d", FIRST_TAG)
+        passed = gate(caller)
+        assert passed.ok and passed.base is None
+
+    @pytest.mark.parametrize("case", ["red", "off-line", "contained", "no-infra", "unreadable"])
+    def test_each_refusal_is_one_line_and_no_comment(self, caller, desk, case, monkeypatch):
+        sha, surface = caller.c2, SURFACE
+        if case == "red":
+            monkeypatch.setattr(release_train, "fetch_checks", lambda r, s: release_train.Checks(
+                "red", "`tests` concluded failure"))
+        elif case == "unreadable":
+            def broken(r, s):
+                raise RuntimeError("gh could not read the checks")
+            monkeypatch.setattr(release_train, "fetch_checks", broken)
+        elif case == "off-line":
+            sha = caller.side
+        elif case == "contained":
+            sha = caller.c0
+        else:
+            surface = "web"
+        desk.deferral()
+        lines: list = []
+        passed = gate(caller, sha=sha, surface=surface, lines=lines)
+        assert not passed.ok
+        said = decisions(lines)
+        assert len(said) == 1
+        assert said[0].startswith(f"infra-deploy: [{surface}] refused — ")
+        assert desk.comments == [] and caller.calls() == []
+
+    def test_a_refusal_exits_non_zero_from_the_cli_before_any_role(self, caller, desk, capsys):
+        code = infra_deploy.main(["--repo", REPO, "gate", "--surface", "web", "--sha",
+                                  caller.c2, "--repo-root", str(caller.root), "--branch", "main",
+                                  "--file", str(caller.root / ".github/bureau/release.json")])
+        assert code != 0
+        assert "refused —" in capsys.readouterr().out
+        assert caller.calls() == []
+
+    def test_the_line_and_the_tag_are_read_through_the_train(self):
+        source = (ROOT / "scripts" / "infra_deploy.py").read_text(encoding="utf-8")
+        for name in ("release_train.candidates(", "release_train.newest_tag(",
+                     "release_train.tag_contains(", "release_train.fetch_checks(",
+                     "release_train.tag_is_annotated(", "release_train.tag_target("):
+            assert name in source, name
+
+
+# --------------------------------------------------------------------------- #
+# proceed                                                                      #
+# --------------------------------------------------------------------------- #
+
+
+class TestProceed:
+    def test_it_applies_the_directory_it_planned_verifies_the_tag_and_closes_the_deferral(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        calls = caller.calls()
+        assert [c[0] for c in calls] == ["--plan", "--apply"]
+        assert calls[0][1] == calls[1][1]
+        assert calls[1][2] == caller.c2
+        assert caller.tags() == [FIRST_TAG, "console-v1.1.0"]
+        assert desk.on(card)[-1] == "Released as console-v1.1.0"
+        assert (card, "Done") in desk.moves
+        assert questions.asked == []
+        assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
+        said = decisions(lines)
+        assert any(line.startswith(f"infra-deploy: [{SURFACE}] proceed") for line in said)
+        assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+
+    def test_the_three_records_are_written_once_each_in_the_train_s_order(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(ADD))
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert records.names() == ["whats_new", "linear", "decision"]
+        whats_new, linear = records.calls[0][1], records.calls[1][1]
+        for kw in (whats_new, linear):
+            assert kw["version"] == "console-v1.1.0"
+            assert kw["previous_tag"] == FIRST_TAG
+            assert kw["sha"] == caller.c2
+            assert kw["surface_name"] == SURFACE and kw["repo"] == REPO
+            assert kw["data"] == caller.data
+        assert linear["whats_new"] == [{"title": "a change"}]
+        record = records.calls[2][1]
+        assert record["phase"] == "release" and record["code"] == "released"
+        assert record["act"] == release_train.RELEASE
+        assert record["version"] == "console-v1.1.0"
+        assert record["deployed"] == FIRST_TAG
+        assert (f"infra-deploy: [{SURFACE}] decision recorded: deployment 7 (success)"
+                in lines)
+
+    def test_no_base_hands_the_records_no_previous_tag(self, caller, desk, records, questions,
+                                                      runs):
+        _git(caller.root, "tag", "-d", FIRST_TAG)
+        caller.plans(change_set(ADD))
+        assert deploy(caller) == 0
+        assert records.calls[0][1]["previous_tag"] is None
+        assert caller.tags() == ["console-v1.0.0"]
+
+    @pytest.mark.parametrize("broken", ["whats_new", "linear", "decision", "problem"])
+    def test_a_record_that_breaks_changes_neither_the_exit_nor_the_release(
+            self, caller, desk, records, questions, runs, broken):
+        if broken == "problem":
+            records.problem = "no pull-requests: read"
+        else:
+            records.raise_on.add(broken)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        assert desk.on(card)[-1] == "Released as console-v1.1.0"
+        assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
+
+
+# --------------------------------------------------------------------------- #
+# stop                                                                         #
+# --------------------------------------------------------------------------- #
+
+
+class TestStop:
+    def test_it_asks_once_from_ask_on_stop_and_applies_nothing(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(ADD, REMOVE))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert len(questions.asked) == 1
+        asked = questions.asked[0]
+        verdict = infra_stop_rule.classify([change_set(ADD, REMOVE)])
+        assert asked["stops"] == verdict.stops
+        assert asked["recommendation"] == infra_stop_rule.recommend(verdict.stops)
+        assert asked["fingerprint"] == infra_stop_rule.fingerprint(verdict.stops)
+        assert asked["base"] == FIRST_TAG and asked["sha"] == caller.c2
+        assert asked["repo"] == KEY and asked["surface"] == SURFACE
+        assert records.calls == [] and questions.closed == []
+        on = desk.on(card)
+        assert len(on) == 1
+        assert on[0].startswith(
+            f"🛑 infra-deploy-asked: {SURFACE} at {caller.c2[:7]} — DRE-900")
+        assert pipeline_act.read_trailer(on[0])["act"] == "infra-deploy-ask"
+        assert decisions(lines)[-1] == (
+            f"infra-deploy: [{SURFACE}] stop — asked on DRE-900 (base {FIRST_TAG})")
+
+    def test_ask_is_called_from_ask_on_stop_and_nowhere_else(self):
+        source = (ROOT / "scripts" / "infra_deploy.py").read_text(encoding="utf-8")
+        assert source.count("infra_question.ask(") == 1
+        body = source[source.index("def ask_on_stop("):]
+        body = body[:body.index("\ndef ", 1)]
+        assert "infra_question.ask(" in body
+
+    def test_a_second_run_on_the_same_fingerprint_adds_no_comment(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(REMOVE))
+        card = desk.deferral()
+        assert deploy(caller) == 0
+        assert deploy(caller) == 0
+        assert len(desk.on(card)) == 1
+        assert len(questions.asked) == 2
+
+    def test_with_no_deferral_card_the_question_is_still_asked(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(REMOVE))
+        assert deploy(caller) == 0
+        assert len(questions.asked) == 1
+        assert desk.comments == []
+
+    def test_the_ceo_s_deploy_applies_at_this_commit_and_spends_the_yes(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(REMOVE))
+        questions.answer = ("deploy", False, "Green Light")
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
+        assert caller.calls()[1][2] == caller.c2
+        assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", "DRE-900")]
+        assert records.names() == ["whats_new", "linear", "decision"]
+        said = decisions(lines)
+        assert any(line.startswith(
+            f"infra-deploy: [{SURFACE}] approved by the CEO on DRE-900 at ") and
+            line.endswith(" PT — applying") for line in said)
+
+    @pytest.mark.parametrize("answer", [("hold", True, "Green Light"), (None, True, "Done")])
+    def test_a_held_question_applies_nothing_and_exits_zero(
+            self, caller, desk, records, questions, runs, answer):
+        caller.plans(change_set(REMOVE))
+        questions.answer = answer
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert records.calls == [] and questions.closed == []
+        assert decisions(lines)[-1] == (
+            f"infra-deploy: [{SURFACE}] held — DRE-900 answered hold or left Green Light "
+            "without a yes")
+
+
+class TestAPlanWithNothingToAsk:
+    """An empty plan is nothing to do, not a failure; a change set the stop
+    rule cannot read is a failure that says which one, never a Python error."""
+
+    def test_an_empty_plan_applies_nothing_asks_nothing_and_exits_zero(
+            self, caller, desk, records, questions, runs):
+        caller.plans()
+        card = desk.deferral()
+        before = caller.tags()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert questions.asked == [] and questions.closed == []
+        assert records.calls == [] and desk.on(card) == []
+        assert caller.tags() == before
+        assert decisions(lines)[-1] == (
+            f"infra-deploy: [{SURFACE}] nothing to apply — the plan holds no change set "
+            f"at {caller.c2[:7]}")
+        assert not any("ValueError" in line for line in lines)
+
+    def test_an_unparseable_change_set_is_red_and_names_it_without_asking(
+            self, caller, desk, records, questions, runs):
+        caller.plans()
+        (caller.fixtures / "cs0.json").write_text("{not json", encoding="utf-8")
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        assert questions.asked == []
+        on = desk.on(card)
+        assert len(on) == 1
+        body = on[0]
+        what = next(line for line in body.splitlines() if line.startswith("What failed:"))
+        assert "infra-change: stop —" in what and "unparseable file" in what
+        assert "ValueError" not in body and "Stop(" not in body
+        assert "Nothing was applied" in body
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at read — try 1 of 2"
+
+    def test_a_delete_beside_a_change_set_not_ready_is_red_and_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        pending = dict(change_set(ADD, stack="DataStack", cs_id="arn:cs/data"),
+                       Status="CREATE_PENDING")
+        caller.plans(change_set(REMOVE), pending)
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert questions.asked == []
+        body = desk.on(card)[0]
+        assert "change set not ready" in body and "DataStack" in body
+        assert "ValueError" not in body
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at read — try 1 of 2"
+
+
+class TestAYesIsSpentOnce:
+    """On a fake board: the yes released `<tag>`, and the same deletes after
+    it are a new question with nothing applied."""
+
+    @pytest.fixture
+    def board(self, monkeypatch):
+        linear = FakeLinear()
+        monkeypatch.setattr(infra_question, "linear_ops", linear)
+        monkeypatch.setattr(infra_question, "door_reads", FakeDoor(linear))
+        monkeypatch.setattr(infra_question, "ceo_ids", lambda: frozenset({CEO}))
+        return linear
+
+    def test_a_later_run_on_the_same_deletes_asks_again(
+            self, caller, desk, records, board, runs):
+        caller.plans(change_set(REMOVE))
+        assert deploy(caller, sha=caller.c1) == 0
+        first = board.created[0]["identifier"]
+        board.say(first, "deploy", CEO)
+        assert deploy(caller, sha=caller.c1) == 0
+        assert caller.tags() == [FIRST_TAG, "console-v1.1.0"]
+        assert board.cards[first]["state"]["name"] == "Done"
+        assert any(b == "Released as console-v1.1.0" for i, b in board.comments if i == first)
+
+        before = len(caller.calls())
+        lines: list = []
+        assert deploy(caller, sha=caller.c2, lines=lines) == 0
+        assert len(board.created) == 2
+        second = board.created[1]["identifier"]
+        assert "base=console-v1.1.0" in board.created[1]["description"].splitlines()[0]
+        assert [c[0] for c in caller.calls()[before:]] == ["--plan"]
+        assert caller.tags() == [FIRST_TAG, "console-v1.1.0"]
+        assert decisions(lines)[-1] == (
+            f"infra-deploy: [{SURFACE}] stop — asked on {second} (base console-v1.1.0)")
+
+    def test_a_proceed_release_supersedes_a_question_open_from_an_earlier_base(
+            self, caller, desk, records, board, runs):
+        caller.plans(change_set(REMOVE))
+        assert deploy(caller, sha=caller.c1) == 0
+        stale = board.created[0]["identifier"]
+        caller.plans(change_set(ADD))
+        assert deploy(caller, sha=caller.c2) == 0
+        assert caller.tags() == [FIRST_TAG, "console-v1.1.0"]
+        said = [b for i, b in board.comments if i == stale]
+        assert any(b.startswith("↪️ infra-delete-superseded:") for b in said)
+
+
+# --------------------------------------------------------------------------- #
+# failure                                                                      #
+# --------------------------------------------------------------------------- #
+
+
+def _ok(n, when):
+    return {"status": "completed", "conclusion": "success", "created_at": when,
+            "html_url": f"https://x/runs/{n}"}
+
+
+def _bad(n, when):
+    return {"status": "completed", "conclusion": "failure", "created_at": when,
+            "html_url": f"https://x/runs/{n}"}
+
+
+class TestFailure:
+    def test_a_smoke_failure_says_rolled_back_and_who_acts_next_on_try_1(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        on = desk.on(card)
+        assert len(on) == 1
+        body = on[0]
+        assert body.startswith(f"❌ infra-deploy-failed: {SURFACE} at {caller.c2[:7]} · try 1 of 2")
+        assert "infra-apply-failed: smoke — the check went red" in body
+        assert "rolled back" in body
+        assert "next lap" in body
+        assert pipeline_act.read_trailer(body)["act"] == "infra-deploy-failure"
+        assert records.calls == [] and questions.closed == []
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at smoke — try 1 of 2"
+
+    def test_try_2_says_the_train_will_not_try_this_commit_again(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        runs.append(_bad(1, "2026-12-13T10:00:00Z"))
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        assert deploy(caller) != 0
+        body = desk.on(card)[0]
+        assert "· try 2 of 2" in body.splitlines()[0]
+        assert "will not try this commit again" in body
+        assert "next commit merged to main" in body
+
+    def test_a_failed_rollback_says_production_may_be_partly_changed(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_FAIL", "rollback")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        body = desk.on(card)[0]
+        assert "the rollback itself failed" in body
+        assert "partly changed" in body
+        assert "operator" in body and "now" in body
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at rollback — try 1 of 2"
+
+    def test_a_failed_plan_says_planning_the_change_and_nothing_applied(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("PLAN_FAIL", "1")
+        assert deploy(caller) != 0
+        body = desk.on(card)[0]
+        assert "planning the change" in body
+        assert "Nothing was applied" in body
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+
+    def test_an_untagged_apply_fails_the_train_s_tag_check(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("NO_TAG", "1")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert desk.on(card)[0].startswith("❌ infra-deploy-failed:")
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at tag — try 1 of 2"
+        assert records.calls == []
+
+    def test_with_no_deferral_card_the_comment_goes_to_the_rollback_card(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        rolled = desk.open("DRE-600", "RELEASE ROLLED BACK: console v1.0.9")
+        caller.plans(change_set(ADD))
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        assert deploy(caller) != 0
+        assert len(desk.on(rolled)) == 1
+        assert desk.on(rolled)[0].startswith("❌ infra-deploy-failed:")
+
+    def test_with_no_card_open_at_all_the_run_is_still_red(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert desk.comments == []
+        assert decisions(lines)[-1].startswith(f"infra-deploy: [{SURFACE}] failed at smoke")
+
+    def test_a_yes_that_fails_is_told_on_the_question_card_try_1(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        runs.append(_ok(1, "2026-12-13T10:00:00Z"))
+        caller.plans(change_set(REMOVE))
+        card = desk.deferral()
+        questions.answer = ("deploy", False, "Green Light")
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        assert deploy(caller) != 0
+        assert len(desk.on(card)) == 2  # the asked comment, then the failure
+        on_question = desk.on("DRE-900")
+        assert len(on_question) == 1
+        assert "· try 1 of 2" in on_question[0].splitlines()[0]
+        assert "next lap" in on_question[0]
+        assert "still stands" not in on_question[0]
+        assert questions.closed == []
+
+    def test_a_yes_that_fails_twice_says_the_yes_still_stands(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        runs.extend([_ok(1, "2026-12-13T10:00:00Z"), _bad(2, "2026-12-13T11:00:00Z")])
+        caller.plans(change_set(REMOVE))
+        desk.deferral()
+        questions.answer = ("deploy", False, "Green Light")
+        monkeypatch.setenv("APPLY_FAIL", "smoke")
+        assert deploy(caller) != 0
+        body = desk.on("DRE-900")[0]
+        assert "· try 2 of 2" in body.splitlines()[0]
+        assert "still stands" in body
+        assert "next merge to main" in body
+        assert "reply deploy again" in body
+
+    @pytest.mark.parametrize("step", ["smoke", "rollback", "migrations"])
+    @pytest.mark.parametrize("earlier", [[], [_bad(1, "2026-12-13T10:00:00Z")]])
+    def test_no_comment_sends_anyone_to_a_hand_deploy(
+            self, caller, desk, records, questions, runs, monkeypatch, step, earlier):
+        runs.extend(earlier)
+        caller.plans(change_set(REMOVE))
+        desk.deferral()
+        questions.answer = ("deploy", False, "Green Light")
+        monkeypatch.setenv("APPLY_FAIL", step)
+        deploy(caller)
+        for _, body in desk.comments:
+            assert "deploy.sh" not in body
+            assert "by hand" not in body.lower()
+            assert "hand deploy" not in body.lower()
+            assert "redeploy" not in body.lower()
+
+    def test_the_asked_comment_sends_no_one_to_a_hand_deploy(
+            self, caller, desk, records, questions, runs):
+        caller.plans(change_set(REMOVE))
+        desk.deferral()
+        deploy(caller)
+        for _, body in desk.comments:
+            assert "deploy.sh" not in body and "by hand" not in body.lower()
+
+
+# --------------------------------------------------------------------------- #
+# the retry rule                                                               #
+# --------------------------------------------------------------------------- #
+
+
+def _run(conclusion, i, status="completed"):
+    return {"status": status, "conclusion": conclusion,
+            "created_at": f"2026-12-13T1{i}:00:00Z", "html_url": f"https://x/runs/{i}"}
+
+
+def _state(*conclusions):
+    runs = [_run(c, i) for i, c in enumerate(conclusions)]
+    # Handed oldest last, so the rule's own sort is what is tested.
+    return infra_deploy.run_state(list(reversed(runs)))
+
+
+class TestRunState:
+    def test_none_is_dispatch(self):
+        assert infra_deploy.run_state([]) == infra_deploy.RunState("dispatch", 0, None)
+
+    def test_one_in_progress_is_started(self):
+        state = infra_deploy.run_state([_run(None, 1, status="in_progress")])
+        assert state.action == "started" and state.newest_url == "https://x/runs/1"
+
+    @pytest.mark.parametrize("status", ["queued", "waiting", "pending", "requested"])
+    def test_any_run_not_completed_is_started(self, status):
+        runs = [_run("failure", 1), _run("failure", 2), _run(None, 0, status=status)]
+        assert infra_deploy.run_state(runs).action == "started"
+
+    @pytest.mark.parametrize("conclusions, action, failed", [
+        (("success",), "started", 0),
+        (("success", "cancelled"), "dispatch", 0),
+        (("success", "failure"), "dispatch", 1),
+        (("success", "failure", "failure"), "not-retried", 2),
+        (("success", "failure", "cancelled"), "dispatch", 1),
+        (("failure", "cancelled"), "dispatch", 1),
+        (("failure", "failure"), "not-retried", 2),
+        (("success", "skipped"), "dispatch", 0),
+        (("failure", "skipped"), "dispatch", 1),
+        (("success", "failure", "skipped"), "dispatch", 1),
+    ])
+    def test_the_card_s_cases(self, conclusions, action, failed):
+        state = _state(*conclusions)
+        assert (state.action, state.failed) == (action, failed)
+        assert state.newest_url == f"https://x/runs/{len(conclusions) - 1}"
+
+    def test_it_makes_no_read(self, monkeypatch):
+        def no(*a, **k):
+            raise AssertionError("run_state read something")
+        monkeypatch.setattr(subprocess, "run", no)
+        monkeypatch.setattr(infra_deploy, "read_runs", no)
+        monkeypatch.setattr(infra_deploy, "linear_ops", None)
+        assert _state("success", "failure").action == "dispatch"
+
+
+# --------------------------------------------------------------------------- #
+# the workflow                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def _workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _on(doc):
+    return doc.get("on") or doc.get(True)
+
+
+def _deploy_job(doc):
+    jobs = doc["jobs"]
+    assert len(jobs) == 1, list(jobs)
+    return next(iter(jobs.values()))
+
+
+class TestTheWorkflow:
+    def test_the_inputs_and_secrets_are_the_contract_s(self):
+        call = _on(_workflow())["workflow_call"]
+        inputs = call["inputs"]
+        assert set(inputs) == {"pipeline_ref", "sha", "surface", "role_arn", "aws_region"}
+        for name in ("pipeline_ref", "sha", "surface", "role_arn"):
+            assert inputs[name]["required"] is True, name
+        assert inputs["aws_region"]["default"] == "us-west-2"
+        secrets = call["secrets"]
+        assert set(secrets) == {"LINEAR_API_KEY", "LINEAR_RELEASE_KEY", "BUREAU_APP_ID",
+                                "BUREAU_APP_PRIVATE_KEY"}
+        assert secrets["LINEAR_API_KEY"]["required"] is True
+        for name in ("LINEAR_RELEASE_KEY", "BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"):
+            assert secrets[name]["required"] is False, name
+
+    def test_no_job_level_permissions(self):
+        doc = _workflow()
+        for job in doc["jobs"].values():
+            assert "permissions" not in job
+
+    def test_the_deploy_job_runs_in_the_infra_deploy_environment(self):
+        assert _deploy_job(_workflow())["environment"] == "infra-deploy"
+
+    def test_the_lane_is_the_train_s(self):
+        concurrency = _deploy_job(_workflow())["concurrency"]
+        assert concurrency["group"] == "release:${{ github.repository }}:${{ inputs.surface }}"
+        assert concurrency["cancel-in-progress"] is False
+
+    def test_the_read_door_variables_are_on_the_job(self):
+        env = _deploy_job(_workflow())["env"]
+        assert env["BUREAU_READ"] == "${{ vars.BUREAU_READ || 'off' }}"
+        assert env["BUREAU_READ_URL"] == "${{ vars.BUREAU_READ_URL }}"
+        assert env["BUREAU_READ_AUDIENCE"] == "${{ vars.BUREAU_READ_AUDIENCE }}"
+        assert env["BUREAU_PIPELINE_REF"] == "${{ inputs.pipeline_ref }}"
+
+    def test_the_internal_checkout_threads_pipeline_ref_verbatim(self):
+        """DRE-2026: the checker requires the one spelling every workflow uses."""
+        internal = [s for s in self._steps()
+                    if (s.get("with") or {}).get("path") == ".bureau-pipeline"]
+        assert len(internal) == 1
+        assert internal[0]["with"]["ref"] == "${{ inputs.pipeline_ref || 'main' }}"
+
+    def _steps(self):
+        return _deploy_job(_workflow())["steps"]
+
+    def _driver(self, sub):
+        found = [s for s in self._steps()
+                 if f"scripts/infra_deploy.py" in (s.get("run") or "")
+                 and re.search(rf"\b{sub}\b", s.get("run") or "")]
+        assert len(found) == 1, sub
+        return found[0]
+
+    def test_the_driver_step_is_handed_both_linear_keys(self):
+        env = self._driver("deploy")["env"]
+        assert env["LINEAR_RELEASE_KEY"] == "${{ secrets.LINEAR_RELEASE_KEY }}"
+        assert env["LINEAR_API_KEY"] == "${{ secrets.LINEAR_API_KEY }}"
+        assert env["GH_TOKEN"] == "${{ github.token }}"
+
+    def test_the_gate_runs_before_the_role_and_the_role_before_the_deploy(self):
+        steps = self._steps()
+        gate_at = steps.index(self._driver("gate"))
+        deploy_at = steps.index(self._driver("deploy"))
+        role = [i for i, s in enumerate(steps)
+                if "configure-aws-credentials" in (s.get("uses") or "")]
+        assert len(role) == 1
+        assert gate_at < role[0] < deploy_at
+        assert steps[role[0]]["with"]["role-to-assume"] == "${{ inputs.role_arn }}"
+        assert steps[role[0]]["with"]["aws-region"] == "${{ inputs.aws_region }}"
+        assert "if" not in steps[role[0]]
+
+    def test_the_sha_is_checked_out_with_the_app_token_when_there_is_one(self):
+        checkout = [s for s in self._steps() if (s.get("uses") or "").startswith("actions/checkout")
+                    and (s.get("with") or {}).get("ref") == "${{ inputs.sha }}"]
+        assert len(checkout) == 1
+        assert checkout[0]["with"]["token"] == "${{ steps.app.outputs.token || github.token }}"
+        assert checkout[0]["with"]["fetch-depth"] == 0
+
+    def test_no_keel_input_and_no_registry_step(self):
+        text = WORKFLOW.read_text(encoding="utf-8").lower()
+        call = _on(_workflow())["workflow_call"]
+        for name in list(call["inputs"]) + list(call["secrets"]):
+            assert "keel" not in name.lower() and "registry" not in name.lower()
+        for step in self._steps():
+            blob = json.dumps(step).lower()
+            assert "keel" not in blob and "npm login" not in blob and "codeartifact" not in blob
+        assert "keel_read_role_arn" not in text
+
+    def test_no_step_touches_the_oidc_request_variables(self):
+        for step in self._steps():
+            blob = json.dumps(step)
+            assert "ACTIONS_ID_TOKEN_REQUEST_URL" not in blob
+            assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in blob
+        env = _deploy_job(_workflow())["env"]
+        assert not any(k.startswith("ACTIONS_ID_TOKEN") for k in env)
+
+
+# --------------------------------------------------------------------------- #
+# the standard                                                                 #
+# --------------------------------------------------------------------------- #
+
+STUB = """name: Infra deploy
+run-name: Infra deploy ${{ inputs.surface }} at ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        type: string
+        required: true
+      surface:
+        type: string
+        required: true
+permissions:
+  id-token: write
+  contents: write
+  checks: read
+  actions: read
+  deployments: write
+  pull-requests: read
+jobs:
+  call:
+    uses: dreadnought-foundry/bureau-pipeline/.github/workflows/infra-deploy.yml@stable
+    secrets:
+      LINEAR_RELEASE_KEY: ${{ secrets.LINEAR_RELEASE_KEY }}
+      LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+      BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+      BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+    with:
+      pipeline_ref: stable
+      sha: ${{ inputs.sha }}
+      surface: ${{ inputs.surface }}
+      role_arn: <the repo's infrastructure deploy role ARN>
+"""
+
+
+def _yaml_blocks(path: Path) -> list[str]:
+    return re.findall(r"```yaml\n(.*?)```", path.read_text(encoding="utf-8"), re.S)
+
+
+def _secret_lines(block: str) -> list[str]:
+    lines = block.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.strip() == "secrets:")
+    out = []
+    for line in lines[at + 1:]:
+        if not line.startswith("      "):
+            break
+        out.append(line.strip())
+    return out
+
+
+class TestTheStandard:
+    def _stub(self) -> str:
+        found = [b for b in _yaml_blocks(STANDARD) if "infra-deploy.yml@stable" in b]
+        assert len(found) == 1
+        return found[0]
+
+    def test_it_carries_the_stub_word_for_word(self):
+        assert self._stub() == STUB
+
+    def test_the_stub_s_secrets_are_the_train_stub_s_less_the_role(self):
+        train = [b for b in _yaml_blocks(ROOT / "standards" / "release-train.md")
+                 if "release-train.yml@stable" in b]
+        assert len(train) == 1
+        expected = [line for line in _secret_lines(train[0])
+                    if not line.startswith("RELEASE_ROLE_ARN:")]
+        assert _secret_lines(self._stub()) == expected
+        assert len(expected) == 4
+
+    def test_it_says_what_a_product_repo_owes(self):
+        text = " ".join(STANDARD.read_text(encoding="utf-8").split())
+        for needle in ('"infra": {"script": "<path>"}', "--plan <dir>", "--apply <dir>",
+                       "every nested stack's change set", "--include-nested-stacks",
+                       "infra-apply-failed: <step> — <why>", "stops the deploy",
+                       "`infra-deploy` GitHub Environment", "default branch",
+                       "environment:infra-deploy", "no other", "DeltaSolv's `release.sh`",
+                       "OIDC token", "Keel", "DRE-10149", "RELEASE_SHA",
+                       "no other workflow in the repo"):
+            assert needle in text, needle
+
+    def test_it_says_a_missing_nested_change_set_stops_the_deploy(self):
+        text = " ".join(STANDARD.read_text(encoding="utf-8").split())
+        assert re.search(r"nested change set[^.]*(?:not write|missing)[^.]*stops the deploy",
+                         text), "the missing-nested sentence"
+
+    def test_it_says_what_the_plan_writes_when_there_is_nothing_to_change(self):
+        text = " ".join(STANDARD.read_text(encoding="utf-8").split())
+        assert re.search(r"nothing to change[^.]*writes no file", text), "the empty-plan sentence"
+        assert "infra-deploy: [<surface>] nothing to apply" in text
+
+
+# --------------------------------------------------------------------------- #
+# the acts, the log line and the lane contract                                 #
+# --------------------------------------------------------------------------- #
+
+ROWS = {
+    "infra-deploy-ask": {"tag": "infra-deploy-asked", "kind": "hold", "state": "escalated",
+                         "next_actor": "operator", "subscriber": "reconcile.yml",
+                         "cadence_s": None},
+    "infra-deploy-failure": {"tag": "infra-deploy-failed", "kind": "hold",
+                             "state": "unchanged", "next_actor": "operator",
+                             "subscriber": "release-train.yml", "cadence_s": None},
+}
+
+
+class TestTheActs:
+    def test_the_two_rows_are_declared_as_the_console_declares_them(self):
+        source = (ROOT / "scripts" / "infra_deploy.py").read_text(encoding="utf-8")
+        for name, want in ROWS.items():
+            row = pipeline_act.record(name)
+            for key, value in want.items():
+                assert row[key] == value, (name, key)
+            assert row["discharges"] is None
+            assert row["emits"]["file"] == "scripts/infra_deploy.py"
+            assert source.count(row["emits"]["anchor"]) == 1
+            assert row["cadence_why"].startswith("Null")
+
+    def test_they_sit_before_the_last_two_rows(self):
+        names = list(pipeline_act.acts())
+        assert names[-2:] == ["hand-work-overdue", "promotion-stalled"]
+        ask = names.index("infra-deploy-ask")
+        assert names[ask + 1] == "infra-deploy-failure"
+        assert names.index("infra-delete-supersede") < ask < names.index("hand-work-overdue")
+
+    def test_the_registry_has_no_problem(self):
+        assert pipeline_act.problems() == []
+
+    def test_the_log_line_is_declared(self):
+        doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
+        rows = [r for r in doc["log_lines"] if r["tag"] == "infra-deploy:"]
+        assert len(rows) == 1
+        assert rows[0]["printed_by"] == "scripts/infra_deploy.py"
+        assert rows[0]["constant"] == "TAG"
+        assert infra_deploy.TAG == "infra-deploy:"
+        assert ("`infra-deploy: [<surface>] nothing to apply — the plan holds no change set "
+                "at <short sha>`") in rows[0]["when"]
+
+
+class TestTheLaneContract:
+    def _lane(self, name):
+        return lane_contract.lane(name)["clauses"]
+
+    def test_green_light_and_done_permit_the_workflow(self):
+        for name in ("Green Light", "Done"):
+            assert "infra-deploy.yml" in self._lane(name)["writers"]["who"], name
+        contract = lane_contract.load()
+        for lane in contract["lanes"]:
+            who = ((lane.get("clauses") or {}).get("writers") or {}).get("who") or []
+            if lane["name"] not in ("Green Light", "Done"):
+                assert "infra-deploy.yml" not in who, lane["name"]
+
+    def test_the_arrival_names_ask_on_stop_as_its_one_caller(self):
+        records = [r for r in lane_contract.lane("Green Light")["clauses"]["entrance"]["arrivals"]
+                   if r["kind"] == "infra-delete-question"]
+        assert [r["callers"] for r in records] == [["infra_deploy.py#ask_on_stop"]]
+
+    def test_the_done_entrance_names_both_classes(self):
+        """The driver closes the deferral card (`release_deferral.close_deferral`)
+        and the question card (`infra_question.close_released`) into Done."""
+        source = (ROOT / "scripts" / "infra_deploy.py").read_text(encoding="utf-8")
+        assert "release_deferral.close_deferral(" in source
+        assert "infra_question.close_released(" in source
+        done = self._lane("Done")
+        for text in (done["entrance"]["text"], done["writers"]["text"]):
+            ours = text[text.index("`infra-deploy.yml`"):]
+            assert "Released as <tag>" in ours
+            assert "kind (h)" in ours
+            assert "deferred release" in ours
+            assert "DRE-5234" in ours
+        writers = done["writers"]["text"]
+        ours = writers[writers.index("And `infra-deploy.yml`"):]
+        assert ours.startswith("And `infra-deploy.yml`, for two classes only:")
+        assert "release_deferral.close_deferral" in ours
+        assert "infra_question.close_released" in ours
+        what = lane_contract.load()["writers"]["infra-deploy.yml"]["what"]
+        assert "deferred release" in what and "Released as <tag>" in what
+
+    def test_the_rendered_contract_carries_it(self):
+        rendered = (ROOT / "docs" / "lane-contract.md").read_text(encoding="utf-8")
+        assert rendered.count("infra-deploy.yml") >= 4
+        assert "infra_deploy.py#ask_on_stop" in rendered

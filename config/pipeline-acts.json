@@ -1645,6 +1645,42 @@
       }
     },
     {
+      "name": "infra-deploy-ask",
+      "tag": "infra-deploy-asked",
+      "adopted": true,
+      "kind": "hold",
+      "means": "The shared infrastructure deploy stopped because a change set would delete or replace a resource, applied nothing, and asked the CEO on a Green Light question card of its own (kind (h), DRE-10165); the open deferral card for the surface gets one comment opening `🛑 infra-deploy-asked: <surface> at <short sha> — <question card>`, once per question card, saying in plain words that the deploy stopped because a change would delete something and that the question is on the card named.",
+      "state": "escalated",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "reconcile.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: what comes next is the CEO's typed answer, `deploy` or `hold`, on the question card scripts/infra_question.py filed, and nothing bounds when he gives it — the sweep reads the card once he has (DRE-10155), the same null every hold that ends with a person carries.",
+      "why": "DRE-10150, epic DRE-10145. A deferral card is a notice (lane contract kind (g)), so the question is never asked on it; this comment is how the notice points at the question, and it tells no one to deploy by hand, because while the deploy owns the surface a hand deploy would change the same stacks. ESCALATED: the deploy waits on a person. The tag is a live key: scripts/infra_deploy.py posts nothing on a deferral card that already carries one naming the same question card, so a second run on the same fingerprint adds no comment. Nothing is discharged. The console learned the act first (DRE-10169).",
+      "emits": {
+        "file": "scripts/infra_deploy.py",
+        "anchor": "ASKED_OPENER = \"🛑 infra-deploy-asked:\""
+      }
+    },
+    {
+      "name": "infra-deploy-failure",
+      "tag": "infra-deploy-failed",
+      "adopted": true,
+      "kind": "hold",
+      "means": "The shared infrastructure deploy failed while planning, applying, or at the train's tag check, and said so in one comment opening `❌ infra-deploy-failed: <surface> at <short sha> · try <n> of 2` on the open deferral card — or, with none open, on the repo's open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card — and on the CEO's question card when the run was applying his yes. It names what failed, whether production is as it was, and who acts next: nobody on try 1, because the train starts the deploy once more on its next lap; nobody at this commit on try 2, because the next merge is tried by itself; the operator, now, after a failed rollback.",
+      "state": "unchanged",
+      "next_actor": "operator",
+      "discharges": null,
+      "subscriber": "release-train.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: what comes next is the release train's next lap, which starts the deploy once more after the next merge to the default branch or at the next morning's scheduled lap (DRE-10151), or the operator reading the linked run after a failed rollback, and scripts/infra_deploy.py declares no bound on either.",
+      "why": "DRE-10150, epic DRE-10145. A failed deploy must never be silent: each failed run posts its own comment, and the try number is `infra_deploy.run_state`'s count, the one the train retries on, so the comment and the train cannot disagree. No comment sends anyone to deploy by hand. A HOLD: the run is red and nothing more is applied until the train's next lap or a person. The tag is a live key on the cards it lands on. Nothing is discharged. The console learned the act first (DRE-10169).",
+      "emits": {
+        "file": "scripts/infra_deploy.py",
+        "anchor": "FAILED_OPENER = \"❌ infra-deploy-failed:\""
+      }
+    },
+    {
       "name": "hand-work-overdue",
       "tag": "hand-work-overdue",
       "adopted": true,

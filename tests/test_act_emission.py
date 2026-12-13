@@ -973,6 +973,47 @@ def _drive_self_answer_replay(mp):
     self_answer.replay(post=True, now=datetime(2026, 12, 12, 20, 0, tzinfo=UTC))
 
 
+def _infra_deploy_desk(mp):
+    """The deploy driver's deferral card on agent-bureau's console surface,
+    open with no comment, and the recorder (DRE-10150)."""
+    import infra_deploy  # noqa: PLC0415 — only these drivers need it
+
+    mp.setattr(infra_deploy.linear_ops, "find_open_prefix",
+               lambda _prefix: {"identifier": "DRE-2", "comments": {"nodes": []}})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_deploy.linear_ops, "cmd_comment", record)
+    return infra_deploy
+
+
+@site("infra-deploy-ask", "infra-deploy-ask")
+def _drive_infra_deploy_asked(mp):
+    """The deploy stopped and asked on DRE-3, so the open deferral card is
+    told where the question is (DRE-10150). Frozen from its first render:
+    there was no earlier wording to read it off."""
+    infra_deploy = _infra_deploy_desk(mp)
+    infra_deploy._note_asked(key="agent-bureau", surface="console", sha="3b11dec6" + "4f" * 16,
+                             card="DRE-3", out=lambda _line: None)
+
+
+@site("infra-deploy-failure", "infra-deploy-failure")
+def _drive_infra_deploy_failed(mp):
+    """The deploy's apply failed its smoke checks and rolled back, on the
+    first try at the commit (DRE-10150). Frozen from its first render: there
+    was no earlier wording to read it off."""
+    infra_deploy = _infra_deploy_desk(mp)
+    mp.setattr(infra_deploy, "read_runs", lambda *_a: [])
+    infra_deploy._fail(
+        repo="dreadnought-foundry/agent-bureau", key="agent-bureau", surface="console",
+        sha="3b11dec6" + "4f" * 16, step="smoke",
+        what="`infra-apply-failed: smoke — the health check went red`",
+        production=infra_deploy._ROLLED_BACK, question=None, branch="main",
+        env={"GITHUB_RUN_ID": "48600000002", "GITHUB_REPOSITORY": "dreadnought-foundry/agent-bureau",
+             "GITHUB_SERVER_URL": "https://github.com"},
+        out=lambda _line: None)
+
+
 #: The groomer's cancellation inside a live mandate (DRE-10084): four acts,
 #: each driven through the real posting function of scripts/mandate_cancel.py
 #: at a fixed clock. Frozen from their first render: there was no earlier

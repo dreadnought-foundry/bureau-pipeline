@@ -202,8 +202,8 @@ BLOCKER_ASK = ("scripts/blocker_ask.py", "resolve")
 RELEASED_EPIC = ("scripts/reconcile.py", "ask_cap_for_released_epic")
 DEFERRAL = ("scripts/release_deferral.py", "file_deferral")
 REVIEW_TOO_LARGE = ("scripts/reconcile.py", "_report_review_too_large")
-#: The delete question (DRE-10165): no caller until DRE-10150 lands
-#: `infra_deploy.py#ask_on_stop` and declares it.
+#: The delete question (DRE-10165): its one caller is the deploy driver's
+#: `infra_deploy.py#ask_on_stop` (DRE-10150).
 INFRA_QUESTION = ("scripts/infra_question.py", "ask")
 
 
@@ -280,7 +280,7 @@ class TestTheRepositoryPasses:
         # DRE-9730 removed it with the model path.
         counts = {ESCALATE: 8, CMD_EXIT: 2, PARK: 2, EPIC_GROWTH: 1,
                   BLOCKER_ASK: 1, RELEASED_EPIC: 1, DEFERRAL: 1,
-                  REVIEW_TOO_LARGE: 1, INFRA_QUESTION: 0}
+                  REVIEW_TOO_LARGE: 1, INFRA_QUESTION: 1}
         for (module, function), callers in declared.items():
             report = lane_callers.callers_of(module, function, str(ROOT))
             assert report.unread == frozenset(), (module, report.unread)
@@ -831,7 +831,7 @@ class TestTheInfraDeleteQuestion:
         assert "infra-delete-question" in grl.kinds()
         records = [r for r in grl.arrivals() if r["kind"] == "infra-delete-question"]
         assert [(r["where"], r["writer"], r["card"], r["callers"]) for r in records] == [
-            (self.UNIT, "infra-deploy.yml", "DRE-10165", [])]
+            (self.UNIT, "infra-deploy.yml", "DRE-10165", ["infra_deploy.py#ask_on_stop"])]
         assert self.UNIT in {unit for _, unit in grl.green_light_writes()}
         assert grl._gate_problems(records[0], [], str(ROOT), grl.lane_name()) == []
 
