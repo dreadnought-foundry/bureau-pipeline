@@ -51,7 +51,7 @@
       "name": "SELF_ANSWER_LIVE",
       "reader": ".github/workflows/delegated-acts.yml",
       "step": "Self-answer",
-      "means": "The self-answer act (DRE-9959) writes instead of printing: a build agent's question that waited four hours under the CEO's mandate, with a separate check agreeing the answer can be undone, is answered with the agent's own recommendation and its receipt posted. It runs only in bureau-pipeline, reading the whole fleet, and only the CEO's go turns it on: the row carries `\"go\": \"ceo\"`, so the sweep's arm never does.",
+      "means": "The self-answer act (DRE-9959) writes instead of printing: a build agent's question that waited four hours under the CEO's mandate, with a separate check agreeing the answer can be undone, is answered with the agent's own recommendation and its receipt posted. Off, it answers and moves nothing; the step's replay posts its one `🔁 self-answer-replay:` comment per fingerprint either way (DRE-10082). It runs only in bureau-pipeline, reading the whole fleet, and only the CEO's go turns it on: the row carries `\"go\": \"ceo\"`, so the sweep's arm never does.",
       "go": "ceo"
     },
     {

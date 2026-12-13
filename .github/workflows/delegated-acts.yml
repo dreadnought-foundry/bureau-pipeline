@@ -12,15 +12,13 @@
 # refuses an `arm` block on such a row, so only the CEO's go turns one on —
 # the sweep's arm (DRE-9720) never does, however many clean runs it counts.
 #
-# THE MANDATE INTAKE EXIT IS BUILT (DRE-10083). `scripts/mandate_intake.py`
-# reads the newest Intake proposal on the card `GROOM_PROPOSAL_CARD` names and
-# moves each Planning-list row under a live mandate to Planning, writing only
-# while `MANDATE_INTAKE_LIVE` is exactly `true`. The mandate cancel has been
-# the act itself since DRE-10084: `scripts/mandate_cancel.py` cancels cards,
-# writing only while `MANDATE_CANCEL_LIVE` is exactly `true`. THE SELF-ANSWER
-# IS STILL A STUB: it prints one line, `self-answer: not built yet — nothing
-# read, nothing moved`, and exits 0 for every command. Its act card replaces
-# the stub with its act, and touches no other file here.
+# THE SELF-ANSWER (DRE-10082), THE MANDATE INTAKE EXIT (DRE-10083) AND THE
+# MANDATE CANCEL (DRE-10084) ARE ALL BUILT. `scripts/self_answer.py` answers a
+# build agent's question with its own recommendation, `scripts/mandate_intake.py`
+# moves each Planning-list row under a live mandate to Planning (writing only
+# while `MANDATE_INTAKE_LIVE` is exactly `true`), and `scripts/mandate_cancel.py`
+# cancels cards (only while `MANDATE_CANCEL_LIVE` is exactly `true`). No stub
+# is left in this file.
 #
 # Each step runs `sweep` (one pass, shadow or live) and then `replay --post`
 # (the window replay, posted on `post_on` at most once per fingerprint). The
@@ -50,8 +48,19 @@
 # every step, written as hygiene.yml's `read` job and auto-start-replay.yml
 # write them.
 #
-# WHAT IT COSTS LINEAR. The self-answer's stub: nothing — a stub imports no
-# Linear client. Each act's own card estimates its pass and adds it here.
+# WHAT IT COSTS LINEAR. Each act's own card estimates its pass and adds it here:
+#   Self-answer (DRE-10082), each `sweep`: one board read of `Green Light`
+#   (the read door's, else Linear's copy), one read of the non-epic Green
+#   Light cards' whole threads (50 cards a request, a long thread read to its
+#   end), one viewer read, and for the cards holding a question one
+#   initiative read and one mandate read. Live, at most `per_pass` (5) cards
+#   cost a comment, a lane write and a read back each. Each `replay --post`:
+#   one mandate read and `post_on`'s thread, and nothing more while the
+#   fingerprint is unchanged — the usual hour. A changed one adds the
+#   window's cards (one paged read), their lane histories (50 ids a
+#   request), the whole threads of the cards that sat in Green Light in the
+#   window, one initiative read and one comment.
+
 #   Mandate Intake exit `sweep` — the proposal card's whole thread (one
 #   request per 50 comments), one cycles read, one card read per row of the
 #   Planning list, one initiative read and one mandate read for all of them;
@@ -87,15 +96,19 @@
 # WATCHED BY THE MEDIC (self-medic.yml). A red run is classified, retried and,
 # if it stays red, diagnosed on a card. Each later step runs after an earlier
 # act's red step (`!cancelled()`), so one act's failure never costs another
-# its pass, and the job still ends red for the medic to read. The self-answer
-# is a stub, so its retry writes nothing; each act's card says why its own
-# retry is safe. Retrying the `Mandate cancel` step is safe: a card already
+# its pass, and the job still ends red for the medic to read. Each act's card
+# says why its own retry is safe. The self-answer's: a card it answered is In
+# Progress, out of the lane it reads, and a card holding its own
+# `🤝 self-answer:` receipt newer than the question is skipped, so a retry
+# never answers a card twice; its replay is posted once per fingerprint.
+# Retrying the `Mandate cancel` step is safe: a card already canceled
 # canceled reads as no longer in Intake, a card a tally names is never
 # canceled again from the same proposal, a card in Intake carrying the act's
 # own receipt (restored since, or a lane write that was refused) is never
 # canceled again, so no second receipt is ever posted on it, a restore refuses
 # a card no longer in Canceled, and the replay posts at most once per
 # fingerprint.
+
 #
 # HOW TO STOP IT: disable the workflow (Actions → Delegated Acts → Disable
 # workflow, or `gh workflow disable delegated-acts.yml`). To stop one act and
@@ -116,9 +129,9 @@
 #      token, for the variable's audience, that the console's read door
 #      takes. With `BUREAU_READ` unset the job reads `off`. No model
 #      credential is handed in: no act calls a model.
-#   Q3 re-run — the self-answer's stub writes nothing on a re-run. Each act's
-#      card makes its own writes safe to repeat (a receipt read before each
-#      write, a replay posted once per fingerprint): the Intake exit never
+#   Q3 re-run — each act's card makes its own writes safe to repeat (a receipt read before each
+#      write, a replay posted once per fingerprint): the self-answer never answers
+#      a card twice; the Intake exit never
 #      moves a card whose thread holds its own receipt, and a moved card is no
 #      longer in Intake; the mandate cancel never cancels a card twice, as
 #      WATCHED BY THE MEDIC above spells out. The concurrency group never
@@ -130,8 +143,11 @@
 #      to GitHub's size limit, which is why it reaches the module only as one
 #      env value. Scheduled workflows in a repository with no activity for 60
 #      days are disabled, which does not apply here.
-#   Q5 our crash — the self-answer's stub writes nothing, so its crash leaves
-#      nothing. Each act's card answers its own crash mid-write. The Intake
+#   Q5 our crash — each act's card answers its own crash mid-write. The
+#      self-answer posts its receipt before it moves the card: a crash between
+#      the two leaves the card in Green Light, in front of the CEO, with the
+#      receipt on it, and the next pass skips it and says so rather than
+#      answering it again. The Intake
 #      exit posts its receipt before the move: a crash between them leaves the
 #      card in Intake with its receipt, never moved by the act again, and the
 #      CEO's approval of the batch drains it as any other row. The mandate

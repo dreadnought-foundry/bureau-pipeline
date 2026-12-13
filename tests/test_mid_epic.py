@@ -207,6 +207,7 @@ WALKED = {
     ("dedupe_dispatch", "stamped_one_off"),
     ("reconcile", "card_relation_blockers"),
     ("auto_start_replay", "_is_epic"),
+    ("self_answer", "_is_epic"),
 }
 
 
@@ -544,6 +545,29 @@ class TestEveryCallerIsWalked:
         record = {"identifier": "DRE-3018", "title": PROBE_TITLE,
                   "children": {"nodes": [{"identifier": "DRE-3019"}]}}
         assert auto_start_replay._is_epic(record) is True
+
+    def test_the_self_answer_does_not_read_a_planner_owned_one_off_as_an_epic(self):
+        """`self_answer._is_epic` (DRE-10082) — the sweep leaves epics' Green
+        Light questions to the CEO and the window replay counts them apart.
+        Read as an epic, a one-off wearing `agent:planner` would never have its
+        reversible question answered, and the replay would file it with the
+        epics instead of scoring it."""
+        import self_answer
+
+        record = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                  "labels": {"nodes": [{"name": n} for n in PROBE_LABELS]},
+                  "children": {"nodes": []}}
+        assert self_answer._is_epic(record) is False
+
+    def test_the_self_answer_still_reads_a_card_with_children_as_an_epic(self):
+        import self_answer
+
+        record = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                  "children": {"nodes": [{"identifier": "DRE-3019"}]}}
+        assert self_answer._is_epic(record) is True
+        assert self_answer._is_epic(
+            {"title": "[EPIC] the front door", "children": {"nodes": []}}
+        ) is True
 
     def _card_blocked_by(self, title: str, *, children: int = 0) -> tuple:
         """`reconcile.card_relation_blockers` over a card blocked by DRE-3018,

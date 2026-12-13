@@ -745,6 +745,9 @@ LANDED = {"mandate-intake": "scripts/mandate_intake.py",
           "mandate-intake-replay": "scripts/mandate_intake.py",
           "reversible-check": "scripts/reversible_check.py"}
 
+#: The self-answer and its replay (DRE-10082) post from scripts/self_answer.py,
+#: and their registry rows are `adopted: true`.
+SELF_ANSWER = ("self-answer", "self-answer-replay")
 
 #: The acts whose poster has landed and whose registry row is `adopted: true`,
 #: and the module that posts them: the groomer's cancellation (DRE-10084)
@@ -754,7 +757,8 @@ POSTED = {"mandate-cancel": "scripts/mandate_cancel.py",
           "mandate-cancel-tally": "scripts/mandate_cancel.py",
           "mandate-cancel-replay": "scripts/mandate_cancel.py"}
 #: The rest, still declared before their writers exist.
-UNPOSTED = tuple(n for n in NINE if n not in POSTED and n not in LANDED)
+UNPOSTED = tuple(n for n in NINE
+                 if n not in POSTED and n not in LANDED and n not in SELF_ANSWER)
 
 
 class TestTheNineActs:
@@ -767,10 +771,19 @@ class TestTheNineActs:
         # closes by itself when a sibling card's poster spells the act's name.
         pending = check_act_receipts.pending_acts()
         assert set(UNPOSTED) <= pending
-        assert not set(LANDED) & pending, "a landed poster ends its act's exemption"
+        assert not (set(LANDED) | set(SELF_ANSWER)) & pending, "a landed poster ends its act's exemption"
 
     def test_each_posted_act_is_no_longer_pending(self):
-        assert not set(POSTED) & check_act_receipts.pending_acts()
+        assert not (set(POSTED) | set(LANDED) | set(SELF_ANSWER)) & check_act_receipts.pending_acts()
+
+    def test_each_landed_act_is_adopted_and_anchored_on_its_posting_call(self):
+        source = (ROOT / "scripts" / "self_answer.py").read_text(encoding="utf-8")
+        for name in SELF_ANSWER:
+            row = pipeline_act.record(name)
+            assert row["adopted"] is True, name
+            assert row["emits"]["file"] == "scripts/self_answer.py", name
+            assert source.count(row["emits"]["anchor"]) == 1, name
+            assert f'"{row["tag"]}"' in source, name
 
     def test_each_unposted_act_declares_its_tag_not_yet_emitted(self):
         for name in UNPOSTED:
@@ -779,7 +792,7 @@ class TestTheNineActs:
 
     def test_each_unposted_act_is_anchored_on_its_opener_in_the_shared_library(self):
         for name, opener in zip(NINE, delegated_acts.RECEIPT_OPENERS):
-            if name in POSTED:
+            if name in POSTED or name in SELF_ANSWER:
                 continue
             emits = pipeline_act.record(name)["emits"]
             if name in LANDED:

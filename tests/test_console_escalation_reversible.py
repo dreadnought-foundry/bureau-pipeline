@@ -23,8 +23,9 @@ WHAT THIS PINS, one section per acceptance criterion:
   5. The CLI renders `--reversible asked` and refuses `--reversible agreed`.
   6. `blocker_ask` parks a marked question exactly as an unmarked one.
   7. No other script references the mark's names but the delegated acts'
-     library, which reads the check's receipt (DRE-10079) — and nothing at
-     all reads a mark through `reversible()` but the module itself.
+     library, which reads the check's receipt (DRE-10079), and the
+     self-answer act, whose conditions read the mark (DRE-10082) — and
+     nothing at all reads a mark through `reversible()` but the module itself.
   8. The module commits no email address and no UUID.
   9. The third state, `refused` (DRE-10079): `parse`, `split` and `problems`
      read it as known, `reversible()` reads it False, neither `render` writes
@@ -509,7 +510,11 @@ FORBIDDEN = ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED", "REVERSIBLE_AGREED",
 READERS = {SCRIPTS / "delegated_acts.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_AGREED",
                                            "REVERSIBLE_REFUSED"),
            SCRIPTS / "reversible_check.py": ("REVERSIBLE_PREFIX", "REVERSIBLE_ASKED",
-                                             "REVERSIBLE_AGREED", "REVERSIBLE_REFUSED")}
+                                             "REVERSIBLE_AGREED", "REVERSIBLE_REFUSED"),
+           #: The self-answer act (DRE-10082): its condition 2 reads the
+           #: question's mark (`asked` or `agreed`, through `parse`), its
+           #: condition 6 the check's `agreed`, and its receipt quotes it.
+           SCRIPTS / "self_answer.py": ("REVERSIBLE_ASKED", "REVERSIBLE_AGREED")}
 
 
 def test_no_other_script_references_the_mark():

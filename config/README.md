@@ -356,11 +356,10 @@ mints (see `models.yaml` below).
   from a receipt a pipeline writer already posts, then the three delegated
   acts' (DRE-10079, epic DRE-9959): `self-answered`, `intake-exit` and
   `groomer-canceled`, read from the `🤝 self-answer:`, `🚪 mandate-intake:` and
-  `🗑 mandate-cancel:` receipts whose posters are that epic's sibling cards.
-  `scripts/mandate_intake.py` posts the `🚪 mandate-intake:` receipt and
-  `scripts/mandate_cancel.py` posts the last since DRE-10084; until the
-  remaining poster lands, the suite holds its opener to the receipt
-  first line the epic's contract states. `scripts/decided_for_you.py`
+  `🗑 mandate-cancel:` receipts. Their posters are `scripts/self_answer.py`
+  (DRE-10082), `scripts/mandate_intake.py` (DRE-10083) and
+  `scripts/mandate_cancel.py` (DRE-10084), and the suite reads their live
+  render. `scripts/decided_for_you.py`
   reads it (`kinds()`, `kind_of(body)`, and `decisions_on(comment_records)` for
   a whole thread). A body of a kind is an entry only when a pipeline writer
   authored it and its decision still stands: a `parked` verdict named by

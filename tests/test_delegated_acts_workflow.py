@@ -1,4 +1,4 @@
-"""The Delegated Acts run and its three stubs (DRE-10080).
+"""The Delegated Acts run and its acts' stubs (DRE-10080).
 
 `.github/workflows/delegated-acts.yml` is the wiring the three acts of
 DRE-9959 run on: hourly on a minute no other workflow here fires on, and on a
@@ -10,12 +10,11 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-`scripts/self_answer.py` is still a stub: it prints one line and exits 0 for
-every command. `scripts/mandate_intake.py` is the act itself since DRE-10083
-(tests/test_mandate_intake.py); `scripts/mandate_cancel.py` is the groomer's
-cancellation (DRE-10084), tested in tests/test_mandate_cancel.py; here it is
-held to reading Linear only through its module, never with no switch set to
-write.
+`scripts/self_answer.py` (DRE-10082, tests/test_self_answer.py),
+`scripts/mandate_intake.py` (DRE-10083, tests/test_mandate_intake.py) and
+`scripts/mandate_cancel.py` (DRE-10084, tests/test_mandate_cancel.py) are all
+built; no stub is left. The cancel is held to reading Linear only through its
+module, never with no switch set to write.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -325,10 +324,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
-#: The steps whose module is still a stub. An act's own card takes its step
-#: out of here when it replaces the stub — DRE-10083 took out the Intake exit,
-#: DRE-10084 the mandate cancel.
-STUBS = {name: STEPS[name] for name in ("Self-answer",)}
+#: The steps whose module is still a stub: none — DRE-10082 built the
+#: self-answer, DRE-10083 the Intake exit, DRE-10084 the mandate cancel.
+STUBS: dict = {}
 
 
 def _stub(module: str, argv: list[str], env: dict | None = None):
@@ -407,6 +405,11 @@ def test_the_proof_reach_declares_each_steps_log_lines():
         else:
             assert STUB_WORDS not in when, tag
     assert proof_reach.check(ROOT) == []
+
+
+def test_the_self_answer_spells_its_tag_as_one_constant():
+    source = (ROOT / STEPS["Self-answer"][0]).read_text(encoding="utf-8")
+    assert re.search(r'^TAG = "self-answer:"$', source, re.M)
 
 
 def test_the_built_intake_exit_spells_its_tag_as_one_constant():
