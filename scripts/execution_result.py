@@ -208,6 +208,92 @@ def completion_scalars(execution: dict | None) -> dict:
     return spend_scalars(execution)
 
 
+def refusal_reading(execution: dict | None) -> str | None:
+    """None when `execution` is a call that came back EMPTY (the internal
+    word is "refused"); else the first condition it fails, in the words
+    `plan_critic.py refused` prints (DRE-10531).
+
+    Such a call ended in an error before a token was read, with no model
+    billed and nothing said. The record carries no statement of its cause —
+    it is named entirely by absence — so nothing built on this reading may
+    tell a person why it happened, only what was observed. Run 49137447078's
+    record is the shape: an error, one turn, $0, an empty `modelUsage`, and
+    no `result`, `errors` or `api_error_status` at all. Every one-off critic of a ten-card burst on
+    2026-12-13 ended that way, and each was told "the critic produced no
+    result" — one more away from parking in Triage for the operator under a
+    reason that blamed the card.
+
+    It is named by what has to be PRESENT, checked in this order:
+
+      (a) `is_error` is true;
+      (b) `total_cost_usd` is 0;
+      (c) `modelUsage` is present and an empty object — an object in which
+          `planning_classify.answered_model`, the one reader of which model a
+          run billed, finds none;
+      (d) no existing reader names a cause waiting does not clear — a Claude
+          usage or spend wall (`dead_run.limit_kind` over the `result` text or
+          the record as JSON), a capped or revoked account
+          (`death_cause.cause`), a sign-in or a rotation (`vendor_wait.kind`,
+          which also reads a sign-in off the CLI's `API Error: 401/403`
+          wording alone). Each is used as its module answers it; a
+          `throttled` or `vendor-transient` reading is the busy case;
+      (e) `api_error_status` is absent, or a busy status — the throttle
+          statuses `death_cause` owns and the transient ones `vendor_wait`
+          owns, compared as strings the way they compare them;
+      (f) the record carries no text: `result` absent or blank, `errors`
+          absent or empty. An error with words is a different death.
+
+    A record that misses any one keeps today's `NO_RESULT` handling, so a
+    dead sign-in, a bad request and a usage wall reach a person as before.
+
+    The readers are imported HERE: `death_cause` and `dead_run` import this
+    module (through `check_agent_result`), so importing them at the top would
+    be a cycle.
+    """
+    import dead_run
+    import death_cause
+    import vendor_wait
+    from planning_classify import answered_model
+
+    if not isinstance(execution, dict) or execution.get("is_error") is not True:
+        return "is_error is not true"
+    cost = execution.get("total_cost_usd")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost != 0:
+        return "total_cost_usd is not 0"
+    if (not isinstance(execution.get("modelUsage"), dict)
+            or answered_model(execution) is not None):
+        return "modelUsage is not an empty object"
+    result = execution.get("result")
+    text = result if isinstance(result, str) else ""
+    if (dead_run.limit_kind(text) == "claude"
+            or dead_run.limit_kind(json.dumps(execution, default=str)) == "claude"):
+        return "a Claude limit (dead_run.limit_kind)"
+    cause = death_cause.cause(execution)
+    if cause in (death_cause.CAPPED, death_cause.REVOKED):
+        return f"death_cause.cause={cause}"
+    kind = vendor_wait.kind(execution)
+    if kind in (vendor_wait.SIGN_IN, vendor_wait.ROTATION):
+        return f"vendor_wait.kind={kind}"
+    status = execution.get("api_error_status")
+    if status is not None:
+        busy = death_cause.THROTTLED_STATUSES + vendor_wait.TRANSIENT_STATUSES
+        if str(status).strip() not in busy:
+            return f"api_error_status={str(status).strip()} is not a busy status"
+    if result is not None and not (isinstance(result, str) and not result.strip()):
+        return "the record carries result text"
+    errors = execution.get("errors")
+    if errors is not None and errors not in ([], "", {}):
+        return "the record carries errors"
+    return None
+
+
+def refused_call(execution: dict | None) -> bool:
+    """Is `execution` — the final result record `load_execution` returns — a
+    call that came back empty before it read a token? `refusal_reading`
+    decides."""
+    return refusal_reading(execution) is None
+
+
 def print_failure_detail(execution: dict | None, prefix: str) -> None:
     """Print the death's own explanation under a one-line header.
 

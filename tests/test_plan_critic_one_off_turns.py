@@ -162,16 +162,16 @@ class TheRunThatRanOutOfTurnsSaysSo(unittest.TestCase):
         self.assertIn("36", note)
         self.assertNotIn("did not answer", note.lower())
 
-    def test_the_note_says_it_is_not_a_judgement_on_the_card(self):
+    def test_the_note_says_it_is_not_a_judgment_on_the_card(self):
         _, note = pc.one_off_decide(pc.NO_RESULT, "", 0, ran_out=ran_out(36))
-        self.assertIn("not a judgement", note.lower())
+        self.assertIn("not a judgment", note.lower())
 
     def test_the_escalation_the_ceo_reads_says_the_same_thing(self):
         text = pc.one_off_escalation(pc.NO_RESULT, "", 0, (), ran_out=ran_out(36))
         self.assertIn("ran out", text.lower())
         self.assertIn("36", text)
         self.assertNotIn("did not answer at all", text)
-        self.assertIn("not a judgement", text.lower())
+        self.assertIn("not a judgment", text.lower())
 
     def test_the_escalation_is_fit_to_put_in_front_of_the_ceo(self):
         text = pc.one_off_escalation(pc.NO_RESULT, "", 0, (), ran_out=ran_out(36))

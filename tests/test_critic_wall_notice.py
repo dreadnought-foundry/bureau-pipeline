@@ -580,7 +580,7 @@ class OneReaderTest(unittest.TestCase):
                 with self.subTest(where=where, sig=sig):
                     self.assertNotIn(sig.lower(), lowered)
             if where != "scripts/check_critic_result.py":
-                for status in death_cause._THROTTLED_STATUSES + death_cause._REVOKED_STATUSES:
+                for status in death_cause.THROTTLED_STATUSES + death_cause._REVOKED_STATUSES:
                     with self.subTest(where=where, status=status):
                         self.assertNotRegex(text, rf"\b{status}\b")
 
