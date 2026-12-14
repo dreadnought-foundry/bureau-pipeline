@@ -26,7 +26,14 @@ two acts, never a third:
    through `ctx.gh`), or the card is `Canceled` or `Duplicate`. Newer means a
    higher number: the card search sees only `agent/<card>` branches, so a
    rework on any other branch finds the card's OLDER merged pull request, and
-   that supersedes nothing. A `Done` card with no other merged pull request is
+   that supersedes nothing. And a newer merged pull request supersedes this
+   one only when this one's own head is already on its base branch — 0 commits
+   ahead, read off the compare (DRE-10697). A card may be split across several
+   pull requests on purpose, and one of them merging says nothing about the
+   others: on 2026-12-14 the card match alone closed eight open DeltaSolv pull
+   requests of one card, each carrying commits that were nowhere else. A head
+   that is ahead is not superseded, and the card's own lane still rules it. A
+   `Done` card with no other merged pull request is
    LEFT: closing it could discard shipped work, and a person decides.
 
 A read that fails — a 502, an expired run log, a payload that is not JSON, a
@@ -91,6 +98,11 @@ def run_list_argv(repo: str, branch: str) -> list:
 
 def run_log_argv(repo: str, run_id: int | str) -> list:
     return ["gh", "run", "view", str(run_id), "--repo", repo, "--log-failed"]
+
+
+def ahead_argv(repo: str, base: str, head: str) -> list:
+    """How many commits `head` carries that `base` does not."""
+    return ["gh", "api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".ahead_by"]
 
 
 class Unreadable(Exception):
@@ -269,7 +281,8 @@ def _moot(board: hygiene.Board, ctx: hygiene.Context, repo: str, pull: dict):
                               run=lambda args: _read(ctx, ["gh", *args], what))
     except card_pr.PrLookupError as e:  # its bad-JSON answer — never "none"
         raise Unreadable(what, e) from e
-    if card_pr.pr_state(newest) == card_pr.MERGED and (newest.get("number") or 0) > number:
+    if (card_pr.pr_state(newest) == card_pr.MERGED and (newest.get("number") or 0) > number
+            and _on_its_base(ctx, repo, pull)):
         merged = newest["number"]
         return _close(ctx, repo, pull, f"superseded by merged #{merged}",
                       [f"{repo}#{merged}", ident, f"{repo}#{number}"])
@@ -286,6 +299,21 @@ def _moot(board: hygiene.Board, ctx: hygiene.Context, repo: str, pull: dict):
                            "or reopen the card if it still carries work",
         )
     return None
+
+
+def _on_its_base(ctx: hygiene.Context, repo: str, pull: dict) -> bool:
+    """Is this pull request's head already on its base branch — 0 commits
+    ahead? A head or base the board did not carry is "no": nothing proves the
+    work landed. A compare that fails, or answers anything but a whole number,
+    is `Unreadable`, never "yes"."""
+    base, head = pull.get("baseRefName") or "", pull.get("headRefOid") or ""
+    if not base or not head:
+        return False
+    what = f"whether #{pull['number']}'s commits are on {base}"
+    answer = _read(ctx, ahead_argv(repo, base, head), what).strip()
+    if not answer.isdigit():
+        raise Unreadable(what, ValueError(f"the compare answered {answer[:80]!r}, not a count"))
+    return int(answer) == 0
 
 
 def _close(ctx: hygiene.Context, repo: str, pull: dict, cause: str, evidence: list):
