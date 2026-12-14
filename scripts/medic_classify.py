@@ -442,11 +442,17 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
     elif environment is not None:
+        # A refused credential IS the credential (DRE-10667) — and is not a
+        # rate limit, which is what this run was called before it.
+        not_this = (
+            "Not a rate limit and not a code rejection"
+            if environment.slug == "credential-refused"
+            else "Not the critic's credential and not a code rejection"
+        )
         print(
             "medic classify: ENVIRONMENT CRASH — this runner cannot run "
-            f"Claude ({environment.slug}): {environment.meaning}. Not the "
-            "critic's credential and not a code rejection. Check: "
-            f"{environment.check}.",
+            f"Claude ({environment.slug}): {environment.meaning}. {not_this}. "
+            f"Check: {environment.check}.",
             file=sys.stderr,
         )
     elif crash:
