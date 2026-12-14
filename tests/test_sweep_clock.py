@@ -14,7 +14,11 @@ These tests hold three things:
      `sweep_clock.last_full_sweep`. A `schedule` or `workflow_dispatch` run is
      full. A `repository_dispatch` run is full when its `arm` job is listed and
      not `skipped` (the reusable `reconcile.yml` gates `arm` on an empty
-     `sweep_reason`), or while it is still in flight with no `arm` conclusion.
+     `sweep_reason`). The clock's reading (the default) also counts a
+     `repository_dispatch` still in flight with no `arm` conclusion, so it
+     never sweeps on top of one; Nightly Watch reads with `concluded=True`,
+     which counts only a run that finished, so a dispatch stuck in the queue
+     is raised rather than taken for a sweep that ran.
      At most ten jobs reads per repo per reading. Read on recorded listings of
      bureau-pipeline's own Reconcile, 2026-12-14.
   2. **The clock** — `sweep_clock.tick`: one `repository_dispatch` of type

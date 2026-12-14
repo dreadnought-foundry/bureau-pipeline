@@ -12,8 +12,9 @@
 #
 # Four times an hour, one leg per roster owner reads each of that owner's
 # repos' LAST FULL SWEEP (`scripts/sweep_clock.py`'s `last_full_sweep`, the one
-# definition Nightly Watch's sweep alert reads too) and, where it is older
-# than `clock_after_minutes` in config/sweep-watch.json, sends ONE
+# definition Nightly Watch's sweep alert reads too — the clock counts a
+# dispatch still in flight, the watch only a run that finished) and, where it
+# is older than `clock_after_minutes` in config/sweep-watch.json, sends ONE
 # `repository_dispatch` of type `reconcile` with no `reason` and no
 # `identifier`, so the repo's stub runs the full pass. A healthy schedule is
 # never past that age, so a healthy repo is never swept twice; a stopped one
@@ -22,11 +23,13 @@
 # bureau-pipeline's own self-reconcile.yml like any other roster repo.
 #
 # Nothing is started for an archived repo, a repo with no sweep, a sweep
-# whose workflow is not `active`, a sweep still in flight, or a reading that
-# did not come back. One line per repo goes to the step summary, with the
-# number of GitHub reads the tick made. A dispatch GitHub refuses fails the
-# leg, naming the repo and GitHub's answer, after the owner's other repos
-# have been read.
+# whose workflow is not `active`, a sweep still in flight, a sweep whose own
+# file takes no `repository_dispatch` of type `reconcile` (GitHub answers a
+# dispatch nothing listens for with the same 204, so it would start nothing),
+# or a reading that did not come back. One line per repo goes to the step
+# summary, with the number of GitHub reads the tick made. A dispatch GitHub
+# refuses fails the leg, naming the repo and GitHub's answer, after the
+# owner's other repos have been read.
 #
 # WHAT IF THE CLOCK ITSELF STOPS: Nightly Watch's sweep alert
 # (`nightly_watch:<roster-slug>:sweep_silent`) still raises any repo whose
