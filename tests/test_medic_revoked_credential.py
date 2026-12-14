@@ -35,6 +35,7 @@ import contextlib
 import io
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,6 +49,7 @@ import execution_result  # noqa: E402
 import medic_classify  # noqa: E402
 import reviewer_environment as renv  # noqa: E402
 from test_medic_environment_hold import (  # noqa: E402
+    NATIVE_BINARY_LOG,
     RUN_URL,
     SHA,
     _payload,
@@ -259,6 +261,42 @@ class TheMedicsCommentNamesTheCredentialTest(unittest.TestCase):
         self.assertNotIn("rate-limit", note.lower())
         self.assertNotIn("rate limit", note.lower())
         self.assertNotIn("no action needed", note.lower())
+
+
+def _classify_stderr(workflow: str, log_text: str) -> str:
+    """What `medic_classify.main` writes to stderr for this log — the line an
+    operator reads in the medic's own run log."""
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "medic-log.txt"
+        path.write_text(log_text, encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stderr(err):
+                rc = medic_classify.main([workflow, str(path)])
+    assert rc == 0, "a classifier never fails its caller"
+    return err.getvalue()
+
+
+class TheClassifiersLogLineNamesTheCredentialTest(unittest.TestCase):
+    """The classifier's own log line, both arms of it: a refused credential is
+    not told it is "not the critic's credential", and every other environment
+    signature still is."""
+
+    def test_a_refused_credential_says_it_is_not_a_rate_limit(self):
+        err = _classify_stderr(QA_REVIEW, REVOKED_LOG)
+        self.assertIn("ENVIRONMENT CRASH", err)
+        self.assertIn("credential-refused", err)
+        self.assertIn("Not a rate limit and not a code rejection", err)
+        self.assertNotIn("Not the critic's credential", err)
+
+    def test_any_other_signature_still_says_it_is_not_the_credential(self):
+        err = _classify_stderr(QA_REVIEW, NATIVE_BINARY_LOG)
+        self.assertIn("ENVIRONMENT CRASH", err)
+        self.assertIn("native-binary-missing", err)
+        self.assertIn(
+            "Not the critic's credential and not a code rejection", err
+        )
+        self.assertNotIn("Not a rate limit", err)
 
 
 if __name__ == "__main__":
