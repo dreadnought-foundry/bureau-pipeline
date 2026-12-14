@@ -156,6 +156,10 @@ class FixRun:
             "steps.pr.outputs.branch": BRANCH,
             "steps.pr.outputs.number": PR,
             "github.repository": REPO,
+            # The conflict round's guard (DRE-10750): a fix run reads none of it.
+            "steps.pr.outputs.mode": "fix",
+            "steps.pr.outputs.base_ref": "main",
+            "steps.pushguard.outputs.base_commit": "",
         }
 
     def run_the_rescue_step(self):
