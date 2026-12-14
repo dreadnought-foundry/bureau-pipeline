@@ -57,7 +57,25 @@ directory (`--plan <dir>`), executing nothing, nested stacks' included;
     open deferral card — or, with none open, on the repo's open
     `RELEASE ROLLED BACK:` / `RELEASE BROKEN:` card — and, when the run was
     applying on the CEO's yes, on his question card too. Its try number comes
-    from `run_state`, so it is the count the train retries on.
+    from `run_state`, so it is the count the train retries on. The comment's
+    "Production" line is one of four. A failed plan or read applied nothing.
+    An apply whose `infra-apply-failed:` line names any step but `rollback`
+    restored everything it changed (standards/infra-deploy.md section 2, "What
+    the rollback restores"), so every stack and every part of the release are
+    as they were, and only a database migration that ran stays applied, as on
+    a hand deploy. One naming `rollback` did not restore everything — a stack
+    the stop rule would not let it put back, or a restore that failed — so
+    production may be partly changed and the operator reads the run. An apply
+    that printed no such line leaves it unknown. A tag the train's check
+    refuses, or one not on `origin` (`tag-not-pushed`), is an applied change
+    with no release recorded. An `origin` that cannot be read after
+    `ORIGIN_READS` tries (`tag-origin-unread`) is that too, and the line says
+    whether the tag reached it is not known, never that it is absent; "Who
+    acts next" is then the operator, now. A refused plan quotes the plan mode's own
+    `infra-apply-failed:` line; when it also printed an `infra-needs:` line —
+    `code-change` or `operator`, for a refusal retrying at a later commit
+    cannot clear — "Who acts next" names the operator and quotes it on every
+    try, where it would otherwise say nobody acts yet.
 
 THE RETRY RULE (`run_state`). One pure function, which the train (DRE-10151)
 calls to decide whether to start a deploy again at a commit and this driver
@@ -66,7 +84,9 @@ calls for its try number, so the two can never count differently. The sweep
 
 NO COMMENT SENDS ANYONE TO DEPLOY BY HAND. While this path owns a surface, a
 hand deploy would change the stacks the automatic deploy is changing. After a
-failed rollback the operator is told to read the linked run.
+failed rollback the operator is told to read the linked run. The one exception
+is the infra script's own `infra-needs: operator` line naming a hand step:
+plan mode then applied nothing, and the comment passes on the script's words.
 
 THE RECORDS. The train writes a release's `whats-new.json`, its Linear release
 and its decision message from `release_train._cmd_release`'s hooks, which this
@@ -80,11 +100,24 @@ here gates on the actor. Q2: the Linear key and the App pair come from the
 caller's secrets through the stub; the role is the caller's own, assumable
 only in its `infra-deploy` environment. Q3: GitHub keeps one pending run per
 concurrency group, so a train lap queued behind a pending deploy cancels it;
-`run_state` never counts a `cancelled` run as a try. Q4: `workflow_dispatch`
+`run_state` never counts a `cancelled` run as a try. The tag read on `origin`
+(`git ls-remote`, DRE-10461) is a read, so asking again changes nothing on
+GitHub: it is asked up to `ORIGIN_READS` times, `ORIGIN_READ_PAUSES` apart,
+before the answer is "not known". A credential that has expired — the
+tag-push token lives one hour and the job may run near its cap — fails every
+try alike, and that is why "not known" is its own refusal
+(`tag-origin-unread`) and never `tag-not-pushed`. Q4: `workflow_dispatch`
 inputs are strings. Q5: a crash before the apply changes nothing; a crash
 during it is the infra script's rollback; the question is found again by its
 surface, base and fingerprint, so a re-run in the same release never asks
-twice.
+twice. A refusal at the tag comes after the apply succeeded, so the change is
+live and no records are written: the second try's plan holds no change set,
+and it ends green on `nothing to apply` with no tag, no records and no
+comment, the deferral card still open. No run recovers that release's
+record by itself, so every refusal at the tag names the operator, now, on
+every try: they read the run, and `whats_new_release.py publish` writes the
+release's `whats-new.json` by hand; its Linear release and decision message
+are not written again.
 
 CLI:
 
@@ -102,6 +135,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -141,15 +175,35 @@ STUB_WORKFLOW = "infra-deploy.yml"
 APPLY_FAILED = "infra-apply-failed:"
 ROLLBACK_STEP = "rollback"
 
+#: The plan mode's one more line for a refusal retrying cannot clear, and the
+#: two words it may carry (DRE-10461).
+NEEDS = "infra-needs:"
+NEEDS_CODE_CHANGE = "code-change"
+NEEDS_OPERATOR = "operator"
+
+#: The tag check's refusal when `origin` could not be read (DRE-10461).
+TAG_ORIGIN_UNREAD = "tag-origin-unread"
+
 #: What production is after each kind of failure.
 _NOTHING_APPLIED = "Nothing was applied, so production is as it was."
-_ROLLED_BACK = "The change was rolled back, so production is as it was."
-_ROLLBACK_FAILED = ("Not as it was: the rollback itself failed, so production "
-                    "may be partly changed.")
+_ROLLED_BACK = ("The change was rolled back: every stack and every part of the "
+                "release are as they were. A database migration that ran stays "
+                "applied, as on a hand deploy.")
+_ROLLBACK_FAILED = ("Not as it was: the rollback did not restore everything, so "
+                    "production may be partly changed.")
 _NOT_KNOWN = ("The infra script printed no failure line, so whether it rolled "
               "back is not known.")
 _APPLIED_UNTAGGED = ("The change was applied, but the release tag failed the "
                      "train's tag check, so the release is not recorded.")
+_TAG_NOT_KNOWN = ("The change was applied and the release tag was cut, but origin "
+                  "could not be read, so whether the tag reached it is not known, and "
+                  "the release is not recorded.")
+
+#: How many times the tag is read on `origin`, and the pauses between the
+#: reads, before the answer is "not known" (DRE-10461). A read changes
+#: nothing on GitHub, so asking again is safe.
+ORIGIN_READS = 3
+ORIGIN_READ_PAUSES = (2.0, 5.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -389,10 +443,62 @@ def _apply_failure(lines: list[str]) -> tuple[str | None, str | None]:
     return None, None
 
 
-def verify_tag(declared, *, repo_root, sha: str, before: str | None):
+def _plan_needs(lines: list[str]) -> tuple[str, str] | None:
+    """(word, text) off the plan mode's last `infra-needs: <word> — <text>`
+    line whose word is `code-change` or `operator`. Any other word is no
+    marker at all, so a misspelled one never hides the failure."""
+    for line in reversed(lines):
+        text = line.strip()
+        if not text.startswith(NEEDS):
+            continue
+        word, sep, said = text[len(NEEDS):].strip().partition(" — ")
+        if sep and word.strip() in (NEEDS_CODE_CHANGE, NEEDS_OPERATOR) and said.strip():
+            return word.strip(), said.strip()
+    return None
+
+
+class OriginRead(NamedTuple):
+    """Why `origin` does not hold the tag: `read` False when `origin` could
+    not be read at all, so whether it holds the tag is not known."""
+    read: bool
+    why: str
+
+
+def _on_origin(repo_root, tag: str, *, sleep=None) -> OriginRead | None:
+    """None when `origin` holds `tag` at the object the checkout holds it at;
+    otherwise why not. The train reads the tag on `origin`, never on this
+    checkout, so a tag cut and never pushed is no release. A read that fails
+    is asked again, `ORIGIN_READS` times in all, and one that never answers
+    is `read=False` — not known, never absent."""
+    sleep = time.sleep if sleep is None else sleep
+    ref = f"refs/tags/{tag}"
+    for attempt in range(ORIGIN_READS):
+        if attempt:
+            sleep(ORIGIN_READ_PAUSES[min(attempt - 1, len(ORIGIN_READ_PAUSES) - 1)])
+        done = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-remote", "--tags", "origin", ref],
+            capture_output=True, text=True)
+        if done.returncode == 0:
+            break
+    else:
+        return OriginRead(False, f"git ls-remote could not read origin in {ORIGIN_READS} "
+                                 f"tries: {' '.join(done.stderr.split())}")
+    remote = [row.split("\t", 1)[0] for row in done.stdout.splitlines()
+              if row.split("\t", 1)[-1].strip() == ref]
+    if not remote:
+        return OriginRead(True, "origin holds no such tag")
+    local = release_train._git(repo_root, "rev-parse", ref, check=False)
+    if remote[0] != local:
+        return OriginRead(True, f"origin holds it at {remote[0][:7]}, not at {local[:7]}")
+    return None
+
+
+def verify_tag(declared, *, repo_root, sha: str, before: str | None, sleep=None):
     """The train's tag check, through its own reads: a NEW tag in the
     surface's series, annotated, at `sha` — the same three refusals
-    `release_train.run_surface` makes after a surface script."""
+    `release_train.run_surface` makes after a surface script — and then on
+    `origin` at the same object, or `tag-not-pushed` — or `tag-origin-unread`
+    when `origin` could not be read, because that is not known (DRE-10461)."""
     after, _ = release_train.newest_tag(repo_root, declared.tag_series)
     if not after or after == before:
         return release_train.Decision(
@@ -407,6 +513,17 @@ def verify_tag(declared, *, repo_root, sha: str, before: str | None):
         return release_train.Decision(
             release_train.REFUSE, "tag-elsewhere",
             f"{after} points at {target[:7]}, not at the released commit {sha[:7]}")
+    missing = _on_origin(repo_root, after, sleep=sleep)
+    if missing is not None and not missing.read:
+        return release_train.Decision(
+            release_train.REFUSE, TAG_ORIGIN_UNREAD,
+            f"whether {after} is on origin is not known — the tag IS the deployment "
+            f"record, and the train reads it there ({missing.why})")
+    if missing is not None:
+        return release_train.Decision(
+            release_train.REFUSE, "tag-not-pushed",
+            f"{after} is not on origin — the tag IS the deployment record, and the train "
+            f"reads it there ({missing.why})")
     return release_train.Decision(
         release_train.RELEASE, "released",
         f"{declared.name} released at {sha[:7]} as {after}", tag=after, sha=sha)
@@ -463,6 +580,14 @@ def _try_number(*, repo: str, surface: str, sha: str, env, out) -> int:
 
 
 def _who_next(*, n: int, production: str, branch: str) -> str:
+    if production == _TAG_NOT_KNOWN:
+        return ("the operator, now: read the linked run to see whether the tag reached "
+                "origin. The change is live, and a later try finds nothing to apply, so "
+                "no run records this release by itself.")
+    if production == _APPLIED_UNTAGGED:
+        return ("the operator, now: read the linked run to see why the release tag failed "
+                "the check. The change is live, and a later try finds nothing to apply, so "
+                "no run records this release by itself.")
     if production in (_ROLLBACK_FAILED, _NOT_KNOWN):
         return ("the operator, now: read the linked run to see what is live in "
                 "production.")
@@ -475,8 +600,24 @@ def _who_next(*, n: int, production: str, branch: str) -> str:
             "arrives as a new commit.")
 
 
+def _needs_next(needs: tuple[str, str]) -> str:
+    """"Who acts next" for a plan refusal the infra script marked
+    `infra-needs:` — on every try, because retrying cannot clear it."""
+    word, said = needs
+    said = said.rstrip(".")
+    if word == NEEDS_CODE_CHANGE:
+        return (f"the operator, to file this code change as a card: {said}. This release "
+                "cannot deploy at this commit or at any later commit that carries the same "
+                "change, so this surface releases nothing until that change merges.")
+    return (f"the operator: {said}. Until then, every later commit that carries the same "
+            "change fails here the same way.")
+
+
 def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
-                    production: str, branch: str, run_url: str, for_question: bool) -> str:
+                    production: str, branch: str, run_url: str, for_question: bool,
+                    needs: tuple[str, str] | None = None) -> str:
+    who = (_needs_next(needs) if needs is not None
+           else _who_next(n=n, production=production, branch=branch))
     lines = [
         f"{FAILED_OPENER} {surface} at {sha[:7]} · try {n} of {TRIES}",
         "",
@@ -484,9 +625,15 @@ def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
         "",
         f"What failed: {what}",
         f"Production: {production}",
-        f"Who acts next: {_who_next(n=n, production=production, branch=branch)}",
+        f"Who acts next: {who}",
     ]
-    if for_question and n >= TRIES:
+    if for_question and n >= TRIES and production in (_APPLIED_UNTAGGED, _TAG_NOT_KNOWN):
+        # His yes applied the change: a further try at this commit finds
+        # nothing to apply and posts nothing, so none is offered (DRE-10461).
+        lines += ["", "Your yes did its work: the change you approved is live. What is "
+                      "missing is the release's record, and the operator named above "
+                      "makes it."]
+    elif for_question and n >= TRIES:
         lines += ["", f"Your yes still stands: the next merge to {branch} deploys on it "
                       "by itself. If you want one more try at this commit before then, "
                       "reply deploy again on this card, and the sweep starts it once."]
@@ -495,7 +642,8 @@ def _failure_detail(*, surface: str, repo: str, sha: str, n: int, what: str,
 
 
 def _fail(*, repo: str, key: str | None, surface: str, sha: str, step: str, what: str,
-          production: str, question: str | None, branch: str, env, out) -> int:
+          production: str, question: str | None, branch: str, env, out,
+          needs: tuple[str, str] | None = None) -> int:
     """One `❌ infra-deploy-failed:` comment on the card that speaks for the
     deferral, and on the question card when the run applied his yes; then
     the failed line. Returns the run's non-zero exit."""
@@ -517,7 +665,7 @@ def _fail(*, repo: str, key: str | None, surface: str, sha: str, step: str, what
                 _post(card, FAILURE_ACT, _failure_detail(
                     surface=surface, repo=repo, sha=sha, n=n, what=what,
                     production=production, branch=branch, run_url=url,
-                    for_question=for_question))
+                    for_question=for_question, needs=needs))
             except Exception as error:  # noqa: BLE001
                 out(_line(surface, f"WARNING {card} took no failure comment "
                                    f"({_why(error)})"))
@@ -575,10 +723,10 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
     key = release_deferral.repo_key(repo)
     plan_dir = _plan_dir(env, surface, sha)
 
-    def fail(step, what, production, question=None) -> int:
+    def fail(step, what, production, question=None, needs=None) -> int:
         return _fail(repo=repo, key=key, surface=surface, sha=sha, step=step, what=what,
                      production=production, question=question, branch=branch, env=env,
-                     out=out)
+                     out=out, needs=needs)
 
     def apply(question: str | None) -> int:
         code, lines = _run_script(repo_root=repo_root, script=script, surface=surface,
@@ -593,8 +741,13 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
             production = _ROLLBACK_FAILED if step == ROLLBACK_STEP else _ROLLED_BACK
             return fail(step or "apply", f"`{said}`", production, question)
         decision = verify_tag(declared, repo_root=repo_root, sha=sha, before=base)
+        # A refusal never reaches `release_decision.record` — only a RELEASE
+        # does, below — so `tag-not-pushed` and `tag-origin-unread` need no
+        # place in `release_decision.CODES`.
         if decision.act != release_train.RELEASE:
-            return fail("tag", f"the release tag — {decision.reason}", _APPLIED_UNTAGGED,
+            production = (_TAG_NOT_KNOWN if decision.code == TAG_ORIGIN_UNREAD
+                          else _APPLIED_UNTAGGED)
+            return fail("tag", f"the release tag — {decision.reason}", production,
                         question)
         tag = decision.tag
         _write_records(repo=repo, surface=surface, declared=declared, data=data,
@@ -614,11 +767,14 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
         out(_line(surface, f"released {tag}"))
         return 0
 
-    code, _ = _run_script(repo_root=repo_root, script=script, surface=surface,
-                          mode="--plan", plan_dir=plan_dir, sha=sha, env=env, out=out)
+    code, lines = _run_script(repo_root=repo_root, script=script, surface=surface,
+                              mode="--plan", plan_dir=plan_dir, sha=sha, env=env, out=out)
     if code != 0:
-        return fail("plan", f"planning the change — the infra script's plan mode exited "
-                            f"{code}", _NOTHING_APPLIED)
+        _, said = _apply_failure(lines)
+        what = (f"planning the change — `{said}`" if said is not None else
+                f"planning the change — the infra script's plan mode exited {code} with no "
+                f"`{APPLY_FAILED}` line")
+        return fail("plan", what, _NOTHING_APPLIED, needs=_plan_needs(lines))
     verdict = _classify(plan_dir)
     out(infra_stop_rule.render(verdict))
     if verdict.proceed:

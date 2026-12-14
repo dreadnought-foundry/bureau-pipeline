@@ -38,6 +38,24 @@
       "card": "DRE-9551"
     },
     {
+      "caller": "ceo_identity_acts.read_comments",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store holds cards, and it serves no team-wide read of comments by the time they were made. It reads one Pacific day's comments once a day, for the count of acts by the CEO's identities (DRE-9960).",
+      "card": "DRE-10451"
+    },
+    {
+      "caller": "ceo_identity_acts.read_created",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store serves no team-wide read of cards by the time they were created, with their creator. It reads one Pacific day's new cards once a day, for the same count (DRE-9960).",
+      "card": "DRE-10451"
+    },
+    {
+      "caller": "ceo_identity_acts.read_history",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console's store does not hold a card's change history or who made each change. It reads one Pacific day's changes once a day, for the same count (DRE-9960).",
+      "card": "DRE-10451"
+    },
+    {
       "caller": "check_linear_identities.viewer_of",
       "class": "kept",
       "reason": "Kept on Linear by name: only Linear can say who a key is — the operator's identity check asks each key which user it belongs to, and the console's store holds the console's own key, never the one being checked.",
@@ -368,6 +386,12 @@
       "card": "DRE-9551"
     },
     {
+      "caller": "person_waits.read_day_moves",
+      "class": "kept",
+      "reason": "Kept on Linear by name: it reads Linear's own history on purpose, never the read door's Linear copy `door_reads.linear_lane_history`, which DRE-9828 removes, and the console's store serves no team-wide read of the lane moves and label changes made in a day. It reads one Pacific day's moves once a day, for what waited on a person (DRE-9960).",
+      "card": "DRE-10451"
+    },
+    {
       "caller": "plan_initiative_context.block",
       "class": "kept",
       "reason": "Kept on Linear by name: the console's store holds cards, and a card's project, its initiatives and its attachments are not on the card it holds.",
@@ -582,6 +606,12 @@
       "class": "kept",
       "reason": "Kept on Linear by name: it runs only from an operator's terminal, which holds no GitHub Actions token, and the door admits only a workflow's OIDC token.",
       "card": "DRE-9306"
+    },
+    {
+      "caller": "success_reading.read_completed",
+      "class": "kept",
+      "reason": "Kept on Linear by name: the console does not serve the closed lanes (Done, Canceled), nor when a card closed. It reads one Pacific day's closed cards once a day, for the cards under a mandate that reached Done (DRE-9960).",
+      "card": "DRE-10451"
     },
     {
       "caller": "verify_scope.read_card",

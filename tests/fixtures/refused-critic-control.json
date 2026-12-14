@@ -1,0 +1,20 @@
+[
+  {
+    "type": "result",
+    "subtype": "success",
+    "is_error": true,
+    "duration_ms": 2136,
+    "num_turns": 1,
+    "total_cost_usd": 0.0548,
+    "permission_denials_count": 0,
+    "modelUsage": {
+      "claude-opus-5-5": {
+        "inputTokens": 12,
+        "outputTokens": 340,
+        "cacheReadInputTokens": 18000,
+        "cacheCreationInputTokens": 9000,
+        "costUSD": 0.0548
+      }
+    }
+  }
+]

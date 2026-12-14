@@ -69,6 +69,7 @@ dir="$4"
 echo "$mode $dir $RELEASE_SHA" >> "$INFRA_LOG"
 if [ "$mode" = "--plan" ]; then
   if [ -n "${PLAN_FAIL:-}" ]; then echo "the plan broke" >&2; exit 2; fi
+  if [ -n "${PLAN_SAYS:-}" ]; then printf '%s\n' "$PLAN_SAYS"; exit 1; fi
   cp "$INFRA_FIXTURES"/*.json "$dir"/
   exit 0
 fi
@@ -76,9 +77,14 @@ if [ -n "${APPLY_FAIL:-}" ]; then
   echo "infra-apply-failed: $APPLY_FAIL — the check went red"
   exit 1
 fi
+if [ -n "${APPLY_SAYS:-}" ]; then
+  echo "$APPLY_SAYS"
+  exit 1
+fi
 if [ -n "${NO_TAG:-}" ]; then exit 0; fi
 n=$(git tag -l 'console-v*' | wc -l | tr -d ' ')
 git tag -a "console-v1.$n.0" -m "release" "$RELEASE_SHA"
+if [ -n "${PUSH_TAG:-}" ]; then git push -q origin "refs/tags/console-v1.$n.0"; fi
 """
 
 
@@ -279,7 +285,7 @@ def caller(tmp_path, monkeypatch):
     c = Caller(tmp_path / "caller")
     monkeypatch.setenv("INFRA_LOG", str(c.log))
     monkeypatch.setenv("INFRA_FIXTURES", str(c.fixtures))
-    for name in ("PLAN_FAIL", "APPLY_FAIL", "NO_TAG"):
+    for name in ("PLAN_FAIL", "PLAN_SAYS", "APPLY_FAIL", "APPLY_SAYS", "NO_TAG", "PUSH_TAG"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
     (tmp_path / "runner").mkdir()
@@ -707,7 +713,7 @@ class TestFailure:
         lines: list = []
         assert deploy(caller, lines=lines) != 0
         body = desk.on(card)[0]
-        assert "the rollback itself failed" in body
+        assert "the rollback did not restore everything" in body
         assert "partly changed" in body
         assert "operator" in body and "now" in body
         assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at rollback — try 1 of 2"
@@ -793,6 +799,9 @@ class TestFailure:
         monkeypatch.setenv("APPLY_FAIL", step)
         deploy(caller)
         for _, body in desk.comments:
+            # The rolled-back line compares a migration with a hand deploy's
+            # (DRE-10461); it sends nobody to make one.
+            body = body.replace(ROLLED_BACK, "")
             assert "deploy.sh" not in body
             assert "by hand" not in body.lower()
             assert "hand deploy" not in body.lower()
@@ -1106,6 +1115,17 @@ class TestTheActs:
     def test_the_registry_has_no_problem(self):
         assert pipeline_act.problems() == []
 
+    def test_the_failure_row_names_the_operator_now_after_any_refusal_at_the_tag(self):
+        """A refusal at the tag leaves a live change unrecorded, and no later
+        try records it, so the row names the operator now for every one."""
+        row = pipeline_act.record("infra-deploy-failure")
+        for field in ("means", "cadence_why"):
+            text = row[field]
+            assert "the release tag failed the train's tag check" in text, field
+            assert "`tag-not-pushed`" in text, field
+            assert "`tag-origin-unread`" in text, field
+        assert "nobody on try 1" in row["means"]
+
     def test_the_log_line_is_declared(self):
         doc = json.loads((ROOT / "config" / "proof-reach.json").read_text(encoding="utf-8"))
         rows = [r for r in doc["log_lines"] if r["tag"] == "infra-deploy:"]
@@ -1160,3 +1180,588 @@ class TestTheLaneContract:
         rendered = (ROOT / "docs" / "lane-contract.md").read_text(encoding="utf-8")
         assert rendered.count("infra-deploy.yml") >= 4
         assert "infra_deploy.py#ask_on_stop" in rendered
+
+
+# --------------------------------------------------------------------------- #
+# DRE-10461: the surface's Node, the rollback's two lines, the tag on origin   #
+# and a refused plan                                                           #
+# --------------------------------------------------------------------------- #
+
+ROLLED_BACK = ("The change was rolled back: every stack and every part of the release are "
+               "as they were. A database migration that ran stays applied, as on a hand "
+               "deploy.")
+PARTLY_CHANGED = ("Not as it was: the rollback did not restore everything, so production "
+                  "may be partly changed.")
+NOTHING_APPLIED = "Nothing was applied, so production is as it was."
+TRAIN = ROOT / ".github" / "workflows" / "release-train.yml"
+
+
+def _field(body: str, name: str) -> str:
+    """The one `<name>: …` line of a failure comment."""
+    found = [line for line in body.splitlines() if line.startswith(f"{name}: ")]
+    assert len(found) == 1, (name, body)
+    return found[0][len(name) + 2:]
+
+
+class TestTheRollbackLines:
+    """The driver's two lines say what is true: every step but `rollback`
+    restored everything but a migration; `rollback` left something changed."""
+
+    @pytest.mark.parametrize("step", ["release", "smoke"])
+    def test_a_restored_failure_reads_rolled_back_and_names_no_operator(
+            self, caller, desk, records, questions, runs, monkeypatch, step):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_SAYS", f"infra-apply-failed: {step} — the bundle did not upload")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        body = desk.on(card)[0]
+        assert _field(body, "Production") == ROLLED_BACK
+        assert _field(body, "What failed") == (
+            f"`infra-apply-failed: {step} — the bundle did not upload`")
+        assert "operator" not in _field(body, "Who acts next")
+        assert _field(body, "Who acts next").startswith("nobody yet")
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at {step} — try 1 of 2"
+        assert records.calls == []
+
+    def test_a_rollback_that_left_a_stack_changed_reads_partly_changed_and_names_the_operator(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_SAYS",
+                           "infra-apply-failed: rollback — smoke failed; left applied: AppStack")
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        body = desk.on(card)[0]
+        assert _field(body, "Production") == PARTLY_CHANGED
+        assert "left applied: AppStack" in _field(body, "What failed")
+        assert _field(body, "Who acts next").startswith("the operator")
+        assert "read the linked run" in _field(body, "Who acts next")
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at rollback — try 1 of 2"
+
+    def test_the_constants_are_the_contract_s_words(self):
+        assert infra_deploy._ROLLED_BACK == ROLLED_BACK
+        assert infra_deploy._ROLLBACK_FAILED == PARTLY_CHANGED
+
+    def test_the_docstring_says_what_each_line_means(self):
+        doc = " ".join((infra_deploy.__doc__ or "").split())
+        failure = doc[doc.index("FAILURE:"):doc.index("THE RETRY RULE")]
+        assert "every stack and every part of the release" in failure
+        assert "migration" in failure
+        assert "`rollback`" in failure
+        assert "did not restore everything" in failure
+        assert "`infra-needs:`" in failure
+
+
+def _bare_origin(caller, tmp_path) -> Path:
+    """A bare repository holding the default branch, set as the checkout's
+    `origin` — where the train reads the tag."""
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", str(bare))
+    _git(caller.root, "push", "-q", str(bare), "main", FIRST_TAG)
+    _git(caller.root, "remote", "set-url", "origin", str(bare))
+    return bare
+
+
+class TestTheTagOnOrigin:
+    """`verify_tag` reads the tag on `origin`: a tag the infra script cut and
+    never pushed is no release."""
+
+    def _refused(self, caller, desk, records, questions, card, lines):
+        body = desk.on(card)[0]
+        assert body.startswith("❌ infra-deploy-failed:")
+        assert _field(body, "Production") == infra_deploy._APPLIED_UNTAGGED
+        assert ("console-v1.1.0 is not on origin — the tag IS the deployment record, and "
+                "the train reads it there") in _field(body, "What failed")
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at tag — try 1 of 2"
+        assert records.calls == []
+        assert questions.closed == []
+        assert "Released as console-v1.1.0" not in desk.on(card)
+        assert (card, "Done") not in desk.moves
+        decision = infra_deploy.verify_tag(
+            release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG)
+        assert decision.act == release_train.REFUSE
+        assert decision.code == "tag-not-pushed"
+
+    def test_a_tag_pushed_to_origin_releases_and_closes_the_deferral(
+            self, caller, desk, records, questions, runs, monkeypatch, tmp_path):
+        bare = _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("PUSH_TAG", "1")
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0, lines
+        assert _git(bare, "tag", "-l", "console-v*").split() == [FIRST_TAG, "console-v1.1.0"]
+        assert desk.on(card)[-1] == "Released as console-v1.1.0"
+        assert (card, "Done") in desk.moves
+        assert records.names() == ["whats_new", "linear", "decision"]
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+
+    def test_a_tag_left_only_in_the_checkout_is_refused_tag_not_pushed(
+            self, caller, desk, records, questions, runs, tmp_path):
+        bare = _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert caller.tags() == [FIRST_TAG, "console-v1.1.0"]
+        assert _git(bare, "tag", "-l", "console-v*").split() == [FIRST_TAG]
+        self._refused(caller, desk, records, questions, card, lines)
+
+    def test_origin_holding_the_name_at_another_object_is_refused_the_same_way(
+            self, caller, desk, records, questions, runs, tmp_path):
+        bare = _bare_origin(caller, tmp_path)
+        _git(bare, "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "tag", "-a", "console-v1.1.0", "-m", "another", caller.c0)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert (_git(bare, "rev-parse", "refs/tags/console-v1.1.0")
+                != _git(caller.root, "rev-parse", "refs/tags/console-v1.1.0"))
+        self._refused(caller, desk, records, questions, card, lines)
+
+    def test_an_origin_that_cannot_be_read_is_not_known_never_not_pushed(self, caller, tmp_path):
+        """Unreadable is not absent: its own code, and the read is asked
+        `ORIGIN_READS` times, paused between, before it says so."""
+        _git(caller.root, "tag", "-a", "console-v1.1.0", "-m", "release", caller.c2)
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+        paused: list = []
+        decision = infra_deploy.verify_tag(
+            release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG, sleep=paused.append)
+        assert decision.act == release_train.REFUSE
+        assert decision.code == infra_deploy.TAG_ORIGIN_UNREAD == "tag-origin-unread"
+        assert decision.reason.startswith("whether console-v1.1.0 is on origin is not known")
+        assert "is not on origin" not in decision.reason
+        assert "no-such-origin" in decision.reason
+        assert f"in {infra_deploy.ORIGIN_READS} tries" in decision.reason
+        assert len(paused) == infra_deploy.ORIGIN_READS - 1
+        assert infra_deploy.ORIGIN_READS > 1
+
+    def test_a_read_that_fails_once_and_then_answers_releases(self, caller, tmp_path):
+        """A brief hiccup reading origin is asked again, not refused."""
+        bare = _bare_origin(caller, tmp_path)
+        _git(caller.root, "tag", "-a", "console-v1.1.0", "-m", "release", caller.c2)
+        _git(caller.root, "push", "-q", "origin", "refs/tags/console-v1.1.0")
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+
+        def mend(_seconds):
+            _git(caller.root, "remote", "set-url", "origin", str(bare))
+
+        decision = infra_deploy.verify_tag(
+            release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG, sleep=mend)
+        assert decision.act == release_train.RELEASE, decision
+        assert decision.tag == "console-v1.1.0"
+
+    def test_an_unreadable_origin_and_a_missing_tag_render_differently(
+            self, caller, desk, records, questions, runs, monkeypatch, tmp_path):
+        """The comment for an origin that could not be read says the tag's
+        whereabouts are not known; the one for a tag origin lacks says it is
+        not there. Both name the operator now, each with its own words."""
+        monkeypatch.setattr(infra_deploy, "ORIGIN_READ_PAUSES", (0.0, 0.0))
+        _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        missing_card = desk.deferral()
+        assert deploy(caller, lines=[]) != 0
+        missing = desk.on(missing_card)[0]
+
+        _git(caller.root, "tag", "-d", "console-v1.1.0")
+        lines: list = []
+        passed = gate(caller, caller.c2, lines=lines)
+        assert passed.ok, lines
+        # origin goes unreadable after the gate read it, as an expiring
+        # credential does late in the job.
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+        assert infra_deploy.deploy(repo=REPO, surface=SURFACE, sha=caller.c2,
+                                   base=passed.base, repo_root=caller.root,
+                                   data=caller.data, out=lines.append) != 0
+        unread = [body for body in desk.on(missing_card)
+                  if body.startswith("❌ infra-deploy-failed:")][-1]
+        assert unread != missing
+
+        assert _field(missing, "Production") == infra_deploy._APPLIED_UNTAGGED
+        assert "is not on origin" in _field(missing, "What failed")
+        who_missing = _field(missing, "Who acts next")
+        assert who_missing.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who_missing
+        assert "nobody" not in who_missing
+        assert "whether the tag reached origin" not in who_missing
+
+        assert _field(unread, "Production") == infra_deploy._TAG_NOT_KNOWN
+        assert "not known" in _field(unread, "Production")
+        assert "whether console-v1.1.0 is on origin is not known" in _field(
+            unread, "What failed")
+        assert "is not on origin" not in _field(unread, "What failed")
+        who = _field(unread, "Who acts next")
+        assert who.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who
+        assert "whether the tag reached origin" in who
+        assert who != who_missing
+        assert decisions(lines)[-1].startswith(f"infra-deploy: [{SURFACE}] failed at tag")
+        assert records.calls == []
+        assert questions.closed == []
+
+    @pytest.mark.parametrize("earlier", [[], [_bad(1, "2026-12-13T10:00:00Z")]])
+    @pytest.mark.parametrize("refusal", ["no-tag", "tag-not-pushed"])
+    def test_a_live_change_whose_tag_failed_names_the_operator_now_on_every_try(
+            self, caller, desk, records, questions, runs, monkeypatch, tmp_path,
+            refusal, earlier):
+        """Every refusal at the tag comes after the apply succeeded: the
+        change is live and a later try finds nothing to apply, so the comment
+        names the operator now — never "nobody yet", never "nobody at this
+        commit"."""
+        runs.extend(earlier)
+        _bare_origin(caller, tmp_path)
+        if refusal == "no-tag":
+            monkeypatch.setenv("NO_TAG", "1")
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        body = desk.on(card)[0]
+        assert f"· try {len(earlier) + 1} of 2" in body.splitlines()[0]
+        assert _field(body, "Production") == infra_deploy._APPLIED_UNTAGGED
+        who = _field(body, "Who acts next")
+        assert who.startswith("the operator, now: read the linked run")
+        assert "no run records this release by itself" in who
+        assert "nobody" not in who
+        assert "by hand" not in body.lower() and "redeploy" not in body.lower()
+        assert pipeline_act.read_trailer(body)["next"] == "operator"
+        assert records.calls == []
+
+    def test_a_tag_refusal_on_the_question_card_offers_no_further_try(
+            self, caller, desk, records, questions, runs, tmp_path):
+        """His yes applied the change, so the comment on his card at try 2
+        never offers one more try at this commit: that try finds nothing to
+        apply and posts nothing. It says what his yes bought instead."""
+        _bare_origin(caller, tmp_path)
+        runs.extend([_ok(1, "2026-12-13T10:00:00Z"), _bad(2, "2026-12-13T11:00:00Z")])
+        caller.plans(change_set(REMOVE))
+        desk.deferral()
+        questions.answer = ("deploy", False, "Green Light")
+        assert deploy(caller, lines=[]) != 0
+        body = desk.on("DRE-900")[0]
+        assert "· try 2 of 2" in body.splitlines()[0]
+        assert _field(body, "Production") == infra_deploy._APPLIED_UNTAGGED
+        assert "still stands" not in body
+        assert "reply deploy again" not in body.lower()
+        assert "one more try" not in body
+        assert "the change you approved is live" in body
+
+    @pytest.mark.parametrize("production", ["_APPLIED_UNTAGGED", "_TAG_NOT_KNOWN"])
+    def test_a_live_change_never_offers_the_ceo_another_try(self, production):
+        line = getattr(infra_deploy, production)
+        body = infra_deploy._failure_detail(
+            surface=SURFACE, repo=REPO, sha="9536f39" * 6, n=infra_deploy.TRIES,
+            what="the release tag", production=line, branch="main",
+            run_url="https://example.invalid/run", for_question=True)
+        assert "still stands" not in body
+        assert "reply deploy again" not in body.lower()
+        assert "the change you approved is live" in body
+        assert _field(body, "Who acts next").startswith("the operator, now")
+
+    def test_the_next_try_on_a_live_untagged_release_ends_green_and_records_nothing(
+            self, caller, desk, records, questions, runs, tmp_path):
+        """Why the operator is named: the next try's plan holds no change
+        set, so it ends green on `nothing to apply` — no tag, no records, no
+        comment, the deferral card still open."""
+        _bare_origin(caller, tmp_path)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        assert deploy(caller, lines=[]) != 0
+        assert len(desk.on(card)) == 1
+        _git(caller.root, "tag", "-d", "console-v1.1.0")  # a fresh checkout has no local tag
+        caller.plans()
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0, lines
+        assert decisions(lines)[-1] == (f"infra-deploy: [{SURFACE}] nothing to apply — the "
+                                        f"plan holds no change set at {caller.c2[:7]}")
+        assert len(desk.on(card)) == 1
+        assert records.calls == []
+        assert questions.closed == []
+        assert (card, "Done") not in desk.moves
+        assert caller.tags() == [FIRST_TAG]
+
+    def test_the_premortem_answers_q3_and_q5_for_the_read_on_origin(self):
+        doc = " ".join((infra_deploy.__doc__ or "").split())
+        premortem = doc[doc.index("VENDOR PREMORTEM"):doc.index("CLI:")]
+        q3 = premortem[premortem.index("Q3:"):premortem.index("Q4:")]
+        q5 = premortem[premortem.index("Q5:"):]
+        assert "`git ls-remote`" in q3
+        assert "`ORIGIN_READS`" in q3
+        assert "`tag-origin-unread`" in q3
+        assert "nothing to apply" in q5
+        assert "No run recovers that release's record by itself" in q5
+        assert "every refusal at the tag names the operator, now" in q5
+        assert "`whats_new_release.py publish`" in q5
+
+    def test_the_three_older_refusals_come_first(self, caller, tmp_path):
+        """A lightweight tag is still `tag-not-annotated`, not `tag-not-pushed`."""
+        _git(caller.root, "tag", "console-v1.1.0", caller.c2)
+        _git(caller.root, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+        decision = infra_deploy.verify_tag(
+            release_train.surface(SURFACE, caller.data["surfaces"][SURFACE]),
+            repo_root=caller.root, sha=caller.c2, before=FIRST_TAG)
+        assert decision.code == "tag-not-annotated"
+
+
+EXPORT_SPLIT = ("infra-apply-failed: change-set BackendStack — imports X, which this release "
+                "adds in NetworkStack and which does not exist until that stack's change "
+                "executes; ship the export and its import in two releases")
+DNS_BOUND = ("infra-apply-failed: change-set BureauConsoleDns — this release changes more "
+             "stacks than the deploy job's hour can apply and restore")
+
+
+class TestARefusedPlan:
+    """A plan mode that refuses reaches the comment in the script's own words,
+    and a refusal retrying cannot clear names who acts next on every try."""
+
+    EARLIER = [[], [_bad(1, "2026-12-13T10:00:00Z")]]
+
+    def _plan_refuses(self, caller, desk, runs, monkeypatch, says, earlier):
+        runs.extend(earlier)
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("PLAN_SAYS", "\n".join(says))
+        lines: list = []
+        assert deploy(caller, lines=lines) != 0
+        assert [c[0] for c in caller.calls()] == ["--plan"]
+        n = len(earlier) + 1
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] failed at plan — try {n} of 2"
+        on = desk.on(card)
+        assert len(on) == 1
+        assert f"· try {n} of 2" in on[0].splitlines()[0]
+        return on[0], n
+
+    def test_the_marker_is_named(self):
+        assert infra_deploy.NEEDS == "infra-needs:"
+
+    @pytest.mark.parametrize("earlier", EARLIER)
+    def test_a_code_change_refusal_names_the_operator_to_file_it_on_every_try(
+            self, caller, desk, records, questions, runs, monkeypatch, earlier):
+        body, _ = self._plan_refuses(caller, desk, runs, monkeypatch, [
+            "synthesizing the app", EXPORT_SPLIT,
+            "infra-needs: code-change — add X in one release and its import in the next"],
+            earlier)
+        assert _field(body, "What failed") == f"planning the change — `{EXPORT_SPLIT}`"
+        assert _field(body, "Production") == NOTHING_APPLIED
+        who = _field(body, "Who acts next")
+        assert who.startswith("the operator, to file this code change as a card: add X in one "
+                              "release and its import in the next")
+        assert "cannot deploy at this commit or at any later commit that carries the same change" in who
+        assert not who.startswith("nobody")
+        assert records.calls == [] and questions.asked == []
+
+    @pytest.mark.parametrize("earlier", EARLIER)
+    def test_an_operator_refusal_quotes_what_the_operator_does_on_every_try(
+            self, caller, desk, records, questions, runs, monkeypatch, earlier):
+        body, _ = self._plan_refuses(caller, desk, runs, monkeypatch, [
+            DNS_BOUND, "infra-needs: operator — deploy this release with make deploy-console"],
+            earlier)
+        assert _field(body, "What failed") == f"planning the change — `{DNS_BOUND}`"
+        assert _field(body, "Production") == NOTHING_APPLIED
+        who = _field(body, "Who acts next")
+        assert who.startswith("the operator: deploy this release with make deploy-console")
+        assert "every later commit that carries the same change fails here the same way" in who
+
+    @pytest.mark.parametrize("earlier", EARLIER)
+    @pytest.mark.parametrize("needs", [[], ["infra-needs: someone — wait for a while"]])
+    def test_no_marker_or_a_misspelled_one_reads_as_today(
+            self, caller, desk, records, questions, runs, monkeypatch, earlier, needs):
+        body, n = self._plan_refuses(caller, desk, runs, monkeypatch,
+                                     [EXPORT_SPLIT, *needs], earlier)
+        assert _field(body, "What failed") == f"planning the change — `{EXPORT_SPLIT}`"
+        assert _field(body, "Who acts next") == infra_deploy._who_next(
+            n=n, production=infra_deploy._NOTHING_APPLIED, branch="main")
+        assert _field(body, "Who acts next").startswith("nobody")
+
+    def test_neither_line_says_the_plan_mode_exited_with_no_failure_line(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        body, _ = self._plan_refuses(caller, desk, runs, monkeypatch,
+                                     ["something went wrong"], [])
+        assert _field(body, "What failed") == (
+            "planning the change — the infra script's plan mode exited 1 with no "
+            "`infra-apply-failed:` line")
+        assert _field(body, "Production") == NOTHING_APPLIED
+
+    def test_the_needs_marker_on_an_apply_failure_changes_nothing(
+            self, caller, desk, records, questions, runs, monkeypatch):
+        """The marker is plan mode's; an apply failure reads as before."""
+        caller.plans(change_set(ADD))
+        card = desk.deferral()
+        monkeypatch.setenv("APPLY_SAYS", "infra-apply-failed: smoke — red\n"
+                                         "infra-needs: operator — deploy by yourself")
+        assert deploy(caller) != 0
+        assert _field(desk.on(card)[0], "Who acts next").startswith("nobody yet")
+
+
+def _job_steps():
+    return _deploy_job(_workflow())["steps"]
+
+
+def _named(steps, name):
+    found = [i for i, s in enumerate(steps) if s.get("name") == name]
+    assert len(found) == 1, name
+    return found[0]
+
+
+def _train_step(name):
+    doc = yaml.safe_load(TRAIN.read_text(encoding="utf-8"))
+    found = [s for job in doc["jobs"].values() for s in job.get("steps") or []
+             if s.get("name") == name]
+    assert len(found) == 1, name
+    return found[0]
+
+
+class TestTheSurfaceNode:
+    """The deploy job puts the surface's Node on the runner as the train's
+    release job does, and installs nothing."""
+
+    def test_the_two_steps_sit_after_the_gate_and_before_the_role(self):
+        steps = _job_steps()
+        gate_at = _named(steps, "Pass the train's gates")
+        read_at = _named(steps, "Read the surface's node")
+        setup_at = _named(steps, "Set up the surface's node")
+        role_at = _named(steps, "Assume the caller's infrastructure deploy role")
+        assert gate_at < read_at < setup_at < role_at
+        assert setup_at == read_at + 1
+
+    def test_both_are_continue_on_error(self):
+        steps = _job_steps()
+        for name in ("Read the surface's node", "Set up the surface's node"):
+            assert steps[_named(steps, name)]["continue-on-error"] is True, name
+
+    def test_the_setup_is_the_train_s(self):
+        steps = _job_steps()
+        setup = steps[_named(steps, "Set up the surface's node")]
+        assert setup["uses"] == "./.bureau-pipeline/.github/actions/setup-node-cached"
+        assert setup["with"]["install"] == "false"
+        assert setup["if"] == ("steps.node_decl.outputs.node_dir != '' && "
+                               "steps.node_decl.outputs.setup == 'true'")
+        assert setup["with"]["working-directory"] == "${{ steps.node_decl.outputs.node_dir }}"
+        assert setup["with"]["node-version"] == "${{ steps.node_decl.outputs.node-version }}"
+        assert setup["with"]["node-version-file"] == (
+            "${{ steps.node_decl.outputs.node-version-file }}")
+        train = _train_step("Set up the surface's node")
+        assert setup["uses"] == train["uses"] and setup["with"] == train["with"]
+        assert setup["if"] == train["if"]
+
+    def test_no_node_version_in_the_job_is_a_literal_number(self):
+        for step in _job_steps():
+            for key, value in (step.get("with") or {}).items():
+                if "node" in key:
+                    assert str(value).startswith("${{"), (step.get("name"), key)
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert not re.search(r"node-version[-a-z]*:\s*['\"]?v?\d", text)
+
+    def test_the_read_names_the_surface_only_through_env_and_runs_the_train_s_read(self):
+        steps = _job_steps()
+        read = steps[_named(steps, "Read the surface's node")]
+        assert read["id"] == "node_decl"
+        assert read["env"]["SURFACE"] == "${{ inputs.surface }}"
+        run = read["run"]
+        assert "${{" not in run and "inputs.surface" not in run
+        assert 'release_train.py \\\n  --repo "$GITHUB_REPOSITORY" node-dir --surface "$SURFACE"' \
+            in run
+        assert 'consumer_node.py "$NODE_DIR"' in run
+        train = _train_step("Read the surface's node")
+        assert read["env"]["NODE_ACTION"] == train["env"]["NODE_ACTION"]
+
+        def commands(text):
+            return [line for line in text.splitlines() if not line.strip().startswith("echo ")]
+
+        assert commands(run) == commands(train["run"])
+
+
+def _section(n: int) -> str:
+    text = STANDARD.read_text(encoding="utf-8")
+    parts = re.split(r"(?m)^## ", text)
+    found = [p for p in parts if p.startswith(f"{n}. ")]
+    assert len(found) == 1, n
+    return " ".join(found[0].split())
+
+
+class TestTheStandardOwesMore:
+    """Sections 2, 5 and 6 say what the infra script owns: its installs, the
+    rest of the release, the rollback, the tag on origin and `infra-needs:`."""
+
+    def test_section_6_states_the_node_bullet(self):
+        six = _section(6)
+        assert re.search(r"sets up the surface's Node from its `node_dir` in release\.json, "
+                         r"as the train's release job does, and installs nothing", six), six
+
+    def test_section_2_states_the_installs_and_the_rest_of_the_release(self):
+        two = _section(2)
+        assert "runs on a clean checkout" in two
+        assert "dependencies of every directory it synthesizes or builds" in two
+        assert "private registry" in two and "section 3" in two
+        assert re.search(r"before it cuts the tag, apply mode ships everything else the "
+                         r"surface's own release script ships", two, re.I), two
+        assert "by calling that same code" in two
+        assert "the whole release at `RELEASE_SHA` is live" in two
+
+    def test_the_failure_line_s_step_list_names_release(self):
+        two = _section(2)
+        assert ("`<step>` is `migrations`, `change-set <stack>`, `release`, `smoke`, `tag` "
+                "or `rollback`") in two
+
+    def test_section_2_says_what_the_rollback_restores(self):
+        text = STANDARD.read_text(encoding="utf-8")
+        assert text.count("### What the rollback restores") == 1
+        two = _section(2)
+        sub = two[two.index("### What the rollback restores"):]
+        assert "`<dir>.previous/`" in sub
+        assert "get-template --template-stage Original" in sub and "describe-stacks" in sub
+        assert "never inside it" in sub
+        assert "reverse of the order it changed things" in sub
+        assert ("`python3 .bureau-pipeline/scripts/infra_stop_rule.py classify "
+                "<dir>.rollback/<stack>`") in sub
+        assert "is not executed" in sub
+        assert "never deleted by a rollback" in sub
+        assert "No migration is undone" in sub
+        assert "`infra-apply-failed: rollback — <step> failed; left applied: <what>`" in sub
+        assert "rolls back on any failure" not in two
+
+    def test_section_2_lets_the_migrations_own_stack_execute_first(self):
+        two = _section(2)
+        assert re.search(r"executes that one change set first, runs the migrations, and "
+                         r"executes the rest", two), two
+        assert "A failure in it is `change-set <stack>`" in two
+
+    def test_section_2_names_the_operator_now_for_every_refusal_at_the_tag(self):
+        two = _section(2)
+        assert "asked `ORIGIN_READS` times" in two
+        assert "asked three times" not in two
+        sentence = two[two.index("Every refusal at the tag"):]
+        sentence = sentence[:sentence.index("by itself.") + len("by itself.")]
+        for code in ("`no-tag`", "`tag-not-annotated`", "`tag-elsewhere`",
+                     "`tag-not-pushed`", "`tag-origin-unread`"):
+            assert code in sentence, code
+        assert "names the operator now, on every try" in sentence
+        assert "a later try finds nothing to apply" in sentence
+
+    def test_section_2_says_the_tag_s_version_and_its_push(self):
+        two = _section(2)
+        assert ("picks the tag's version with the same code the surface's own release "
+                "script picks it with") in two
+        assert "pushes the tag to `origin` before it exits 0" in two
+
+    def test_section_2_states_the_needs_line_and_section_6_its_exception(self):
+        two = _section(2)
+        assert "`infra-needs: code-change — <the change to make>`" in two
+        assert "`infra-needs: operator — <what the operator does>`" in two
+        assert "retrying at a later commit cannot clear" in two
+        six = _section(6).replace("`", "")
+        assert ("No comment tells anyone to deploy by hand, except when the infra script's "
+                "own infra-needs: operator line names a hand step: plan mode then applied "
+                "nothing, and the comment passes on the script's words.") in six
+        assert "DRE-10489" in six
+
+    def test_section_5_states_the_canary_sentence(self):
+        five = _section(5)
+        assert re.search(r"a repository on the canary channel writes the ref its other "
+                         r"stubs ride in both `uses:` and `pipeline_ref`, as agent-bureau "
+                         r"rides `@main` \(`docs/self-hosting\.md`\)", five, re.I), five

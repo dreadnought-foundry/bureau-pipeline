@@ -1,0 +1,6 @@
+{
+  "at_once": 3,
+  "gap_seconds": 90,
+  "max_wait_seconds": 1200,
+  "why": "On 2026-12-13 a 14-card drain started 14 plan runs within ten seconds and the model refused every one-off critic in that burst (10 of 10), so the drain moves at most at_once cards into Planning, waits gap_seconds before the next group, and waits at most max_wait_seconds in all (DRE-10530)."
+}

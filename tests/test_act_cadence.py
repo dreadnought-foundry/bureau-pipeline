@@ -183,8 +183,10 @@ class TestEveryActDeclaresItsCadence:
         deferral card when it starts the infrastructure deploy itself; and
         eighty-eight since DRE-10155 added the two comments the reconcile
         sweep's infra approval step posts on a delete question card, the
-        started deploy and the hold."""
-        assert len(pipeline_act.acts()) == 88
+        started deploy and the hold; and ninety since DRE-10442 added the
+        success reading's two comments on DRE-9946, the day comment and the
+        verdict."""
+        assert len(pipeline_act.acts()) == 90
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
