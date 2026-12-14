@@ -59,28 +59,43 @@ and prose carries words.
 
 ## 2. `detect()`
 
-The first matching signature in table order, or None. The credential shape is
-NOT a regex — it is the run's own execution record (`is_error`, one turn or
-none, $0, sub-second) — and it is read through the two shipped readers,
-`medic_retry.execution_from_log()` and
-`check_agent_result.has_service_outage_signature()`, never re-derived here.
-A second opinion about what a refused credential looks like is exactly how
-`alerts._advanced_recently` and `project_rollups.is_stale` came to disagree
-about one field.
+The first matching signature in table order, or None. The credential row is
+NOT a regex — `_credential_refused()` reads it, in this order:
 
-WHAT THAT COSTS TODAY, said out loud: `execution_result._DIAGNOSTIC_FIELDS` —
-the whitelist the gate prints under `FAILURE_HEADER` — carries `subtype`,
-`api_error_status`, `stop_reason`, `terminal_reason`, `errors` and `result`,
-and none of the three NUMBERS the outage signature reads. So a real log
-carries the credential record only when those numbers are in the block, and
-until they are, a refused credential is caught off the `result`/`errors` line
-instead. Widening that whitelist is a change to the gate, which this card does
-not own.
+  1. the run's own sentence, `_REFUSED_401` (the vendor's 401 line, below);
+  2. the run's execution record, through `death_cause.cause()` — a record it
+     reads as `revoked` is the credential (DRE-10667);
+  3. an explicit `api_error_status` of 401 on that record;
+  4. the record's shape (`is_error`, one turn or none, $0, sub-second),
+     through `check_agent_result.has_service_outage_signature()`.
 
-That line changed under us (DRE-5056). Claude Code 2.1.28x reports a dead
-credential as `Failed to authenticate. API Error: 401 …` and no longer says
-`authentication_error` at all, so on 2026-09-25 a revoked token detected as
-nothing and the review was never held. That sentence now names
+The record itself is `medic_retry.execution_from_log()`'s. Readings 2 and 4
+are the shipped readers', never re-derived here: a second opinion about what a
+refused credential looks like is exactly how `alerts._advanced_recently` and
+`project_rollups.is_stale` came to disagree about one field.
+
+Reading 3 is the one rule written here, and it is not that second opinion.
+It is the record-field form of the rule `_REFUSED_401` already ships for the
+sentence — an explicit 401 is the credential and nothing else, a 429 is a
+rate limit and a 5xx is capacity — and `death_cause` cannot answer it:
+`death_cause.cause()` needs an authentication signature beside the 401,
+because a proxy can answer a bare one. Here the status is the Claude action's
+own field, not a proxy's reply, and a false positive costs a more informative
+note rather than a wrong action. The two readers differ on a bare 401 on
+purpose, and this paragraph is where that is written down.
+
+The record reaches the log because the critic's result gate prints it under
+`execution_result.FAILURE_HEADER`, through the `_DIAGNOSTIC_FIELDS` whitelist:
+`subtype`, `api_error_status`, `stop_reason`, `terminal_reason`, `errors` and
+`result`. Readings 2 and 3 use only those fields. Reading 4 needs the three
+NUMBERS the outage signature reads, which the whitelist does not carry, so it
+fires only on a log whose block has them; widening that whitelist is a change
+to the gate, which this module does not own.
+
+The vendor's sentence changed under us (DRE-5056). Claude Code 2.1.28x
+reports a dead credential as `Failed to authenticate. API Error: 401 …` and
+no longer says `authentication_error` at all, so on 2026-09-25 a revoked
+token detected as nothing and the review was never held. That sentence now names
 `credential-refused` directly, at any duration — an explicit 401 is the
 credential, where the record's sub-second limit is only inferring it — and
 `authentication-error` stays for the older logs that carry its word.
@@ -358,6 +373,9 @@ def _credential_refused(log_text: str | None) -> bool:
     read by the module that answered the critic, `death_cause.cause`, and an
     explicit 401 in the record's own status field counts on its own, for the
     reason `_REFUSED_401` gives: a 401 is the credential and nothing else.
+    `death_cause` deliberately does not accept a bare 401 (a proxy can answer
+    one); this reader does, because the field is the Claude action's own —
+    the module docstring, section 2, says why the two differ.
 
     Otherwise both halves are the shipped readers': the record is
     `medic_retry`'s and the shape is `check_agent_result`'s, sub-second limit
