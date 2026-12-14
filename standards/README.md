@@ -39,16 +39,16 @@ commit (the channel note above). The per-role mapping:
 
 | Role | Standards injected (comms + untrusted-content are added to all) |
 |---|---|
-| engineer | engineering, architecture, card-quality, vendor-boundaries, console-honesty, design-system, whats-new |
-| devops | engineering, architecture, card-quality, vendor-boundaries, whats-new |
+| engineer | engineering, architecture, card-quality, vendor-boundaries, console-honesty, design-system, sign-in, whats-new |
+| devops | engineering, architecture, card-quality, vendor-boundaries, sign-in, whats-new |
 | database-architect | engineering, architecture, card-quality, vendor-boundaries, whats-new |
-| frontend | engineering, architecture, card-quality, design, design-system, vendor-boundaries, console-honesty, whats-new |
-| planner | card-quality, engineering, vendor-boundaries, design-parity, plan-artifact |
-| critic | engineering, architecture, vendor-boundaries, console-honesty, design-parity, design-system, plan-artifact, verdict-evidence, whats-new |
-| verifier | design, design-parity |
-| plan-critic-pre | card-quality, design-parity, plan-artifact, plan-critic |
-| plan-critic-post | card-quality, engineering, architecture, vendor-boundaries, plan-artifact, plan-critic |
-| fix | engineering, design-system, whats-new |
+| frontend | engineering, architecture, card-quality, design, design-system, vendor-boundaries, console-honesty, sign-in, whats-new |
+| planner | card-quality, engineering, vendor-boundaries, design-parity, plan-artifact, sign-in |
+| critic | engineering, architecture, vendor-boundaries, console-honesty, design-parity, design-system, plan-artifact, verdict-evidence, sign-in, whats-new |
+| verifier | design, design-parity, sign-in |
+| plan-critic-pre | card-quality, design-parity, plan-artifact, plan-critic, sign-in |
+| plan-critic-post | card-quality, engineering, architecture, vendor-boundaries, plan-artifact, plan-critic, sign-in |
+| fix | engineering, design-system, sign-in, whats-new |
 | medic | engineering |
 | proof | card-quality, engineering |
 
@@ -71,6 +71,7 @@ commit (the channel note above). The per-role mapping:
 | `release-train.md` | What a surface owes the release train — migrations first, rollout only where changed, verify before you tag, the annotated tag that IS the receipt, non-zero on any failure, and `deferred: …` for a deployment owed to a person; plus the stub every caller carries, the two cron lines, and where the fleet brake `RELEASE_HOLD` is set. Written for whoever writes a surface script; it is not injected into an agent role. |
 | `infra-deploy.md` | What a product repo owes the shared infrastructure deploy (DRE-10150) — the `infra` key in release.json, the infra script's plan mode (every nested stack's change set, a missing one stops the deploy) and apply mode, its `infra-apply-failed:` line, a registry sign-in made with the job's own OIDC token, the `infra-deploy` environment and the role that trusts only its subject, and the stub every caller carries. Written for whoever writes an infra script; it is not injected into an agent role. |
 | `whats-new.md` | The What's New contract — the one `What's new:` line every pull request body carries (most say `none`), its wording rules, who writes it and which branches owe none, how a held pull request is answered, the `config/whats-new-cutover.json` switch, and the `whats-new.json` file the train publishes as a GitHub Release asset. `scripts/whats_new.py` is the parser and validator every consumer imports. Written for whoever writes a pull request or builds a panel; injected into every role that writes or judges a pull request body — engineer, frontend, devops, database-architect, critic and fix (DRE-5510). |
+| `sign-in.md` | How every app we build signs people in, by the CEO's decisions of 2026-12-12 and 2026-12-13 — one Keel sign-in page for every product, password first with an emailed code and Google as the other ways, nobody emailed unless they ask, tokens only in HttpOnly cookies, one answer for every failed guess and a per-person limit, and what AWS says about who "Forgot password?" serves — then where it came from, who follows it (DeltaSolv first, epic DRE-10279) and the known departures. Injected into the nine roles that plan, build, fix, judge or verify sign-in — planner, plan-critic-pre, plan-critic-post, engineer, frontend, devops, critic, fix and verifier (DRE-10359). |
 | `console-honesty.md` | Badges derive from what actually happened — console state fetched from the source of truth, never inferred from adjacent signals; explicit stale/absent rendering; every state element ships a stale-data test; the critic checks all three on console cards. |
 
 ## How to add or update a standard

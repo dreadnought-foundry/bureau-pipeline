@@ -56,6 +56,22 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # The planner, verifier, medic and plan critics never touch a pull request
     # body, so they do not carry it.
     #
+    # sign-in.md (DRE-10359) records the CEO's decisions of 2026-12-12 and
+    # 2026-12-13 that every app signs people in the same way. It goes to the nine roles that
+    # plan, build, fix, judge or verify sign-in: the planner writes a sign-in plan,
+    # plan-critic-pre and plan-critic-post judge it before the CEO reads it,
+    # engineer, frontend and devops build it, the critic judges its pull
+    # requests, and fix edits those pull requests to answer the critic's
+    # findings, so it must not undo one rule while it repairs another; and
+    # the verifier drives a built sign-in live, which is the only place rules
+    # 3 and 5 can be checked, and the departures it must not fail a correct
+    # pull request over are recorded only in this standard, never on a card.
+    # It sits just before whats-new.md, which stays last, and last for a role
+    # that carries no whats-new.md. The other three do not carry it: the
+    # medic repairs failed runs, not features; proof observes a PROOF card's
+    # rows; and database-architect writes schema and migrations, never
+    # sign-in.
+    #
     # Implementation agents build to the engineering floor + the system shape,
     # against the card contract, and report in the CEO's voice. They also
     # answer the vendor-behavior premortem before touching an external
@@ -64,16 +80,16 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # from what actually happened, never from adjacent signals). An engineer
     # build writes UI code too, so it carries design-system.md (DRE-8720):
     # its shared-parts section is the rule the brief's parts catalog points at.
-    "engineer": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "whats-new.md"],
+    "engineer": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md"],
     # Frontend is the engineer in web mode + the design-fidelity standard, and
     # the fleet-wide design system it produces design work inside of
     # (design-system.md — DRE-3938: one `design/` folder, tokens and atoms
     # locked in LOCK.json, everything starting from the master template).
-    "frontend": ["engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "whats-new.md"],
+    "frontend": ["engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "whats-new.md"],
     # DevOps shares the engineer set (infra is code; same discipline + shape)
     # minus console-honesty — it authors CDK/CI/migrations, not console
     # state surfaces.
-    "devops": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
+    "devops": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "whats-new.md"],
     # The database architect mirrors the devops set exactly: same discipline
     # floor and system shape, builds to a card contract, and answers the vendor
     # premortem (warehouse/ELT work ingests from external sources). No
@@ -89,7 +105,7 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # the vendor-boundary answers into boundary-touching cards, must account
     # for every designed surface (design-parity — DRE-2116), and produces the
     # epic's CEO-facing artifact (plan-artifact — DRE-2720).
-    "planner": ["card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md"],
+    "planner": ["card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md"],
     # The critic reviews diffs AGAINST the engineering + architecture
     # standards — walks the vendor-boundaries checklist on boundary-touching
     # PRs, the console-honesty rules on console cards, and the design-parity
@@ -102,7 +118,7 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # design-system.md (DRE-3938) joins the design lenses beside design-parity:
     # the critic is the role that says whether a design is really done, and it
     # cannot hold work to a folder shape and a lock it was never handed.
-    "critic": ["engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "whats-new.md"],
+    "critic": ["engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "whats-new.md"],
     # The two PLAN critics (DRE-2721). Their standards sets differ on purpose,
     # because their questions do:
     #   pre  — "is this fit to take the CEO's time?" It judges the SHAPE of a
@@ -116,12 +132,13 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     #          BUILD agents are held to (engineering, architecture) plus the
     #          vendor premortem, which is the checklist that catches a plan
     #          asserting something false about a vendor.
-    "plan-critic-pre": ["card-quality.md", "design-parity.md", "plan-artifact.md", "plan-critic.md"],
+    "plan-critic-pre": ["card-quality.md", "design-parity.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
     "plan-critic-post": ["card-quality.md", "engineering.md", "architecture.md",
-                         "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md"],
+                         "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
     # The verifier proves the feature works (comms for its verdict) and checks
-    # UI against the design standard + the design-parity no-fake-states lens.
-    "verifier": ["design.md", "design-parity.md"],
+    # UI against the design standard + the design-parity no-fake-states lens,
+    # and drives sign-in against sign-in.md (DRE-10359).
+    "verifier": ["design.md", "design-parity.md", "sign-in.md"],
     # The fixing agent and the medic work to the engineering floor and report
     # in the CEO's voice. The fixer also reads whats-new.md: it is the agent
     # that puts a missing `What's new:` line into the body when the critic
@@ -129,7 +146,7 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # UI code when it answers a REQUEST_CHANGES, and a fix for one finding can
     # add a copy of a shared part while it repairs another, so it carries
     # design-system.md as well (DRE-8720).
-    "fix": ["engineering.md", "design-system.md", "whats-new.md"],
+    "fix": ["engineering.md", "design-system.md", "sign-in.md", "whats-new.md"],
     "medic": ["engineering.md"],
     # The proof runner (DRE-5921) observes a `PROOF:` card's acceptance
     # criteria against real state and writes the record. card-quality.md
