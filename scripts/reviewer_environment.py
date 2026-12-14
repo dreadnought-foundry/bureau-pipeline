@@ -143,6 +143,7 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_agent_result  # noqa: E402
+import death_cause  # noqa: E402
 import medic_retry  # noqa: E402
 import pipeline_act  # noqa: E402
 import review_rerun  # noqa: E402
@@ -215,8 +216,8 @@ SIGNATURES: tuple[Signature, ...] = (
     Signature(
         "credential-refused",
         None,
-        "Claude started and was refused before its first turn: the credential "
-        "this run holds is not accepted",
+        "Claude started and was refused: the credential this run holds is not "
+        "accepted (an HTTP 401, or a token the API reports as revoked)",
         _CREDENTIAL_CHECK,
     ),
     Signature(
@@ -342,11 +343,21 @@ def execution_record(log_text: str | None) -> dict | None:
 
 
 def _credential_refused(log_text: str | None) -> bool:
-    """Did Claude start and get refused before its first turn?
+    """Did Claude start and get refused for its credential?
 
     The run's own sentence decides first: a line saying the API answered 401
     (`_REFUSED_401`) names the credential whatever the record's numbers say,
     because it names the cause instead of inferring it from a shape.
+
+    Then the record's own answer (DRE-10667). On 2026-12-14 seven DeltaSolv
+    reviews died on `api_error_status: 401` and "Failed to authenticate: OAuth
+    token revoked." — a sentence `_REFUSED_401` does not match — and the
+    critic's neutral marker in the same log made each one a critic infra
+    crash, so the medic told the card it was a rate limit and needed no
+    action. The critic read the same record as `revoked`. So the record is
+    read by the module that answered the critic, `death_cause.cause`, and an
+    explicit 401 in the record's own status field counts on its own, for the
+    reason `_REFUSED_401` gives: a 401 is the credential and nothing else.
 
     Otherwise both halves are the shipped readers': the record is
     `medic_retry`'s and the shape is `check_agent_result`'s, sub-second limit
@@ -359,6 +370,10 @@ def _credential_refused(log_text: str | None) -> bool:
     record = execution_record(log_text)
     if not record or record.get("is_error") is not True:
         return False
+    if death_cause.cause(record) == death_cause.REVOKED:
+        return True
+    if str(record.get("api_error_status") or "").strip() == "401":
+        return True
     return check_agent_result.has_service_outage_signature(record)
 
 
