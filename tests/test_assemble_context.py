@@ -611,8 +611,8 @@ SIGN_IN_FENCE = "===== BEGIN standards/sign-in.md ====="
 
 
 class SignInStandardTest(unittest.TestCase):
-    """DRE-10359: the CEO's decision of 2026-12-12 — every app signs people
-    in the same way — is written once, in standards/sign-in.md, and reaches
+    """DRE-10359: the CEO's decisions of 2026-12-12 and 2026-12-13 — every
+    app signs people in the same way — are written once, in standards/sign-in.md, and reaches
     every role that plans, builds, fixes or judges sign-in."""
 
     def test_every_role_is_named_in_exactly_one_list(self):
@@ -681,6 +681,19 @@ class SignInStandardTextTest(unittest.TestCase):
     def assertSays(self, phrase):
         self.assertIn(" ".join(phrase.split()), self.flat)
 
+    def departures(self):
+        # The heading, not the bare phrase: the intro names "Known
+        # departures" in its fifth line, and splitting there reads the whole
+        # document, rules included, as if it were the departures.
+        self.assertIn("## Known departures", self.flat)
+        return self.flat.split("## Known departures", 1)[1]
+
+    def rule_two(self):
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        return rules.split("**Password first.**", 1)[1].split(
+            "**Nobody is emailed unless they ask.**", 1)[0]
+
     def test_the_six_rules_in_order(self):
         heads = ["One sign-in page, Keel's", "Password first",
                  "Nobody is emailed unless they ask",
@@ -737,11 +750,48 @@ class SignInStandardTextTest(unittest.TestCase):
     def test_the_departures_the_amendment_leaves_standing(self):
         # Named, not hidden: until Keel's page is built an app's own page and
         # a passkey on the user pool's pages are departures, not the rule.
-        section = self.flat.split("Known departures", 1)[1]
+        section = self.departures()
         self.assertIn("**Rule 1, DeltaSolv and Portico.**", section)
         self.assertIn("**Rule 2, every app.**", section)
         self.assertIn("a passkey signs in only on the user pool's own pages",
                       section)
+
+    def test_the_departures_are_not_also_written_as_rules(self):
+        # A departure moved up into the rules would read as the rule.
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Known departures", 1)[0]
+        self.assertNotIn("a passkey signs in only on the user pool's own pages",
+                         rules)
+        self.assertNotIn("**Rule 1, DeltaSolv and Portico.**", rules)
+        self.assertTrue(self.departures().startswith(
+            " Each is named here so nobody mistakes it for the rule."))
+
+    def test_forgot_password_hands_off_to_the_pool_only_until_keel_builds_it(self):
+        # Rule 1 makes every screen about a person's password Keel's, so rule
+        # 2 cannot also send "Forgot password?" to the user pool as the rule:
+        # the hand-off holds only until Keel's reset screens are built, and
+        # it is named as a departure from rule 1.
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        rule_one = rules.split("**Password first.**", 1)[0]
+        self.assertIn("Until Keel's page and its reset screens are built",
+                      rule_one)
+        rule_two = self.rule_two()
+        conditional = ('Until Keel\'s reset screens are built, "Forgot '
+                       'password?" opens the user pool\'s own forgot-password '
+                       "page directly")
+        self.assertIn(conditional, rule_two)
+        self.assertEqual(rule_two.count('"Forgot password?" opens'),
+                         rule_two.count(conditional))
+        self.assertIn('"Forgot password?" leads to Keel\'s own reset screens',
+                      rule_two)
+        bullet = self.departures().split("**Rule 1, every app.**", 1)[1]
+        bullet = bullet.split("- **", 1)[0]
+        for words in ("Keel's reset screens are not built",
+                      "opens the user pool's own forgot-password page",
+                      "the user pool's own sign-in page once",
+                      "Both are replaced by Keel's reset screens"):
+            self.assertIn(words, bullet)
 
     def test_the_standards_index_row_says_one_keel_page(self):
         rows = [line for line in _read_repo("standards", "README.md").splitlines()
@@ -758,7 +808,7 @@ class SignInStandardTextTest(unittest.TestCase):
             self.assertSays(words)
 
     def test_the_three_known_departures(self):
-        section = self.flat.split("Known departures", 1)[1]
+        section = self.departures()
         for words in ("localStorage", "ADR-0003",
                       "the user pool's own sign-in page",
                       "emailed-code button calls the user pool from the browser"):
