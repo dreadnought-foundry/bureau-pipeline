@@ -1,0 +1,143 @@
+# The Sweep Clock (DRE-10741): start a full sweep in any roster repo whose own
+# schedule has stopped firing.
+#
+# Each product repo's backstop is a full Reconcile sweep its own stub
+# schedules every 15 minutes. In DeltaSolv GitHub started that schedule about
+# twice a day in the week to 2026-12-14 — 2 scheduled runs in 21.75 hours,
+# beside 80 in agent-bureau and atlas — so everything only the full sweep
+# does was missing for hours: four approved pull requests that were red only
+# because `main` had been red stayed red until a person merged `main` into
+# each by hand. Why GitHub stops firing one repo's schedules is not known.
+# This clock does not need to know.
+#
+# Four times an hour, one leg per roster owner reads each of that owner's
+# repos' LAST FULL SWEEP (`scripts/sweep_clock.py`'s `last_full_sweep`, the one
+# definition Nightly Watch's sweep alert reads too) and, where it is older
+# than `clock_after_minutes` in config/sweep-watch.json, sends ONE
+# `repository_dispatch` of type `reconcile` with no `reason` and no
+# `identifier`, so the repo's stub runs the full pass. A healthy schedule is
+# never past that age, so a healthy repo is never swept twice; a stopped one
+# gets a full sweep at least every second tick. Every repo's own stub, its
+# `*/15` schedule included, is unchanged: this runs beside it, and covers
+# bureau-pipeline's own self-reconcile.yml like any other roster repo.
+#
+# Nothing is started for an archived repo, a repo with no sweep, a sweep
+# whose workflow is not `active`, a sweep still in flight, or a reading that
+# did not come back. One line per repo goes to the step summary, with the
+# number of GitHub reads the tick made. A dispatch GitHub refuses fails the
+# leg, naming the repo and GitHub's answer, after the owner's other repos
+# have been read.
+#
+# WHAT IF THE CLOCK ITSELF STOPS: Nightly Watch's sweep alert
+# (`nightly_watch:<roster-slug>:sweep_silent`) still raises any repo whose
+# last full sweep is older than `silent_after_minutes` — while the clock
+# works no repo reaches it, so that alert now means even the clock is not
+# keeping the repo swept. "Sweep Clock" is in the medic's watch list
+# (self-medic.yml), so a red tick is diagnosed.
+#
+# Vendor boundary (standards/vendor-boundaries.md):
+#   Q1 actor — the schedule initiates as `github-actions`; the DISPATCH is
+#      sent with the worker App's installation token for the repo's owner,
+#      so the run it starts is the App's, exactly as the relay's single-card
+#      `reconcile` dispatch is. A `repository_dispatch` sent with this repo's
+#      own `github.token` would start nothing in another repo, and the worker
+#      cannot `workflow_dispatch` at all — its token has no Actions write
+#      (DRE-1254). The dispatches API needs contents:write, which the App
+#      holds (scripts/plan_run.py's module note).
+#   Q2 secrets — a schedule-triggered run in THIS repo reads the repo's normal
+#      secrets store, so BUREAU_APP_ID and BUREAU_APP_PRIVATE_KEY resolve. An
+#      App installation token is scoped to ONE installation and the roster
+#      spans three owners, so the clock is a matrix over the roster's owners
+#      with a token minted per owner, exactly as nightly-watch.yml's legs.
+#   Q3 re-run — a re-run reads again before it sends anything: a sweep the
+#      first attempt started is listed as in flight or as a fresh full sweep,
+#      so the re-run starts none on top of it. A dispatch GitHub accepted but
+#      has not yet listed as a run is the one window for a second sweep, and
+#      a second full sweep is one scheduled sweep's work, harmless.
+#   Q4 command limits — reading which workflow is a repo's sweep needs its
+#      file, so each tick reads every roster repo's workflow listing and each
+#      workflow file, one page of the sweep's runs, and at most ten jobs
+#      listings, against the installation's hourly request budget shared by
+#      the fleet; the summary says how many reads each tick made. A server
+#      error is retried through Nightly Watch's read seam with its per-run
+#      budget (DRE-7352); a throttle stops the leg's reading at the first
+#      refusal and names every repo not read (DRE-6461). Nothing is started
+#      on a reading that did not come back.
+#   Q5 our crash — no receipts, no markers, nothing to unstick: a tick that
+#      dies anywhere repeats 15 minutes later, and its failure routes through
+#      the medic. `fail-fast: false` so one owner's missing installation
+#      cannot stop the other owners being swept.
+name: Sweep Clock
+
+on:
+  schedule:
+    # Every 15 minutes, off the hour, and on no minute another cron in this
+    # repo uses — clear of the sweeps' own */15 (0, 15, 30, 45). The wiring
+    # test in tests/test_sweep_clock.py reads every other `cron:` line.
+    - cron: "13,28,43,58 * * * *"
+  workflow_dispatch:
+
+# This repo's own token reads the checkout and nothing else: every read of a
+# roster repo, and every dispatch, is the owner's App token minted below.
+permissions:
+  contents: read
+
+concurrency:
+  group: sweep-clock
+  cancel-in-progress: false
+
+jobs:
+  # The roster is `config/repo-map.json`, read the way Nightly Watch reads it
+  # (`release_train.fleet_owners` over `fleet_roster`), so a repo onboarded
+  # into the map is covered with no second edit.
+  owners:
+    name: Read the roster
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    outputs:
+      owners: ${{ steps.read.outputs.owners }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Owners in the roster
+        id: read
+        run: python3 scripts/nightly_watch.py owners
+
+  tick:
+    name: Tick ${{ matrix.owner }}
+    needs: owners
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        owner: ${{ fromJSON(needs.owners.outputs.owners) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The sweep is found by parsing workflow YAML, so it needs PyYAML —
+      # from the one pinned manifest, through the fleet's shared plumbing.
+      - name: Install test tooling (cached)
+        uses: ./.github/actions/setup-python-cached
+        with:
+          python-version: "3.12"
+          requirements: |
+            requirements-dev.txt
+
+      # Per owner, because an App installation token is scoped to ONE
+      # installation. Not `continue-on-error`: with no token nothing can be
+      # read or started, and a red leg is what the medic reads.
+      - name: Mint bot token (this owner's installation)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+
+      # Through env, never interpolated into the shell line — the roster is
+      # repo-controlled data today and the next writer of it may not be.
+      - name: Start the overdue full sweeps
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+        run: python3 scripts/sweep_clock.py tick --owner "$OWNER" --summary "$GITHUB_STEP_SUMMARY"

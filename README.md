@@ -1678,20 +1678,50 @@ card the watcher filed before — its title, lane `Planning`, label
   read of every workflow file finds each roster repo's sweep — a workflow
   whose file on the default branch is scheduled and has a job calling this
   repo's reusable `.github/workflows/reconcile.yml`, at any ref: every fleet
-  repo's stub and this repo's `self-reconcile.yml`, never by name. Its newest
-  run on the default branch, of any event and any conclusion, is read from
-  one page of its runs; a `repository_dispatch` run is a sweep that ran.
+  repo's stub and this repo's `self-reconcile.yml`, never by name. **Only a
+  full sweep counts** (DRE-10741): its newest full sweep on the default
+  branch is read from one page of its runs by `scripts/sweep_clock.py`'s
+  `last_full_sweep`, the one definition the Sweep Clock below reads too. A
+  full sweep is a `schedule` or `workflow_dispatch` run, or a
+  `repository_dispatch` run whose `arm` job is listed and not `skipped`, or
+  still in flight with no `arm` conclusion. A single-card pass the relay
+  dispatches lists `arm` as `skipped` and is not a sweep that ran — on
+  2026-12-14 DeltaSolv's single-card passes kept its newest run under an hour
+  old all day while GitHub started its schedule twice, and this alert never
+  fired. At most ten dispatched runs' jobs are read per repo; with no full
+  sweep found, the last one is older than the oldest run read.
   Older than `silent_after_minutes` in `config/sweep-watch.json` (60), it
   raises **one console alert per repository**,
   `nightly_watch:<roster-slug>:sweep_silent`, at WARN, titled
   `A repo's sweep has stopped running — <owner/repo>`, beside any nightly
-  alert that hour; the first hour that finds a fresher run resolves it. A
-  sweep with no run yet is judged from its file's last change, an archived
-  repo or one with no sweep says nothing, and a sweep whose file or runs
-  cannot be read is the existing `cannot_read` and leaves its repo's key as it
-  stands. DeltaSolv's sweep did not run for 11 hours on 2026-12-08 with
-  nothing saying so; the 07:23Z watch would have raised it. The watcher
-  re-runs nothing — a person answers the alert with one re-run.
+  alert that hour; the first hour that finds a full sweep inside the
+  threshold resolves it. A sweep with no run yet is judged from its file's
+  last change, an archived repo or one with no sweep says nothing, and a
+  sweep whose file, runs or jobs cannot be read — or whose ten jobs reads
+  found no full sweep inside the threshold — is the existing `cannot_read`
+  and leaves its repo's key as it stands. DeltaSolv's sweep did not run for
+  11 hours on 2026-12-08 with nothing saying so; the 07:23Z watch would have
+  raised it. The watcher re-runs nothing — starting sweeps is the Sweep
+  Clock's job, so while the clock works a repo never reaches this threshold
+  and the alert means even the clock is not keeping it swept.
+- **The Sweep Clock starts the full sweep a stopped schedule did not**
+  (DRE-10741). `.github/workflows/sweep-clock.yml` runs at :13, :28, :43 and
+  :58, one matrix leg per roster owner with that owner's worker App token,
+  and `scripts/sweep_clock.py tick` sends one `repository_dispatch` of type
+  `reconcile`, with no `reason` and no `identifier`, to each repo whose last
+  full sweep is older than `clock_after_minutes` (25) — so the stub runs the
+  full pass, `arm` included. A healthy schedule fires about every 16 minutes
+  and is never past 25, so a healthy repo is not swept twice; a stopped one
+  gets a full sweep at least every 30 minutes, each costing exactly what one
+  scheduled sweep costs. Nothing is started for an archived repo, a repo with
+  no sweep, a sweep whose workflow is not `active`, a sweep still in flight,
+  or a reading that did not come back. Each tick writes one line per repo to
+  the step summary — the slug, the age of its last full sweep, the age of its
+  newest `schedule` run, and started, skipped as recent, skipped as not
+  active, or not read — and the number of GitHub reads it made. A dispatch
+  GitHub refuses fails the leg, naming the repo and GitHub's answer, after
+  the owner's other repos are read. Every repo's own stub, its `*/15`
+  schedule included, is unchanged: the clock runs beside it.
 - **Known limit.** A WARN alert stays on the console and is never emailed.
   This alarm reaches exactly as far as the console's panel — or the fallback
   card while the door is down — and no further.

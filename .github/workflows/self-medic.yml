@@ -148,11 +148,17 @@
 # verdict receipt on the question's card, and a question that has one is
 # never sent again (`delegated_acts.verdict_for`), so a retry re-posts
 # nothing; a question whose call failed has no receipt and is checked again.
+#
+# Sweep Clock (DRE-10741) starts a full sweep in any roster repo whose last
+# one is older than `clock_after_minutes`, watched on the same terms.
+# Retrying it is safe because a retry reads each repo's runs again before it
+# sends anything: a sweep the first attempt started is listed as in flight or
+# as a fresh full sweep, so none is started on top of it.
 name: Pipeline Medic
 
 on:
   workflow_run:
-    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay, Delegated Acts, Reversible Check]
+    workflows: [Pipeline Tests, Agent Task, Agent Plan, QA Review, Merge Gate, Linear Sync, Reconcile, Agent Fix, Red-Main Repair, Integration Harness, Release Gate, Smoke · setup-node-cached, Smoke · setup-python-cached, Promote Channel, Nightly Watch, Groomer, Deliver Rescue, Model adoption, Hygiene, Proof Task, Triage Repair, Alarm Repair, Groom Replay Gate, Groom Week, Channel Watch, Parts Count, Parts Roster, Parts Sweep, Machine Steps, Bug Triage, Fleet Linear Hour, Auto-start Replay, Delegated Acts, Reversible Check, Sweep Clock]
     types: [completed]
 
 permissions:

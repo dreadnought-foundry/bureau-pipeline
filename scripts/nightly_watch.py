@@ -120,13 +120,23 @@ each repo's sweep too, from the same file text and with no extra file read:
     names bureau-pipeline's `.github/workflows/reconcile.yml`, at any ref —
     every fleet repo's stub and this repo's own `self-reconcile.yml`, and not
     the reusable `reconcile.yml` itself, which has no schedule.
-  * **Its newest run is read whatever started it.** One page of the
-    workflow's runs with no `event=` filter, the newest on the default branch,
-    of any event and any conclusion: a `repository_dispatch` run is a sweep
-    that ran. Its age is from `created_at`. A sweep with no run yet is judged
-    from when its file last changed on the default branch, as a nightly's
-    first night is, so a newly onboarded repo is not raised before its first
-    run is due.
+  * **Only a full sweep counts (DRE-10741).** The reading is
+    `sweep_clock.last_full_sweep`, the one definition the sweep clock reads
+    too: one page of the workflow's runs with no `event=` filter, on the
+    default branch, newest first, and the newest FULL sweep in it — a
+    `schedule` or `workflow_dispatch` run, of any conclusion, or a
+    `repository_dispatch` run whose `arm` job is listed and not `skipped`, or
+    is still in flight with no `arm` conclusion. A single-card pass the relay
+    dispatches lists `arm` as `skipped` and is not a sweep that ran: on
+    2026-12-14 DeltaSolv's single-card passes kept its newest run under an
+    hour old all day while GitHub started its schedule twice, and this alert
+    never fired. A dispatched run's jobs are read only while no `schedule` or
+    `workflow_dispatch` run is newer, at most ten per repo; with no full sweep
+    found the last one is older than the oldest run read, SILENT when that
+    run is past the threshold and UNKNOWN when it is not. Its age is from
+    `created_at`. A sweep with no run yet is judged from when its file last
+    changed on the default branch, as a nightly's first night is, so a newly
+    onboarded repo is not raised before its first run is due.
   * **It is silent past `silent_after_minutes`** in `config/sweep-watch.json`,
     never a number in this file. The watcher runs hourly, so a silent sweep is
     raised one to two thresholds after its last run.
@@ -134,7 +144,11 @@ each repo's sweep too, from the same file text and with no extra file read:
     sweep whose file or run listing cannot be read is an UNKNOWN reading
     under the existing `cannot_read` key, and a throttle stays THROTTLED.
   * **Still read-only.** Nothing here re-fires a silent sweep: the watcher can
-    never change what it watches. A person answers the alert with one re-run.
+    never change what it watches. Starting sweeps is the sweep clock's job
+    (`scripts/sweep_clock.py`, every 15 minutes, past `clock_after_minutes`),
+    so while the clock works a repo never reaches this threshold, and the
+    alert means even the clock is not keeping it swept. A person answers it
+    with one re-run.
 
 THE CONSOLE ALERT (DRE-7456)
 ----------------------------
@@ -441,16 +455,22 @@ def silent_after_minutes(path: Path | str | None = None) -> float:
     `ValueError`, never replaced by a guess: the run goes red and the medic
     reads it, rather than judging every sweep against a number nobody chose.
     """
+    return sweep_setting("silent_after_minutes", path)
+
+
+def sweep_setting(name: str, path: Path | str | None = None) -> float:
+    """One age, in minutes, from `config/sweep-watch.json` — this watch's
+    `silent_after_minutes`, or the sweep clock's `clock_after_minutes`
+    (DRE-10741). Refused with `ValueError` unless it is a positive number."""
     where = Path(path) if path is not None else SWEEP_WATCH
     try:
         doc = json.loads(where.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as broken:
         raise ValueError(f"{where.name} is unreadable: {broken}") from broken
-    value = doc.get("silent_after_minutes") if isinstance(doc, dict) else None
+    value = doc.get(name) if isinstance(doc, dict) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
             or value <= 0:
-        raise ValueError(f"{where.name} names no positive "
-                         f"`silent_after_minutes`: {value!r}")
+        raise ValueError(f"{where.name} names no positive `{name}`: {value!r}")
     return float(value)
 
 
@@ -782,34 +802,50 @@ def _read_sweep(api, repo: str, branch: str, workflow: dict, path: str,
     """A sweep's one reading: SWEPT, SILENT, SWEEP_WAITING, or a read that
     did not come back (UNKNOWN, THROTTLED).
 
-    The newest run on the default branch, whatever its event or conclusion,
-    from one page with no `event=` filter: a `repository_dispatch` run is a
-    sweep that ran. With none, the file's last change on the default branch
-    stands in, as a nightly's first night does.
+    The newest FULL sweep on the default branch (DRE-10741), read by
+    `sweep_clock.last_full_sweep` — the one definition, which the sweep clock
+    reads too: a `schedule` or `workflow_dispatch` run, or a
+    `repository_dispatch` run whose `arm` job ran or has not concluded yet. A
+    single-card pass, `arm` skipped, is not a sweep that ran. With no run on
+    the default branch at all, the file's last change stands in, as a
+    nightly's first night does.
     """
+    # Imported here, not at the top: `sweep_clock` imports this module for
+    # its read seam, and a cycle at import time would hand one of the two a
+    # half-built module.
+    import sweep_clock
+
     limit = silent_after if silent_after is not None else silent_after_minutes()
     filename = path.rsplit("/", 1)[-1]
     state_note = str(workflow.get("state") or "")
     try:
-        runs = api(f"repos/{repo}/actions/workflows/{filename}/runs"
-                   f"?per_page={RUNS_PAGE}")
+        found = sweep_clock.last_full_sweep(api, repo, branch, filename)
     except Unreadable as refusal:
         return _refused(subject, refusal, _unanswered_sweep(subject, refusal))
-    listed = runs.get("workflow_runs") if isinstance(runs, dict) else None
-    if not isinstance(listed, list):
-        return Reading(subject, UNKNOWN, _unanswered_sweep(
-            subject, "the answer carried no list of runs"))
-    record = next((run for run in listed if isinstance(run, dict)
-                   and run.get("head_branch") == branch), None)
-    if record is None:
+    judged = sweep_clock.judge(found, limit, now)
+    if judged.state == sweep_clock.NEVER:
         return _sweep_first_run(api, repo, branch, path, subject, now, limit,
                                 state_note)
-    age = hours_since(record.get("created_at"), now=now)
-    if age is None:
+    if judged.state == sweep_clock.UNDATED:
         return Reading(subject, UNKNOWN, _unanswered_sweep(
-            subject, "its newest run carried no readable creation time"))
-    event = str(record.get("event") or "an unnamed event")
-    state = SILENT if age * MINUTES_PER_HOUR > limit else SWEPT
+            subject, "the run that decides it carried no readable creation "
+                     "time"))
+    age = judged.minutes / MINUTES_PER_HOUR
+    if judged.state == sweep_clock.UNSURE:
+        return Reading(subject, UNKNOWN, _unanswered_sweep(
+            subject, f"none of the runs read is a full sweep — "
+                     f"{found.jobs_reads} jobs read, at most "
+                     f"{sweep_clock.JOBS_READS_PER_REPO} — and the oldest of "
+                     f"them is {_sweep_age(age)} old, inside "
+                     f"{_minutes(limit)} minutes"))
+    state = SILENT if judged.state == sweep_clock.OVERDUE else SWEPT
+    if found.run is None:
+        # Only single-card passes on the page, the oldest older than the
+        # threshold: the last full sweep is older still.
+        event = str((found.oldest_read or {}).get("event") or "an unnamed event")
+        return Reading(subject, state, _sweep_sentence(
+            subject, state, age, event, limit, state_note, bound=True))
+    event = str(found.run.get("event") or "an unnamed event")
     return Reading(subject, state,
                    _sweep_sentence(subject, state, age, event, limit, state_note))
 
@@ -848,7 +884,8 @@ def _sweep_age(hours: float) -> str:
 
 
 def _sweep_sentence(subject: str, state: str, age_hours: float,
-                    event: str | None, limit: float, state_note: str) -> str:
+                    event: str | None, limit: float, state_note: str,
+                    bound: bool = False) -> str:
     threshold = f"{_minutes(limit)} minutes"
     when = _sweep_age(age_hours)
     disabled = (f" GitHub reports the workflow's state as `{state_note}`."
@@ -862,13 +899,20 @@ def _sweep_sentence(subject: str, state: str, age_hours: float,
                 f"the default branch {when} ago — a new sweep waiting for its "
                 f"first run, raised if none has happened {threshold} after "
                 f"that change.{disabled}")
+    if bound:
+        return (f"{subject}: no full sweep among the runs read on the default "
+                f"branch — each was a single-card pass — and the oldest of "
+                f"them ({event}) is {when} old, so the newest full sweep is "
+                f"older than that: past the {threshold} a sweep may go "
+                f"without a full run, so it has stopped running.{disabled}")
     if state == SILENT:
-        return (f"{subject}: the sweep's newest run on the default branch "
-                f"({event}) is {when} old — older than the {threshold} a "
-                f"sweep may go without running, so it has stopped running."
+        return (f"{subject}: the sweep's newest full sweep on the default "
+                f"branch ({event}) is {when} old — older than the "
+                f"{threshold} a sweep may go without a full run, so it has "
+                f"stopped running. A single-card pass does not count."
                 f"{disabled}")
-    return (f"{subject}: the sweep ran {when} ago ({event}), inside "
-            f"{threshold}.{disabled}")
+    return (f"{subject}: the newest full sweep ran {when} ago ({event}), "
+            f"inside {threshold}.{disabled}")
 
 
 def _unanswered_sweep(subject: str, why) -> str:
@@ -892,18 +936,24 @@ def sweep_notice(readings: list, slug: str) -> tuple:
             f"it does not run they wait.")
     silent = ("Silent:\n" + "\n".join(f"  - {r.detail}" for r in mine)
               if mine else "")
-    remedy = ("Nothing re-runs a silent sweep on its own yet: this watcher is "
-              "read-only and can never change what it watches. One re-run of "
-              "the sweep from the repository's Actions tab answers this "
-              "alert, and the first hourly watch that finds a fresher run "
-              "clears it.")
+    remedy = ("The Sweep Clock (`sweep-clock.yml`) starts a full sweep in any "
+              "repository whose last one is older than `clock_after_minutes`, "
+              "every 15 minutes, so a repository it keeps swept never reaches "
+              "this alert: this one means even the clock is not keeping it "
+              "swept — its run log names the repository and why. This watcher "
+              "is read-only and can never change what it watches. One re-run "
+              "of the sweep from the repository's Actions tab answers this "
+              "alert, and the first hourly watch that finds a fresher full "
+              "sweep clears it.")
     derivation = ("A repository's sweep is the workflow whose file on the "
                   "default branch is scheduled and calls bureau-pipeline's "
                   "reusable `reconcile.yml`, found from the file. It is silent "
-                  "when its newest run on the default branch — of any event "
-                  "and any conclusion — is older than `silent_after_minutes` "
-                  "in `config/sweep-watch.json`, and the watcher reads it "
-                  "hourly.")
+                  "when its newest full sweep on the default branch is older "
+                  "than `silent_after_minutes` in `config/sweep-watch.json`. A "
+                  "full sweep is a `schedule` or `workflow_dispatch` run, or a "
+                  "`repository_dispatch` run whose `arm` job ran — never a "
+                  "single-card pass, whose `arm` is skipped. The watcher "
+                  "reads it hourly.")
     body = "\n\n".join(part for part in (head, silent, remedy, derivation)
                         if part)
     return title_for(SWEEP_SILENT_TITLE, repo), body
