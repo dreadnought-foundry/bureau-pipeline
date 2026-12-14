@@ -44,6 +44,7 @@ tests hold this watcher to the same rules:
 import base64
 import datetime as dt
 import io
+import itertools
 import json
 import os
 import re
@@ -206,10 +207,24 @@ class FakeRepo:
 UNDATED = object()
 
 
+#: Run ids, so a run's jobs can be read (DRE-10741).
+_RUN_IDS = itertools.count(90_000_000_000)
+
+
+def arm_jobs(conclusion, *, status="completed"):
+    """A sweep run's jobs listing, as GitHub lists a reusable call's jobs:
+    `call / sweep`, and `call / arm` concluded `conclusion` — `skipped` on a
+    single-card pass, anything else on a full one (DRE-10741)."""
+    return [{"name": "call / sweep", "status": "completed", "conclusion": "success"},
+            {"name": "call / arm", "status": status, "conclusion": conclusion}]
+
+
 def run_record(*, status="completed", conclusion="success", hours_ago=2.0,
-               head_branch=None, event=None, created_at=None):
-    record = {"status": status, "conclusion": conclusion,
+               head_branch=None, event=None, created_at=None, arm=None):
+    record = {"id": next(_RUN_IDS), "status": status, "conclusion": conclusion,
               "created_at": _ago(hours_ago) if created_at is None else created_at}
+    if arm is not None:
+        record["jobs"] = arm_jobs(arm)
     if created_at is UNDATED:
         del record["created_at"]
     if head_branch is not None:
@@ -270,9 +285,21 @@ class FakeGitHub:
             if isinstance(listed, dict):
                 listed = [listed]
             return {"workflow_runs": [
-                {"head_branch": repo.default_branch, **record}
+                {"head_branch": repo.default_branch,
+                 **{k: v for k, v in record.items() if k != "jobs"}}
                 for record in listed
             ]}
+        jobs = re.match(r"^/actions/runs/(?P<id>\d+)/jobs\?per_page=100$", rest)
+        if jobs:
+            # A run's jobs (DRE-10741). A run that names none is listed the
+            # way a single-card pass is: `arm` skipped.
+            wanted = int(jobs.group("id"))
+            for listed in repo.runs.values():
+                for record in ([listed] if isinstance(listed, dict) else listed or []):
+                    if record.get("id") == wanted:
+                        found = record.get("jobs", arm_jobs("skipped"))
+                        return {"total_count": len(found), "jobs": found}
+            raise AssertionError(f"no run {wanted} in {path}")
         commits = re.match(r"^/commits\?path=(?P<file>[^&]+)&sha=(?P<sha>[^&]+)"
                            r"&per_page=1$", rest)
         if commits:
@@ -2196,13 +2223,14 @@ SWEEP_PATH = ".github/workflows/reconcile.yml"
 
 
 def _sweep_repo(minutes=None, *, event="schedule", conclusion="success",
-                workflows=None, **kw):
+                workflows=None, arm=None, **kw):
     """A roster repo whose only workflow is its sweep stub, with its newest
-    run `minutes` old (no run at all when None)."""
+    run `minutes` old (no run at all when None). `arm` is a dispatched run's
+    `call / arm` conclusion (DRE-10741)."""
     runs = {}
     if minutes is not None:
         runs["reconcile.yml"] = run_record(hours_ago=minutes / 60.0, event=event,
-                                           conclusion=conclusion)
+                                           conclusion=conclusion, arm=arm)
     return FakeRepo(
         workflows=workflows or {SWEEP_PATH: ("Reconcile", SWEEP_STUB)},
         runs=runs, **kw)
@@ -2272,7 +2300,7 @@ class SweepDerivationTest(unittest.TestCase):
                 SWEEP_PATH: ("Reconcile", SWEEP),
                 ".github/workflows/keep-moving.yml": ("Mover", SWEEP_STUB),
             },
-            runs={"keep-moving.yml": run_record(hours_ago=0.2)})}
+            runs={"keep-moving.yml": run_record(hours_ago=0.2, event="schedule")})}
         readings, api = _collect(repos)
         self.assertEqual(_states(readings),
                          {_sweep_subject(DELTASOLV, "Mover"): nightly_watch.SWEPT})
@@ -2312,7 +2340,7 @@ class SweepReadingTest(unittest.TestCase):
 
     def test_the_body_names_the_event_the_threshold_and_a_disabled_state(self):
         readings, _ = _collect({DELTASOLV: _sweep_repo(
-            90, event="repository_dispatch",
+            90, event="repository_dispatch", arm="success",
             states={SWEEP_PATH: "disabled_inactivity"})})
         _, body = nightly_watch.sweep_notice(readings, "deltasolv")
         self.assertIn("repository_dispatch", body)
@@ -2332,9 +2360,11 @@ class SweepReadingTest(unittest.TestCase):
             f"?per_page={nightly_watch.RUNS_PAGE}"])
         self.assertNotIn("event=", runs[0])
 
-    def test_a_repository_dispatch_run_is_a_sweep_that_ran(self):
+    def test_a_repository_dispatch_run_whose_arm_ran_is_a_full_sweep(self):
+        """The clock's own sweep (DRE-10741): dispatched with no reason, so
+        the reusable sweep's `arm` job runs."""
         readings, _ = _collect({DELTASOLV: _sweep_repo(
-            10, event="repository_dispatch")})
+            10, event="repository_dispatch", arm="success")})
         self.assertEqual(_states(readings),
                          {_sweep_subject(DELTASOLV): nightly_watch.SWEPT})
 
@@ -2413,9 +2443,11 @@ class DeltaSolvNightTest(unittest.TestCase):
 
     def _hour(self, now, created_at, event):
         repo = _sweep_repo()
-        repo.runs["reconcile.yml"] = {"status": "completed",
+        # A full sweep: a dispatched one ran `arm` (DRE-10741).
+        repo.runs["reconcile.yml"] = {"id": next(_RUN_IDS), "status": "completed",
                                       "conclusion": "success",
-                                      "event": event, "created_at": created_at}
+                                      "event": event, "created_at": created_at,
+                                      "jobs": arm_jobs("success")}
         readings, _ = _collect({DELTASOLV: repo}, now=now)
         return readings, _plan_for(readings, owner="DeltaSolv")
 
@@ -2728,6 +2760,34 @@ class SweepNoticeStepsTest(unittest.TestCase):
         self.assertIn(["resolve", "--notice", "nightly_watch:deltasolv:sweep_silent"],
                       resolves)
 
+    def test_a_full_sweep_behind_a_scoped_pass_resolves_its_repos_key(self):
+        """The new reading, through the existing resolve step (DRE-10741): a
+        single-card pass 3 minutes ago, and a full sweep the clock started
+        20 minutes ago — inside `silent_after_minutes`, so the key clears."""
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = [
+            run_record(hours_ago=3 / 60, event="repository_dispatch", arm="skipped"),
+            run_record(hours_ago=20 / 60, event="repository_dispatch", arm="success"),
+        ]
+        outputs = self._hour({DELTASOLV: repo}, owner="DeltaSolv")
+        self.assertIn(_key("deltasolv"), outputs["resolve"].split())
+        self.assertEqual(self._raises(), [])
+        resolves = [c["argv"] for c in self.client.calls("pipeline_notice.py")
+                    if c["argv"][0] == "resolve"]
+        self.assertIn(["resolve", "--notice", "nightly_watch:deltasolv:sweep_silent"],
+                      resolves)
+
+    def test_a_scoped_pass_does_not_resolve_a_silent_repos_key(self):
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = [
+            run_record(hours_ago=5 / 60, event="repository_dispatch", arm="skipped"),
+            run_record(hours_ago=1.5, event="schedule"),
+        ]
+        outputs = self._hour({DELTASOLV: repo}, owner="DeltaSolv")
+        self.assertNotIn(_key("deltasolv"), outputs["resolve"].split())
+        self.assertEqual([_flag(c["argv"], "--notice")[0] for c in self._raises()],
+                         ["nightly_watch:deltasolv:sweep_silent"])
+
     def test_two_silent_repos_raise_two_alerts(self):
         self._hour({ATLAS: _sweep_repo(90), BOOKS: _sweep_repo(90)})
         self.assertEqual(sorted(_flag(c["argv"], "--notice")[0] for c in self._raises()),
@@ -2781,6 +2841,143 @@ class SweepWiringTest(unittest.TestCase):
         self.assertIn("A repo's sweep has stopped running — <owner/repo>", row["title"])
         self.assertEqual(nightly_watch.SWEEP_SILENT_TITLE,
                          "A repo's sweep has stopped running")
+
+
+# --------------------------------------------------------------------------- #
+# 4c. only a full sweep counts (DRE-10741)                                      #
+# --------------------------------------------------------------------------- #
+#
+# On 2026-12-14 GitHub started DeltaSolv's scheduled sweep twice in 21.75
+# hours, and the alert above never fired: DeltaSolv's single-card
+# `repository_dispatch` passes kept its newest run under an hour old all day,
+# and the watch counted any run as a sweep that ran. A single-card pass does
+# not do the full sweep's work. The reading is now
+# `sweep_clock.last_full_sweep`: a `schedule` or `workflow_dispatch` run, or a
+# `repository_dispatch` run whose `arm` job is listed and not `skipped`.
+
+README = ROOT / "README.md"
+
+
+def _scoped_then_full(scoped_minutes, full_minutes, *, full_event="schedule"):
+    repo = _sweep_repo()
+    repo.runs["reconcile.yml"] = [
+        run_record(hours_ago=scoped_minutes / 60, event="repository_dispatch",
+                   arm="skipped"),
+        run_record(hours_ago=full_minutes / 60, event=full_event,
+                   arm="success" if full_event == "repository_dispatch" else None),
+    ]
+    return repo
+
+
+class FullSweepOnlyTest(unittest.TestCase):
+
+    def test_a_scoped_pass_5_minutes_old_does_not_hide_a_full_sweep_90_minutes_old(self):
+        """The card's first criterion, RED first: the newest run is a scoped
+        pass 5 minutes old (`arm` skipped), the newest full sweep 90 minutes
+        old. SILENT, and the alert names the repo and the 90 minutes."""
+        readings, _ = _collect({DELTASOLV: _scoped_then_full(5, 90)})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+        raised, resolved = _plan_for(readings, owner="DeltaSolv")
+        self.assertIn(_key("deltasolv"), raised)
+        self.assertNotIn(_key("deltasolv"), resolved)
+        title, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        self.assertEqual(title, f"A repo's sweep has stopped running — {DELTASOLV}")
+        self.assertIn(DELTASOLV, body)
+        self.assertIn("90 minutes", body)
+
+    def test_the_sentence_names_the_age_and_event_of_the_newest_full_sweep(self):
+        readings, _ = _collect({DELTASOLV: _scoped_then_full(5, 90)})
+        [reading] = readings
+        self.assertIn("full sweep", reading.detail)
+        self.assertIn("(schedule)", reading.detail)
+        self.assertIn("90 minutes", reading.detail)
+
+        fresh, _ = _collect({DELTASOLV: _scoped_then_full(
+            5, 20, full_event="repository_dispatch")})
+        [reading] = fresh
+        self.assertEqual(reading.state, nightly_watch.SWEPT)
+        self.assertIn("full sweep", reading.detail)
+        self.assertIn("(repository_dispatch)", reading.detail)
+        self.assertIn("20 minutes", reading.detail)
+
+    def test_a_full_sweep_inside_the_age_resolves_the_key(self):
+        readings, _ = _collect({DELTASOLV: _scoped_then_full(
+            3, 20, full_event="repository_dispatch")})
+        raised, resolved = _plan_for(readings, owner="DeltaSolv")
+        self.assertEqual(raised, ())
+        self.assertIn(_key("deltasolv"), resolved)
+
+    def test_only_scoped_passes_past_the_age_is_silent(self):
+        """No full sweep on the page at all, and its oldest run is older than
+        the age: the last full sweep is older still."""
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = [
+            run_record(hours_ago=m / 60, event="repository_dispatch", arm="skipped")
+            for m in (5, 40, 95)]
+        readings, _ = _collect({DELTASOLV: repo})
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+        self.assertIn(_key("deltasolv"), _plan_for(readings)[0])
+
+    def test_more_scoped_passes_than_the_cap_inside_the_age_is_unknown(self):
+        """Ten jobs reads find no full sweep and the tenth run is younger than
+        the age: whether a full sweep ran inside it is unanswered, so the key
+        is neither raised nor resolved."""
+        repo = _sweep_repo()
+        repo.runs["reconcile.yml"] = [
+            run_record(hours_ago=(2 + 3 * i) / 60, event="repository_dispatch",
+                       arm="skipped") for i in range(12)
+        ] + [run_record(hours_ago=3, event="schedule")]
+        readings, api = _collect({DELTASOLV: repo})
+        self.assertEqual(len([p for p in api.paths if "/jobs?" in p]), 10)
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.UNKNOWN})
+        raised, resolved = _plan_for(readings)
+        self.assertNotIn(_key("deltasolv"), raised + resolved)
+
+    def test_a_throttled_jobs_read_stays_throttled(self):
+        repo = _scoped_then_full(5, 90)
+        api = _ThrottledAt({DELTASOLV: repo}, lambda p: "/jobs?" in p)
+        readings = nightly_watch.collect(api, roster={"deltasolv": DELTASOLV}, now=NOW)
+        self.assertEqual(_states(readings),
+                         {_sweep_subject(DELTASOLV): nightly_watch.THROTTLED})
+
+    def test_the_reading_is_the_clocks_one_reading(self):
+        """One definition, in `scripts/sweep_clock.py`: the watch calls it."""
+        import sweep_clock
+        with mock.patch.object(sweep_clock, "last_full_sweep",
+                               wraps=sweep_clock.last_full_sweep) as reading:
+            _collect({DELTASOLV: _scoped_then_full(5, 90)})
+        self.assertEqual(reading.call_count, 1)
+
+
+class FullSweepWordsTest(unittest.TestCase):
+    """The docstring, the README and the alert say what counts now."""
+
+    OLD = "a `repository_dispatch` run is a sweep"
+
+    def test_the_module_docstring(self):
+        doc = " ".join(nightly_watch.__doc__.split())
+        self.assertNotIn(self.OLD, doc)
+        self.assertIn("full sweep", doc)
+        self.assertIn("`arm`", doc)
+
+    def test_the_readme_paragraph(self):
+        text = " ".join(README.read_text().split())
+        self.assertNotIn(self.OLD, text)
+        start = text.index("A repo whose sweep stops running is raised too")
+        paragraph = text[start:start + 2500]
+        self.assertIn("full sweep", paragraph)
+        self.assertIn("`arm`", paragraph)
+
+    def test_the_alert_body_says_what_counts_and_names_the_clock(self):
+        readings, _ = _collect({DELTASOLV: _scoped_then_full(5, 90)})
+        _, body = nightly_watch.sweep_notice(readings, "deltasolv")
+        flat = " ".join(body.split())
+        self.assertIn("full sweep", flat)
+        self.assertIn("Sweep Clock", flat)
+        self.assertNotIn("of any event and any conclusion", flat)
 
 
 # --------------------------------------------------------------------------- #
