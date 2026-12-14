@@ -2908,6 +2908,30 @@ class FullSweepOnlyTest(unittest.TestCase):
         self.assertEqual(raised, ())
         self.assertIn(_key("deltasolv"), resolved)
 
+    def test_a_run_that_has_not_finished_is_not_a_sweep_that_ran(self):
+        """A dispatch queued 20 minutes with no `arm` conclusion, or a
+        schedule run still queued, over a full sweep seven hours old: the
+        watch looks past the run that has not finished, so the key is raised
+        on the seven hours and never resolved on the 20 minutes."""
+        for case, event in (("dispatch", "repository_dispatch"),
+                            ("schedule", "schedule")):
+            with self.subTest(case=case):
+                repo = _sweep_repo()
+                queued = run_record(hours_ago=20 / 60, event=event,
+                                    status="queued", conclusion=None)
+                queued["jobs"] = []
+                repo.runs["reconcile.yml"] = [
+                    queued, run_record(hours_ago=7.0, event="schedule")]
+                readings, _ = _collect({DELTASOLV: repo})
+                self.assertEqual(_states(readings),
+                                 {_sweep_subject(DELTASOLV): nightly_watch.SILENT})
+                [reading] = readings
+                self.assertNotIn("20 minutes", reading.detail)
+                self.assertIn("7 hours", reading.detail)
+                raised, resolved = _plan_for(readings, owner="DeltaSolv")
+                self.assertIn(_key("deltasolv"), raised)
+                self.assertNotIn(_key("deltasolv"), resolved)
+
     def test_only_scoped_passes_past_the_age_is_silent(self):
         """No full sweep on the page at all, and its oldest run is older than
         the age: the last full sweep is older still."""

@@ -81,6 +81,21 @@ jobs:
     secrets: inherit
 """
 
+#: The same sweep with no `repository_dispatch` trigger. GitHub accepts a
+#: dispatch to the repo all the same (204), and nothing runs.
+NO_DISPATCH_STUB = SWEEP_STUB.replace(
+    "  repository_dispatch:\n    types: [reconcile]\n", "")
+
+#: The same sweep listening for another `event_type` only.
+OTHER_TYPE_STUB = SWEEP_STUB.replace("types: [reconcile]", "types: [bureau-sweep]")
+
+#: A `repository_dispatch` trigger with no `types` filter takes every type.
+ANY_TYPE_STUB = SWEEP_STUB.replace(
+    "  repository_dispatch:\n    types: [reconcile]\n", "  repository_dispatch:\n")
+
+#: `types` written as one string rather than a list.
+ONE_TYPE_STUB = SWEEP_STUB.replace("types: [reconcile]", "types: reconcile")
+
 #: A scheduled workflow that is not the sweep.
 NOT_A_SWEEP = """
 name: Tidy
@@ -143,8 +158,10 @@ class Repo:
 
     def __init__(self, runs=(), job_listings=None, *, state="active",
                  archived=False, default_branch="main", workflows=None,
-                 refuse=None, throttle=None):
+                 refuse=None, throttle=None, runs_by_file=None):
         self.runs = list(runs)
+        # workflow file name -> its own runs, where two sweeps differ.
+        self.runs_by_file = dict(runs_by_file or {})
         # run id -> the jobs listing for it; a dispatch not named here lists
         # `arm` as skipped, the way a single-card pass does.
         self.jobs = dict(job_listings or {})
@@ -196,8 +213,9 @@ class FakeGitHub:
         runs = re.match(r"^/actions/workflows/(?P<file>[^/]+)/runs\?per_page=\d+$",
                         rest)
         if runs:
-            return {"total_count": len(repo.runs),
-                    "workflow_runs": copy.deepcopy(repo.runs)}
+            listed = repo.runs_by_file.get(runs.group("file"), repo.runs)
+            return {"total_count": len(listed),
+                    "workflow_runs": copy.deepcopy(listed)}
         listed = re.match(r"^/actions/runs/(?P<id>\d+)/jobs\?per_page=100$", rest)
         if listed:
             return copy.deepcopy(repo.jobs.get(int(listed.group("id")), SCOPED))
@@ -318,6 +336,49 @@ class FullSweepTest(unittest.TestCase):
                                       {flying["id"]: listing}))
                 self.assertEqual(found.run["id"], flying["id"])
                 self.assertTrue(found.pending)
+
+    def test_read_for_a_concluded_sweep_a_run_in_flight_is_passed_over(self):
+        """Nightly Watch's question is whether a full sweep RAN, so it reads
+        with `concluded=True`: a run that has not finished — a dispatch with
+        no `arm` conclusion, or a `schedule`/`workflow_dispatch` run still
+        queued or in progress — is not one, and the reading goes on to the
+        newest full sweep that finished."""
+        no_jobs = {"total_count": 0, "jobs": []}
+        cases = {
+            "dispatch queued, no jobs yet": ("repository_dispatch", "queued", no_jobs),
+            "dispatch in progress, arm queued": (
+                "repository_dispatch", "in_progress", jobs(None, arm_status="queued")),
+            "schedule queued": ("schedule", "queued", None),
+            "workflow_dispatch in progress": ("workflow_dispatch", "in_progress", None),
+        }
+        for case, (event, status, listing) in cases.items():
+            with self.subTest(case=case):
+                flying = run(event, 20, status=status)
+                done = run("schedule", 420)
+                listings = {flying["id"]: listing} if listing else {}
+                api = FakeGitHub({DELTASOLV: Repo([flying, done], listings)})
+                found = sweep_clock.last_full_sweep(
+                    api, DELTASOLV, "main", "reconcile.yml", concluded=True)
+                self.assertEqual(found.run["id"], done["id"])
+                self.assertFalse(found.pending)
+
+    def test_read_for_a_concluded_sweep_a_dispatch_whose_arm_ran_still_counts(self):
+        armed = run("repository_dispatch", 20, status="in_progress")
+        api = FakeGitHub({DELTASOLV: Repo([armed, run("schedule", 420)],
+                                          {armed["id"]: ARMED})})
+        found = sweep_clock.last_full_sweep(api, DELTASOLV, "main",
+                                            "reconcile.yml", concluded=True)
+        self.assertEqual(found.run["id"], armed["id"])
+
+    def test_an_arm_job_listed_without_the_callers_prefix_is_read(self):
+        for conclusion, full in (("success", True), ("skipped", False)):
+            with self.subTest(conclusion=conclusion):
+                bare = {"total_count": 1, "jobs": [
+                    {"name": "arm", "status": "completed", "conclusion": conclusion}]}
+                dispatched = run("repository_dispatch", 5)
+                found, _ = _read(Repo([dispatched, run("schedule", 90)],
+                                      {dispatched["id"]: bare}))
+                self.assertEqual(found.run["id"] == dispatched["id"], full)
 
     def test_a_dispatch_in_flight_whose_arm_is_skipped_is_scoped(self):
         flying = run("repository_dispatch", 2, status="in_progress")
@@ -534,6 +595,17 @@ class TickSkipTest(unittest.TestCase):
                            {flying["id"]: {"total_count": 0, "jobs": []}}),
                       sweep_clock.RECENT, "skipped as recent")
 
+    def test_a_dispatch_queued_past_the_age_is_never_swept_on_top_of(self):
+        """The guard's own case: a dispatch that may be full has sat queued
+        for three hours over a seven-hour-old schedule run. Its age is past
+        the clock's, and still nothing is started on top of it — a run that
+        never starts is the watch's to raise."""
+        flying = run("repository_dispatch", 180, status="queued")
+        line = self._skipped(Repo([flying, run("schedule", 420)],
+                                  {flying["id"]: {"total_count": 0, "jobs": []}}),
+                             sweep_clock.RECENT, "skipped as recent", "still queued")
+        self.assertGreater(line.full_age, 25)
+
     def test_a_sweep_that_is_not_active(self):
         line = self._skipped(Repo([run("schedule", 400)], state="disabled_manually"),
                              sweep_clock.NOT_ACTIVE, "skipped as not active",
@@ -593,6 +665,71 @@ class TickSkipTest(unittest.TestCase):
         self.assertEqual(api.posts, [])
         self.assertFalse([p for p in api.paths if BOOKS in p])
         self.assertEqual(_line(result, "books").outcome, sweep_clock.NOT_READ)
+
+
+class ListeningTest(unittest.TestCase):
+    """The clock sends a dispatch only to a sweep that listens for it.
+
+    GitHub answers `POST repos/{repo}/dispatches` with 204 whether or not any
+    workflow takes that `event_type`, so an accepted dispatch is not a sweep
+    started. Whether the repo's own sweep listens is read from its own file,
+    on the default branch, every tick."""
+
+    def test_the_predicate(self):
+        for text, listens in ((SWEEP_STUB, True), (ANY_TYPE_STUB, True),
+                              (ONE_TYPE_STUB, True), (NO_DISPATCH_STUB, False),
+                              (OTHER_TYPE_STUB, False)):
+            with self.subTest(text=text):
+                self.assertIs(sweep_clock.listens(text), listens)
+
+    def test_a_sweep_that_does_not_listen_is_sent_nothing_and_the_line_says_why(self):
+        for case, text in (("no repository_dispatch", NO_DISPATCH_STUB),
+                           ("another type", OTHER_TYPE_STUB)):
+            with self.subTest(case=case):
+                repo = Repo([run("schedule", 400)], workflows={
+                    STUB_PATH: ("Reconcile", text, "active")})
+                result, api = _tick({DELTASOLV: repo})
+                self.assertEqual(api.posts, [])
+                self.assertEqual(result.started, 0)
+                line = _line(result, "deltasolv")
+                self.assertEqual(line.outcome, sweep_clock.NOT_LISTENING)
+                text = line.text()
+                self.assertIn("no dispatch", text)
+                self.assertIn("does not listen", text)
+                self.assertIn("`repository_dispatch`", text)
+                self.assertIn("`reconcile`", text)
+                self.assertIn(STUB_PATH, text)
+                self.assertIn("0 sweep(s) started", result.summary("DeltaSolv"))
+
+    def test_a_sweep_that_listens_for_every_type_or_one_type_is_sent_one(self):
+        for case, text in (("any type", ANY_TYPE_STUB), ("one type", ONE_TYPE_STUB)):
+            with self.subTest(case=case):
+                repo = Repo([run("schedule", 400)], workflows={
+                    STUB_PATH: ("Reconcile", text, "active")})
+                result, api = _tick({DELTASOLV: repo})
+                self.assertEqual(len(api.posts), 1)
+                self.assertEqual(_line(result, "deltasolv").outcome,
+                                 sweep_clock.STARTED)
+
+
+class TwoSweepsTest(unittest.TestCase):
+    """Two active sweeps in one repo: a stale one is started whichever is
+    listed first, and one dispatch reaches both."""
+
+    def test_a_stale_sweep_beside_a_recent_one_is_started_in_either_order(self):
+        for stale_first in (True, False):
+            with self.subTest(stale_first=stale_first):
+                first, second = ".github/workflows/a.yml", ".github/workflows/b.yml"
+                stale, recent = (first, second) if stale_first else (second, first)
+                repo = Repo(workflows={
+                    first: ("A", SWEEP_STUB, "active"),
+                    second: ("B", SWEEP_STUB, "active")},
+                    runs_by_file={stale.rsplit("/", 1)[-1]: [run("schedule", 400)],
+                                  recent.rsplit("/", 1)[-1]: [run("schedule", 10)]})
+                result, api = _tick({DELTASOLV: repo})
+                self.assertEqual(len(api.posts), 1)
+                self.assertEqual(_line(result, "deltasolv").outcome,
+                                 sweep_clock.STARTED)
 
 
 class RefusedDispatchTest(unittest.TestCase):
