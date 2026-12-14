@@ -54,8 +54,9 @@ PARTS_JOB = "unit"
 PART_CEILING_SECONDS = 20 * 60
 
 #: Longest whole-suite `scripts unit tests` run in the window DRE-5839
-#: measured — the forty most recent `main` runs, run 37155389278 — the same
-#: figure `test_unit_suite_time_budget.py` carries.
+#: measured — the forty most recent `main` runs, run 37155389278 — the
+#: figure `test_unit_suite_time_budget.py` carried until DRE-10743 judged the
+#: parts from the durations record instead.
 OBSERVED_WHOLE_SUITE_SECONDS = 2361
 
 #: What a part pays before its first test: a full-history checkout (DRE-5179
