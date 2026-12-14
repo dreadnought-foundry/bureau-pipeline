@@ -7,28 +7,32 @@ departures", never hidden.
 
 ## The rules
 
-1. **One sign-in page, Keel's.** Every product signs people in through the
-   one Keel sign-in page. It never sends them to AWS's hosted sign-in pages,
-   and it draws none of these screens itself: everything before a person is
-   signed in, and every screen about their password or second step, is
-   Keel's. A product hands Keel a short list of settings. The specification
-   is foundry's `docs/specs/keel-sign-in.md` (DRE-10553). Until Keel's page
-   is built, an app's own page is a known departure, named below.
+1. **One sign-in page, Keel's.** Every product signs people in through the one
+   Keel sign-in page. It never sends them to AWS's hosted sign-in pages, and
+   it draws none of these screens itself: everything before a person is signed
+   in, and every screen about their password or second step, is Keel's. It is
+   one package that each product serves at its own web address, and a product
+   hands Keel a short list of settings. The specification is foundry's
+   `docs/specs/keel-sign-in.md` (DRE-10553). Until Keel's page and its reset
+   screens are built, an app's own page and the user pool's reset pages are
+   known departures, named below.
 
 2. **Password first.** The first screen asks for the email and the password.
    "Email me a code instead" (an emailed one-time code) and "Continue with
    Google" (only where the company's Google client is set up) are the other
    ways in. A passkey signs in on that same page, tied to the product's own
-   web address, never to the user pool's. "Forgot password?" opens the user
-   pool's own forgot-password page directly, never a hosted sign-in page
-   first. AWS ends every reset on that page on the pool's own sign-in page:
+   web address, never to the user pool's. "Forgot password?" leads to Keel's
+   own reset screens, which the specification draws. Until Keel's reset
+   screens are built, "Forgot password?" opens the user pool's own
+   forgot-password page directly, never a hosted sign-in page first. AWS ends
+   every reset on that page on the pool's own sign-in page:
    "After your user submits a valid reset code and new password,
    /confirmforgotPassword redirects them to /login to sign in with their new
    password"
    ([managed login endpoints](https://docs.aws.amazon.com/cognito/latest/developerguide/managed-login-endpoints.html)).
    So after a reset the person signs in once there, with the new password,
-   and comes back to the app. That one screen is a known departure from
-   rule 1, named below.
+   and comes back to the app. Both screens are known departures from rule 1,
+   named below.
 
 3. **Nobody is emailed unless they ask.** A password sign-in sends no email.
    Only "Email me a code instead" and "Forgot password?" send one, and both
@@ -151,12 +155,15 @@ Each is named here so nobody mistakes it for the rule.
 - **Rule 2, every app.** Passkey sign-in on the page is not built. Today a
   passkey signs in only on the user pool's own pages, because it is tied to
   the pool's address. DRE-10566 builds it on Keel's page and ties each
-  passkey to the product's own address, and AWS says people must then
-  register their passkey again.
-- **Rule 1, every app.** After "Forgot password?", every app shows the user
-  pool's own sign-in page once, because AWS ends the reset there (rule 2). The
-  specification draws Keel's own reset screens. They are not built, and
-  DRE-10566's plan decides whether that epic builds them.
+  passkey to the product's own address. A passkey is tied to one address,
+  so people then register their passkey again.
+- **Rule 1, every app.** Keel's reset screens are not built. So "Forgot
+  password?" opens the user pool's own forgot-password page, and after the
+  reset every app shows the user pool's own sign-in page once, because AWS
+  ends the reset there (rule 2). Both are replaced by Keel's reset screens,
+  which the specification draws. No card builds them yet: DRE-10566 lists
+  them for its plan to take or leave. Until they are built, a sign-in card links out as rule 2
+  says and is not sent back for it.
 - **Rule 5, Portico.** Portico's emailed-code button calls the user pool from
   the browser, so a caller sees the pool's own answer, which for an unknown
   email may be another challenge type. No page can hide that, so rule 5's
