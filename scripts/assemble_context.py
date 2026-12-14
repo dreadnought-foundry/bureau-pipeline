@@ -56,8 +56,8 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # The planner, verifier, medic and plan critics never touch a pull request
     # body, so they do not carry it.
     #
-    # sign-in.md (DRE-10359) records the CEO's decision of 2026-12-12 that
-    # every app signs people in the same way. It goes to the nine roles that
+    # sign-in.md (DRE-10359) records the CEO's decisions of 2026-12-12 and
+    # 2026-12-13 that every app signs people in the same way. It goes to the nine roles that
     # plan, build, fix, judge or verify sign-in: the planner writes a sign-in plan,
     # plan-critic-pre and plan-critic-post judge it before the CEO reads it,
     # engineer, frontend and devops build it, the critic judges its pull
