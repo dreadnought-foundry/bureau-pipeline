@@ -26,8 +26,13 @@ on the default branch is a FULL sweep when it is:
     bureau-pipeline's own Reconcile, 2026-12-14: dispatch run 49388727137
     lists `call / arm` as `skipped`, schedule run 49400968182 as `success`;
   * a `repository_dispatch` run still queued or in progress with no `arm`
-    conclusion yet. It counts as full so that the clock never starts a sweep
-    on top of one that may already be full.
+    conclusion yet. It counts as full for the clock, so that the clock never
+    starts a sweep on top of one that may already be full, however long it
+    has waited. Nightly Watch asks a different question — whether a full
+    sweep RAN — so it reads with `concluded=True`: a run that has not
+    finished, of any event, is passed over and the reading goes on to the
+    newest full sweep that did. A dispatch stuck in the queue therefore
+    silences the clock and is raised by the watch.
 
 How it is read: one page of the workflow's runs, newest first, with no
 `event=` filter. A run's jobs are read only for a `repository_dispatch` run
@@ -53,8 +58,12 @@ repo whose own schedule is healthy is never past the age, so it is never swept
 a second time.
 
 Nothing is started for an archived repo, a repo with no sweep, a sweep whose
-workflow state is not `active`, or a reading that did not come back — UNKNOWN,
-THROTTLED, or UNSURE. Each tick writes one line per repo to the step summary:
+workflow state is not `active`, a sweep whose own file takes no
+`repository_dispatch` of type `reconcile`, or a reading that did not come
+back — UNKNOWN, THROTTLED, or UNSURE. The listening check is read from each
+repo's own sweep file every tick because GitHub answers a dispatch nothing
+listens for with 204, exactly as it answers one that starts a run: an
+accepted dispatch is not a sweep started. Each tick writes one line per repo to the step summary:
 the slug, the age of its last full sweep, the age of its newest `schedule`
 run, and what happened, and then the number of GitHub reads the tick made. A
 dispatch GitHub refuses fails the leg, naming the repo and GitHub's answer,
@@ -81,6 +90,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -126,6 +137,9 @@ NOT_ACTIVE = "not_active"
 NOT_READ = "not_read"
 ARCHIVED = "archived"
 NO_SWEEP = "no_sweep"
+#: Every active sweep's file takes no `repository_dispatch` of `EVENT_TYPE`.
+#: GitHub accepts the dispatch all the same and nothing runs, so none is sent.
+NOT_LISTENING = "not_listening"
 REFUSED = "refused"
 
 
@@ -185,10 +199,18 @@ class Judged:
 
 def last_full_sweep(api: Callable[[str], object], repo: str, branch: str,
                     workflow_file: str, *,
-                    cap: int = JOBS_READS_PER_REPO) -> FullSweep:
+                    cap: int = JOBS_READS_PER_REPO,
+                    concluded: bool = False) -> FullSweep:
     """The last full sweep of `workflow_file` on `branch` — see THE ONE
     READING above. Raises `Unreadable` (throttled or not) when GitHub does
-    not answer a read, or answers one with no list in it."""
+    not answer a read, or answers one with no list in it.
+
+    `concluded=True` is Nightly Watch's reading: whether a full sweep RAN. A
+    run that has not finished — a `schedule` or `workflow_dispatch` run still
+    queued or in progress, or a dispatch with no `arm` conclusion yet — is
+    passed over like a single-card pass, so `pending` is never set. The
+    clock reads with the default, so that it never starts a sweep on top of
+    one that may already be full."""
     runs = api(f"repos/{repo}/actions/workflows/{workflow_file}/runs"
                f"?per_page={RUNS_PAGE}")
     listed = runs.get("workflow_runs") if isinstance(runs, dict) else None
@@ -203,7 +225,10 @@ def last_full_sweep(api: Callable[[str], object], repo: str, branch: str,
         event = record.get("event")
         if event in FULL_EVENTS:
             in_flight = record.get("status") != "completed"
-            return FullSweep(record, in_flight, None, schedule, reads, False)
+            if not (concluded and in_flight):
+                return FullSweep(record, in_flight, None, schedule, reads, False)
+            oldest = record
+            continue
         if event != DISPATCH_EVENT:
             oldest = record
             continue
@@ -211,7 +236,7 @@ def last_full_sweep(api: Callable[[str], object], repo: str, branch: str,
             return FullSweep(None, False, oldest, schedule, reads, True)
         reads += 1
         full, pending = _dispatch_is_full(api, repo, record)
-        if full:
+        if full and not (concluded and pending):
             return FullSweep(record, pending, None, schedule, reads, False)
         oldest = record
     return FullSweep(None, False, oldest, schedule, reads, False)
@@ -287,7 +312,7 @@ class Line:
     def _schedule(self) -> str:
         if self.schedule_age is None:
             return ("not read" if self.outcome in (NOT_READ, NOT_ACTIVE, ARCHIVED,
-                                                   NO_SWEEP)
+                                                   NO_SWEEP, NOT_LISTENING)
                     else "none — no schedule run on the page")
         return f"{_age(self.schedule_age)} ago"
 
@@ -299,6 +324,8 @@ class Line:
             NOT_READ: "not read",
             ARCHIVED: "no dispatch: the repository is archived",
             NO_SWEEP: "no dispatch: no sweep workflow on the default branch",
+            NOT_LISTENING: (f"no dispatch: its sweep does not listen for "
+                            f"`{DISPATCH_EVENT}` type `{EVENT_TYPE}`"),
             REFUSED: f"dispatch REFUSED for {self.repo}",
         }[self.outcome]
         return f"{words}: {self.why}" if self.why else words
@@ -399,11 +426,20 @@ def _read_repo(api, slug: str, repo: str, now: str | None,
     active = [s for s in sweeps if s[2] == "active"]
     if not active:
         states = ", ".join(f"`{path}` is `{state or 'unnamed'}`"
-                           for path, _, state in sweeps)
+                           for path, _, state, _ in sweeps)
         return Line(slug, repo, NOT_ACTIVE, why=states)
-    # Every active sweep is read; one dispatch reaches all of them.
+    # GitHub accepts a dispatch no workflow takes, so an accepted one is not
+    # a sweep started: only a sweep whose own file listens is sent one.
+    listening = [s for s in active if s[3]]
+    if not listening:
+        paths = ", ".join(f"`{path}`" for path, _, _, _ in active)
+        return Line(slug, repo, NOT_LISTENING, why=(
+            f"{paths} on the default branch takes no `{DISPATCH_EVENT}` of "
+            f"type `{EVENT_TYPE}`, so a dispatch would be accepted and start "
+            f"nothing"))
+    # Every listening sweep is read; one dispatch reaches all of them.
     decided = None
-    for path, _, _ in active:
+    for path, _, _, _ in listening:
         found = last_full_sweep(api, repo, branch, path.rsplit("/", 1)[-1])
         judged = judge(found, limit, now)
         line = _line_for(slug, repo, found, judged, limit, now)
@@ -414,9 +450,34 @@ def _read_repo(api, slug: str, repo: str, now: str | None,
     return decided
 
 
+def listens(text: str) -> bool:
+    """Does this workflow file take a `repository_dispatch` of `EVENT_TYPE`?
+
+    A `repository_dispatch` trigger with no `types` filter takes every type.
+    Text that does not parse listens for nothing: the clock sends no dispatch
+    it cannot show will start a run."""
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    on = nightly_watch.on_block(doc)
+    if DISPATCH_EVENT not in on:
+        return False
+    trigger = on[DISPATCH_EVENT]
+    if not isinstance(trigger, dict) or trigger.get("types") is None:
+        return True
+    types = trigger["types"]
+    if isinstance(types, str):
+        types = [types]
+    return isinstance(types, list) and EVENT_TYPE in types
+
+
 def _sweeps(api, repo: str, branch: str) -> tuple:
-    """`([(path, name, state)], why-unread)` — every workflow whose file on
-    the default branch is a sweep, found from the file, never by name."""
+    """`([(path, name, state, listens)], why-unread)` — every workflow whose
+    file on the default branch is a sweep, found from the file, never by
+    name, and whether that file takes the clock's dispatch."""
     listing = api(f"repos/{repo}/actions/workflows?per_page=100") or {}
     workflows = listing.get("workflows") or []
     total = listing.get("total_count")
@@ -444,7 +505,7 @@ def _sweeps(api, repo: str, branch: str) -> tuple:
             unread = unread or f"`{path}` did not come back as readable YAML"
         elif verdict:
             found.append((path, str(workflow.get("name") or path),
-                          str(workflow.get("state") or "")))
+                          str(workflow.get("state") or ""), listens(text)))
     return found, unread
 
 

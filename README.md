@@ -1683,8 +1683,10 @@ card the watcher filed before — its title, lane `Planning`, label
   branch is read from one page of its runs by `scripts/sweep_clock.py`'s
   `last_full_sweep`, the one definition the Sweep Clock below reads too. A
   full sweep is a `schedule` or `workflow_dispatch` run, or a
-  `repository_dispatch` run whose `arm` job is listed and not `skipped`, or
-  still in flight with no `arm` conclusion. A single-card pass the relay
+  `repository_dispatch` run whose `arm` job is listed and not `skipped`. A
+  run that has not finished does not count here — a dispatch still queued
+  has not run, so the watch looks past it to the newest full sweep that
+  finished, and one stuck in the queue is raised. A single-card pass the relay
   dispatches lists `arm` as `skipped` and is not a sweep that ran — on
   2026-12-14 DeltaSolv's single-card passes kept its newest run under an hour
   old all day while GitHub started its schedule twice, and this alert never
@@ -1714,11 +1716,15 @@ card the watcher filed before — its title, lane `Planning`, label
   and is never past 25, so a healthy repo is not swept twice; a stopped one
   gets a full sweep at least every 30 minutes, each costing exactly what one
   scheduled sweep costs. Nothing is started for an archived repo, a repo with
-  no sweep, a sweep whose workflow is not `active`, a sweep still in flight,
-  or a reading that did not come back. Each tick writes one line per repo to
-  the step summary — the slug, the age of its last full sweep, the age of its
-  newest `schedule` run, and started, skipped as recent, skipped as not
-  active, or not read — and the number of GitHub reads it made. A dispatch
+  no sweep, a sweep whose workflow is not `active`, a sweep still in flight
+  (however long it has waited — one that never starts is the watch's to
+  raise), a sweep whose own file takes no `repository_dispatch` of type
+  `reconcile` (GitHub accepts a dispatch nothing listens for with the same
+  204, so it would start nothing and read as started), or a reading that did
+  not come back. Each tick writes one line per repo to the step summary —
+  the slug, the age of its last full sweep, the age of its newest `schedule`
+  run, and started, skipped as recent, skipped as not active, no dispatch
+  because its sweep does not listen, or not read — and the number of GitHub reads it made. A dispatch
   GitHub refuses fails the leg, naming the repo and GitHub's answer, after
   the owner's other repos are read. Every repo's own stub, its `*/15`
   schedule included, is unchanged: the clock runs beside it.

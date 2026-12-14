@@ -125,8 +125,12 @@ each repo's sweep too, from the same file text and with no extra file read:
     too: one page of the workflow's runs with no `event=` filter, on the
     default branch, newest first, and the newest FULL sweep in it — a
     `schedule` or `workflow_dispatch` run, of any conclusion, or a
-    `repository_dispatch` run whose `arm` job is listed and not `skipped`, or
-    is still in flight with no `arm` conclusion. A single-card pass the relay
+    `repository_dispatch` run whose `arm` job is listed and not `skipped`. A
+    run that has not finished is not one here — still queued, it has not run
+    — so the watch reads with `concluded=True` and looks past it, and a
+    dispatch stuck in the queue is raised, not taken for a sweep that ran;
+    only the clock counts it, so as not to sweep on top of it. A single-card
+    pass the relay
     dispatches lists `arm` as `skipped` and is not a sweep that ran: on
     2026-12-14 DeltaSolv's single-card passes kept its newest run under an
     hour old all day while GitHub started its schedule twice, and this alert
@@ -805,8 +809,10 @@ def _read_sweep(api, repo: str, branch: str, workflow: dict, path: str,
     The newest FULL sweep on the default branch (DRE-10741), read by
     `sweep_clock.last_full_sweep` — the one definition, which the sweep clock
     reads too: a `schedule` or `workflow_dispatch` run, or a
-    `repository_dispatch` run whose `arm` job ran or has not concluded yet. A
-    single-card pass, `arm` skipped, is not a sweep that ran. With no run on
+    `repository_dispatch` run whose `arm` job ran. A single-card pass, `arm`
+    skipped, is not a sweep that ran, and neither is a run that has not
+    finished — read with `concluded=True`, so a dispatch still queued never
+    resolves the alert, however young. With no run on
     the default branch at all, the file's last change stands in, as a
     nightly's first night does.
     """
@@ -819,7 +825,8 @@ def _read_sweep(api, repo: str, branch: str, workflow: dict, path: str,
     filename = path.rsplit("/", 1)[-1]
     state_note = str(workflow.get("state") or "")
     try:
-        found = sweep_clock.last_full_sweep(api, repo, branch, filename)
+        found = sweep_clock.last_full_sweep(api, repo, branch, filename,
+                                            concluded=True)
     except Unreadable as refusal:
         return _refused(subject, refusal, _unanswered_sweep(subject, refusal))
     judged = sweep_clock.judge(found, limit, now)
@@ -901,7 +908,8 @@ def _sweep_sentence(subject: str, state: str, age_hours: float,
                 f"that change.{disabled}")
     if bound:
         return (f"{subject}: no full sweep among the runs read on the default "
-                f"branch — each was a single-card pass — and the oldest of "
+                f"branch — each was a single-card pass or had not finished — "
+                f"and the oldest of "
                 f"them ({event}) is {when} old, so the newest full sweep is "
                 f"older than that: past the {threshold} a sweep may go "
                 f"without a full run, so it has stopped running.{disabled}")
