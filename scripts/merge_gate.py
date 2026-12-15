@@ -285,6 +285,17 @@ S. STACK (DRE-4103) — the OTHER open pull requests this branch carries.
    UNKNOWN holds: a listing that failed is never "no open pull requests",
    and a blipped or truncated commit record is never "carries none of
    them" (with nothing else open, the commit record is not needed at all).
+
+   Past 250 commits (DRE-10751) the compare's list is always truncated, so
+   on 2026-12-14 DeltaSolv #304 (305 commits, approved, green) held on
+   UNKNOWN with nothing that would ever clear it. There the gatherer asks
+   the same question another way — one ancestor read per other open pull
+   request — and this condition decides over those answers by the same
+   rule. A read that failed, an open pull request it never asked about, or
+   an answer for another head is UNKNOWN and holds. What the longer check
+   cost, and where it stopped, is said in a note — never in the reason,
+   which is the hold note's marker and must not change between wakes on
+   one head.
    The residual — a parent that moved on after the child branched — is in
    stacked_prs.py's docstring. Evaluated after 2 and 3 (the pull request's
    own REQUEST_CHANGES is the more direct answer) and before F and 4, whose
@@ -357,8 +368,10 @@ F. FIX RUN IN FLIGHT (DRE-4486) — the Agent Fix lane's own record for this
    `wait`, with no note posted. The note lands only for the case this
    condition exists for, where the draft flag is the ONE thing standing
    between the pull request and `main`. Condition 0 keeps its position
-   ahead of it: a conflicted draft still routes to the fix agent, because
-   the branch has to be reconciled with its base whatever the flag says.
+   ahead of it: the gate still dispatches the fix agent on a conflicted
+   draft, and the fix agent waits on a draft until it is marked ready
+   for review, ending with no work (DRE-10791, `resolve_fix_pr.sh` step
+   6b).
 
 W. WHAT'S NEW LINE (DRE-5511) — the pull request body's `What's new:` line
    (`standards/whats-new.md`), read by `whats_new.py`. The critic sends a
@@ -1467,8 +1480,91 @@ def stacked_reading(comments, qa_login: str, head_sha: str) -> Optional[str]:
     return f"the critic's latest verdict is {token or 'unreadable'}, not APPROVE"
 
 
+def _ancestry_cost(ancestry) -> str:
+    """The sentence that says what the longer check cost (DRE-10751)."""
+    return (
+        "this branch has more commits than GitHub's compare lists, so the "
+        "gate asked once per other open pull request whether this branch "
+        f"carries its head — {ancestry.reads} reads"
+    )
+
+
+def _unasked(stack, pr_number) -> list:
+    """The other open pull requests the longer check has no answer for."""
+    own = stacked_prs.own_number(pr_number)
+    return sorted(n for n, _ in stack.open_prs
+                  if n != own and n not in stack.ancestry.checked)
+
+
+def stack_note(stack, branch_commits, pr_number=None,
+               head_sha=None) -> Optional[str]:
+    """The run-log note for a decision taken after the longer check ran for
+    this head (DRE-10751) — what it cost, and what it found or where it
+    stopped; None when it did not run. The cost lives HERE and never in a
+    hold's reason: the reason is the hold note's marker, and the count of
+    other open pull requests changes from wake to wake on one head."""
+    if (stack is None or not stack.readable or branch_commits is not None
+            or stack.ancestry is None
+            or stack.ancestry.head_sha != head_sha):
+        return None
+    cost = _ancestry_cost(stack.ancestry)
+    if stack.ancestry.failed:
+        return f"{cost}, and a read failed ({stack.ancestry.failed}) (DRE-10751)"
+    unasked = _unasked(stack, pr_number)
+    if unasked:
+        named = ", ".join(f"#{n}" for n in unasked)
+        return f"{cost}, but never asked about {named} (DRE-10751)"
+    carried = sorted(n for n, c in stack.ancestry.checked.items() if c)
+    named = ", ".join(f"#{n}" for n in carried) or "none"
+    return f"{cost}; it carries {named} (DRE-10751)"
+
+
+def _carried(stack, branch_commits, pr_number, head_sha):
+    """`(carried, unknown)` — the open pull requests this branch carries,
+    from its commit list or, past the compare's cap, from the longer check's
+    answers (DRE-10751); or None and the UNKNOWN reason when neither can
+    say."""
+    if branch_commits is not None:
+        return stacked_prs.stacked_on(
+            stack.open_prs, pr_number, branch_commits), None
+    ancestry = stack.ancestry
+    if ancestry is None:
+        return None, (
+            "UNKNOWN: the record of this branch's commits is missing or "
+            "truncated, and other pull requests are open — the gate cannot "
+            "prove this branch carries none of their unapproved work, so it "
+            "holds (DRE-4103)"
+        )
+    # The two reasons below name no count and no failing read: both change
+    # from wake to wake on one head, and the reason is the hold note's
+    # marker. `stack_note` says them on the run log (DRE-10751).
+    if ancestry.failed:
+        return None, (
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and a read failed while the gate asked the other open "
+            "pull requests about it — the gate cannot prove this branch "
+            "carries none of their unapproved work, so it holds (DRE-4103)"
+        )
+    if ancestry.head_sha != head_sha:
+        return None, (
+            f"UNKNOWN: the longer check was asked about {ancestry.head_sha[:8]}, "
+            f"not this head ({(head_sha or '?')[:8]}) — the gate cannot prove "
+            "this branch carries none of their unapproved work, so it holds "
+            "(DRE-4103)"
+        )
+    if _unasked(stack, pr_number):
+        return None, (
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and the gate never asked about some of the other open "
+            "pull requests — the gate cannot prove this branch carries none "
+            "of their unapproved work, so it holds (DRE-4103)"
+        )
+    return stacked_prs.carried_by_ancestry(
+        stack.open_prs, pr_number, ancestry.checked), None
+
+
 def evaluate_stack(stack, branch_commits, pr_number,
-                   qa_login: str) -> Optional[Decision]:
+                   qa_login: str, head_sha=None) -> Optional[Decision]:
     """Condition S (DRE-4103). None = no open pull request this branch
     carries stands unapproved, proceed. Otherwise `hold`, naming each one
     and what stands on it: merging would land that work in the base too,
@@ -1486,6 +1582,9 @@ def evaluate_stack(stack, branch_commits, pr_number,
     reading that cannot be taken says UNKNOWN and holds: an unreadable
     listing is never "no open pull requests", and an incomplete commit
     record is never "carries none of them".
+
+    Past the compare's 250-commit cap the stack record's `ancestry` answers
+    instead (DRE-10751), only for `head_sha` — the head being decided.
     """
     if stack is None:
         return None
@@ -1497,23 +1596,14 @@ def evaluate_stack(stack, branch_commits, pr_number,
             "carries another pull request's unapproved work into the base, "
             "so it holds rather than assume it carries none (DRE-4103)",
         )
-    try:
-        own = int(pr_number)
-    except (TypeError, ValueError):
-        own = None
+    own = stacked_prs.own_number(pr_number)
     if not any(number != own for number, _ in stack.open_prs):
         return None  # nothing else is open, so nothing can be stacked under it
-    if branch_commits is None:
-        return Decision(
-            "hold",
-            "UNKNOWN: the record of this branch's commits is missing or "
-            "truncated, and other pull requests are open — the gate cannot "
-            "prove this branch carries none of their unapproved work, so it "
-            "holds (DRE-4103)",
-        )
+    carried, unknown = _carried(stack, branch_commits, pr_number, head_sha)
+    if unknown:
+        return Decision("hold", unknown)
     blockers = []
-    for number, head in stacked_prs.stacked_on(
-            stack.open_prs, pr_number, branch_commits):
+    for number, head in carried:
         if number not in stack.comments:
             reading = "UNKNOWN: its comment thread was never read"
         else:
@@ -2109,6 +2199,8 @@ def _decide(
     # Verdicts honoured across a head change, collected as they are read so
     # the carry can be reported wherever the decision lands.
     carried = []
+    # Notes a later condition owes every decision after it (DRE-10751).
+    late_notes = []
 
     critic = latest_verdict_record(comments, qa_login, CRITIC_MARKER)
     critic_line = first_line(None if critic is None else critic.get("body"))
@@ -2144,6 +2236,7 @@ def _decide(
         if carried:
             decision.carried = carried
             decision.content_id = head_content_id
+        decision.notes.extend(late_notes)
         return _noted(decision)
 
     # Condition B (DRE-8503): the verdicts say merge, but a merge into a
@@ -2165,7 +2258,13 @@ def _decide(
 
     # Condition S (DRE-4103): this pull request's own verdicts say merge, but
     # a merge also lands every open pull request its branch carries.
-    blocked = evaluate_stack(stack, branch_commits, pr_number, qa_login)
+    blocked = evaluate_stack(stack, branch_commits, pr_number, qa_login,
+                             head_sha)
+    # DRE-10751: past the compare's cap, what the longer check cost is said
+    # on whatever is decided from here on.
+    late_note = stack_note(stack, branch_commits, pr_number, head_sha)
+    if late_note:
+        late_notes.append(late_note)
     if blocked:
         return _decided(blocked)
 

@@ -142,6 +142,42 @@ BUDGETS = {
     "conflict": ("🔀 Conflict resolution", 5),
 }
 
+# The conflict round's not-started notes (DRE-10760, DRE-10791) share one
+# first-line prefix; the draft note is the one that goes on with these words.
+CONFLICT_NOT_STARTED = "⏸️ Conflict round not started:"
+DRAFT_CONFLICT_NOTE = CONFLICT_NOT_STARTED + " this pull request is a draft"
+
+
+def is_draft_conflict_note(body: Optional[str]) -> bool:
+    """True when a comment's first line is DRE-10791's draft waiting note."""
+    return fix_context.first_line(body).startswith(DRAFT_CONFLICT_NOTE)
+
+
+def draft_conflict_note_standing(comments, is_bot) -> bool:
+    """True when a conflicted draft's waiting note is already said (DRE-10791).
+
+    The ONE reader of it, asked by `resolve_fix_pr.sh` step 6b before it posts
+    the note and by reconcile's conflict sweep before it dispatches a draft at
+    all, so the sweep stops exactly where the run would have posted nothing.
+    `is_bot(comment)` says who may have written it — each caller reads its own
+    comment shape (REST `user.type`, the sweep's GraphQL worker pool) — and a
+    person's comment never counts either way.
+
+    Read newest first over the bot's comments whose FIRST line opens a
+    not-started note or a `🔀 Conflict resolution` round marker: the note is
+    standing when the newest of those is a draft note. A round that ran since,
+    or a stacked or unknown note (DRE-10760) since, re-arms it once. First
+    line only, so a verdict that quotes the marker in its body re-arms
+    nothing."""
+    marker = BUDGETS["conflict"][0]
+    for c in reversed(list(comments or [])):
+        if not is_bot(c):
+            continue
+        first = fix_context.first_line(c.get("body"))
+        if first.startswith(CONFLICT_NOT_STARTED) or first.startswith(marker):
+            return first.startswith(DRAFT_CONFLICT_NOTE)
+    return False
+
 
 class Outcome:
     """What this dispatch may do, and what it owes the PR and the run log."""

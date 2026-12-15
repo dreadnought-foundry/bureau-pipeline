@@ -72,9 +72,14 @@ set -e
 #      critic's standing verdict is REQUEST_CHANGES with no fix pushed
 #      since it landed; anything else is fix mode. Only verdicts the
 #      qa-bot authored and push markers the worker bot authored count.
-#  6b. Refuses fix mode on a DRAFT with go=false and no_work=true, posting
-#      nothing: a draft is a person's work in progress. Conflict mode on a
-#      draft still runs.
+#  6b. Refuses a DRAFT, in either mode, with go=false and no_work=true,
+#      before the budget is read: a draft is a person's work in progress.
+#      Fix mode posts nothing. Conflict mode spends no round, posts no hold
+#      and writes nothing to the card; it posts one `⏸️ Conflict round not
+#      started:` line saying the round waits for the pull request to be
+#      marked ready, never once per commit: it is said again only after a
+#      round ran or another not-started note was posted (DRE-10791). Marked
+#      ready, the next wake resolves it as before.
 #   7. Tells a hand dispatch from a machine one. A workflow_dispatch is by
 #      hand only when TRIGGERING_ACTOR is a plain login; `github-actions`
 #      and any `[bot]` actor is the pipeline restarting itself.
@@ -271,10 +276,10 @@ set -e
 #   #714, #713). The critic now skips a draft, and this refusal covers a
 #   verdict that was already standing, or that landed before the PR went
 #   back to draft. The refusal reads GitHub's own `isDraft` off the one
-#   PR read in step 1. Conflict mode is not refused: the merge gate still
-#   routes a conflicted draft here (DRE-3467), because the branch has to
-#   be reconciled with its base whatever the flag says, and the Report
-#   step never parks a draft's card.
+#   PR read in step 1, and the Report step never parks a draft's card.
+#   Conflict mode was left running on a draft here, because the branch
+#   had to be reconciled with its base whatever the flag said (DRE-3467);
+#   DRE-10791 reversed that exception, below.
 #
 # 2026-10-06 · DRE-5927. A proof record gets no fix run in any mode. On
 #   portico #911 (DRE-5591) the critic sent a record back for rows that were
@@ -380,6 +385,38 @@ set -e
 #   Not seen, and named on the card: a parent closed without merging (no
 #   longer listed open), a parent that moved on after the child branched,
 #   and a pull request targeting its parent whose round merges main anyway.
+#
+# 2026-12-15 · DRE-10791. A conflict round waits on a draft. This reverses
+#   the exception DRE-5801 kept above. On 2026-12-14 DeltaSolv PR #372 had
+#   been a draft since 5:13 PM PT and the Designer was merging main into it
+#   by hand (5:19 and 5:21 PM) when a conflict round pushed "merge: resolve
+#   conflicts with main (round 1)" at 5:22 PM; the Designer's next merge
+#   landed on top of it at 5:23 PM. Two writers on one branch; the same
+#   shape cost DeltaSolv PR #304 work that day. A draft is never merged (the
+#   merge gate's condition 4 holds every draft), so reconciling it buys
+#   nothing while a person is still on it. Step 6b now refuses conflict
+#   mode too, before the budget is read, so a draft whose five rounds are
+#   spent gets no 🛑 hold. Its one waiting line carries DRE-10760's prefix
+#   and is not keyed on the head: it stands until a Bot-typed `🔀 Conflict
+#   resolution` round marker, or another not-started note, is newer, read
+#   off the thread step 4 already read by `fix_budget.
+#   draft_conflict_note_standing`. That is not "once per stretch as a
+#   draft": a second stretch after a person resolved the conflict by hand
+#   (no round marker, no new note) gets no fresh line, by choice — the
+#   standing one still says the same thing. The round marker counts from
+#   any Bot-typed author on its FIRST line, not only this run's
+#   WORKER_LOGIN: the pool posts it from whichever slot ran the round, the
+#   reconcile sweep reads it the same way, and a verdict quoting the marker
+#   in its body never matches a first line.
+#   Two dispatchers reach a DIRTY draft here. The merge gate fires on pull
+#   request events, which a conflicted pull request rarely emits. The
+#   reconcile conflict sweep (`unstick_conflicts`) wakes every pass, about
+#   96 a day, and once held a slot under CONFLICT_FIX_CAP each time for a
+#   run that did nothing; it now asks the same reader and skips a DIRTY
+#   draft whose line stands, so a draft is dispatched once to post the
+#   line and then not again until it is re-armed. The step-8b stacked read
+#   reads past a draft note, so a draft stretch does not make the stacked
+#   note repeat at a head where it was already said.
 #
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
@@ -504,15 +541,42 @@ if [ "$MSTATE" = "DIRTY" ]; then
 fi
 echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
-# A draft gets no fix-mode run (DRE-5801), before the budgets can post a
-# hold; a conflict round still runs (DRE-3467).
+# A draft gets no run in either mode, before the budgets can post a hold
+# (step 6b): no fix-mode run (DRE-5801), and no conflict round either
+# (DRE-10791), because a person is still writing to the branch.
 IS_DRAFT=$(echo "$INFO" | python3 -c "import json,sys; print(str(json.load(sys.stdin).get('isDraft') is True).lower())")
-if [ "$IS_DRAFT" = "true" ] && [ "$MODE" = "fix" ]; then
-  echo "PR is a draft — the fix loop waits until it is marked ready for review"
-  echo "NO WORK DONE: PR #$PR is a draft, a person's work in progress — the fix loop starts nothing on it and moves no card; marking it ready for review starts the normal review (DRE-5801)." \
-    > "${RUNNER_TEMP:-/tmp}/fix-no-work.txt"
+if [ "$IS_DRAFT" = "true" ]; then
   echo "go=false" >> "$GITHUB_OUTPUT"
   echo "no_work=true" >> "$GITHUB_OUTPUT"
+  if [ "$MODE" = "fix" ]; then
+    echo "PR is a draft — the fix loop waits until it is marked ready for review"
+    echo "NO WORK DONE: PR #$PR is a draft, a person's work in progress — the fix loop starts nothing on it and moves no card; marking it ready for review starts the normal review (DRE-5801)." \
+      > "${RUNNER_TEMP:-/tmp}/fix-no-work.txt"
+    exit 0
+  fi
+  # Conflict mode: no round spent, no hold, no card write, and the waiting
+  # line said once — never once per commit, because a person pushing to a
+  # draft makes a commit every few minutes. It stands while the newest
+  # Bot-typed not-started note or `🔀 Conflict resolution` round marker is a
+  # draft note: a round that really ran, or a stacked or unknown note
+  # (DRE-10760) since, posts the line once more. The reconcile conflict
+  # sweep asks the same reader before it dispatches a draft at all.
+  DRAFT_BASE=${BASE_REF:-its base branch}
+  echo "NO WORK DONE: PR #$PR is a draft, a person's work in progress — its conflict round was not started and spends no round; the conflict with $DRAFT_BASE waits until it is marked ready for review (DRE-10791)." \
+    > "$TMPD/fix-no-work.txt"
+  STANDING=$(python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
+comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
+print(str(fix_budget.draft_conflict_note_standing(comments, lambda c: (c.get("user") or {}).get("type") == "Bot")).lower())' \
+    "$TMPD/thread.json")
+  if [ "$STANDING" = "true" ]; then
+    echo "PR is a draft — the conflict round waits until it is marked ready; the waiting line is already standing, so this run posts nothing (DRE-10791)" \
+      | tee -a "$TMPD/fix-no-work.txt"
+    exit 0
+  fi
+  DRAFT_NOTE="⏸️ Conflict round not started: this pull request is a draft, so the conflict with $DRAFT_BASE waits until it is marked ready for review."
+  gh pr comment "$PR" --repo ${REPO} \
+    --body "$DRAFT_NOTE$NO_CARD_TAIL"
+  echo "conflict round not started on #$PR: it is a draft (DRE-10791)"
   exit 0
 fi
 
@@ -593,11 +657,13 @@ if [ "$MODE" = "conflict" ] && [ "$ACTION" = "run" ]; then
     # Posted once per head and answer, the DRE-7506 way: the newest
     # Bot-typed note of this kind is standing when its commit line names
     # this head, it gave the same answer, and no person's Operator decision
-    # is newer.
-    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_context as fc
+    # is newer. A draft note (DRE-10791) shares the prefix but is not of this
+    # kind and is read past, so a draft stretch never displaces the stacked
+    # note's own record at this head.
+    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
-prefix = "⏸️ Conflict round not started:"
-notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
+prefix = fix_budget.CONFLICT_NOT_STARTED
+notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix) and not fix_budget.is_draft_conflict_note(c.get("body"))]
 body = comments[notes[-1]].get("body") or "" if notes else ""
 at = re.search(r"^Held at commit ([0-9a-f]{40})\.", body, re.M)
 first = fc.first_line(body)

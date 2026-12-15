@@ -26,6 +26,7 @@ full 40 hex the gate requires), and the compare record lists every commit
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -706,6 +708,426 @@ class TheShippedStepMergesAnApprovedStackTest(unittest.TestCase):
         self.assertEqual(len([c for c in calls if c[:2] == ["pr", "merge"]]),
                          1, proc.stdout)
         self.assertEqual(len(threads["2585"]), 1)
+
+
+
+# --------------------------------------------------------------------------- #
+# a branch longer than the compare lists (DRE-10751)                          #
+# --------------------------------------------------------------------------- #
+#
+# 2026-12-14 3:38 PM PT, DeltaSolv #304: a design batch bundling fourteen
+# older pull requests, approved at head 35f9eed6, green and clean, 305
+# commits. GitHub's compare lists at most 250, so the record read as
+# truncated and the gate held on UNKNOWN — a hold that never clears by
+# itself. Read by hand at 3:48 PM PT with one ancestor question per other
+# open pull request (`compare/<that head>...<#304 head>`, `behind_by` 0),
+# #304 carried four: #272 and #257 approved at their heads, #255 and #186
+# approved at earlier heads than the ones they have now.
+
+HEAD_304 = sha("35f9eed6")
+HEAD_272 = sha("272a")
+HEAD_257 = sha("257a")
+HEAD_255 = sha("255a")
+HEAD_186 = sha("186a")
+HEAD_290 = sha("290a")  # open, and not on #304's branch
+HEAD_301 = sha("301a")  # open, and not on #304's branch
+
+LONG_OPEN = [
+    {"number": 304, "head_sha": HEAD_304},
+    {"number": 290, "head_sha": HEAD_290},
+    {"number": 301, "head_sha": HEAD_301},
+    {"number": 272, "head_sha": HEAD_272},
+    {"number": 257, "head_sha": HEAD_257},
+    {"number": 255, "head_sha": HEAD_255},
+    {"number": 186, "head_sha": HEAD_186},
+]
+DELTASOLV_CARRIED = (272, 257, 255, 186)
+
+# What GitHub answered: 305 commits on the branch, 250 of them listed.
+LONG_COMPARE = {
+    "status": "ahead",
+    "behind_by": 0,
+    "total_commits": 305,
+    "commits": [{"sha": sha(f"d{i:03d}")} for i in range(250)],
+    "files": COMPARE["files"],
+}
+
+
+def long_record(carried=(), comments=None, failed=None, head=HEAD_304,
+                checked=None, open_prs=LONG_OPEN) -> dict:
+    """The record the gatherer writes for #304 once the longer check ran:
+    one ancestor read per other open pull request."""
+    if checked is None:
+        checked = {str(p["number"]): p["number"] in carried
+                   for p in open_prs if p["number"] != 304}
+    record = stack_record(open_prs=open_prs, comments=comments)
+    record["ancestry"] = {"head_sha": head, "reads": len(checked),
+                          "checked": checked, "failed": failed}
+    return record
+
+
+def long_gate(record, comments=None, **kw):
+    """`decide()` for #304 at 3:38 PM PT: CI green, its own APPROVE bound to
+    its own head, and a commit record GitHub truncated."""
+    return gate(record=record, commits=stacked_prs.branch_commits(LONG_COMPARE),
+                comments=comments if comments is not None else [approved(HEAD_304)],
+                head_sha=HEAD_304, pr_number=304, **kw)
+
+
+class ALongBranchIsAnsweredByAncestryTest(unittest.TestCase):
+    """Criteria 1 and 2: past 250 commits the gate decides the same question
+    another way, and the rule itself does not change."""
+
+    def test_the_compare_record_is_truncated(self):
+        """The premise: the commit list proves nothing on its own."""
+        self.assertIsNone(stacked_prs.branch_commits(LONG_COMPARE))
+
+    def test_without_the_longer_check_it_still_holds_unknown(self):
+        decision = long_gate(stack_record(open_prs=LONG_OPEN))
+        self.assertEqual(decision.action, "hold")
+        self.assertTrue(decision.reason.startswith("UNKNOWN"), decision.reason)
+
+    def test_a_long_branch_that_carries_no_open_pull_request_merges(self):
+        decision = long_gate(long_record())
+        self.assertEqual(decision.action, "merge", decision.reason)
+        self.assertEqual(decision.stacked_on, [])
+
+    def test_a_carried_pull_request_with_no_approve_at_its_head_holds(self):
+        decision = long_gate(long_record(
+            carried=(272,), comments={272: [rejected(HEAD_272)]}))
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertEqual(decision.stacked_on, [272])
+        self.assertIn("#272", decision.reason)
+        self.assertIn("asked for changes", decision.reason)
+
+    def test_the_deltasolv_branch_holds_for_the_two_approved_at_an_older_head(self):
+        decision = long_gate(long_record(carried=DELTASOLV_CARRIED, comments={
+            272: [approved(HEAD_272)],
+            257: [approved(HEAD_257)],
+            255: [approved(sha("255bead"))],
+            186: [approved(sha("186bead"))],
+        }))
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertEqual(decision.stacked_on, [186, 255])
+        self.assertIn("older commit", decision.reason)
+        for cleared in ("#272", "#257", "#290", "#301"):
+            self.assertNotIn(cleared, decision.reason)
+
+    def test_every_carried_pull_request_approved_at_its_head_merges(self):
+        decision = long_gate(long_record(carried=DELTASOLV_CARRIED, comments={
+            n: [approved(dict((p["number"], p["head_sha"])
+                              for p in LONG_OPEN)[n])]
+            for n in DELTASOLV_CARRIED
+        }))
+        self.assertEqual(decision.action, "merge", decision.reason)
+
+    def test_a_carried_pull_request_whose_thread_was_never_read_holds(self):
+        decision = long_gate(long_record(carried=(272,)))
+        self.assertEqual(decision.action, "hold")
+        self.assertEqual(decision.stacked_on, [272])
+        self.assertIn("UNKNOWN", decision.reason)
+
+
+class TheLongerCheckFailsClosedTest(unittest.TestCase):
+    """Criterion 3: a read that fails during the longer check holds, as
+    today — and so does any record the longer check cannot vouch for."""
+
+    def test_a_failed_ancestor_read_holds(self):
+        record = long_record(failed="#255: HTTP 502")
+        record["ancestry"]["reads"] = 4
+        decision = long_gate(record)
+        self.assertEqual(decision.action, "hold")
+        self.assertTrue(decision.reason.startswith("UNKNOWN"), decision.reason)
+        # The read count and the failing read go in the note, never the
+        # reason: the reason is the hold note's marker, one per head.
+        notes = [n for n in decision.notes if "4 reads" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+        self.assertIn("HTTP 502", notes[0])
+
+    def test_a_failed_read_holds_with_the_same_reason_on_every_wake(self):
+        """Two wakes on one head, a different count of other open pull
+        requests and a different failing read: one reason, so one hold
+        note (DRE-2810's one note per head and reason)."""
+        first = long_record(failed="#255: HTTP 502")
+        first["ancestry"]["reads"] = 4
+        second = long_record(failed="#301: HTTP 403 rate limit")
+        second["ancestry"]["reads"] = 2
+        self.assertEqual(long_gate(first).reason, long_gate(second).reason)
+
+    def test_an_open_pull_request_the_longer_check_never_asked_about_holds(self):
+        checked = {"290": False, "301": False, "272": False, "257": False,
+                   "255": False}  # #186 is missing
+        decision = long_gate(long_record(checked=checked))
+        self.assertEqual(decision.action, "hold")
+        self.assertIn("UNKNOWN", decision.reason)
+        self.assertNotIn("reads", decision.reason)
+        notes = [n for n in decision.notes if "#186" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+
+    def test_an_ancestry_read_for_another_head_holds(self):
+        decision = long_gate(long_record(head=sha("01d304")))
+        self.assertEqual(decision.action, "hold")
+        self.assertIn("UNKNOWN", decision.reason)
+
+    def test_a_shapeless_ancestry_record_is_unreadable(self):
+        for bad in ([], {"head_sha": HEAD_304}, dict(
+                long_record()["ancestry"], checked={"290": "yes"}), dict(
+                long_record()["ancestry"], reads=True)):
+            with self.subTest(bad=bad):
+                record = long_record()
+                record["ancestry"] = bad
+                self.assertFalse(stacked_prs.read_stack(record).readable)
+                self.assertEqual(long_gate(record).action, "hold")
+
+
+class TheNoteCountsTheReadsTest(unittest.TestCase):
+    """Criterion 4: the gate says what the longer check cost."""
+
+    def test_a_merge_notes_the_reads(self):
+        decision = long_gate(long_record())
+        notes = [n for n in decision.notes if "6 reads" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+
+    def test_a_hold_says_the_reads_once_in_a_note(self):
+        """The cost is said once, in the note, on a hold as on a merge."""
+        decision = long_gate(long_record(
+            carried=(272,), comments={272: [rejected(HEAD_272)]}))
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertNotIn("reads", decision.reason)
+        notes = [n for n in decision.notes if "6 reads" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+
+    def test_an_ancestry_read_for_another_head_notes_nothing(self):
+        """Answers for another head say nothing about this one."""
+        decision = long_gate(long_record(head=sha("01d304")))
+        self.assertFalse([n for n in decision.notes if "reads" in n],
+                         decision.notes)
+
+    def test_a_short_branch_notes_nothing_about_reads(self):
+        decision = gate(ALL_APPROVED)
+        self.assertFalse([n for n in decision.notes if "reads" in n],
+                         decision.notes)
+
+    def test_the_cli_prints_the_note(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            files = {
+                "check-runs": {"check_runs": green_checks()},
+                "comments": [[approved(HEAD_304)]],
+                "workflow-runs": {"workflow_runs": []},
+                "compare": LONG_COMPARE,
+                "stack": long_record(),
+            }
+            argv = [sys.executable, str(SCRIPT), "--head-sha", HEAD_304,
+                    "--qa-login", QA, "--pr-number", "304"]
+            for name, payload in files.items():
+                (td / f"{name}.json").write_text(json.dumps(payload))
+                argv += [f"--{name}-file", str(td / f"{name}.json")]
+            proc = subprocess.run(argv, capture_output=True, text=True)
+        self.assertIn("decision=merge", proc.stdout, proc.stderr)
+        self.assertIn("6 reads", proc.stdout)
+
+
+def gh_ancestry(open_lines=LONG_OPEN, carried_heads=(), threads=None,
+                fail=(), answer=None):
+    """`stacked_prs._gh` for a long branch: the listing, one ancestor read
+    per other open pull request (`compare/<its head>...<head>`, answering
+    `behind_by`), and the threads."""
+    calls = []
+
+    def fake(args):
+        calls.append(list(args))
+        path = next(a for a in args[1:] if not a.startswith("-"))
+        if any(f in path for f in fail):
+            return None, "HTTP 502"
+        if "pulls?state=open" in path:
+            return "\n".join(json.dumps(x) for x in open_lines), None
+        m = re.search(r"compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$", path)
+        if m:
+            if answer is not None:
+                return answer, None
+            return ("0" if m.group(1) in carried_heads else "17"), None
+        m = re.search(r"issues/(\d+)/comments", path)
+        if m:
+            return json.dumps([(threads or {}).get(int(m.group(1)), [])]), None
+        return None, f"unexpected call {args}"
+
+    return fake, calls
+
+
+class TheGathererAsksAncestryOnALongBranchTest(unittest.TestCase):
+    """The gatherer's half: one ancestor read per other open pull request,
+    only when the compare record is truncated, never raising."""
+
+    def gather(self, fake, compare=LONG_COMPARE, head_sha=HEAD_304):
+        with mock.patch.object(stacked_prs, "_gh", fake):
+            return stacked_prs.gather_stack(REPO, 304, compare,
+                                            head_sha=head_sha)
+
+    def ancestor_reads(self, calls):
+        return [c for c in calls if any("/compare/" in a for a in c)]
+
+    def test_one_ancestor_read_per_other_open_pull_request(self):
+        fake, calls = gh_ancestry()
+        self.gather(fake)
+        reads = self.ancestor_reads(calls)
+        self.assertEqual(len(reads), 6, calls)
+        asked = sorted(a for c in reads for a in c if "/compare/" in a)
+        self.assertEqual(asked, sorted(
+            f"repos/{REPO}/compare/{p['head_sha']}...{HEAD_304}"
+            for p in LONG_OPEN if p["number"] != 304))
+
+    def test_a_branch_carrying_nothing_merges(self):
+        fake, calls = gh_ancestry()
+        record = self.gather(fake)
+        self.assertEqual(record["ancestry"]["reads"], 6)
+        self.assertEqual(long_gate(record).action, "merge")
+        # Nothing is carried, so no thread is read.
+        self.assertFalse([c for c in calls if any("issues/" in a for a in c)])
+
+    def test_the_deltasolv_branch_reads_the_carried_threads_and_holds(self):
+        fake, calls = gh_ancestry(
+            carried_heads=(HEAD_272, HEAD_257, HEAD_255, HEAD_186),
+            threads={272: [approved(HEAD_272)], 257: [approved(HEAD_257)],
+                     255: [approved(sha("255bead"))],
+                     186: [approved(sha("186bead"))]})
+        record = self.gather(fake)
+        self.assertEqual(sorted(record["comments"]),
+                         sorted(str(n) for n in DELTASOLV_CARRIED))
+        decision = long_gate(record)
+        self.assertEqual(decision.action, "hold")
+        self.assertEqual(decision.stacked_on, [186, 255])
+
+    def test_a_failed_ancestor_read_is_recorded_and_holds(self):
+        fake, _ = gh_ancestry(fail=(f"compare/{HEAD_255}",))
+        record = self.gather(fake)
+        self.assertIn("HTTP 502", record["ancestry"]["failed"])
+        decision = long_gate(record)
+        self.assertEqual(decision.action, "hold")
+        self.assertTrue(decision.reason.startswith("UNKNOWN"))
+
+    def test_an_unreadable_ancestor_answer_is_a_failed_read(self):
+        for answer in ("null", "", "<html>", "true", "-1"):
+            with self.subTest(answer=answer):
+                fake, _ = gh_ancestry(answer=answer)
+                record = self.gather(fake)
+                self.assertTrue(record["ancestry"]["failed"])
+                self.assertEqual(long_gate(record).action, "hold")
+
+    def test_a_failed_read_with_no_detail_is_recorded_and_holds(self):
+        """`_gh` answers `(None, "")` when `gh` exits non-zero having
+        written nothing (killed by a signal, out of memory): still a failed
+        read written into the record, never a crash of the gate's step."""
+        for empty in ("", None):
+            with self.subTest(detail=empty):
+                with mock.patch.object(stacked_prs, "_gh",
+                                       lambda args, e=empty: (None, e)):
+                    ancestry = stacked_prs.check_ancestry(
+                        REPO, 304, [(304, HEAD_304), (272, HEAD_272)],
+                        HEAD_304)
+                self.assertIn("#272", ancestry["failed"])
+        fake, _ = gh_ancestry()
+
+        def silent(args):
+            if any("/compare/" in a for a in args):
+                return None, ""
+            return fake(args)
+        record = self.gather(silent)
+        self.assertIn("#", record["ancestry"]["failed"])
+        decision = long_gate(record)
+        self.assertEqual(decision.action, "hold")
+        self.assertTrue(decision.reason.startswith("UNKNOWN"))
+
+    def test_the_cli_survives_a_failed_read_with_no_detail(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "stack.json"
+            (Path(td) / "compare.json").write_text(json.dumps(LONG_COMPARE))
+            fake, _ = gh_ancestry()
+
+            def silent(args):
+                if any("/compare/" in a for a in args):
+                    return None, ""
+                return fake(args)
+            with mock.patch.object(stacked_prs, "_gh", silent), \
+                    redirect_stdout(io.StringIO()):
+                rc = stacked_prs.main([
+                    "gather", "--repo", REPO, "--pr", "304",
+                    "--head-sha", HEAD_304,
+                    "--compare-file", str(Path(td) / "compare.json"),
+                    "--out", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(out.read_text())["ancestry"]["failed"])
+
+    def test_a_complete_compare_record_asks_no_ancestry(self):
+        fake, calls = gh_answers(OPEN_ALL[2:] + [
+            {"number": 2600, "head_sha": sha("dead")}])
+        with mock.patch.object(stacked_prs, "_gh", fake):
+            record = stacked_prs.gather_stack(REPO, 2585, COMPARE,
+                                              head_sha=HEAD_2585)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertNotIn("ancestry", record)
+
+    def test_a_blipped_compare_record_asks_no_ancestry(self):
+        fake, calls = gh_ancestry()
+        record = self.gather(fake, compare={})
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(long_gate(record).action, "hold")
+
+    def test_no_head_sha_asks_no_ancestry(self):
+        fake, calls = gh_ancestry()
+        record = self.gather(fake, head_sha=None)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(long_gate(record).action, "hold")
+
+    def test_the_cli_takes_the_head_and_says_what_the_check_cost(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "stack.json"
+            (Path(td) / "compare.json").write_text(json.dumps(LONG_COMPARE))
+            fake, _ = gh_ancestry()
+            buf = io.StringIO()
+            with mock.patch.object(stacked_prs, "_gh", fake), \
+                    redirect_stdout(buf):
+                rc = stacked_prs.main([
+                    "gather", "--repo", REPO, "--pr", "304",
+                    "--head-sha", HEAD_304,
+                    "--compare-file", str(Path(td) / "compare.json"),
+                    "--out", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out.read_text())["ancestry"]["reads"], 6)
+            self.assertIn("6 reads", buf.getvalue())
+
+
+class OneOwnNumberRuleTest(unittest.TestCase):
+    """The gatherer and the gate read the pull request's own number by one
+    shared rule, `stacked_prs.own_number`."""
+
+    def test_the_rule(self):
+        self.assertEqual(stacked_prs.own_number("304"), 304)
+        self.assertIsNone(stacked_prs.own_number("not-a-number"))
+        self.assertIsNone(stacked_prs.own_number(None))
+
+    def test_stacked_on_reads_it(self):
+        with mock.patch.object(stacked_prs, "own_number",
+                               return_value=1) as own:
+            carried = stacked_prs.stacked_on(
+                [(1, HEAD_272), (2, HEAD_257)], 304, {HEAD_272, HEAD_257})
+        own.assert_called_with(304)
+        self.assertEqual(carried, [(2, HEAD_257)])
+
+
+class TheLongerCheckIsWiredTest(unittest.TestCase):
+
+    def test_the_gatherer_is_handed_the_head(self):
+        run_block = step_shell.step_shell(evaluate_step())
+        lines = run_block[run_block.index("stacked_prs.py gather"):].splitlines()
+        # The gather command alone: its lines up to the first that does not
+        # continue, so the gate's own `--head-sha` further on cannot count.
+        call = []
+        for line in lines:
+            call.append(line)
+            if not line.rstrip().endswith("\\"):
+                break
+        self.assertIn('--head-sha "$SHA"', "\n".join(call))
 
 
 if __name__ == "__main__":
