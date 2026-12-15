@@ -263,6 +263,11 @@ jobs:
       stall_step: ${{ steps.c.outputs.stall_step }}
       stall_last_event: ${{ steps.c.outputs.stall_last_event }}
       stall_silence: ${{ steps.c.outputs.stall_silence }}
+      # DRE-10862: did the failed review print
+      # `credential_rotation.RENEWED_MID_REVIEW_LINE` — cut off because our
+      # own token renewal revoked its sign-in? `true|false` on every class,
+      # and it changes none of them: only `backoff`'s note reads it.
+      renewed_mid_review: ${{ steps.c.outputs.renewed_mid_review }}
       # DRE-3171: was this a WALL rather than a death — the Claude account's
       # usage limit or Linear's request budget? `true` blocks the retry AND
       # the diagnosis: a rerun walks into the same wall, and the marker the
@@ -957,6 +962,14 @@ jobs:
   #
   # Not while the card waits out a limit: a `🔌` note closes the marker
   # (DRE-7805 — see `retry_declined`).
+  #
+  # …and a review our own token renewal cut off says THAT (DRE-10862). On
+  # 2026-12-15 four such reviews got the evidence note or the rate-limit
+  # literal, the fleet alarm counted all four as crashes and filed DRE-10860.
+  # When the classifier read the review's own `review-ended:` line, the note
+  # is `reviewer_environment.renewed_mid_review_note`, ahead of both branches:
+  # the same opening phrase, so still one note per failed run, plus the line
+  # the alarm's witness skips. Composed in Python, never here.
   backoff:
     needs: classify
     if: >
@@ -977,6 +990,10 @@ jobs:
       BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
       BUREAU_READ_CARD_MAX_AGE: "300"
       BUREAU_READ_CARD_SEEN_AFTER: ${{ github.event.workflow_run.updated_at }}
+      # DRE-10862: the classifier's renewed-mid-review reading, a fact about
+      # the failed run, so it is set for the whole job beside the other
+      # run-wide values here. `true` takes the note's first branch below.
+      RENEWED_MID_REVIEW: ${{ needs.classify.outputs.renewed_mid_review }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1014,7 +1031,17 @@ jobs:
           if [ -z "$CARD" ]; then
             exit 0
           fi
-          if [ "${CLASS:-}" = "environment_crash" ] && [ -n "${SIGNATURE:-}" ]; then
+          if [ "${RENEWED_MID_REVIEW:-}" = "true" ]; then
+            # OUR OWN TOKEN RENEWAL CUT THIS REVIEW OFF (DRE-10862). Not a
+            # broken runner and not a rate limit, so neither note below: the
+            # same phrase leads this one, and the line it carries tells the
+            # fleet alarm not to count it. `|| true`: a note is not worth a
+            # red medic run.
+            echo "review cut off by a token renewal mid-review — the renewed-mid-review note, not the ${CLASS:-unknown} note"
+            python3 .bureau-pipeline/scripts/reviewer_environment.py renewed-note \
+              --card "$CARD" --run-url "$RUN_URL" \
+              || echo "::warning title=Renewed-mid-review note not written::$CARD's review was cut off by a token renewal and the note could not be posted. Nothing was retried and nothing was rejected."
+          elif [ "${CLASS:-}" = "environment_crash" ] && [ -n "${SIGNATURE:-}" ]; then
             # THIS RUNNER CANNOT RUN CLAUDE (DRE-3428/DRE-3430). Name the
             # cause and the check on the card; the same phrase leads the note,
             # so DRE-3420's witness counts it exactly as it counts the literal

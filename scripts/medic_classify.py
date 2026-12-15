@@ -160,7 +160,9 @@ prints `infra_crash=true|false` (the DRE-1921 gate, unchanged),
 `class=environment_crash|stalled_no_stream|out_of_memory|critic_infra_crash|upstream_5xx|linear_ratelimited|standing_defect|normal`,
 then `signature=`, `check=` and `meaning=` (empty unless the class is
 `environment_crash`) and `stall_step=`, `stall_last_event=` and
-`stall_silence=` (empty unless the class is `stalled_no_stream`), plus a human
+`stall_silence=` (empty unless the class is `stalled_no_stream`) and
+`renewed_mid_review=true|false` (DRE-10862 — the review printed
+`credential_rotation.RENEWED_MID_REVIEW_LINE`, on any class), plus a human
 line on stderr; exit 0 either way. The caller (medic.yml) appends the stdout
 lines to `$GITHUB_OUTPUT`, so every value is one line.
 """
@@ -173,6 +175,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import credential_rotation  # noqa: E402
 import out_of_memory  # noqa: E402
 import reviewer_environment  # noqa: E402
 import stream_watchdog  # noqa: E402
@@ -380,6 +383,25 @@ def is_critic_infra_crash(workflow_name: str, log_text: str) -> bool:
     )
 
 
+def renewed_mid_review(log_text: str) -> bool:
+    """Did the failed review PRINT `credential_rotation.RENEWED_MID_REVIEW_LINE`
+    (DRE-10862)?
+
+    qa-review.yml's red-line step prints it, as a plain line of its own, when
+    the review was cut off because its Claude token was renewed under it. It
+    is read only where a printed line can sit, the `credential_rotation.in_log`
+    discipline: the line's content, after the Actions `job<TAB>step<TAB>
+    timestamp` prefix is stripped (`reviewer_environment._LOG_PREFIX`), must
+    START with it. The step's own script is printed into the same log, with a
+    color code and an `echo "` ahead of the words, and that is not the line.
+    """
+    line_mark = credential_rotation.RENEWED_MID_REVIEW_LINE
+    return any(
+        reviewer_environment._LOG_PREFIX.sub("", raw, count=1).startswith(line_mark)
+        for raw in (log_text or "").splitlines()
+    )
+
+
 def _read(path: str) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -418,6 +440,10 @@ def main(argv: list[str]) -> int:
     )
     for line in stream_watchdog.report_lines(stall):
         print(line)
+    # DRE-10862: was this a review our own token renewal cut off? On every
+    # class, because it changes none of them: `class=` and `infra_crash=`
+    # above are what they were, and only the backoff job's note reads it.
+    print(f"renewed_mid_review={'true' if renewed_mid_review(log_text) else 'false'}")
     if kind == "stalled_no_stream" and stall is not None:
         print(
             f"medic classify: STALL — {stall.step} emitted no stream event "

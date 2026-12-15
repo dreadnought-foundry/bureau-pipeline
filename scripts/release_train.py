@@ -445,6 +445,18 @@ SCHEMA: tuple[Field, ...] = (
           "--surface <name>` with `RELEASE_SHA` in the environment and the "
           "identity already assumed. Null only while `auto` is false.",
           nullable=True),
+    Field("rollback_script", "path in the caller, or null",
+          "The surface's own rollback script (DRE-10627), run by the train only "
+          "on a hand dispatch naming the surface and `rollback_to`: called as "
+          "`bash <rollback_script>` with `VERSION` set to `rollback_to` in the "
+          "environment, in a checkout of the default branch, with the identity "
+          "assumed and the job's `GH_TOKEN`. It cuts no tag. The train never "
+          "hands it an override, and a non-zero exit fails the surface job "
+          "with the script's own words. **Optional** — omit it, or declare "
+          "null, and the train never rolls the surface back: a rollback asked "
+          "of it is refused naming this field. Checked as `script` is: a path "
+          "this repository does not carry is refused.",
+          nullable=True, optional=True),
     Field("rollback", "command, or null",
           "The one command that puts the surface back, written out so nobody "
           "has to derive it at 2am. Null only while `auto` is false.",
@@ -541,6 +553,9 @@ class Surface(NamedTuple):
     #: The infra script the surface's `infra` object names (DRE-10151), or
     #: `""` when it declares none and the train starts no deploy.
     infra: str = ""
+    #: The script a hand-dispatched rollback runs (DRE-10627), or `""` when
+    #: the surface declares none and the train never rolls it back.
+    rollback_script: str = ""
 
 
 class Channel(NamedTuple):
@@ -690,6 +705,9 @@ def surface(name: str, data: dict) -> Surface:
         node_dir=(data["node_dir"] if isinstance(data.get("node_dir"), str)
                   else ""),
         infra=_infra_script(data.get("infra")),
+        rollback_script=(data["rollback_script"]
+                         if isinstance(data.get("rollback_script"), str)
+                         else ""),
     )
 
 
@@ -848,6 +866,16 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
     if repo_root and isinstance(script, str) and script:
         if not (Path(repo_root) / script).is_file():
             bad("script", f"names {script}, which this repository does not carry")
+
+    # Optional, and checked exactly as `script` is (DRE-10627): a string or
+    # null, and — when the caller is read — a file the caller carries.
+    if "rollback_script" in entry:
+        value = entry["rollback_script"]
+        if value is not None and (not isinstance(value, str) or not value):
+            bad("rollback_script", "must be a non-empty string or null")
+        elif repo_root and value and not (Path(repo_root) / value).is_file():
+            bad("rollback_script",
+                f"names {value}, which this repository does not carry")
 
     if "node_dir" in entry:
         for said in _node_dir_problems(entry["node_dir"], repo_root):
@@ -2273,7 +2301,8 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
 
 
 def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
-         checks_for=None, channel_for=None, repo="", bound=WALK_BOUND):
+         checks_for=None, channel_for=None, repo="", bound=WALK_BOUND,
+         rollback_to=""):
     """Every declared surface, what the train does about it, and — for each
     that releases — WHICH commit (`Decision.sha`).
 
@@ -2288,6 +2317,10 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
     (surface, head)` — `fetch_channel` against `repo` unless a test hands in
     its own — and a reader that raises is reported as UNKNOWN, never as a
     green: the row releases nothing, so it warns rather than refuses.
+
+    `rollback_to` beside `dispatched_surface` plans a rollback of that one
+    surface instead (DRE-10627): `rollback_decision`, and no walk — a
+    selected rollback carries the head as its commit.
     """
     if checks_for is None:
         checks_for = lambda sha: fetch_checks(repo, sha)  # noqa: E731
@@ -2296,6 +2329,11 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
     out = []
     for name, entry in surfaces(data).items():
         if dispatched_surface and name != dispatched_surface:
+            continue
+        if rollback_to and dispatched_surface:
+            out.append((entry, rollback_decision(
+                entry, repo_root=repo_root, target=rollback_to, head=head,
+                brake=brake)))
             continue
         channel = None
         if entry.record == "channel" and brake is None:
@@ -2332,6 +2370,156 @@ def matrix(planned) -> list:
     chose for it, and nothing else runs."""
     return [{"surface": entry.name, "sha": decision.sha}
             for entry, decision in planned if decision.releases]
+
+
+# ---------------------------------------------------------------------------
+# A rollback, by hand, for one surface (DRE-10627)
+# ---------------------------------------------------------------------------
+
+#: The line a rollback script opens with when it refuses — the console's,
+#: when a database migration shipped in the versions being rolled off. The
+#: first one it prints is quoted verbatim in the `rollback-failed` record.
+STOP_PREFIX = "STOP:"
+
+#: What a `rollback-failed` reason says when the script printed no `STOP:`.
+ROLLBACK_OWN_WORDS = "its own words are in this run's log"
+
+#: The overrides a rollback script may honor and the train never hands it.
+#: Which override a script honors, and when it is safe, is the script's to
+#: say; crossing a migration is a person's decision, never the train's.
+NEVER_HANDED = ("ALLOW_SCHEMA_DRIFT",)
+
+
+def series_tags(repo_root, series) -> list:
+    """Every tag across ALL the surface's globs, newest first — the order
+    `newest_tag` reads, so `series_tags(...)[0]` is always its answer."""
+    listing = _git(repo_root, "for-each-ref", "--sort=-creatordate",
+                   "--format=%(refname:short)", "refs/tags")
+    return [name for name in listing.splitlines()
+            if any(fnmatch.fnmatch(name, glob) for glob in series)]
+
+
+def rollback_decision(surface, *, repo_root, target: str, head: str,
+                      brake=None) -> Decision:
+    """What the train does about a hand dispatch naming `surface` and
+    `rollback_to` — asked by the plan, and again inside the surface's lane.
+
+    The brake holds it exactly as it holds a release (`held`). Then
+    `rollback_to` must be a tag of the surface's series OLDER than its newest
+    — the train cannot tell which tag is running, so the newest is never a
+    target — and the surface must declare a `rollback_script`. Nothing else
+    holds it: not the spacing (the gap between releases, and a rollback cuts
+    no tag), not the window or `auto` (a hand dispatch), and not green-at-SHA
+    (it releases nothing new). `target` is matched exactly, never trimmed.
+    """
+    if brake is not None:
+        since = f" (set {brake})" if brake else " (no date set on the switch)"
+        return Decision(
+            HELD, "held",
+            f"the fleet brake {ENV_HOLD} is set{since} — {surface.name} "
+            f"rolls nothing back until it is cleared")
+
+    tags = series_tags(repo_root, surface.tag_series)
+    newest = tags[0] if tags else None
+    if target not in tags[1:]:
+        series = ", ".join(surface.tag_series)
+        if newest is None:
+            why = f"{series} holds no tag at all"
+        elif target == newest:
+            why = (f"`{target}` IS the newest — the train cannot tell which "
+                   f"tag is running, so it never names the newest")
+        else:
+            why = f"no tag of {series} is named `{target}`"
+        return Decision(
+            REFUSE, "rollback-target",
+            f"{surface.name} is not rolled back to `{target}`: `rollback_to` "
+            f"must name a tag of {series} older than its newest tag "
+            f"`{newest or 'none'}`, and {why}")
+
+    if not surface.rollback_script:
+        return Decision(
+            REFUSE, "no-rollback-script",
+            f"{surface.name} declares no `rollback_script`, so the train has "
+            f"nothing to roll it back to `{target}` with — its declared "
+            f"`rollback` is a person's command")
+
+    return Decision(
+        RELEASE, "rollback",
+        f"{surface.name} rolls back to {target} from {newest} at "
+        f"{head[:7]}, running {surface.rollback_script} — a rollback cuts no "
+        f"tag, so the spacing, the window, `auto` and green-at-SHA do not "
+        f"hold it; only the brake does",
+        sha=head)
+
+
+def rollback_env(base, *, version: str, surface_name: str) -> dict:
+    """The environment the rollback script is handed: the step's own, with
+    `VERSION` set — and never an override (`NEVER_HANDED`)."""
+    env = {key: value for key, value in dict(base).items()
+           if key not in NEVER_HANDED}
+    env["VERSION"] = version
+    env["RELEASE_SURFACE"] = surface_name
+    return env
+
+
+def run_rollback(surface, *, repo_root, target: str, newest, env=None,
+                 out=print) -> Decision:
+    """Run the surface's `rollback_script` with `VERSION=<target>`.
+
+    Both streams are read as ONE, in the order the script wrote them, and
+    every line is the job's log. Exit 0 is `rolled-back` — a `no-op`, never a
+    `release`: no tag is cut and nothing new is live. Any other exit is the
+    script's own refusal, `rollback-failed`, which the train never overrides;
+    its reason quotes the first line that opens `STOP:`, read the way
+    `run_surface` reads a `deferred:` line.
+    """
+    done = subprocess.run(
+        ["bash", str(Path(repo_root) / surface.rollback_script)],
+        cwd=str(repo_root), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env=rollback_env(env if env is not None else os.environ,
+                         version=target, surface_name=surface.name),
+    )
+    lines = (done.stdout or "").splitlines()
+    for line in lines:
+        out(f"{TAG}: [{surface.name}] {line}")
+
+    if done.returncode != 0:
+        stop = next((line.strip() for line in lines
+                     if line.strip().startswith(STOP_PREFIX)), None)
+        return Decision(
+            REFUSE, "rollback-failed",
+            f"{surface.rollback_script} exited {done.returncode} — "
+            f"{surface.name} was not rolled back to {target}: "
+            f"{stop or ROLLBACK_OWN_WORDS}")
+    return Decision(
+        NO_OP, "rolled-back",
+        f"rolled back to {target}: {surface.rollback_script} exited 0 and "
+        f"{surface.name} was put back from {newest} — no tag was cut, so the "
+        f"next green commit newer than {newest} touching its paths ships it "
+        f"forward again; only the brake {ENV_HOLD} keeps it here")
+
+
+def rollback(surface, *, repo, repo_root, sha, target: str, brake=None,
+             env=None, out=print, on_decided=None) -> Decision:
+    """The surface job's half of a rollback: ask `rollback_decision` again
+    with a fresh read of the tags and the brake, run the script when it still
+    says `rollback`, record the outcome once through `on_decided` (guarded as
+    `release()` guards it), and print the one receipt line last."""
+    decision = rollback_decision(surface, repo_root=repo_root, target=target,
+                                 head=sha, brake=brake)
+    if decision.releases:
+        newest = series_tags(repo_root, surface.tag_series)[0]
+        decision = run_rollback(surface, repo_root=repo_root, target=target,
+                                newest=newest, env=env, out=out)
+    if on_decided is not None:
+        try:
+            on_decided(decision)
+        except Exception as error:  # noqa: BLE001 — a report never fails a run
+            out(f"{TAG}: [{surface.name}] WARNING the decision message failed "
+                f"({error}) — the decision itself is unaffected")
+    out(decision.receipt(repo, surface.name, sha))
+    return decision
 
 
 # ---------------------------------------------------------------------------
@@ -2536,6 +2724,7 @@ def render_markdown() -> str:
         "paths": ["<dir>/"],
         "script": "infra/release-<name>.sh",
         "rollback": "make rollback-<name> VERSION=<tag>",
+        "rollback_script": "infra/rollback-<name>.sh",
         "spacing_minutes": 30,
         "auto": False,
         "identity": "<role name>",
@@ -2771,13 +2960,16 @@ def render_markdown() -> str:
     )
     w("")
     w(
-        "**Two runs are deliberately not recorded**, because neither decides "
+        "**Three runs are deliberately not recorded**, because none decides "
         "anything per surface. The first is a run whose triggering CI run did "
         "not conclude `success`: the train no-ops in the plan job's own shell "
         "with an empty matrix, before any surface is read, and the Record "
         "already holds that CI run's own failure. The second is the `channel` "
         "command `promote-channel.yml` runs — it prints where the channel "
-        "stands and promotes it, and it is not a train run."
+        "stands and promotes it, and it is not a train run. The third is a "
+        "dispatch naming `rollback_to` with no `surface` (DRE-10627): it "
+        "names no surface to decide about, so the plan prints the refusal "
+        "naming both inputs and exits 1 before any surface is read."
     )
     w("")
     w("## A deferral is loud, and owes one card")
@@ -2860,6 +3052,47 @@ def render_markdown() -> str:
         "is unchanged."
     )
     w("")
+    w("## A rollback, by hand, for one surface")
+    w("")
+    w(
+        "**DRE-10627, epic DRE-10224.** The train rolls a surface back only "
+        "when a hand dispatch names it: `surface` and `rollback_to`, the tag "
+        "to go back to. It never rolls back on its own. The plan reads the "
+        f"brake first — under `{ENV_HOLD}`, the repository's or the "
+        "organization's, a rollback is `held` and nothing runs — then "
+        "requires `rollback_to` to be a tag of the surface's series older "
+        "than its newest, and the surface to declare a `rollback_script`. "
+        "Nothing else holds it: not the spacing, the window or `auto`, and "
+        "not green-at-SHA, because a rollback cuts no tag and releases "
+        "nothing new. `rollback_to` with no `surface` is refused naming both "
+        "inputs, and a dispatch with `rollback_to` empty is the ordinary hand "
+        "dispatch."
+    )
+    w("")
+    w(
+        "The `Release <surface>` job checks out the default branch's head, "
+        "assumes the caller's release role, asks the same rule again, and "
+        "runs `bash <rollback_script>` in the `Run the surface` step with "
+        "`VERSION=<rollback_to>` and the job's `GH_TOKEN` — what the script "
+        f"writes its own rollback deployment with. The train hands it no "
+        f"override (`{'`, `'.join(NEVER_HANDED)}` is removed from its "
+        "environment), cuts no tag and advances nothing. Its output, both "
+        "streams in the order written, is the job's log; exit 0 records "
+        "`rolled-back`, and any other exit fails the job and records "
+        f"`rollback-failed`, whose reason quotes the first `{STOP_PREFIX}` "
+        "line the script printed."
+    )
+    w("")
+    w(
+        "**Nothing in the train keeps a rollback in place.** The newest tag "
+        "is still the rolled-off one and contains the head, so the surface "
+        "reads `current` and a hand dispatch ships nothing — and `rollback_to` "
+        "can never name the newest tag — until a new merge touches the "
+        "surface's paths, when the next green commit ships it forward again. "
+        f"The only hold is the brake, put on after the rollback lands. "
+        "`standards/release-train.md` says what a rollback does not undo."
+    )
+    w("")
     w("## The trigger, and what the stub must declare")
     w("")
     w(
@@ -2891,6 +3124,10 @@ def render_markdown() -> str:
     w("        required: false")
     w('        default: ""')
     w("      not_before:")
+    w("        type: string")
+    w("        required: false")
+    w('        default: ""')
+    w("      rollback_to:")
     w("        type: string")
     w("        required: false")
     w('        default: ""')
@@ -3051,6 +3288,31 @@ _ORDER = (
                         "any other warns and files its card (DRE-5235)"),
     ("released", RELEASE, "the script ran and the train verified the annotated "
                           "tag it cut at the released commit"),
+    # A rollback by hand (DRE-10627): asked only of a dispatch naming
+    # `surface` AND `rollback_to`, after the brake.
+    ("rollback", RELEASE,
+     "a hand dispatch naming `surface` and `rollback_to`, with the brake off, "
+     "a target that is a tag of the surface's series older than its newest, "
+     "and a declared `rollback_script` (DRE-10627): the plan selects the "
+     "surface for its `Release <surface>` job at the head and records "
+     "nothing, as for a release it selects. Neither the spacing, the window, "
+     "`auto` nor green-at-SHA holds it — a rollback cuts no tag and releases "
+     "nothing new — and under the brake it is `held`, as a release is"),
+    ("rolled-back", NO_OP,
+     "the surface job ran `rollback_script` with `VERSION=<rollback_to>` and "
+     "it exited 0 — no tag is cut, so the surface reads `current` until a "
+     "new merge touches its paths, and that merge ships it forward again"),
+    ("rollback-failed", REFUSE,
+     "`rollback_script` exited non-zero — its own refusal, which the train "
+     "never overrides; the reason quotes the first line it printed that "
+     f"opens `{STOP_PREFIX}`, or says {ROLLBACK_OWN_WORDS}"),
+    ("rollback-target", REFUSE,
+     "`rollback_to` is not a tag of the surface's series older than its "
+     "newest — the train cannot tell which tag is running, so the newest is "
+     "never a target"),
+    ("no-rollback-script", REFUSE,
+     "the surface declares no `rollback_script`, so the train has nothing to "
+     "roll it back with"),
 )
 
 
@@ -3284,6 +3546,16 @@ def _cmd_node_dir(args) -> int:
 
 
 def _cmd_plan(args) -> int:
+    # `rollback_to` is read only beside a non-empty `surface` (DRE-10627). On
+    # its own it decides no surface, so nothing is recorded: the plan says so,
+    # naming both inputs, and fails before anything is read.
+    if args.rollback_to and not args.surface:
+        print(f"{TAG}: refuse {args.repo} — `rollback_to` ({args.rollback_to}) "
+              f"was given with no `surface`: a rollback is asked of ONE "
+              f"surface, so `rollback_to` is read only beside a non-empty "
+              f"`surface` — nothing runs and nothing is recorded")
+        _emit_output("matrix", "[]")
+        return 1
     # A re-armed run re-reads the head BEFORE anything is read off the
     # checkout (DRE-3791): its event sha is the commit it was dispatched at,
     # and the release.json, the stub and the walk all belong to the head it
@@ -3307,7 +3579,8 @@ def _cmd_plan(args) -> int:
     now = _now()
     planned = plan(data, repo_root=args.repo_root, head=head,
                    now=now, brake=brake(),
-                   dispatched_surface=args.surface or None, repo=args.repo)
+                   dispatched_surface=args.surface or None, repo=args.repo,
+                   rollback_to=args.rollback_to)
     note, armed = _re_arm(args, data, planned, now) if args.re_arm else ("", "")
     for entry, decision in planned:
         shown = decision
@@ -3388,6 +3661,8 @@ def _cmd_release(args) -> int:
         print(f"{TAG}: {args.file} declares no surface {args.surface!r}")
         return 1
     now = _now()
+    if args.rollback_to:
+        return _cmd_rollback(args, entry, now)
     # What the surface stands at BEFORE this job decides anything — the same
     # value `release()` reads at its own first line, read here because the
     # record needs it whatever the decision turns out to be.
@@ -3462,6 +3737,30 @@ def _cmd_release(args) -> int:
     return 0 if decision.ok else 1
 
 
+def _cmd_rollback(args, entry, now) -> int:
+    """The surface job of a rollback (DRE-10627): the plan's checkout of the
+    default branch, the caller's identity already assumed, and the step's
+    `GH_TOKEN` — which the script writes its own rollback deployment with.
+    One decision recorded, phase `release`, then the receipt."""
+    deployed, _ = newest_tag(args.repo_root, entry.tag_series)
+    head = os.environ.get("GITHUB_SHA") or args.sha
+
+    def write_decision(decided: Decision) -> None:
+        _record_decision(decided, entry=entry, repo=args.repo, phase="release",
+                         sha=args.sha, head=head, deployed=deployed, now=now)
+
+    try:
+        decision = rollback(entry, repo=args.repo, repo_root=args.repo_root,
+                            sha=args.sha, target=args.rollback_to,
+                            brake=brake(), on_decided=write_decision)
+    except RuntimeError as err:
+        # FAIL CLOSED, as a release does: an unreadable answer is not a clear one.
+        decision = Decision(REFUSE, "unreadable", str(err))
+        write_decision(decision)
+        print(decision.receipt(args.repo, args.surface, args.sha))
+    return 0 if decision.ok else 1
+
+
 def _cmd_wake_owners(args) -> int:
     """Every owner in the roster, one matrix leg each, so a token is minted
     once per installation — the groomer's lookup legs read it."""
@@ -3518,6 +3817,9 @@ def main(argv=None) -> int:
                          help="the default branch's head — the walk starts here")
     planner.add_argument("--surface", default="",
                          help="a hand dispatch: plan only this surface")
+    planner.add_argument("--rollback-to", default="",
+                         help="with --surface: roll that surface back to this "
+                              "older tag of its series (DRE-10627)")
     _re_arm_arguments(planner)
     planner.add_argument("--not-before", default="",
                          help="a re-armed run's minute (the dispatch input); "
@@ -3534,6 +3836,10 @@ def main(argv=None) -> int:
     runner.add_argument("--sha", required=True)
     runner.add_argument("--surface", required=True)
     runner.add_argument("--dispatched", action="store_true")
+    runner.add_argument("--rollback-to", default="",
+                        help="run the surface's rollback_script with VERSION "
+                             "set to this tag, instead of releasing "
+                             "(DRE-10627)")
     _re_arm_arguments(runner)
 
     node = sub.add_parser(

@@ -15,7 +15,7 @@ What this file pins:
      state that does not follow from the act or a description over the cap is
      refused with the problem NAMED;
   3. `hand_act` answers with the one command a person's hand clears the
-     decision with for the eight codes a hand clears, and `None` for every
+     decision with for the nine codes a hand clears, and `None` for every
      other — walked over all of `CODES`;
   4. `write` posts the deployment first and its status second with the exact
      bodies the contract names, and NEVER raises: a refused post is one
@@ -298,7 +298,8 @@ def test_a_record_that_is_not_an_object_is_refused():
 #: The codes a person's hand clears. Every other code in `CODES` is `None` —
 #: nobody's hand clears a spacing hold or a commit that is still checking.
 BY_HAND = ("held", "auto-false", "walk-bound", "deferred",
-           "script-failed", "no-tag", "tag-not-annotated", "tag-elsewhere")
+           "script-failed", "no-tag", "tag-not-annotated", "tag-elsewhere",
+           "rollback-failed")
 
 
 @pytest.mark.parametrize("code", release_decision.CODES)
@@ -341,6 +342,24 @@ def test_the_failure_codes_hand_back_the_surfaces_declared_rollback(code):
     # A surface that declares no rollback has no command to name.
     assert release_decision.hand_act(
         code, repo="o/r", surface="console", rollback=None) is None
+
+
+def test_a_refused_rollback_points_at_its_stop_line_never_the_bare_rollback():
+    """DRE-10627: the declared `rollback` runs the same script, which stops
+    the same way — so the hand act says to settle the script's `STOP:` line
+    first, and is filled with the declared command as `_ROLLBACK` is."""
+    act = release_decision.hand_act(
+        "rollback-failed", repo="o/r", surface="console",
+        rollback="make rollback-console VERSION=<tag>")
+    assert act == (
+        "the rollback script refused, and this record's reason quotes its "
+        "STOP: line — settle what that line names first (an override it names "
+        "is a person's decision, which the train never makes), then run "
+        "make rollback-console VERSION=<tag> from a terminal with it")
+    assert act != "make rollback-console VERSION=<tag>"
+    # A surface that declares no rollback has no command to name.
+    assert release_decision.hand_act(
+        "rollback-failed", repo="o/r", surface="console", rollback=None) is None
 
 
 def test_a_deferral_points_at_the_line_the_script_printed():
