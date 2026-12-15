@@ -25,7 +25,8 @@ The policy under test:
     is posted only for the case this card is about, where the draft flag is
     the ONE thing standing between the pull request and `main`.
   * A conflicted draft still routes to the fix agent (condition 0 keeps its
-    position): reconciling the branch is needed whatever the draft flag says.
+    position); since DRE-10791 the fix agent waits on a draft until it is
+    marked ready, ending with no work (`resolve_fix_pr.sh` step 6b).
   * `--is-draft` omitted reproduces the pre-DRE-3467 behavior exactly, for
     every caller that never passes it; an unparseable value is exit 2, never
     a guess (the gate never fails open).
@@ -155,9 +156,9 @@ class DraftIsEvaluatedLastTest(unittest.TestCase):
         self.assertEqual(d.action, "hold", d.reason)
 
     def test_a_conflicted_draft_still_reaches_the_fix_agent(self):
-        """Condition 0 keeps its position: the branch has to be reconciled
-        with its base whatever the draft flag says, and the fix agent is the
-        only thing that can do it."""
+        """Condition 0 keeps its position: the gate's routing is unchanged,
+        and the fix agent it dispatches is what waits on a draft until it is
+        marked ready (DRE-10791)."""
         d = decide(merge_state="DIRTY", is_draft=True)
         self.assertEqual(d.action, "conflict", d.reason)
 
