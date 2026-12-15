@@ -658,7 +658,8 @@ MOVED_SILENT_READS = {
     "fix_approved_but_red": 2,
     "_pr_thread": 1,
     "unstick_conflicts": 2,
-    "refresh_stale_merge_refs": 1,
+    # DRE-10707: the refresh lists through `_every_open_pr`.
+    "_every_open_pr": 1,
     "_repush_refusal": 1,
     "resync_desynced_heads": 1,
     "open_prs": 1,
@@ -788,6 +789,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
             ("merged_prs", r.merged_prs, "[]"),
             ("pr_head_refs", r.pr_head_refs, "[]"),
             ("_open_pr_listing", r._open_pr_listing, "[]"),
+            ("_every_open_pr", lambda: r._every_open_pr("stale-merge-ref"), "[]"),
             ("_dependabot_pr_listing", r._dependabot_pr_listing, "[]"),
             ("_check_run_annotations", lambda: r._check_run_annotations(5), "[]"),
             ("_reread_default_branch", r._reread_default_branch,
