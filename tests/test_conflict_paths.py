@@ -635,6 +635,19 @@ def test_check_rebuild_past_the_limit_exits_1(tmp_path, monkeypatch):
         code, out, err = call(cp, ["check", "--rebuild"])
     assert code == 1
     assert "conflict-paths: rebuild ran past the 1s limit" in out + err
+    assert "conflict-paths: the working tree is left as the rebuild left it" in err
+
+
+def test_check_rebuild_that_fails_says_the_tree_is_left_as_it_left_it(tmp_path):
+    repo = Repo(tmp_path / "repo")
+    _init(repo.path)
+    repo.write({DECL_PATH: json.dumps(gen_decl("echo boom; exit 1")),
+                "build/out.txt": "x\n"})
+    repo.commit()
+    proc = repo.run("check", "--rebuild")
+    assert proc.returncode == 1
+    assert "boom" in proc.stderr
+    assert "conflict-paths: the working tree is left as the rebuild left it" in proc.stderr
 
 
 def test_check_rebuild_that_passes_prints_how_long_it_took(tmp_path):
@@ -763,6 +776,46 @@ def test_a_failed_rebuild_step_keeps_the_agents_resolution(tmp_path):
     assert "icon tool crashed" in proc.stdout + proc.stderr
     assert repo.merging()
     assert repo.read("src/icons.txt") == RESOLVED_ICONS
+
+
+def _merge_state(repo: Repo):
+    return (repo.head(), repo.git("rev-parse", "MERGE_HEAD"), repo.status(),
+            repo.git("diff", "--cached"))
+
+
+def test_prepare_refuses_a_merge_someone_else_left_in_progress(tmp_path):
+    """A merge started by hand and resolved by taking the base's side whole
+    is never adopted, committed and answered `committed` as this round's."""
+    repo = round_repo(tmp_path, decl={"design_sources": [], "generated": []},
+                      base_files={"src.txt": "0\n"},
+                      main_files={"src.txt": "main\n"},
+                      branch_files={"src.txt": "feature\n"})
+    repo.git("merge", "--no-commit", "--no-ff", "main", check=False)
+    assert repo.merging()
+    repo.git("checkout", "--theirs", "--", "src.txt")
+    repo.git("add", "src.txt")
+    before = _merge_state(repo)
+    got = repo.prepare()
+    assert got.proc.returncode == 2, got.proc.stdout + got.proc.stderr
+    assert "a merge is already in progress" in got.proc.stderr
+    assert got.env is None and got.report is None
+    assert _merge_state(repo) == before
+
+
+def test_prepare_run_again_on_its_own_partial_merge_keeps_the_agents_work(tmp_path):
+    repo = _partial_with_conflicted_other(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    assert repo.prepare().answer == "partial"
+    record = repo.record()
+    repo.write({"notes.txt": "n-both\n"})
+    repo.git("add", "notes.txt")
+    before = _merge_state(repo)
+    got = repo.prepare()
+    assert got.proc.returncode == 2, got.proc.stdout + got.proc.stderr
+    assert "a merge is already in progress" in got.proc.stderr
+    assert got.env is None
+    assert _merge_state(repo) == before
+    assert repo.read("notes.txt") == "n-both\n"
+    assert repo.record() == record
 
 
 def test_rebuild_step_with_no_generated_path_in_play_changes_nothing(tmp_path):
@@ -1085,12 +1138,6 @@ def test_standing_reads_only_the_workers_comments(tmp_path):
     assert _standing(tmp_path, comments) == "no"
 
 
-def test_standing_reads_the_pages_through_flatten_pages():
-    import inspect
-    import conflict_paths
-    assert "flatten_pages" in inspect.getsource(conflict_paths)
-
-
 # ==========================================================================
 # the document
 # ==========================================================================
@@ -1100,7 +1147,9 @@ def test_the_document_states_the_contract():
                   "600", "rebuild --base", "drawings", "declaration",
                   "DRE-10648", "update-branch", "merge gate", "stale-merge-ref",
                   "hygiene", "`design_sources`", "`generated`", "`rebuild`",
-                  "timeout: 600000"):
+                  "timeout: 600000", "a merge is already in progress",
+                  "writes nothing to `--env-out`", "merge commits only",
+                  "order of the drawings"):
         assert words in text, words
     assert re.search(r"^#+ .*conflict round only", text, re.M | re.I)
     assert "```json" in text
