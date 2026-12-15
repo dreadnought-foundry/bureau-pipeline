@@ -6373,6 +6373,21 @@ def critic_comment_bodies(pr: dict) -> list[str]:
     return [c.get("body") or "" for c in critic_comments(pr)]
 
 
+def newest_critic_verdict_approves(pr: dict) -> bool:
+    """Is the critic's NEWEST verdict on this pull request an APPROVE?
+
+    qa-bot-authored comments only (critic_comments, DRE-1998): a forged
+    APPROVE does not count, and a forged trailing non-APPROVE does not mask a
+    genuine one. One reading, shared by `fix_approved_but_red`, which
+    dispatches on it, and `refresh_stale_merge_refs`, which orders by it
+    (DRE-10707) — two copies are how two readers come to disagree about one
+    thread. It reads the comments the pull request carries, so a caller
+    whose listing may be cut short reads the thread whole first.
+    """
+    verdicts = critic_comment_bodies(pr)
+    return bool(verdicts) and "VERDICT: APPROVE" in verdicts[-1]
+
+
 def has_verdict(
     pr: dict,
     head_content_id: str | None = None,
@@ -12322,8 +12337,16 @@ STALE_MERGE_REFRESH_CAP = int(os.environ.get("STALE_MERGE_REFRESH_CAP", "3"))
 #: Per-sweep pacing, the CRASHED_REVIEW_SWEEP_CAP shape and the same DRE-2049
 #: reasoning: every refresh is a full CI run and possibly a critic run, so an
 #: unpaced sweep after a bad `main` would burst-drain the Actions and LLM
-#: quotas. Oldest PR first; the tail waits for the next ~15-min sweep.
+#: quotas. Approved pull requests first, oldest first within each group
+#: (DRE-10707); the tail waits for the next ~15-min sweep.
 STALE_MERGE_REFRESH_SWEEP_CAP = 3
+#: Per-pass READ bound (DRE-10707): how many open pull requests that clear
+#: the cheap skips a pass decides — a compare and a page of check runs each,
+#: plus a whole-thread read for one gh cut short. Taken approved first, then
+#: oldest first (`_stale_merge_ref_read_order`), so what it leaves for a later
+#: pass is the newest unapproved tail. 100 decided pull requests cost about
+#: 200 reads of the read token's 5,000 an hour, whatever the open count.
+STALE_MERGE_REFRESH_EVALUATE_CAP = 100
 #: An ALIAS, deliberately. The literal lives once, in the module the act
 #: registry declares as this act's emitter and reads the constant off
 #: (pipeline_act._TAG_CONSTANT); a second spelling here would be a second
@@ -12742,6 +12765,39 @@ def refresh_stale_merge_refs() -> None:
     on the fixing commit has not finished, so the decision would read
     `unevaluated` there anyway. The cron sweep is where `main` is green.
 
+    WHICH PULL REQUESTS, AND IN WHAT ORDER (DRE-10707). On 2026-12-14
+    DeltaSolv had 22 approved pull requests red on a failure its `main` had
+    already fixed, and a person re-ran them one at a time. The refresh used
+    to list only the newest 30 open pull requests and to spend its three
+    refreshes a pass oldest first, approved or not. It now lists EVERY open
+    pull request (`_every_open_pr`, first page of comments only) and takes
+    the cheap skips over the whole listing at no read. What a pass READS
+    does not grow with the open count: it decides at most
+    `STALE_MERGE_REFRESH_EVALUATE_CAP` of the rest, taken approved first,
+    then oldest first (`_stale_merge_ref_read_order`), and says in one line
+    how many it left — the newest unapproved ones. Only a pull request taken
+    has a thread gh cut short read whole, so the approval and the marker
+    past gh's first page are seen; one whose whole thread could not be read
+    is skipped with one line. Each decided pull request costs one compare
+    and one page of its head's check runs, plus the by-name reads, made only
+    for a head with a failing check while `main` has moved and shared per
+    `main` tip — about 200 reads a pass at the bound, on the read token
+    whose budget is 5,000 an hour. A rate-limited read degrades the pull
+    requests after it, and the next sweep reads them again.
+
+    The eligible ones are refreshed approved first (`_stale_merge_ref_order`),
+    oldest first within each group; approval decides the order only, never
+    whether one qualifies. The park gate (`fix_dispatch_blocked`) is read on
+    the refresh's own line, so its Linear spend is one request per pull
+    request about to be refreshed — at most `STALE_MERGE_REFRESH_SWEEP_CAP`
+    plus one per parked card passed over, never one per open pull request.
+    `card_parked_for_human` fails SAFE, so a Linear bucket spent on the
+    whole listing would have read every card as parked and refreshed none.
+
+    The pull request gets a ONE-LINE note (`stale_merge_ref.pr_note`) opening
+    with the marker, then the act's trailer; the card keeps the whole
+    `receipt_detail` body, because the console reads the card.
+
     The write is a LOUD `PUT …/update-branch` carrying `expected_head_sha`, so
     a concurrent push is a 422 rather than an update of a head we never read,
     and it runs under the sweep's DEFAULT `GH_TOKEN` — never
@@ -12754,7 +12810,8 @@ def refresh_stale_merge_refs() -> None:
 
     DIRTY PRs belong to `unstick_conflicts` — `update-branch` cannot resolve a
     conflict (DRE-2416) — drafts and non-`agent/` branches are not ours, and a
-    human-parked card is nobody's to touch (DRE-2024). An unreadable read is
+    human-parked card is nobody's to touch (DRE-2024): it is passed over and
+    the next eligible pull request takes its slot. An unreadable read is
     UNEVALUATED, recorded and skipped, never guessed at (DRE-2034) — and
     WHICH ledger it is recorded on is decided by the fault, the same way
     `card_branches` decides it (DRE-4278/DRE-4214). A rate-limit refusal that
@@ -12769,34 +12826,52 @@ def refresh_stale_merge_refs() -> None:
             "off switch; no pull request is read and none is refreshed"
         )
         return
-    try:
-        prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
-        ) or "[]")
-    except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
-        _write_failures.append(f"stale-merge-ref: PR listing failed: {e}")
-        print(f"ERROR: stale-merge-ref: PR listing failed: {e}", file=sys.stderr)
-        return
+    # Threads are NOT read whole here: only the pull requests this pass will
+    # decide pay that read, below (DRE-10707).
+    prs = _every_open_pr("stale-merge-ref", whole_threads=False)
+    if prs is None:
+        return  # recorded on the rail by the listing itself
+
+    # Every cheap skip comes BEFORE any read: a PR this rule may not act on
+    # must not cost a whole-thread read, a compare and the check-run payloads
+    # to find that out. And none of them reaches the approved-first sort
+    # below (DRE-10707).
+    candidates = [
+        pr for pr in prs
+        if card_branch(pr.get("headRefName")) and not pr.get("isDraft")
+        # DIRTY: unstick_conflicts owns it; update-branch cannot help.
+        and pr.get("mergeStateStatus") != "DIRTY"
+        and pr.get("headRefOid") and pr.get("baseRefName")
+    ]
+    # The per-pass READ bound (DRE-10707): what a pass reads does not grow
+    # with the open count. Taken approved first, then oldest first, and only
+    # the pull requests taken have a cut-short thread read whole.
+    candidates = _stale_merge_ref_read_order(candidates)
+    taken = candidates[:STALE_MERGE_REFRESH_EVALUATE_CAP]
+    past_bound = len(candidates) - len(taken)
+    if past_bound > 0:
+        print(
+            f"stale-merge-ref: {past_bound} open pull request(s) past the "
+            f"per-pass read bound ({STALE_MERGE_REFRESH_EVALUATE_CAP}) were not "
+            "decided this pass — the bound takes approved first, then oldest "
+            "first, so these are the newest unapproved ones (DRE-10707)"
+        )
+    _read_whole_threads(taken, step="stale-merge-ref")
 
     reads = _MergeRefReads("stale-merge-ref")
-    eligible = []  # (pr, decision) — refreshed paced below, oldest PR first
-    for pr in prs:
+    eligible = []  # (pr, decision) — refreshed paced below, approved first
+    for pr in taken:
         number = pr.get("number")
         try:
-            # Every skip below comes BEFORE the API reads: a PR this rule
-            # may not act on must not cost a compare and the check-run
-            # payloads to find that out.
-            if not card_branch(pr.get("headRefName")) or pr.get("isDraft"):
+            if pr.get(THREAD_UNREADABLE):
+                # The approval read and the marker read below are both reads
+                # of the thread, and the whole-thread read has already put it
+                # on the rail.
+                print(
+                    f"stale-merge-ref: PR #{number} — its full comment thread "
+                    "could not be read; not refreshed"
+                )
                 continue
-            if pr.get("mergeStateStatus") == "DIRTY":
-                continue  # unstick_conflicts owns it; update-branch cannot help
-            head, base = pr.get("headRefOid") or "", pr.get("baseRefName") or ""
-            if not head or not base:
-                continue
-            if fix_dispatch_blocked(pr):
-                continue  # human-parked card (DRE-2024)
             decision = reads.decide(pr)
             if decision is None:
                 continue  # the compare named no merge base; said above
@@ -12835,9 +12910,22 @@ def refresh_stale_merge_refs() -> None:
             _write_failures.append(f"stale-merge-ref on PR #{number}: {e}")
             print(f"ERROR: stale-merge-ref on PR #{number}: {e}", file=sys.stderr)
 
-    eligible.sort(key=lambda item: item[0]["number"])  # oldest first
-    for pr, decision in eligible[:STALE_MERGE_REFRESH_SWEEP_CAP]:
+    eligible = _stale_merge_ref_order(eligible)
+    # The park gate is read on the refresh's own line (DRE-10707): one Linear
+    # request per pull request about to be refreshed, never one per open pull
+    # request — `card_parked_for_human` fails SAFE, so a Linear bucket spent
+    # on the whole listing would read every card as parked and refresh
+    # nothing. A human-parked card (DRE-2024) is passed over and the next
+    # eligible pull request takes its slot.
+    refreshed = walked = 0
+    for pr, decision in eligible:
+        if refreshed >= STALE_MERGE_REFRESH_SWEEP_CAP:
+            break
+        walked += 1
         try:
+            if fix_dispatch_blocked(pr):
+                continue  # human-parked card (DRE-2024); said by the gate
+            refreshed += 1
             _refresh_one_merge_ref(pr, decision)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
             _write_failures.append(f"stale-merge-ref on PR #{pr['number']}: {e}")
@@ -12845,13 +12933,54 @@ def refresh_stale_merge_refs() -> None:
                 f"ERROR: stale-merge-ref on PR #{pr['number']}: {e}",
                 file=sys.stderr,
             )
-    deferred = len(eligible) - STALE_MERGE_REFRESH_SWEEP_CAP
+    deferred = len(eligible) - walked
     if deferred > 0:
         print(
             f"stale-merge-ref: {deferred} eligible PR(s) deferred past the "
             f"per-sweep cap ({STALE_MERGE_REFRESH_SWEEP_CAP}) — the next sweep "
-            "picks them up oldest-first (DRE-2049)"
+            "picks them up approved first, then oldest first (DRE-2049, "
+            "DRE-10707)"
         )
+
+
+def _pr_number(pr: dict) -> int:
+    """A pull request's number for ordering; one gh did not answer sorts first
+    and is skipped by the guards like any other unreadable row."""
+    number = pr.get("number")
+    return number if isinstance(number, int) and not isinstance(number, bool) else 0
+
+
+def _stale_merge_ref_order(eligible: list) -> list:
+    """The refresh's pacing order (DRE-10707): pull requests whose newest
+    critic verdict is an APPROVE first (`newest_critic_verdict_approves`, the
+    reading `fix_approved_but_red` makes), then the rest, oldest first within
+    each group. It orders only `(pr, decision)` pairs that passed every skip
+    and answered `refresh`. Approval decides the order and never whether a
+    pull request qualifies: an unapproved one red only on `main`'s fault
+    deserves the refresh too."""
+    return sorted(
+        eligible,
+        key=lambda item: (not newest_critic_verdict_approves(item[0]),
+                          _pr_number(item[0])),
+    )
+
+
+def _stale_merge_ref_read_order(prs: list) -> list:
+    """The order the per-pass READ bound is taken in (DRE-10707), before any
+    read: approved pull requests first, then the rest, oldest first within
+    each group. Approval is read off the listing's first page of comments,
+    so a thread gh cut short at that page (`GH_LIST_COMMENT_PAGE`) may hold
+    an APPROVE past it and is taken with the approved ones — its whole
+    thread is read only once it is taken. `_stale_merge_ref_order` orders
+    the refreshes afterwards, off the whole thread."""
+    return sorted(
+        prs,
+        key=lambda pr: (
+            not (len(pr.get("comments") or []) >= GH_LIST_COMMENT_PAGE
+                 or newest_critic_verdict_approves(pr)),
+            _pr_number(pr),
+        ),
+    )
 
 
 def _refresh_one_merge_ref(pr: dict, decision) -> None:
@@ -12886,7 +13015,7 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
         1 for c in pr.get("comments") or []
         if is_worker_bot_comment(c) and STALE_MERGE_REF_TAG in (c.get("body") or "")
     )
-    body = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.receipt_detail(
+    card_body = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.receipt_detail(
         pr_number=number,
         head_sha=head,
         main_sha=decision.main_sha,
@@ -12896,12 +13025,15 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
         cap=STALE_MERGE_REFRESH_CAP,
         evidence=decision.evidence,
     ))
-    # The PR carries the idempotency key the next sweep reads back; the card
-    # carries the same body because the console reads the card.
-    _post_pr_note(number, body)
+    # The PR carries the idempotency key the next sweep reads back, on the
+    # first line of a one-line note (DRE-10707); the card carries the whole
+    # body because the console reads the card.
+    note = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.pr_note(
+        main_sha=decision.main_sha, inherited=decision.inherited))
+    _post_pr_note(number, note)
     card = branch_card(pr["headRefName"])
     if card:
-        linear_ops.cmd_comment(card, body)
+        linear_ops.cmd_comment(card, card_body)
 
 
 #: The re-push's commit message — the string the loop's own commits carry, so
@@ -14995,8 +15127,7 @@ def fix_approved_but_red() -> None:
         # qa-bot-authored comments only (DRE-1998): a forged APPROVE must
         # not spawn agent-fix dispatches, and a forged trailing non-APPROVE
         # must not mask a genuine one.
-        verdicts = critic_comment_bodies(pr)
-        if not verdicts or "VERDICT: APPROVE" not in verdicts[-1]:
+        if not newest_critic_verdict_approves(pr):
             continue
         sha = pr["headRefOid"]
         runs = _head_check_runs(sha)
@@ -16923,7 +17054,8 @@ GH_LIST_COMMENT_PAGE = 100
 THREAD_UNREADABLE = "_threadUnreadable"
 
 
-def _read_whole_threads(prs: list[dict]) -> None:
+def _read_whole_threads(prs: list[dict],
+                        step: str = "crashed-review recovery") -> None:
     """Replace each cut-short thread in the listing with the whole of it.
 
     DRE-7510, PR #1134 on 2026-10-18: `gh pr list --json comments` answered
@@ -16937,7 +17069,9 @@ def _read_whole_threads(prs: list[dict]) -> None:
 
     A read that fails marks the pull request `THREAD_UNREADABLE` and is
     recorded on the fail-loudly rail naming it — never acted on as though the
-    page were the thread (DRE-2034).
+    page were the thread (DRE-2034). The line names the caller's `step`; the
+    default is the crashed-review region's own wording, which its callers
+    have always written (DRE-10707).
     """
     for pr in prs:
         if len(pr.get("comments") or []) < GH_LIST_COMMENT_PAGE:
@@ -16952,7 +17086,7 @@ def _read_whole_threads(prs: list[dict]) -> None:
         except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
             pr[THREAD_UNREADABLE] = True
             err = (
-                f"crashed-review recovery: PR #{pr.get('number')} has "
+                f"{step}: PR #{pr.get('number')} has "
                 f"{GH_LIST_COMMENT_PAGE}+ comments and its full thread could "
                 f"not be read: {e}"
             )
@@ -16960,6 +17094,66 @@ def _read_whole_threads(prs: list[dict]) -> None:
             print(f"ERROR: {err}", file=sys.stderr)
             continue
         pr["comments"] = thread
+
+
+#: How many open pull requests `_every_open_pr` asks gh for (DRE-10707).
+#: gh pages through them, 100 a GraphQL page. A listing that comes back at
+#: exactly this many may have been cut short, and says so in one WARNING line.
+OPEN_PR_LISTING_CEILING = 1000
+
+
+def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | None:
+    """EVERY open pull request, up to `OPEN_PR_LISTING_CEILING`, with the
+    seven `--json` fields `_open_pr_listing()` reads (DRE-10707).
+
+    Origin (2026-12-14): DeltaSolv had 22 approved pull requests red on a
+    failure its `main` had already fixed, and a person re-ran them one at a
+    time. The refresh listed only the newest 30 open pull requests, so in a
+    busy repository an older one was never read at all.
+
+    Through `_gh_as_reader`, as `_open_pr_listing()` reads. Every thread the
+    listing cut short at gh's first page of comments is read whole
+    (`_read_whole_threads`, DRE-7510), and one whose full read failed
+    carries `THREAD_UNREADABLE`, recorded on the rail under `step`. A failed
+    listing records `<step>: PR listing failed: …` on the fail-loudly rail
+    and answers **None**, never `[]` (DRE-2034).
+
+    `whole_threads=False` leaves every thread at gh's first page, for a
+    caller that reads whole only the pull requests it will act on: the
+    stale-merge-ref refresh does, so a draft or a dependabot branch with a
+    long thread costs no read and puts nothing on the rail.
+
+    gh answers NEWEST first, so a listing cut at the ceiling drops the same
+    oldest tail on every pass, and the WARNING says so.
+
+    NOT memoised: each caller reads it once per pass. The stale-merge-ref
+    refresh changes heads that the crashed-review pass reads later in the
+    same sweep, so the two must not share one snapshot. `_open_pr_listing()`
+    and its readers keep their 30.
+    """
+    try:
+        prs = json.loads(_gh_as_reader(
+            "pr", "list", "--repo", REPO, "--state", "open",
+            "--limit", str(OPEN_PR_LISTING_CEILING),
+            "--json", "number,headRefName,headRefOid,baseRefName,"
+            "mergeStateStatus,isDraft,comments",
+        ) or "[]")
+        if not isinstance(prs, list):
+            raise ValueError(f"the listing is {type(prs).__name__}, not a list")
+    except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
+        _write_failures.append(f"{step}: PR listing failed: {e}")
+        print(f"ERROR: {step}: PR listing failed: {e}", file=sys.stderr)
+        return None
+    if len(prs) >= OPEN_PR_LISTING_CEILING:
+        print(
+            f"WARNING: {step}: the open pull-request listing came back at its "
+            f"ceiling of {OPEN_PR_LISTING_CEILING} — gh lists newest first, "
+            "so the oldest open pull requests past it were not read this "
+            "pass, and the same ones are dropped every pass until fewer are open"
+        )
+    if whole_threads:
+        _read_whole_threads(prs, step=step)
+    return prs
 
 
 def _open_pr_listing() -> list[dict] | None:

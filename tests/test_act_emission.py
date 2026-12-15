@@ -323,13 +323,7 @@ def _drive_rereview_receipt(mp):
     )
 
 
-@site("merge-ref-refreshed", "merge-ref-refreshed")
-def _drive_merge_ref_refresh(mp):
-    """DRE-3144. The body is `stale_merge_ref.receipt_detail()` — this drives
-    the sweep's write path, so the capture covers the PUT succeeding first and
-    the receipt being composed from the decision the module returned."""
-    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
-    _pr_recorder(mp)
+def _merge_ref_refresh(mp):
     reconcile._refresh_one_merge_ref(
         {"number": 7, "headRefName": "agent/DRE-1-slug",
          "headRefOid": "d34db33fcafe1234", "comments": []},
@@ -342,6 +336,30 @@ def _drive_merge_ref_refresh(mp):
             behind_by=2,
         ),
     )
+
+
+@site("merge-ref-refreshed", "merge-ref-refreshed")
+def _drive_merge_ref_refresh(mp):
+    """DRE-3144. The CARD's body is `stale_merge_ref.receipt_detail()` — this
+    drives the sweep's write path, so the capture covers the PUT and the pull
+    request's note succeeding first and the card's receipt being composed
+    from the decision the module returned. The console reads the card, so
+    its wording is the one DRE-10707 kept."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    mp.setattr(reconcile.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    _card_recorder(mp)
+    _merge_ref_refresh(mp)
+
+
+@site("merge-ref-refreshed/pr-note", "merge-ref-refreshed")
+def _drive_merge_ref_refresh_pr_note(mp):
+    """DRE-10707. The PULL REQUEST's note is one line,
+    `stale_merge_ref.pr_note()`, opening with the marker the next sweep's
+    `marker in body` read finds."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    _pr_recorder(mp)
+    _merge_ref_refresh(mp)
 
 
 @site("reviewer-unavailable", "reviewer-unavailable")

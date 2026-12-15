@@ -4,7 +4,8 @@
     "tests/test_admission.py": "a local pytest run on the fixing runner, 2026-12-09: 65 passed in 0.45s (DRE-9948)",
     "tests/test_green_light_row_gates.py": "nightly run 48284261818 measured tests/test_green_light_rows.py, then one file, at 973.36s; DRE-10743 split it in two and apportioned those seconds by one local pytest --durations=0 run of both halves on the building runner, 2026-12-14: tests/test_green_light_rows.py 302.54s (35 tests), tests/test_green_light_row_gates.py 299.87s (53 tests); this half's share, 973.36 - 488.84",
     "tests/test_green_light_rows.py": "nightly run 48284261818 measured tests/test_green_light_rows.py, then one file, at 973.36s; DRE-10743 split it in two and apportioned those seconds by one local pytest --durations=0 run of both halves on the building runner, 2026-12-14: tests/test_green_light_rows.py 302.54s (35 tests), tests/test_green_light_row_gates.py 299.87s (53 tests); this half's share, 973.36 x 302.54 / 602.41",
-    "tests/test_infra_stop_rule.py": "a local pytest run on the fixing runner, 2026-12-12: 65 passed in 0.81s (DRE-10147)"
+    "tests/test_infra_stop_rule.py": "a local pytest run on the fixing runner, 2026-12-12: 65 passed in 0.81s (DRE-10147)",
+    "tests/test_merge_slot.py": "a local pytest run on the fixing runner, 2026-12-15: 109 passed in 0.28s (DRE-10711)"
   },
   "seconds": {
     "tests/test_absent_workflow_is_not_unreadable.py": 0.06,
@@ -525,6 +526,7 @@
     "tests/test_merge_gate_whats_new.py": 0.07,
     "tests/test_merge_gate_wiring.py": 1.22,
     "tests/test_merge_recheck_declaration.py": 0.01,
+    "tests/test_merge_slot.py": 0.28,
     "tests/test_merge_sweep_gate.py": 0.27,
     "tests/test_merge_sweep_gate_read_door.py": 1.18,
     "tests/test_merge_train.py": 0.34,

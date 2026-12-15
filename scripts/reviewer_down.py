@@ -76,6 +76,16 @@ neither a could-not-run nor a verdict. Only a token proven to have worked in
 the run gets that line (`check_critic_result.renewed_mid_review`), so a token
 that fails every review on its first call is still counted.
 
+The same review also gets a CARD note from the medic about a minute later,
+and on 2026-12-15 four such notes filed DRE-10860 (DRE-10862). A sweep cannot
+pair that note with the receipt: the note is about another repository, whose
+pull requests it never reads, and the two share no key. So the review run
+prints the line into its own log, the medic reads it there
+(`medic_classify.renewed_mid_review`) and writes
+`reviewer_environment.renewed_mid_review_note`, which carries the line below
+its first line, and `witness_from_comments` skips a note that does. A token
+refused on every first call prints no such line, so its note still counts.
+
 NOT a witness, and both absences are load-bearing. The hold receipt
 (`reviewer_environment.HOLD_TAG`) records a SECOND crash whose evidence note is
 already counted, and for a non-review workflow it is not about the reviewer at
@@ -120,6 +130,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import credential_rotation  # noqa: E402
 import medic_classify  # noqa: E402
 import merge_gate  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -167,10 +178,12 @@ WITNESS_MARKERS = (MEDIC_BACKOFF_MARKER, ENVIRONMENT_EVIDENCE_MARKER)
 
 #: The line `scripts/post_verdict.sh` writes, on a line of its own below the
 #: neutral marker, for a review cut off because its Claude token was renewed
-#: under it (DRE-9865). Defined once, here, and pinned byte for byte against
-#: post_verdict.sh. It deliberately does not open with
+#: under it (DRE-9865), and the medic's card note carries the same way
+#: (DRE-10862). Defined once, in `credential_rotation`, which imports none of
+#: this module's imports back; this name is kept as an alias so every reader
+#: and pin of it here keeps working. It deliberately does not open with
 #: `credential_rotation.LOG_MARK`, the mark the medic's re-run rule reads.
-RENEWED_MID_REVIEW_LINE = "review-ended: token-renewed-mid-review"
+RENEWED_MID_REVIEW_LINE = credential_rotation.RENEWED_MID_REVIEW_LINE
 
 # --------------------------------------------------------------------------- #
 # the vocabulary                                                               #
@@ -420,6 +433,13 @@ def witness_from_comments(local_repo: str, identifier: str, comments: list) -> l
     and a note naming `local_repo` is skipped: this sweep already counts that
     repository's crashes off its pull requests, and the notice there carries
     no run link to pair the two by.
+
+    DRE-10862: a note whose body carries `RENEWED_MID_REVIEW_LINE` at the
+    start of a line below its first line records NO outcome, the test
+    `outcomes_from_pr` applies to the receipt. The medic writes that note for
+    a review our own token renewal cut off, and the receipt for the same
+    review sits on a pull request this sweep never reads. A quotation of the
+    line inside prose is not the line.
     """
     local = (local_repo or "").lower()
     out = []
@@ -427,6 +447,8 @@ def witness_from_comments(local_repo: str, identifier: str, comments: list) -> l
         body = comment.get("body") or ""
         line = merge_gate.first_line(body)
         if not any(marker in line for marker in WITNESS_MARKERS):
+            continue
+        if renewed_mid_review(body):
             continue
         repo = witness_repo(body)
         if repo == local:
