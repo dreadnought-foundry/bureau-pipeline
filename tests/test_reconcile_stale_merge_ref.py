@@ -1102,7 +1102,7 @@ def _list_with(listing, threads=None):
             raise thread
         return json.dumps({"comments": thread})
 
-    with patch.object(reconcile, "gh", side_effect=fake_gh), \
+    with patch.object(reconcile, "_gh_as_reader", side_effect=fake_gh), \
          patch.object(reconcile, "gh_read", side_effect=fake_read), \
          patch("builtins.print", side_effect=lambda *a, **k: printed.append(
              " ".join(str(x) for x in a))):
@@ -1187,7 +1187,7 @@ def test_the_open_pr_listing_still_asks_for_thirty():
         return "[]"
 
     reconcile.reset_sweep_cards()
-    with patch.object(reconcile, "gh", side_effect=fake_gh):
+    with patch.object(reconcile, "_gh_as_reader", side_effect=fake_gh):
         reconcile._open_pr_listing()
     assert seen[0][seen[0].index("--limit") + 1] == "30"
     reconcile.reset_sweep_cards()
