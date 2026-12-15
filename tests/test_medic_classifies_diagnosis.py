@@ -191,6 +191,8 @@ class TheResumeFollowsTheStepTest(unittest.TestCase):
             "steps.verdict.outputs.step == 'requeue-once' && "
             # DRE-7799: a card waiting out a limit is the wait's.
             "steps.waiting.outputs.waiting != 'true' && "
+            # DRE-10783: a pull request that moved past the failed run.
+            "steps.moved.outputs.superseded != 'true' && "
             # DRE-9487: a plan run nobody else has re-run since.
             "(github.event.workflow_run.name != 'Agent Plan' || "
             "steps.current.outputs.current == 'true')",

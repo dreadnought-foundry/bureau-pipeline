@@ -879,6 +879,9 @@ def run_gate_step(log_text: str, *, attempt: str, prior: str = "",
         "github.event.workflow_run.name": "CI",
         "github.event.workflow_run.event": "pull_request",
         "github.event.workflow_run.head_sha": "a" * 40,
+        # DRE-10783: a fork's pull request, so the superseded rule reads no
+        # branch tip and the reads counted here are the out-of-memory gate's.
+        "github.event.workflow_run.head_repository.full_name": "someone-else/fork",
         "github.event.repository.default_branch": "main",
         "github.token": "test-token",
         "github.event.workflow_run.path": ".github/workflows/ci.yml",
