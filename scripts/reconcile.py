@@ -12262,6 +12262,13 @@ STALE_MERGE_REFRESH_CAP = int(os.environ.get("STALE_MERGE_REFRESH_CAP", "3"))
 #: quotas. Approved pull requests first, oldest first within each group
 #: (DRE-10707); the tail waits for the next ~15-min sweep.
 STALE_MERGE_REFRESH_SWEEP_CAP = 3
+#: Per-pass READ bound (DRE-10707): how many open pull requests that clear
+#: the cheap skips a pass decides — a compare and a page of check runs each,
+#: plus a whole-thread read for one gh cut short. Taken approved first, then
+#: oldest first (`_stale_merge_ref_read_order`), so what it leaves for a later
+#: pass is the newest unapproved tail. 100 decided pull requests cost about
+#: 200 reads of the read token's 5,000 an hour, whatever the open count.
+STALE_MERGE_REFRESH_EVALUATE_CAP = 100
 #: An ALIAS, deliberately. The literal lives once, in the module the act
 #: registry declares as this act's emitter and reads the constant off
 #: (pipeline_act._TAG_CONSTANT); a second spelling here would be a second
@@ -12684,21 +12691,30 @@ def refresh_stale_merge_refs() -> None:
     DeltaSolv had 22 approved pull requests red on a failure its `main` had
     already fixed, and a person re-ran them one at a time. The refresh used
     to list only the newest 30 open pull requests and to spend its three
-    refreshes a pass oldest first, approved or not. It now reads EVERY open
-    pull request (`_every_open_pr`, threads read whole, so the approval and
-    the marker past gh's first page of comments are seen) and walks them
-    oldest first: a pass that runs out of GitHub reads degrades every pull
-    request it reads after that point, and a newest-first walk would drop
-    exactly the older ones. A pull request whose whole thread could not be
-    read is skipped with one line. The eligible ones are refreshed approved
-    first (`_stale_merge_ref_order`), oldest first within each group;
-    approval decides the order only, never whether one qualifies. Each pull
-    request that passes the skips costs one compare and one page of its
-    head's check runs, plus the by-name reads, made only for a head with a
-    failing check while `main` has moved and shared per `main` tip — so a
-    hundred such pull requests cost about 200 reads a pass on the read
-    token, whose budget is 5,000 an hour. Past it, the pass degrades and the
-    next sweep reads the rest, oldest first again.
+    refreshes a pass oldest first, approved or not. It now lists EVERY open
+    pull request (`_every_open_pr`, first page of comments only) and takes
+    the cheap skips over the whole listing at no read. What a pass READS
+    does not grow with the open count: it decides at most
+    `STALE_MERGE_REFRESH_EVALUATE_CAP` of the rest, taken approved first,
+    then oldest first (`_stale_merge_ref_read_order`), and says in one line
+    how many it left — the newest unapproved ones. Only a pull request taken
+    has a thread gh cut short read whole, so the approval and the marker
+    past gh's first page are seen; one whose whole thread could not be read
+    is skipped with one line. Each decided pull request costs one compare
+    and one page of its head's check runs, plus the by-name reads, made only
+    for a head with a failing check while `main` has moved and shared per
+    `main` tip — about 200 reads a pass at the bound, on the read token
+    whose budget is 5,000 an hour. A rate-limited read degrades the pull
+    requests after it, and the next sweep reads them again.
+
+    The eligible ones are refreshed approved first (`_stale_merge_ref_order`),
+    oldest first within each group; approval decides the order only, never
+    whether one qualifies. The park gate (`fix_dispatch_blocked`) is read on
+    the refresh's own line, so its Linear spend is one request per pull
+    request about to be refreshed — at most `STALE_MERGE_REFRESH_SWEEP_CAP`
+    plus one per parked card passed over, never one per open pull request.
+    `card_parked_for_human` fails SAFE, so a Linear bucket spent on the
+    whole listing would have read every card as parked and refreshed none.
 
     The pull request gets a ONE-LINE note (`stale_merge_ref.pr_note`) opening
     with the marker, then the act's trailer; the card keeps the whole
@@ -12716,7 +12732,8 @@ def refresh_stale_merge_refs() -> None:
 
     DIRTY PRs belong to `unstick_conflicts` — `update-branch` cannot resolve a
     conflict (DRE-2416) — drafts and non-`agent/` branches are not ours, and a
-    human-parked card is nobody's to touch (DRE-2024). An unreadable read is
+    human-parked card is nobody's to touch (DRE-2024): it is passed over and
+    the next eligible pull request takes its slot. An unreadable read is
     UNEVALUATED, recorded and skipped, never guessed at (DRE-2034) — and
     WHICH ledger it is recorded on is decided by the fault, the same way
     `card_branches` decides it (DRE-4278/DRE-4214). A rate-limit refusal that
@@ -12731,40 +12748,52 @@ def refresh_stale_merge_refs() -> None:
             "off switch; no pull request is read and none is refreshed"
         )
         return
-    prs = _every_open_pr("stale-merge-ref")
+    # Threads are NOT read whole here: only the pull requests this pass will
+    # decide pay that read, below (DRE-10707).
+    prs = _every_open_pr("stale-merge-ref", whole_threads=False)
     if prs is None:
         return  # recorded on the rail by the listing itself
 
+    # Every cheap skip comes BEFORE any read: a PR this rule may not act on
+    # must not cost a whole-thread read, a compare and the check-run payloads
+    # to find that out. And none of them reaches the approved-first sort
+    # below (DRE-10707).
+    candidates = [
+        pr for pr in prs
+        if card_branch(pr.get("headRefName")) and not pr.get("isDraft")
+        # DIRTY: unstick_conflicts owns it; update-branch cannot help.
+        and pr.get("mergeStateStatus") != "DIRTY"
+        and pr.get("headRefOid") and pr.get("baseRefName")
+    ]
+    # The per-pass READ bound (DRE-10707): what a pass reads does not grow
+    # with the open count. Taken approved first, then oldest first, and only
+    # the pull requests taken have a cut-short thread read whole.
+    candidates = _stale_merge_ref_read_order(candidates)
+    taken = candidates[:STALE_MERGE_REFRESH_EVALUATE_CAP]
+    past_bound = len(candidates) - len(taken)
+    if past_bound > 0:
+        print(
+            f"stale-merge-ref: {past_bound} open pull request(s) past the "
+            f"per-pass read bound ({STALE_MERGE_REFRESH_EVALUATE_CAP}) were not "
+            "decided this pass — the bound takes approved first, then oldest "
+            "first, so these are the newest unapproved ones (DRE-10707)"
+        )
+    _read_whole_threads(taken, step="stale-merge-ref")
+
     reads = _MergeRefReads("stale-merge-ref")
     eligible = []  # (pr, decision) — refreshed paced below, approved first
-    # The walk goes OLDEST first, never in gh's newest-first order: a pass
-    # that runs out of GitHub reads degrades every pull request it reads
-    # after that point, and the older ones are the ones this read exists to
-    # reach (DRE-10707).
-    for pr in sorted(prs, key=_pr_number):
+    for pr in taken:
         number = pr.get("number")
         try:
-            # Every skip below comes BEFORE the API reads: a PR this rule
-            # may not act on must not cost a compare and the check-run
-            # payloads to find that out. And none of them reaches the
-            # approved-first sort below (DRE-10707).
-            if not card_branch(pr.get("headRefName")) or pr.get("isDraft"):
-                continue
-            if pr.get("mergeStateStatus") == "DIRTY":
-                continue  # unstick_conflicts owns it; update-branch cannot help
             if pr.get(THREAD_UNREADABLE):
                 # The approval read and the marker read below are both reads
-                # of the thread, and the listing has already put it on the rail.
+                # of the thread, and the whole-thread read has already put it
+                # on the rail.
                 print(
                     f"stale-merge-ref: PR #{number} — its full comment thread "
                     "could not be read; not refreshed"
                 )
                 continue
-            head, base = pr.get("headRefOid") or "", pr.get("baseRefName") or ""
-            if not head or not base:
-                continue
-            if fix_dispatch_blocked(pr):
-                continue  # human-parked card (DRE-2024)
             decision = reads.decide(pr)
             if decision is None:
                 continue  # the compare named no merge base; said above
@@ -12804,8 +12833,21 @@ def refresh_stale_merge_refs() -> None:
             print(f"ERROR: stale-merge-ref on PR #{number}: {e}", file=sys.stderr)
 
     eligible = _stale_merge_ref_order(eligible)
-    for pr, decision in eligible[:STALE_MERGE_REFRESH_SWEEP_CAP]:
+    # The park gate is read on the refresh's own line (DRE-10707): one Linear
+    # request per pull request about to be refreshed, never one per open pull
+    # request — `card_parked_for_human` fails SAFE, so a Linear bucket spent
+    # on the whole listing would read every card as parked and refresh
+    # nothing. A human-parked card (DRE-2024) is passed over and the next
+    # eligible pull request takes its slot.
+    refreshed = walked = 0
+    for pr, decision in eligible:
+        if refreshed >= STALE_MERGE_REFRESH_SWEEP_CAP:
+            break
+        walked += 1
         try:
+            if fix_dispatch_blocked(pr):
+                continue  # human-parked card (DRE-2024); said by the gate
+            refreshed += 1
             _refresh_one_merge_ref(pr, decision)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
             _write_failures.append(f"stale-merge-ref on PR #{pr['number']}: {e}")
@@ -12813,7 +12855,7 @@ def refresh_stale_merge_refs() -> None:
                 f"ERROR: stale-merge-ref on PR #{pr['number']}: {e}",
                 file=sys.stderr,
             )
-    deferred = len(eligible) - STALE_MERGE_REFRESH_SWEEP_CAP
+    deferred = len(eligible) - walked
     if deferred > 0:
         print(
             f"stale-merge-ref: {deferred} eligible PR(s) deferred past the "
@@ -12842,6 +12884,24 @@ def _stale_merge_ref_order(eligible: list) -> list:
         eligible,
         key=lambda item: (not newest_critic_verdict_approves(item[0]),
                           _pr_number(item[0])),
+    )
+
+
+def _stale_merge_ref_read_order(prs: list) -> list:
+    """The order the per-pass READ bound is taken in (DRE-10707), before any
+    read: approved pull requests first, then the rest, oldest first within
+    each group. Approval is read off the listing's first page of comments,
+    so a thread gh cut short at that page (`GH_LIST_COMMENT_PAGE`) may hold
+    an APPROVE past it and is taken with the approved ones — its whole
+    thread is read only once it is taken. `_stale_merge_ref_order` orders
+    the refreshes afterwards, off the whole thread."""
+    return sorted(
+        prs,
+        key=lambda pr: (
+            not (len(pr.get("comments") or []) >= GH_LIST_COMMENT_PAGE
+                 or newest_critic_verdict_approves(pr)),
+            _pr_number(pr),
+        ),
     )
 
 
@@ -16964,7 +17024,7 @@ def _read_whole_threads(prs: list[dict],
 OPEN_PR_LISTING_CEILING = 1000
 
 
-def _every_open_pr(step: str) -> list[dict] | None:
+def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | None:
     """EVERY open pull request, up to `OPEN_PR_LISTING_CEILING`, with the
     seven `--json` fields `_open_pr_listing()` reads (DRE-10707).
 
@@ -16979,6 +17039,14 @@ def _every_open_pr(step: str) -> list[dict] | None:
     carries `THREAD_UNREADABLE`, recorded on the rail under `step`. A failed
     listing records `<step>: PR listing failed: …` on the fail-loudly rail
     and answers **None**, never `[]` (DRE-2034).
+
+    `whole_threads=False` leaves every thread at gh's first page, for a
+    caller that reads whole only the pull requests it will act on: the
+    stale-merge-ref refresh does, so a draft or a dependabot branch with a
+    long thread costs no read and puts nothing on the rail.
+
+    gh answers NEWEST first, so a listing cut at the ceiling drops the same
+    oldest tail on every pass, and the WARNING says so.
 
     NOT memoised: each caller reads it once per pass. The stale-merge-ref
     refresh changes heads that the crashed-review pass reads later in the
@@ -17001,10 +17069,12 @@ def _every_open_pr(step: str) -> list[dict] | None:
     if len(prs) >= OPEN_PR_LISTING_CEILING:
         print(
             f"WARNING: {step}: the open pull-request listing came back at its "
-            f"ceiling of {OPEN_PR_LISTING_CEILING} — the oldest open pull "
-            "requests past it were not read this pass"
+            f"ceiling of {OPEN_PR_LISTING_CEILING} — gh lists newest first, "
+            "so the oldest open pull requests past it were not read this "
+            "pass, and the same ones are dropped every pass until fewer are open"
         )
-    _read_whole_threads(prs, step=step)
+    if whole_threads:
+        _read_whole_threads(prs, step=step)
     return prs
 
 
