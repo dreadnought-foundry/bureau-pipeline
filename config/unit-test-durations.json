@@ -2,6 +2,8 @@
   "method": "CI run 48284261818 (the nightly on main, head 9246d42), jobs 148234610783, 148234611213, 148234611226, 148234611279, 148234611315 and 148234611520: the suite in 6 parts, every part green, re-measured by tests.yml's durations refresh (DRE-7577); seconds per file from the runner's timestamps on each pytest -v result line",
   "provenance": {
     "tests/test_admission.py": "a local pytest run on the fixing runner, 2026-12-09: 65 passed in 0.45s (DRE-9948)",
+    "tests/test_green_light_row_gates.py": "nightly run 48284261818 measured tests/test_green_light_rows.py, then one file, at 973.36s; DRE-10743 split it in two and apportioned those seconds by one local pytest --durations=0 run of both halves on the building runner, 2026-12-14: tests/test_green_light_rows.py 302.54s (35 tests), tests/test_green_light_row_gates.py 299.87s (53 tests); this half's share, 973.36 - 488.84",
+    "tests/test_green_light_rows.py": "nightly run 48284261818 measured tests/test_green_light_rows.py, then one file, at 973.36s; DRE-10743 split it in two and apportioned those seconds by one local pytest --durations=0 run of both halves on the building runner, 2026-12-14: tests/test_green_light_rows.py 302.54s (35 tests), tests/test_green_light_row_gates.py 299.87s (53 tests); this half's share, 973.36 x 302.54 / 602.41",
     "tests/test_infra_stop_rule.py": "a local pytest run on the fixing runner, 2026-12-12: 65 passed in 0.81s (DRE-10147)"
   },
   "seconds": {
@@ -279,7 +281,8 @@
     "tests/test_green_light_false_arrivals_2026_10_10.py": 1.4,
     "tests/test_green_light_rename.py": 0.85,
     "tests/test_green_light_reply.py": 1.55,
-    "tests/test_green_light_rows.py": 973.36,
+    "tests/test_green_light_row_gates.py": 484.52,
+    "tests/test_green_light_rows.py": 488.84,
     "tests/test_green_light_writers_declare.py": 26.7,
     "tests/test_groom_context.py": 0.05,
     "tests/test_groom_context_second_team.py": 0.01,

@@ -122,9 +122,50 @@ is a PART's clock, and the arithmetic is the same rule applied to a part: the
 heaviest part's predicted share of the longest whole-suite run, doubled. The
 whole-suite measurements above stay — they are what a part's share is a share
 of.
+
+AND THEN JUDGED FROM THE RECORD (DRE-10743, measured 2026-12-14). Six parts
+had held since DRE-9231 (2026-11-05), and the 2x rule above still passed: it
+scaled the heaviest part's share of a whole-suite run measured on 2026-10-04,
+a figure the suite had long outgrown. The record told the truth instead.
+`config/unit-test-durations.json`, measured from nightly run 48284261818 on
+2026-12-09, held about 130 minutes of test work, so six even parts were each
+predicted at 21.7 minutes (15.6 when DRE-9231 chose six). On ten main runs the
+slowest part rotated among all six, ran up to about 1.35x its prediction, and
+passed 25 minutes on eight of the ten:
+
+    run 49173854756  p4 29.4  p2 28.7  p3 25.6  p1 22.8  p5 21.4  p6 18.9
+    run 49165035561  p4 29.4  p3 25.7  p1 24.0  p5 23.4  p6 22.0  p2 18.2
+    run 49157673007  p5 29.4  p3 26.2  p2 24.0  p4 20.9  p1 16.4  p6 15.9
+
+and both runs of PR #1769 lost part 4 at the 30-minute cap with no test failed
+(run 49390225212 at 99%, run 49398118657 at 91%). In the second, part 4's
+files took 29.0 minutes against 21.0 recorded for the same files, spread
+across them rather than in one. The suite had outgrown six parts.
+
+The record also misses what comes before a part's first result line:
+`_measure_log` starts timing there. In both canceled part-4 jobs that line
+came 73 seconds into the job (about 10 seconds of checkout and install, then
+about 62 of pytest collection), so the rule adds `SETUP_SECONDS`.
+
+One file set a floor under the parts: `tests/test_green_light_rows.py`,
+recorded at 973.36 seconds (16.2 minutes). The splitter never divides a file,
+so from nine parts up every count predicted the same 16.2-minute heaviest
+part. DRE-10743 split it along its class lines into two files of about eight
+minutes each, and the parts went from six to ten.
+
+So the rule is now the record's, re-judged on every pull request that changes
+it, the nightly refresh's included: the heaviest part the record predicts at
+the workflow's part count, plus `SETUP_SECONDS`, must not pass
+`PREDICTION_SHARE` (60%) of the part's clock — 18 of 30 minutes. The worst
+part above ran about 1.35x its prediction, and 18 x 1.35 is about 24.5, so a
+prediction at 60% keeps the worst runner inside 25 of 30. It goes red while
+real runs are still about five minutes inside the cap, not when one is
+canceled. The 2x and spread assertions, and the 2026-10-04 whole-suite
+figures they scaled, are gone.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -139,20 +180,24 @@ WORKFLOWS = REPO / ".github" / "workflows"
 WORKFLOW = "tests.yml"
 JOB = "unit"
 
-#: Longest real `scripts unit tests` job in the sampled window, the forty most
-#: recent `main` runs (run 37155389278, 2026-10-03). It succeeded with 39
-#: seconds to spare under the 40m cap.
-OBSERVED_MAX_SECONDS = 2361
+#: What a part spends before its first test result line, which the record
+#: does not count: `unit_test_parts._measure_log` starts timing at the first
+#: result. Both canceled part-4 jobs on PR #1769 (runs 49390225212 and
+#: 49398118657) printed that line 73 seconds after the job started — about 10
+#: seconds of checkout and install, then about 62 of pytest collection.
+SETUP_SECONDS = 75
 
-#: Shortest in the same window (run 37097815047). The gap between the two is
-#: the run-to-run spread the cap has to absorb, and it is the whole argument:
-#: a budget narrower than its own variance is a coin flip, not a limit.
-OBSERVED_MIN_SECONDS = 1195
-OBSERVED_SPREAD_SECONDS = OBSERVED_MAX_SECONDS - OBSERVED_MIN_SECONDS
+#: The share of a part's clock its predicted seconds, setup included, may
+#: reach. The worst part on ten main runs (2026-12) ran about 1.35x its
+#: prediction; at 60% of 30 minutes, 18 x 1.35 is about 24.5, inside 25 of 30.
+PREDICTION_SHARE = 0.60
 
-#: Where job 111542354301 (run 37235481401, PR #721's rerun) was canceled, at
-#: 76% with no test failed (40m16s against a 40m0s cap).
-CANCELLED_AT_SECONDS = 2416
+#: The record as it stood before DRE-10743 — six parts, and
+#: `tests/test_green_light_rows.py` still one file — with the test files
+#: pytest collected from that tree. Pinned so the rule is shown to bite on the
+#: figures that canceled PR #1769's part 4, however the live record moves.
+BEFORE_DRE_10743 = REPO / "tests" / "fixtures" / "unit-test-durations-before-dre-10743.json"
+PARTS_BEFORE_DRE_10743 = 6
 
 
 def _timeout_minutes(workflow: str, job: str) -> int:
@@ -176,52 +221,71 @@ def _part_count() -> int:
     return len(doc["jobs"][JOB]["strategy"]["matrix"]["part"])
 
 
-def _heaviest_part_seconds() -> float:
-    """The heaviest part's predicted share of the longest whole-suite run."""
-    files = unit_test_parts.discover(REPO)
-    weights = unit_test_parts.weigh(
-        files, unit_test_parts.load_weights(unit_test_parts.DURATIONS))
-    split = unit_test_parts.assign(files, _part_count(), weights)
-    heaviest = max(sum(weights[f] for f in part) for part in split)
-    return OBSERVED_MAX_SECONDS * heaviest / sum(weights.values())
+def heaviest_part_seconds(files: list[str], measured: dict[str, float],
+                          of: int) -> float:
+    """The heaviest of `of` parts, in the record's seconds, as
+    `unit_test_parts.assign` splits `files` — what `list` would hand out."""
+    weights = unit_test_parts.weigh(files, measured)
+    split = unit_test_parts.assign(files, of, measured)
+    return max(sum(weights[f] for f in part) for part in split)
 
 
-def test_the_cap_clears_the_heaviest_part_with_the_spread_on_top():
-    """THE defect, four times: the suite was still running, and the check went
-    red. A part's clock has to clear the part's own predicted work plus the
-    run-to-run spread, scaled to its share — the 16-vs-93 shape must not
-    reappear one level down.
+def predicted_seconds(files: list[str], measured: dict[str, float],
+                      of: int) -> float:
+    """The heaviest part's predicted wall clock: its record seconds plus the
+    setup and collection the record does not count."""
+    return heaviest_part_seconds(files, measured, of) + SETUP_SECONDS
+
+
+def budget_seconds(timeout_minutes: int) -> float:
+    """The most a part may be predicted at: 60% of its clock."""
+    return PREDICTION_SHARE * timeout_minutes * 60
+
+
+def test_the_heaviest_part_with_its_setup_stays_within_sixty_percent_of_the_cap():
+    """THE rule (DRE-10743). The heaviest part the record predicts at the
+    workflow's own part count, plus `SETUP_SECONDS`, is at most 60% of the
+    `unit` job's `timeout-minutes`. Red on whichever pull request pushes the
+    prediction past it — usually the nightly durations refresh's, where the
+    record changes — while real runs are still about five minutes inside the
+    cap. The remedy is more parts, or a heavy file split, never a longer clock.
     """
-    wall = _timeout_minutes(WORKFLOW, JOB) * 60
-    share = _heaviest_part_seconds()
-    spread = OBSERVED_SPREAD_SECONDS * share / OBSERVED_MAX_SECONDS
-    assert wall >= share + spread, (
-        f"{WORKFLOW} job {JOB!r} gives each part {wall}s, but the heaviest "
-        f"part is predicted at {share:.0f}s with {spread:.0f}s of spread."
-    )
+    of = _part_count()
+    wall = _timeout_minutes(WORKFLOW, JOB)
+    predicted = predicted_seconds(
+        unit_test_parts.discover(REPO),
+        unit_test_parts.load_weights(unit_test_parts.DURATIONS), of)
+    assert predicted <= budget_seconds(wall), (
+        f"{WORKFLOW} job {JOB!r}: the heaviest of {of} parts is predicted at "
+        f"{predicted / 60:.1f} minutes ({SETUP_SECONDS}s of setup included), "
+        f"more than {PREDICTION_SHARE:.0%} of its {wall}-minute cap "
+        f"({budget_seconds(wall) / 60:.0f} minutes). A slow runner takes about "
+        f"1.35x the prediction; add a part to `matrix.part` and `PARTS`, or "
+        f"split the heaviest test file.")
 
 
-def test_the_cap_has_real_margin_over_the_heaviest_part():
-    """Not just above the heaviest part — above it with room.
+def test_the_rule_bites_on_the_record_that_canceled_part_4():
+    """Fed the record as it stood before DRE-10743, at six parts, the rule
+    fails: 21.7 minutes predicted, plus 75 seconds, is 77% of 30. Those are
+    the figures under which both runs of PR #1769 lost part 4 at the cap."""
+    before = json.loads(BEFORE_DRE_10743.read_text(encoding="utf-8"))
+    heaviest = heaviest_part_seconds(
+        before["files"], before["seconds"], PARTS_BEFORE_DRE_10743)
+    assert round(heaviest / 60, 1) == 21.7, heaviest
+    predicted = heaviest + SETUP_SECONDS
+    assert round(predicted / (30 * 60), 2) == 0.77
+    assert predicted > budget_seconds(30)
 
-    The 5m cap sat 16 seconds above the longest observed run while that run's
-    own spread was 93 seconds; the 10m cap that replaced it sat 52 seconds
-    above, against a spread of 184; the 20m cap after that sat 28 seconds
-    above, against a spread of 377; the 40m cap after that sat 39 seconds
-    above, against a spread of 1,166. By DRE-2422's standard ("a run that
-    SUCCEEDS with exactly zero margin left is not a budget"), each was already
-    spent before the branch that tripped it existed. Doubling the measured
-    work is the same deliberately generous shape the turn-budget siblings use;
-    since DRE-5838 the measured work is a part's, not the whole suite's.
-    """
-    wall = _timeout_minutes(WORKFLOW, JOB) * 60
-    share = _heaviest_part_seconds()
-    assert wall >= share * 2, (
-        f"{WORKFLOW} job {JOB!r} gives each part {wall}s against a heaviest "
-        f"part predicted at {share:.0f}s. The suite grows every week; a cap "
-        f"without 2x headroom over measured work turns the next few dozen "
-        f"green tests into a red required check."
-    )
+
+def test_the_setup_seconds_are_counted():
+    """A part the record alone puts inside the budget, but not once its setup
+    is added, is over it. Two files, two parts, one file each."""
+    budget = budget_seconds(30)
+    weight = budget - SETUP_SECONDS + 1
+    files = ["tests/test_a.py", "tests/test_b.py"]
+    measured = {f: weight for f in files}
+    assert heaviest_part_seconds(files, measured, 2) <= budget
+    assert predicted_seconds(files, measured, 2) > budget
 
 
 def test_the_aggregate_job_declares_a_wall_clock_too():
