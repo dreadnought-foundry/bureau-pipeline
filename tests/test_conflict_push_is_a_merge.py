@@ -44,6 +44,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import conflict_push_guard  # noqa: E402
 import fix_budget  # noqa: E402
 import fix_handoff  # noqa: E402
 import test_fix_committed_not_pushed as cnp  # noqa: E402
@@ -235,6 +236,8 @@ class _HookCase(unittest.TestCase):
         self.assertIn("not GitHub", said)
         self.assertIn("git merge origin/main", said)
         self.assertIn(self.ws.start[:8], said)
+        self.assertIn("--no-verify", said)
+        self.assertIn("Do not retry", said)
         refusal = self.ws.refusal()
         self.assertEqual(refusal.get("commit"), commit)
         self.assertTrue(refusal.get("reason"), refusal)
@@ -297,6 +300,30 @@ class AConflictRoundsRealMergeGoesThrough(_HookCase):
         pushed = self.ws.push()
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
         self.assertEqual(self.ws.remote_head(), merge)
+        self.assertEqual(self.ws.refusal(), {},
+                         "a refusal outlived the push that redid it")
+
+    def test_a_refusal_after_a_pushed_merge_is_the_one_recorded(self):
+        """Push-then-refuse: the merge lands, then a later ordinary commit
+        on top of it is refused, and the refusal names that commit."""
+        merge = self.real_merge()
+        self.assert_pushed(self.ws.push(), merge)
+        self.ws.write("feature.py", "feature = 4\n")
+        self.ws.git("commit", "-qm", "fix: after the checks")
+        later = self.ws.sha("HEAD")
+        pushed = self.ws.push()
+        self.assertNotEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(self.ws.remote_head(), merge)
+        self.assertEqual(self.ws.refusal().get("commit"), later)
+
+    def test_a_push_of_the_starting_head_keeps_the_refusal(self):
+        """Refused, then reset and given up: pushing the start delivers
+        nothing, so the refusal is still the round's last word."""
+        commit = self.ordinary_commit()
+        self.assertNotEqual(self.ws.push().returncode, 0)
+        self.ws.git("reset", "-q", "--hard", self.ws.start)
+        self.assertEqual(self.ws.push().returncode, 0)
+        self.assertEqual(self.ws.refusal().get("commit"), commit)
 
 
 class AFixRoundsHookIsUnchanged(_HookCase):
@@ -426,7 +453,7 @@ class TheUploadAndTheReportHaveNothingToCarry(unittest.TestCase):
 # --------------------------------------------------------------------------
 # the Report: one line, nothing counted, nothing delivered, nothing parked
 # --------------------------------------------------------------------------
-def _refused_report(*, head_moved=False) -> cnp.Result:
+def _refused_report(*, head_moved=False, pushed_first=False) -> cnp.Result:
     """The real report_fix_result.sh in conflict mode, after the hook refused
     the agent's one-parent commit and the pull request's head stayed put."""
     for path in cnp.RECEIPT_PATHS:
@@ -436,7 +463,14 @@ def _refused_report(*, head_moved=False) -> cnp.Result:
         cnp._git(td, "init", "-q")
         cnp._git(td, "commit", "-q", "--allow-empty", "-m", "the round's start")
         pre = cnp._git(td, "rev-parse", "HEAD")
-        cnp._git(td, "commit", "-q", "--allow-empty", "-m", MERGE_MESSAGE)
+        landed = pre
+        if pushed_first:
+            # The round's own merge, pushed and on GitHub before the refusal.
+            cnp._git(td, "commit", "-q", "--allow-empty", "-m", MERGE_MESSAGE)
+            landed = cnp._git(td, "rev-parse", "HEAD")
+            cnp._git(td, "commit", "-q", "--allow-empty", "-m", "fix: after the checks")
+        else:
+            cnp._git(td, "commit", "-q", "--allow-empty", "-m", MERGE_MESSAGE)
         local = cnp._git(td, "rev-parse", "HEAD")
         base = _checkout(td)
         linear_log = os.path.join(td, "linear.jsonl")
@@ -465,7 +499,7 @@ def _refused_report(*, head_moved=False) -> cnp.Result:
         gh_log = os.path.join(td, "gh.jsonl")
         env = dict(os.environ, PATH=binary + os.pathsep + os.environ["PATH"],
                    CLASSIFICATION="", DISPATCH_TOKEN="the-workflow-token",
-                   GH_LOG=gh_log, GH_HEAD=local if head_moved else pre,
+                   GH_LOG=gh_log, GH_HEAD=local if head_moved else landed,
                    GH_THREAD=thread_file, GH_STATE="OPEN",
                    **_report_env(td, "conflict"))
         env.update(PRE_SHA=pre, ATTEMPT="3", RUN_ID=cnp.RUN_ID, RUN_URL=cnp.RUN_URL,
@@ -522,6 +556,45 @@ class TheReportSaysARefusedRoundInOneLine(unittest.TestCase):
         result = _refused_report(head_moved=True)
         self.assertEqual(len(result.comments), 1, result.comments)
         self.assertIn("🔀 Conflict resolution round 3 pushed", result.comments[0])
+
+    def test_a_refusal_after_the_rounds_own_push_is_still_the_refusal(self):
+        """Push-then-refuse: the merge landed, the commit after it was
+        refused. The line is the refusal, never "the branch moved"."""
+        result = _refused_report(pushed_first=True)
+        self.assertEqual(result.proc.returncode, 0,
+                         result.proc.stdout + result.proc.stderr)
+        self.assertEqual(len(result.comments), 1, result.comments)
+        body = result.comments[0]
+        self.assertTrue(body.startswith(
+            f"⛔ Conflict round 3 refused: commit `{result.local[:8]}` "), body)
+        self.assertNotIn("the branch moved", body)
+        self.assertNotIn("was not delivered", body)
+
+
+class TheRefusalLineNeedsARoundNumber(unittest.TestCase):
+    """An uncountable line would let the conflict loop run unbounded."""
+
+    def _line(self, round_number):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, REFUSAL_NAME)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"commit": "8df0b8a2" + "0" * 32,
+                           "reason": "is an ordinary commit"}, fh)
+            return subprocess.run(
+                [sys.executable, str(SCRIPTS / "conflict_push_guard.py"), "line",
+                 "--refusal-file", path, "--round", round_number],
+                capture_output=True, text=True)
+
+    def test_a_positive_round_composes_a_countable_line(self):
+        done = self._line("2")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(conflict_push_guard.is_refusal_line(done.stdout))
+
+    def test_an_empty_or_odd_round_composes_nothing(self):
+        for bad in ("", "0", "two", "-1"):
+            done = self._line(bad)
+            self.assertNotEqual(done.returncode, 0, bad)
+            self.assertEqual(done.stdout, "", bad)
 
 
 # --------------------------------------------------------------------------
@@ -646,6 +719,12 @@ class TheConflictInstructionExpectsTheGuard(unittest.TestCase):
         self.assertIn("pipeline's guard", escalation)
         self.assertIn("reset", escalation)
         self.assertIn("ordinary commit", escalation)
+
+    def test_the_instruction_forbids_bypassing_the_guard(self):
+        run = resolve._run([], merge_state="DIRTY")
+        escalation = run["outputs"]["escalation"]
+        self.assertIn("--no-verify", escalation)
+        self.assertIn("forbidden", escalation)
 
 
 # --------------------------------------------------------------------------
