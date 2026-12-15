@@ -305,8 +305,9 @@ label, does not lift, even if the slug in its stamp has since joined the rail.
 ## Why a Queued card has not moved — `🧾 promotion-wait:`
 
 A Queued card whose blockers are all terminal can still be refused at five
-exits of `promote_ready` that used to only log, and since DRE-9882 waits at a
-sixth for its own `Observe after:` time. Each is now said on the card,
+exits of `promote_ready` that used to only log, since DRE-9882 waits at a
+sixth for its own `Observe after:` time, and since DRE-10856 for its own
+`Waits for stable:` line. Each is now said on the card,
 once per card per reason (DRE-8646). The first line is
 
     🧾 promotion-wait: <reason> — <card id> <plain sentence>
@@ -352,6 +353,27 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   says `observe-after` with it. An epic whose builds ship on another repo
   never releases on this one: a person rewrites the line with an absolute
   time. A declared wait, never clocked, like `observe-after`.
+- `waits-for-stable` — any card whose own `**Waits for stable:** DRE-N` line
+  (its own line, outside fenced code, once, one card id) names a merge
+  bureau-pipeline's `stable` tag does not carry yet, or a card that has not
+  merged (DRE-10856, `scripts/stable_wait.py`). DRE-N's merged pull request
+  on `dreadnought-foundry/bureau-pipeline` is read with `card_pr`, and its
+  merge commit is carried when `compare/stable...<sha>` answers a status in
+  `channel_record.CARRIED`. The comment quotes the line and names the card and
+  its merge; the log says `promotion: <card> waits for stable to carry …` on
+  every pass. A declared wait, never clocked — a stuck channel raises its own
+  alert (`scripts/channel_hold.py`). From any repo but bureau-pipeline both
+  reads go out as `GH_SIBLING_READ_TOKEN` (the DRE-9468 sibling reader), and
+  an empty pull request listing is checked against the repo itself first, so
+  a token that cannot see bureau-pipeline reads as a failed read, never as
+  `has not merged yet`. A read that fails leaves the card in Queued for the
+  next sweep, with nothing on the card: a GitHub rate limit, or a pass that
+  holds no sibling reader, is a `DEGRADED:` line, and any other failure goes
+  on the sweep's read ledger, which turns the run red. A line that does not
+  parse, or names a card not labeled `repo:bureau-pipeline`, never holds the
+  card: it is promoted as before, with one plain comment saying the line was
+  not read and why. Only a sweep that runs this code reads the line, so a
+  repo whose sweep rides `@stable` reads it once `stable` carries DRE-10856.
 
 The once-only key is the pair `(card, reason)`: the comment's own head,
 `🧾 promotion-wait: <reason> —`, read back off the card's whole thread through

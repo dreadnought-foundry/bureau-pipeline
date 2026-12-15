@@ -271,6 +271,7 @@ import promotion_wait  # noqa: E402
 # DRE-6225: ONE reader of the `PROOF:` title — a proof card receives no person
 # marker, so `hand_built` reads it as a person's card by its title.
 import proof_and_demo  # noqa: E402
+import stable_wait  # noqa: E402 — DRE-10856: a card's declared wait for the channel
 # DRE-2291: ONE source for the head-bound review check's name — the sweep
 # must read the same record qa-review.yml writes.
 from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E402
@@ -1104,6 +1105,57 @@ _sandbox_reading: list[tuple[str, str]] = []
 SANDBOX_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
 #: Who made the read, as the unread line names it.
 SANDBOX_READ_IDENTITY = f"the sweep's {SANDBOX_READ_TOKEN}"
+
+
+@contextlib.contextmanager
+def read_as(token: str):
+    """`GH_READ_TOKEN` is `token` for the reads inside, and as it was after:
+    `gh_read` takes its token from the environment at each call, so a
+    sibling read keeps the seam's retry (DRE-9468). An empty `token` is
+    refused: `gh_read` reads it as none and falls back to `GH_TOKEN`, the
+    write-capable identity. One context manager for every read that goes
+    out as the sibling reader — `proof_dispatch._read_as` is this one."""
+    if not token:
+        raise ValueError("no token to read as")
+    before = os.environ.get("GH_READ_TOKEN")
+    os.environ["GH_READ_TOKEN"] = token
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("GH_READ_TOKEN", None)
+        else:
+            os.environ["GH_READ_TOKEN"] = before
+
+
+class SiblingReaderMissing(ReconcileReadError):
+    """A read of another repository with `GH_SIBLING_READ_TOKEN` empty — the
+    mint refused, or a pass (`--promote-only`) whose step holds no such
+    token. Nothing is read: the sweep's own reader covers this repository
+    alone and is never swapped in for the sibling's (DRE-9468)."""
+
+
+def _stable_wait_own() -> bool:
+    """True on bureau-pipeline's own sweep, whose reader covers the repo a
+    `Waits for stable:` line is read on (DRE-10856)."""
+    return REPO.lower() == stable_wait.REPO
+
+
+def _stable_wait_read(args) -> str:
+    """The `gh` reader `stable_wait.gate` reads bureau-pipeline with
+    (DRE-10856): the sweep's own `gh_read` on bureau-pipeline itself, and
+    from any other repo the same seam as `GH_SIBLING_READ_TOKEN` for the
+    length of the read — raising `SiblingReaderMissing`, unread, when that
+    token is empty."""
+    if _stable_wait_own():
+        return gh_read(*args)
+    token = os.environ.get(SANDBOX_READ_TOKEN, "")
+    if not token:
+        raise SiblingReaderMissing(
+            f"{SANDBOX_READ_TOKEN} is empty, so {stable_wait.REPO} is not read "
+            "from this repository — the sweep's own reader cannot see it")
+    with read_as(token):
+        return gh_read(*args)
 
 
 def _declaration_runner(argv: list, env: dict) -> tuple:
@@ -10935,6 +10987,32 @@ def promote_ready(
                       "held on it")
                 if reading.told is not None:
                     _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
+        # The card's own `Waits for stable:` line (DRE-10856), asked of every
+        # card here, before the live re-check and the sign-in probe: a card
+        # that waits for bureau-pipeline's `stable` to carry a named merge
+        # stays in Queued, told once as `🧾 promotion-wait: waits-for-stable`.
+        # A declared wait, never `stand()`-ed. `scripts/stable_wait.py`.
+        # From any other repo it is read as the sibling reader, and a read
+        # that failed is recorded as the `Observe after:` wait records one.
+        stable = stable_wait.gate(card, run=_stable_wait_read,
+                                  issue=linear_ops.get_issue, say=_surface_once,
+                                  own=_stable_wait_own())
+        if not stable.promote:
+            print(stable.log)
+            if isinstance(stable.error, ReconcileRateLimited):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; the next sweep reads it again",
+                         state="rate-limited")
+            elif isinstance(stable.error, SiblingReaderMissing):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; a sweep that holds the sibling "
+                              "reader reads it")
+            elif stable.error is not None:
+                _read_failures.append(
+                    f"waits-for-stable on {card['identifier']}: {stable.error}")
+            continue
+        if stable.log is not None:
+            print(stable.log)
         # THE LIVE RE-CHECK (Stage 2 items 32 and 37, review C2/C3). When any
         # input to this promotion came from the read door — the candidate, or
         # the board the WIP budget was counted on — the card's whole predicate

@@ -581,6 +581,39 @@ until that time; the first pass at or after it lifts the hold and starts
 does not parse, or a build card's merge time that cannot be read, gets one
 plain comment, and the proof is refused on every pass until it reads.
 
+**A card can wait for bureau-pipeline's `stable` channel (DRE-10856).** A
+`**Blocked by:**` relation is met the moment the blocking change merges to
+bureau-pipeline's `main`, but other repos run the pipeline from its `stable`
+tag, which can stand a day or more behind. On 2026-12-15 four cards of epic
+DRE-10847, in four repos, called a new shared step at `@stable` while `stable`
+was about 33 hours behind `main`. A card that needs a bureau-pipeline change
+live on `stable`, not only merged, says so on one line of its own, in one form:
+
+```
+**Waits for stable:** DRE-N
+```
+
+- `DRE-N` is the bureau-pipeline card whose merge this card needs. It must be
+  labeled `repo:bureau-pipeline`, because the `stable` tag carries only
+  bureau-pipeline's merges.
+- The line opens its own line, the way an `Observe after:` line does — inside
+  a list item or bold markup is fine — outside fenced code, at most once. After
+  the colon it names the card id alone: no second id, no note, no
+  parenthetical. Put any explanation on another line.
+
+The sweep's promotion (`promote_ready`, `scripts/reconcile.py`) reads the line
+on every card it is about to promote (`scripts/stable_wait.py`). It finds
+DRE-N's merged pull request on bureau-pipeline and asks whether `stable`
+carries its merge commit. Until it does — or while DRE-N has not merged — the
+card stays in Queued and gets one `🧾 promotion-wait: waits-for-stable`
+comment naming DRE-N. It is a declared wait, so no stall or overdue alarm is
+raised for it. The first pass after `stable` carries the merge promotes the
+card. A pass that cannot read DRE-N's pull request or the channel leaves the
+card in Queued for the next sweep, said in the run log rather than on the
+card. A line that does not parse, or names a card that is not labeled
+`repo:bureau-pipeline`, never holds a card: it is promoted as before, with one
+plain comment saying why the line was not read.
+
 **Proofs never wait on the CEO's sign-in (DRE-5391).** The CEO decided on
 2026-09-30 that a proof runs as soon as its build cards finish — the pipeline
 dispatches it (DRE-5920, below) — and the card closes on the evidence that run
