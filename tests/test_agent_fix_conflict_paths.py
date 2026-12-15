@@ -238,9 +238,29 @@ def test_without_the_four_variables_the_step_cannot_commit(tmp_path):
     got = run_step(repo, tmp_path, drop=IDENTITY_VARS)
     assert got.proc.returncode != 0
     assert got.answer == ""
-    assert "git commit failed" in got.proc.stderr, got.proc.stderr
+    # git refuses for want of an identity (`git merge` asks for the
+    # committer's before it starts, so the round never reaches its commit)
+    assert "identity unknown" in got.proc.stderr, got.proc.stderr
+    assert repo.git("log", "-1", "--format=%s") == "branch work"
     # a crash leaves the branch at its head, with no merge in progress
     assert _state(repo) == before
+    assert not (repo.path / PLAN).exists()
+
+
+def test_a_crash_after_the_merge_started_leaves_the_branch_at_its_head(tmp_path):
+    # `prepare` started its merge and its commit then failed: it exits 2 with
+    # no answer and the merge still in progress. The step aborts that merge.
+    repo = _checkout(generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n")))
+    hook = repo.path / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho refused by the test hook >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    before = _state(repo)
+    got = run_step(repo, tmp_path)
+    assert got.proc.returncode != 0
+    assert "git commit failed" in got.proc.stderr, got.proc.stderr
+    assert got.answer == ""
+    assert _state(repo) == before
+    assert not repo.merging()
     assert not (repo.path / PLAN).exists()
 
 

@@ -15,9 +15,15 @@ A product repo can now say three things in one optional file:
 - and the **command that rebuilds** the generated ones.
 
 `scripts/conflict_paths.py` is the file's only reader (DRE-10607), and its
-`prepare` performs the conflict round's merge by it. Nothing calls the script
-yet: the fix-loop wiring cards DRE-10608, DRE-10638, DRE-10639, DRE-10640 and
-DRE-10641 do that, and DRE-10609 writes DeltaSolv's declaration.
+`prepare` performs the conflict round's merge by it. Every conflict round of
+the fix loop runs `prepare` before the agent starts (DRE-10608: `agent-fix.yml`'s
+step `Merge the base by the repo's declaration`, id `conflict_paths`, whose
+merge commit is made as `claude[bot]`). That step publishes its answer as the
+output `answer`, leaves the report at `.bureau-pipeline/conflict-plan.md` on
+`committed` and `partial`, and keeps a `stop` report at
+`$RUNNER_TEMP/conflict-stop-report.md`, named by the output `report`. No later
+step acts on that answer yet: the wiring cards DRE-10638, DRE-10639,
+DRE-10640 and DRE-10641 do, and DRE-10609 writes DeltaSolv's declaration.
 
 ## The file is read from the base branch
 
