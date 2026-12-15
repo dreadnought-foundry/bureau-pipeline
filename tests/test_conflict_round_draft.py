@@ -307,7 +307,8 @@ class TheScriptKeepsTheSkipBeforeTheBudgetTest(unittest.TestCase):
         src = open(os.path.join(ROOT, "scripts", "resolve_fix_pr.sh"),
                    encoding="utf-8").read()
         note = src.index("this pull request is a draft, so the conflict")
-        self.assertLess(note, src.index("fix_budget.py decide"))
+        # The last mention is the call itself; the header names it earlier.
+        self.assertLess(note, src.rindex("python3 .bureau-pipeline/scripts/fix_budget.py decide"))
         self.assertEqual(src.count('[ "$IS_DRAFT" = "true" ]'), 1)
 
 
