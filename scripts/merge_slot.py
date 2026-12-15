@@ -41,6 +41,7 @@ CLI — each command prints `key=value` lines and exits 0 on every answer
         slot=released generation=<g> | slot=not-held | slot=unreadable
     holder --repo R
         holder=<N> head= claimed= generation= [stale=<why>]
+        holder=<N> head= claimed= generation= staleness=unreadable: <why>
         holder=none | holder=unreadable
     waiting-note --head SHA --holder <M|none>
     merged-prs --compare-file FILE          prs=<N>,<M>
@@ -147,7 +148,8 @@ def current(refs) -> tuple:
     listing, its `object.sha`. A ref whose last segment is not a positive
     decimal with no leading zero is ignored. No ref at all is `(0, None)`, a
     free slot at generation 0. Raises ValueError when the listing is not a
-    list, which every caller reads as unreadable."""
+    list, or when any slot ref names no object — whatever order the listing
+    comes in — which every caller reads as unreadable."""
     if not isinstance(refs, list):
         raise ValueError("matching-refs payload is not a list")
     best = (0, None)
@@ -155,12 +157,13 @@ def current(refs) -> tuple:
         if not isinstance(item, dict):
             continue
         g = _ref_generation(item.get("ref"))
-        if g is None or g <= best[0]:
+        if g is None:
             continue
         sha = (item.get("object") or {}).get("sha")
         if not isinstance(sha, str) or not sha:
             raise ValueError(f"slot ref {item.get('ref')} names no object")
-        best = (g, sha)
+        if g > best[0]:
+            best = (g, sha)
     return best
 
 
@@ -493,8 +496,11 @@ def cmd_holder(repo: str) -> int:
              ("claimed", record["claimed"]), ("generation", slot.generation)]
     try:
         why = staleness(repo, record)
-    except Unreadable:
-        why = None
+    except Unreadable as e:
+        # Unknown renders as unknown: never the lines of a holder read and
+        # found fresh (standards/console-honesty.md).
+        pairs.append(("staleness", f"unreadable: {_one_line(e)}"))
+        return _emit(*pairs)
     if why:
         pairs.append(("stale", why))
     return _emit(*pairs)
