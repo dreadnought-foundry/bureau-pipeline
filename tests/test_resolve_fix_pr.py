@@ -168,7 +168,17 @@ class TheFileRunsAsAFileTest(unittest.TestCase):
         self.assertEqual(outputs["card"], "DRE-2721")
         self.assertEqual(outputs["mode"], "fix")
         self.assertEqual(outputs["attempt"], "2")
+        # DRE-10840: the merge state goes out beside the head, off the same
+        # read, for the thread step's answered-by-a-push rule.
+        self.assertEqual(outputs["head_sha"], "d9f2c1ab" + "0" * 32)
+        self.assertEqual(outputs["merge_state"], "CLEAN")
         self.assertEqual(posted, "")
+
+    def test_the_header_names_the_merge_state_output(self):
+        text = SCRIPT.read_text()
+        outputs = text[text.find("# Outputs, to $GITHUB_OUTPUT"):]
+        outputs = outputs[:outputs.find("\n#\n")]
+        self.assertIn("merge_state", outputs)
 
 
 HEAD = "735e4c75" + "0" * 32
@@ -432,6 +442,16 @@ class AHeldPullRequestGetsOneHoldNoticeTest(unittest.TestCase):
         # gets one more notice and then stops.
         old = rest(POOL, CONFLICT_HOLD_BEFORE)
         self.assert_one_hold(self.again(CONFLICT_HOLD, old), CONFLICT_HOLD)
+
+    def test_the_conflict_hold_opens_with_the_words_the_thread_rule_reads(self):
+        # DRE-10840: fix_context releases a conflict hold a push answered by
+        # these opening words; rewording the hold would silently disarm it.
+        body = _posted_hold(CONFLICT_HOLD)
+        self.assertTrue(body.startswith(fix_context.CONFLICT_HOLD_PREFIX), body)
+        self.assertTrue(fix_context.CONFLICT_HOLD_PREFIX.startswith(
+            fix_context.BLOCKER_PREFIX))
+        self.assertFalse(_posted_hold(FIX_HOLD).startswith(
+            fix_context.CONFLICT_HOLD_PREFIX))
 
     def test_the_hold_carries_its_commit_after_the_pinned_sentences(self):
         for prefix in KINDS:
