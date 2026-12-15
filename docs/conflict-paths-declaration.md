@@ -59,6 +59,9 @@ drawing in the merged copy equals the copy of the side that changed it (the
 merge base's where neither did), and the merged copy holds exactly those
 drawings; and every other top-level key equals the copy of the side that
 changed it, with none changed on both sides. Anything else is not verified.
+The order of the drawings in the list is not part of it: a merged copy holding
+exactly the right drawings in a different order verifies, so a design source
+whose meaning lives in that order is not protected by this check.
 
 ### A worked example
 
@@ -91,20 +94,27 @@ conflict is in play too, and a conflict round never commits it without a look.
 `python3 .bureau-pipeline/scripts/conflict_paths.py prepare --base <ref> --round <n> --env-out <file> --report-out <file>`
 runs in the pull request's checkout, on its branch, and writes exactly one line
 to `--env-out`: `CONFLICT_PATHS=undeclared`, `current`, `stop`, `committed` or
-`partial`.
+`partial`. A run that exits 2 instead — a git command failed, or it refused
+to start — writes nothing to `--env-out` and no report, so a caller treats a
+missing file as a crash, never as an answer still to come.
 
-1. **No file on the base** — `undeclared`, nothing touched.
-2. **A file that breaks the contract** — `stop`, cause `declaration`. A repo
+1. **A merge already in progress** — `prepare` refuses it before anything
+   else touches the checkout: exit 2, nothing touched, and stderr says
+   `conflict-paths: a merge is already in progress`. It starts its own merge,
+   and never adopts, commits or aborts one it did not start — including its
+   own `partial` merge run again.
+2. **No file on the base** — `undeclared`, nothing touched.
+3. **A file that breaks the contract** — `stop`, cause `declaration`. A repo
    that tried to declare its drawings is never merged blind.
-3. **Nothing to merge** — the base is already part of the branch: `current`,
+4. **Nothing to merge** — the base is already part of the branch: `current`,
    nothing touched, no report.
-4. It runs `git merge --no-commit --no-ff <base>`.
-5. **Design sources in play.** An unmerged design source stops the round
+5. It runs `git merge --no-commit --no-ff <base>`.
+6. **Design sources in play.** An unmerged design source stops the round
    (cause `drawings`). One git merged cleanly is kept only when it is verified
    drawing by drawing; otherwise it stops too. Without `drawings` declared, or
    with a copy that does not parse, it cannot be verified, so both sides
    changing it always stops. A stop aborts the merge.
-6. **Other files still unmerged.** When any unmerged path is neither a design
+7. **Other files still unmerged.** When any unmerged path is neither a design
    source nor generated, `prepare` runs **no rebuild**: a generated file is
    built from sources, and one of those may still hold conflict markers. It
    leaves the merge in progress and answers `partial`. Its report is the
@@ -118,7 +128,7 @@ to `--env-out`: `CONFLICT_PATHS=undeclared`, `current`, `stop`, `committed` or
    by hand, or take a whole side of one. `rebuild` runs nothing while another
    path is still unmerged, or while a file the agent resolved still holds a
    line opening `<<<<<<< ` or `>>>>>>> `.
-7. **Generated files in play**, only when nothing else is unmerged: every one
+8. **Generated files in play**, only when nothing else is unmerged: every one
    is deleted from the working tree — no side's copy is left as a placeholder —
    and the declared `rebuild` runs from the repo root. A command that fails,
    runs past the limit, or does not write a deleted file back (one either side
@@ -126,7 +136,7 @@ to `--env-out`: `CONFLICT_PATHS=undeclared`, `current`, `stop`, `committed` or
    merge. On success every path the `generated` patterns match is staged. With
    no generated path in play the command does not run, and git's merge of the
    generated files stands.
-8. It records the round in `.git/bureau-conflict-rebuild.json` — the two
+9. It records the round in `.git/bureau-conflict-rebuild.json` — the two
    parents, and for every declared path in play the blob staged for it,
    `absent`, or `pending` for a generated path left to the agent's rebuild —
    and, with nothing left unmerged, commits
@@ -134,16 +144,18 @@ to `--env-out`: `CONFLICT_PATHS=undeclared`, `current`, `stop`, `committed` or
    is `--base` with one leading `origin/` removed. `prepare` sets no git
    identity; the caller does.
 
-`guard --base <ref>` is the pre-push backstop. For each merge commit new to the
-remote it recomputes the declared paths in play from the commit's two parents,
-and refuses the push when one holds a blob other than the record's for the same
+`guard --base <ref>` is the pre-push backstop, and it covers the round's
+merge commits only. For each merge commit new to the remote it recomputes the
+declared paths in play from the commit's two parents, and refuses the push when one holds a blob other than the record's for the same
 parents, is still `pending`, or has no record. A refusal is one line on stderr:
 `conflict-paths: guard refused <commit8> — <path>: <why>`, where `<why>` is
 `not the copy the declared merge recorded`, `left for the rebuild and never
 rebuilt` or `no record of the declared merge`. So taking the base's or the
 branch's copy of a declared file whole is refused. A repo with no declaration
 on the base passes; a git read that fails prints
-`conflict-paths: guard could not read` and lets the push through.
+`conflict-paths: guard could not read` and lets the push through. An ordinary
+(single-parent) commit pushed after the merge is not inspected: a declared file
+taken whole in one is not refused by `guard`.
 
 ## The rebuild limit: 540 seconds
 
@@ -176,7 +188,10 @@ not clean, deletes every tracked file the `generated` patterns match, and runs
 `conflict-paths: rebuild took <n>s of the 540s limit`, and exits 1 with
 `conflict-paths: rebuild ran past the 540s limit` when it was stopped, or naming
 each file that is missing afterwards or whose bytes differ from the committed
-copy. A repo writing its declaration runs it before the file reaches the base
+copy. On every failure it prints
+`conflict-paths: the working tree is left as the rebuild left it` — the
+generated files it deleted are not restored; `git checkout -- .` brings them
+back. A repo writing its declaration runs it before the file reaches the base
 branch, so a command that passes it cannot time out every conflict round
 afterwards.
 

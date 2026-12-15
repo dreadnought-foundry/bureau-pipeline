@@ -794,9 +794,18 @@ def prepare(args) -> int:
     if git_ok("merge-base", "--is-ancestor", base_sha, head, cwd=root):
         return _answer(args, "current")
 
+    if merging(cwd=root):
+        # Never adopt a merge `prepare` did not start: committing it would
+        # answer `committed` for work this round never merged, and a stop
+        # would abort the resolutions staged in it.
+        raise GitError("a merge is already in progress; `prepare` starts its own "
+                       "merge and will not adopt one — nothing was touched")
     remove_record(root)
     proc = _run_git(["merge", "--no-commit", "--no-ff", base_sha], cwd=root)
-    if not merging(cwd=root):
+    # git exits 1 for a merge it started with conflicts; anything else, or a
+    # MERGE_HEAD other than the base, is a merge this round did not start.
+    if (proc.returncode not in (0, 1) or not merging(cwd=root)
+            or resolve("MERGE_HEAD", cwd=root) != base_sha):
         raise GitError("git merge started no merge: "
                        + (proc.stdout + proc.stderr).decode("utf-8", "replace").strip())
     unmerged = unmerged_stages(cwd=root)
@@ -1046,14 +1055,17 @@ def check(args) -> int:
     run = run_rebuild(decl.rebuild or "", root)
     print(f"conflict-paths: rebuild took {math.ceil(run.seconds)}s of the "
           f"{run.limit}s limit")
+    left_as_is = "conflict-paths: the working tree is left as the rebuild left it"
     if run.timed_out:
         print(f"conflict-paths: rebuild ran past the {run.limit}s limit",
               file=sys.stderr)
+        print(left_as_is, file=sys.stderr)
         return 1
     if run.code != 0:
         print(f"conflict-paths: the rebuild command failed (exit code {run.code}); "
               f"the last {OUTPUT_TAIL_LINES} lines of its output:", file=sys.stderr)
         print(run.tail() or "(no output)", file=sys.stderr)
+        print(left_as_is, file=sys.stderr)
         return 1
     after = _z(git_bytes("status", "--porcelain", "-z", "--untracked-files=all", cwd=root))
     if after:
@@ -1064,8 +1076,7 @@ def check(args) -> int:
                     "differs from the committed copy")
             print(f"conflict-paths: rebuild did not write back {rel} — it {word}",
                   file=sys.stderr)
-        print("conflict-paths: the working tree is left as the rebuild left it",
-              file=sys.stderr)
+        print(left_as_is, file=sys.stderr)
         return 1
     print("conflict-paths: the rebuild wrote every generated file back byte for byte")
     return 0
