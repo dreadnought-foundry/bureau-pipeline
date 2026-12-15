@@ -72,6 +72,15 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # rows; and database-architect writes schema and migrations, never
     # sign-in.
     #
+    # release-stage.md (DRE-10716) records the CEO's decision of 2026-12-14
+    # that a repo with no customers yet merges on a green build and is
+    # reviewed after (`prelaunch`), and that only he changes a repo's stage.
+    # It changes how every pull request is gated, so it goes to the seven
+    # roles that plan, build, review or fix one: planner, engineer, frontend,
+    # devops, database-architect, critic and fix. It sits immediately before
+    # whats-new.md, after sign-in.md where a role carries that, and last for
+    # the planner, which carries no whats-new.md. No other entry moves.
+    #
     # Implementation agents build to the engineering floor + the system shape,
     # against the card contract, and report in the CEO's voice. They also
     # answer the vendor-behavior premortem before touching an external
@@ -80,16 +89,16 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # from what actually happened, never from adjacent signals). An engineer
     # build writes UI code too, so it carries design-system.md (DRE-8720):
     # its shared-parts section is the rule the brief's parts catalog points at.
-    "engineer": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md"],
+    "engineer": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "release-stage.md", "whats-new.md"],
     # Frontend is the engineer in web mode + the design-fidelity standard, and
     # the fleet-wide design system it produces design work inside of
     # (design-system.md — DRE-3938: one `design/` folder, tokens and atoms
     # locked in LOCK.json, everything starting from the master template).
-    "frontend": ["engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "whats-new.md"],
+    "frontend": ["engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "release-stage.md", "whats-new.md"],
     # DevOps shares the engineer set (infra is code; same discipline + shape)
     # minus console-honesty — it authors CDK/CI/migrations, not console
     # state surfaces.
-    "devops": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "whats-new.md"],
+    "devops": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "release-stage.md", "whats-new.md"],
     # The database architect mirrors the devops set exactly: same discipline
     # floor and system shape, builds to a card contract, and answers the vendor
     # premortem (warehouse/ELT work ingests from external sources). No
@@ -99,13 +108,13 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # assembles context the moment a route exists — agents.yaml deliberately
     # routes no `agent:*` label to it yet, but the brief has existed since
     # DRE-1335 and standards_for() raised KeyError for it until now.
-    "database-architect": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
+    "database-architect": ["engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "release-stage.md", "whats-new.md"],
     # The planner authors cards (card-quality), sizes them against the
     # engineering floor, writes plan comments the CEO reads (comms), bakes
     # the vendor-boundary answers into boundary-touching cards, must account
     # for every designed surface (design-parity — DRE-2116), and produces the
     # epic's CEO-facing artifact (plan-artifact — DRE-2720).
-    "planner": ["card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md"],
+    "planner": ["card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md", "release-stage.md"],
     # The critic reviews diffs AGAINST the engineering + architecture
     # standards — walks the vendor-boundaries checklist on boundary-touching
     # PRs, the console-honesty rules on console cards, and the design-parity
@@ -118,7 +127,7 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # design-system.md (DRE-3938) joins the design lenses beside design-parity:
     # the critic is the role that says whether a design is really done, and it
     # cannot hold work to a folder shape and a lock it was never handed.
-    "critic": ["engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "whats-new.md"],
+    "critic": ["engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "release-stage.md", "whats-new.md"],
     # The two PLAN critics (DRE-2721). Their standards sets differ on purpose,
     # because their questions do:
     #   pre  — "is this fit to take the CEO's time?" It judges the SHAPE of a
@@ -146,7 +155,7 @@ ROLE_STANDARDS: dict[str, list[str]] = {
     # UI code when it answers a REQUEST_CHANGES, and a fix for one finding can
     # add a copy of a shared part while it repairs another, so it carries
     # design-system.md as well (DRE-8720).
-    "fix": ["engineering.md", "design-system.md", "sign-in.md", "whats-new.md"],
+    "fix": ["engineering.md", "design-system.md", "sign-in.md", "release-stage.md", "whats-new.md"],
     "medic": ["engineering.md"],
     # The proof runner (DRE-5921) observes a `PROOF:` card's acceptance
     # criteria against real state and writes the record. card-quality.md
