@@ -116,9 +116,18 @@
 # gate declines it (`rule == superseded-on-default`, medic_retry.py),
 # `retry_declined` and `diagnose` are gated off the same rule, and
 # `superseded` says so in one sentence in this run's summary and ENDS GREEN.
-# A commit still at the tip, a tip that could not be read (a ::warning:: on
-# the gate step), and every `pull_request`, `schedule` or `workflow_dispatch`
-# run keep the retry.
+# DRE-10783 widened the same rule to a `pull_request` run whose head
+# repository is this one. On 2026-12-14 the medic parked DeltaSolv's DRE-10544
+# over CI run 49433656299, which tested the branch's red test-first commit
+# when the pull request was already at its next head. Such a run's commit is
+# no longer its head BRANCH's tip, so the gate step reads that branch's tip
+# instead (one call, on github.token) and the same rule declines it: no
+# rerun, no receipt, no diagnosis, no word on the card. The diagnosis can run
+# twenty minutes, so `diagnose` asks again after its verdict (step `moved`),
+# and a newer head found then skips every step that acts on the card. A
+# commit still at the tip, a tip that could not be read (a ::warning:: on the
+# step), a fork's `pull_request` run, and every `schedule` or
+# `workflow_dispatch` run keep the retry.
 #
 # NINTH EXCEPTION (DRE-8817): THE RETRY WOULD GO BACK ONTO THE SERVICE THAT
 # FAILED IT. On 2026-11-01 agent-bureau #4499's `Console backend shard 3` hung
@@ -327,6 +336,10 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # DRE-10783: a pull-request run's head repository — this one's own
+          # branch is read; a fork's cannot be, and keeps the retry. env, not
+          # inline (DRE-1996).
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
           # DRE-8817: what the runner-service rule reads — the failed run's
           # own workflow file, read at its head on github.token (the stub
           # grants `contents: read`), and the three runner columns' effective
@@ -346,13 +359,22 @@ jobs:
             --jq '[.jobs[] | select(.conclusion=="failure") | .steps[] | select(.conclusion=="failure") | .name] | first // ""' \
             2>/dev/null) || FAILED_STEP=""
           # DRE-6882: the default branch's tip, read only for a push run on
-          # that branch — a pull request, schedule or dispatch run makes no
-          # call. `|| TIP_SHA=""`: a failed read (a blip, or a stub whose
-          # token has no `contents: read`) is an empty value and never a
-          # failed step; the gate then keeps the retry and says so.
+          # that branch. DRE-10783: and a pull-request run's own head
+          # branch's tip, when its head repository is this one. A fork's
+          # pull request, a schedule or a dispatch run makes no call.
+          # `|| TIP_SHA=""`: a failed read (a blip, or a stub whose token has
+          # no `contents: read`) is an empty value and never a failed step;
+          # the gate then keeps the retry and says so.
           TIP_SHA=""
+          TIP_BRANCH=""
           if [ "$EVENT" = "push" ] && [ -n "$DEFAULT_BRANCH" ] && [ "$HEAD_BRANCH" = "$DEFAULT_BRANCH" ]; then
-            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha \
+            TIP_BRANCH="$DEFAULT_BRANCH"
+          elif [ "$EVENT" = "pull_request" ] && [ -n "$HEAD_BRANCH" ] && [ -n "$HEAD_REPOSITORY" ] \
+              && [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
+            TIP_BRANCH="$HEAD_BRANCH"
+          fi
+          if [ -n "$TIP_BRANCH" ]; then
+            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TIP_BRANCH" --jq .object.sha \
               2>/dev/null) || TIP_SHA=""
           fi
           # `|| OUT=""`: this gate must never be able to take the whole medic
@@ -412,6 +434,7 @@ jobs:
             --workflow "$WORKFLOW_NAME" --failed-step "$FAILED_STEP" \
             --event "$EVENT" --head-sha "$HEAD_SHA" \
             --default-branch "$DEFAULT_BRANCH" --tip-sha "$TIP_SHA" \
+            --head-repository "$HEAD_REPOSITORY" --repository "$GITHUB_REPOSITORY" \
             --jobs "$JOBS_FILE" --prior-log "$PRIOR_LOG" \
             --workflow-file "$WORKFLOW_FILE" --annotations "$NOTES_FILE" \
             --ci-runs-on "$CI_RUNS_ON" --short-runs-on "$SHORT_RUNS_ON" \
@@ -601,7 +624,9 @@ jobs:
   # …and UNLESS the run's commit is no longer the default branch's tip
   # (DRE-6882, `rule == superseded-on-default`): a failed push run on the
   # default branch that the branch has moved past is not retried, because a
-  # rerun of that commit, red or green, says nothing about the branch.
+  # rerun of that commit, red or green, says nothing about the branch — nor,
+  # since DRE-10783, a same-repository pull-request run its branch has moved
+  # past.
   # `!= 'false'` rather than `== 'true'` on purpose — the gate answers every
   # decision, so an ABSENT output means the step never ran at all, and that must
   # leave the long-standing behaviour of every watched workflow untouched.
@@ -1121,15 +1146,19 @@ jobs:
           printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$DETAIL"
 
-  # A failed default-branch run the branch has moved past (DRE-6882). The
-  # retry gate read the branch's tip, found it is no longer the run's commit,
-  # and declined the retry; `retry_declined` and `diagnose` are gated off the
+  # A failed run the branch has moved past (DRE-6882): a default-branch run,
+  # or — DRE-10783 — a same-repository pull-request run whose head branch has
+  # moved on, such as a test-first branch's red first commit. The retry gate
+  # read the branch's tip, found it is no longer the run's commit, and
+  # declined the retry; `retry_declined` and `diagnose` are gated off the
   # same rule, so no receipt is written and no diagnosis agent is spent on a
-  # fault the branch may already have fixed. Such a run has no card — `main`
-  # names none — so this job says so in ONE sentence in the medic's own run
-  # summary and as a ::notice::, the sentence the gate composed, and ENDS
-  # GREEN. No attempt gate: a person re-running the superseded run by hand
-  # gets the same answer and the same sentence.
+  # fault the branch may already have fixed. A run on `main` has no card, and
+  # a pull request's card is not this run's to touch — the newer head's own
+  # run is the one that counts — so this job says so in ONE sentence in the
+  # medic's own run summary and as a ::notice::, the sentence the gate
+  # composed, posts nothing on any card, and ENDS GREEN. Schedule, dispatch
+  # and fork runs never reach it. No attempt gate: a person re-running the
+  # superseded run by hand gets the same answer and the same sentence.
   superseded:
     needs: classify
     if: >
@@ -1139,7 +1168,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
-      - name: Say the default branch has moved past this run — no rerun, no card
+      - name: Say the branch has moved past this run — no rerun, nothing on the card
         env:
           # env, not inline ${{ }} (DRE-1996): keep run-supplied text out of
           # the shell line.
@@ -1885,6 +1914,65 @@ jobs:
           echo "step=$STEP" >> "$GITHUB_OUTPUT"
           echo "diagnosis class: $CLASS, step: ${STEP:-none}"
 
+      # HAS THE PULL REQUEST MOVED PAST THE FAILED RUN? (DRE-10783.) The retry
+      # gate read the head branch's tip before this job started, and the
+      # diagnosis above can take twenty minutes, so the newer head of a
+      # test-first branch can land during it. This step makes the same read
+      # on the same workflow token and asks the same rule (`medic_retry.py
+      # superseded`). On `superseded=true` it writes the rule's one sentence
+      # to this run's summary and as a ::notice::, and every step below that
+      # acts on the card — the resume, the delivery, the two moves, the
+      # question and the receipt — stands down: no move, no note and no
+      # re-run on a card for a failure that no longer describes its pull
+      # request. The diagnosis already spent is the one cost left. A read
+      # that fails is `superseded=false` with a ::warning::, so the diagnosis
+      # is delivered as before. Only for a pull-request run from this
+      # repository; a fork's branch cannot be read here.
+      - name: Has the pull request moved past the failed run?
+        id: moved
+        if: >
+          always() &&
+          github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.head_repository.full_name == github.repository
+        env:
+          # The workflow token, as the gate's own tip read: a branch ref is a
+          # `contents: read` read, which the stub grants. The bot is kept for
+          # the pull-request reads no stub grants (DRE-8004).
+          GH_TOKEN: ${{ github.token }}
+          # env, not inline (DRE-1996): the branch name is agent-influenced text.
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          TIP_SHA=""
+          if [ -n "$HEAD_BRANCH" ]; then
+            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_BRANCH" --jq .object.sha \
+              2>/dev/null) || TIP_SHA=""
+          fi
+          OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py superseded \
+            --event "$EVENT" --branch "$HEAD_BRANCH" --head-sha "$HEAD_SHA" \
+            --tip-sha "$TIP_SHA" --default-branch "$DEFAULT_BRANCH" \
+            --head-repository "$HEAD_REPOSITORY" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$RUN_ID") || OUT=""
+          SUPERSEDED=$(printf '%s\n' "$OUT" | sed -n 's/^superseded=//p')
+          DETAIL=$(printf '%s\n' "$OUT" | sed -n 's/^detail=//p')
+          if [ "$SUPERSEDED" != true ] || [ -z "$DETAIL" ]; then
+            if [ -z "$OUT" ]; then
+              echo "::warning title=Branch tip not read::Whether the pull request has moved past run ${RUN_ID} could not be decided, so the diagnosis is delivered as it would be."
+            fi
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+            echo "the pull request's branch has not moved past run ${RUN_ID}, or its tip was not read"
+            exit 0
+          fi
+          echo "superseded=true" >> "$GITHUB_OUTPUT"
+          printf 'detail=%s\n' "$DETAIL" >> "$GITHUB_OUTPUT"
+          printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '::notice::%s\n' "$DETAIL"
+
       # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
       # This job can take twenty minutes before the resume fires, and in that
       # time a person — or the sweep, once DRE-9492 builds its restart, which
@@ -1929,6 +2017,7 @@ jobs:
           needs.classify.outputs.retry != 'false' &&
           steps.verdict.outputs.step == 'requeue-once' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           (github.event.workflow_run.name != 'Agent Plan' ||
            steps.current.outputs.current == 'true')
         env:
@@ -2062,6 +2151,7 @@ jobs:
         if: >
           always() &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           (steps.resume.outputs.resumed != 'true' || steps.target.outputs.kind == 'card')
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -2175,6 +2265,7 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'send-to-planning' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -2235,6 +2326,7 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -2371,6 +2463,7 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           steps.redmain.outputs.held != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
@@ -2472,7 +2565,8 @@ jobs:
            steps.verdict.outputs.step == 'send-to-planning' ||
            steps.verdict.outputs.step == 'fix-path' ||
            steps.verdict.outputs.step == 'ask-person') &&
-          steps.waiting.outputs.waiting != 'true'
+          steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # The bot, for the `fix-path` pull-request read (DRE-8004).

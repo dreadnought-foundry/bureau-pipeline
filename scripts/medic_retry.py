@@ -54,9 +54,16 @@ this module is where the medic asks them:
      retry of a red agent-bureau `main` run finished red ten minutes after the
      fix (#3618) had merged. medic.yml reads the tip (one call, only for such
      a run) and says the skip in its own run summary; it files no receipt and
-     no failure card. A commit still at the tip, a tip that could not be read
-     (said as a warning), and every `pull_request`, `schedule` or
-     `workflow_dispatch` run keep the retry.
+     no failure card. DRE-10783 widened the rule to a `pull_request` run
+     whose head repository is this one: its commit is no longer its head
+     BRANCH's tip once the pull request has moved on — on 2026-12-14 the
+     medic parked DeltaSolv's DRE-10544 over the red test-first commit of a
+     pull request already at its next head. medic.yml reads that branch's
+     tip, and reads it again after a diagnosis (`superseded`), so a head that
+     lands during the diagnosis moves nothing on the card either. A commit
+     still at the tip, a tip that could not be read (said as a warning), a
+     fork's `pull_request` run, and every `schedule` or `workflow_dispatch`
+     run keep the retry.
 
   5. **THE RETRY WOULD GO BACK ONTO THE SERVICE THAT FAILED IT** (DRE-8817).
      A failed or canceled job that had a hang (canceled at its own time
@@ -156,12 +163,18 @@ CLI:
         [--failed-step <failed step's name>] \
         [--snapshot <file to leave the card read in>] \
         [--event <event>] [--head-sha <sha>] [--default-branch <name>] \
-        [--tip-sha <the default branch's tip>] \
+        [--tip-sha <the tip of the branch the rule reads>] \
+        [--head-repository <a pull-request run's head repository>] \
+        [--repository <this repository; $GITHUB_REPOSITORY>] \
         [--jobs <the Jobs API's answer for this attempt>] \
         [--prior-log <attempt 1's failed log>] \
         [--workflow-file <the run's workflow file at its head>] \
         [--annotations <each failed job's annotations>] \
         [--ci-runs-on <value>] [--short-runs-on <value>] [--long-runs-on <value>]
+    python3 medic_retry.py superseded --event <event> --branch <head-ref> \
+        --head-sha <sha> --tip-sha <the branch's tip> \
+        [--default-branch <name>] [--head-repository <slug>] \
+        [--repository <slug>] [--run-id <id>]
     python3 medic_retry.py failed-jobs --jobs <the Jobs API's answer>
     python3 medic_retry.py post --card <DRE-N> --rule <rule> --detail <text> \
         [--run-url <url>]
@@ -195,6 +208,12 @@ otherwise — medic.yml asks it before either rerun of a plan run, so a run a
 person or another medic run already re-ran is not re-run again
 (`attempt_current`). `restart-receipt` posts `plan_restart`'s shared receipt on
 the card once, after a rerun of a plan run (`restart_receipt`).
+
+`superseded` (DRE-10783) prints `superseded=true|false` and `detail=<the
+rule's sentence>` — medic.yml's `diagnose` job asks it after the verdict, so
+a pull request that moved past the failed run during the diagnosis gets no
+move, note or re-run on its card. A tip that was not read is
+`superseded=false` with a `::warning::`.
 
 `decide` prints four `key=value` lines for `$GITHUB_OUTPUT` — `retry`, `rule`,
 `card`, `detail` — one line each, and exits 0 whatever it decides. `post`
@@ -267,6 +286,10 @@ RULE_REFUSED_BY_DESIGN = "refused-by-design"
 # on `main` for a commit that was no longer its tip. A rerun of a superseded
 # commit says nothing about the branch, red or green; medic.yml says the skip
 # in its own run summary, because a run on the default branch has no card.
+# DRE-10783: the same string now covers a pull request's branch too — a
+# same-repository `pull_request` run whose commit is no longer its head
+# branch's tip. The name stays, because medic.yml's `retry_declined`,
+# `superseded` and `diagnose` gates and the tests that pin them name it.
 RULE_SUPERSEDED = "superseded-on-default"
 
 # DRE-8817. The SEVENTH rule: a job hung, was killed out of memory or lost its
@@ -284,10 +307,16 @@ RULE_ROTATION = "credential-rotation-rerun"
 # compares it — a build run's rotation death is DRE-7802's wait, not a rerun.
 PLAN_WORKFLOW = "agent plan"
 
-# The one event the superseded rule reads. A `pull_request` run's commit is the
-# PR's own, and a `schedule` or `workflow_dispatch` run asks about the branch
-# as it stood when it started, so neither is "behind" anything.
+# The two events the superseded rule reads. A `push` run on the default branch
+# (DRE-6882), and — DRE-10783 — a `pull_request` run whose head repository is
+# this one: its commit is the pull request's own only until the branch moves
+# on, and a test-first branch pushes a red commit by rule and then the commit
+# that turns it green. A fork's `pull_request` run keeps the retry, because
+# its branch cannot be read here. A `schedule` or `workflow_dispatch` run asks
+# about the branch as it stood when it started, so it is not "behind"
+# anything, and keeps the retry too.
 SUPERSEDED_EVENT = "push"
+SUPERSEDED_PR_EVENT = "pull_request"
 
 # How much of a commit the sentence names — red_main_repair.SHA_CHARS's width.
 SHORT_SHA = 12
@@ -462,34 +491,67 @@ def out_of_memory_refusal(kill, *, attempt, earlier_log=None) -> str:
     )
 
 
-def reads_the_tip(event, branch, default_branch) -> bool:
+def tip_branch(event, branch, default_branch, head_repository="",
+               repository="") -> str:
+    """The branch whose tip the superseded rule reads for this run, or "".
+
+    A `push` run on the default branch reads the default branch (DRE-6882).
+    A `pull_request` run whose head repository is this repository — compared
+    without case — reads its own head branch (DRE-10783). A fork's run, an
+    unknown head repository, and every other event read nothing.
+    """
+    event = (event or "").strip()
+    branch = (branch or "").strip()
+    default = (default_branch or "").strip()
+    if event == SUPERSEDED_EVENT and default and branch == default:
+        return default
+    head_repo = (head_repository or "").strip().lower()
+    if (event == SUPERSEDED_PR_EVENT and branch and head_repo
+            and head_repo == (repository or "").strip().lower()):
+        return branch
+    return ""
+
+
+def reads_the_tip(event, branch, default_branch, head_repository="",
+                  repository="") -> bool:
     """Is this a run the superseded rule reads — a `push` run on the default
-    branch?
+    branch, or a same-repository `pull_request` run (DRE-10783)?
 
     The one question medic.yml's gate step asks before it makes the tip read,
-    so a `pull_request`, `schedule` or `workflow_dispatch` run costs no call.
+    so a fork's `pull_request`, a `schedule` or a `workflow_dispatch` run
+    costs no call.
     """
-    default = (default_branch or "").strip()
-    return ((event or "").strip() == SUPERSEDED_EVENT
-            and bool(default) and (branch or "").strip() == default)
+    return bool(tip_branch(event, branch, default_branch,
+                           head_repository, repository))
 
 
 def superseded_on_default(event, branch, default_branch, head_sha, tip_sha, *,
-                          run_id="") -> str:
-    """The one sentence that says this run's commit is no longer the default
-    branch's tip, or "" when the run keeps its retry (DRE-6882).
+                          run_id="", head_repository="", repository="") -> str:
+    """The one sentence that says this run's commit is no longer the tip of
+    the branch the rule reads, or "" when the run keeps its retry (DRE-6882;
+    a pull request's branch since DRE-10783).
 
     Fails toward the retry: an empty commit or tip (a read that did not
     answer) is "", never a guess — `_decide_cli` says that case out loud.
     """
     head = (head_sha or "").strip().lower()
     tip = (tip_sha or "").strip().lower()
-    if not reads_the_tip(event, branch, default_branch) or not head or not tip:
+    which = tip_branch(event, branch, default_branch, head_repository, repository)
+    if not which or not head or not tip:
         return ""
     if head == tip:
         return ""
-    default = default_branch.strip()
     run = f"Run {run_id}".strip() if str(run_id or "").strip() else "This run"
+    if (event or "").strip() == SUPERSEDED_PR_EVENT:
+        return (
+            f"{run} failed on commit {head[:SHORT_SHA]}, which is no longer "
+            f"the tip of its pull request's branch {which} (now "
+            f"{tip[:SHORT_SHA]}): a failure of a commit the pull request has "
+            f"moved past says nothing about the pull request, so the medic "
+            f"neither re-runs it nor touches the card — the newer head's own "
+            f"run is the one that counts."
+        )
+    default = which
     return (
         f"{run} failed on commit {head[:SHORT_SHA]}, which is no longer the "
         f"tip of {default} (now {tip[:SHORT_SHA]}): a rerun of a commit "
@@ -1574,10 +1636,12 @@ def _decide_cli(args) -> int:
         out_of_memory=refusal,
         first_kill=kill is not None and not refusal,
         # DRE-6882: the default branch's tip, read by medic.yml's gate step
-        # for a push run on that branch and handed over as a flag.
+        # for a push run on that branch and handed over as a flag — or, since
+        # DRE-10783, a same-repository pull-request run's head branch's tip.
         superseded=superseded_on_default(
             args.event, args.branch, args.default_branch, args.head_sha,
             args.tip_sha, run_id=args.run_id,
+            head_repository=args.head_repository, repository=args.repository,
         ),
         failed_service=failed_service,
         # DRE-9487: a plan run the token renewal killed, re-run once — only
@@ -1591,15 +1655,15 @@ def _decide_cli(args) -> int:
         labels=(facts or {}).get("labels") or (),
         thread=thread,
     )
-    if (decision.retry
-            and reads_the_tip(args.event, args.branch, args.default_branch)
-            and args.head_sha.strip() and not args.tip_sha.strip()):
+    which = tip_branch(args.event, args.branch, args.default_branch,
+                       args.head_repository, args.repository)
+    if decision.retry and which and args.head_sha.strip() and not args.tip_sha.strip():
         # Fail OPEN, out loud, the way an unreadable card is said above: a
         # blip in one read must not silence a retry.
         print(
             f"::warning::medic retry gate: run {args.run_id or '?'} on commit "
             f"{args.head_sha.strip()[:SHORT_SHA]} — the "
-            f"{args.default_branch.strip()} branch's tip could not be read, "
+            f"{which} branch's tip could not be read, "
             f"so the retry was taken.",
             file=sys.stderr,
         )
@@ -1614,6 +1678,46 @@ def _decide_cli(args) -> int:
             file=sys.stderr,
         )
     return 0
+
+
+def _superseded_cli(args) -> int:
+    """`superseded` (DRE-10783): has the branch moved past the failed run
+    since the retry gate asked? Two `key=value` lines for `$GITHUB_OUTPUT`,
+    exit 0 whatever it read. A tip that was not read is `superseded=false`,
+    said as a warning, so the diagnosis is delivered as it would be."""
+    said = superseded_on_default(
+        args.event, args.branch, args.default_branch, args.head_sha,
+        args.tip_sha, run_id=args.run_id,
+        head_repository=args.head_repository, repository=args.repository)
+    which = tip_branch(args.event, args.branch, args.default_branch,
+                       args.head_repository, args.repository)
+    if which and args.head_sha.strip() and not args.tip_sha.strip():
+        print(
+            f"::warning::medic diagnosis: run {args.run_id or '?'} on commit "
+            f"{args.head_sha.strip()[:SHORT_SHA]} — the {which} branch's tip "
+            f"could not be read, so the diagnosis is delivered as it would be.",
+            file=sys.stderr,
+        )
+    print(f"superseded={'true' if said else 'false'}")
+    print(f"detail={said}")
+    return 0
+
+
+def _add_superseded_facts(parser) -> None:
+    """The facts the superseded rule reads (DRE-6882, DRE-10783): the event
+    that started the failed run, its commit, the repository's default branch,
+    the tip of the branch the rule reads — which medic.yml reads only for a
+    push run on the default branch or a same-repository pull-request run —
+    and that run's head repository against this one. Absent means the rule
+    does not apply."""
+    parser.add_argument("--event", default="")
+    parser.add_argument("--head-sha", default="")
+    parser.add_argument("--default-branch", default="")
+    parser.add_argument("--tip-sha", default="")
+    parser.add_argument("--head-repository", default="")
+    # This repository — medic.yml passes `$GITHUB_REPOSITORY`. Absent is "",
+    # which reads no pull request's branch: the rule fails toward the retry.
+    parser.add_argument("--repository", default="")
 
 
 def main(argv=None) -> int:
@@ -1639,14 +1743,8 @@ def main(argv=None) -> int:
     # Stage 2 fix #23. Where to leave the card read for the limit step, so it
     # does not ask Linear for the same comments again (`write_snapshot`).
     gate.add_argument("--snapshot", default="")
-    # DRE-6882. The facts the superseded rule reads: the event that started
-    # the failed run, its commit, the repository's default branch and that
-    # branch's tip, which medic.yml reads only for a push run on it. Absent
-    # means the rule does not apply.
-    gate.add_argument("--event", default="")
-    gate.add_argument("--head-sha", default="")
-    gate.add_argument("--default-branch", default="")
-    gate.add_argument("--tip-sha", default="")
+    # DRE-6882, DRE-10783: the facts the superseded rule reads.
+    _add_superseded_facts(gate)
     # DRE-8239. Two reads medic.yml makes only for a run whose log carries a
     # kill: the Jobs API's answer for this attempt, which names the machine,
     # and — on attempt 2 — attempt 1's failed log, which says whether this is
@@ -1661,6 +1759,12 @@ def main(argv=None) -> int:
     gate.add_argument("--ci-runs-on", default="")
     gate.add_argument("--short-runs-on", default="")
     gate.add_argument("--long-runs-on", default="")
+
+    # DRE-10783: the superseded rule, asked again after the diagnosis.
+    moved = sub.add_parser("superseded")
+    moved.add_argument("--branch", default="")
+    moved.add_argument("--run-id", default="")
+    _add_superseded_facts(moved)
 
     # DRE-8817: the ids whose annotations medic.yml reads, one per line.
     failed = sub.add_parser("failed-jobs")
@@ -1723,6 +1827,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "decide":
         return _decide_cli(args)
+    if args.command == "superseded":
+        return _superseded_cli(args)
     if args.command == "failed-jobs":
         for job in failed_jobs(_read(args.jobs)):
             if isinstance(job.get("id"), int):

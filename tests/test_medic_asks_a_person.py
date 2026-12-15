@@ -328,6 +328,8 @@ class TheAskStepTest(unittest.TestCase):
             "always() && steps.target.outputs.kind == 'card' && "
             "steps.verdict.outputs.step == 'ask-person' && "
             "steps.waiting.outputs.waiting != 'true' && "
+            # DRE-10783: a pull request that moved past the failed run.
+            "steps.moved.outputs.superseded != 'true' && "
             "steps.redmain.outputs.held != 'true' && "
             # DRE-9487: a plan run's epic is never moved.
             "github.event.workflow_run.name != 'Agent Plan'", _flat(self.step["if"]))
