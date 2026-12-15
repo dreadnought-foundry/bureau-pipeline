@@ -82,6 +82,13 @@ set -e
 #      marked ready, never once per commit: it is said again only after a
 #      round ran or another not-started note was posted (DRE-10791). Marked
 #      ready, the next wake resolves it as before.
+#  6c. Ends a conflict-mode dispatch whose stop still stands (DRE-10638),
+#      with go=false, no_work=true and one `NO WORK DONE` line naming the
+#      cause and what releases it, posting nothing and reading no budget.
+#      Only when the thread holds a `✋ conflict-stop @<head8>` comment
+#      does it read the base branch's tip (`git/ref/heads/<base_ref>`,
+#      through gh_read_retry.py) and ask `conflict_paths.py standing`; a
+#      read that fails stops the step and never reads as go=true.
 #   7. Tells a hand dispatch from a machine one. A workflow_dispatch is by
 #      hand only when TRIGGERING_ACTOR is a plain login; `github-actions`
 #      and any `[bot]` actor is the pipeline restarting itself.
@@ -101,7 +108,9 @@ set -e
 #      note ending with the commit, posted once per head and answer, with
 #      no round spent, no hold and no card write.
 #   9. Composes the next agent's escalation line: conflict-only
-#      instructions in conflict mode, a fresh-eyes re-derivation on fix
+#      instructions in conflict mode, with the rule for a merge the repo's
+#      declaration started (`.bureau-pipeline/conflict-plan.md`), a
+#      fresh-eyes re-derivation on fix
 #      mode's last budgeted non-converging round, else empty.
 #  10. Ends. ACTION=run writes go=true. Otherwise it writes go=false and
 #      no_work=true, and then: noop (an answer is standing and the sweep
@@ -133,7 +142,8 @@ set -e
 #
 # From the runner: GITHUB_OUTPUT and RUNNER_TEMP ($TMPD, /tmp without it).
 # Files it leaves in $TMPD: thread.json, halt.env, fix-budget.env,
-# stack.env (a conflict round that would run),
+# stack.env (a conflict round that would run), base-tip.json (a conflict
+# dispatch whose thread holds a stop at this head),
 # fix-no-work-note.md, fix-classification.txt, and fix-no-work.txt, which
 # the job's no-work report step reads; on a proof record's admitted dispatch,
 # record-checks.json and proof-record-fix.txt too; on an onboarding head
@@ -429,6 +439,24 @@ set -e
 #   that state says no conflict. Nothing here reads it; the hold's opening
 #   words, fix_context.CONFLICT_HOLD_PREFIX, are what that rule keys on.
 #
+# 2026-12-15 · DRE-10638. A standing conflict stop ends the next dispatch.
+#   On 2026-12-13 DeltaSolv PRs #193 and #194 lost drawings to conflict
+#   rounds that took one whole side of a file. DRE-10607 merges by the repo's
+#   declaration and stops a round with a `✋ conflict-stop` comment; a stop
+#   parks nothing, and the reconcile sweep dispatches every conflicted agent
+#   pull request on every pass, so each stop would have cost a full job per
+#   sweep. Step 6c ends that dispatch before checkout. A `drawings` stop
+#   stands at its commit whatever the base does; a `rebuild` or
+#   `declaration` stop stands only while both the commit and the base
+#   branch's tip are the ones it was posted for. The tip is read now, never
+#   off baseRefOid: on 2026-12-14, with main at 48fafde, open PR #1769
+#   reported 66c127b1 (43 commits behind) and #1766 reported 643ec183 (51
+#   behind), so a stop would never read as standing and never be released
+#   by the base moving. The conflict instruction also tells the agent to
+#   follow the plan file a declared merge leaves, never to take one whole
+#   side of a file it names, and to run `conflict_paths.py rebuild` with the
+#   Bash tool's 600000 ms timeout.
+#
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
@@ -595,6 +623,48 @@ print(str(fix_budget.draft_conflict_note_standing(comments, lambda c: (c.get("us
   exit 0
 fi
 
+# A conflict stop that still stands ends the dispatch before checkout (step
+# 6c, DRE-10638), the DRE-7506 way: no post, no round, no budget read. Only a
+# thread holding a stop at this head is asked, so every other dispatch makes
+# no extra read. The base is the base branch's tip read now, never
+# baseRefOid, which is the base as of the pull request's last sync; the stop's
+# own base is the tip its round fetched. A failed tip read, an answer with no
+# sha, or a failed `standing` read stops the step (bash -e).
+if [ "$MODE" = "conflict" ]; then
+  STOP_HERE=$(jq -r --arg p "✋ conflict-stop @$SHA8" \
+    '[(add // [])[] | select((.body // "") | startswith($p))] | length' \
+    "$TMPD/thread.json")
+  if [ "$STOP_HERE" != "0" ]; then
+    python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$TMPD/base-tip.json" \
+      gh api "repos/${REPO}/git/ref/heads/${BASE_REF}"
+    BASE_SHA=$(python3 -c 'import json, re, sys
+sha = ((json.load(open(sys.argv[1], encoding="utf-8")) or {}).get("object") or {}).get("sha")
+if not re.fullmatch(r"[0-9a-f]{40}", str(sha or "")):
+    sys.exit("the base tip answer carries no object.sha")
+print(sha)' \
+      "$TMPD/base-tip.json")
+    STOP_ANSWER=$(python3 .bureau-pipeline/scripts/conflict_paths.py standing \
+      --comments-file "$TMPD/thread.json" --worker-login "$WORKER_LOGIN" \
+      --head "$HEAD_SHA" --base-sha "$BASE_SHA")
+    case "$STOP_ANSWER" in
+      no) ;;
+      "yes drawings")
+        STOP_LINE="NO WORK DONE: PR #$PR's conflict round was not started — a conflict stop stands at $SHA8: both sides changed the same drawing, and only a merge that keeps both sets of drawings resolves it. A new commit on the branch releases it; a new commit on $BASE_REF or an Operator decision does not (DRE-10638)." ;;
+      "yes rebuild")
+        STOP_LINE="NO WORK DONE: PR #$PR's conflict round was not started — a conflict stop stands at $SHA8 on $BASE_REF at ${BASE_SHA:0:8}: the repo's declared rebuild failed on this merge. A new commit on the branch or on $BASE_REF releases it (DRE-10638)." ;;
+      "yes declaration")
+        STOP_LINE="NO WORK DONE: PR #$PR's conflict round was not started — a conflict stop stands at $SHA8 on $BASE_REF at ${BASE_SHA:0:8}: the repo's conflict-paths declaration is broken. A new commit on the branch or on $BASE_REF releases it (DRE-10638)." ;;
+      *) echo "conflict_paths.py standing answered '$STOP_ANSWER', which is not an answer" >&2; exit 1 ;;
+    esac
+    if [ "$STOP_ANSWER" != "no" ]; then
+      echo "go=false" >> "$GITHUB_OUTPUT"
+      echo "no_work=true" >> "$GITHUB_OUTPUT"
+      echo "$STOP_LINE" | tee "$TMPD/fix-no-work.txt"
+      exit 0
+    fi
+  fi
+fi
+
 # Hand dispatch or machine one, then the budgets (steps 7 and 8;
 # DRE-2813).
 HAND=false
@@ -707,7 +777,7 @@ if [ "$MODE" = "conflict" ]; then
   # main's own work into the diff (DRE-8503). Unread, the agent reads it.
   MERGE_FROM=${BASE_REF:-"<its base branch: gh pr view $PR --json baseRefName>"}
   {
-    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. Merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. Nothing else."
+    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. Merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). When .bureau-pipeline/conflict-plan.md exists, the merge was started for you by the repo's declaration: follow that file, do NOT run git merge again, and never resolve a file it names by taking one whole side (git checkout --ours or --theirs, or checking out the base's copy). When it says files remain, resolve them, then run python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/$MERGE_FROM before committing, with the Bash tool's timeout set to 600000: the default of 120 seconds is shorter than a rebuild may take, and rebuild stops the command itself at its 540-second limit and reports why. Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. Nothing else."
   } >> "$GITHUB_OUTPUT"
 # The model id is not pinned here (DRE-2316).
 elif [ "$FRESH_EYES" = "true" ]; then
