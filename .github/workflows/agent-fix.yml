@@ -975,8 +975,20 @@ jobs:
       #   undeclared, current — nothing changed and no plan is written.
       #
       # That is all this step does: no later step reads these outputs yet.
-      # Until the sibling cards (DRE-10639 the first) do, the agent goes on to
-      # merge exactly as today and a declared repo's round is no worse.
+      # A repo with no declaration on its base is untouched (`undeclared`),
+      # and so is a branch already holding the base (`current`). On `stop`
+      # the branch is left at its head and the agent merges as today. A
+      # declared repo's other two answers are NOT yet as safe as today, and
+      # wait on the sibling cards (DRE-10639, then DRE-10640 and DRE-10641):
+      #
+      #   partial — the merge is left IN PROGRESS with unmerged paths, and
+      #     the `Fix` prompt's step 2b still says `git merge origin/<base>`,
+      #     which git refuses while MERGE_HEAD exists. Nothing tells the
+      #     agent to read the plan or run `conflict_paths.py rebuild` until
+      #     DRE-10640 lands.
+      #   committed — the merge commit sits beyond `steps.pr.outputs.head_sha`,
+      #     which is `Push rescue`'s base, so that commit is delivered even
+      #     when the agent writes a blocker and pushes nothing.
       #
       # THE IDENTITY. Nothing in this job sets a git identity before `Fix`,
       # where claude-code-action writes `claude[bot]` into the checkout from
@@ -991,9 +1003,13 @@ jobs:
       # in progress on a crash is aborted here, so the branch stays at its
       # head either way. The rebuild inside it runs under
       # REBUILD_LIMIT_SECONDS (540); this step pushes nothing.
+      #
+      # The escalation conjunct is every post-gate step's
+      # (tests/test_unfixable_check_escalation.py). The gate runs in fix mode
+      # only, so in a conflict round it always holds.
       - name: Merge the base by the repo's declaration
         id: conflict_paths
-        if: steps.pr.outputs.go == 'true' && steps.pr.outputs.mode == 'conflict'
+        if: steps.pr.outputs.go == 'true' && steps.pr.outputs.mode == 'conflict' && steps.unfixable.outputs.escalate != 'true'
         env:
           BASE_REF: ${{ steps.pr.outputs.base_ref }}
           ROUND: ${{ steps.pr.outputs.attempt }}
