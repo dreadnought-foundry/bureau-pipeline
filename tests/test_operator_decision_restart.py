@@ -410,7 +410,8 @@ class ParkedBlockerStatesTheFormatTest(unittest.TestCase):
 
     def test_budget_exhausted_holds_carry_the_format(self):
         for marker in ("🛑 Fix budget exhausted",
-                       "🛑 Conflict-resolution budget exhausted"):
+                       "🛑 Conflict-resolution budget exhausted",
+                       "🛑 Conflict rounds refused"):
             with self.subTest(marker):
                 self.assertIn(fix_context.DECISION_EXAMPLE, body_after(marker))
 

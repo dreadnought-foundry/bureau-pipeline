@@ -690,7 +690,8 @@ class DocumentedRecoveryTest(unittest.TestCase):
     def test_the_hold_comments_say_a_hand_dispatch_is_not_a_way_out(self):
         src = wf_src()
         for marker in ("🛑 Fix budget exhausted",
-                       "🛑 Conflict-resolution budget exhausted"):
+                       "🛑 Conflict-resolution budget exhausted",
+                       "🛑 Conflict rounds refused"):
             with self.subTest(marker=marker):
                 m = re.search(re.escape(marker) + r'(.*?)"', src, re.S)
                 self.assertIsNotNone(m, f"hold body {marker!r} not found")
