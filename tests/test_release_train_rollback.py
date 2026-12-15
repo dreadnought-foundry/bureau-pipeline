@@ -98,10 +98,10 @@ STOP_LINE = ("STOP: a database migration shipped in the versions being rolled "
 REFUSING_SCRIPT = """#!/usr/bin/env bash
 printf 'VERSION=%s\\n' "$VERSION" >> {log}
 echo "reading the versions between $VERSION and demo/v2"
-echo "%s" >&2
+echo "@STOP@" >&2
 echo "STOP: a second stop that is not the first"
 exit 1
-""".replace("%s", STOP_LINE, 1)
+""".replace("@STOP@", STOP_LINE)
 
 SILENT_FAILING_SCRIPT = """#!/usr/bin/env bash
 printf 'VERSION=%s\\n' "$VERSION" >> {log}
