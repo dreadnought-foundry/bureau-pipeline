@@ -734,13 +734,14 @@ def test_a_source_in_conflict_leaves_the_rebuild_to_the_agent(tmp_path):
     assert proc.returncode == 0, proc.stderr
 
 
-def test_skipping_the_rebuild_is_refused_by_guard(tmp_path):
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+def test_skipping_the_rebuild_is_refused_by_guard(tmp_path, side):
     marker = tmp_path / "rebuild-ran"
     repo = icons_repo(tmp_path, marker)
     head = repo.head()
     assert repo.prepare().answer == "partial"
     repo.write({"src/icons.txt": RESOLVED_ICONS})
-    repo.git("checkout", "--theirs", "--", "build/icons.json")
+    repo.git("checkout", f"--{side}", "--", "build/icons.json")
     repo.git("add", "src/icons.txt", "build/icons.json")
     repo.git("commit", "-q", "--no-edit")
     merge = repo.head()
