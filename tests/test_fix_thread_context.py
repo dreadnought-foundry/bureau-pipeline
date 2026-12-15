@@ -474,13 +474,76 @@ class ConflictHoldAnsweredByPushTest(unittest.TestCase):
                     self.thread(hold), PUSHED_TO, "UNSTABLE")
                 self.assert_unanswered(rendered)
 
-    def test_a_blocker_repeating_the_hold_after_it_is_not_released(self):
+    def test_the_loops_own_repeats_of_the_hold_do_not_disarm_it(self):
+        # A fix run that read UNKNOWN right after the push repeated the hold
+        # (step 1b) — report_fix_result.sh posts that as its own 🛑. The next
+        # run, reading CLEAN, must still see the hold the push answered.
+        repeats = (
+            comment(
+                WORKER_LOGIN,
+                "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
+                "operator's answer.\n\nWhy it stopped: a person is needed."),
+            comment(
+                WORKER_LOGIN,
+                "🛑 Fix attempt 4 blocked: The prior blocker still awaits "
+                "the operator\u2019s answer (near miss: re-post it)."),
+        )
+        stdout, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, *repeats), PUSHED_TO, "CLEAN")
+        self.assertIn(
+            fix_context.STATUS_ANSWERED_BY_PUSH.format(
+                held=HELD_AT, head=PUSHED_TO, state="CLEAN"),
+            rendered,
+        )
+        self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
+        self.assertIn(
+            f"conflict hold at {HELD_AT[:8]} answered by push to "
+            f"{PUSHED_TO[:8]} (CLEAN)",
+            stdout,
+        )
+
+    def test_a_repeat_still_keeps_the_hold_while_github_reads_unknown(self):
         repeat = comment(
             WORKER_LOGIN,
             "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
             "operator's answer.")
         _, rendered = self.run_cli(
-            self.thread(CONFLICT_HOLD, repeat), PUSHED_TO, "UNSTABLE")
+            self.thread(CONFLICT_HOLD, repeat), PUSHED_TO, "UNKNOWN")
+        self.assert_unanswered(rendered)
+
+    def test_a_blocker_of_another_kind_after_the_hold_keeps_it(self):
+        for later in (
+            "🛑 Fix attempt 4 blocked: the card and the critic disagree.",
+            FIX_BUDGET_HOLD,
+            CONFLICT_HOLD.replace(
+                "Conflict-resolution budget exhausted", "Conflict rounds refused"),
+        ):
+            with self.subTest(later=later.splitlines()[0]):
+                _, rendered = self.run_cli(
+                    self.thread(CONFLICT_HOLD, comment(WORKER_LOGIN, later)),
+                    PUSHED_TO, "CLEAN")
+                self.assert_unanswered(rendered)
+
+    def test_a_repeat_after_another_kind_of_hold_does_not_release_it(self):
+        repeat = comment(
+            WORKER_LOGIN,
+            "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
+            "operator's answer.")
+        _, rendered = self.run_cli(
+            self.thread(FIX_BUDGET_HOLD, repeat), PUSHED_TO, "CLEAN")
+        self.assert_unanswered(rendered)
+
+    def test_a_repeat_after_a_new_hold_at_the_head_keeps_it(self):
+        # The budget ran out again on the pushed head: the newer hold names
+        # the head itself, so nothing has answered it yet.
+        new_hold = CONFLICT_HOLD.replace(HELD_AT, PUSHED_TO)
+        repeat = comment(
+            WORKER_LOGIN,
+            "🛑 Fix attempt 5 blocked: the prior blocker still awaits the "
+            "operator's answer.")
+        _, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, comment(WORKER_LOGIN, new_hold), repeat),
+            PUSHED_TO, "CLEAN")
         self.assert_unanswered(rendered)
 
     def test_a_hold_without_its_commit_line_is_never_released(self):
@@ -495,11 +558,30 @@ class ConflictHoldAnsweredByPushTest(unittest.TestCase):
 
     def test_an_operator_decision_still_wins(self):
         decision = comment("sid-ceo", "**Operator decision** — merge main in.")
-        _, rendered = self.run_cli(
+        stdout, rendered = self.run_cli(
             self.thread(CONFLICT_HOLD, decision), PUSHED_TO, "UNSTABLE")
         self.assertIn(fix_context.STATUS_OVERRIDE, rendered)
         self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
         self.assertNotIn("answered by a push", rendered)
+        # main() calls the rule outside _status for the run-log receipt, so
+        # the rule's own decision guard is what keeps the log and the file
+        # telling the same story.
+        self.assertIn("operator decision present", stdout)
+        self.assertNotIn("answered by push", stdout)
+
+    def test_the_rule_itself_yields_to_an_operator_decision(self):
+        decision = comment("sid-ceo", "**Operator decision** — merge main in.")
+        thread = self.thread(CONFLICT_HOLD, decision)
+        self.assertIsNotNone(fix_context.operator_decision(thread, WORKER_LOGIN))
+        self.assertIsNone(fix_context.conflict_hold_answered_by_push(
+            thread, WORKER_LOGIN, PUSHED_TO, "UNSTABLE"))
+        # Without the decision the same thread is answered by the push.
+        self.assertEqual(
+            fix_context.conflict_hold_answered_by_push(
+                self.thread(CONFLICT_HOLD), WORKER_LOGIN, PUSHED_TO,
+                "UNSTABLE"),
+            HELD_AT,
+        )
 
 
 class WorkflowWiringTest(unittest.TestCase):
@@ -569,6 +651,21 @@ class WorkflowWiringTest(unittest.TestCase):
         )
         self.assertRegex(step_1b, r"(?i)no blocker file")
         self.assertRegex(step_1b, r"(?i)step 2")
+
+    def test_step_1b_repeat_line_is_the_one_the_rule_reads_past(self):
+        # DRE-10840: the line step 1b tells the agent to write when a hold
+        # stands is the repeat the conflict rule reads past, so a run that
+        # read UNKNOWN cannot disarm the release for every later run.
+        body = src()
+        start = body.find("1b. Read .bureau-pipeline/fix-thread.md")
+        end = body.find("\n            2.", start)
+        step_1b = re.sub(r"\s+", " ", body[start:end])
+        self.assertIn(fix_context.HOLD_REPEAT_PHRASE, step_1b)
+        self.assertTrue(fix_context.is_hold_repeat(
+            comment(WORKER_LOGIN,
+                    "🛑 Fix attempt 2 blocked: the prior blocker "
+                    + fix_context.HOLD_REPEAT_PHRASE + "."),
+            WORKER_LOGIN))
 
     def test_prompt_reads_the_thread_file(self):
         self.assertIn(".bureau-pipeline/fix-thread.md", src())
