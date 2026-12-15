@@ -10943,10 +10943,11 @@ def promote_ready(
         # A declared wait, never `stand()`-ed. `scripts/stable_wait.py`.
         stable = stable_wait.gate(card, run=lambda args: gh_read(*args),
                                   issue=linear_ops.get_issue, say=_surface_once)
+        if not stable.promote:
+            print(stable.log)
+            continue
         if stable.log is not None:
             print(stable.log)
-        if not stable.promote:
-            continue
         # THE LIVE RE-CHECK (Stage 2 items 32 and 37, review C2/C3). When any
         # input to this promotion came from the read door — the candidate, or
         # the board the WIP budget was counted on — the card's whole predicate
