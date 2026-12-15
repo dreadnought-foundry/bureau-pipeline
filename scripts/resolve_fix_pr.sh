@@ -20,6 +20,8 @@ set -e
 #      description. The head sha goes out
 #      as `head_sha` first, because the Report step compares it with the head
 #      after the run to tell a fix that pushed nothing from one that did. The
+#      merge state goes out beside it as `merge_state`: the thread step reads
+#      both to tell a conflict hold a push answered (DRE-10840). The
 #      base branch goes out as `base_ref` for the inherited-failure step,
 #      which used to read the pull request again for it (Stage 2 fix #21).
 #  1b. Refuses a proof record, a head ref `proof_dispatch.proof_record_branch`
@@ -110,7 +112,7 @@ set -e
 #      held and says so in the log and fix-no-work.txt (DRE-7506).
 #
 # Outputs, to $GITHUB_OUTPUT, for the steps that read `steps.pr.outputs.*`:
-# head_sha, go, mode, number, branch, card, attempt, rearmed, stopped_by,
+# head_sha, merge_state, go, mode, number, branch, card, attempt, rearmed, stopped_by,
 # classification, fresh_eyes, nonconverging, stop, ceiling, escalation,
 # and on the no-work paths no_work and held.
 #
@@ -418,6 +420,15 @@ set -e
 #   reads past a draft note, so a draft stretch does not make the stacked
 #   note repeat at a head where it was already said.
 #
+# 2026-12-15 · DRE-10840. A conflict hold a person's push answered is read
+#   as answered. On DeltaSolv PRs #378 and #350 the conflict budget ran
+#   out, a person merged main in by hand and the conflict was gone, but the
+#   fix agent still stopped on the hold. This file now writes the merge
+#   state it already read as `merge_state`, and fix_context.py releases the
+#   conflict-budget hold when the head is no longer its held commit and
+#   that state says no conflict. Nothing here reads it; the hold's opening
+#   words, fix_context.CONFLICT_HOLD_PREFIX, are what that rule keys on.
+#
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
@@ -426,6 +437,10 @@ MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)[
 # Read by the Report step: did the fix push a new commit (step 1).
 HEAD_SHA=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefOid'])")
 echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+# GitHub's merge state, off the same read, for the thread step: a conflict
+# hold a push answered is read as answered only when it says no conflict
+# (DRE-10840).
+echo "merge_state=$MSTATE" >> "$GITHUB_OUTPUT"
 # The base branch, off the same read (Stage 2 fix #21): the inherited-failure
 # step used to read the pull request again for it. Empty when absent, and the
 # step then reads it itself.
