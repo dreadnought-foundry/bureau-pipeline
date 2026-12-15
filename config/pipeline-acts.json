@@ -1860,8 +1860,15 @@
       "file": ".github/workflows/agent-fix.yml",
       "anchor": "--body \"$NOTE$NO_CARD_TAIL",
       "kind": "undeclared-act",
-      "means": "A conflict round was not started because the branch carries another open pull request's head, or because whether it does could not be read (DRE-10760). It begins `⏸️ Conflict round not started:` and ends with the commit it was posted at.",
+      "means": "A conflict round was not started because the branch carries another open pull request's head, or because whether it does could not be read (DRE-10760). It begins `⏸️ Conflict round not started:` and ends with the commit it was posted at. The same prefix is also posted when the pull request is a draft (DRE-10791), from its own site in step 6b (the row beside this one); this note's once-per-head read skips that draft note.",
       "why": "Act-shaped, and the registry has no row for it, like the conflict hold beside it. It is a notice, not a hold: it spends no conflict round, writes no held=true, touches no card, and the parent merging is what changes the answer, so nothing downstream acts on it. It carries its own idempotency key (the commit line and the answer), read back by resolve_fix_pr.sh before it posts again. Giving it a row is a REGISTRY change this card does not own; named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body \"$DRAFT_NOTE$NO_CARD_TAIL",
+      "kind": "undeclared-act",
+      "means": "A conflict round was not started because the pull request is a draft, a person's work in progress (DRE-10791). It begins `⏸️ Conflict round not started: this pull request is a draft` and says the conflict with the base waits until the pull request is marked ready for review. It is posted once, never once per commit, and again only after a conflict round ran or another not-started note was posted.",
+      "why": "Act-shaped, and the registry has no row for it, like DRE-10760's not-started note beside it, whose prefix it shares. It is a notice, not a hold: it is posted before the attempt budget is read, spends no conflict round, writes no held=true and touches no card, and marking the pull request ready is what changes the answer, so nothing downstream acts on it. Its idempotency key is the thread itself: fix_budget.draft_conflict_note_standing reads it standing while the newest Bot-authored not-started note or `🔀 Conflict resolution` round marker is a draft note, and both resolve_fix_pr.sh (before it posts) and reconcile's conflict sweep (before it dispatches a draft) ask that one reader. Giving it a row is a REGISTRY change this card does not own; named here so the debt is countable rather than invisible."
     },
     {
       "file": ".github/workflows/agent-fix.yml",

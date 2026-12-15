@@ -12104,9 +12104,28 @@ def fix_lane_state() -> FixLane | None:
     return FixLane(by_pr, unattributed)
 
 
+def _draft_conflict_waiting(pr: dict) -> bool:
+    """True when `pr` is a conflicted DRAFT whose waiting line already stands
+    (DRE-10791), so a dispatch would end at `resolve_fix_pr.sh` step 6b with
+    no work. Asked of `fix_budget.draft_conflict_note_standing(...)`, the
+    reader step 6b asks before it posts, over the worker pool's comments
+    (the line is posted from whichever slot the run held). A draft with no
+    line yet is still dispatched once, because that run is what posts it:
+    a blanket draft skip would silence the one thing the card says."""
+    return bool(pr.get("isDraft")) and fix_budget.draft_conflict_note_standing(
+        pr.get("comments") or [], is_worker_pool_comment)
+
+
 def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
     """Dispatch the fix agent for one DIRTY agent PR (human-park + per-PR
-    busy gated)."""
+    busy gated, and a waiting draft skipped — DRE-10791)."""
+    if _draft_conflict_waiting(pr):
+        print(
+            f"conflict sweep: PR #{pr['number']} is a draft whose conflict "
+            "round waits until it is marked ready — its waiting line stands, "
+            "so not dispatching (DRE-10791)"
+        )
+        return
     if fix_dispatch_blocked(pr):
         return  # human-parked card (DRE-2024) — the loop is over
     reason = lane.defer_reason(pr["number"])
@@ -12140,6 +12159,15 @@ def unstick_conflicts() -> None:
     resolves, then acted on — at most one dispatch per PR per invocation.
     Still UNKNOWN at the cap: log loudly and leave it to the cron backstop.
 
+    A DIRTY draft whose waiting line stands is skipped (DRE-10791). The fix
+    run refuses a conflict round on a draft and says so once; before this,
+    the sweep went on dispatching it every pass, about 96 runs a day that
+    did nothing, each holding a CONFLICT_FIX_CAP slot a real conflict could
+    have used. Both reads carry `isDraft` for it. The listing's comments are
+    GitHub's first page, so on a very long thread the line can be out of
+    sight and the draft is dispatched as before: the run reads the whole
+    thread and posts nothing.
+
     The busy guard is PER PR (DRE-2908). It used to ask "is any Agent Fix run
     queued or in progress?" — workflow-wide — while the dispatch below is per
     PR number, so a fix run on PR A blocked the sweep from ever reaching
@@ -12165,7 +12193,7 @@ def unstick_conflicts() -> None:
         # headRefOid + comments since DRE-4378: the no-fix-agent hold is said
         # once per (pull request, head sha) and counted off this same thread,
         # the way every other receipt in this sweep is.
-        "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
+        "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
@@ -12189,7 +12217,7 @@ def unstick_conflicts() -> None:
         for pr in pending:
             fresh = json.loads(_gh_as_reader(
                 "pr", "view", str(pr["number"]), "--repo", REPO,
-                "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
+                "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments",
             ) or "{}")
             status = fresh.get("mergeStateStatus")
             if status == "DIRTY":
