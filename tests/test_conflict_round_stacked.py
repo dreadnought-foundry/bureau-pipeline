@@ -513,13 +513,21 @@ class ResolveClearTest(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
+    #: The instruction opens with the mode; the plan-file rule (DRE-10638)
+    #: comes next, then the merge of the pull request's own base.
+    OPENING = ("MODE: merge-conflict resolution ONLY. The critic has not "
+               "requested changes — do NOT rework the diff. ")
+
     def escalation(self, base):
         return (
-            "escalation=MODE: merge-conflict resolution ONLY. The critic has "
-            "not requested changes — do NOT rework the diff. Merge the pull "
+            "merge the pull "
             f"request's own base branch into this branch (git fetch origin && "
             f"git merge origin/{base}), never the default branch unless it is "
             "the base")
+
+    def assert_merges_own_base(self, text, base):
+        self.assertTrue(text.startswith(self.OPENING), text[:120])
+        self.assertIn(self.escalation(base), text)
 
     def test_a_branch_carrying_no_other_head_runs(self):
         outputs, posted, calls, _ = run_script(
@@ -528,8 +536,7 @@ class ResolveClearTest(unittest.TestCase):
         self.assertEqual(outputs["go"], "true")
         self.assertEqual(posted, [])
         self.assertTrue(called(calls, "/compare/main..."))
-        self.assertTrue(outputs["escalation"].startswith(
-            self.escalation("main").partition("=")[2]))
+        self.assert_merges_own_base(outputs["escalation"], "main")
         self.assertIn('"merge: resolve conflicts with main (round 1)"',
                       outputs["escalation"])
 
@@ -541,8 +548,7 @@ class ResolveClearTest(unittest.TestCase):
         self.assertEqual(outputs["go"], "true")
         self.assertEqual(posted, [])
         self.assertTrue(called(calls, f"/compare/{base}..."))
-        self.assertTrue(outputs["escalation"].startswith(
-            self.escalation(base).partition("=")[2]))
+        self.assert_merges_own_base(outputs["escalation"], base)
 
     def test_fix_mode_never_calls_the_check(self):
         outputs, _, calls, _ = run_script(

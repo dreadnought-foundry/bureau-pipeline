@@ -41,7 +41,11 @@ from test_hand_dispatch_no_work import ATTEMPT, WORKER, rest  # noqa: E402
 
 REPO = "dreadnought-foundry/deltasolv"
 QA = "agent-bureau-qa-bot[bot]"
-OTHER_BOT = "agent-bureau-bot-3[bot]"
+#: The pool's other slots: the job's GH_TOKEN is any one of the four, so a
+#: stop posted the way every sibling note is posted is authored by one of them.
+POOL_BOTS = ("agent-bureau-bot-2[bot]", "agent-bureau-bot-3[bot]",
+             "agent-bureau-bot-4[bot]")
+PERSON = "a-person"
 
 
 def sha(prefix: str) -> str:
@@ -166,7 +170,7 @@ def run(thread, *, merge_state="DIRTY", head=HEAD, base_ref="main",
 
         return {
             "rc": proc.returncode, "stderr": proc.stderr, "stdout": proc.stdout,
-            "outputs": outputs,
+            "outputs": outputs, "raw_outputs": out_file.read_text(),
             "posted": [json.loads(x) for x in lines("gh-writes.jsonl")],
             "calls": [json.loads(x) for x in lines("gh-calls.jsonl")],
             "no_work": (td / "fix-no-work.txt").read_text()
@@ -190,7 +194,8 @@ class _Case(unittest.TestCase):
         self.assertEqual(out.get("mode"), "conflict")
         self.assertEqual(out.get("go"), "false")
         self.assertEqual(out.get("no_work"), "true")
-        self.assertNotIn("go=true", [f"go={v}" for k, v in out.items() if k == "go"])
+        self.assertNotIn("go=true", result["raw_outputs"].splitlines(),
+                         "no go=true line is ever written, not even before go=false")
         self.assertEqual(result["posted"], [], "a standing stop posts nothing")
         self.assertFalse(result["budget_ran"], "fix_budget.py decide must not run")
         self.assertNotIn("attempt", out)
@@ -230,8 +235,20 @@ class AStandingDrawingStopEndsTheDispatchTest(_Case):
     def test_a_new_head_goes(self):
         self.assert_goes(run([stop("drawings")], head=NEW_HEAD))
 
-    def test_a_stop_by_another_bot_goes(self):
-        self.assert_goes(run([stop("drawings", author=OTHER_BOT)]))
+    def test_a_stop_by_any_pool_bot_ends_it(self):
+        # The stop is posted on the pool-selected GH_TOKEN, like the draft
+        # note and the stacked note, so it is read the DRE-7506 way: by
+        # user.type, never by WORKER_LOGIN.
+        for author in POOL_BOTS:
+            with self.subTest(author=author):
+                self.assert_stopped(run([stop("drawings", author=author)]), ["drawing"])
+
+    def test_a_stop_line_a_person_wrote_goes_and_reads_no_tip(self):
+        for cause in ("drawings", "rebuild", "declaration"):
+            with self.subTest(cause=cause):
+                result = self.assert_goes(run([stop(cause, author=PERSON)]))
+                self.assertEqual(tip_reads(result), [],
+                                 "a person's comment never costs a tip read")
 
 
 class ARebuildOrDeclarationStopFollowsTheBaseTipTest(_Case):
@@ -354,9 +371,22 @@ class TheConflictInstructionTest(_Case):
     def plan_rule(self):
         start = self.text.find(PLAN)
         self.assertNotEqual(start, -1, f"the instruction never names {PLAN}")
-        end = self.text.find("Then run local checks", start)
-        self.assertNotEqual(end, -1)
+        end = self.text.find("Otherwise merge", start)
+        self.assertNotEqual(end, -1, "the merge-it-yourself case follows the plan rule")
         return self.text[self.text.rfind(". ", 0, start) + 2:end]
+
+    def test_the_plan_rule_comes_before_any_merge_command(self):
+        plan = self.text.find(PLAN)
+        merge = self.text.find("git merge origin/")
+        self.assertNotEqual(merge, -1)
+        self.assertLess(plan, merge, "an agent reading in order must meet the plan rule first")
+        self.assertTrue(self.plan_rule().startswith(f"If {PLAN} exists"),
+                        self.plan_rule()[:80])
+
+    def test_it_forbids_aborting_the_merge_the_declaration_started(self):
+        rule = self.plan_rule()
+        self.assertIn("already in progress", rule)
+        self.assertIn("do NOT run git merge --abort", rule)
 
     def test_it_names_the_plan_and_says_not_to_merge_again(self):
         rule = self.plan_rule()
