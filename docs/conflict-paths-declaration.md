@@ -209,10 +209,18 @@ loop counts as a spent attempt.
 | `rebuild` | The declared rebuild command failed, ran past the 540-second limit, or did not rewrite a named generated file. It is posted only from a round with no other conflict left, so it never blames the build for a source still in conflict. Nothing was merged or pushed, and it is not a design conflict. | whoever keeps the repo's build | a new commit on the branch or the base branch |
 | `declaration` | `.github/bureau/conflict-paths.json` on the base branch breaks the contract; the report names the first thing wrong. No conflict round in the repo merges until it is fixed there. | whoever keeps the repo | a new commit on the base branch (or the branch) |
 
-`standing --comments-file <file> --worker-login <login> --head <sha> --base-sha <sha>`
-answers whether a stop already stands, so a caller posts each stop once. It
-reads the comment record `gh api --paginate --slurp` writes, through
-`fix_context.flatten_pages`, and only comments by exactly `--worker-login`. A
+`standing --comments-file <file> (--worker-login <login> | --any-bot) --head <sha> --base-sha <sha>`
+answers whether a stop already stands. It has two callers: the round that
+posts a stop asks it so each stop is posted once, and the fix job's step 6c
+(`scripts/resolve_fix_pr.sh`, DRE-10638) asks it so a dispatch on a pull
+request whose stop still stands ends before checkout. It reads the comment
+record `gh api --paginate --slurp` writes, through
+`fix_context.flatten_pages`. With `--worker-login` it reads only comments by
+exactly that login. With `--any-bot` it reads every comment whose `user.type`
+is `Bot` and never a person's — the reading step 6c uses, because a stop is
+posted on the job's pool-selected `GH_TOKEN` like the draft note and the
+stacked note, so its author is whichever of the pool's four App identities ran
+the round (the DRE-7506 reading of a hold). A
 `drawings` stop stands for its head whatever the base does (`yes drawings`). A
 `rebuild` or `declaration` stop stands only for its head **and** its base,
 because its fix can land on the base branch (`yes rebuild`, `yes declaration`).

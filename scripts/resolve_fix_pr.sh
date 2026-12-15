@@ -85,9 +85,10 @@ set -e
 #  6c. Ends a conflict-mode dispatch whose stop still stands (DRE-10638),
 #      with go=false, no_work=true and one `NO WORK DONE` line naming the
 #      cause and what releases it, posting nothing and reading no budget.
-#      Only when the thread holds a `✋ conflict-stop @<head8>` comment
-#      does it read the base branch's tip (`git/ref/heads/<base_ref>`,
-#      through gh_read_retry.py) and ask `conflict_paths.py standing`; a
+#      Only when the thread holds a Bot-typed `✋ conflict-stop @<head8>`
+#      comment does it read the base branch's tip (`git/ref/heads/<base_ref>`,
+#      through gh_read_retry.py) and ask `conflict_paths.py standing
+#      --any-bot` — any pool bot's stop counts, a person's never does; a
 #      read that fails stops the step and never reads as go=true.
 #   7. Tells a hand dispatch from a machine one. A workflow_dispatch is by
 #      hand only when TRIGGERING_ACTOR is a plain login; `github-actions`
@@ -442,10 +443,17 @@ set -e
 # 2026-12-15 · DRE-10638. A standing conflict stop ends the next dispatch.
 #   On 2026-12-13 DeltaSolv PRs #193 and #194 lost drawings to conflict
 #   rounds that took one whole side of a file. DRE-10607 merges by the repo's
-#   declaration and stops a round with a `✋ conflict-stop` comment; a stop
-#   parks nothing, and the reconcile sweep dispatches every conflicted agent
-#   pull request on every pass, so each stop would have cost a full job per
-#   sweep. Step 6c ends that dispatch before checkout. A `drawings` stop
+#   declaration and writes a stop's `✋ conflict-stop` report; nothing posts
+#   one yet — the wiring card DRE-10640 is to. A stop parks nothing, and the
+#   reconcile sweep dispatches every conflicted agent pull request on every
+#   pass, so each stop would cost a full job per sweep. Step 6c ends that
+#   dispatch before checkout. It reads a stop from any Bot-typed author
+#   (`conflict_paths.py standing --any-bot`), never from WORKER_LOGIN alone,
+#   so DRE-10640 may post it on GH_TOKEN, the pool-selected identity, like
+#   the draft note and the stacked note; a person's comment never counts.
+#   The reconcile sweep still dispatches a stopped pull request on every
+#   pass, which step 6c ends cheaply; a sweep-side skip like DRE-10791's for
+#   drafts is owed as a follow-up. A `drawings` stop
 #   stands at its commit whatever the base does; a `rebuild` or
 #   `declaration` stop stands only while both the commit and the base
 #   branch's tip are the ones it was posted for. The tip is read now, never
@@ -455,7 +463,10 @@ set -e
 #   by the base moving. The conflict instruction also tells the agent to
 #   follow the plan file a declared merge leaves, never to take one whole
 #   side of a file it names, and to run `conflict_paths.py rebuild` with the
-#   Bash tool's 600000 ms timeout.
+#   Bash tool's 600000 ms timeout. That rule comes first, before any merge
+#   command, and forbids `git merge --abort`: an agent told to merge first
+#   meets the merge `prepare` left in progress, and aborting it throws away
+#   the drawing-by-drawing merge the declaration built.
 #
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
@@ -630,9 +641,15 @@ fi
 # baseRefOid, which is the base as of the pull request's last sync; the stop's
 # own base is the tip its round fetched. A failed tip read, an answer with no
 # sha, or a failed `standing` read stops the step (bash -e).
+# The stop is read from ANY Bot-typed author (`standing --any-bot`), never
+# filtered to WORKER_LOGIN: like the draft note and the stacked note, the
+# stop is posted on GH_TOKEN, the pool-selected identity, so its author is
+# whichever of the four pool bots ran the round — the DRE-7506 reading. A
+# person's comment that opens with the stop's words is never read as one,
+# and costs no tip read.
 if [ "$MODE" = "conflict" ]; then
   STOP_HERE=$(jq -r --arg p "✋ conflict-stop @$SHA8" \
-    '[(add // [])[] | select((.body // "") | startswith($p))] | length' \
+    '[(add // [])[] | select(((.user // {}).type == "Bot") and ((.body // "") | startswith($p)))] | length' \
     "$TMPD/thread.json")
   if [ "$STOP_HERE" != "0" ]; then
     python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$TMPD/base-tip.json" \
@@ -644,7 +661,7 @@ if not re.fullmatch(r"[0-9a-f]{40}", str(sha or "")):
 print(sha)' \
       "$TMPD/base-tip.json")
     STOP_ANSWER=$(python3 .bureau-pipeline/scripts/conflict_paths.py standing \
-      --comments-file "$TMPD/thread.json" --worker-login "$WORKER_LOGIN" \
+      --comments-file "$TMPD/thread.json" --any-bot \
       --head "$HEAD_SHA" --base-sha "$BASE_SHA")
     case "$STOP_ANSWER" in
       no) ;;
@@ -777,7 +794,7 @@ if [ "$MODE" = "conflict" ]; then
   # main's own work into the diff (DRE-8503). Unread, the agent reads it.
   MERGE_FROM=${BASE_REF:-"<its base branch: gh pr view $PR --json baseRefName>"}
   {
-    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. Merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). When .bureau-pipeline/conflict-plan.md exists, the merge was started for you by the repo's declaration: follow that file, do NOT run git merge again, and never resolve a file it names by taking one whole side (git checkout --ours or --theirs, or checking out the base's copy). When it says files remain, resolve them, then run python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/$MERGE_FROM before committing, with the Bash tool's timeout set to 600000: the default of 120 seconds is shorter than a rebuild may take, and rebuild stops the command itself at its 540-second limit and reports why. Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. Nothing else."
+    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. If .bureau-pipeline/conflict-plan.md exists, the merge is already in progress, started for you by the repo's declaration: do NOT run git merge again, and do NOT run git merge --abort, which throws away the merge it built; follow that file, and never resolve a file it names by taking one whole side (git checkout --ours or --theirs, or checking out the base's copy). When it says files remain, resolve them, then run python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/$MERGE_FROM before committing, with the Bash tool's timeout set to 600000: the default of 120 seconds is shorter than a rebuild may take, and rebuild stops the command itself at its 540-second limit and reports why. Otherwise merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. Nothing else."
   } >> "$GITHUB_OUTPUT"
 # The model id is not pinned here (DRE-2316).
 elif [ "$FRESH_EYES" = "true" ]; then

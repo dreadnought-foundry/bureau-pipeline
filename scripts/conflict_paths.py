@@ -25,7 +25,7 @@ path is in play when git leaves it unmerged or it is changed on both sides.
     conflict_paths.py prepare --base REF --round N --env-out F --report-out F
     conflict_paths.py rebuild --base REF
     conflict_paths.py guard --base REF            (git's pre-push lines on stdin)
-    conflict_paths.py standing --comments-file F --worker-login LOGIN
+    conflict_paths.py standing --comments-file F (--worker-login LOGIN | --any-bot)
                                --head SHA --base-sha SHA
 
 `prepare` performs the conflict round's merge by the declaration and answers
@@ -1085,12 +1085,19 @@ def check(args) -> int:
 # --------------------------------------------------------------------------
 # standing
 # --------------------------------------------------------------------------
-def standing_answer(comments, worker_login: str, head: str, base_sha: str) -> str:
+def standing_answer(comments, worker_login, head: str, base_sha: str) -> str:
+    """`worker_login` None reads every Bot-typed comment (`--any-bot`): a stop
+    posted on the pool-selected token is authored by whichever slot ran the
+    round, the DRE-7506 reading (DRE-10638). A person's comment never counts."""
     answer = "no"
     for comment in comments:
         if not isinstance(comment, dict):
             continue
-        if ((comment.get("user") or {}).get("login") or "") != worker_login:
+        user = comment.get("user") or {}
+        if worker_login is None:
+            if user.get("type") != "Bot":
+                continue
+        elif (user.get("login") or "") != worker_login:
             continue
         body = comment.get("body") or ""
         m = _STOP_RE.match(body.splitlines()[0] if body else "")
@@ -1149,7 +1156,10 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("standing", help="does a stop already stand for head and base")
     p.add_argument("--comments-file", required=True)
-    p.add_argument("--worker-login", required=True)
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--worker-login", help="read only this login's comments")
+    who.add_argument("--any-bot", action="store_true",
+                     help="read every Bot-typed comment (a pool-posted stop)")
     p.add_argument("--head", required=True)
     p.add_argument("--base-sha", required=True)
     p.set_defaults(fn=standing)
