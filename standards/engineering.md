@@ -139,10 +139,11 @@ passes against the unmodified codebase proves nothing and the critic rejects it.
 - **Integration harnesses in Python, never bash.**
 - **Repro a CI failure before claiming a fix** — local `gh`/tooling is authed
   and gives a false green; stub the live tool to fail and run the WHOLE suite.
-- **A test never asserts a LIVE card's number.** Where the number comes from
-  the board, the branch or the repo's own data, assert the shape — "an open
-  card", "the card this pull request closes" — not the identifier. An id the
-  test's own fixture supplies is a snapshot and stays exact
+- **A test never asserts a card number that can move.** Where the number is
+  read live — from the board, the branch, or an open card's own state —
+  assert the shape ("an open card", "the card this pull request closes"), not
+  the identifier. A number the test itself supplies, and a number a committed
+  file records as a past decision, are both exact and stay exact
   (`briefs/critic.md`, "A fixture is a snapshot, never the card"). Tests that
   asserted one live card's id went red every time work moved to another card,
   and each move cost a test-only pull request to follow it (DRE-10846).
@@ -227,9 +228,9 @@ the shape that buys it, and they apply to every repo in the fleet.
   Two open pull requests that each commit their own copy cannot both be right:
   whichever merges second is stale or conflicts, and when neither notices the
   default branch goes red. It did, for 81 minutes, over one generated count
-  (DRE-10846). Where the file must be in git, one writer owns it — one card,
-  or one bot branch with a `--check` that goes red when the copy drifts from
-  its source.
+  (DRE-10846, `adr-first-build-mode.md` in agent-bureau). Where the file must
+  be in git, one writer owns it — one card, or one bot branch with a `--check`
+  that goes red when the copy drifts from its source.
 - **AST-sweep all call sites when you add a kwarg** — not one sentinel call site.
 - **Producer-consumer drift:** extract a shared module OR update all callers in
   the same commit.
