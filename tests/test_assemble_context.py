@@ -67,23 +67,26 @@ class MappingTest(unittest.TestCase):
         # (DRE-5510) goes, last, to every role that writes or judges a pull
         # request body — the four build roles, the critic, and the fix agent
         # that adds a missing line when the critic sends a pull request back.
+        # sign-in.md (DRE-10359) goes to the nine roles that plan, build, fix
+        # or judge sign-in — just before whats-new.md where a role carries
+        # it, and last where it does not.
         expected = {
-            "engineer": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "whats-new.md"],
-            "frontend": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "whats-new.md"],
-            "devops": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
+            "engineer": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md"],
+            "frontend": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "whats-new.md"],
+            "devops": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "whats-new.md"],
             "database-architect": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
-            "planner": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md"],
-            "critic": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "whats-new.md"],
-            "verifier": ["comms.md", "untrusted-content.md", "design.md", "design-parity.md"],
+            "planner": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md"],
+            "critic": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "whats-new.md"],
+            "verifier": ["comms.md", "untrusted-content.md", "design.md", "design-parity.md", "sign-in.md"],
             # The two plan critics (DRE-2721). Different questions, so
             # different context: the pre stage judges the SHAPE of a plan that
             # is still moving and is deliberately NOT given the engineering
             # floor or the system shape; the post stage reads the frozen text
             # as an agent would and gets everything the build roles are held
             # to, plus the vendor premortem that catches a false claim.
-            "plan-critic-pre": ["comms.md", "untrusted-content.md", "card-quality.md", "design-parity.md", "plan-artifact.md", "plan-critic.md"],
-            "plan-critic-post": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md"],
-            "fix": ["comms.md", "untrusted-content.md", "engineering.md", "design-system.md", "whats-new.md"],
+            "plan-critic-pre": ["comms.md", "untrusted-content.md", "card-quality.md", "design-parity.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
+            "plan-critic-post": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
+            "fix": ["comms.md", "untrusted-content.md", "engineering.md", "design-system.md", "sign-in.md", "whats-new.md"],
             "medic": ["comms.md", "untrusted-content.md", "engineering.md"],
             # The proof runner (DRE-5921) writes a record against a proof
             # card's criteria (card-quality) to the engineering floor.
@@ -165,9 +168,11 @@ class MappingTest(unittest.TestCase):
                 f"{role} must receive the design-system standard",
             )
         for role in ("engineer", "fix"):
-            # Immediately before whats-new.md, which stays last.
-            self.assertEqual(ac.standards_for(role)[-2:],
-                             ["design-system.md", "whats-new.md"], role)
+            # Immediately before sign-in.md (DRE-10359), which sits just
+            # before whats-new.md, which stays last.
+            self.assertEqual(ac.standards_for(role)[-3:],
+                             ["design-system.md", "sign-in.md", "whats-new.md"],
+                             role)
         for role in ("devops", "planner", "verifier", "medic",
                      "database-architect"):
             self.assertNotIn(
@@ -214,7 +219,8 @@ class AssembleTest(unittest.TestCase):
         expected = [
             "comms.md", "untrusted-content.md", "engineering.md",
             "architecture.md", "card-quality.md", "vendor-boundaries.md",
-            "console-honesty.md", "design-system.md", "whats-new.md", "engineer.md",
+            "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md",
+            "engineer.md",
         ]
         self.assertEqual([os.path.basename(p) for p in seen], expected)
         for name in expected:
@@ -592,6 +598,303 @@ class WhatsNewReadmeTest(unittest.TestCase):
                 if line.startswith("| `whats-new.md` |")]
         self.assertEqual(len(rows), 1)
         self.assertNotIn("not injected", rows[0])
+
+
+# The nine roles that plan, build, fix, judge or verify sign-in
+# (DRE-10359), and the three that do not. The verifier drives sign-in live,
+# and the departures it must not fail a correct pull request over are
+# recorded only in the standard, so it carries it too.
+SIGN_IN_ROLES = ("planner", "plan-critic-pre", "plan-critic-post", "engineer",
+                 "frontend", "devops", "critic", "fix", "verifier")
+NO_SIGN_IN_ROLES = ("medic", "proof", "database-architect")
+SIGN_IN_FENCE = "===== BEGIN standards/sign-in.md ====="
+
+
+class SignInStandardTest(unittest.TestCase):
+    """DRE-10359: the CEO's decisions of 2026-12-12 and 2026-12-13 — every
+    app signs people in the same way — are written once, in standards/sign-in.md, and reaches
+    every role that plans, builds, fixes or judges sign-in."""
+
+    def test_every_role_is_named_in_exactly_one_list(self):
+        self.assertEqual(set(SIGN_IN_ROLES) | set(NO_SIGN_IN_ROLES),
+                         set(ac.ROLE_STANDARDS))
+        self.assertFalse(set(SIGN_IN_ROLES) & set(NO_SIGN_IN_ROLES))
+
+    def test_the_sign_in_roles_carry_it_and_the_others_do_not(self):
+        for role in SIGN_IN_ROLES:
+            self.assertIn("sign-in.md", ac.standards_for(role), role)
+        for role in NO_SIGN_IN_ROLES:
+            self.assertNotIn("sign-in.md", ac.standards_for(role), role)
+
+    def test_it_sits_just_before_whats_new_or_last(self):
+        for role in SIGN_IN_ROLES:
+            got = ac.standards_for(role)
+            if "whats-new.md" in got:
+                self.assertEqual(got[-2:], ["sign-in.md", "whats-new.md"], role)
+            else:
+                self.assertEqual(got[-1], "sign-in.md", role)
+
+    def test_whats_new_stays_last_for_every_role_that_carries_it(self):
+        carriers = [r for r in ac.ROLE_STANDARDS
+                    if "whats-new.md" in ac.standards_for(r)]
+        self.assertTrue(carriers)
+        for role in carriers:
+            self.assertEqual(ac.standards_for(role)[-1], "whats-new.md", role)
+
+    def test_cli_assemble_fences_it_in_for_exactly_the_sign_in_roles(self):
+        # End to end through the CLI the workflows call, over the real files.
+        import subprocess
+
+        for role in SIGN_IN_ROLES + NO_SIGN_IN_ROLES:
+            run = subprocess.run(
+                [sys.executable, os.path.join(SCRIPTS, "assemble_context.py"),
+                 "assemble", role, "--root", REPO],
+                capture_output=True, text=True, check=True,
+            )
+            if role in SIGN_IN_ROLES:
+                self.assertIn(SIGN_IN_FENCE, run.stdout, role)
+                self.assertIn("Sign-in standard", run.stdout, role)
+            else:
+                self.assertNotIn(SIGN_IN_FENCE, run.stdout, role)
+
+    def test_the_standards_index_row_names_every_sign_in_role(self):
+        rows = [line for line in _read_repo("standards", "README.md").splitlines()
+                if line.startswith("| `sign-in.md` |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Injected into the nine roles", rows[0])
+        for role in SIGN_IN_ROLES:
+            self.assertIn(role, rows[0], role)
+        for role in NO_SIGN_IN_ROLES:
+            self.assertNotIn(role, rows[0], role)
+
+
+class SignInStandardTextTest(unittest.TestCase):
+    """What standards/sign-in.md says (DRE-10359): the six rules, where the
+    rule came from, who follows it, and the departures named, not hidden."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = _read_repo("standards", "sign-in.md")
+        # Markdown wraps lines; compare phrases on collapsed whitespace.
+        cls.flat = " ".join(cls.text.split())
+
+    def assertSays(self, phrase):
+        self.assertIn(" ".join(phrase.split()), self.flat)
+
+    def departures(self):
+        # The heading, not the bare phrase: the intro names "Known
+        # departures" in its fifth line, and splitting there reads the whole
+        # document, rules included, as if it were the departures.
+        self.assertIn("## Known departures", self.flat)
+        return self.flat.split("## Known departures", 1)[1]
+
+    def rule_two(self):
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        return rules.split("**Password first.**", 1)[1].split(
+            "**Nobody is emailed unless they ask.**", 1)[0]
+
+    def test_the_six_rules_in_order(self):
+        heads = ["One sign-in page, Keel's", "Password first",
+                 "Nobody is emailed unless they ask",
+                 "Tokens never reach page scripts",
+                 "Guessing is limited per person",
+                 "A person with no password signs in with an emailed code"]
+        at = [self.flat.find(h) for h in heads]
+        self.assertNotIn(-1, at, dict(zip(heads, at)))
+        self.assertEqual(at, sorted(at))
+
+    def test_the_words_the_portico_card_builds_to(self):
+        for words in ("Email me a code instead", "Continue with Google",
+                      "Forgot password?",
+                      "Too many tries. Wait a few minutes and try again",
+                      "Email yourself a code to sign in"):
+            self.assertSays(words)
+
+    def test_the_ceos_two_signed_answers_word_for_word(self):
+        self.assertSays("2026-12-12")
+        self.assertSays(
+            "Login should be modeled after how we've done it for Portico. "
+            "Should be standard across all of our apps now. Make sure to "
+            "make a note of that.")
+        self.assertSays(
+            "We draw our own sign-in page like Portico's, but it asks for the "
+            "password first, with an emailed code and Google as the other "
+            "ways; nobody is emailed unless they ask, and Portico later "
+            "changes to match.")
+
+    def test_the_2026_12_13_amendment_one_keel_sign_in_page(self):
+        # The CEO's decision of 2026-12-13: every product signs in through
+        # one Keel sign-in page, with passkeys on that page. Rules 1 and 2
+        # were first written to the 2026-12-12 answers and said the opposite
+        # on both points.
+        for words in ("2026-12-13", "docs/specs/keel-sign-in.md", "DRE-10553",
+                      "DRE-10566",
+                      "We should just make one style for all of them because "
+                      "we just need to repeat that pattern again and again "
+                      "and that should go in Keel"):
+            self.assertSays(words)
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        rule_one = rules.split("**Password first.**", 1)[0]
+        self.assertIn("Every product signs people in through the one Keel "
+                      "sign-in page", rule_one)
+        self.assertIn("draws none of these screens itself", rule_one)
+        self.assertNotIn("Each app draws its own sign-in page", rules)
+        rule_two = rules.split("**Password first.**", 1)[1].split(
+            "**Nobody is emailed unless they ask.**", 1)[0]
+        self.assertIn("A passkey signs in on that same page, tied to the "
+                      "product's own web address", rule_two)
+        self.assertNotIn("may hand off", rule_two)
+
+    def test_the_departures_the_amendment_leaves_standing(self):
+        # Named, not hidden: until Keel's page is built an app's own page and
+        # a passkey on the user pool's pages are departures, not the rule.
+        section = self.departures()
+        self.assertIn("**Rule 1, DeltaSolv and Portico.**", section)
+        self.assertIn("**Rule 2, every app.**", section)
+        self.assertIn("a passkey signs in only on the user pool's own pages",
+                      section)
+
+    def test_the_departures_are_not_also_written_as_rules(self):
+        # A departure moved up into the rules would read as the rule.
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Known departures", 1)[0]
+        self.assertNotIn("a passkey signs in only on the user pool's own pages",
+                         rules)
+        self.assertNotIn("**Rule 1, DeltaSolv and Portico.**", rules)
+        self.assertTrue(self.departures().startswith(
+            " Each is named here so nobody mistakes it for the rule."))
+
+    def test_forgot_password_hands_off_to_the_pool_only_until_keel_builds_it(self):
+        # Rule 1 makes every screen about a person's password Keel's, so rule
+        # 2 cannot also send "Forgot password?" to the user pool as the rule:
+        # the hand-off holds only until Keel's reset screens are built, and
+        # it is named as a departure from rule 1.
+        rules = self.flat.split("## The rules", 1)[1].split(
+            "## Where it came from", 1)[0]
+        rule_one = rules.split("**Password first.**", 1)[0]
+        self.assertIn("Until Keel's page and its reset screens are built",
+                      rule_one)
+        rule_two = self.rule_two()
+        conditional = ('Until Keel\'s reset screens are built, "Forgot '
+                       'password?" opens the user pool\'s own forgot-password '
+                       "page directly")
+        self.assertIn(conditional, rule_two)
+        self.assertEqual(rule_two.count('"Forgot password?" opens'),
+                         rule_two.count(conditional))
+        self.assertIn('"Forgot password?" leads to Keel\'s own reset screens',
+                      rule_two)
+        bullet = self.departures().split("**Rule 1, every app.**", 1)[1]
+        bullet = bullet.split("- **", 1)[0]
+        for words in ("Keel's reset screens are not built",
+                      "opens the user pool's own forgot-password page",
+                      "the user pool's own sign-in page once",
+                      "Both are replaced by Keel's reset screens"):
+            self.assertIn(words, bullet)
+
+    def test_the_standards_index_row_says_one_keel_page(self):
+        rows = [line for line in _read_repo("standards", "README.md").splitlines()
+                if line.startswith("| `sign-in.md` |")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("one Keel sign-in page", rows[0])
+        self.assertIn("2026-12-13", rows[0])
+        self.assertNotIn("its own page", rows[0])
+
+    def test_who_follows_it(self):
+        for words in ("DeltaSolv", "DRE-10279", "/auth/sign-in/password",
+                      "/auth/sign-in/email-code", "/auth/sign-in/code",
+                      "DRE-10358", "DRE-10361"):
+            self.assertSays(words)
+
+    def test_the_three_known_departures(self):
+        section = self.departures()
+        for words in ("localStorage", "ADR-0003",
+                      "the user pool's own sign-in page",
+                      "emailed-code button calls the user pool from the browser"):
+            self.assertIn(words, section)
+
+    def test_rule_two_quotes_where_aws_ends_a_reset(self):
+        self.assertSays(
+            "After your user submits a valid reset code and new password, "
+            "/confirmforgotPassword redirects them to /login to sign in with "
+            "their new password")
+        self.assertIn("https://docs.aws.amazon.com/cognito/latest/developerguide/"
+                      "managed-login-endpoints.html", self.text)
+
+    def test_rule_five_select_challenge(self):
+        self.assertSays(
+            "If the preferred challenge isn't available, Amazon Cognito "
+            "responds with `SELECT_CHALLENGE` and a list of available "
+            "challenges")
+        self.assertIn("https://docs.aws.amazon.com/cognito/latest/developerguide/"
+                      "authentication-flows-selection-sdk.html", self.text)
+        self.assertSays('ANSWER: "PASSWORD"')
+        self.assertSays("signin_smoke_lib.ts")
+        self.assertSays("never answers `SELECT_CHALLENGE` with an emailed code")
+
+    def test_rule_five_emailed_code_answers_every_email_alike(self):
+        self.assertSays(
+            "Amazon Cognito responds to requests for choice-based "
+            "authentication with a random selection from the challenge types "
+            "allowed for the user pool")
+        self.assertIn("https://docs.aws.amazon.com/cognito/latest/developerguide/"
+                      "cognito-user-pool-managing-errors.html", self.text)
+        for words in ("TooManyRequestsException", "the same status",
+                      "the same body", "the same cookies", "masked address",
+                      "no further call", "reads as a wrong code until the "
+                      "step expires"):
+            self.assertSays(words)
+
+    def test_rule_six_quotes_aws_three_statements_with_links(self):
+        self.assertSays("immediately go\\[es\\] into a `CONFIRMED` state")
+        self.assertIn("https://docs.aws.amazon.com/cognito/latest/developerguide/"
+                      "how-to-create-user-accounts.html", self.text)
+        self.assertSays("can't use the ForgotPassword API call and doesn't "
+                        "receive the verification code")
+        self.assertIn("https://repost.aws/knowledge-center/"
+                      "cognito-forgot-password", self.text)
+        self.assertSays("verified email address or phone number")
+        self.assertIn("https://docs.aws.amazon.com/cognito-user-identity-pools/"
+                      "latest/APIReference/API_ForgotPassword.html", self.text)
+
+    def test_rule_six_names_who_forgot_password_cannot_serve(self):
+        # The positive claim, not the absence of a phrase nobody writes: the
+        # FORCE_CHANGE_PASSWORD case is named with AWS's words, and each
+        # app's plan must state which case its people are in. The heading
+        # says the answer depends on how the app made them, never that
+        # everyone can reset.
+        self.assertSays('Whether "Forgot password?" can give them one depends '
+                        "on how the app made them, and this standard says only "
+                        "what AWS says.")
+        self.assertSays("A person in `FORCE_CHANGE_PASSWORD`, made with a "
+                        "temporary password, \"can't use the ForgotPassword "
+                        "API call")
+        self.assertSays("So each app's plan reads how it makes its people and "
+                        "states which of these they are.")
+        self.assertSays("cannot set a password through \"Forgot password?\" "
+                        "until it names another way")
+
+    def test_rule_three_names_both_controls_that_send_mail(self):
+        # Rule 2 puts "Forgot password?" on the first screen and it mails a
+        # reset code, so rule 3 cannot call the emailed-code button the only
+        # control that sends one.
+        self.assertNotIn("is the only control that sends one", self.flat)
+        self.assertSays('Only "Email me a code instead" and "Forgot password?" '
+                        "send one, and both are the person asking.")
+
+    def test_rule_five_decides_the_per_person_limit_once(self):
+        # A per-person limit on the emailed-code step is masked as a send;
+        # lockout reads as lockout only on the password step, so the two
+        # bullets never claim the same answer.
+        clause = self.flat.split("answers every email alike", 1)[1]
+        clause = clause.split("Lockout reads as lockout", 1)[0]
+        self.assertIn("a per-person limit", clause)
+        self.assertIn("deliberately indistinguishable from a send", clause)
+        self.assertIn("when the step expires", clause)
+        self.assertSays("Lockout reads as lockout, on the password step.** "
+                        "On the password step, the user pool's lockout and "
+                        "throttling answers read")
 
 
 if __name__ == "__main__":
