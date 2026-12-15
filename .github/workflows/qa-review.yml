@@ -3320,7 +3320,13 @@ jobs:
                 DID="$(did 1 "${A1_OUTCOME:-}" "${A1_TURNS:-}" "${A1_EVIDENCE:-}" "${A1_ROTATION:-}")"
                 DID2="$(did 2 "${A2_OUTCOME:-}" "${A2_TURNS:-}" "${A2_EVIDENCE:-}" "${A2_ROTATION:-}")"
                 if [ -n "$DID2" ]; then DID="${DID:+$DID; }$DID2"; fi
-                echo "::error::QA critic was cut off because its Claude sign-in was renewed while the review ran (token renewed mid-review) — a re-run on the renewed sign-in is the remedy; no credential action is needed. ${DID}. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
+                echo "::error::QA critic was cut off because its Claude sign-in was renewed while the review ran (token renewed mid-review) — a re-run on the renewed sign-in is the remedy; no credential action is needed. ${DID}. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility."
+                # DRE-10862: credential_rotation.RENEWED_MID_REVIEW_LINE, a
+                # plain line of its own (never an annotation). The medic reads
+                # it off this log (medic_classify.renewed_mid_review) and says
+                # so on the card, so the fleet alarm does not count the note.
+                echo "review-ended: token-renewed-mid-review"
+                ;;
               throttled)
                 echo "::error::QA critic hit a rate limit (throttled) — it clears by itself and the review will be retried; no credential action is needed. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
               capped)
