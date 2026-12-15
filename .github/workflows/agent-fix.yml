@@ -956,6 +956,103 @@ jobs:
             echo "no .github/bureau/setup.sh — skipping product setup"
           fi
 
+      # DRE-10608 — a conflict round merges the base by the repo's declaration
+      # before the agent starts. On DeltaSolv PR #193 and PR #194
+      # (2026-12-13) the agent merged and resolved however it judged, and
+      # its whole-side resolutions dropped drawings. `conflict_paths.py
+      # prepare` (DRE-10607) is the deterministic merge; this step runs it
+      # AFTER the product setup, so a rebuild has the product's tools, and
+      # BEFORE anything else in the round. It answers one of `undeclared`,
+      # `current`, `stop`, `committed` or `partial`, published as the output
+      # `answer`:
+      #
+      #   committed, partial — the report is the agent's plan, at
+      #     `.bureau-pipeline/conflict-plan.md` (hidden from product git).
+      #   stop — `prepare` aborted its merge and left the branch at its head;
+      #     the report is kept at `$RUNNER_TEMP/conflict-stop-report.md`,
+      #     named by the output `report`, so whoever posts it never runs
+      #     `prepare` again.
+      #   undeclared, current — nothing changed and no plan is written.
+      #
+      # That is all this step does: no later step reads these outputs yet.
+      # A repo with no declaration on its base is untouched (`undeclared`),
+      # and so is a branch already holding the base (`current`). On `stop`
+      # the branch is left at its head and the agent merges as today. A
+      # declared repo's other two answers are NOT yet as safe as today, and
+      # wait on the sibling cards (DRE-10639, then DRE-10640 and DRE-10641):
+      #
+      #   partial — the merge is left IN PROGRESS with unmerged paths, and
+      #     the `Fix` prompt's step 2b still says `git merge origin/<base>`,
+      #     which git refuses while MERGE_HEAD exists. Nothing tells the
+      #     agent to read the plan or run `conflict_paths.py rebuild` until
+      #     DRE-10640 lands.
+      #   committed — the merge commit sits beyond `steps.pr.outputs.head_sha`,
+      #     which is `Push rescue`'s base, so that commit is delivered even
+      #     when the agent writes a blocker and pushes nothing.
+      #
+      # THE IDENTITY. Nothing in this job sets a git identity before `Fix`,
+      # where claude-code-action writes `claude[bot]` into the checkout from
+      # its `bot_name`/`bot_id` defaults. So the merge commit's identity is
+      # this step's own `env:` — the same one those defaults give, and the one
+      # proof-task.yml's `Set the git identity every proof run commits as`
+      # writes. Step-scoped on purpose: no `git config` is written, so the
+      # `Fix` step's identity is untouched.
+      #
+      # A crash (`prepare` exits without an answer) fails the step. `prepare`
+      # never adopts a merge it did not start, but one of its own it leaves
+      # in progress on a crash is aborted here, so the branch stays at its
+      # head either way. The rebuild inside it runs under
+      # REBUILD_LIMIT_SECONDS (540); this step pushes nothing.
+      #
+      # The escalation conjunct is every post-gate step's
+      # (tests/test_unfixable_check_escalation.py). The gate runs in fix mode
+      # only, so in a conflict round it always holds.
+      - name: Merge the base by the repo's declaration
+        id: conflict_paths
+        if: steps.pr.outputs.go == 'true' && steps.pr.outputs.mode == 'conflict' && steps.unfixable.outputs.escalate != 'true'
+        env:
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          ROUND: ${{ steps.pr.outputs.attempt }}
+          GIT_AUTHOR_NAME: claude[bot]
+          GIT_AUTHOR_EMAIL: 41898282+claude[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: claude[bot]
+          GIT_COMMITTER_EMAIL: 41898282+claude[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          ENV_OUT="$TMP/conflict-paths.env"
+          REPORT_OUT="$TMP/conflict-paths-report.md"
+          STOP_REPORT="$TMP/conflict-stop-report.md"
+          rm -f "$ENV_OUT" "$REPORT_OUT" "$STOP_REPORT" .bureau-pipeline/conflict-plan.md
+          WAS_MERGING=false
+          git rev-parse -q --verify MERGE_HEAD > /dev/null && WAS_MERGING=true
+          RC=0
+          python3 .bureau-pipeline/scripts/conflict_paths.py prepare \
+            --base "origin/$BASE_REF" --round "$ROUND" \
+            --env-out "$ENV_OUT" --report-out "$REPORT_OUT" || RC=$?
+          ANSWER=""
+          [ -f "$ENV_OUT" ] && ANSWER=$(sed -n 's/^CONFLICT_PATHS=//p' "$ENV_OUT")
+          case "$ANSWER" in
+            undeclared|current)
+              ;;
+            committed|partial)
+              cp "$REPORT_OUT" .bureau-pipeline/conflict-plan.md
+              ;;
+            stop)
+              cp "$REPORT_OUT" "$STOP_REPORT"
+              echo "report=$STOP_REPORT" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              if [ "$WAS_MERGING" = false ] && git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+                git merge --abort || true
+              fi
+              echo "::error::conflict_paths.py prepare gave no answer (exit $RC); the branch is left at its head"
+              exit "$(( RC == 0 ? 1 : RC ))"
+              ;;
+          esac
+          echo "answer=$ANSWER" >> "$GITHUB_OUTPUT"
+          echo "conflict round $ROUND: the declared merge answered $ANSWER"
+
       - name: Announce fix attempt
         if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
         env:
