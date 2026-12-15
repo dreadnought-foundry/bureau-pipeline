@@ -85,6 +85,13 @@ set -e
 #      or at a hard ceiling; conflict mode has its own count of five
 #      rounds. Its env file is sourced: every value in it is a word or an
 #      integer, never thread text.
+#  8b. Asks, in conflict mode when the budget says run and only then,
+#      whether the branch carries another open pull request's head
+#      (the conflict-check of scripts/stacked_prs.py, DRE-10760). `clear` runs the round
+#      as before. `stacked` and `unknown` write go=false and no_work=true,
+#      a `NO WORK DONE:` line, and one `⏸️ Conflict round not started:`
+#      note ending with the commit, posted once per head and answer, with
+#      no round spent, no hold and no card write.
 #   9. Composes the next agent's escalation line: conflict-only
 #      instructions in conflict mode, a fresh-eyes re-derivation on fix
 #      mode's last budgeted non-converging round, else empty.
@@ -118,6 +125,7 @@ set -e
 #
 # From the runner: GITHUB_OUTPUT and RUNNER_TEMP ($TMPD, /tmp without it).
 # Files it leaves in $TMPD: thread.json, halt.env, fix-budget.env,
+# stack.env (a conflict round that would run),
 # fix-no-work-note.md, fix-classification.txt, and fix-no-work.txt, which
 # the job's no-work report step reads; on a proof record's admitted dispatch,
 # record-checks.json and proof-record-fix.txt too; on an onboarding head
@@ -348,6 +356,20 @@ set -e
 #   literal bot/onboard and every other card-less branch the gate merges
 #   stay out.
 #
+# 2026-12-15 · DRE-10760. A conflict round leaves a stacked branch alone.
+#   On 2026-12-14 DeltaSolv PR #315 was stacked on PR #303, still open. Its
+#   conflict round merged main into it; main did not have #303's screens,
+#   and the round pushed a result that did not compile. Step 8b now asks the
+#   merge gate's own stack question (scripts/stacked_prs.py) before go=true:
+#   a branch that carries another open pull request's head is not merged
+#   until that pull request merges, and an unread stack is never read as
+#   clear. It sits here, not in the merge gate, because every conflict round
+#   reaches this step whoever dispatched it. The note it posts is not a
+#   `🔀 Conflict resolution` marker, so fix_budget counts no round for it.
+#   Not seen, and named on the card: a parent closed without merging (no
+#   longer listed open), a parent that moved on after the child branched,
+#   and a pull request targeting its parent whose round merges main anyway.
+#
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
@@ -516,6 +538,76 @@ fi
   echo "fresh_eyes=$FRESH_EYES"; echo "nonconverging=$NONCONVERGING"
   echo "stop=$STOP"; echo "ceiling=$CEILING"
 } >> "$GITHUB_OUTPUT"
+
+# A conflict round that would run asks first whether the branch carries
+# another open pull request's head (step 8b, DRE-10760). Every conflict
+# round reaches this point, whoever dispatched it, and fix mode never does.
+# Sourced: STACK and STACK_ON are words and numbers, STACK_DETAIL is reduced
+# to a fixed character set and quoted. No answer reads as unknown.
+if [ "$MODE" = "conflict" ] && [ "$ACTION" = "run" ]; then
+  STACK=""; STACK_ON=""; STACK_DETAIL=""
+  rm -f "$TMPD/stack.env"
+  python3 .bureau-pipeline/scripts/stacked_prs.py conflict-check \
+    --repo "${REPO}" --pr "$PR" --base-ref "$BASE_REF" \
+    --head-sha "$HEAD_SHA" --env-out "$TMPD/stack.env" || true
+  [ -f "$TMPD/stack.env" ] && . "$TMPD/stack.env"
+  case "$STACK" in
+    clear) ;;
+    stacked) [ -n "$STACK_ON" ] || { STACK=unknown; STACK_DETAIL="the stack check named no pull request"; } ;;
+    *) STACK=unknown; STACK_DETAIL=${STACK_DETAIL:-"the stack check wrote no answer"} ;;
+  esac
+  if [ "$STACK" != "clear" ]; then
+    # Neither refusal spends a conflict round, holds, or touches the card:
+    # the parent merging is what changes the answer, and the merge gate
+    # keeps waking this loop while the pull request stays conflicted.
+    echo "go=false" >> "$GITHUB_OUTPUT"
+    echo "no_work=true" >> "$GITHUB_OUTPUT"
+    if [ "$STACK" = "stacked" ]; then
+      PARENTS=$(printf '#%s' "$STACK_ON" | sed 's/,/, #/g')
+      FIRST="#${STACK_ON%%,*}"
+      case "$STACK_ON" in
+        *,*) WHOSE="open pull requests $PARENTS"; ONCE="once $PARENTS merge" ;;
+        *) WHOSE="open pull request $PARENTS"; ONCE="once $FIRST merges" ;;
+      esac
+      ANSWER="stacked:$STACK_ON"
+      NOTE="⏸️ Conflict round not started: this branch carries the head of $WHOSE, so merging $BASE_REF into it would leave that work half-merged. It will be resolved $ONCE."
+      echo "NO WORK DONE: PR #$PR's conflict round was not started — its branch carries the head of $WHOSE, and merging $BASE_REF into it would leave that work half-merged; it is resolved once the stack below it merges (DRE-10760)." \
+        > "$TMPD/fix-no-work.txt"
+    else
+      ANSWER="unknown"
+      NOTE="⏸️ Conflict round not started: could not read whether this branch is stacked on another open pull request ($STACK_DETAIL). The next pass reads again."
+      echo "NO WORK DONE: PR #$PR's conflict round was not started — whether its branch is stacked on another open pull request could not be read ($STACK_DETAIL); the next pass reads again (DRE-10760)." \
+        > "$TMPD/fix-no-work.txt"
+    fi
+    # Posted once per head and answer, the DRE-7506 way: the newest
+    # Bot-typed note of this kind is standing when its commit line names
+    # this head, it gave the same answer, and no person's Operator decision
+    # is newer.
+    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_context as fc
+comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
+prefix = "⏸️ Conflict round not started:"
+notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
+body = comments[notes[-1]].get("body") or "" if notes else ""
+at = re.search(r"^Held at commit ([0-9a-f]{40})\.", body, re.M)
+first = fc.first_line(body)
+parents = re.search(r"carries the head of open pull requests? ((?:#\d+(?:, )?)+)", first)
+answer = "unknown" if first.startswith(prefix + " could not read") else ("stacked:" + ",".join(sorted(re.findall(r"\d+", parents.group(1)), key=int)) if parents else "")
+newer = comments[notes[-1] + 1:] if notes else []
+print(str(bool(notes) and bool(at) and at.group(1) == sys.argv[2] and answer == sys.argv[3] and not any(fc._is_human(c) and fc.is_decision_body(c.get("body")) for c in newer)).lower())' \
+      "$TMPD/thread.json" "$HEAD_SHA" "$ANSWER")
+    if [ "$STANDING" = "true" ]; then
+      echo "conflict round not started, already said at $SHA8 with the same answer ($ANSWER) — this run posts nothing (DRE-10760)" \
+        | tee -a "$TMPD/fix-no-work.txt"
+      exit 0
+    fi
+    gh pr comment "$PR" --repo ${REPO} \
+      --body "$NOTE$NO_CARD_TAIL
+
+Held at commit $HEAD_SHA."
+    echo "conflict round not started on #$PR at $SHA8: $ANSWER (DRE-10760)"
+    exit 0
+  fi
+fi
 
 if [ "$MODE" = "conflict" ]; then
   # The pull request's OWN base, never the default branch: a stacked pull

@@ -1858,6 +1858,13 @@
     },
     {
       "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body \"$NOTE$NO_CARD_TAIL",
+      "kind": "undeclared-act",
+      "means": "A conflict round was not started because the branch carries another open pull request's head, or because whether it does could not be read (DRE-10760). It begins `⏸️ Conflict round not started:` and ends with the commit it was posted at.",
+      "why": "Act-shaped, and the registry has no row for it, like the conflict hold beside it. It is a notice, not a hold: it spends no conflict round, writes no held=true, touches no card, and the parent merging is what changes the answer, so nothing downstream acts on it. It carries its own idempotency key (the commit line and the answer), read back by resolve_fix_pr.sh before it posts again. Giving it a row is a REGISTRY change this card does not own; named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
       "anchor": "🛑 Fix budget exhausted",
       "kind": "undeclared-act",
       "means": "The review-fix loop stopped — two consecutive review rounds made no progress, or the attempt ceiling was reached (DRE-2817) — and the PR is held for an operator decision. The body names which of the two it was.",

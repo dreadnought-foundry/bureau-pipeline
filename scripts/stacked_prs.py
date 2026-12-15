@@ -74,12 +74,20 @@ names the read that failed (the check stops there).
 an unstacked branch, the ordinary case, costs exactly one listing call.
 `null` is a thread the gatherer could not read. `{"readable": false,
 "detail": …}` is a listing it could not read.
+
+THE SECOND CALLER (DRE-10760). `conflict-check` asks the same question
+before the fix agent's conflict round merges a pull request's base into it:
+a branch that carries another open pull request's head is not merged, so
+that work is never left half-merged. It reuses the listing, `branch_commits`
+and `stacked_on` as they are, reads no comment thread, and answers `clear`,
+`stacked` or `unknown` for scripts/resolve_fix_pr.sh to source.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from dataclasses import dataclass, field
 
@@ -290,13 +298,19 @@ def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
     return record
 
 
-def gather_stack(repo: str, pr_number, compare, head_sha=None) -> dict:
+def gather_stack(repo: str, pr_number, compare, head_sha=None,
+                 read_threads=True) -> dict:
     """The record merge-gate.yml hands `--stack-file`.
 
     One paginated listing of the repo's open pull requests, plus one thread
     read per pull request this branch carries. When the compare record is
     truncated and the head is known, the longer check adds one ancestor
     read per other open pull request (DRE-10751). Never raises.
+
+    `read_threads=False` stops after the listing: the conflict-round check
+    (DRE-10760) asks only which pull requests are stacked, never what their
+    reviewers said, so it reads no thread. The merge gate's call keeps the
+    default.
     """
     out, detail = _gh([
         "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100",
@@ -322,6 +336,8 @@ def gather_stack(repo: str, pr_number, compare, head_sha=None) -> dict:
     parsed = read_stack(record)
     if not parsed.readable:
         return record  # the gate holds on it, and says why
+    if not read_threads:
+        return record  # the conflict-round check wants the listing alone
     commits = branch_commits(compare)
     if commits is not None:
         carried = stacked_on(parsed.open_prs, pr_number, commits)
@@ -355,6 +371,96 @@ def gather_stack(repo: str, pr_number, compare, head_sha=None) -> dict:
                   file=sys.stderr)
         record["comments"][str(number)] = pages
     return record
+
+
+#: What a `STACK_DETAIL` may carry. The detail is sourced by
+#: resolve_fix_pr.sh and quoted into a pull request comment, and part of it
+#: is `gh`'s own error text, so anything else becomes a space.
+_DETAIL_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    " .,:;()/#_-=+?%'")
+_DETAIL_MAX = 160
+
+
+def _detail(text) -> str:
+    clean = "".join(ch if ch in _DETAIL_CHARS else " " for ch in str(text))
+    clean = " ".join(clean.split())[:_DETAIL_MAX].strip()
+    return clean or "no detail"
+
+
+def conflict_check(repo: str, pr_number, base_ref: str, head_sha: str) -> dict:
+    """The conflict round's question (DRE-10760): does this branch carry the
+    head of another open pull request?
+
+    THE INCIDENT (2026-12-14, DeltaSolv). PR #315 was stacked on PR #303,
+    still open. A conflict round merged `main` into #315, `main` did not
+    have #303's work, and the round pushed a result that did not compile.
+
+    Exactly one answer, as the `STACK*` values `conflict-check` writes:
+
+      * `{"STACK": "clear"}` — no other open pull request's head is one of
+        the branch's commits, including when nothing else is open (then the
+        compare record is never read, as in the merge gate).
+      * `{"STACK": "stacked", "STACK_ON": "303,410"}` — the parents,
+        ascending.
+      * `{"STACK": "unknown", "STACK_DETAIL": …}` — the listing failed or
+        was unparseable, or the compare record was unreadable or truncated
+        while another pull request is open. Never read as "clear".
+
+    The listing is `gather_stack`'s, with thread reads off; the parents are
+    `stacked_on`'s over `branch_commits` of `compare/{base_ref}...{head_sha}`,
+    the same reading the merge gate's condition S makes. Never raises: a
+    crash in the reader is `unknown`.
+    """
+    try:
+        stack = read_stack(gather_stack(repo, pr_number, None,
+                                        read_threads=False))
+        if not stack.readable:
+            return {"STACK": "unknown", "STACK_DETAIL": _detail(stack.detail)}
+        own = str(pr_number)
+        if not [n for n, _ in stack.open_prs if str(n) != own]:
+            return {"STACK": "clear"}
+        out, detail = _gh(["api", f"repos/{repo}/compare/{base_ref}...{head_sha}"])
+        compare = None
+        if out is not None:
+            try:
+                compare = json.loads(out)
+            except ValueError:
+                compare = None
+        commits = branch_commits(compare)
+        if commits is None:
+            why = (f"reading the compare record failed: {detail}" if out is None
+                   else "the compare record is unreadable or truncated")
+            return {"STACK": "unknown", "STACK_DETAIL": _detail(why)}
+        parents = stacked_on(stack.open_prs, pr_number, commits)
+        if not parents:
+            return {"STACK": "clear"}
+        return {"STACK": "stacked",
+                "STACK_ON": ",".join(str(n) for n, _ in parents)}
+    except Exception as exc:  # noqa: BLE001 — the contract is "never raises"
+        return {"STACK": "unknown",
+                "STACK_DETAIL": _detail(f"the stack reader crashed: "
+                                        f"{type(exc).__name__}")}
+
+
+def _cmd_conflict_check(args) -> int:
+    answer = conflict_check(args.repo, args.pr, args.base_ref, args.head_sha)
+    lines = []
+    for key in ("STACK", "STACK_ON", "STACK_DETAIL"):
+        if key in answer:
+            value = answer[key]
+            # Words and comma-joined numbers go out bare; the detail is
+            # already reduced to _DETAIL_CHARS, and quoted on top.
+            lines.append(f"{key}={shlex.quote(value)}")
+    try:
+        with open(args.env_out, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        print(f"stacked_prs: could not write {args.env_out}: {exc}",
+              file=sys.stderr)
+    print("stacked_prs: conflict round on #{}: {}".format(
+        args.pr, " ".join(lines)))
+    return 0
 
 
 def _cmd_gather(args) -> int:
@@ -399,6 +505,19 @@ def main(argv=None) -> int:
                              "ancestor (DRE-10751)")
     gather.add_argument("--out", required=True)
     gather.set_defaults(fn=_cmd_gather)
+    check = sub.add_parser(
+        "conflict-check",
+        help="answer clear, stacked or unknown for a conflict round "
+             "(DRE-10760); always exits 0")
+    check.add_argument("--repo", required=True)
+    check.add_argument("--pr", required=True)
+    check.add_argument("--base-ref", required=True,
+                       help="the pull request's own baseRefName")
+    check.add_argument("--head-sha", required=True)
+    check.add_argument("--env-out", required=True,
+                       help="where the STACK= lines go, sourced by "
+                            "resolve_fix_pr.sh")
+    check.set_defaults(fn=_cmd_conflict_check)
     args = parser.parse_args(argv)
     return args.fn(args)
 
