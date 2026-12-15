@@ -340,7 +340,14 @@ def test_a_repo_with_no_declaration_is_untouched(tmp_path):
 
 
 def test_every_answer_the_step_publishes_is_one_of_the_five():
-    # the contract the three sibling cards read, spelled where they read it
+    # the contract the three sibling cards read, spelled where they read it:
+    # the `case` arms over `$ANSWER` name exactly the five, and the one
+    # catch-all is the crash path (no answer), never a sixth answer
     run = _step(STEP)["run"]
-    for answer in ANSWERS:
-        assert answer in run
+    body = re.search(r'case "\$ANSWER" in\n(.*?)\n\s*esac', run, re.S)
+    assert body, "the step has no `case \"$ANSWER\" in … esac`"
+    labels = re.findall(r"^\s*([^\s()#][^()\n]*)\)\s*$", body.group(1), re.M)
+    arms = [a.strip() for label in labels for a in label.split("|")]
+    assert "*" in arms, "the step has no catch-all for a crash"
+    arms.remove("*")
+    assert sorted(arms) == sorted(ANSWERS), arms
