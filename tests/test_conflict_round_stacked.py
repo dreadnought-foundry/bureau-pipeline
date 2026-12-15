@@ -280,7 +280,7 @@ if args[:1] == ["api"] and "/pulls?state=open" in _path:
         sys.exit(1)
     prs = json.load(open(os.environ["GH_OPEN_PRS"]))
     expr = args[args.index("--jq") + 1]
-    out = subprocess.run(["jq", "-r", expr], input=json.dumps(prs),
+    out = subprocess.run(["jq", "-c", expr], input=json.dumps(prs),
                          capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
