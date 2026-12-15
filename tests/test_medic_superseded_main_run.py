@@ -16,8 +16,15 @@ workflow hands it:
     own run summary and as a `::notice::`;
   * a commit still at the tip keeps its retry exactly as before;
   * a tip that could not be read keeps its retry, out loud (a `::warning::`);
-  * a `pull_request`, `schedule` or `workflow_dispatch` run is never read by
-    the rule, and the gate step makes no tip read for it.
+  * a `schedule` or `workflow_dispatch` run, a `push` to another branch and a
+    fork's `pull_request` run are never read by the rule, and the gate step
+    makes no tip read for them.
+
+DRE-10783 withdrew the premise that a `pull_request` run is never "behind"
+anything: a same-repository pull-request run whose commit is no longer its
+head branch's tip falls under the same rule
+(tests/test_medic_superseded_pr_run.py). The `main` behaviour pinned here is
+unchanged.
 """
 
 import contextlib
@@ -59,7 +66,7 @@ FAILED_LOG = (
 
 def _decide(*, event="push", branch=DEFAULT, default_branch=DEFAULT,
             head_sha=HEAD_SHA, tip_sha=TIP_SHA, attempt="1", log=FAILED_LOG,
-            err=None):
+            err=None, head_repository=None):
     """Run the medic's `decide` exactly as medic.yml's gate step does, and
     return its `key=value` outputs. A card read is a test failure: a run on
     the default branch names no card."""
@@ -72,6 +79,9 @@ def _decide(*, event="push", branch=DEFAULT, default_branch=DEFAULT,
             "--workflow", "Pipeline Tests",
             "--event", event, "--head-sha", head_sha,
             "--default-branch", default_branch, "--tip-sha", tip_sha]
+    if head_repository is not None:
+        # DRE-10783: a pull-request run's head repository, against this one.
+        argv += ["--head-repository", head_repository, "--repository", "o/r"]
     out = io.StringIO()
     try:
         with mock.patch.object(medic_retry, "card_facts",
@@ -165,21 +175,29 @@ class SupersededDecisionTest(unittest.TestCase):
         self.assertIn("tip could not be read", said)
 
     def test_other_events_on_the_default_branch_are_never_read(self):
+        # DRE-10783: a `pull_request` run is read when its head repository is
+        # this one; a fork's, or one whose head repository is unknown, is not.
         for event in ("schedule", "workflow_dispatch", "pull_request", ""):
             for tip in (TIP_SHA, ""):
                 with self.subTest(event=event, tip=tip):
                     err = io.StringIO()
-                    out = _decide(event=event, tip_sha=tip, err=err)
+                    out = _decide(event=event, tip_sha=tip, err=err,
+                                  head_repository="fork/r")
                     self.assertEqual("true", out["retry"])
                     self.assertEqual(medic_retry.RULE_NONE, out["rule"])
                     self.assertNotIn("::warning", err.getvalue())
 
-    def test_a_pull_request_run_is_never_read(self):
-        err = io.StringIO()
-        out = _decide(event="pull_request", branch="agent/DRE-6882-x",
-                      tip_sha=TIP_SHA, err=err)
-        self.assertEqual("true", out["retry"])
-        self.assertEqual(medic_retry.RULE_NONE, out["rule"])
+    def test_a_pull_request_run_is_read_only_from_this_repository(self):
+        # DRE-10783 reversed DRE-6882 here: a same-repository pull-request
+        # run behind its branch's tip is superseded too; a fork's is not.
+        for head_repository, retry in (("o/r", "false"), ("fork/r", "true"), ("", "true")):
+            with self.subTest(head_repository=head_repository):
+                err = io.StringIO()
+                out = _decide(event="pull_request", branch="feature/x",
+                              tip_sha=TIP_SHA, err=err, head_repository=head_repository)
+                self.assertEqual(retry, out["retry"])
+                self.assertEqual(medic_retry.RULE_SUPERSEDED if retry == "false"
+                                 else medic_retry.RULE_NONE, out["rule"])
 
     def test_a_push_to_another_branch_is_never_read(self):
         out = _decide(branch="release/v9", tip_sha=TIP_SHA)
@@ -204,12 +222,20 @@ class TheRuleIsAPureFunctionTest(unittest.TestCase):
             ("push", DEFAULT, DEFAULT, "", TIP_SHA),
             ("push", "feature", DEFAULT, HEAD_SHA, TIP_SHA),
             ("push", DEFAULT, "", HEAD_SHA, TIP_SHA),
+            # DRE-10783: a pull-request run with no head repository named.
             ("pull_request", DEFAULT, DEFAULT, HEAD_SHA, TIP_SHA),
             ("schedule", DEFAULT, DEFAULT, HEAD_SHA, TIP_SHA),
             ("workflow_dispatch", DEFAULT, DEFAULT, HEAD_SHA, TIP_SHA),
         ):
             with self.subTest(args=args):
                 self.assertEqual("", medic_retry.superseded_on_default(*args))
+        # DRE-10783: a same-repository pull-request run is read; a fork's is not.
+        self.assertIn(RUN_ID, medic_retry.superseded_on_default(
+            "pull_request", "feature/x", DEFAULT, HEAD_SHA, TIP_SHA, run_id=RUN_ID,
+            head_repository="o/r", repository="o/r"))
+        self.assertEqual("", medic_retry.superseded_on_default(
+            "pull_request", "feature/x", DEFAULT, HEAD_SHA, TIP_SHA, run_id=RUN_ID,
+            head_repository="fork/r", repository="o/r"))
 
     def test_decide_takes_it_after_the_park_and_the_refusal(self):
         decision = medic_retry.decide(superseded="run 1 is superseded")
@@ -327,7 +353,7 @@ def _render(text: str, values: dict) -> str:
     return re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", sub, text)
 
 
-def _gate(*, event="push", branch=DEFAULT, tip=TIP_SHA, tip_rc=0):
+def _gate(*, event="push", branch=DEFAULT, tip=TIP_SHA, tip_rc=0, head_repository="o/r"):
     """Execute the classify job's gate step under the workflow's shell flags,
     with a fake `gh` and the real `medic_retry.py`. Returns the process, the
     `gh` calls it made and the `$GITHUB_OUTPUT` it wrote."""
@@ -341,6 +367,8 @@ def _gate(*, event="push", branch=DEFAULT, tip=TIP_SHA, tip_rc=0):
         "github.event.workflow_run.name": "Pipeline Tests",
         "github.event.workflow_run.event": event,
         "github.event.workflow_run.head_sha": HEAD_SHA,
+        # DRE-10783: a pull-request run's head repository.
+        "github.event.workflow_run.head_repository.full_name": head_repository,
         "github.event.repository.default_branch": DEFAULT,
         "github.token": "test-token",
         # DRE-8817: the runner-service gate's facts. The shim answers its
@@ -421,13 +449,16 @@ class TheGateStepTest(unittest.TestCase):
         self.assertIn("tip could not be read", proc.stderr)
 
     def test_no_other_run_makes_a_tip_read(self):
-        for event, branch in (("pull_request", "agent/DRE-6882-x"),
+        # DRE-10783: a pull-request run is read when it is this repository's
+        # own branch, so the pull-request rows here are a fork's.
+        for event, branch in (("pull_request", "feature/x"),
                               ("pull_request", DEFAULT),
                               ("schedule", DEFAULT),
                               ("workflow_dispatch", DEFAULT),
                               ("push", "release/v9")):
             with self.subTest(event=event, branch=branch):
-                proc, calls, out = _gate(event=event, branch=branch)
+                proc, calls, out = _gate(event=event, branch=branch,
+                                         head_repository="fork/r")
                 self.assertEqual(0, proc.returncode, proc.stderr)
                 self.assertEqual([], _tip_reads(calls))
                 self.assertEqual(("true", "none"), (out["retry"], out["rule"]))
@@ -451,6 +482,11 @@ class TheRuleIsWrittenDownTest(unittest.TestCase):
         self.assertIn("DRE-6882", flat)
         self.assertIn("not retried", flat)
         self.assertIn("no longer", flat)
+        # DRE-10783: the rule reads a same-repository pull-request branch, and
+        # schedule, dispatch and fork runs keep the retry.
+        self.assertIn("DRE-10783", flat)
+        self.assertIn("pull_request", flat)
+        self.assertIn("fork", flat)
 
     def test_the_header_carries_an_eighth_exception(self):
         with open(MEDIC, encoding="utf-8") as f:
@@ -461,6 +497,10 @@ class TheRuleIsWrittenDownTest(unittest.TestCase):
         self.assertIn("superseded-on-default", block)
         self.assertIn("not retried", block)
         self.assertIn("no longer", block)
+        # DRE-10783: and a same-repository pull-request branch the same way.
+        self.assertIn("DRE-10783", block)
+        self.assertIn("pull_request", block)
+        self.assertIn("fork", block)
 
     def test_the_retry_job_comment_names_the_rule(self):
         with open(MEDIC, encoding="utf-8") as f:
