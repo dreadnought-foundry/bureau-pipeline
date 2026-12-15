@@ -30,11 +30,18 @@ before `stranded_fix.py guard`, in conflict mode only — or judges one
 `--commit`, which is how the `Push rescue` step asks the same question before
 it delivers. It is local git only, with no network read, so it never fails
 open: anything it cannot read is refused. A refusal exits 1, says on stderr
-that this is the pipeline's guard and not GitHub and what to do, and writes the
-refused commit and the reason to `--refusal-file` as JSON.
+that this is the pipeline's guard and not GitHub, what to do, and that pushing
+past it with `--no-verify` is forbidden, and writes the refused commit and the
+reason to `--refusal-file` as JSON. An allowed push that delivers a commit
+other than the round's start removes that file, so it only ever holds the
+round's latest word: a refusal the agent then redid is gone, and a refusal
+after a push that landed is the one recorded.
 
 `line` composes the one line the Report posts on the pull request for a
-refused round, from that file. The line is worded so nothing that counts
+refused round, from that file. Given `--head`, the pull request's head now,
+it composes nothing when the refused commit is part of that head: the refusal
+no longer stands. `--round` must be a positive integer, or nothing is
+composed, so a line `is_refusal_line` cannot count is never posted. The line is worded so nothing that counts
 rounds or reads the fix-or-conflict mode reads it: it carries neither
 `🔀 Conflict resolution` nor `pushed — CI and critic review re-running`.
 `fix_budget.decide` counts these lines on their own (`is_refusal_line`) and
@@ -42,13 +49,14 @@ holds the conflict loop at `REFUSAL_LIMIT` of them.
 
     conflict_push_guard.py check --start SHA --base-commit SHA --base-ref NAME
                                  --refusal-file F [--commit REV]
-    conflict_push_guard.py line --refusal-file F --round N
+    conflict_push_guard.py line --refusal-file F --round N [--head SHA]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess  # nosec B404 — git only, argv lists, never a shell
 import sys
@@ -155,7 +163,18 @@ def _explain(refusal: Refusal, start: str, base_ref: str) -> str:
         f"To fix it: git reset --hard {start} (the head this round started "
         f"from), then git fetch origin && git merge origin/{base_ref}, resolve "
         "the conflicts, commit the merge, and push again.\n"
+        "Do not retry with git push --no-verify or by disabling hooks: the "
+        "commit would land and break a required check that no later commit "
+        "can clear. Redo the resolution as a merge instead.\n"
     )
+
+
+def _clear(path: str) -> None:
+    if path:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
 
 
 def _write(path: str, record: dict) -> None:
@@ -190,6 +209,10 @@ def _cmd_check(args, git: Git = _git, stdin=None) -> int:
             _write(args.refusal_file, refusal.record(args.base_ref, args.start))
             sys.stderr.write(_explain(refusal, args.start, args.base_ref))
             return 1
+    # Allowed. A push that delivers something supersedes any earlier
+    # refusal this round; a push of the start delivers nothing and keeps it.
+    if any(commit != args.start for commit in commits):
+        _clear(args.refusal_file)
     return 0
 
 
@@ -207,13 +230,28 @@ def is_refusal_line(body: str) -> bool:
     return bool(_LINE_RE.match(first))
 
 
-def _cmd_line(args) -> int:
+def _stands(record: dict, head: str, git: Git = _git) -> bool:
+    """False only when git says the refused commit is part of `head`."""
+    commit = str(record.get("commit") or "")
+    if not head or not commit:
+        return True
+    code, _ = git("merge-base", "--is-ancestor", commit, head)
+    return code != 0
+
+
+def _cmd_line(args, git: Git = _git) -> int:
+    if not re.fullmatch(r"[1-9][0-9]*", args.round or ""):
+        sys.stderr.write(f"conflict_push_guard: round {args.round!r} is not a "
+                         "positive integer; composing no line\n")
+        return 1
     try:
         with open(args.refusal_file, encoding="utf-8") as fh:
             record = json.load(fh)
     except (OSError, ValueError):
         return 1
     if not isinstance(record, dict):
+        return 1
+    if not _stands(record, args.head, git):
         return 1
     print(compose_line(record, args.round))
     return 0
@@ -232,6 +270,9 @@ def main(argv=None) -> int:
     line = sub.add_parser("line", help="the Report's line for a refused round")
     line.add_argument("--refusal-file", required=True)
     line.add_argument("--round", required=True)
+    line.add_argument("--head", default="",
+                      help="the pull request's head; no line when it holds "
+                           "the refused commit")
     args = parser.parse_args(argv)
     if args.cmd == "check":
         return _cmd_check(args)

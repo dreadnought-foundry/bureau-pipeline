@@ -53,8 +53,11 @@ set -e
 #    - Overtaken: the head is neither. One quiet line, nothing else.
 #    No checkout to read, or no commit, takes the routes below unchanged.
 #    Read before all three, in conflict mode only: Refused (DRE-10750). The
-#    pre-push guard left conflict-push-refused.json in RUNNER_TEMP and the
-#    pull request's head is still PRE_SHA. It posts one line, composed by
+#    pre-push guard left conflict-push-refused.json in RUNNER_TEMP — it
+#    holds only the round's latest word, since an allowed push removes it —
+#    and the refused commit it names is not part of the pull request's head,
+#    which may be PRE_SHA or a merge this round pushed before the refusal.
+#    It posts one line, composed by
 #    `conflict_push_guard.py line` and opening `⛔ Conflict round N
 #    refused:`, naming the refused commit and the rule it broke, and exits 0.
 #    The line is no round marker and no push marker, it hands nothing to
@@ -576,15 +579,17 @@ NOTE_LINE=$(sed '/^[[:space:]]*$/d' "$NOTE_FILE" | head -1)
 KEPT="This run kept no copy of the work — its log is $RUN_URL."
 [ -n "$RESCUE_PATCH" ] && KEPT="The work is saved in artifact $RESCUE_ARTIFACT on $RUN_URL."
 
-# A refused conflict round, read before the committed route (DRE-10750): the
-# pre-push guard refused a commit that is not a merge with the base, and the
-# pull request's head is still where the round started. One line, no round
-# counted, nothing delivered, nothing parked.
+# A refused conflict round, read before every route (DRE-10750): the
+# pre-push guard refused a commit that is not a merge with the base, and that
+# commit is not part of the pull request's head — whether the head is still
+# where the round started or is a merge this round pushed before the refused
+# commit. `line --head` composes nothing when the refused commit is on the
+# head. One line, no round counted, nothing delivered, nothing parked.
 REFUSAL_FILE="$RUNNER_TEMP/conflict-push-refused.json"
 if [ "$MODE" = "conflict" ] && [ -s "$REFUSAL_FILE" ] && [ -n "$PRE_SHA" ] \
-   && [ "$HEAD_NOW" = "$PRE_SHA" ]; then
+   && [ -n "$HEAD_NOW" ]; then
   REFUSED_LINE=$(python3 .bureau-pipeline/scripts/conflict_push_guard.py line \
-    --refusal-file "$REFUSAL_FILE" --round "$ATTEMPT" || true)
+    --refusal-file "$REFUSAL_FILE" --round "$ATTEMPT" --head "$HEAD_NOW" || true)
   if [ -n "$REFUSED_LINE" ]; then
     echo "fix route: refused (the conflict round's commit is not a merge with its base)"
     gh pr comment "$PR" --repo "$REPO" --body "$REFUSED_LINE

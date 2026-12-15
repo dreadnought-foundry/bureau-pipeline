@@ -676,7 +676,9 @@ jobs:
       # conflict-round push, whether or not a script made the merge
       # (DRE-10608) or the repo declares its generated files. Fix mode writes
       # today's hook, unchanged. `base_commit` is an output so `Push rescue`
-      # asks the same question before it delivers anything.
+      # asks the same question before it delivers anything. The guard itself
+      # removes the refusal file when it allows a push that delivers a
+      # commit, so the file only ever holds the round's latest word.
       - name: Refuse a push onto a merged pull request
         id: pushguard
         if: steps.pr.outputs.go == 'true'
