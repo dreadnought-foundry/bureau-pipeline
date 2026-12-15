@@ -264,7 +264,16 @@ def _run_factory(state):
 
 
 def _sweep(state, parked=False, cap=None, sweep_cap=None):
-    """Run refresh_stale_merge_refs() once against `state`."""
+    """Run refresh_stale_merge_refs() once against `state`. `parked` is a
+    bool for every card, or a callable answering it per card; every card the
+    park gate reads is recorded in `state["park_reads"]` — that read is a
+    Linear request (DRE-10707)."""
+    state.setdefault("park_reads", [])
+
+    def park_read(identifier):
+        state["park_reads"].append(identifier)
+        return parked(identifier) if callable(parked) else parked
+
     patches = []
     if cap is not None:
         patches.append(patch.object(reconcile, "STALE_MERGE_REFRESH_CAP", cap))
@@ -274,7 +283,7 @@ def _sweep(state, parked=False, cap=None, sweep_cap=None):
     with patch.object(
         reconcile.subprocess, "run", side_effect=_run_factory(state)
     ), patch.object(
-        reconcile, "card_parked_for_human", return_value=parked
+        reconcile, "card_parked_for_human", side_effect=park_read
     ), patch.object(
         reconcile.linear_ops, "cmd_comment",
         side_effect=lambda ident, *rest: state["card_comments"].append(
@@ -577,12 +586,17 @@ def test_ineligible_prs_are_skipped_before_any_compare_read(pr, why):
     )
 
 
-def test_a_human_parked_card_is_skipped_before_any_compare_read():
+def test_a_human_parked_card_is_never_refreshed():
     """The DRE-2024 discipline: a human owes this card an action, so no
-    automation touches its branch."""
+    automation touches its branch. Since DRE-10707 the park gate is read on
+    the refresh's own line — one Linear request per card about to be
+    refreshed, not one per open pull request — so a parked pull request
+    costs its decision's reads, and still gets no write and no note."""
     state = _sweep(_state([_pr()]), parked=True)
     assert state["puts"] == []
-    assert _compare_reads(state) == []
+    assert state["pr_comments"] == [] and state["card_comments"] == []
+    assert state["park_reads"] == ["DRE-2962"]
+    assert len(_compare_reads(state)) == 1, "the price of reading the gate late"
 
 
 def test_an_unreadable_compare_is_unevaluated_never_refreshed():
@@ -1034,7 +1048,6 @@ def _skip_cases():
          {"threads": {2240: RuntimeError("502")}}),
         ("no head", dict(sha=""), {}),
         ("no base", dict(base=""), {}),
-        ("human-parked", {}, {"parked": True}),
     ]
 
 
@@ -1055,14 +1068,11 @@ def test_every_skip_comes_before_any_read_and_out_of_the_sort(why, pr_kwargs, ex
     kept_head = "5" * 40
     skipped = _pr(number=2240, **pr_kwargs)
     kept = _pr(number=2241, sha=kept_head, branch="agent/DRE-2241-x")
-    parked = extra.get("parked", False)
     # The kept pull request's head is red on a check `main` was red on and
     # is green on now, read in two reads it alone makes: its compare and its
     # head's check runs. Every other read would be the skipped one's.
     state = _state([skipped, kept], threads=extra.get("threads"))
-    with patch.object(reconcile, "_stale_merge_ref_order", spy), \
-         patch.object(reconcile, "fix_dispatch_blocked",
-                      side_effect=lambda pr, **_: parked and pr["number"] == 2240):
+    with patch.object(reconcile, "_stale_merge_ref_order", spy):
         _sweep(state)
     per_pr = [a for a in _api_reads(state)
               if "/compare/" in a[2] or "check_name=" not in a[2]
@@ -1073,6 +1083,122 @@ def test_every_skip_comes_before_any_read_and_out_of_the_sort(why, pr_kwargs, ex
     ], f"{why}: the skipped pull request was read: {per_pr}"
     assert sorted_in == [[2241]], f"{why}: {sorted_in}"
     assert _put_numbers(state) == [2241], why
+
+
+# --------------------------------------------------------------------------
+# 10b. DRE-10707 — what a pass costs does not grow with the open count
+# --------------------------------------------------------------------------
+# The critic's REQUEST_CHANGES on PR #1795 (head 3e0dae3d): with every open
+# pull request listed, the park gate read one Linear card for each one that
+# cleared the cheap skips — 120 open pull requests, 120 Linear requests a
+# pass, for at most three refreshes — and the GitHub reads grew with the open
+# count too. A Linear failure reads as parked, so a spent Linear bucket would
+# have refreshed nothing at all. These pin both costs.
+def _compare_numbers(state):
+    """The pull requests whose decision was read, in the order read: the
+    compare names the head sha, and these tests give each its own."""
+    by_sha = {pr["headRefOid"]: pr["number"] for pr in state["prs"]}
+    return [by_sha[a[2].rsplit("...", 1)[1]] for a in _api_reads(state)
+            if "/compare/" in a[2]]
+
+
+def _own_heads(numbers, red=True):
+    """One head sha per pull request, red on the inherited check (or green)."""
+    shas = {n: f"{n:040d}" for n in numbers}
+    heads = {sha: _checks(_red() if red else _green()) for sha in shas.values()}
+    return shas, heads
+
+
+def test_linear_park_reads_do_not_grow_with_the_open_pull_requests():
+    """120 open pull requests, every one eligible: the park gate reads the
+    cards of the three it refreshes, not 120. The read is a Linear request,
+    and a pass may refresh only STALE_MERGE_REFRESH_SWEEP_CAP of them."""
+    numbers = list(range(1120, 1000, -1))  # newest first, as gh answers
+    shas, heads = _own_heads(numbers)
+    prs = [_pr(number=n, sha=shas[n], branch=f"agent/DRE-{n}-x")
+           for n in numbers]
+    state = _sweep(_state(prs, heads=heads))
+    assert len(state["puts"]) == reconcile.STALE_MERGE_REFRESH_SWEEP_CAP
+    assert state["park_reads"] == ["DRE-1001", "DRE-1002", "DRE-1003"], (
+        "one Linear read per pull request about to be refreshed — got "
+        f"{len(state['park_reads'])}"
+    )
+
+
+def test_a_parked_pull_request_does_not_take_a_refresh_slot():
+    """The park gate runs on the refresh's own line: a human-parked card is
+    passed over and the next eligible pull request takes the slot. It costs
+    its decision's reads and its card's read, and gets no note."""
+    numbers = [2244, 2243, 2242, 2241, 2240]
+    shas, heads = _own_heads(numbers)
+    prs = [_pr(number=n, sha=shas[n], branch=f"agent/DRE-{n}-x",
+               comments=[_approve()] if n == 2240 else [])
+           for n in numbers]
+    out: list = []
+    with patch("builtins.print", side_effect=lambda *a, **k: out.append(
+            " ".join(str(x) for x in a))):
+        state = _sweep(_state(prs, heads=heads),
+                       parked=lambda card: card == "DRE-2240")
+    assert _put_numbers(state) == [2241, 2242, 2243]
+    assert state["park_reads"] == ["DRE-2240", "DRE-2241", "DRE-2242", "DRE-2243"]
+    assert 2240 in _compare_numbers(state), "decided before its card is read"
+    assert not any("2240" in c["argv"][3] for c in state["pr_comments"])
+    assert not any(ident == "DRE-2240" for ident, _ in state["card_comments"])
+    assert any(line.startswith("park-gate: PR #2240 card DRE-2240 is human-parked")
+               for line in out), out
+
+
+def test_the_github_reads_a_pass_makes_are_bounded():
+    """150 open pull requests that clear the cheap skips, none red: the pass
+    decides STALE_MERGE_REFRESH_EVALUATE_CAP of them — a compare and a page
+    of check runs each — and says how many it left for a later pass."""
+    cap = reconcile.STALE_MERGE_REFRESH_EVALUATE_CAP
+    assert 30 < cap < reconcile.OPEN_PR_LISTING_CEILING
+    numbers = list(range(1150, 1000, -1))
+    shas, heads = _own_heads(numbers, red=False)
+    prs = [_pr(number=n, sha=shas[n], branch=f"agent/DRE-{n}-x")
+           for n in numbers]
+    out: list = []
+    with patch("builtins.print", side_effect=lambda *a, **k: out.append(
+            " ".join(str(x) for x in a))):
+        state = _sweep(_state(prs, heads=heads))
+    assert len(_api_reads(state)) == 2 * cap, len(_api_reads(state))
+    assert _compare_numbers(state) == list(range(1001, 1001 + cap))
+    assert state["park_reads"] == []
+    assert any(line.startswith(f"stale-merge-ref: {150 - cap} open pull "
+                               "request(s) past the per-pass read bound")
+               for line in out), out
+
+
+def test_the_read_bound_takes_approved_pull_requests_first():
+    """Past the bound, an approved pull request is still decided: the bound
+    is taken approved first, then oldest first. A thread gh cut short may
+    hold an APPROVE past its first page, so it is taken with the approved
+    ones and read whole; nothing else is."""
+    numbers = [2252, 2251, 2250, 2241, 2240]
+    shas, heads = _own_heads(numbers)
+    prs = [_pr(number=n, sha=shas[n], branch=f"agent/DRE-{n}-x",
+               comments=([_approve()] if n == 2251 else
+                         _chatter(100) if n == 2252 else []))
+           for n in numbers]
+    whole = [*_chatter(100), _approve()]
+    with patch.object(reconcile, "STALE_MERGE_REFRESH_EVALUATE_CAP", 3):
+        state = _sweep(_state(prs, heads=heads, threads={2252: whole}),
+                       sweep_cap=5)
+    assert _compare_numbers(state) == [2251, 2252, 2240]
+    assert _put_numbers(state) == [2251, 2252, 2240]
+
+
+def test_a_long_thread_on_a_pull_request_the_refresh_never_acts_on_costs_no_read():
+    """A whole-thread read is made only for a pull request the pass will
+    decide. A draft and a non-agent branch with a hundred comments cost
+    none, and an unreadable thread there puts nothing on the rail."""
+    prs = [_pr(number=2241, draft=True, comments=_chatter(100)),
+           _pr(number=2242, branch="dependabot/pip/x-1", comments=_chatter(100))]
+    state = _sweep(_state(prs, threads={2241: RuntimeError("502"),
+                                        2242: RuntimeError("502")}))
+    assert [c for c in state["gh"] if c["argv"][1:3] == ["pr", "view"]] == []
+    assert reconcile._write_failures == []
 
 
 # --------------------------------------------------------------------------
@@ -1155,6 +1281,9 @@ def test_every_open_pr_warns_when_the_listing_is_at_the_ceiling():
     warnings = [line for line in printed if line.startswith("WARNING")]
     assert len(warnings) == 1, warnings
     assert "were not read" in warnings[0]
+    assert "newest first" in warnings[0], (
+        "the same oldest tail is dropped every pass, and the line says so"
+    )
 
 
 def test_every_open_pr_is_not_memoised():
