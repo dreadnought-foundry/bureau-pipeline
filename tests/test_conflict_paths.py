@@ -1138,6 +1138,57 @@ def test_standing_reads_only_the_workers_comments(tmp_path):
     assert _standing(tmp_path, comments) == "no"
 
 
+def _standing_any_bot(tmp: Path, comments, head=HEAD, base=BASE) -> str:
+    f = tmp / "comments.json"
+    f.write_text(json.dumps([comments]))
+    proc = subprocess.run([sys.executable, str(SCRIPT), "standing", "--comments-file", str(f),  # nosec B603
+                           "--any-bot", "--head", head, "--base-sha", base],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def _typed(body, login, kind):
+    return {"user": {"login": login, "type": kind}, "body": body}
+
+
+def test_standing_any_bot_reads_a_stop_from_every_pool_slot(tmp_path):
+    # DRE-10638: the stop is posted on the pool-selected token, so its author
+    # is whichever slot ran the round — read by user.type, the DRE-7506 way.
+    line = f"✋ conflict-stop @{HEAD[:8]} on {BASE[:8]} — drawings: x"
+    for login in ("agent-bureau-bot[bot]", "agent-bureau-bot-2[bot]",
+                  "agent-bureau-bot-3[bot]", "agent-bureau-bot-4[bot]"):
+        assert _standing_any_bot(tmp_path, [_typed(line, login, "Bot")]) == "yes drawings", login
+
+
+@pytest.mark.parametrize("cause", ["rebuild", "declaration"])
+def test_standing_any_bot_still_follows_head_and_base(tmp_path, cause):
+    comments = [_typed(f"✋ conflict-stop @{HEAD[:8]} on {BASE[:8]} — {cause}: w",
+                       "agent-bureau-bot-3[bot]", "Bot")]
+    assert _standing_any_bot(tmp_path, comments) == f"yes {cause}"
+    assert _standing_any_bot(tmp_path, comments, base="9" * 40) == "no"
+    assert _standing_any_bot(tmp_path, comments, head="9" * 40) == "no"
+
+
+def test_standing_any_bot_never_reads_a_persons_comment(tmp_path):
+    line = f"✋ conflict-stop @{HEAD[:8]} on {BASE[:8]} — drawings: x"
+    for comment in (_typed(line, "a-person", "User"),
+                    _typed(line, "agent-bureau-bot[bot]", "User"),
+                    {"user": {"login": "agent-bureau-bot[bot]"}, "body": line},
+                    {"body": line}):
+        assert _standing_any_bot(tmp_path, [comment]) == "no", comment
+
+
+def test_standing_takes_exactly_one_way_of_reading_the_author(tmp_path):
+    f = tmp_path / "comments.json"
+    f.write_text("[[]]")
+    base_args = [sys.executable, str(SCRIPT), "standing", "--comments-file", str(f),
+                 "--head", HEAD, "--base-sha", BASE]
+    for extra in ([], ["--any-bot", "--worker-login", WORKER]):
+        proc = subprocess.run(base_args + extra, capture_output=True, text=True)  # nosec B603
+        assert proc.returncode == 2, (extra, proc.stdout, proc.stderr)
+
+
 # ==========================================================================
 # the document
 # ==========================================================================
@@ -1149,7 +1200,7 @@ def test_the_document_states_the_contract():
                   "hygiene", "`design_sources`", "`generated`", "`rebuild`",
                   "timeout: 600000", "a merge is already in progress",
                   "writes nothing to `--env-out`", "merge commits only",
-                  "order of the drawings"):
+                  "order of the drawings", "--any-bot", "`user.type`"):
         assert words in text, words
     assert re.search(r"^#+ .*conflict round only", text, re.M | re.I)
     assert "```json" in text
