@@ -1844,6 +1844,22 @@
     },
     {
       "file": ".github/workflows/agent-fix.yml",
+      "step": "Report the conflict stop",
+      "anchor": "gh pr comment \"$PR\" --repo \"$REPO\" --body-file \"$BODY\"",
+      "kind": "undeclared-act",
+      "means": "A conflict round the declared merge stopped (a drawing both sides changed, a failed rebuild, a broken declaration) started no agent and pushed nothing; the pull request is told why and what to do (DRE-10639).",
+      "why": "Act-shaped, and the registry has no row for it. The body is the report conflict_paths.py prepare wrote, posted unchanged: its first line, `✋ conflict-stop @<head8> on <base8> — <cause>:`, is the key `conflict_paths.py standing` reads to post it once, so a trailer composed around it would be a second key for the same stop. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor and a subscriber — and the report's wording is DRE-10607's, which this card does not own."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "step": "Report the conflict stop",
+      "anchor": "linear_ops.py comment \"$CARD\" \"$MSG\"",
+      "kind": "undeclared-act",
+      "means": "The card side of the same conflict stop: one plain comment naming the pull request and the cause in words, the hand-off — the card is not moved and gets no label (DRE-10639).",
+      "why": "Act-shaped, and the registry has no row for it — the card half of the pull request comment declared above, posted only when that comment is. Giving the conflict stop a row is a REGISTRY change for both halves together, not an emission change."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
       "anchor": "--body-file \"$TMPD/fix-no-work-note.md\"",
       "kind": "undeclared-act",
       "means": "A dispatch that did no work says so, instead of posting a hold that would outrank a standing operator answer (DRE-2813).",

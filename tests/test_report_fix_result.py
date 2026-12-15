@@ -96,7 +96,8 @@ class TheStepDelegates(unittest.TestCase):
     def test_the_step_keeps_its_condition(self):
         self.assertEqual(
             "steps.pr.outputs.go == 'true' && "
-            "steps.unfixable.outputs.escalate != 'true' && always()",
+            "steps.unfixable.outputs.escalate != 'true' && always() && "
+            "steps.conflict_paths.outputs.answer != 'stop'",
             step()["if"])
 
     def test_the_step_sets_no_shell(self):

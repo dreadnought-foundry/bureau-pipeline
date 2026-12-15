@@ -655,7 +655,7 @@ class WorkflowWiringTest(unittest.TestCase):
             r"name:\s*Report result to Linear\b(.*?)(?:\n      - name:|\Z)",
             src, re.S,
         ) if name == "agent-task.yml" else re.search(
-            r"name:\s*Report\b(.*?)(?:\n      - name:|\Z)", src, re.S
+            r"name:\s*Report\n(.*?)(?:\n      - name:|\Z)", src, re.S
         )
         self.assertIsNotNone(m, f"Report step not found in {name}")
         return m.group(1)

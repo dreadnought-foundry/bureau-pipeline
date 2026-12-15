@@ -67,9 +67,14 @@ FIX_PUSHED = "🔧 Fix attempt {n} pushed — CI and critic review re-running."
 # could clear (commit ORDER — only a history rewrite satisfies it). That is
 # another real hold the clear must not run behind: escalating to a human and
 # then stripping `needs-human` off the card would un-park it in the same job.
+#
+# DRE-10639 added the third: a conflict round the declared merge stopped
+# starts no agent, so it announces no attempt and clears nothing. Like
+# `escalate`, `answer` is not a Resolve output, so it is absent here.
 GO_GUARD = (
     "steps.pr.outputs.go == 'true' "
-    "&& steps.unfixable.outputs.escalate != 'true'"
+    "&& steps.unfixable.outputs.escalate != 'true' "
+    "&& steps.conflict_paths.outputs.answer != 'stop'"
 )
 
 
@@ -358,7 +363,8 @@ def announce_would_run(outputs: dict) -> bool:
     # The unfixable gate never writes `escalate` unless it escalates, and it
     # is not one of the Resolve step's outputs — so an absent value means
     # "carry on", exactly as Actions reads it.
-    return outputs.get("go") == "true" and outputs.get("escalate") != "true"
+    return (outputs.get("go") == "true" and outputs.get("escalate") != "true"
+            and outputs.get("answer") != "stop")
 
 
 class ParkedAtTheCapKeepsItsLabelTest(unittest.TestCase):

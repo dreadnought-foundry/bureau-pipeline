@@ -14,7 +14,9 @@ output `answer`, copies the report to `.bureau-pipeline/conflict-plan.md` on
 `committed` and `partial`, and to `$RUNNER_TEMP/conflict-stop-report.md`
 (the output `report`) on `stop`. Its merge commit is made under `claude[bot]`,
 set in the step's own `env:` because nothing else in the job has set a git
-identity by then. No other step reads it yet: that is the sibling cards'.
+identity by then. Of the steps that existed before it, only its `stop`
+answer is read, and only as a gate (DRE-10639,
+tests/test_agent_fix_conflict_stop.py).
 
 Every behavior below is proved by executing the step's own `run:` body with
 its own `env:` in a scratch repository, never by reading the script's text.
@@ -204,8 +206,14 @@ def test_the_identity_is_step_scoped():
 
 
 @pytest.mark.parametrize("name", ["Announce fix attempt", "Fix", "Report"])
-def test_no_existing_step_reads_it_yet(name):
-    assert "steps.conflict_paths" not in yaml.safe_dump(_step(name))
+def test_an_existing_step_reads_only_the_stop_gate(name):
+    """DRE-10639: they stand down on `stop`, and read nothing else of it."""
+    step = _step(name)
+    gate = "steps.conflict_paths.outputs.answer != 'stop'"
+    assert gate in re.sub(r"\s+", " ", str(step["if"]))
+    rest = {k: v for k, v in step.items() if k != "if"}
+    assert "steps.conflict_paths" not in yaml.safe_dump(rest)
+    assert re.sub(r"\s+", " ", str(step["if"])).count("steps.conflict_paths") == 1
 
 
 # --------------------------------------------------------------------------

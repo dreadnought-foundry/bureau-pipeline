@@ -21,9 +21,11 @@ step `Merge the base by the repo's declaration`, id `conflict_paths`, whose
 merge commit is made as `claude[bot]`). That step publishes its answer as the
 output `answer`, leaves the report at `.bureau-pipeline/conflict-plan.md` on
 `committed` and `partial`, and keeps a `stop` report at
-`$RUNNER_TEMP/conflict-stop-report.md`, named by the output `report`. No later
-step acts on that answer yet: the wiring cards DRE-10638, DRE-10639,
-DRE-10640 and DRE-10641 do, and DRE-10609 writes DeltaSolv's declaration.
+`$RUNNER_TEMP/conflict-stop-report.md`, named by the output `report`. On
+`stop` the round ends there (DRE-10639): no agent starts, nothing is pushed,
+and the step `Report the conflict stop` posts the report once (below). The
+wiring cards DRE-10638, DRE-10640 and DRE-10641 act on the other answers and
+on a later dispatch, and DRE-10609 writes DeltaSolv's declaration.
 
 ## The file is read from the base branch
 
@@ -231,6 +233,24 @@ the round (the DRE-7506 reading of a hold). A
 `rebuild` or `declaration` stop stands only for its head **and** its base,
 because its fix can land on the base branch (`yes rebuild`, `yes declaration`).
 Otherwise it prints `no`.
+
+### How a stopped round reports (DRE-10639)
+
+When the declared merge answers `stop`, every later step of `agent-fix.yml`
+that does work stands down (`steps.conflict_paths.outputs.answer != 'stop'`
+in its `if:`): no attempt is announced, no agent starts, nothing is pushed,
+and an operator-decision restart posts no receipt and moves no card. The one
+step that runs is `Report the conflict stop`. It reads the thread on the pool
+reader token and asks `standing` about the checkout's head and
+`origin/<base_ref>`. When it prints `no`, the step posts the report unchanged
+as the pull request comment on the worker App's token (the login `standing`
+is given, so the next run finds it), one plain comment on the card naming
+the pull request and the cause, and a `NO WORK DONE` line in the run's
+summary. The card is not moved and gets no label. A pull request with no card
+gets no Linear call; its comment ends with the `fix-no-card:` line after a
+blank line. No `🔀 Conflict resolution` marker and no `pushed no new commit`
+comment is written, so neither the five-round conflict budget nor the
+convergence halt moves.
 
 ## It governs the fix agent's conflict round only
 
