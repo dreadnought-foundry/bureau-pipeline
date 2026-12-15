@@ -584,12 +584,15 @@ jobs:
           # Through env, never interpolated into the shell line.
           STOPPED_BY: ${{ steps.pr.outputs.stopped_by }}
         run: |
-          # DRE-6533: three fix-mode stops. Conflict mode's stop is always
-          # `budget`, so reading the two named fix stops first is safe.
+          # DRE-6533: three fix-mode stops. Conflict mode has two: `refused`
+          # (DRE-10750, two rounds whose commit the pre-push guard refused as
+          # a non-merge) and `budget`, so reading the named stops first is safe.
           if [ "$STOPPED_BY" = "ceiling" ]; then
             MSG="🛑 The review kept finding new, real problems on this change and the fix loop ran out of runway after several rounds. Nothing here says the work is going backwards — it just never finished. This card needs a human decision. See PR for the full review trail."
           elif [ "$STOPPED_BY" = "silence" ]; then
             MSG="🛑 The last few reviews did not say whether they found new ground or repeated themselves, so none of them could be read as progress and the fix loop stopped rather than run on blind. The reviewer may have found something new each time — the record cannot show it. This card needs a human decision. See PR for the full review trail."
+          elif [ "$STOPPED_BY" = "refused" ]; then
+            MSG="🛑 Two conflict-resolution rounds on this PR were refused as non-merges: each tried to push an ordinary commit instead of merging the base branch in, and the pipeline's guard stopped it before GitHub saw it, so nothing was pushed. Needs a human decision. See PR for the refused commits."
           elif [ "${{ steps.pr.outputs.mode }}" = "conflict" ]; then
             MSG="🛑 Five conflict-resolution rounds couldn't keep this PR mergeable — main keeps moving under it. Needs a human decision."
           else
@@ -659,7 +662,23 @@ jobs:
       # run, and one that refused on an API blip would break the loop it
       # protects. The merge gate's condition F is the rule; this is the belt,
       # and reconcile's reappearing-branch sweep is the net.
+      #
+      # DRE-10750 — a conflict round pushes its resolution only as a real
+      # merge with the pull request's base. DeltaSolv PR #303's round 3
+      # pushed `8df0b8a2`, "merge: resolve conflicts with main (round 3)",
+      # with ONE parent; `TDD commit discipline` read it as code with no test
+      # and no added commit can clear that. The agent pushes from inside the
+      # `Fix` step, so this hook is the one seam that sees the push before
+      # GitHub does. In conflict mode it runs `conflict_push_guard.py check`
+      # first, on the same pre-push lines, judged against the base's head
+      # recorded here (before the agent runs) and the round's starting head:
+      # local git only, so it never fails open. It runs for every
+      # conflict-round push, whether or not a script made the merge
+      # (DRE-10608) or the repo declares its generated files. Fix mode writes
+      # today's hook, unchanged. `base_commit` is an output so `Push rescue`
+      # asks the same question before it delivers anything.
       - name: Refuse a push onto a merged pull request
+        id: pushguard
         if: steps.pr.outputs.go == 'true'
         env:
           # A READ, so the pool-selected reader token (DRE-4282) — the same
@@ -670,19 +689,44 @@ jobs:
           HOOK_REPO: ${{ github.repository }}
           HOOK_PR: ${{ steps.pr.outputs.number }}
           HOOK_ROOT: ${{ github.workspace }}
+          HOOK_MODE: ${{ steps.pr.outputs.mode }}
+          HOOK_BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          HOOK_START: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
           HOOKS=$(git rev-parse --git-path hooks)
           mkdir -p "$HOOKS"
+          STRANDED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
           # The token is baked into the hook because a hook does not inherit
           # the step environment of whatever later step invokes git.
-          {
-            echo '#!/usr/bin/env bash'
-            echo "export GH_TOKEN='$HOOK_TOKEN'"
-            echo "exec python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
-          } > "$HOOKS/pre-push"
+          if [ "$HOOK_MODE" = "conflict" ]; then
+            # The base's head as this round starts. A base the checkout does
+            # not hold stops the step here, before any agent can push.
+            git fetch --quiet origin "+refs/heads/$HOOK_BASE_REF:refs/remotes/origin/$HOOK_BASE_REF" || true
+            BASE_COMMIT=$(git rev-parse --verify "refs/remotes/origin/$HOOK_BASE_REF^{commit}")
+            REFUSAL_FILE="${RUNNER_TEMP:-/tmp}/conflict-push-refused.json"
+            echo "base_commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
+            # stdin is read once and fed to both guards; either one refuses.
+            {
+              echo '#!/usr/bin/env bash'
+              echo "export GH_TOKEN='$HOOK_TOKEN'"
+              echo 'PUSHED=$(mktemp)'
+              echo 'cat > "$PUSHED"'
+              echo "python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_push_guard.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE' < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+              echo "$STRANDED < \"\$PUSHED\""
+              echo 'RC=$?'
+              echo 'rm -f "$PUSHED"'
+              echo 'exit $RC'
+            } > "$HOOKS/pre-push"
+          else
+            {
+              echo '#!/usr/bin/env bash'
+              echo "export GH_TOKEN='$HOOK_TOKEN'"
+              echo "exec $STRANDED"
+            } > "$HOOKS/pre-push"
+          fi
           chmod +x "$HOOKS/pre-push"
-          echo "pre-push guard installed for $HOOK_REPO#$HOOK_PR"
+          echo "pre-push guard installed for $HOOK_REPO#$HOOK_PR ($HOOK_MODE mode)"
 
       # DRE-2694: some required checks cannot be satisfied by ADDING a commit,
       # and this loop can only add commits. bureau-pipeline PR #176 was blocked
@@ -2125,7 +2169,23 @@ jobs:
           PRE_SHA: ${{ steps.pr.outputs.head_sha }}
           BRANCH: ${{ steps.pr.outputs.branch }}
           PR: ${{ steps.pr.outputs.number }}
+          # DRE-10750: a conflict round delivers only a real merge with its
+          # base. The pre-push hook's own question, asked before this step
+          # delivers anything — a refused commit is never pushed from here,
+          # and no patch of it goes on to `deliver_rescue.py`.
+          MODE: ${{ steps.pr.outputs.mode }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          BASE_COMMIT: ${{ steps.pushguard.outputs.base_commit }}
         run: |
+          if [ "$MODE" = "conflict" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null \
+             && ! python3 .bureau-pipeline/scripts/conflict_push_guard.py check \
+               --start "$PRE_SHA" --base-commit "$BASE_COMMIT" --base-ref "$BASE_REF" \
+               --refusal-file "$RUNNER_TEMP/conflict-push-refused.json" \
+               --commit "refs/heads/$BRANCH"; then
+            echo "push rescue: the conflict round's commit is not a merge with $BASE_REF — pushing nothing and writing no patch (DRE-10750)"
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # --patch: where the branch's commits (and, beside them, the
           # rescue-<card>.target.json naming the branch they belong on) go
           # when GitHub refuses both credentials. The next step uploads both.

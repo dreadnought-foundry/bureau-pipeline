@@ -83,7 +83,8 @@ set -e
 #      attempt is re-armed by an operator's answer, and the convergence
 #      counts. Fix mode stops on consecutive non-converging review rounds
 #      or at a hard ceiling; conflict mode has its own count of five
-#      rounds. Its env file is sourced: every value in it is a word or an
+#      rounds, and stops too at two rounds the pre-push guard refused as
+#      non-merges (DRE-10750). Its env file is sourced: every value in it is a word or an
 #      integer, never thread text.
 #   9. Composes the next agent's escalation line: conflict-only
 #      instructions in conflict mode, a fresh-eyes re-derivation on fix
@@ -329,6 +330,16 @@ set -e
 #   origin/<base_ref> from the same read, and for an ordinary pull request
 #   that is the default branch, as before.
 #
+# 2026-12-14 · DRE-10750. DeltaSolv PR #303's conflict round 3 pushed an
+#   ordinary one-parent commit under the merge message, and the TDD
+#   commit-order check went red with no way back. The pre-push hook now
+#   refuses a conflict-round commit that is not a real merge with the base,
+#   and the conflict-mode instruction says so in one sentence, with the
+#   remedy, so the agent expects it. A refused round spends no round;
+#   fix_budget's STOPPED_BY=refused, at two refusals, takes its own hold,
+#   "Conflict rounds refused", which names the refusals rather than five
+#   spent rounds. Its REFUSED count comes from the same env file.
+#
 # 2026-12-08 · DRE-9862. The onboarding run's own pull request gets the fix
 #   agent. At 11:13 PM PT on 2026-12-07 the onboarding run for proof-trial
 #   (agent-bureau run 48008802110, card DRE-9798) opened agent-bureau #4899
@@ -523,7 +534,7 @@ if [ "$MODE" = "conflict" ]; then
   # main's own work into the diff (DRE-8503). Unread, the agent reads it.
   MERGE_FROM=${BASE_REF:-"<its base branch: gh pr view $PR --json baseRefName>"}
   {
-    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. Merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". Nothing else."
+    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. Merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Nothing else."
   } >> "$GITHUB_OUTPUT"
 # The model id is not pinned here (DRE-2316).
 elif [ "$FRESH_EYES" = "true" ]; then
@@ -557,7 +568,9 @@ fi
 # GH_TOKEN selected, its commit line names this head, and no person's
 # Operator decision is newer. A hold that carries no commit reads as
 # released. Each kind is matched by its own words, never by the other's.
-if [ "$MODE" = "conflict" ]; then
+if [ "$MODE" = "conflict" ] && [ "$STOPPED_BY" = "refused" ]; then
+  HOLD_WORDS="Conflict rounds refused"
+elif [ "$MODE" = "conflict" ]; then
   HOLD_WORDS="Conflict-resolution budget exhausted"
 else
   HOLD_WORDS="Fix budget exhausted"
@@ -577,7 +590,17 @@ if [ "$STANDING" = "true" ]; then
 fi
 # Its sentences are pinned to fix_context (DRE-2409, DRE-2548, DRE-3451,
 # DRE-2813); the commit line after them is what the check above reads.
-if [ "$MODE" = "conflict" ]; then
+RELEASE="To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it."
+if [ "$MODE" = "conflict" ] && [ "$STOPPED_BY" = "refused" ]; then
+  # Two rounds the pre-push guard refused as non-merges (DRE-10750): no
+  # round was spent, so the hold names the refusals, never five rounds.
+  gh pr comment "$PR" --repo ${REPO} \
+    --body "🛑 Conflict rounds refused ($REFUSED rounds) — $REFUSED conflict-resolution rounds on this branch were refused as non-merges: each tried to push an ordinary commit instead of a merge with its base, and the pipeline's guard stopped it before GitHub saw it, so none of them was pushed; holding for a human decision.
+
+$RELEASE$NO_CARD_TAIL
+
+Held at commit $HEAD_SHA."
+elif [ "$MODE" = "conflict" ]; then
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict-resolution budget exhausted ($ATTEMPTS rounds) — main keeps moving under this branch; holding for a human decision.
 

@@ -32,6 +32,18 @@ re-arm, the hand-dispatch noop, and the conflict budget (five rounds,
 counted by attempt — main moving under a branch is not a convergence
 question and the two budgets have been separate since PR #13).
 
+A REFUSED CONFLICT ROUND (DRE-10750). The pre-push guard refuses a conflict
+round's commit that is not a real merge with the base
+(`conflict_push_guard.py`), and the Report then posts one
+`⛔ Conflict round N refused:` line instead of a round marker. Such a round
+pushed nothing, so it spends none of the five rounds and the next one reuses
+its number. What bounds a loop of them is their own count: at
+`conflict_push_guard.REFUSAL_LIMIT` (two) worker-authored refusal lines the
+conflict loop stops with STOPPED_BY=refused and holds for a person, through
+the same hold path and the same operator-decision re-arm as the budget stop.
+After an answer, a refusal line uses the attempt it bought just as a round
+marker does.
+
 THE RULE, in one place, read by the fix job through the CLI below:
 
   * budget left            → run (unchanged)
@@ -69,6 +81,8 @@ Contract with agent-fix.yml:
                declared circling) or `silence` (a streak of rounds that said
                nothing, DRE-6533), in conflict mode `budget` — and
                resolve_fix_pr.sh and the Linear note each word the hold by it.
+               Conflict mode's other stop is `refused` (DRE-10750): REFUSED
+               carries how many refusal lines the thread holds.
                STOP stays `fix_convergence.STOP_BUDGET`.
   --note-out   the PR comment body to post, EMPTY when nothing should be
                posted (the notice is idempotent per answer).
@@ -107,6 +121,7 @@ import json
 import sys
 from typing import Optional
 
+import conflict_push_guard
 import fix_context
 import fix_convergence
 import fix_dead_run
@@ -132,7 +147,8 @@ class Outcome:
     """What this dispatch may do, and what it owes the PR and the run log."""
 
     def __init__(self, action, attempt, attempts, rearmed, note, summary,
-                 classification="", stopped_by=None, streak=0, ceiling=0):
+                 classification="", stopped_by=None, streak=0, ceiling=0,
+                 refused=0):
         self.action = action          # run | hold | noop
         self.attempt = attempt        # the 1-based number of THIS attempt
         self.attempts = attempts      # markers already on the thread
@@ -140,9 +156,10 @@ class Outcome:
         self.note = note              # PR comment body, or None
         self.summary = summary        # one line for the run record
         self.classification = classification  # the DRE-2817 receipt line
-        self.stopped_by = stopped_by  # None | non-convergence | silence | ceiling | budget
+        self.stopped_by = stopped_by  # None | non-convergence | silence | ceiling | budget | refused
         self.streak = streak          # consecutive non-converging rounds
         self.ceiling = ceiling        # the attempt ceiling for this mode
+        self.refused = refused        # conflict rounds the guard refused (DRE-10750)
 
     def env(self) -> str:
         return (
@@ -155,6 +172,7 @@ class Outcome:
             f"NONCONVERGING={self.streak}\n"
             f"STOP={fix_convergence.STOP_BUDGET}\n"
             f"CEILING={self.ceiling}\n"
+            f"REFUSED={self.refused}\n"
         )
 
 
@@ -172,6 +190,17 @@ def count_markers(comments, worker_login: str, marker: str, start: int = 0) -> i
         1
         for c in comments[start:]
         if _is_worker(c, worker_login) and marker in (c.get("body") or "")
+    )
+
+
+def count_refusals(comments, worker_login: str, start: int = 0) -> int:
+    """The Report's `⛔ Conflict round N refused:` lines (DRE-10750), worker-
+    authored only, for the same reason as `count_markers`."""
+    return sum(
+        1
+        for c in comments[start:]
+        if _is_worker(c, worker_login)
+        and conflict_push_guard.is_refusal_line(c.get("body") or "")
     )
 
 
@@ -240,16 +269,32 @@ def decide(
         classification = state.receipt()
         spent_because = state.hold_reason()
     else:
-        stopped_by = "budget" if attempts >= cap else None
+        # A refused round pushed nothing and is no round (DRE-10750); their
+        # own count bounds a loop of them.
+        refused = count_refusals(comments, worker_login)
+        limit = conflict_push_guard.REFUSAL_LIMIT
         streak = budget = 0
         classification = ""
-        spent_because = f"all {cap} rounds are spent"
+        if attempts >= cap:
+            stopped_by = "budget"
+            spent_because = f"all {cap} rounds are spent"
+        elif refused >= limit:
+            stopped_by = "refused"
+            spent_because = (
+                f"{refused} conflict rounds were refused as non-merges (the "
+                f"limit is {limit}): each tried to push an ordinary commit "
+                "instead of a merge with the base")
+        else:
+            stopped_by = None
 
     kw = dict(classification=classification, stopped_by=stopped_by,
-              streak=streak, ceiling=cap)
+              streak=streak, ceiling=cap,
+              refused=refused if mode != "fix" else 0)
 
     if stopped_by is None:
-        room = (f"{cap - attempts} of {cap} attempts left" if mode != "fix"
+        room = (f"round {attempts + 1} of {cap}, {cap - attempts} of {cap} "
+                f"attempts left, {refused} of {limit} refusals"
+                if mode != "fix"
                 else f"{streak} of {budget} stop-budget "
                      f"spent, attempt {attempts + 1} of a {cap} ceiling")
         return Outcome(
@@ -260,10 +305,11 @@ def decide(
     # Budget spent. An operator decision is new input — the human act the
     # hold was written to ask for — but only until the loop acts on it.
     decision = fix_context.operator_decision(comments, worker_login)
+    after = _index_of(comments, decision) + 1 if decision is not None else 0
     used = (
-        count_markers(
-            comments, worker_login, marker, _index_of(comments, decision) + 1
-        )
+        count_markers(comments, worker_login, marker, after)
+        # A refused round after the answer used the attempt it bought too.
+        + (count_refusals(comments, worker_login, after) if mode != "fix" else 0)
         if decision is not None
         else 0
     )

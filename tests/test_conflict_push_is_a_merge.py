@@ -574,7 +574,10 @@ class TheConflictBudgetCountsRefusalsApart(unittest.TestCase):
 
     def test_an_operator_decision_re_arms_it_once(self):
         decision = _rest("ceo", "**Operator decision** — try the merge once more")
-        thread = [_refusal(1), _refusal(1), decision]
+        hold = _rest(WORKER, "🛑 Conflict rounds refused (2 rounds) — 2 conflict-resolution "
+                             "rounds on this branch were refused as non-merges; holding "
+                             "for a human decision.")
+        thread = [_refusal(1), _refusal(1), hold, decision]
         out = fix_budget.decide(thread, WORKER, mode="conflict", pr=PR)
         self.assertEqual(out.action, "run")
         self.assertTrue(out.rearmed)

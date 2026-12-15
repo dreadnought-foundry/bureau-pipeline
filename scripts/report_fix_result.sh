@@ -52,6 +52,14 @@ set -e
 #      GitHub refused the push again", notes the card and parks it.
 #    - Overtaken: the head is neither. One quiet line, nothing else.
 #    No checkout to read, or no commit, takes the routes below unchanged.
+#    Read before all three, in conflict mode only: Refused (DRE-10750). The
+#    pre-push guard left conflict-push-refused.json in RUNNER_TEMP and the
+#    pull request's head is still PRE_SHA. It posts one line, composed by
+#    `conflict_push_guard.py line` and opening `⛔ Conflict round N
+#    refused:`, naming the refused commit and the rule it broke, and exits 0.
+#    The line is no round marker and no push marker, it hands nothing to
+#    `deliver_rescue.py` and it parks nobody; `fix_budget.decide` counts it
+#    on its own and holds the conflict loop at two.
 # 4b. In fix mode, a round that wrote a refutation or a blocker, or left
 #    the head where it started, is classified first by `fix_exit.py
 #    classify`, over the thread as it stands now. A critic APPROVE at the
@@ -334,6 +342,13 @@ set -e
 #   DRE-4831 and DRE-4861 were one branch filed three times.
 #   `failure_tally.py file` replaced the `find-open` and `oneoff` pair, with
 #   `<branch>@<sha8>` from `stranded_fix.py route` as the occurrence.
+# 2026-12-14, DRE-10750. A conflict round's refused commit is never
+#   delivered. DeltaSolv PR #303's round 3 pushed `8df0b8a2` under a merge
+#   message with one parent, and `TDD commit discipline`, which no added
+#   commit clears, went red for good. The pre-push hook now refuses such a
+#   commit, `Push rescue` asks the same question and pushes nothing, and
+#   this script's refused route says so in one line before the committed
+#   route could hand the commit to the delivery follow-up.
 
 # 2026-11-02, DRE-8735, DRE-8722, DRE-2776. The critic's design question is a
 #   decision, not a broken card. Its REQUEST_CHANGES carries the
@@ -560,6 +575,24 @@ printf '%s' "$BLOCKER" > "$NOTE_FILE"
 NOTE_LINE=$(sed '/^[[:space:]]*$/d' "$NOTE_FILE" | head -1)
 KEPT="This run kept no copy of the work — its log is $RUN_URL."
 [ -n "$RESCUE_PATCH" ] && KEPT="The work is saved in artifact $RESCUE_ARTIFACT on $RUN_URL."
+
+# A refused conflict round, read before the committed route (DRE-10750): the
+# pre-push guard refused a commit that is not a merge with the base, and the
+# pull request's head is still where the round started. One line, no round
+# counted, nothing delivered, nothing parked.
+REFUSAL_FILE="$RUNNER_TEMP/conflict-push-refused.json"
+if [ "$MODE" = "conflict" ] && [ -s "$REFUSAL_FILE" ] && [ -n "$PRE_SHA" ] \
+   && [ "$HEAD_NOW" = "$PRE_SHA" ]; then
+  REFUSED_LINE=$(python3 .bureau-pipeline/scripts/conflict_push_guard.py line \
+    --refusal-file "$REFUSAL_FILE" --round "$ATTEMPT" || true)
+  if [ -n "$REFUSED_LINE" ]; then
+    echo "fix route: refused (the conflict round's commit is not a merge with its base)"
+    gh pr comment "$PR" --repo "$REPO" --body "$REFUSED_LINE
+
+$ANSWERS"
+    exit 0
+  fi
+fi
 
 if [ "$ROUTE" = "delivered" ]; then
   # The branch holds this run's commit, whoever pushed it.
