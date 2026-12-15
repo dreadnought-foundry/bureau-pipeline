@@ -562,7 +562,8 @@ class _Replay:
                 kwargs.get("declaration"), self.value))
             for extra in ({}, {"current_main": False}):
                 try:
-                    after = _decision_lines(_REAL_DECIDE(**varied, **extra))
+                    after = _decision_lines(
+                        _REAL_DECIDE(**dict(varied, **extra)))
                 except Exception as exc:  # noqa: BLE001 — recorded, not lost
                     after = [f"raised {exc!r}"]
                 if after != _decision_lines(before):
@@ -675,18 +676,17 @@ class OlderGateViewTest(unittest.TestCase):
     def test_the_replay_catches_a_decision_that_reads_the_key(self):
         # A `decide` that let the key engage the rule would differ: prove the
         # comparison sees it, so a green replay means something.
+        real = _REAL_DECIDE
+
         def reads_the_key(**kwargs):
             decl = kwargs.get("declaration")
             if isinstance(decl, dict) and decl.get(
                     osr.CURRENT_MAIN_KEY) is True:
                 kwargs = dict(kwargs, current_main=True)
-            return _REAL_DECIDE(**kwargs)
+            return real(**kwargs)
 
-        global _REAL_DECIDE
-        real, _REAL_DECIDE = _REAL_DECIDE, reads_the_key
-        try:
-            replay, _ = _run_case(
+        with mock.patch(f"{__name__}._REAL_DECIDE", reads_the_key):
+            replay, result = _run_case(
                 "CliTest.test_proceed_prints_two_lines", True)
-        finally:
-            _REAL_DECIDE = real
+        self.assertTrue(result.wasSuccessful())
         self.assertTrue(replay.mismatches)
