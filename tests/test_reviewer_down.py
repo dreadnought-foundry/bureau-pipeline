@@ -1317,5 +1317,474 @@ class TestTheModuleShape(unittest.TestCase):
         )
 
 
+# --------------------------------------------------------------------------- #
+# 9. the 2026-12-15 replay — DRE-10860, a renewal counted off the card notes   #
+# --------------------------------------------------------------------------- #
+#
+# DRE-10862. A review our own token renewal cut off gets two records: the
+# pull request's neutral receipt, which DRE-9865 already drops, and about a
+# minute later the medic's card note, which the witness counted. A sweep
+# never reads the pull request the receipt sits on, so the renewal has to
+# travel on the card note itself: the review run prints the line, the medic
+# reads it off the failed log and writes a note carrying it, and the witness
+# skips a note that does.
+
+FIXTURE_1215 = ROOT / "tests" / "fixtures" / "reviewer-down-2026-12-15.json"
+QA_REVIEW = ROOT / ".github" / "workflows" / "qa-review.yml"
+DRE_10860_FILED = "2026-12-15T17:21:19.555Z"
+
+#: Run 49596350111 attempt 1 (bureau-pipeline #1792, DRE-10856), as
+#: `gh run view --log-failed` printed it: the result gate's record block.
+#: These lines are what make the log an environment crash today, so the
+#: classifier's `class=` and `infra_crash=` have something real to keep.
+RUN_49596350111_GATE_BLOCK = "\n".join(
+    "call / review\tUNKNOWN STEP\t" + line for line in (
+        "2026-12-15T17:10:23.1227593Z critic result gate: FAIL — execution "
+        "result has is_error=true (subtype='success')",
+        "2026-12-15T17:10:23.1228244Z critic result gate: what the agent "
+        "itself reported (from the execution file):",
+        "2026-12-15T17:10:23.1228754Z   subtype: success",
+        "2026-12-15T17:10:23.1229139Z   api_error_status: 401",
+        "2026-12-15T17:10:23.1229534Z   stop_reason: stop_sequence",
+        "2026-12-15T17:10:23.1229946Z   terminal_reason: api_error",
+        "2026-12-15T17:10:23.1230501Z   result: Failed to authenticate: OAuth "
+        "token revoked. Please log in again or contact your administrator.",
+        "2026-12-15T17:10:23.1286095Z critic retry also did not produce a "
+        "real verdict — neutral + fail",
+    )
+)
+
+#: The red-line step's env on that run, read off the same log. Both attempts
+#: crashed and the token was renewed after attempt 1's 40 turns, which is the
+#: renewed-mid-review class (`check_critic_result.renewed_mid_review`).
+RUN_49596350111_RED_LINE_ENV = {
+    "A1_OUTCOME": "crash", "A2_OUTCOME": "crash",
+    "A1_CAUSE": "", "A1_CAUSE_TEXT": "", "A2_CAUSE": "", "A2_CAUSE_TEXT": "",
+    "A1_EVIDENCE": "", "A1_EVIDENCE_RULES": "",
+    "A2_EVIDENCE": "", "A2_EVIDENCE_RULES": "",
+    "A1_WALL": "revoked", "A2_WALL": "revoked",
+    "A1_WALL_RESET": "", "A2_WALL_RESET": "",
+    "A1_ROTATION": "true", "A2_ROTATION": "true",
+    "A1_TURNS": "40", "A2_TURNS": "1",
+    "RUN_URL": ("https://github.com/dreadnought-foundry/bureau-pipeline/"
+                "actions/runs/49596350111"),
+}
+
+_LOG_LINE_HEAD = "call / review\tUNKNOWN STEP\t2026-12-15T17:10:36.8677758Z "
+
+
+def _fixture_1215() -> dict:
+    return json.loads(FIXTURE_1215.read_text(encoding="utf-8"))
+
+
+def _red_line_step() -> dict:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import step_shell  # noqa: PLC0415
+
+    doc = yaml.safe_load(step_shell.workflow_source(QA_REVIEW))
+    (step,) = [s for s in doc["jobs"]["review"]["steps"]
+               if s.get("name") == "Fail if critic never really ran"]
+    return step
+
+
+def _run_red_line(env: dict) -> tuple:
+    """The red-line step's own shell, run as the workflow runs it (`bash -e`),
+    with this repo as the pipeline checkout. Returns (script, stdout)."""
+    import step_shell  # noqa: PLC0415
+
+    script = step_shell.step_shell(_red_line_step())
+    assert "${{" not in script, "an unresolved expression reached the step"
+    full_env = dict(os.environ, PIPELINE_DIR=str(ROOT), **env)
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "red-line.sh"
+        path.write_text(script, encoding="utf-8")
+        done = subprocess.run(["bash", "-e", str(path)], env=full_env,
+                              capture_output=True, text=True, timeout=120)
+    assert done.returncode == 1, done.stdout + done.stderr
+    return script, done.stdout
+
+
+def _as_actions_log(script: str, stdout: str = "") -> str:
+    """What `gh run view --log-failed` prints for one step: the group line,
+    every line of the step's script in the color code GitHub echoes it in,
+    then what the step printed, `::error::` as the runner renders it."""
+    lines = [_LOG_LINE_HEAD + "##[group]Run " + script.splitlines()[0]]
+    lines += [_LOG_LINE_HEAD + "\x1b[36;1m" + line + "\x1b[0m"
+              for line in script.splitlines()]
+    lines.append(_LOG_LINE_HEAD + "##[endgroup]")
+    for line in stdout.splitlines():
+        if line.startswith("::error::"):
+            line = "##[error]" + line[len("::error::"):]
+        lines.append(_LOG_LINE_HEAD + line)
+    return "\n".join(lines) + "\n"
+
+
+def _classify(log_text: str) -> dict:
+    """medic_classify's CLI over a log, as `key=value` pairs."""
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "log.txt"
+        path.write_text(log_text, encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = medic_classify.main(["QA Review (reusable)", str(path)])
+    assert code == 0
+    return dict(line.split("=", 1) for line in out.getvalue().splitlines())
+
+
+#: `linear_ops`, replaced for the backoff step: it writes the body it was
+#: asked to post, whether the step calls it as a script or a module calls
+#: `cmd_comment`.
+_LINEAR_OPS_MODULE_STUB = (
+    "import os, sys\n"
+    "def cmd_comment(card, body, *flags):\n"
+    "    with open(os.environ['NOTE_OUT'], 'w', encoding='utf-8') as handle:\n"
+    "        handle.write(body)\n"
+    "    with open(os.environ['CALLS_OUT'], 'a', encoding='utf-8') as handle:\n"
+    "        handle.write(card + '\\n')\n"
+    "if __name__ == '__main__':\n"
+    "    assert sys.argv[1] == 'comment', sys.argv\n"
+    "    cmd_comment(sys.argv[2], sys.argv[3])\n"
+)
+
+
+def _backoff_note(run_url: str, *, renewed: str, cls: str = "environment_crash",
+                  signature: str = "credential-refused", sha: str = SHA) -> tuple:
+    """Run the backoff step's own shell with the REAL pipeline scripts and
+    only Linear stubbed. Returns (the note it posted, how many it posted)."""
+    step = _reviewer_down_step()
+    sig = reviewer_environment.by_slug(signature) if signature else None
+    with tempfile.TemporaryDirectory() as work:
+        checkout = Path(work) / ".bureau-pipeline"
+        scripts = checkout / "scripts"
+        scripts.mkdir(parents=True)
+        for source in (ROOT / "scripts").iterdir():
+            if source.name != "linear_ops.py":
+                (scripts / source.name).symlink_to(source)
+        (scripts / "linear_ops.py").write_text(_LINEAR_OPS_MODULE_STUB,
+                                               encoding="utf-8")
+        (checkout / "config").symlink_to(ROOT / "config")
+        out = Path(work) / "note.txt"
+        calls = Path(work) / "calls.txt"
+        calls.touch()
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "NOTE_OUT": str(out),
+            "CALLS_OUT": str(calls),
+            "HEAD_BRANCH": "agent/DRE-10856-the-sweep-holds",
+            "CLASS": cls,
+            "CLASSIFIED_CARD": "DRE-10856",
+            "SIGNATURE": signature,
+            "CHECK": sig.check if sig else "",
+            "MEANING": sig.meaning if sig else "",
+            "HEAD_SHA": sha,
+            "RUN_URL": run_url,
+            "RENEWED_MID_REVIEW": renewed,
+        }
+        done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work,
+                              env=env, capture_output=True, text=True,
+                              timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        posted = [line for line in calls.read_text().splitlines() if line]
+        return out.read_text(encoding="utf-8"), len(posted)
+
+
+class TestOneDefinitionOfTheRenewedLine(unittest.TestCase):
+    """The line moves to `credential_rotation`, which imports none of the
+    three modules that read it, and `reviewer_down` keeps the name."""
+
+    def test_reviewer_down_keeps_the_name_as_an_alias(self):
+        import credential_rotation
+
+        self.assertEqual(credential_rotation.RENEWED_MID_REVIEW_LINE,
+                         "review-ended: token-renewed-mid-review")
+        self.assertIs(rd.RENEWED_MID_REVIEW_LINE,
+                      credential_rotation.RENEWED_MID_REVIEW_LINE)
+
+    def test_credential_rotation_imports_none_of_its_readers(self):
+        import ast
+
+        tree = ast.parse((ROOT / "scripts" / "credential_rotation.py")
+                         .read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imported.add(node.module or "")
+        for reader in ("reviewer_down", "medic_classify", "reviewer_environment"):
+            self.assertNotIn(reader, imported)
+
+    def test_the_line_is_defined_once(self):
+        literal = '"review-ended: token-renewed-mid-review"'
+        owners = [path.name for path in (ROOT / "scripts").glob("*.py")
+                  if literal in path.read_text(encoding="utf-8")]
+        self.assertEqual(owners, ["credential_rotation.py"])
+
+
+class TestTheReviewRunPrintsTheLine(unittest.TestCase):
+    """qa-review.yml's red-line step, run as the workflow runs it."""
+
+    def test_the_renewed_branch_prints_the_line_on_its_own(self):
+        _, stdout = _run_red_line(RUN_49596350111_RED_LINE_ENV)
+        self.assertIn(rd.RENEWED_MID_REVIEW_LINE, stdout.splitlines())
+        errors = [ln for ln in stdout.splitlines() if ln.startswith("::error::")]
+        self.assertEqual(len(errors), 1, stdout)
+        self.assertIn("token renewed mid-review", errors[0])
+
+    def test_no_other_branch_prints_it(self):
+        not_renewed = dict(RUN_49596350111_RED_LINE_ENV,
+                           A1_ROTATION="", A2_ROTATION="")
+        for name, env in (
+            ("a revoked token, no renewal", not_renewed),
+            ("a throttled crash", dict(not_renewed, A1_WALL="throttled",
+                                       A2_WALL="throttled")),
+            ("an unreadable crash", dict(not_renewed, A1_WALL="", A2_WALL="")),
+            ("turn exhaustion", dict(not_renewed, A1_OUTCOME="turn_exhaustion")),
+        ):
+            with self.subTest(name):
+                _, stdout = _run_red_line(env)
+                self.assertNotIn(rd.RENEWED_MID_REVIEW_LINE, stdout)
+
+    def test_it_is_a_plain_echo_never_an_annotation(self):
+        run = _red_line_step()["run"]
+        lines = [ln.strip() for ln in run.splitlines()
+                 if rd.RENEWED_MID_REVIEW_LINE in ln]
+        self.assertEqual(lines, [f'echo "{rd.RENEWED_MID_REVIEW_LINE}"'])
+
+
+class TestTheMedicReadsTheRenewedLine(unittest.TestCase):
+    """`medic_classify` prints `renewed_mid_review=` off the failed log, only
+    where a printed line can sit, and leaves `class=` and `infra_crash=` as
+    they were."""
+
+    @classmethod
+    def setUpClass(cls):
+        script, stdout = _run_red_line(RUN_49596350111_RED_LINE_ENV)
+        head = RUN_49596350111_GATE_BLOCK + "\n"
+        cls.printed = head + _as_actions_log(script, stdout)
+        cls.source_only = head + _as_actions_log(script)
+        cls.before = head + _as_actions_log(
+            script, "\n".join(ln for ln in stdout.splitlines()
+                              if ln != rd.RENEWED_MID_REVIEW_LINE))
+
+    def test_the_log_with_the_printed_line_says_true(self):
+        self.assertIn(f"\x1b[36;1m", self.source_only)
+        self.assertEqual(_classify(self.printed)["renewed_mid_review"], "true")
+
+    def test_the_script_source_alone_says_false(self):
+        self.assertIn(rd.RENEWED_MID_REVIEW_LINE, self.source_only)
+        self.assertEqual(_classify(self.source_only)["renewed_mid_review"], "false")
+
+    def test_class_and_infra_crash_are_what_they_were(self):
+        before = _classify(self.before)
+        self.assertEqual((before["class"], before["infra_crash"]),
+                         ("environment_crash", "true"))
+        for log in (self.printed, self.source_only):
+            out = _classify(log)
+            self.assertEqual((out["class"], out["infra_crash"]),
+                             (before["class"], before["infra_crash"]))
+            self.assertEqual(out["signature"], before["signature"])
+
+    def test_a_log_with_no_actions_prefix_still_reads(self):
+        self.assertTrue(medic_classify.renewed_mid_review(
+            "something\n" + rd.RENEWED_MID_REVIEW_LINE + "\n"))
+
+    def test_a_quotation_mid_line_is_not_the_line(self):
+        for text in (
+            _LOG_LINE_HEAD + "the notice said " + rd.RENEWED_MID_REVIEW_LINE,
+            _LOG_LINE_HEAD + "> " + rd.RENEWED_MID_REVIEW_LINE,
+            _LOG_LINE_HEAD + 'echo "' + rd.RENEWED_MID_REVIEW_LINE + '"',
+            "",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(medic_classify.renewed_mid_review(text))
+
+    def test_every_other_class_says_false(self):
+        self.assertEqual(_classify(NATIVE_BINARY_LOG)["renewed_mid_review"], "false")
+        self.assertEqual(_classify("")["renewed_mid_review"], "false")
+
+
+class TestTheRenewedNote(unittest.TestCase):
+    """The note the medic leaves for a review our own renewal cut off."""
+
+    def setUp(self):
+        self.note = reviewer_environment.renewed_mid_review_note(RUN_URL)
+        self.first = self.note.splitlines()[0]
+
+    def test_it_opens_with_the_marker_every_reader_matches(self):
+        self.assertTrue(self.first.startswith(
+            reviewer_environment.CRITIC_UNAVAILABLE_MARKER))
+        self.assertTrue(merge_gate.first_line(self.note).startswith(
+            rd.MEDIC_BACKOFF_MARKER))
+
+    def test_the_first_line_names_the_renewal_and_asks_nothing(self):
+        self.assertIn("renewed while it ran", self.first)
+        self.assertIn("nothing was rejected", self.first)
+        self.assertIn("no credential action is needed", self.first)
+
+    def test_it_carries_the_line_below_its_first_line(self):
+        self.assertIn(rd.RENEWED_MID_REVIEW_LINE, self.note.splitlines()[1:])
+        self.assertNotIn(rd.RENEWED_MID_REVIEW_LINE, self.first)
+        self.assertTrue(rd.renewed_mid_review(self.note))
+
+    def test_it_says_no_rate_limit_and_promises_no_retry(self):
+        lowered = self.note.lower()
+        self.assertNotIn("rate-limit", lowered)
+        self.assertNotIn("rate limit", lowered)
+        self.assertNotIn("will run again", lowered)
+        self.assertNotIn("retries this review", lowered)
+
+    def test_it_carries_no_evidence_marker(self):
+        self.assertNotIn(reviewer_environment.EVIDENCE_MARKER + " @", self.note)
+        self.assertEqual(reviewer_environment.evidence_for_head([self.note], SHA), [])
+
+    def test_it_ends_with_the_failed_run(self):
+        self.assertTrue(self.note.endswith(f"The failed run: {RUN_URL}"), self.note)
+        self.assertEqual(rd.witness_repo(self.note), "agent-bureau")
+
+    def test_no_run_url_leaves_no_dangling_label(self):
+        note = reviewer_environment.renewed_mid_review_note("")
+        self.assertNotIn("The failed run:", note)
+        self.assertIn(rd.RENEWED_MID_REVIEW_LINE, note.splitlines()[1:])
+
+
+class TestTheMedicWritesTheRenewedNote(unittest.TestCase):
+    """The backoff step's own shell, with the real scripts behind it."""
+
+    def test_a_renewed_run_posts_the_renewed_note_and_nothing_else(self):
+        for cls, signature in (("environment_crash", "credential-refused"),
+                               ("critic_infra_crash", "")):
+            with self.subTest(cls=cls):
+                note, posted = _backoff_note(RUN_URL, renewed="true", cls=cls,
+                                             signature=signature)
+                self.assertEqual(posted, 1)
+                self.assertEqual(
+                    note, reviewer_environment.renewed_mid_review_note(RUN_URL))
+
+    def test_the_other_two_branches_are_byte_for_byte_unchanged(self):
+        note, posted = _backoff_note(RUN_URL, renewed="false")
+        self.assertEqual(posted, 1)
+        self.assertEqual(note, reviewer_environment.evidence_note(
+            reviewer_environment.by_slug("credential-refused"), SHA, RUN_URL))
+        note, posted = _backoff_note(RUN_URL, renewed="", cls="critic_infra_crash",
+                                     signature="")
+        self.assertEqual(posted, 1)
+        self.assertEqual(note, f"{GENERIC_NOTE_FIRST_LINE}\n\nThe failed run: {RUN_URL}")
+
+    def test_the_job_reads_the_classifiers_output(self):
+        jobs = yaml.safe_load(MEDIC.read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual(jobs["classify"]["outputs"]["renewed_mid_review"],
+                         "${{ steps.c.outputs.renewed_mid_review }}")
+        self.assertEqual(jobs["backoff"]["env"]["RENEWED_MID_REVIEW"],
+                         "${{ needs.classify.outputs.renewed_mid_review }}")
+
+
+class TestTheWitnessSkipsARenewedNote(unittest.TestCase):
+    def _witness(self, body):
+        return rd.witness_from_comments(
+            "bureau-pipeline", "DRE-10825",
+            [{"body": body, "createdAt": "2026-12-15T17:11:09.402Z"}])
+
+    def test_a_renewed_note_records_no_outcome(self):
+        self.assertEqual(
+            self._witness(reviewer_environment.renewed_mid_review_note(RUN_URL)), [])
+
+    def test_a_quotation_of_the_line_is_not_the_line(self):
+        first = GENERIC_NOTE_FIRST_LINE
+        for body in (
+            f"{first}\n\nThe notice said {rd.RENEWED_MID_REVIEW_LINE} earlier."
+            f"\n\nThe failed run: {RUN_URL}",
+            f"{first}\n\n> {rd.RENEWED_MID_REVIEW_LINE}\n\nThe failed run: {RUN_URL}",
+            f"{first} {rd.RENEWED_MID_REVIEW_LINE}\n\nThe failed run: {RUN_URL}",
+        ):
+            with self.subTest(body=body):
+                (one,) = self._witness(body)
+                self.assertEqual(one.kind, rd.COULD_NOT_RUN)
+                self.assertEqual(one.repo, "agent-bureau")
+
+
+class TestTheDRE10860Replay(unittest.TestCase):
+    """DRE-10860's four card-side notes, through the witness and decide()."""
+
+    def setUp(self):
+        self.doc = _fixture_1215()
+        self.notes = self.doc["notes"]
+        self.sweep = self.doc["sweep_repo"]
+
+    def _decide(self, bodies):
+        comments = []
+        witness = []
+        for note, body in zip(self.notes, bodies):
+            comments = [{"body": body, "createdAt": note["at"]}]
+            witness += rd.witness_from_comments(self.sweep, note["card"], comments)
+        local = [rd._outcome(o) for o in self.doc["local"]]
+        return witness, rd.decide(local, witness, None, self.doc["now"],
+                                  rd.threshold_from_registry())
+
+    def test_the_fixture_says_where_it_came_from(self):
+        header = " ".join(self.doc["_header"])
+        self.assertIn("PROVENANCE", header)
+        self.assertIn("DRE-10860", header)
+        self.assertEqual(self.doc["now"], DRE_10860_FILED)
+        self.assertEqual(sorted(n["card"] for n in self.notes),
+                         ["DRE-10825", "DRE-10836", "DRE-10856", "DRE-10858"])
+        self.assertEqual(sorted(n["written_as"] for n in self.notes),
+                         ["credential-refused", "credential-refused",
+                          "rate-limit", "rate-limit"])
+
+    def test_no_run_link_names_the_sweeps_repository(self):
+        for note in self.notes:
+            self.assertNotEqual(rd.witness_repo(note["body_as_written"]), self.sweep)
+            self.assertEqual(rd.witness_repo(note["body_as_written"]),
+                             note["run_url"].split("/")[4].lower())
+
+    def test_each_body_as_written_is_what_todays_writers_compose(self):
+        """The recorded notes are the medic's two unchanged branches."""
+        for note in self.notes:
+            with self.subTest(card=note["card"]):
+                if note["written_as"] == "credential-refused":
+                    expected = reviewer_environment.evidence_note(
+                        reviewer_environment.by_slug("credential-refused"),
+                        note["sha"], note["run_url"])
+                else:
+                    expected = (f"{GENERIC_NOTE_FIRST_LINE}\n\n"
+                                f"The failed run: {note['run_url']}")
+                self.assertEqual(note["body_as_written"], expected)
+
+    def test_the_notes_as_written_still_file_the_card(self):
+        witness, decision = self._decide([n["body_as_written"] for n in self.notes])
+        self.assertEqual(len(witness), 4)
+        self.assertEqual(decision.action, rd.FILE)
+        self.assertEqual((decision.runs, decision.repos), (4, 3))
+        self.assertEqual(decision.title,
+                         "Reviewer down since 09:11 PT — 4 runs, 3 repos")
+
+    def test_the_notes_as_the_fixed_medic_writes_them_file_nothing(self):
+        bodies = [reviewer_environment.renewed_mid_review_note(n["run_url"])
+                  for n in self.notes]
+        witness, decision = self._decide(bodies)
+        self.assertEqual(witness, [])
+        self.assertEqual(decision.action, rd.NOTHING)
+
+    def test_the_fixed_medic_step_writes_exactly_those_notes(self):
+        """Through the backoff step's own shell, as each run would be
+        classified: the two credential-refused runs as environment crashes,
+        the two literals as critic infra crashes."""
+        bodies = []
+        for note in self.notes:
+            refused = note["written_as"] == "credential-refused"
+            body, posted = _backoff_note(
+                note["run_url"], renewed="true",
+                cls="environment_crash" if refused else "critic_infra_crash",
+                signature="credential-refused" if refused else "",
+                sha=note["sha"] or SHA)
+            self.assertEqual(posted, 1)
+            bodies.append(body)
+        witness, decision = self._decide(bodies)
+        self.assertEqual(witness, [])
+        self.assertEqual(decision.action, rd.NOTHING)
+
+
 if __name__ == "__main__":
     unittest.main()

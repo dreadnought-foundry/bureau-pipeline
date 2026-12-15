@@ -275,7 +275,12 @@ it is raised. A review cut off because the console renewed its Claude token
 while it ran is not counted at all (DRE-9865): its notice carries
 `reviewer_down.RENEWED_MID_REVIEW_LINE` on a line of its own, and only a token
 proven to have worked in that run gets the line, so a token that fails every
-review on its first call is still counted. When the console door cannot take the raise, the client files
+review on its first call is still counted. The medic's card note about the
+same review is not counted either (DRE-10862): the review's red-line step
+prints the same line into its log, the medic reads it there and posts
+`reviewer_environment.renewed_mid_review_note` in place of the evidence note
+or the rate-limit line, and the witness skips a note carrying the line below
+its first line. Notes written before that change still count. When the console door cannot take the raise, the client files
 the card the sweep used to file — its title, CREATED in `Triage`, `repo:<slug>`
 and `no-code` with no `agent:*` role, so it never passes through `Planning`
 (DRE-5292) — and a person closes that card.
