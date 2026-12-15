@@ -1918,7 +1918,7 @@ jobs:
       # gate read the head branch's tip before this job started, and the
       # diagnosis above can take twenty minutes, so the newer head of a
       # test-first branch can land during it. This step makes the same read
-      # on the job's bot token and asks the same rule (`medic_retry.py
+      # on the same workflow token and asks the same rule (`medic_retry.py
       # superseded`). On `superseded=true` it writes the rule's one sentence
       # to this run's summary and as a ::notice::, and every step below that
       # acts on the card — the resume, the delivery, the two moves, the
@@ -1935,8 +1935,10 @@ jobs:
           github.event.workflow_run.event == 'pull_request' &&
           github.event.workflow_run.head_repository.full_name == github.repository
         env:
-          # The bot, as the verdict step reads pull requests on (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The workflow token, as the gate's own tip read: a branch ref is a
+          # `contents: read` read, which the stub grants. The bot is kept for
+          # the pull-request reads no stub grants (DRE-8004).
+          GH_TOKEN: ${{ github.token }}
           # env, not inline (DRE-1996): the branch name is agent-influenced text.
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
