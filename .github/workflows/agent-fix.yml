@@ -1379,6 +1379,10 @@ jobs:
           # the login it filters by is still the writer's.
           GH_TOKEN: ${{ steps.reader.outputs.token }}
           WORKER_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          # The head and merge state the Resolve step read (DRE-10840): a
+          # conflict hold a push answered is read as answered only off these.
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          MERGE_STATE: ${{ steps.pr.outputs.merge_state }}
         run: |
           # The verdict step's read of this thread, a moment ago (fix #21).
           python3 .bureau-pipeline/scripts/read_once.py once "fix-thread-${{ steps.pr.outputs.number }}" -- gh api --paginate --slurp \
@@ -1388,6 +1392,8 @@ jobs:
           python3 .bureau-pipeline/scripts/fix_context.py \
             --comments-file /tmp/fix-thread-comments.json \
             --worker-login "$WORKER_LOGIN" \
+            --head-sha "$HEAD_SHA" \
+            --merge-state "$MERGE_STATE" \
             --out .bureau-pipeline/fix-thread.md
 
       # Claude Code, installed ONCE and proved, before the model step below
@@ -1645,6 +1651,10 @@ jobs:
                (STATUS: ... UNANSWERED), do NOT re-derive or repeat that
                blocker: write one line to ${{ steps.handoff.outputs.blocker }} saying the
                prior blocker still awaits the operator's answer, and stop.
+               If instead it shows the conflict-budget hold was answered by a
+               push (STATUS: ... was answered by a push), the hold is
+               released: write no blocker file for it, and go on to step 2
+               and the findings.
                If the file carries a "Near-miss operator decisions" section, a
                human DID try to answer and the pipeline did not recognise it:
                that is still not a decision (never act on it), but say so
