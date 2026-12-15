@@ -34,14 +34,29 @@ The reading, one `Reading`:
     never clocked. A stuck channel raises its own alert
     (`scripts/channel_hold.py`), so this wait adds none.
   * `unknown` — a read failed (Linear or GitHub refused, the merge commit
-    cannot be read, the compare answered something else). The card stays in
-    Queued for the next sweep, said in the log and never on the card: leaving
-    Queued cannot be undone, and a pass is fifteen minutes away. A Linear rate
-    limit is the run's own exit code (DRE-2923) and is re-raised.
+    cannot be read, the compare answered something else, or bureau-pipeline
+    itself cannot be read). The card stays in Queued for the next sweep,
+    said in the log and never on the card: leaving Queued cannot be undone,
+    and a pass is fifteen minutes away. The fault rides the reading
+    (`Reading.error`, `Gate.error`) so `promote_ready` records it as the
+    `Observe after:` wait records its own: a GitHub rate limit as a
+    `DEGRADED:` line, anything else on the read ledger. A Linear rate limit
+    is the run's own exit code (DRE-2923) and is re-raised.
   * `unread` — the line does not parse, or names a card that is not labeled
     `repo:bureau-pipeline` (or no card at all). A line nobody can read never
     holds a card: it promotes as before, with one plain comment saying the
     line was not read and why.
+
+FROM ANOTHER REPO (`own=False`, every repo but bureau-pipeline). The sweep's
+own reader covers its own repository alone, so `promote_ready` hands in a
+`run` that reads as `GH_SIBLING_READ_TOKEN`, the organization-wide mint the
+proof dispatch reads a sibling with (DRE-9468). And unread is never
+unmerged: a token that cannot see bureau-pipeline answers the pull request
+listing as one with none, so before an empty listing is said to wait the
+repo itself is read (`repos/<owner>/<name>`) — a 404 is `unknown`, `the read
+token cannot see` it, and any other refusal is `unknown` in GitHub's own
+words (`proof_release._missing`, `_why`). A pull request read out of the
+repo is proof enough and is not probed.
 
 Stdlib only, and no I/O of its own: the gh reads go through the `run` the
 caller hands in (`reconcile.gh_read`), the named card through `issue`
@@ -60,6 +75,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import card_pr  # noqa: E402
 import channel_record  # noqa: E402
 import linear_ops  # noqa: E402
+import proof_release  # noqa: E402
 import promotion_wait  # noqa: E402
 
 #: The line's own words, as a card writes them.
@@ -123,25 +139,35 @@ class Declared(NamedTuple):
     card: str   # the one card id it names, upper case
 
 
+class Unanswered(ValueError):
+    """A read that answered, but with nothing the reading can use — a merged
+    pull request with no merge commit, a compare status nobody knows. The
+    fault an `unknown` reading carries when no read raised."""
+
+
 class Reading(NamedTuple):
     """What a card's `Waits for stable:` line says to the promotion.
-    `card` is the named card, `sha` its merge commit when one was read, and
-    `why` an `unknown` or `unread` reading's reason."""
+    `card` is the named card, `sha` its merge commit when one was read,
+    `why` an `unknown` or `unread` reading's reason, and `error` the fault
+    behind every `unknown` — never None on one."""
 
     outcome: str
     card: str = ""
     line: str = ""
     sha: str = ""
     why: str = ""
+    error: Exception | None = None
 
 
 class Gate(NamedTuple):
     """`gate`'s answer to `promote_ready`: whether the card goes on through
-    the promotion, and the pass's log line about the wait (None when the card
-    carries no line)."""
+    the promotion, the pass's log line about the wait (None when the card
+    carries no line), and an `unknown` reading's fault for the caller to
+    record."""
 
     promote: bool
     log: str | None = None
+    error: Exception | None = None
 
 
 def declared(description: str | None) -> Declared | None:
@@ -177,7 +203,8 @@ def declared(description: str | None) -> Declared | None:
         raise Malformed(f"“{line}” names no card id", line)
     if len(named) > 1:
         raise Malformed(f"“{line}” names {len(named)} cards, and it names exactly one", line)
-    raise Malformed(f"“{line}” carries more than one card id after the colon", line)
+    raise Malformed(f"“{line}” names {named[0].upper()} but carries other text after "
+                    "the colon; the line names the card id alone", line)
 
 
 def _labels(issue: dict) -> list[str]:
@@ -188,13 +215,29 @@ def _merge_sha(pr: dict) -> str:
     return ((pr.get("mergeCommit") or {}).get("oid") or "").strip()
 
 
-def reading(description: str | None, *, run: Callable, issue: Callable) -> Reading:
+def _unseen(run: Callable) -> Exception | None:
+    """The fault reading bureau-pipeline itself raised, or None when the
+    reader sees it — asked only of an empty listing read from another repo,
+    where a token that cannot see the repo answers exactly as one with no
+    pull request (DRE-9468)."""
+    try:
+        run(["api", f"repos/{REPO}", "--jq", ".full_name"])
+    except _READ_FAULTS as error:
+        return error
+    return None
+
+
+def reading(description: str | None, *, run: Callable, issue: Callable,
+            own: bool = False) -> Reading:
     """The card's `Waits for stable:` line against bureau-pipeline's channel.
 
     `run` is a `gh` reader — a list of arguments in, stdout out, raising on
-    failure (`reconcile.gh_read` wrapped). `issue` reads one card from Linear
-    (`linear_ops.get_issue`), None for a card that does not exist. A card
-    with no line reads nothing."""
+    failure (`reconcile.gh_read` wrapped, as a reader that can see
+    bureau-pipeline). `issue` reads one card from Linear
+    (`linear_ops.get_issue`), None for a card that does not exist. `own` is
+    True only on bureau-pipeline's own sweep, whose reader covers it; from
+    anywhere else an empty pull request listing is checked against the repo
+    before it is said to wait. A card with no line reads nothing."""
     try:
         found = declared(description)
     except Malformed as error:
@@ -208,7 +251,7 @@ def reading(description: str | None, *, run: Callable, issue: Callable) -> Readi
         raise  # the run's own exit code (DRE-2923), never one card's problem
     except _READ_FAULTS as error:
         return Reading(UNKNOWN, named, line,
-                       why=f"{named}'s labels could not be read ({error})")
+                       why=f"{named}'s labels could not be read ({error})", error=error)
     if not card:
         return Reading(UNREAD, named, line, why=f"{named} is no card Linear knows")
     if LABEL not in _labels(card):
@@ -218,39 +261,48 @@ def reading(description: str | None, *, run: Callable, issue: Callable) -> Readi
         pr = card_pr.find(named, repo=REPO, fields=PR_FIELDS, run=run)
     except _READ_FAULTS as error:
         return Reading(UNKNOWN, named, line,
-                       why=f"{named}'s pull request could not be read ({error})")
+                       why=f"{named}'s pull request could not be read ({error})", error=error)
+    if pr is None and not own:
+        error = _unseen(run)
+        if error is not None:
+            unseen = (f"the read token cannot see {REPO}" if proof_release._missing(error)
+                      else f"reading {REPO} failed: {proof_release._why(error)}")
+            return Reading(UNKNOWN, named, line,
+                           why=f"{named}'s pull request could not be read: {unseen}",
+                           error=error)
     if card_pr.pr_state(pr) != card_pr.MERGED:
         return Reading(WAITS, named, line)
     sha = _merge_sha(pr)
     if not sha:
-        return Reading(UNKNOWN, named, line,
-                       why=f"{named}'s merged pull request names no merge commit")
+        why = f"{named}'s merged pull request names no merge commit"
+        return Reading(UNKNOWN, named, line, why=why, error=Unanswered(why))
     try:
         status = (run(["api", f"repos/{REPO}/compare/{CHANNEL}...{sha}",
                        "--jq", ".status"]) or "").strip()
     except _READ_FAULTS as error:
         return Reading(UNKNOWN, named, line, sha,
                        why=f"comparing {CHANNEL} with {named}'s merge {sha[:SHORT]} "
-                           f"failed ({error})")
+                           f"failed ({error})", error=error)
     if status in channel_record.CARRIED:
         return Reading(CARRIED_OUT, named, line, sha)
     if status in ("ahead", "diverged"):
         return Reading(WAITS, named, line, sha)
-    return Reading(UNKNOWN, named, line, sha,
-                   why=f"comparing {CHANNEL} with {named}'s merge {sha[:SHORT]} "
-                       f"answered {status!r}")
+    why = f"comparing {CHANNEL} with {named}'s merge {sha[:SHORT]} answered {status!r}"
+    return Reading(UNKNOWN, named, line, sha, why=why, error=Unanswered(why))
 
 
-def gate(card: dict, *, run: Callable, issue: Callable, say: Callable) -> Gate:
+def gate(card: dict, *, run: Callable, issue: Callable, say: Callable,
+         own: bool = False) -> Gate:
     """The one call `promote_ready` makes about a card it is about to promote.
 
-    Reads the card's line (`reading`), says what is owed on the card through
-    `say(identifier, key, text)` — the `waits-for-stable` notice for a card
-    that waits, the plain unread comment for a line nobody can read, each
-    counted once by its key — and answers whether the card goes on, with the
-    pass's log line."""
+    Reads the card's line (`reading`, `own` as it reads it), says what is
+    owed on the card through `say(identifier, key, text)` — the
+    `waits-for-stable` notice for a card that waits, the plain unread comment
+    for a line nobody can read, each counted once by its key — and answers
+    whether the card goes on, with the pass's log line and an `unknown`
+    reading's fault."""
     ident = card["identifier"]
-    got = reading(card.get("description"), run=run, issue=issue)
+    got = reading(card.get("description"), run=run, issue=issue, own=own)
     if got.outcome == NONE:
         return Gate(True)
     if got.outcome == CARRIED_OUT:
@@ -268,10 +320,12 @@ def gate(card: dict, *, run: Callable, issue: Callable, say: Callable) -> Gate:
     if got.outcome == UNKNOWN:
         return Gate(False, f"promotion: {ident}'s Waits for stable line could not be "
                            f"read this pass — {got.why} ({got.line}); left in Queued "
-                           "for the next sweep, neither refused nor promoted — skipping")
+                           "for the next sweep, neither refused nor promoted — skipping",
+                    got.error)
     say(ident, UNREAD_KEY, UNREAD_COMMENT.format(why=got.why)
         + f"\n\nThe line: “{got.line}”. It is read as `**Waits for stable:** DRE-N`, "
-          "on its own line, once, naming one bureau-pipeline card; the card is "
+          "on its own line, once, naming one bureau-pipeline card and nothing "
+          "else after the colon; the card is "
           "then held in Queued until bureau-pipeline's `stable` tag carries that "
           "card's merge. Fix or remove the line if this card still needs the wait.")
     return Gate(True, f"promotion: {ident}'s Waits for stable line was not read — "

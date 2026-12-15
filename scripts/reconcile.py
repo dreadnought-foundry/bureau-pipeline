@@ -1107,6 +1107,57 @@ SANDBOX_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
 SANDBOX_READ_IDENTITY = f"the sweep's {SANDBOX_READ_TOKEN}"
 
 
+@contextlib.contextmanager
+def read_as(token: str):
+    """`GH_READ_TOKEN` is `token` for the reads inside, and as it was after:
+    `gh_read` takes its token from the environment at each call, so a
+    sibling read keeps the seam's retry (DRE-9468). An empty `token` is
+    refused: `gh_read` reads it as none and falls back to `GH_TOKEN`, the
+    write-capable identity. One context manager for every read that goes
+    out as the sibling reader — `proof_dispatch._read_as` is this one."""
+    if not token:
+        raise ValueError("no token to read as")
+    before = os.environ.get("GH_READ_TOKEN")
+    os.environ["GH_READ_TOKEN"] = token
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("GH_READ_TOKEN", None)
+        else:
+            os.environ["GH_READ_TOKEN"] = before
+
+
+class SiblingReaderMissing(ReconcileReadError):
+    """A read of another repository with `GH_SIBLING_READ_TOKEN` empty — the
+    mint refused, or a pass (`--promote-only`) whose step holds no such
+    token. Nothing is read: the sweep's own reader covers this repository
+    alone and is never swapped in for the sibling's (DRE-9468)."""
+
+
+def _stable_wait_own() -> bool:
+    """True on bureau-pipeline's own sweep, whose reader covers the repo a
+    `Waits for stable:` line is read on (DRE-10856)."""
+    return REPO.lower() == stable_wait.REPO
+
+
+def _stable_wait_read(args) -> str:
+    """The `gh` reader `stable_wait.gate` reads bureau-pipeline with
+    (DRE-10856): the sweep's own `gh_read` on bureau-pipeline itself, and
+    from any other repo the same seam as `GH_SIBLING_READ_TOKEN` for the
+    length of the read — raising `SiblingReaderMissing`, unread, when that
+    token is empty."""
+    if _stable_wait_own():
+        return gh_read(*args)
+    token = os.environ.get(SANDBOX_READ_TOKEN, "")
+    if not token:
+        raise SiblingReaderMissing(
+            f"{SANDBOX_READ_TOKEN} is empty, so {stable_wait.REPO} is not read "
+            "from this repository — the sweep's own reader cannot see it")
+    with read_as(token):
+        return gh_read(*args)
+
+
 def _declaration_runner(argv: list, env: dict) -> tuple:
     """Run the declaration read: `proof_stage`'s runner, no shell."""
     import proof_stage  # noqa: PLC0415 — only a pass with a stall to file reads
@@ -10941,10 +10992,24 @@ def promote_ready(
         # that waits for bureau-pipeline's `stable` to carry a named merge
         # stays in Queued, told once as `🧾 promotion-wait: waits-for-stable`.
         # A declared wait, never `stand()`-ed. `scripts/stable_wait.py`.
-        stable = stable_wait.gate(card, run=lambda args: gh_read(*args),
-                                  issue=linear_ops.get_issue, say=_surface_once)
+        # From any other repo it is read as the sibling reader, and a read
+        # that failed is recorded as the `Observe after:` wait records one.
+        stable = stable_wait.gate(card, run=_stable_wait_read,
+                                  issue=linear_ops.get_issue, say=_surface_once,
+                                  own=_stable_wait_own())
         if not stable.promote:
             print(stable.log)
+            if isinstance(stable.error, ReconcileRateLimited):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; the next sweep reads it again",
+                         state="rate-limited")
+            elif isinstance(stable.error, SiblingReaderMissing):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; a sweep that holds the sibling "
+                              "reader reads it")
+            elif stable.error is not None:
+                _read_failures.append(
+                    f"waits-for-stable on {card['identifier']}: {stable.error}")
             continue
         if stable.log is not None:
             print(stable.log)

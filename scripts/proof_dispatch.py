@@ -1559,24 +1559,10 @@ def github_read(path: str):
 SIBLING_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
 
 
-@contextlib.contextmanager
-def _read_as(token: str):
-    """`GH_READ_TOKEN` is `token` for the reads inside, and as it was after:
-    `reconcile.gh_read` takes its token from the environment at each call, so
-    a sibling read keeps the seam's retry (DRE-9468). An empty `token` is
-    refused: `gh_read` reads it as none and falls back to `GH_TOKEN`, the
-    write-capable identity."""
-    if not token:
-        raise ValueError("no token to read as")
-    before = os.environ.get("GH_READ_TOKEN")
-    os.environ["GH_READ_TOKEN"] = token
-    try:
-        yield
-    finally:
-        if before is None:
-            os.environ.pop("GH_READ_TOKEN", None)
-        else:
-            os.environ["GH_READ_TOKEN"] = before
+#: `GH_READ_TOKEN` is the given token for the reads inside (DRE-9468) — one
+#: context manager, `reconcile.read_as`, shared with the `Waits for stable:`
+#: wait (DRE-10856). An empty token is refused.
+_read_as = reconcile.read_as
 
 
 def merged_pr(identifier: str, repo: str) -> dict | None:

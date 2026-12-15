@@ -362,8 +362,14 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   `channel_record.CARRIED`. The comment quotes the line and names the card and
   its merge; the log says `promotion: <card> waits for stable to carry …` on
   every pass. A declared wait, never clocked — a stuck channel raises its own
-  alert (`scripts/channel_hold.py`). A read that fails leaves the card in
-  Queued for the next sweep and says so in the log only. A line that does not
+  alert (`scripts/channel_hold.py`). From any repo but bureau-pipeline both
+  reads go out as `GH_SIBLING_READ_TOKEN` (the DRE-9468 sibling reader), and
+  an empty pull request listing is checked against the repo itself first, so
+  a token that cannot see bureau-pipeline reads as a failed read, never as
+  `has not merged yet`. A read that fails leaves the card in Queued for the
+  next sweep, with nothing on the card: a GitHub rate limit, or a pass that
+  holds no sibling reader, is a `DEGRADED:` line, and any other failure goes
+  on the sweep's read ledger, which turns the run red. A line that does not
   parse, or names a card not labeled `repo:bureau-pipeline`, never holds the
   card: it is promoted as before, with one plain comment saying the line was
   not read and why. Only a sweep that runs this code reads the line, so a
