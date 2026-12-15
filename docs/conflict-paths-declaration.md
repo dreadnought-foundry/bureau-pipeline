@@ -1,0 +1,221 @@
+# A repo's drawings, generated files and rebuild command — `.github/bureau/conflict-paths.json`
+
+On 2026-12-13 the fix agent's conflict rounds on DeltaSolv PR #193 and PR #194
+settled design files by taking one whole side. They dropped a `TabItem`'s icon
+order, two Events tab marks and the branch's own exported screen pictures, and
+hand-merged a generated file. The designer found and repaired every loss by
+hand. The round's only instruction was "resolve conflicts preserving BOTH
+sides' intent", and nothing checked what it did.
+
+A product repo can now say three things in one optional file:
+
+- which of its paths are **design sources** — the drawings,
+- which are **generated** — a built page, synced style copies, exported
+  pictures, generated name lists,
+- and the **command that rebuilds** the generated ones.
+
+`scripts/conflict_paths.py` is the file's only reader (DRE-10607), and its
+`prepare` performs the conflict round's merge by it. Nothing calls the script
+yet: the fix-loop wiring cards DRE-10608, DRE-10638, DRE-10639, DRE-10640 and
+DRE-10641 do that, and DRE-10609 writes DeltaSolv's declaration.
+
+## The file is read from the base branch
+
+The declaration is read from the **base branch's tree**
+(`git show <base>:.github/bureau/conflict-paths.json`), never from the pull
+request's branch. A branch cannot declare its own drawings away, or swap in its
+own rebuild command. A change to the file takes effect for conflict rounds once
+it is on the base branch.
+
+A base branch with no file changes nothing: `prepare` answers `undeclared`
+without touching the checkout, and the round runs exactly as it did before.
+
+## The contract
+
+One JSON object with exactly these keys; any other key is invalid.
+
+| Key | Holds |
+|---|---|
+| `design_sources` | A list of path patterns (may be empty). Required. |
+| `generated` | A list of path patterns (may be empty). Required. |
+| `rebuild` | A string: the shell command, run at the repo root, that rewrites every generated file. Required when `generated` is non-empty. |
+| `drawings` | Optional. `{"list": "<top-level key holding the list of drawings>", "id": "<key naming a drawing's id>", "name": "<key naming its display name>"}` — all three keys, each a string. |
+
+**Patterns.** A pattern ending in `/` matches every path under that folder. Any
+other pattern is matched against the whole repo-relative path with
+`fnmatch.fnmatchcase` (so `*` also crosses `/`). A path both lists match is a
+design source.
+
+**Drawings.** A drawing is one entry of the list at `list`, keyed by `id` and
+named by `name` (by `id` when it has no name). The drawings **both sides
+changed** are the entries that differ from the merge base's copy on both sides,
+or that both sides added with different content, or that one side removed and
+the other changed.
+
+**Verified drawing by drawing** means: `drawings` is declared; the merge
+base's, the branch's, the base branch's and the merged copy all parse as JSON
+objects with a list at `list`; no drawing was changed on both sides; every
+drawing in the merged copy equals the copy of the side that changed it (the
+merge base's where neither did), and the merged copy holds exactly those
+drawings; and every other top-level key equals the copy of the side that
+changed it, with none changed on both sides. Anything else is not verified.
+
+### A worked example
+
+```json
+{
+  "design_sources": ["design/"],
+  "generated": ["web/public/screens/", "web/src/tokens.css", "web/src/icon-names.ts"],
+  "rebuild": "npm ci --ignore-scripts && npm run export-design",
+  "drawings": {"list": "children", "id": "id", "name": "name"}
+}
+```
+
+Every file under `design/` is a design source, read as a list of drawings under
+`children`, each keyed by `id` and named by `name`. The exported screen
+pictures, the synced token stylesheet and the generated icon-name list are
+generated, and `npm ci --ignore-scripts && npm run export-design` rewrites all
+of them. The install step inside the command counts toward the rebuild limit.
+
+## Two words
+
+The **merge base** is `git merge-base HEAD <base>`. A path is **changed on both
+sides** when its blob on the branch and on the base each differ from the merge
+base's and from each other; a path one side added or deleted counts as changed
+on that side. A declared path is **in play** when git leaves it unmerged or it
+is changed on both sides — so a file git merges line by line without a
+conflict is in play too, and a conflict round never commits it without a look.
+
+## What a conflict round does with it
+
+`python3 .bureau-pipeline/scripts/conflict_paths.py prepare --base <ref> --round <n> --env-out <file> --report-out <file>`
+runs in the pull request's checkout, on its branch, and writes exactly one line
+to `--env-out`: `CONFLICT_PATHS=undeclared`, `current`, `stop`, `committed` or
+`partial`.
+
+1. **No file on the base** — `undeclared`, nothing touched.
+2. **A file that breaks the contract** — `stop`, cause `declaration`. A repo
+   that tried to declare its drawings is never merged blind.
+3. **Nothing to merge** — the base is already part of the branch: `current`,
+   nothing touched, no report.
+4. It runs `git merge --no-commit --no-ff <base>`.
+5. **Design sources in play.** An unmerged design source stops the round
+   (cause `drawings`). One git merged cleanly is kept only when it is verified
+   drawing by drawing; otherwise it stops too. Without `drawings` declared, or
+   with a copy that does not parse, it cannot be verified, so both sides
+   changing it always stops. A stop aborts the merge.
+6. **Other files still unmerged.** When any unmerged path is neither a design
+   source nor generated, `prepare` runs **no rebuild**: a generated file is
+   built from sources, and one of those may still hold conflict markers. It
+   leaves the merge in progress and answers `partial`. Its report is the
+   agent's note: the files still its to resolve, and the generated files left
+   for the rebuild. **The rebuild is then the agent's step**: after resolving
+   its files it runs `python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base <ref>`
+   before it commits, through its Bash tool with `timeout: 600000` (the default
+   is 120 seconds). If that fails, the agent corrects its own resolution and
+   runs it again; if it still fails it pushes nothing and leaves a blocker
+   quoting the output. It must not run `git merge` again, edit a declared file
+   by hand, or take a whole side of one. `rebuild` runs nothing while another
+   path is still unmerged, or while a file the agent resolved still holds a
+   line opening `<<<<<<< ` or `>>>>>>> `.
+7. **Generated files in play**, only when nothing else is unmerged: every one
+   is deleted from the working tree — no side's copy is left as a placeholder —
+   and the declared `rebuild` runs from the repo root. A command that fails,
+   runs past the limit, or does not write a deleted file back (one either side
+   deleted may stay deleted) stops the round (cause `rebuild`) and aborts the
+   merge. On success every path the `generated` patterns match is staged. With
+   no generated path in play the command does not run, and git's merge of the
+   generated files stands.
+8. It records the round in `.git/bureau-conflict-rebuild.json` — the two
+   parents, and for every declared path in play the blob staged for it,
+   `absent`, or `pending` for a generated path left to the agent's rebuild —
+   and, with nothing left unmerged, commits
+   `merge: resolve conflicts with <base name> (round <n>)`, where `<base name>`
+   is `--base` with one leading `origin/` removed. `prepare` sets no git
+   identity; the caller does.
+
+`guard --base <ref>` is the pre-push backstop. For each merge commit new to the
+remote it recomputes the declared paths in play from the commit's two parents,
+and refuses the push when one holds a blob other than the record's for the same
+parents, is still `pending`, or has no record. A refusal is one line on stderr:
+`conflict-paths: guard refused <commit8> — <path>: <why>`, where `<why>` is
+`not the copy the declared merge recorded`, `left for the rebuild and never
+rebuilt` or `no record of the declared merge`. So taking the base's or the
+branch's copy of a declared file whole is refused. A repo with no declaration
+on the base passes; a git read that fails prints
+`conflict-paths: guard could not read` and lets the push through.
+
+## The rebuild limit: 540 seconds
+
+Every rebuild runs under one limit, **540 seconds**, the module constant
+`REBUILD_LIMIT_SECONDS`, applied alike by `prepare`, `rebuild` and
+`check --rebuild`. A command still running at the limit is stopped with its
+whole process group and counts as failed. Install steps inside the command
+count toward it.
+
+It sits below **600 seconds** on purpose. The agent runs `rebuild` through its
+Bash tool, which stops any one command at 600 seconds and cannot move it to the
+background (the `Fix` step sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, and
+`agent-fix.yml` keeps that per-command ceiling at 600 seconds). A rebuild the
+script stops at 540 seconds is reported to the agent with its output, inside
+the agent's 600 seconds, rather than killed by the Bash tool with no report.
+
+## Checking a declaration
+
+```
+python3 .bureau-pipeline/scripts/conflict_paths.py check [--rebuild] [--repo-root DIR]
+```
+
+`check` validates the declaration in the working tree. It exits 1 naming the
+first thing wrong, and 0 for a valid file or for no file.
+
+`check --rebuild` also proves the rebuild command writes every generated file
+within the limit a conflict round gives it. It refuses a working tree that is
+not clean, deletes every tracked file the `generated` patterns match, and runs
+`rebuild` under the same 540-second limit. It prints
+`conflict-paths: rebuild took <n>s of the 540s limit`, and exits 1 with
+`conflict-paths: rebuild ran past the 540s limit` when it was stopped, or naming
+each file that is missing afterwards or whose bytes differ from the committed
+copy. A repo writing its declaration runs it before the file reaches the base
+branch, so a command that passes it cannot time out every conflict round
+afterwards.
+
+## The three stops
+
+A stop's report is the pull request comment. Its first line opens
+`✋ conflict-stop @<head8> on <base8> — <cause>:`, where `<head8>` is the
+branch's head and `<base8>` the base branch's tip as the round's checkout
+fetched it (never GitHub's `baseRefOid`). No report contains a string the fix
+loop counts as a spent attempt.
+
+| Cause | Means | Written for | Released by |
+|---|---|---|---|
+| `drawings` | The base branch and this branch both changed the same design file, so nothing was merged and nothing was pushed. The report lists each file and, under it, the drawings both sides changed (or says they could not be read). What to do: merge the base by hand keeping both sets of changes, and push — the review starts again on the new commit. | a designer | a new commit on the branch only |
+| `rebuild` | The declared rebuild command failed, ran past the 540-second limit, or did not rewrite a named generated file. It is posted only from a round with no other conflict left, so it never blames the build for a source still in conflict. Nothing was merged or pushed, and it is not a design conflict. | whoever keeps the repo's build | a new commit on the branch or the base branch |
+| `declaration` | `.github/bureau/conflict-paths.json` on the base branch breaks the contract; the report names the first thing wrong. No conflict round in the repo merges until it is fixed there. | whoever keeps the repo | a new commit on the base branch (or the branch) |
+
+`standing --comments-file <file> --worker-login <login> --head <sha> --base-sha <sha>`
+answers whether a stop already stands, so a caller posts each stop once. It
+reads the comment record `gh api --paginate --slurp` writes, through
+`fix_context.flatten_pages`, and only comments by exactly `--worker-login`. A
+`drawings` stop stands for its head whatever the base does (`yes drawings`). A
+`rebuild` or `declaration` stop stands only for its head **and** its base,
+because its fix can land on the base branch (`yes rebuild`, `yes declaration`).
+Otherwise it prints `no`.
+
+## It governs the fix agent's conflict round only
+
+This declaration governs the fix agent's conflict round only. Three pipeline
+paths merge the base into an agent branch on GitHub's servers with
+`PUT …/pulls/<n>/update-branch`, and they do not read it yet:
+
+- the merge gate's fork refresh and out-of-date update
+  (`scripts/evaluate_and_merge.sh`),
+- the sweep's stale-merge-ref refresh (`scripts/reconcile.py`
+  `_refresh_one_merge_ref`),
+- hygiene's branch refresh (`scripts/hygiene_prs_held.py`).
+
+They run on a branch GitHub can merge cleanly, so a drawing both sides changed
+on different lines can still be merged there with no drawing check and no
+rebuild, and the pre-push `guard` never sees it. DRE-10648 is the follow-up
+that makes those paths leave such a pull request to the conflict round.

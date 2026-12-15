@@ -940,7 +940,8 @@ def test_guard_refuses_a_design_source_git_merged_but_not_as_verified(tmp_path):
     assert got.answer == "partial", got.report
     assert repo.record()["paths"]["design/app.pen"] == repo.git("rev-parse", ":design/app.pen")
     repo.write({"notes.txt": "n-both\n"})
-    repo.git("checkout", "--ours", "--", "design/app.pen")
+    # the branch's copy taken whole: git had merged it, so take it from HEAD
+    repo.git("checkout", "HEAD", "--", "design/app.pen")
     repo.git("add", "notes.txt", "design/app.pen")
     repo.git("commit", "-q", "--no-edit")
     merge = repo.head()
