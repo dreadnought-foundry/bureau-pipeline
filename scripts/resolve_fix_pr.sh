@@ -77,8 +77,9 @@ set -e
 #      Fix mode posts nothing. Conflict mode spends no round, posts no hold
 #      and writes nothing to the card; it posts one `⏸️ Conflict round not
 #      started:` line saying the round waits for the pull request to be
-#      marked ready, once per stretch as a draft, never once per commit
-#      (DRE-10791). Marked ready, the next wake resolves it as before.
+#      marked ready, never once per commit: it is said again only after a
+#      round ran or another not-started note was posted (DRE-10791). Marked
+#      ready, the next wake resolves it as before.
 #   7. Tells a hand dispatch from a machine one. A workflow_dispatch is by
 #      hand only when TRIGGERING_ACTOR is a plain login; `github-actions`
 #      and any `[bot]` actor is the pipeline restarting itself.
@@ -385,10 +386,26 @@ set -e
 #   nothing while a person is still on it. Step 6b now refuses conflict
 #   mode too, before the budget is read, so a draft whose five rounds are
 #   spent gets no 🛑 hold. Its one waiting line carries DRE-10760's prefix
-#   and is not keyed on the head: it stands until a worker-bot `🔀 Conflict
-#   resolution` marker, or another not-started note, is newer, read off the
-#   thread step 4 already read. The merge gate still dispatches a DIRTY
-#   draft here; this step ends it with no work.
+#   and is not keyed on the head: it stands until a Bot-typed `🔀 Conflict
+#   resolution` round marker, or another not-started note, is newer, read
+#   off the thread step 4 already read by `fix_budget.
+#   draft_conflict_note_standing`. That is not "once per stretch as a
+#   draft": a second stretch after a person resolved the conflict by hand
+#   (no round marker, no new note) gets no fresh line, by choice — the
+#   standing one still says the same thing. The round marker counts from
+#   any Bot-typed author on its FIRST line, not only this run's
+#   WORKER_LOGIN: the pool posts it from whichever slot ran the round, the
+#   reconcile sweep reads it the same way, and a verdict quoting the marker
+#   in its body never matches a first line.
+#   Two dispatchers reach a DIRTY draft here. The merge gate fires on pull
+#   request events, which a conflicted pull request rarely emits. The
+#   reconcile conflict sweep (`unstick_conflicts`) wakes every pass, about
+#   96 a day, and once held a slot under CONFLICT_FIX_CAP each time for a
+#   run that did nothing; it now asks the same reader and skips a DIRTY
+#   draft whose line stands, so a draft is dispatched once to post the
+#   line and then not again until it is re-armed. The step-8b stacked read
+#   reads past a draft note, so a draft stretch does not make the stacked
+#   note repeat at a head where it was already said.
 #
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
@@ -526,23 +543,20 @@ if [ "$IS_DRAFT" = "true" ]; then
       > "${RUNNER_TEMP:-/tmp}/fix-no-work.txt"
     exit 0
   fi
-  # Conflict mode: no round spent, no hold, no card write, and at most one
-  # waiting line per stretch as a draft — never one per commit, because a
-  # person pushing to a draft makes a commit every few minutes. The newest
-  # Bot-typed not-started note is standing when it is a draft note and no
-  # worker-bot round marker is newer: a round that really ran, or a stacked
-  # or unknown note (DRE-10760) since, posts the line once more.
+  # Conflict mode: no round spent, no hold, no card write, and the waiting
+  # line said once — never once per commit, because a person pushing to a
+  # draft makes a commit every few minutes. It stands while the newest
+  # Bot-typed not-started note or `🔀 Conflict resolution` round marker is a
+  # draft note: a round that really ran, or a stacked or unknown note
+  # (DRE-10760) since, posts the line once more. The reconcile conflict
+  # sweep asks the same reader before it dispatches a draft at all.
   DRAFT_BASE=${BASE_REF:-its base branch}
   echo "NO WORK DONE: PR #$PR is a draft, a person's work in progress — its conflict round was not started and spends no round; the conflict with $DRAFT_BASE waits until it is marked ready for review (DRE-10791)." \
     > "$TMPD/fix-no-work.txt"
   STANDING=$(python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
-prefix = "⏸️ Conflict round not started:"
-notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
-draft = bool(notes) and fc.first_line(comments[notes[-1]].get("body")).startswith(prefix + " this pull request is a draft")
-marker = fix_budget.BUDGETS["conflict"][0]
-print(str(draft and fix_budget.count_markers(comments, sys.argv[2], marker, notes[-1] + 1) == 0).lower())' \
-    "$TMPD/thread.json" "$WORKER_LOGIN")
+print(str(fix_budget.draft_conflict_note_standing(comments, lambda c: (c.get("user") or {}).get("type") == "Bot")).lower())' \
+    "$TMPD/thread.json")
   if [ "$STANDING" = "true" ]; then
     echo "PR is a draft — the conflict round waits until it is marked ready; the waiting line is already standing, so this run posts nothing (DRE-10791)" \
       | tee -a "$TMPD/fix-no-work.txt"
@@ -632,11 +646,13 @@ if [ "$MODE" = "conflict" ] && [ "$ACTION" = "run" ]; then
     # Posted once per head and answer, the DRE-7506 way: the newest
     # Bot-typed note of this kind is standing when its commit line names
     # this head, it gave the same answer, and no person's Operator decision
-    # is newer.
-    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_context as fc
+    # is newer. A draft note (DRE-10791) shares the prefix but is not of this
+    # kind and is read past, so a draft stretch never displaces the stacked
+    # note's own record at this head.
+    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
-prefix = "⏸️ Conflict round not started:"
-notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
+prefix = fix_budget.CONFLICT_NOT_STARTED
+notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix) and not fix_budget.is_draft_conflict_note(c.get("body"))]
 body = comments[notes[-1]].get("body") or "" if notes else ""
 at = re.search(r"^Held at commit ([0-9a-f]{40})\.", body, re.M)
 first = fc.first_line(body)
