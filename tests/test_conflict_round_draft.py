@@ -284,6 +284,46 @@ class MarkedReadyItRunsTest(_TempDir):
         self.assertIn("#360", again[0])
         self.assertTrue(again[0].rstrip().endswith(f"Held at commit {HEAD}."))
 
+    def test_a_draft_stretch_does_not_repeat_a_standing_stacked_note(self):
+        # Stacked note at the head, said once; a draft stretch posts its own
+        # note; marked ready at the SAME head, the stacked note still stands
+        # and is not said again (DRE-7506's once per head and answer).
+        stacked = dict(open_prs=[open_pr(360, PARENT_HEAD), open_pr(372, HEAD)],
+                       compare=compare_record(PARENT_HEAD, HEAD))
+        _, first, _, _ = run_script(self.td, [], is_draft=False, **stacked)
+        self.assertEqual(len(first), 1)
+        self.assertIn("#360", first[0])
+        thread = [rest(WORKER, first[0])]
+        self.assertEqual(
+            run_script(self.td, list(thread), is_draft=False, **stacked)[1], [])
+        _, draft, _, _ = run_script(self.td, list(thread), **stacked)
+        self.assertEqual(len(draft), 1)
+        self.assertTrue(draft[0].startswith(DRAFT_PREFIX), draft[0])
+        thread.append(rest(WORKER, draft[0]))
+        outputs, again, _, _ = run_script(
+            self.td, list(thread), is_draft=False, **stacked)
+        self.assertEqual(outputs["go"], "false")
+        self.assertEqual(again, [], "the stacked note was said twice at one head")
+
+
+class TheReleaseReadsThePoolTest(_TempDir):
+    """A round marker counts whichever pool bot posted it — the same reader
+    the conflict sweep asks, so the two never disagree about a draft."""
+
+    def test_a_round_marker_by_another_pool_bot_releases_the_note(self):
+        _, posted, _, _ = run_script(self.td, [])
+        thread = [rest(WORKER, posted[0]),
+                  rest("agent-bureau-bot-3[bot]", ROUND.format(n=1))]
+        _, again, _, _ = run_script(self.td, thread, head=NEW_HEAD)
+        self.assertEqual(len(again), 1)
+        self.assertTrue(again[0].startswith(DRAFT_PREFIX))
+
+    def test_a_verdict_quoting_the_marker_does_not_release_it(self):
+        _, posted, _, _ = run_script(self.td, [])
+        quoting = VERDICT + "\n\nno `🔀 Conflict resolution` marker is newer"
+        thread = [rest(WORKER, posted[0]), rest(QA, quoting)]
+        self.assertEqual(run_script(self.td, thread, head=NEW_HEAD)[1], [])
+
 
 class FixModeOnADraftIsUnchangedTest(_TempDir):
     """(AC5) A draft in fix mode behaves as before."""
