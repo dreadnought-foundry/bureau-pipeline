@@ -259,6 +259,14 @@ set -e
 #   condition S holds. The stack note names the blocking set in its marker, so
 #   a changed set posts again and an unchanged one does not. An unreadable
 #   record holds: a blip is never "no other open pull requests".
+# DRE-10751 (2026-12-15). GitHub's compare lists at most 250 commits, so a
+#   longer branch held on UNKNOWN forever (DeltaSolv #304, 305 commits,
+#   2026-12-14). The gatherer is handed the head and, on a truncated record
+#   only, asks once per other open pull request whether its head is an
+#   ancestor of this one; condition S decides on those answers, and a note=
+#   line says how many reads it cost — never the reason, the hold note's
+#   marker, which must not change between wakes on one head. A failed read
+#   holds.
 # DRE-4341 (2026-09-28). code_owner_hold.py reads the base branch's rules,
 #   this pull request's reviews and CODEOWNERS, and condition O holds while a
 #   required code-owner review is missing. GitHub's refusal becomes one note
@@ -597,9 +605,10 @@ DEFAULT_BRANCH=$(gh api "repos/$REPO_FULL" --jq .default_branch 2>/dev/null || t
 # The workflow's own token; an unreadable lane is written in and waited on (DRE-4486).
 GH_TOKEN="$WORKFLOW_TOKEN" python3 .bureau-pipeline/scripts/stranded_fix.py lane \
   --repo "$REPO_FULL" --out /tmp/fix-lane.json
-# An unreadable stack is written in and held on (DRE-4103).
+# An unreadable stack is written in and held on (DRE-4103); past 250 commits
+# the head is asked about once per other open pull request (DRE-10751).
 python3 .bureau-pipeline/scripts/stacked_prs.py gather \
-  --repo "$REPO_FULL" --pr "$PR" \
+  --repo "$REPO_FULL" --pr "$PR" --head-sha "$SHA" \
   --compare-file /tmp/compare.json --out /tmp/stack.json
 # A failed owners read is UNKNOWN (DRE-4341).
 python3 .bureau-pipeline/scripts/code_owner_hold.py gather \
