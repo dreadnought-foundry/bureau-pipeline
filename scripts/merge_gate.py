@@ -292,8 +292,10 @@ S. STACK (DRE-4103) — the OTHER open pull requests this branch carries.
    the same question another way — one ancestor read per other open pull
    request — and this condition decides over those answers by the same
    rule. A read that failed, an open pull request it never asked about, or
-   an answer for another head is UNKNOWN and holds; the reason or the note
-   says how many reads the longer check cost.
+   an answer for another head is UNKNOWN and holds. What the longer check
+   cost, and where it stopped, is said in a note — never in the reason,
+   which is the hold note's marker and must not change between wakes on
+   one head.
    The residual — a parent that moved on after the child branched — is in
    stacked_prs.py's docstring. Evaluated after 2 and 3 (the pull request's
    own REQUEST_CHANGES is the more direct answer) and before F and 4, whose
@@ -1485,15 +1487,34 @@ def _ancestry_cost(ancestry) -> str:
     )
 
 
-def stack_note(stack, branch_commits) -> Optional[str]:
-    """The run-log note for a decision condition S passed on the longer
-    check's answers (DRE-10751); None when it did not run."""
+def _unasked(stack, pr_number) -> list:
+    """The other open pull requests the longer check has no answer for."""
+    own = stacked_prs.own_number(pr_number)
+    return sorted(n for n, _ in stack.open_prs
+                  if n != own and n not in stack.ancestry.checked)
+
+
+def stack_note(stack, branch_commits, pr_number=None,
+               head_sha=None) -> Optional[str]:
+    """The run-log note for a decision taken after the longer check ran for
+    this head (DRE-10751) — what it cost, and what it found or where it
+    stopped; None when it did not run. The cost lives HERE and never in a
+    hold's reason: the reason is the hold note's marker, and the count of
+    other open pull requests changes from wake to wake on one head."""
     if (stack is None or not stack.readable or branch_commits is not None
-            or stack.ancestry is None or stack.ancestry.failed):
+            or stack.ancestry is None
+            or stack.ancestry.head_sha != head_sha):
         return None
+    cost = _ancestry_cost(stack.ancestry)
+    if stack.ancestry.failed:
+        return f"{cost}, and a read failed ({stack.ancestry.failed}) (DRE-10751)"
+    unasked = _unasked(stack, pr_number)
+    if unasked:
+        named = ", ".join(f"#{n}" for n in unasked)
+        return f"{cost}, but never asked about {named} (DRE-10751)"
     carried = sorted(n for n, c in stack.ancestry.checked.items() if c)
     named = ", ".join(f"#{n}" for n in carried) or "none"
-    return f"{_ancestry_cost(stack.ancestry)}; it carries {named} (DRE-10751)"
+    return f"{cost}; it carries {named} (DRE-10751)"
 
 
 def _carried(stack, branch_commits, pr_number, head_sha):
@@ -1512,11 +1533,15 @@ def _carried(stack, branch_commits, pr_number, head_sha):
             "prove this branch carries none of their unapproved work, so it "
             "holds (DRE-4103)"
         )
+    # The two reasons below name no count and no failing read: both change
+    # from wake to wake on one head, and the reason is the hold note's
+    # marker. `stack_note` says them on the run log (DRE-10751).
     if ancestry.failed:
         return None, (
-            f"UNKNOWN: {_ancestry_cost(ancestry)}, and a read failed "
-            f"({ancestry.failed}) — the gate cannot prove this branch carries "
-            "none of their unapproved work, so it holds (DRE-4103)"
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and a read failed while the gate asked the other open "
+            "pull requests about it — the gate cannot prove this branch "
+            "carries none of their unapproved work, so it holds (DRE-4103)"
         )
     if ancestry.head_sha != head_sha:
         return None, (
@@ -1525,15 +1550,12 @@ def _carried(stack, branch_commits, pr_number, head_sha):
             "this branch carries none of their unapproved work, so it holds "
             "(DRE-4103)"
         )
-    own = stacked_prs._own(pr_number)
-    unasked = [n for n, _ in stack.open_prs
-               if n != own and n not in ancestry.checked]
-    if unasked:
+    if _unasked(stack, pr_number):
         return None, (
-            f"UNKNOWN: {_ancestry_cost(ancestry)}, but never asked about "
-            f"{', '.join(f'#{n}' for n in sorted(unasked))} — the gate cannot "
-            "prove this branch carries none of their unapproved work, so it "
-            "holds (DRE-4103)"
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and the gate never asked about some of the other open "
+            "pull requests — the gate cannot prove this branch carries none "
+            "of their unapproved work, so it holds (DRE-4103)"
         )
     return stacked_prs.carried_by_ancestry(
         stack.open_prs, pr_number, ancestry.checked), None
@@ -1572,10 +1594,7 @@ def evaluate_stack(stack, branch_commits, pr_number,
             "carries another pull request's unapproved work into the base, "
             "so it holds rather than assume it carries none (DRE-4103)",
         )
-    try:
-        own = int(pr_number)
-    except (TypeError, ValueError):
-        own = None
+    own = stacked_prs.own_number(pr_number)
     if not any(number != own for number, _ in stack.open_prs):
         return None  # nothing else is open, so nothing can be stacked under it
     carried, unknown = _carried(stack, branch_commits, pr_number, head_sha)
@@ -1592,15 +1611,11 @@ def evaluate_stack(stack, branch_commits, pr_number,
     if not blockers:
         return None
     named = "; ".join(f"#{number} — {reading}" for number, reading in blockers)
-    cost = ""
-    if branch_commits is None:
-        cost = f" ({_ancestry_cost(stack.ancestry)})"
     decision = Decision(
         "hold",
         "this branch also carries other open pull requests, and merging it "
-        f"would land their work in the base unapproved: {named}{cost}. "
-        "Holding until each of them is approved or has merged on its own "
-        "(DRE-4103)",
+        f"would land their work in the base unapproved: {named}. Holding "
+        "until each of them is approved or has merged on its own (DRE-4103)",
     )
     decision.stacked_on = [number for number, _ in blockers]
     return decision
@@ -2245,7 +2260,7 @@ def _decide(
                              head_sha)
     # DRE-10751: past the compare's cap, what the longer check cost is said
     # on whatever is decided from here on.
-    late_note = stack_note(stack, branch_commits)
+    late_note = stack_note(stack, branch_commits, pr_number, head_sha)
     if late_note:
         late_notes.append(late_note)
     if blocked:

@@ -263,8 +263,10 @@ set -e
 #   longer branch held on UNKNOWN forever (DeltaSolv #304, 305 commits,
 #   2026-12-14). The gatherer is handed the head and, on a truncated record
 #   only, asks once per other open pull request whether its head is an
-#   ancestor of this one; condition S decides on those answers, and the
-#   reason or a note= line says how many reads it cost. A failed read holds.
+#   ancestor of this one; condition S decides on those answers, and a note=
+#   line says how many reads it cost — never the reason, the hold note's
+#   marker, which must not change between wakes on one head. A failed read
+#   holds.
 # DRE-4341 (2026-09-28). code_owner_hold.py reads the base branch's rules,
 #   this pull request's reviews and CODEOWNERS, and condition O holds while a
 #   required code-owner review is missing. GitHub's refusal becomes one note

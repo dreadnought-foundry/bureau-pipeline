@@ -127,8 +127,9 @@ def _unreadable(detail: str) -> Stack:
     return Stack(readable=False, detail=detail)
 
 
-def _own(pr_number):
-    """The pull request's own number, or None when it is not one."""
+def own_number(pr_number):
+    """The pull request's own number, or None when it is not one — the one
+    rule the gatherer and the gate both read it by."""
     try:
         return int(pr_number)
     except (TypeError, ValueError):
@@ -207,6 +208,8 @@ def truncated(compare) -> bool:
     commits, total = compare.get("commits"), compare.get("total_commits")
     return (isinstance(commits, list) and _is_count(total)
             and total > len(commits))
+
+
 def branch_commits(compare):
     """Every commit a merge of this branch would bring into its base — the
     `commits[]` of the three-dot compare record — or None when the record
@@ -231,10 +234,7 @@ def stacked_on(open_prs, pr_number, commits) -> list:
     gatherer (to know whose threads to fetch) and by the gate (to know whose
     verdicts to ask for) — if the two ever disagreed, the pull request the
     gate found and the gatherer did not would read UNKNOWN and hold."""
-    try:
-        own = int(pr_number)
-    except (TypeError, ValueError):
-        own = None
+    own = own_number(pr_number)
     return sorted(
         (number, head) for number, head in open_prs
         if number != own and head in commits
@@ -246,7 +246,7 @@ def carried_by_ancestry(open_prs, pr_number, checked) -> list:
     check found on this branch, in number order — `stacked_on`'s answer for
     a branch the compare could not list. Read by the gatherer and the gate
     alike, for the same reason `stacked_on` is."""
-    own = _own(pr_number)
+    own = own_number(pr_number)
     return sorted(
         (number, head) for number, head in open_prs
         if number != own and checked.get(number) is True
@@ -259,7 +259,7 @@ def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
     `compare/{its head}...{head_sha}`, whose `behind_by` is 0 exactly when
     it is. Stops at the first read that fails or answers anything but a
     count, and says which. Never raises."""
-    own = _own(pr_number)
+    own = own_number(pr_number)
     record = {"head_sha": head_sha, "reads": 0, "checked": {}, "failed": None}
     for number, head in open_prs:
         if number == own:
@@ -276,8 +276,15 @@ def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
             except ValueError:
                 behind = None
         if not _is_count(behind):
-            record["failed"] = (f"#{number}: "
-                                f"{detail or f'answered {out.strip()!r}'}")
+            # `_gh` answers (None, "") when `gh` exits non-zero having
+            # written nothing — a failed read all the same, never a crash.
+            if detail:
+                why = detail
+            elif out is None:
+                why = "the read failed with no detail"
+            else:
+                why = f"answered {out.strip()!r}"
+            record["failed"] = f"#{number}: {why}"
             return record
         record["checked"][str(number)] = behind == 0
     return record
@@ -320,7 +327,7 @@ def gather_stack(repo: str, pr_number, compare, head_sha=None) -> dict:
         carried = stacked_on(parsed.open_prs, pr_number, commits)
     elif (truncated(compare) and isinstance(head_sha, str)
             and len(head_sha) == _SHA_LEN
-            and any(n != _own(pr_number) for n, _ in parsed.open_prs)):
+            and any(n != own_number(pr_number) for n, _ in parsed.open_prs)):
         ancestry = check_ancestry(repo, pr_number, parsed.open_prs, head_sha)
         record["ancestry"] = ancestry
         if ancestry["failed"]:
