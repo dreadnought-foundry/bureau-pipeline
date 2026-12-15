@@ -233,7 +233,7 @@ def _gate(*, event="pull_request", branch=GATE_BRANCH, head_repository=REPO,
 def _moved(*, event="pull_request", head_repository=REPO, tip=TIP_SHA, tip_rc=0):
     """The diagnose job's `moved` step, executed after a diagnosis."""
     values = {
-        "steps.app.outputs.token": "bot-token",
+        "github.token": "test-token",
         "github.event.workflow_run.head_branch": BRANCH,
         "github.event.workflow_run.id": RUN_ID,
         "github.event.workflow_run.event": event,
@@ -470,9 +470,13 @@ class TheLateCheckTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(_runs(cond, {**base, **change}))
 
-    def test_its_facts_come_from_env_on_the_bot_token(self):
+    def test_its_facts_come_from_env_on_the_workflow_token(self):
+        # A branch ref is a `contents: read` read, which the stub grants, so it
+        # rides github.token like the gate's own tip read — the bot is kept for
+        # the pull-request reads no stub grants (DRE-8004,
+        # tests/test_readers_on_the_pool.py).
         step = _step("moved")
-        self.assertEqual("${{ steps.app.outputs.token }}", step["env"]["GH_TOKEN"])
+        self.assertEqual("${{ github.token }}", step["env"]["GH_TOKEN"])
         self.assertNotIn("${{", step["run"])
         self.assertIn("medic_retry.py superseded", step["run"])
 
