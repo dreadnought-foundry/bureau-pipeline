@@ -30,6 +30,21 @@ an APPROVE bound to its own head.
     branch targets directly (a properly retargeted stack) is its base, not
     one of its commits; neither is a blocker.
 
+A BRANCH LONGER THAN THE COMPARE LISTS (DRE-10751). GitHub's compare
+answers at most 250 commits. On 2026-12-14 3:38 PM PT DeltaSolv #304, a
+design batch of 305 commits, approved, green and clean, read as truncated
+and the gate held on UNKNOWN — a hold nothing would ever clear. The same
+question has another answer that needs no commit list: an open pull
+request's head is on this branch exactly when it is an ancestor of this
+branch's head, which `compare/{its head}...{this head}` says with
+`behind_by` 0. So when — and only when — the compare record is truncated,
+the gatherer asks that once per other open pull request (`check_ancestry`)
+and writes the answers into the record; read by hand that afternoon, 37
+reads gave the exact answer. Any read that fails stops the check and is
+written in, and the gate holds on it. One difference from the commit list,
+on the safe side: a head that is already in the base also reads as
+carried, so at worst such a pull request is asked for its own APPROVE.
+
 THE RESIDUAL, named rather than left to be found: a parent that moved on
 after the child branched (a fix pushed onto it) has a head the child does
 not carry, so the child's copy of the parent's OLDER commits is not seen
@@ -46,7 +61,14 @@ Record shape (what `gather` writes and `read_stack` reads):
 
     {"readable": true,
      "open_prs": [{"number": 2582, "head_sha": "<40-hex>"}, …],
-     "comments": {"2582": <gh api --paginate --slurp pages> | null, …}}
+     "comments": {"2582": <gh api --paginate --slurp pages> | null, …},
+     "ancestry": {"head_sha": "<40-hex>", "reads": 37,
+                  "checked": {"2582": true, …}, "failed": null | "<why>"}}
+
+`ancestry` is present only when the compare record was truncated and the
+longer check ran: `checked` maps each other open pull request to whether
+this branch carries its head, `reads` is what the check cost, and `failed`
+names the read that failed (the check stops there).
 
 `comments` holds a thread only for a pull request this branch carries —
 an unstacked branch, the ordinary case, costs exactly one listing call.
@@ -84,10 +106,33 @@ class Stack:
     open_prs: tuple = ()
     comments: dict = field(default_factory=dict)
     detail: str = ""
+    ancestry: "Ancestry | None" = None
+
+
+@dataclass(frozen=True)
+class Ancestry:
+    """The longer check's answers (DRE-10751): `checked` maps a pull
+    request's number to whether this branch carries its head, `reads` is
+    how many reads it cost, and `failed` says why it stopped, if it did.
+    `head_sha` is the head it was asked about, so the gate can refuse an
+    answer for any other."""
+
+    head_sha: str
+    reads: int
+    checked: dict
+    failed: str | None = None
 
 
 def _unreadable(detail: str) -> Stack:
     return Stack(readable=False, detail=detail)
+
+
+def _own(pr_number):
+    """The pull request's own number, or None when it is not one."""
+    try:
+        return int(pr_number)
+    except (TypeError, ValueError):
+        return None
 
 
 def read_stack(payload) -> Stack:
@@ -118,9 +163,50 @@ def read_stack(payload) -> Stack:
             comments[int(key)] = pages
         except (TypeError, ValueError):
             return _unreadable("the stack record names a thread with no number")
-    return Stack(open_prs=tuple(open_prs), comments=comments)
+    ancestry = None
+    if "ancestry" in payload:
+        ancestry = _read_ancestry(payload["ancestry"])
+        if ancestry is None:
+            return _unreadable("the stack record's ancestry check is shapeless")
+    return Stack(open_prs=tuple(open_prs), comments=comments,
+                 ancestry=ancestry)
 
 
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _read_ancestry(raw):
+    """The `ancestry` entry, or None when it is not provably one."""
+    if not isinstance(raw, dict):
+        return None
+    head, reads = raw.get("head_sha"), raw.get("reads")
+    checked, failed = raw.get("checked"), raw.get("failed")
+    if (not isinstance(head, str) or len(head) != _SHA_LEN
+            or not _is_count(reads) or not isinstance(checked, dict)
+            or not (failed is None or isinstance(failed, str))):
+        return None
+    answers = {}
+    for key, carried in checked.items():
+        if not isinstance(carried, bool):
+            return None
+        try:
+            answers[int(key)] = carried
+        except (TypeError, ValueError):
+            return None
+    return Ancestry(head_sha=head, reads=reads, checked=answers,
+                    failed=failed or None)
+
+
+def truncated(compare) -> bool:
+    """True when the compare record is a real one whose commit list GitHub
+    cut short — more commits on the branch than it listed. A blip (`{}`) is
+    not truncated: it is no record at all."""
+    if not isinstance(compare, dict):
+        return False
+    commits, total = compare.get("commits"), compare.get("total_commits")
+    return (isinstance(commits, list) and _is_count(total)
+            and total > len(commits))
 def branch_commits(compare):
     """Every commit a merge of this branch would bring into its base — the
     `commits[]` of the three-dot compare record — or None when the record
@@ -155,11 +241,55 @@ def stacked_on(open_prs, pr_number, commits) -> list:
     )
 
 
-def gather_stack(repo: str, pr_number, compare) -> dict:
+def carried_by_ancestry(open_prs, pr_number, checked) -> list:
+    """`[(number, head_sha), …]` of the OTHER open pull requests the longer
+    check found on this branch, in number order — `stacked_on`'s answer for
+    a branch the compare could not list. Read by the gatherer and the gate
+    alike, for the same reason `stacked_on` is."""
+    own = _own(pr_number)
+    return sorted(
+        (number, head) for number, head in open_prs
+        if number != own and checked.get(number) is True
+    )
+
+
+def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
+    """The longer check (DRE-10751): for each OTHER open pull request, is
+    its head an ancestor of `head_sha`? One read each,
+    `compare/{its head}...{head_sha}`, whose `behind_by` is 0 exactly when
+    it is. Stops at the first read that fails or answers anything but a
+    count, and says which. Never raises."""
+    own = _own(pr_number)
+    record = {"head_sha": head_sha, "reads": 0, "checked": {}, "failed": None}
+    for number, head in open_prs:
+        if number == own:
+            continue
+        record["reads"] += 1
+        out, detail = _gh([
+            "api", f"repos/{repo}/compare/{head}...{head_sha}",
+            "--jq", ".behind_by",
+        ])
+        behind = None
+        if out is not None:
+            try:
+                behind = json.loads(out)
+            except ValueError:
+                behind = None
+        if not _is_count(behind):
+            record["failed"] = (f"#{number}: "
+                                f"{detail or f'answered {out.strip()!r}'}")
+            return record
+        record["checked"][str(number)] = behind == 0
+    return record
+
+
+def gather_stack(repo: str, pr_number, compare, head_sha=None) -> dict:
     """The record merge-gate.yml hands `--stack-file`.
 
     One paginated listing of the repo's open pull requests, plus one thread
-    read per pull request this branch carries. Never raises.
+    read per pull request this branch carries. When the compare record is
+    truncated and the head is known, the longer check adds one ancestor
+    read per other open pull request (DRE-10751). Never raises.
     """
     out, detail = _gh([
         "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100",
@@ -183,12 +313,26 @@ def gather_stack(repo: str, pr_number, compare) -> dict:
         open_prs.append(item)
     record = {"readable": True, "open_prs": open_prs, "comments": {}}
     parsed = read_stack(record)
+    if not parsed.readable:
+        return record  # the gate holds on it, and says why
     commits = branch_commits(compare)
-    if not parsed.readable or commits is None:
-        # Nothing to fetch threads for: the gate holds on either state
-        # itself, and says which.
+    if commits is not None:
+        carried = stacked_on(parsed.open_prs, pr_number, commits)
+    elif (truncated(compare) and isinstance(head_sha, str)
+            and len(head_sha) == _SHA_LEN
+            and any(n != _own(pr_number) for n, _ in parsed.open_prs)):
+        ancestry = check_ancestry(repo, pr_number, parsed.open_prs, head_sha)
+        record["ancestry"] = ancestry
+        if ancestry["failed"]:
+            return record  # the gate holds on the failed read
+        carried = carried_by_ancestry(
+            parsed.open_prs, pr_number,
+            {int(n): c for n, c in ancestry["checked"].items()})
+    else:
+        # A blipped record, or a truncated one with no head to ask about:
+        # nothing to fetch threads for, and the gate holds on it itself.
         return record
-    for number, _head in stacked_on(parsed.open_prs, pr_number, commits):
+    for number, _head in carried:
         thread, detail = _gh([
             "api", "--paginate", "--slurp",
             f"repos/{repo}/issues/{number}/comments?per_page=100",
@@ -212,9 +356,16 @@ def _cmd_gather(args) -> int:
             compare = json.load(fh)
     except (OSError, ValueError):
         compare = None
-    record = gather_stack(args.repo, args.pr, compare)
+    record = gather_stack(args.repo, args.pr, compare,
+                          head_sha=args.head_sha or None)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(record, fh)
+    ancestry = record.get("ancestry")
+    if ancestry:
+        print(f"stacked_prs: the compare record is truncated — the longer "
+              f"check cost {ancestry['reads']} reads"
+              + (f" and failed at {ancestry['failed']}"
+                 if ancestry["failed"] else ""))
     if record.get("readable"):
         print(f"stacked_prs: {len(record['open_prs'])} open pull request(s); "
               f"stacked under #{args.pr}: "
@@ -234,6 +385,11 @@ def main(argv=None) -> int:
                         help="the compare record the gate already fetched "
                              "(compare/{base}...{head}) — its commits[] are "
                              "what this branch carries")
+    gather.add_argument("--head-sha", default="",
+                        help="the head the compare record was read for; "
+                             "when that record is truncated, each other "
+                             "open pull request's head is checked as its "
+                             "ancestor (DRE-10751)")
     gather.add_argument("--out", required=True)
     gather.set_defaults(fn=_cmd_gather)
     args = parser.parse_args(argv)
