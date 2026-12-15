@@ -682,21 +682,23 @@ if [ "$STANDING" = "true" ]; then
 fi
 # Its sentences are pinned to fix_context (DRE-2409, DRE-2548, DRE-3451,
 # DRE-2813); the commit line after them is what the check above reads.
-RELEASE="To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it."
+# Each body spells the release paragraph out in full, never through a
+# shell variable: the tests that pin those sentences read the body text
+# itself, so a variable would hide them.
 if [ "$MODE" = "conflict" ] && [ "$STOPPED_BY" = "refused" ]; then
   # Two rounds the pre-push guard refused as non-merges (DRE-10750): no
   # round was spent, so the hold names the refusals, never five rounds.
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict rounds refused ($REFUSED rounds) — $REFUSED conflict-resolution rounds on this branch were refused as non-merges: each tried to push an ordinary commit instead of a merge with its base, and the pipeline's guard stopped it before GitHub saw it, so none of them was pushed; holding for a human decision.
 
-$RELEASE$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 elif [ "$MODE" = "conflict" ]; then
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict-resolution budget exhausted ($ATTEMPTS rounds) — main keeps moving under this branch; holding for a human decision.
 
-$RELEASE$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 else
@@ -714,7 +716,7 @@ else
 
 $CLASSIFICATION
 
-$RELEASE$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 fi
