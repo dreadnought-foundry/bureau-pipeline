@@ -804,8 +804,8 @@ class ALongBranchIsAnsweredByAncestryTest(unittest.TestCase):
         decision = long_gate(long_record(carried=DELTASOLV_CARRIED, comments={
             272: [approved(HEAD_272)],
             257: [approved(HEAD_257)],
-            255: [approved(sha("255old"))],
-            186: [approved(sha("186old"))],
+            255: [approved(sha("255bead"))],
+            186: [approved(sha("186bead"))],
         }))
         self.assertEqual(decision.action, "hold", decision.reason)
         self.assertEqual(decision.stacked_on, [186, 255])
@@ -850,7 +850,7 @@ class TheLongerCheckFailsClosedTest(unittest.TestCase):
         self.assertIn("#186", decision.reason)
 
     def test_an_ancestry_read_for_another_head_holds(self):
-        decision = long_gate(long_record(head=sha("0ld304")))
+        decision = long_gate(long_record(head=sha("01d304")))
         self.assertEqual(decision.action, "hold")
         self.assertIn("UNKNOWN", decision.reason)
 
@@ -964,8 +964,8 @@ class TheGathererAsksAncestryOnALongBranchTest(unittest.TestCase):
         fake, calls = gh_ancestry(
             carried_heads=(HEAD_272, HEAD_257, HEAD_255, HEAD_186),
             threads={272: [approved(HEAD_272)], 257: [approved(HEAD_257)],
-                     255: [approved(sha("255old"))],
-                     186: [approved(sha("186old"))]})
+                     255: [approved(sha("255bead"))],
+                     186: [approved(sha("186bead"))]})
         record = self.gather(fake)
         self.assertEqual(sorted(record["comments"]),
                          sorted(str(n) for n in DELTASOLV_CARRIED))
@@ -1032,9 +1032,15 @@ class TheLongerCheckIsWiredTest(unittest.TestCase):
 
     def test_the_gatherer_is_handed_the_head(self):
         run_block = step_shell.step_shell(evaluate_step())
-        gather = run_block.index("stacked_prs.py gather")
-        call = run_block[gather:run_block.index("\n\n", gather)]
-        self.assertIn('--head-sha "$SHA"', call)
+        lines = run_block[run_block.index("stacked_prs.py gather"):].splitlines()
+        # The gather command alone: its lines up to the first that does not
+        # continue, so the gate's own `--head-sha` further on cannot count.
+        call = []
+        for line in lines:
+            call.append(line)
+            if not line.rstrip().endswith("\\"):
+                break
+        self.assertIn('--head-sha "$SHA"', "\n".join(call))
 
 
 if __name__ == "__main__":
