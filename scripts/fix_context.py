@@ -229,10 +229,21 @@ _HEAD_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # found no conflict. DIRTY keeps the hold, and so does every state that means
 # GitHub has not worked it out yet — UNKNOWN (common right after a push),
 # DRAFT, empty, absent, or any value not listed here. The run never waits or
-# reads again: the next fix run reads the state afresh.
+# reads again: the next fix run reads the state afresh. That run can, because
+# the rule reads past the loop's own repeats of the hold (is_hold_repeat) — a
+# run that read UNKNOWN and repeated the hold does not disarm it.
 NOT_CONFLICTED_STATES = frozenset(
     {"CLEAN", "UNSTABLE", "BLOCKED", "BEHIND", "HAS_HOOKS"}
 )
+# The loop's own restatement of a standing hold: the 🛑 receipt
+# report_fix_result.sh posts ("🛑 Fix attempt N blocked: <reason>") when the
+# agent followed step 1b and wrote that the prior blocker still awaits the
+# operator's answer. HOLD_REPEAT_PHRASE is step 1b's own wording (pinned by
+# tests/test_fix_thread_context.py against agent-fix.yml); the match is on
+# the first line only, case-insensitive, with either apostrophe.
+HOLD_REPEAT_PHRASE = "still awaits the operator's answer"
+_FIX_ATTEMPT_BLOCKED_RE = re.compile(
+    rf"^{re.escape(BLOCKER_PREFIX)} Fix attempt \d+ blocked:")
 # The words step 1b of the fix prompt keys on (pinned by
 # tests/test_fix_thread_context.py against agent-fix.yml).
 ANSWERED_BY_PUSH_PHRASE = "was answered by a push"
@@ -435,6 +446,31 @@ def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     )
 
 
+def is_hold_repeat(c: dict, worker_login: str) -> bool:
+    """True for the loop's own repeat of a standing hold (DRE-10840): a
+    worker-bot "🛑 Fix attempt N blocked:" whose first line says the prior
+    blocker still awaits the operator's answer. It restates the hold before
+    it, so it is not a new question. Author-gated, like is_noop_notice."""
+    line = first_line(c.get("body")).replace("\u2019", "'")
+    return (
+        _is_worker(c, worker_login)
+        and bool(_FIX_ATTEMPT_BLOCKED_RE.match(line))
+        and HOLD_REPEAT_PHRASE in line.lower()
+    )
+
+
+def _latest_hold_index(comments, worker_login: str) -> int:
+    """_latest_blocker_index, reading past the loop's own repeats of a
+    standing hold (is_hold_repeat): the newest blocker that asks something."""
+    latest = -1
+    for i, c in enumerate(comments):
+        if (_is_worker(c, worker_login)
+                and first_line(c.get("body")).startswith(BLOCKER_PREFIX)
+                and not is_hold_repeat(c, worker_login)):
+            latest = i
+    return latest
+
+
 def conflict_hold_answered_by_push(
     comments, worker_login: str, head_sha: Optional[str],
     merge_state: Optional[str],
@@ -443,14 +479,14 @@ def conflict_hold_answered_by_push(
     answered that hold (DRE-10840); None in every other case.
 
     All five must hold: no Operator decision answers the latest blocker; the
-    latest blocker (_latest_blocker_index) opens with CONFLICT_HOLD_PREFIX;
-    its own `Held at commit <sha>.` line names the held commit; the head is a
-    full sha other than that one; and GitHub's merge state is one it reports
-    only without a conflict. Anything missing or unrecognised keeps the hold,
-    exactly as before this rule."""
+    latest blocker, read past the loop's own repeats of it (_latest_hold_index),
+    opens with CONFLICT_HOLD_PREFIX; its own `Held at commit <sha>.` line
+    names the held commit; the head is a full sha other than that one; and
+    GitHub's merge state is one it reports only without a conflict. Anything
+    missing or unrecognized keeps the hold, exactly as before this rule."""
     if operator_decision(comments, worker_login) is not None:
         return None
-    latest = _latest_blocker_index(comments, worker_login)
+    latest = _latest_hold_index(comments, worker_login)
     if latest < 0:
         return None
     body = comments[latest].get("body") or ""
