@@ -60,6 +60,14 @@ jobs:
   # any part could hit the cap on a slow runner and no rebalance could help.
   # Six parts put the heaviest predicted share at 15.6 minutes; the cap below
   # stays as it is.
+  # TEN PARTS SINCE DRE-10743 (2026-12-14): both runs of PR #1769 lost part 4
+  # at the 30-minute cap with no test failed. The six parts were already even
+  # — the record measured on 12-09 (run 48284261818) predicts each at 21.7
+  # minutes of about 130 — and some part passed 25 minutes on eight of ten
+  # main runs, every part at least once: the suite outgrew six parts.
+  # `tests/test_green_light_rows.py` (16.2 minutes, and the splitter never
+  # divides a file) set a floor no part count could get under, so it was split
+  # in two. Ten parts put the heaviest predicted share at about 13 minutes.
   unit:
     name: scripts unit tests (part ${{ matrix.part }})
     runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
@@ -68,7 +76,7 @@ jobs:
       # own failures behind somebody else's.
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # The jobs here that run the WHOLE suite between them, so the only ones
     # whose clock tracks the suite's growth (DRE-3130). It sat at 5 until run
     # 33987398284 reported `6277 passed, 1 skipped, 649 subtests passed in
@@ -109,10 +117,16 @@ jobs:
     # doubled four times in a month (5 to 10 to 20 to 40 to 80), and a clock
     # that has to double every week is measuring the suite, not limiting it.
     #
-    # AND THEN SPLIT (DRE-5838, 2026-10-04). The cap is now a PART's: 30
-    # minutes is over 2x the heaviest part's predicted share of the longest
-    # whole-suite run above, and `tests/test_unit_suite_time_budget.py` holds
-    # it there from the same measurements.
+    # AND THEN SPLIT (DRE-5838, 2026-10-04). The cap is now a PART's.
+    #
+    # THE RULE IS THE RECORD'S (DRE-10743, 2026-12-14). The heaviest part
+    # `config/unit-test-durations.json` predicts at this matrix's part count,
+    # plus 75 seconds of checkout, install and collection the record does not
+    # count, must stay at or under 60% of this cap: 18 of 30 minutes. A slow
+    # runner takes about 1.35x the prediction, so 60% keeps it inside 25 of 30.
+    # `tests/test_unit_suite_time_budget.py` holds it, and goes red on the pull
+    # request that pushes the prediction past it — usually the nightly durations
+    # refresh's. The remedy is more parts or a split file, not a longer clock.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -299,7 +313,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
-          PARTS: 6
+          PARTS: 10
         run: |
           mkdir -p "$RUNNER_TEMP/part-logs"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
