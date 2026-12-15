@@ -236,15 +236,20 @@ the shape that buys it, and they apply to every repo in the fleet.
   the same commit.
 - **Nobody brings a branch up to date by hand unless it conflicts.** Each
   merge of the default branch into a pull request's branch costs a full test
-  run and a review, and buys nothing: in one evening of one card per pull
-  request, most of 328 test runs and 294 reviews for 49 merges were that
-  churn (DRE-10858). A conflict is the one reason to do it by hand. Where a
-  repo has switched on testing against the latest default branch, the gate
-  brings the branch up to date once, at merge (DRE-10700); until a repo has,
-  its gate merges on the branch's own checks, and the rule is the same. A
-  pull request whose tests depend on another open one stays a draft until that
-  one lands. The sweep's own refresh of a pull request that is red only
-  because the default branch was red is not "by hand" and is unchanged.
+  run, and a review wherever no approval is standing to carry it (DRE-2340):
+  in one evening of one card per pull request, most of 328 test runs and 294
+  reviews for 49 merges were that churn (DRE-10858). A conflict is the one
+  reason to do it by hand. Where a repo has switched on testing against the
+  latest default branch, the gate brings the branch up to date once, at merge
+  (DRE-10700); until a repo has, the rule for a builder is the same. Work that
+  depends on another open pull request is a `blockedBy` relation on the card,
+  not a branch kept fresh by hand — the dependent card is not dispatched until
+  that one lands. Refreshes the pipeline makes itself are not "by hand" and
+  are unchanged: the sweep's refresh of a pull request red only because the
+  default branch was red (DRE-3138), and the gate's refresh of a branch that
+  would fork the default branch, of one whose new tests have never run against
+  the other side's source, or of one GitHub refuses as out of date (DRE-4912,
+  DRE-6871, DRE-6195).
 - **No case-colliding filenames** (`agentDetail.ts` beside `AgentDetail.tsx`):
   on macOS/Windows the WRONG file imports and the app renders blank while Linux
   CI stays green. Differ by more than case; a CI guard enforces this.
