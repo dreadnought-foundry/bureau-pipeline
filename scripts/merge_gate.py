@@ -368,8 +368,10 @@ F. FIX RUN IN FLIGHT (DRE-4486) — the Agent Fix lane's own record for this
    `wait`, with no note posted. The note lands only for the case this
    condition exists for, where the draft flag is the ONE thing standing
    between the pull request and `main`. Condition 0 keeps its position
-   ahead of it: a conflicted draft still routes to the fix agent, because
-   the branch has to be reconciled with its base whatever the flag says.
+   ahead of it: the gate still dispatches the fix agent on a conflicted
+   draft, and the fix agent waits on a draft until it is marked ready
+   for review, ending with no work (DRE-10791, `resolve_fix_pr.sh` step
+   6b).
 
 W. WHAT'S NEW LINE (DRE-5511) — the pull request body's `What's new:` line
    (`standards/whats-new.md`), read by `whats_new.py`. The critic sends a
