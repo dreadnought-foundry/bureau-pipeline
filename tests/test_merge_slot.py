@@ -252,6 +252,20 @@ class TestCurrent:
         with pytest.raises(ValueError):
             merge_slot.current({"message": "Not Found"})
 
+    @pytest.mark.parametrize("order", ["bad-first", "good-first"])
+    def test_a_slot_ref_with_no_object_raises_in_either_order(self, order):
+        """One rule whatever order GitHub lists the refs in: a slot ref that
+        names no object makes the listing unreadable."""
+        bad = {"ref": f"{PREFIX}5"}
+        good = {"ref": f"{PREFIX}9", "object": {"sha": "s9", "type": "tag"}}
+        listing = [bad, good] if order == "bad-first" else [good, bad]
+        with pytest.raises(ValueError):
+            merge_slot.current(listing)
+
+    def test_generations_of_a_listing_that_is_not_a_list_raises(self):
+        with pytest.raises(ValueError):
+            merge_slot.generations({"message": "Not Found"})
+
     def test_importable_and_callable_with_no_gh(self, monkeypatch):
         def boom(*a, **k):
             raise AssertionError("a pure reader ran gh")
@@ -283,6 +297,29 @@ class TestHoldsAt:
 
     def test_no_record(self):
         assert not merge_slot.holds_at(None, 246, H, None)
+
+
+class TestMergeFirstParent:
+    """Only a merge (two or more parents) can keep the slot at a moved head:
+    a plain commit stacked on the recorded head is new, untested content."""
+
+    def test_a_merge_answers_its_first_parent(self):
+        assert merge_slot.merge_first_parent(
+            {"sha": H2, "parents": [{"sha": H}, {"sha": MAIN}]}) == H
+
+    def test_a_plain_commit_is_not_a_merge(self):
+        assert merge_slot.merge_first_parent(
+            {"sha": H2, "parents": [{"sha": H}]}) is None
+
+    def test_a_root_commit_is_not_a_merge(self):
+        assert merge_slot.merge_first_parent(
+            {"sha": H2, "parents": []}) is None
+
+    def test_a_plain_commit_stacked_on_the_recorded_head_does_not_hold(self):
+        record = {"held": True, "pr": 246, "head": H, "claimed": TEN_MIN_AGO}
+        plain = {"sha": H2, "parents": [{"sha": H}]}
+        assert not merge_slot.holds_at(
+            record, 246, H2, merge_slot.merge_first_parent(plain))
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +405,49 @@ class TestClaim:
         assert answer["holder"] == "300"
         assert gh.writes("DELETE") == []
 
+    def test_a_second_422_onto_a_free_slot_answers_held_by_none(self, gh):
+        gh.put(3, free(100))
+        gh.on_ref_create.append(lambda: gh.put(4, free(101)))
+        gh.on_ref_create.append(lambda: gh.put(5, free(102)))
+        answer = claim(245)
+        assert answer == {"slot": "held", "holder": "none"}
+        refs = [f["ref"] for m, p, f in gh.writes("POST")
+                if p.endswith("git/refs")]
+        assert refs == [f"{PREFIX}4", f"{PREFIX}5"]
+        assert gh.writes("DELETE") == []
+
+    def test_a_201_whose_read_back_shows_a_free_higher_generation(self, gh):
+        """A superseded write onto a free slot names no holder and writes
+        nothing more."""
+        gh.put(3, free(100))
+        gh.on_ref_create.append(lambda: gh.put(9, free(101)))
+        answer = claim(245)
+        assert answer == {"slot": "held", "holder": "none"}
+        assert len(gh.writes("POST")) == 2
+        assert gh.writes("DELETE") == []
+
+    def test_a_422_whose_winner_is_this_pull_request_at_this_head(self, gh):
+        gh.put(3, free(100))
+        gh.on_ref_create.append(lambda: gh.put(4, held(245, head=H)))
+        answer = claim(245, head=H)
+        assert answer == {"slot": "claimed", "generation": "4"}
+        assert len(gh.writes("POST")) == 2
+        assert gh.writes("DELETE") == []
+
+    def test_a_tag_create_that_answers_no_sha_changes_no_ref(self, gh,
+                                                             monkeypatch):
+        def no_sha(args):
+            rc, out, err = gh(args)
+            if f"repos/{REPO}/git/tags" in args and "POST" in args:
+                return 0, "{}", ""  # a 201 whose body carries no sha
+            return rc, out, err
+        monkeypatch.setattr(merge_slot, "_run_gh", no_sha)
+        answer = claim(245)
+        assert answer["slot"] == "unreadable"
+        assert "no sha" in answer["reason"]
+        assert gh.refs == {}
+        assert not [c for c in gh.writes("POST") if c[1].endswith("git/refs")]
+
 
 class TestStaleBreakRace:
     def test_two_claimants_on_one_stale_slot(self, gh):
@@ -438,6 +518,25 @@ class TestStaleness:
         answer = claim(245, head=NEW)
         assert answer["slot"] == "held"
         assert answer["holder"] == "300"
+        assert gh.writes() == []
+
+    def test_a_plain_commit_onto_the_recorded_head_is_stale(self, gh):
+        """A one-parent commit stacked on the recorded head is new content,
+        not a refresh of `main`, so the slot is broken."""
+        gh.put(7, held(300, head=H))
+        gh.pull(300, head=H2)
+        gh.commit(H2, H)
+        answer = claim(245, head=NEW)
+        assert answer["slot"] == "claimed"
+        assert answer["broke"] == "300"
+        assert answer["because"] == "holder-head-moved"
+
+    def test_a_holder_pull_request_that_is_not_an_object(self, gh):
+        gh.put(7, held(300, head=H))
+        gh.pulls[300] = ["not", "an", "object"]
+        answer = claim(245, head=NEW)
+        assert answer["slot"] == "unreadable"
+        assert "not an object" in answer["reason"]
         assert gh.writes() == []
 
     def test_the_first_parent_is_read_only_when_the_head_moved(self, gh):
@@ -591,6 +690,27 @@ class TestReadFailures:
         assert run("holder", "--repo", REPO)["holder"] == "unreadable"
         assert gh.writes() == []
 
+    @pytest.mark.parametrize("fail", [
+        ("GET", f"repos/{REPO}/pulls/"),
+        ("GET", f"repos/{REPO}/commits/"),
+    ])
+    def test_holder_whose_staleness_cannot_be_read_says_so(self, gh, fail):
+        """Unknown renders as unknown: a holder whose pull request could not
+        be read never prints the same lines as one read and found fresh."""
+        gh.put(7, held(245, head=H))
+        gh.pull(245, head=H2)
+        gh.commit(H2, H, MAIN)
+        fresh = run("holder", "--repo", REPO)
+        assert "staleness" not in fresh and "stale" not in fresh
+        gh.fail.add(fail)
+        answer = run("holder", "--repo", REPO)
+        assert answer["holder"] == "245"
+        assert "stale" not in answer
+        assert answer["staleness"].startswith("unreadable: ")
+        assert answer["staleness"] != "unreadable: "
+        assert answer != fresh
+        assert gh.writes() == []
+
     def test_a_failed_tag_create_changes_no_ref(self, gh):
         gh.fail.add(("POST", f"repos/{REPO}/git/tags"))
         assert claim(245)["slot"] == "unreadable"
@@ -682,6 +802,27 @@ class TestMergedPrs:
             {"commit": {"message": "Merge pull request #7 from a/c"}},
         ]}
         assert merge_slot.merged_prs(payload) == [7, 8]
+
+    @pytest.mark.parametrize("content", [
+        None,                                   # no file at all
+        "not json",
+        json.dumps({"commits": "not a list"}),
+        json.dumps(["not", "an", "object"]),
+    ])
+    def test_a_compare_file_it_cannot_read_exits_2(self, tmp_path, content,
+                                                   capsys):
+        path = tmp_path / "compare.json"
+        if content is not None:
+            path.write_text(content)
+        assert merge_slot.main(["merged-prs", "--compare-file",
+                                str(path)]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "cannot read the compare payload" in captured.err
+
+    def test_the_pure_reader_raises_on_no_commits_list(self):
+        with pytest.raises(ValueError):
+            merge_slot.merged_prs({"commits": None})
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +940,41 @@ class TestClash:
             ("unit", "completed", "failure", TESTS_WF)])
         assert answer["clash"] == "no"
         assert re.search(r"not held at", answer["reason"])
+
+    def test_a_plain_commit_onto_the_recorded_head_is_not_held(self, gh,
+                                                                 tmp_path):
+        """New content stacked on the recorded head was never tested under
+        the slot, so a red check there is no clash."""
+        gh.put(4, held(246, head=H))
+        gh.commit(H2, H)
+        answer = clash(tmp_path, 246, H2, [
+            ("unit", "completed", "failure", TESTS_WF)])
+        assert answer == {"clash": "no",
+                          "reason": f"the slot is not held at {H2}"}
+
+    def test_unreadable_workflow_runs_is_no_clash(self, gh, tmp_path):
+        """The gate's substitute payload for a failed read (DRE-5045)."""
+        import merge_gate
+        gh.put(4, held(246, head=H))
+        cr, wr = check_files(tmp_path, [
+            ("unit", "completed", "failure", TESTS_WF)])
+        Path(wr).write_text(merge_gate.UNREADABLE_WORKFLOW_RUNS)
+        answer = run("clash", "--repo", REPO, "--pr", "246", "--head", H,
+                     "--check-runs-file", cr, "--workflow-runs-file", wr,
+                     "--review-workflows", REVIEW)
+        assert answer == {"clash": "no", "reason": "workflow-runs-unreadable"}
+        assert gh.calls == []
+
+    def test_no_gating_checks_is_no_clash(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [])
+        assert answer == {"clash": "no", "reason": "no-gating-checks"}
+
+    def test_only_review_checks_is_no_gating_checks(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [
+            ("call / review", "completed", "failure", REVIEW)])
+        assert answer == {"clash": "no", "reason": "no-gating-checks"}
 
     def test_an_unreadable_slot_is_no_clash(self, gh, tmp_path):
         gh.put(4, held(246, head=H))
