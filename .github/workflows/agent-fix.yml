@@ -1053,8 +1053,126 @@ jobs:
           echo "answer=$ANSWER" >> "$GITHUB_OUTPUT"
           echo "conflict round $ROUND: the declared merge answered $ANSWER"
 
+      # DRE-10639 — the declared merge answered `stop`, so the round ends
+      # here. Every later step that does work carries
+      # `steps.conflict_paths.outputs.answer != 'stop'` in its `if:`: no
+      # agent starts, nothing is pushed, no attempt is announced and no card
+      # leaves Triage on an operator-decision restart. Five steps after this
+      # one stay as they were, because each only keeps this run's own reading
+      # and is already `always()`. tests/test_agent_fix_conflict_stop.py
+      # classifies every step after the merge step, so a step added later is
+      # put in one list or the other rather than left running on a stop.
+      #
+      # THIS STEP reports the stop once. `prepare` wrote the report for its
+      # cause's reader (DRE-10607) and it is posted as it is, never reworded:
+      # its first line, `✋ conflict-stop @<head8> on <base8> — <cause>:`, is
+      # what `conflict_paths.py standing` finds on the next run.
+      #
+      # ONCE. The thread is read fresh on the pool reader token, and
+      # `standing` answers whether a stop already stands for this head and
+      # the base branch's tip — `origin/<base_ref>` as the checkout fetched
+      # it, the sha `prepare` wrote as `<base8>`. Never GitHub's `baseRefOid`:
+      # that is the base as of the pull request's last sync, and a stop
+      # compared to it would be released never or on every sweep. A drawing
+      # stop stands for the head whatever the base; a rebuild or declaration
+      # stop is posted again once the base branch or the branch moves. A read
+      # that fails is read as an empty thread: a repeated comment is noise, a
+      # missing one is a stopped round nobody hears of.
+      #
+      # AS THE WORKER. The comment is posted on the worker App's token, the
+      # login `standing` is given; posted on the reader, the next run would
+      # not find it (DRE-4848: forty identical halts on portico #687).
+      #
+      # THE CARD gets one plain comment naming the pull request and the cause,
+      # with the keys `Announce fix attempt` uses. It is not moved and gets no
+      # label: the comment is the hand-off. A failed card comment is logged
+      # and never fails the step, since the pull request comment is already
+      # posted. A pull request with no card (an onboarding run's
+      # `bot/onboard-*`) gets no Linear call; its comment ends with the
+      # `fix-no-card:` line `resolve_fix_pr.sh` wrote, after a blank line,
+      # like every other comment this loop posts there.
+      #
+      # NOT COUNTED. No `🔀 Conflict resolution` marker and no `pushed no new
+      # commit` comment is written, so neither the conflict budget
+      # (fix_budget.py) nor the convergence halt (fix_convergence.py) moves.
+      - name: Report the conflict stop
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer == 'stop'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ steps.reader.outputs.token }}
+          WORKER_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          REPORT: ${{ steps.conflict_paths.outputs.report }}
+          CARD: ${{ steps.pr.outputs.card }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+        run: |
+          set -euo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          if [ -z "$REPORT" ] || [ ! -s "$REPORT" ]; then
+            echo "::error::the declared merge answered stop but left no report at '$REPORT'; nothing was posted"
+            exit 1
+          fi
+          FIRST=$(head -n 1 "$REPORT")
+          case "$FIRST" in
+            "✋ conflict-stop @"*" — drawings:"*)
+              CAUSE=drawings
+              WHY="both sides changed the same drawing, so nothing was merged and the designer merges it by hand"
+              ;;
+            "✋ conflict-stop @"*" — rebuild:"*)
+              CAUSE=rebuild
+              WHY="the repo's rebuild command failed, so nothing was merged"
+              ;;
+            "✋ conflict-stop @"*" — declaration:"*)
+              CAUSE=declaration
+              WHY="the repo's declaration file is broken, so nothing was merged"
+              ;;
+            *)
+              echo "::error::the stop report's first line names no cause: $FIRST"
+              exit 1
+              ;;
+          esac
+
+          LINE="NO WORK DONE: PR #$PR's conflict round stopped on the repo's declaration and started no agent — $WHY. Nothing was pushed and no round was spent (DRE-10639)."
+          echo "::notice::$LINE"
+          {
+            echo "### No work done"
+            echo
+            echo "$LINE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          THREAD="$TMP/conflict-stop-thread.json"
+          GH_TOKEN="$READ_TOKEN" python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$THREAD" \
+            gh api --paginate --slurp \
+            "repos/$REPO/issues/$PR/comments?per_page=100" \
+            || echo '[]' > "$THREAD"
+          STANDING=$(python3 .bureau-pipeline/scripts/conflict_paths.py standing \
+            --comments-file "$THREAD" --worker-login "$WORKER_LOGIN" \
+            --head "$(git rev-parse HEAD)" \
+            --base-sha "$(git rev-parse origin/"$BASE_REF")") || STANDING=no
+          if [ "$STANDING" != "no" ]; then
+            echo "the $CAUSE stop already stands on PR #$PR for this head ($STANDING) — not repeating it"
+            exit 0
+          fi
+
+          BODY="$TMP/conflict-stop-comment.md"
+          cp "$REPORT" "$BODY"
+          NO_CARD="$TMP/fix-no-card.txt"
+          if [ -z "$CARD" ] && [ -s "$NO_CARD" ]; then
+            printf '\n%s\n' "$(head -n 1 "$NO_CARD")" >> "$BODY"
+          fi
+          gh pr comment "$PR" --repo "$REPO" --body-file "$BODY"
+
+          if [ -n "$CARD" ]; then
+            MSG="✋ The conflict round on PR #$PR (https://github.com/$REPO/pull/$PR) stopped before any agent started: $WHY. Nothing was pushed. The pull request comment says what to do."
+            python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" "$MSG" \
+              || echo "::warning::the card comment on $CARD failed; the pull request comment is posted"
+          fi
+
       - name: Announce fix attempt
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -1154,7 +1272,8 @@ jobs:
         if: >-
           steps.decision.outputs.start == 'decision' &&
           steps.pr.outputs.go == 'true' &&
-          steps.unfixable.outputs.escalate != 'true'
+          steps.unfixable.outputs.escalate != 'true' &&
+          steps.conflict_paths.outputs.answer != 'stop'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -1178,7 +1297,8 @@ jobs:
           steps.decision.outputs.start == 'decision' &&
           steps.pr.outputs.go == 'true' &&
           steps.unfixable.outputs.escalate != 'true' &&
-          steps.pr.outputs.card != ''
+          steps.pr.outputs.card != '' &&
+          steps.conflict_paths.outputs.answer != 'stop'
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -1205,7 +1325,7 @@ jobs:
       # refuses anything it cannot attribute back to this stamp.
       - name: Open this run's fix handoff
         id: handoff
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           REPO: ${{ github.repository }}
           PR: ${{ steps.pr.outputs.number }}
@@ -1223,7 +1343,7 @@ jobs:
       # `@main` standards edit reaches the fixer on its next run, no workflow change.
       - name: Assemble fix context
         id: ctx
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         run: |
           python3 .bureau-pipeline/scripts/assemble_context.py assemble fix \
             > .bureau-pipeline/agent-context.md
@@ -1255,7 +1375,7 @@ jobs:
       # failed job.
       - name: Mint the model-home read token
         id: model_home
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -1297,7 +1417,7 @@ jobs:
       # rung, without sending an empty identifier to Linear.
       - name: Select model
         id: model
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
           # The probe authenticates with the same CLAUDE token the fixer uses.
@@ -1368,7 +1488,7 @@ jobs:
       # tests/test_untrusted_content_wiring.py pins this.
       - name: Sanitize agent-influenced prompt fields
         id: safe
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           RAW_BRANCH: ${{ steps.pr.outputs.branch }}
           RAW_ESCALATION: ${{ steps.pr.outputs.escalation }}
@@ -1395,7 +1515,7 @@ jobs:
       # hardcoded site of the login): line 1 is the critic body, line 2 the
       # Verifier body, each base64 so a multiline body stays one line.
       - name: Fetch critic verdict (qa-bot authored only)
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # A read — the pool-selected token (DRE-4282). The verdict is still
           # filtered to the qa-bot's login; who FETCHES it is nobody's concern.
@@ -1470,7 +1590,7 @@ jobs:
       # malformed payload fails LOUD — a silently missing thread file is
       # exactly the deadlock this step exists to prevent.
       - name: Fetch fix-loop thread (blockers + operator decisions)
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # The paginated thread read — the pool-selected token (DRE-4282);
           # the login it filters by is still the writer's.
@@ -1511,7 +1631,7 @@ jobs:
         # Gated exactly like the model step below: a run that never reaches a
         # model must neither spend an install nor go red for one it did not
         # need.
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         uses: ./.bureau-pipeline/.github/actions/install-claude-code
 
       # The read token broker, started ONCE for the agent session in this job
@@ -1554,7 +1674,7 @@ jobs:
       #      under `always()`.
       - name: Read token broker — start it for the agent session
         id: read_broker
-        if: steps.install_claude.outcome == 'success' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.install_claude.outcome == 'success' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
@@ -1569,7 +1689,7 @@ jobs:
 
       - name: Fix
         id: claude
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           # DRE-2696. The fixing agent must be able to READ THE CARD it is
@@ -1995,7 +2115,7 @@ jobs:
       # script (tests/test_workflow_expression_budget.py).
       - name: Keep the fix run's Claude usage reading
         id: usage
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         env:
           CLAUDE_EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
@@ -2011,7 +2131,7 @@ jobs:
             --step-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the usage reading
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.usage.outputs.path != ''
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.usage.outputs.path != '' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -2088,7 +2208,7 @@ jobs:
       # token behind a `||` and reads an expired one as unread, never as 0.
       - name: Mint fresh GitHub calls token (bot)
         id: callsbot
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2097,7 +2217,7 @@ jobs:
 
       - name: Mint fresh GitHub calls token (selected pool app)
         id: callsworker
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2223,7 +2343,7 @@ jobs:
       # work out instead.
       - name: Mint fresh push token
         id: pushtoken
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2232,7 +2352,7 @@ jobs:
 
       - name: Mint rescue retry token
         id: pushtoken2
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2263,7 +2383,7 @@ jobs:
       # the job (push_rescue.py exits 0 on every path).
       - name: Push rescue
         id: rescue
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # Through the environment, never argv. BOTH are the rescue's own
           # mints and there is no fallback to `steps.app` or `steps.worker`
@@ -2311,7 +2431,7 @@ jobs:
       # (tests/test_unfixable_check_escalation.py); an escalated run never
       # reaches the rescue, so it never has a patch to upload either.
       - name: Upload rescued work
-        if: always() && steps.rescue.outputs.patch != '' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.rescue.outputs.patch != '' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -2353,7 +2473,7 @@ jobs:
       # so.
       - name: Mint fresh report token
         id: reporttoken
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2361,7 +2481,7 @@ jobs:
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
 
       - name: Report
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && always()
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && always() && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # The fresh mint above, falling through to the job-start token when
           # that mint produced none (a skipped or failed step's output is '',
