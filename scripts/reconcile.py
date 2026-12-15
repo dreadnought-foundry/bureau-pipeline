@@ -271,6 +271,7 @@ import promotion_wait  # noqa: E402
 # DRE-6225: ONE reader of the `PROOF:` title — a proof card receives no person
 # marker, so `hand_built` reads it as a person's card by its title.
 import proof_and_demo  # noqa: E402
+import stable_wait  # noqa: E402 — DRE-10856: a card's declared wait for the channel
 # DRE-2291: ONE source for the head-bound review check's name — the sweep
 # must read the same record qa-review.yml writes.
 from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E402
@@ -10935,6 +10936,17 @@ def promote_ready(
                       "held on it")
                 if reading.told is not None:
                     _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
+        # The card's own `Waits for stable:` line (DRE-10856), asked of every
+        # card here, before the live re-check and the sign-in probe: a card
+        # that waits for bureau-pipeline's `stable` to carry a named merge
+        # stays in Queued, told once as `🧾 promotion-wait: waits-for-stable`.
+        # A declared wait, never `stand()`-ed. `scripts/stable_wait.py`.
+        stable = stable_wait.gate(card, run=lambda args: gh_read(*args),
+                                  issue=linear_ops.get_issue, say=_surface_once)
+        if stable.log is not None:
+            print(stable.log)
+        if not stable.promote:
+            continue
         # THE LIVE RE-CHECK (Stage 2 items 32 and 37, review C2/C3). When any
         # input to this promotion came from the read door — the candidate, or
         # the board the WIP budget was counted on — the card's whole predicate
