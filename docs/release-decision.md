@@ -107,6 +107,11 @@ A hold and a no-op are the train working, so both are `inactive` — reported, n
 | `tag-not-annotated` | `<the surface's declared rollback>` |
 | `tag-elsewhere` | `<the surface's declared rollback>` |
 | `unreadable` | — nobody's hand clears it |
+| `rollback` | — nobody's hand clears it |
+| `rolled-back` | — nobody's hand clears it |
+| `rollback-failed` | `the rollback script refused, and this record's reason quotes its STOP: line — settle what that line names first (an override it names is a person's decision, which the train never makes), then run <the surface's declared rollback> from a terminal with it` |
+| `rollback-target` | — nobody's hand clears it |
+| `no-rollback-script` | — nobody's hand clears it |
 
 The brake is the repository variable `RELEASE_HOLD`, which resolves against the caller repo AND the organization — which of the two is set is invisible from the decision, so the one string names both routes (`standards/release-train.md`).
 

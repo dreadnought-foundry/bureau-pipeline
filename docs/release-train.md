@@ -20,6 +20,7 @@ Every repo the train serves declares its surfaces in `.github/bureau/release.jso
       ],
       "script": "infra/release-<name>.sh",
       "rollback": "make rollback-<name> VERSION=<tag>",
+      "rollback_script": "infra/rollback-<name>.sh",
       "spacing_minutes": 30,
       "auto": false,
       "identity": "<role name>",
@@ -36,6 +37,7 @@ No `window` there on purpose: a surface that omits it releases on the fleet's ho
 | `tag_series` | list of tag globs | The newest tag across ALL the globs is the deployment record. It is what deploy-lag reads and what the console's Shipped-today panel measures commit ancestry against, so a legacy glob belongs here rather than in anyone's memory. |
 | `paths` | list of paths | What counts as changed. `[]` means every commit counts. A surface whose paths are untouched since its newest tag reads current, and the train exits a no-op saying so. Documentation is ignored by default — see `ignore`. |
 | `script` | path in the caller, or null | The surface's own release script, called as `bash <script> --surface <name>` with `RELEASE_SHA` in the environment and the identity already assumed. Null only while `auto` is false. |
+| `rollback_script` *(optional)* | path in the caller, or null | The surface's own rollback script (DRE-10627), run by the train only on a hand dispatch naming the surface and `rollback_to`: called as `bash <rollback_script>` with `VERSION` set to `rollback_to` in the environment, in a checkout of the default branch, with the identity assumed and the job's `GH_TOKEN`. It cuts no tag. The train never hands it an override, and a non-zero exit fails the surface job with the script's own words. **Optional** — omit it, or declare null, and the train never rolls the surface back: a rollback asked of it is refused naming this field. Checked as `script` is: a path this repository does not carry is refused. |
 | `rollback` | command, or null | The one command that puts the surface back, written out so nobody has to derive it at 2am. Null only while `auto` is false. |
 | `spacing_minutes` | whole minutes | How long after the newest tag in the series the next release may be cut. Two triggers inside the spacing produce one release. |
 | `window` *(optional)* | `HH:MM-HH:MM PT`, or `always` | The hours a release may be cut, read on the America/Los_Angeles clock. A trigger outside the window is a no-op that names it; a hand dispatch runs anyway. **Optional** — omit it and the surface inherits the fleet default `always` — round the clock (DRE-5266) — so the fleet's hours are one edit in one place. Declare a different one and it overrides the default, which the train says on the surface's own line. |
@@ -126,6 +128,11 @@ One rule set, asked twice: once to build the matrix, and once inside each surfac
 | 10 | `walk-bound` | `refuse` | 30 candidates read newest-first and none green, with more behind them — the surface is too far behind to walk; release it by hand, or raise the bound |
 | 11 | `deferred` | `no-op` | the script exited 0 printing `deferred: …` — the deployment is owed to a person, and that is not a failure; a line that ends `— re-arm in <N> minutes` re-arms the train for that minute (DRE-6005), and any other warns and files its card (DRE-5235) |
 | 12 | `released` | `release` | the script ran and the train verified the annotated tag it cut at the released commit |
+| 13 | `rollback` | `release` | a hand dispatch naming `surface` and `rollback_to`, with the brake off, a target that is a tag of the surface's series older than its newest, and a declared `rollback_script` (DRE-10627): the plan selects the surface for its `Release <surface>` job at the head and records nothing, as for a release it selects. Neither the spacing, the window, `auto` nor green-at-SHA holds it — a rollback cuts no tag and releases nothing new — and under the brake it is `held`, as a release is |
+| 14 | `rolled-back` | `no-op` | the surface job ran `rollback_script` with `VERSION=<rollback_to>` and it exited 0 — no tag is cut, so the surface reads `current` until a new merge touches its paths, and that merge ships it forward again |
+| 15 | `rollback-failed` | `refuse` | `rollback_script` exited non-zero — its own refusal, which the train never overrides; the reason quotes the first line it printed that opens `STOP:`, or says its own words are in this run's log |
+| 16 | `rollback-target` | `refuse` | `rollback_to` is not a tag of the surface's series older than its newest — the train cannot tell which tag is running, so the newest is never a target |
+| 17 | `no-rollback-script` | `refuse` | the surface declares no `rollback_script`, so the train has nothing to roll it back with |
 
 The brake is the repository variable `RELEASE_HOLD`, read the way `INTAKE_HOLD` is read — see `standards/release-train.md` for where to set it and what the surface script owes.
 
@@ -135,7 +142,7 @@ The brake is the repository variable `RELEASE_HOLD`, read the way `INTAKE_HOLD` 
 
 It is a REPORT, and the train is not made less reliable by it. The receipt line above is byte for byte what it was — the outcome is its own line, `release-train: [<surface>] decision recorded: …`, never appended to the line the console parses. The write never raises and never retries, so a refused one is a `decision not recorded: …` clause and the run is as green as it was. The caller's stub grants `deployments: write` for it (`standards/release-train.md`); a stub that has not been updated gets `decision not recorded: caller stub lacks deployments: write` on every run, and the tag stays the only record a release or its recovery depends on.
 
-**Two runs are deliberately not recorded**, because neither decides anything per surface. The first is a run whose triggering CI run did not conclude `success`: the train no-ops in the plan job's own shell with an empty matrix, before any surface is read, and the Record already holds that CI run's own failure. The second is the `channel` command `promote-channel.yml` runs — it prints where the channel stands and promotes it, and it is not a train run.
+**Three runs are deliberately not recorded**, because none decides anything per surface. The first is a run whose triggering CI run did not conclude `success`: the train no-ops in the plan job's own shell with an empty matrix, before any surface is read, and the Record already holds that CI run's own failure. The second is the `channel` command `promote-channel.yml` runs — it prints where the channel stands and promotes it, and it is not a train run. The third is a dispatch naming `rollback_to` with no `surface` (DRE-10627): it names no surface to decide about, so the plan prints the refusal naming both inputs and exits 1 before any surface is read.
 
 ## A deferral is loud, and owes one card
 
@@ -146,6 +153,14 @@ It is a REPORT, and the train is not made less reliable by it. The receipt line 
 A deferral that names its re-arm minute does none of that: it is the train's own to re-arm, owed to nobody. A deferral an open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card on the same repo speaks for is warned of and files no card and no comment — that card, filed by the surface's own train, holds every account's release until a person closes it. A card that cannot be filed — a repository the repo map does not name, no Linear key, an API error, the budget — is one more `::warning::` and one `release-deferred: card not filed — <why>` line, and never a red run.
 
 **A surface that declares `infra` deploys an infrastructure change by itself** (DRE-10151). When its script defers with a line opening `deferred: infrastructure-changed:`, the train starts the caller's `infra-deploy.yml` stub itself, at the same commit, under its own `github.token` — the stub's `actions: write`, the grant the re-arm uses. The deferral card it files then carries `repo:<repo>`, `no-code` and `agent:ops`, without `needs-human`, and tells no one to deploy by hand: a hand deploy would change the same stacks the automatic deploy is changing. A card already open from before keeps its words and its label, and the train's one `🚀 infra-deploy-started:` comment on it says that its instruction no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card on the repo, or a Linear read that fails, starts nothing, and the next lap tries again. The train is the one owner of every retry at a commit, and it decides through `infra_deploy.run_state`: a run that is live, or a newest run that concluded `success`, counts as started; a cancelled deploy is started again, because GitHub cancels a pending deploy when a newer train lap queues behind it; and a commit is tried at most twice, a deploy the CEO's yes started included, after which the next merge is tried by itself. Of everything a deploy can meet, only a delete waits for the CEO. Every outcome is one `release-train: [<surface>] infra deploy …` line in the surface job's `Run the surface` step, and a dispatch that fails is one more warning, never a red run. A surface that declares no `infra` is unchanged.
+
+## A rollback, by hand, for one surface
+
+**DRE-10627, epic DRE-10224.** The train rolls a surface back only when a hand dispatch names it: `surface` and `rollback_to`, the tag to go back to. It never rolls back on its own. The plan reads the brake first — under `RELEASE_HOLD`, the repository's or the organization's, a rollback is `held` and nothing runs — then requires `rollback_to` to be a tag of the surface's series older than its newest, and the surface to declare a `rollback_script`. Nothing else holds it: not the spacing, the window or `auto`, and not green-at-SHA, because a rollback cuts no tag and releases nothing new. `rollback_to` with no `surface` is refused naming both inputs, and a dispatch with `rollback_to` empty is the ordinary hand dispatch.
+
+The `Release <surface>` job checks out the default branch's head, assumes the caller's release role, asks the same rule again, and runs `bash <rollback_script>` in the `Run the surface` step with `VERSION=<rollback_to>` and the job's `GH_TOKEN` — what the script writes its own rollback deployment with. The train hands it no override (`ALLOW_SCHEMA_DRIFT` is removed from its environment), cuts no tag and advances nothing. Its output, both streams in the order written, is the job's log; exit 0 records `rolled-back`, and any other exit fails the job and records `rollback-failed`, whose reason quotes the first `STOP:` line the script printed.
+
+**Nothing in the train keeps a rollback in place.** The newest tag is still the rolled-off one and contains the head, so the surface reads `current` and a hand dispatch ships nothing — and `rollback_to` can never name the newest tag — until a new merge touches the surface's paths, when the next green commit ships it forward again. The only hold is the brake, put on after the rollback lands. `standards/release-train.md` says what a rollback does not undo.
 
 ## The trigger, and what the stub must declare
 
@@ -167,6 +182,10 @@ on:
         required: false
         default: ""
       not_before:
+        type: string
+        required: false
+        default: ""
+      rollback_to:
         type: string
         required: false
         default: ""
