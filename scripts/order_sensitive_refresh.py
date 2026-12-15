@@ -16,7 +16,7 @@ file under a path the repo declares order-sensitive, AND `main` has added a
 file under that same path since the branch's merge base. Then the branch is
 updated from `main` so CI runs again on a fresh merge ref, where the repo's
 own gate refuses the second head before it can land. Nothing else pays a CI
-run.
+run. Rule 7 below is the one exception, and only a caller engages it.
 
 A second rule (DRE-6871) refreshes for a different clash: `main` gained a test
 since the pull request's last test run began, and that test names a source
@@ -119,6 +119,34 @@ The rule, in order:
         reads the whole `tests/` folder, its allow-list naming 28 test
         files, while #1031 landed `tests/test_model_caution.py`, which the
         guard refused once the two met on `main`.
+  7. The current-main rule (DRE-10710), only with `--current-main on`
+     (`decide(…, current_main=True)`). A repo asks for it by writing
+     `"require_current_main": true` in its declaration, but only the flag
+     engages it: the merge-gate wiring reads that key with `current_main_on`
+     (the `current-main` subcommand) and then passes the flag, and `decide()`
+     never reads the key. A consumer repo rides the `stable` channel, which
+     can carry this rule before it carries the wiring that passes the flag,
+     so a gate that does not pass it decides by rules 1 to 6 exactly as
+     before, whatever the declaration says. Two pull requests that each
+     passed alone broke DeltaSolv's `main` twice in two days; with the rule
+     engaged a head must be current with `main` before it merges. It
+     supersedes rules 5 and 6, because it refreshes every behind head they
+     would, and it decides in place of rules 1 to 6, in order:
+     a. A declaration that is absent, does not parse, or whose
+        `order_sensitive_paths`, when present, is malformed → `wait`, naming
+        the file (fail closed: the caller said the repo is switched on).
+        `order_sensitive_paths` absent reads as `[]`.
+     b. A compare record whose `behind_by` is not a non-negative JSON
+        integer — `{}`, the gate's failed compare read, included → `wait`.
+        Rule 2's missing-as-0 reading is for rules 1 to 6 only: here it
+        would merge a head nobody knows is current.
+     c. `behind_by` 0 → `proceed`, current with main.
+     d. Behind, and the receipts cannot be read → `wait`.
+     e. Behind, and a receipt `Merge gate: testing against main <tip>` names
+        main's CURRENT tip → `wait`: never a second write for one tip.
+     f. Behind, and the compare payload names no `base_commit` sha → `wait`.
+     g. Otherwise → `refresh`, `rule=current-main`, whatever files either
+        side changed. The base-advance and since-run payloads are not read.
 
 Known limit, stated rather than hidden: GitHub's compare API lists at most 300
 files per side. A `main` that gained more than that since the merge base can
@@ -130,7 +158,9 @@ CLI:
     python3 order_sensitive_refresh.py decide --compare-file <compare json> \\
         --base-advance-file <compare json> --declaration-file <path> \\
         [--receipts-file <json list of comment bodies>] \\
-        [--since-run-file <compare json>]
+        [--since-run-file <compare json>] [--current-main on|off]
+
+    python3 order_sensitive_refresh.py current-main --declaration-file <path>
 
 stdout line 1 is `decision=refresh|proceed|wait`, line 2 `reason=<one line>`.
 On `refresh`, line 3 `prefix=<matched prefix>` (order-sensitive) or `prefix=`
@@ -142,6 +172,16 @@ order-sensitive one. An absent `--since-run-file` reads as `{}`. Exit 0 on
 every decision; exit 2 ONLY when `--compare-file` cannot be read as an object
 — the head is the subject, and a silent answer there would steer the gate on a
 guess.
+
+`--current-main` defaults to `off`, which prints exactly the lines above.
+With `on`, a refresh prints four lines: `prefix=` with an empty value and
+`rule=current-main`. The wiring posts `current_main_receipt_marker(<tip>)`
+when it refreshes for that rule.
+
+`current-main` prints one line and exits 0: `current_main=on` for
+`"require_current_main": true`, `current_main=off` when the file is absent or
+the key is absent or `false`, and `current_main=unreadable` when the file
+does not parse as a JSON object or the key holds anything but a JSON boolean.
 """
 
 from __future__ import annotations
@@ -162,9 +202,15 @@ DECLARATION_KEY = "order_sensitive_paths"
 # Rule 6's switch, a JSON boolean beside `order_sensitive_paths` (DRE-6871).
 RECHECK_KEY = "recheck_new_tests"
 
+# The current-main rule's declaration (DRE-10710), a JSON boolean. Read only by
+# `current_main_on` and the `current-main` subcommand, never by `decide()`:
+# the caller reads it and engages the rule with `current_main=True`.
+CURRENT_MAIN_KEY = "require_current_main"
+
 # Which rule a `refresh` came from; the wiring picks its receipt by it.
 RULE_ORDER_SENSITIVE = "order-sensitive"
 RULE_NEW_TESTS = "new-tests"
+RULE_CURRENT_MAIN = "current-main"
 
 # The statuses GitHub's compare API gives a file that is new at its path. A
 # renumbered migration is a rename, and it lands a new head just as surely.
@@ -190,6 +236,17 @@ _NEW_TESTS_RECEIPT_PREFIX = "Merge gate: refreshed for new tests onto"
 def new_tests_receipt_marker(tip_sha: str) -> str:
     """The receipt the wiring writes when rule 6 asked for a refresh."""
     return f"{_NEW_TESTS_RECEIPT_PREFIX} {tip_sha}"
+
+
+# Rule 7's receipt (DRE-10710): the wiring refreshed a behind head so CI tests
+# it against this `main` tip. Read with the full tip, one write per tip.
+_CURRENT_MAIN_RECEIPT_PREFIX = "Merge gate: testing against main"
+
+
+def current_main_receipt_marker(tip_sha: str) -> str:
+    """The receipt the wiring posts when the current-main rule refreshed. The
+    full sha, never an abbreviation: an idempotency key read with `in`."""
+    return f"{_CURRENT_MAIN_RECEIPT_PREFIX} {tip_sha}"
 
 
 # Rule 6's test files: a directory segment, or a basename shape.
@@ -249,6 +306,20 @@ def _read_switch(declaration):
         return False
     switch = declaration.get(RECHECK_KEY, False)
     return switch if isinstance(switch, bool) else None
+
+
+def current_main_on(declaration):
+    """Whether the declaration switches the current-main rule on: True, False
+    (the key absent or `false`, or no declaration file), or None when the
+    key holds anything but a JSON boolean — or the declaration is not a
+    JSON object at all. The wiring and the sweep read the key here; `decide()`
+    never does."""
+    if declaration is NO_DECLARATION:
+        return False
+    if not isinstance(declaration, dict):
+        return None
+    value = declaration.get(CURRENT_MAIN_KEY, False)
+    return value if isinstance(value, bool) else None
 
 
 def _read_declaration(declaration, switch=False):
@@ -459,9 +530,61 @@ def _new_tests_rule(*, compare, since_run, bodies, behind_by,
     return Decision(PROCEED, _one_line(reason))
 
 
+def _current_main_rule(*, compare, declaration, receipts,
+                       declaration_path) -> Decision:
+    """Rule 7 (DRE-10710), in place of rules 1 to 6: a head behind `main` is
+    refreshed whatever either side changed, and a current head proceeds."""
+    named = _one_line(declaration_path)
+    # 7a — the caller said the repo is switched on, so a declaration that is
+    # missing or broken fails closed.
+    if declaration is NO_DECLARATION:
+        return Decision(WAIT, f"no {named} — the current-main rule was "
+                              f"engaged, so the declaration must exist; "
+                              f"failing closed")
+    if _read_declaration(declaration, switch=True) is None:
+        return Decision(WAIT, f"{named} does not parse, or its "
+                              f"`{DECLARATION_KEY}` is not a list of "
+                              f"`/`-terminated prefixes — failing closed")
+
+    # 7b — never read a missing `behind_by` as current.
+    behind = compare.get("behind_by") if isinstance(compare, dict) else None
+    if isinstance(behind, bool) or not isinstance(behind, int) or behind < 0:
+        return Decision(WAIT, "the compare record carries no `behind_by` — "
+                              "cannot tell whether this head is current with "
+                              "main")
+
+    # 7c — current.
+    if behind == 0:
+        return Decision(PROCEED, "current with main")
+
+    # 7d, 7e — never a second write for one tip.
+    bodies = _read_receipts(receipts)
+    if bodies is None:
+        return Decision(WAIT, "the receipts could not be read — cannot tell "
+                              "whether this head is already being tested "
+                              "against main")
+    tip = _sha(compare, "base_commit")
+    if tip and any(current_main_receipt_marker(tip) in body
+                   for body in bodies):
+        return Decision(WAIT, f"behind main by {behind}, and already testing "
+                              f"against main {tip[:8]} — waiting for that "
+                              f"CI, never a second refresh")
+
+    # 7f — a refresh must name the tip it tests against.
+    if not tip:
+        return Decision(WAIT, f"behind main by {behind}, and the compare "
+                              f"payload names no `base_commit` sha — cannot "
+                              f"name the tip a refresh would test against")
+
+    # 7g — refresh.
+    return Decision(REFRESH, f"behind main by {behind} — refresh so CI tests "
+                             f"this head against main {tip[:8]} before it "
+                             f"merges", rule=RULE_CURRENT_MAIN)
+
+
 def decide(*, compare, base_advance, declaration, receipts=None,
-           since_run={}, declaration_path: str = DECLARATION_PATH
-           ) -> Decision:
+           since_run={}, declaration_path: str = DECLARATION_PATH,
+           current_main: bool = False) -> Decision:
     """Refresh, proceed or wait — over payloads the caller has already read.
 
     `declaration` is the parsed declaration, `NO_DECLARATION` when the file
@@ -469,7 +592,17 @@ def decide(*, compare, base_advance, declaration, receipts=None,
     `receipts` and `since_run` may be `UNREADABLE` too; `since_run` is read
     only by rule 6, and never mutated, so its `{}` default is safe. Nothing
     here reads a file or the network.
+
+    `current_main=True` engages rule 7 in place of rules 1 to 6. Only the
+    caller engages it, after reading the declaration's `require_current_main`
+    with `current_main_on`; this function never reads that key, so a caller
+    that does not pass it decides exactly as before rule 7 existed.
     """
+    if current_main:
+        return _current_main_rule(compare=compare, declaration=declaration,
+                                  receipts=receipts,
+                                  declaration_path=declaration_path)
+
     # Rule 1 — the repo's own opt-in.
     if declaration is NO_DECLARATION:
         return Decision(PROCEED, f"no {_one_line(declaration_path)} — this "
@@ -593,7 +726,23 @@ def main(argv=None) -> int:
                    help="JSON from `gh api repos/{repo}/compare/{main's tip "
                         "when the anchor run was created}...{base}`, or "
                         "`{\"no_test_run\": true}`; absent reads as `{}`")
+    d.add_argument("--current-main", choices=("on", "off"), default="off",
+                   help="`on` engages the current-main rule (DRE-10710) in "
+                        "place of rules 1 to 6; pass it only after "
+                        "`current-main` printed `current_main=on`")
+    c = sub.add_parser("current-main",
+                       help=f"print whether the declaration's "
+                            f"`{CURRENT_MAIN_KEY}` switches the current-main "
+                            f"rule on")
+    c.add_argument("--declaration-file", required=True,
+                   help=f"the product checkout's {DECLARATION_PATH}")
     args = parser.parse_args(argv)
+
+    if args.cmd == "current-main":
+        state = current_main_on(_declaration(args.declaration_file))
+        print("current_main="
+              + {True: "on", False: "off", None: "unreadable"}[state])
+        return 0
 
     try:
         compare = _load(args.compare_file)
@@ -609,6 +758,7 @@ def main(argv=None) -> int:
         return 2
 
     declaration = _declaration(args.declaration_file)
+    current_main = args.current_main == "on"
     decision = decide(
         compare=compare,
         base_advance=_or_unreadable(args.base_advance_file),
@@ -618,14 +768,15 @@ def main(argv=None) -> int:
         since_run=(_or_unreadable(args.since_run_file)
                    if args.since_run_file else {}),
         declaration_path=args.declaration_file,
+        current_main=current_main,
     )
     print(f"decision={decision.decision}")
     print(f"reason={decision.reason}")
     if decision.decision == REFRESH:
         print(f"prefix={decision.prefix}")
-        # With the switch off the output stays the three lines it always
+        # With both switches off the output stays the three lines it always
         # was: a refresh with no `rule=` line can only be order-sensitive.
-        if _read_switch(declaration):
+        if current_main or _read_switch(declaration):
             print(f"rule={decision.rule}")
     return 0
 
