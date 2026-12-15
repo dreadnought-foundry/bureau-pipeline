@@ -838,8 +838,21 @@ class TheLongerCheckFailsClosedTest(unittest.TestCase):
         decision = long_gate(record)
         self.assertEqual(decision.action, "hold")
         self.assertTrue(decision.reason.startswith("UNKNOWN"), decision.reason)
-        self.assertIn("HTTP 502", decision.reason)
-        self.assertIn("4 reads", decision.reason)
+        # The read count and the failing read go in the note, never the
+        # reason: the reason is the hold note's marker, one per head.
+        notes = [n for n in decision.notes if "4 reads" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+        self.assertIn("HTTP 502", notes[0])
+
+    def test_a_failed_read_holds_with_the_same_reason_on_every_wake(self):
+        """Two wakes on one head, a different count of other open pull
+        requests and a different failing read: one reason, so one hold
+        note (DRE-2810's one note per head and reason)."""
+        first = long_record(failed="#255: HTTP 502")
+        first["ancestry"]["reads"] = 4
+        second = long_record(failed="#301: HTTP 403 rate limit")
+        second["ancestry"]["reads"] = 2
+        self.assertEqual(long_gate(first).reason, long_gate(second).reason)
 
     def test_an_open_pull_request_the_longer_check_never_asked_about_holds(self):
         checked = {"290": False, "301": False, "272": False, "257": False,
@@ -847,7 +860,9 @@ class TheLongerCheckFailsClosedTest(unittest.TestCase):
         decision = long_gate(long_record(checked=checked))
         self.assertEqual(decision.action, "hold")
         self.assertIn("UNKNOWN", decision.reason)
-        self.assertIn("#186", decision.reason)
+        self.assertNotIn("reads", decision.reason)
+        notes = [n for n in decision.notes if "#186" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
 
     def test_an_ancestry_read_for_another_head_holds(self):
         decision = long_gate(long_record(head=sha("01d304")))
@@ -873,10 +888,20 @@ class TheNoteCountsTheReadsTest(unittest.TestCase):
         notes = [n for n in decision.notes if "6 reads" in n]
         self.assertEqual(len(notes), 1, decision.notes)
 
-    def test_a_hold_names_the_reads_in_its_reason(self):
+    def test_a_hold_says_the_reads_once_in_a_note(self):
+        """The cost is said once, in the note, on a hold as on a merge."""
         decision = long_gate(long_record(
             carried=(272,), comments={272: [rejected(HEAD_272)]}))
-        self.assertIn("6 reads", decision.reason)
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertNotIn("reads", decision.reason)
+        notes = [n for n in decision.notes if "6 reads" in n]
+        self.assertEqual(len(notes), 1, decision.notes)
+
+    def test_an_ancestry_read_for_another_head_notes_nothing(self):
+        """Answers for another head say nothing about this one."""
+        decision = long_gate(long_record(head=sha("01d304")))
+        self.assertFalse([n for n in decision.notes if "reads" in n],
+                         decision.notes)
 
     def test_a_short_branch_notes_nothing_about_reads(self):
         decision = gate(ALL_APPROVED)
@@ -989,6 +1014,50 @@ class TheGathererAsksAncestryOnALongBranchTest(unittest.TestCase):
                 self.assertTrue(record["ancestry"]["failed"])
                 self.assertEqual(long_gate(record).action, "hold")
 
+    def test_a_failed_read_with_no_detail_is_recorded_and_holds(self):
+        """`_gh` answers `(None, "")` when `gh` exits non-zero having
+        written nothing (killed by a signal, out of memory): still a failed
+        read written into the record, never a crash of the gate's step."""
+        for empty in ("", None):
+            with self.subTest(detail=empty):
+                with mock.patch.object(stacked_prs, "_gh",
+                                       lambda args, e=empty: (None, e)):
+                    ancestry = stacked_prs.check_ancestry(
+                        REPO, 304, [(304, HEAD_304), (272, HEAD_272)],
+                        HEAD_304)
+                self.assertIn("#272", ancestry["failed"])
+        fake, _ = gh_ancestry()
+
+        def silent(args):
+            if any("/compare/" in a for a in args):
+                return None, ""
+            return fake(args)
+        record = self.gather(silent)
+        self.assertIn("#", record["ancestry"]["failed"])
+        decision = long_gate(record)
+        self.assertEqual(decision.action, "hold")
+        self.assertTrue(decision.reason.startswith("UNKNOWN"))
+
+    def test_the_cli_survives_a_failed_read_with_no_detail(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "stack.json"
+            (Path(td) / "compare.json").write_text(json.dumps(LONG_COMPARE))
+            fake, _ = gh_ancestry()
+
+            def silent(args):
+                if any("/compare/" in a for a in args):
+                    return None, ""
+                return fake(args)
+            with mock.patch.object(stacked_prs, "_gh", silent), \
+                    redirect_stdout(io.StringIO()):
+                rc = stacked_prs.main([
+                    "gather", "--repo", REPO, "--pr", "304",
+                    "--head-sha", HEAD_304,
+                    "--compare-file", str(Path(td) / "compare.json"),
+                    "--out", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(out.read_text())["ancestry"]["failed"])
+
     def test_a_complete_compare_record_asks_no_ancestry(self):
         fake, calls = gh_answers(OPEN_ALL[2:] + [
             {"number": 2600, "head_sha": sha("dead")}])
@@ -1026,6 +1095,24 @@ class TheGathererAsksAncestryOnALongBranchTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out.read_text())["ancestry"]["reads"], 6)
             self.assertIn("6 reads", buf.getvalue())
+
+
+class OneOwnNumberRuleTest(unittest.TestCase):
+    """The gatherer and the gate read the pull request's own number by one
+    shared rule, `stacked_prs.own_number`."""
+
+    def test_the_rule(self):
+        self.assertEqual(stacked_prs.own_number("304"), 304)
+        self.assertIsNone(stacked_prs.own_number("not-a-number"))
+        self.assertIsNone(stacked_prs.own_number(None))
+
+    def test_stacked_on_reads_it(self):
+        with mock.patch.object(stacked_prs, "own_number",
+                               return_value=1) as own:
+            carried = stacked_prs.stacked_on(
+                [(1, HEAD_272), (2, HEAD_257)], 304, {HEAD_272, HEAD_257})
+        own.assert_called_with(304)
+        self.assertEqual(carried, [(2, HEAD_257)])
 
 
 class TheLongerCheckIsWiredTest(unittest.TestCase):
