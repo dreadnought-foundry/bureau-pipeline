@@ -394,7 +394,7 @@ class ParkedBlockerStatesTheFormatTest(unittest.TestCase):
     for a human decision carries the copy-pasteable format."""
 
     def report_step(self) -> str:
-        m = re.search(r"name:\s*Report\b(.*?)(?:\n      - name:|\Z)", wf_src(), re.S)
+        m = re.search(r"name:\s*Report\n(.*?)(?:\n      - name:|\Z)", wf_src(), re.S)
         self.assertIsNotNone(m, "'Report' step not found in agent-fix.yml")
         return m.group(1)
 
