@@ -715,3 +715,184 @@ def test_a_nested_change_set_pointing_at_another_parent_is_not_read():
 def test_the_doc_and_docstring_say_an_empty_list_stops_on_its_own():
     for text in (DOC.read_text(), infra_stop_rule.__doc__):
         assert "between them" not in text
+
+
+# --- task-definition replacements are routine (DRE-10948) --------------------
+# The CEO's decision of 2026-12-15: a new ECS task-definition revision is a
+# replacement CloudFormation reports on every release, holds no data, and is
+# rolled back by deploying the previous revision, so it deploys on its own.
+# A removed task definition, and any replaced type in `holds_data`, still stop.
+
+TASKDEF = "AWS::ECS::TaskDefinition"
+WAF_ASSOC = "AWS::WAFv2::WebACLAssociation"
+DELTASOLV = "deltasolv-app"
+
+
+def _rc(logical: str, rtype: str, action: str = "Modify",
+        replacement: str | None = "True") -> dict:
+    rc = {"Action": action, "LogicalResourceId": logical, "ResourceType": rtype,
+          "PhysicalResourceId": f"arn:aws:physical/{logical}"}
+    if action == "Modify":
+        rc["Replacement"] = replacement
+    return {"Type": "Resource", "ResourceChange": rc}
+
+
+def _change_set(*items: dict, stack: str = DELTASOLV, name: str = "deploy-a1b2c3d") -> dict:
+    return {
+        "StackName": stack, "ChangeSetName": name,
+        "ChangeSetId": f"arn:aws:cloudformation:us-west-2:111111111111:changeSet/{name}/1",
+        "Status": "CREATE_COMPLETE", "ExecutionStatus": "AVAILABLE",
+        "Changes": list(items),
+    }
+
+
+def _dre_10944() -> dict:
+    """DRE-10944's change set, rebuilt from the four replaced resources that
+    card names: two task definitions and two WAF web ACL associations. No copy
+    of the original is in the repository; the in-place changes beside them are
+    what a release carries."""
+    return _change_set(
+        _rc("ApiTaskDefinition", TASKDEF),
+        _rc("WorkerTaskDefinition", TASKDEF),
+        _rc("ApiWebAclAssociation", WAF_ASSOC),
+        _rc("ConsoleWebAclAssociation", WAF_ASSOC),
+        _rc("ApiService", "AWS::ECS::Service", replacement="False"),
+        _rc("WorkerService", "AWS::ECS::Service", replacement="False"),
+    )
+
+
+def test_rule_file_lists_task_definitions_as_routine_and_nothing_else():
+    rule = json.loads(RULE.read_text())
+    assert rule["routine_replacements"] == [TASKDEF]
+    readme = rule["_readme"]
+    assert "routine_replacements" in readme
+    assert "2026-12-15" in readme
+    assert "the CEO" in readme
+
+
+def test_the_rule_file_names_no_person():
+    """bureau-pipeline is public: the file says "the CEO", never a name."""
+    text = RULE.read_text().lower()
+    for name in ("sid", "conklin"):
+        assert not re.search(rf"\b{name}\b", text), name
+
+
+def test_module_reads_routine_replacements_from_the_file():
+    assert "routine_replacements" in infra_stop_rule.RULE_KEYS
+    assert infra_stop_rule.load_rule().routine_replacements == (TASKDEF,)
+    assert TASKDEF not in SCRIPT.read_text(), "a routine type written in code"
+
+
+@pytest.mark.parametrize("replacement", ["True", "Conditional"])
+def test_a_change_set_whose_only_stops_were_task_definitions_proceeds(replacement):
+    cs = _change_set(_rc("ApiTaskDefinition", TASKDEF, replacement=replacement),
+                     _rc("WorkerTaskDefinition", TASKDEF, replacement=replacement),
+                     _rc("ApiService", "AWS::ECS::Service", replacement="False"))
+    verdict = infra_stop_rule.classify([cs])
+    assert verdict.proceed is True
+    assert verdict.stops == []
+    assert len(verdict.changes) == 3
+
+
+def test_cli_a_change_set_of_replaced_task_definitions_proceeds(tmp_path):
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps(_change_set(_rc("ApiTaskDefinition", TASKDEF),
+                                           _rc("WorkerTaskDefinition", TASKDEF))))
+    proc = run_cli(path)
+    assert proc.returncode == 0, proc.stderr
+    assert _one_line(proc) == "infra-change: proceed — 2 changes (0 added, 2 modified)"
+
+
+def test_the_routine_list_follows_the_rule_handed_in():
+    """With no routine list, a replaced task definition stops as it did."""
+    rule = infra_stop_rule.load_rule()
+    without = infra_stop_rule.Rule(stop_actions=rule.stop_actions,
+                                   stop_replacements=rule.stop_replacements,
+                                   holds_data=rule.holds_data,
+                                   routine_replacements=())
+    verdict = infra_stop_rule.classify([_change_set(_rc("ApiTaskDefinition", TASKDEF))],
+                                       rule=without)
+    assert stop_keys(verdict) == {(DELTASOLV, "ApiTaskDefinition", TASKDEF, "replaced")}
+
+
+def test_dre_10944_replayed_stops_naming_only_its_two_waf_associations():
+    verdict = infra_stop_rule.classify([_dre_10944()])
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {
+        (DELTASOLV, "ApiWebAclAssociation", WAF_ASSOC, "replaced"),
+        (DELTASOLV, "ConsoleWebAclAssociation", WAF_ASSOC, "replaced"),
+    }
+    assert len(verdict.changes) == 6
+    assert infra_stop_rule.recommend(verdict.stops) == "deploy"
+
+
+def test_cli_dre_10944_replayed_names_only_the_waf_associations(tmp_path):
+    path = tmp_path / "dre-10944.json"
+    path.write_text(json.dumps(_dre_10944()))
+    proc = run_cli(path)
+    assert proc.returncode == 3, proc.stderr
+    assert _one_line(proc) == (
+        "infra-change: stop — 2 would delete: "
+        f"{DELTASOLV}/ApiWebAclAssociation ({WAF_ASSOC}, replaced), "
+        f"{DELTASOLV}/ConsoleWebAclAssociation ({WAF_ASSOC}, replaced)")
+
+
+def test_a_removed_task_definition_still_stops():
+    cs = _change_set(_rc("ApiTaskDefinition", TASKDEF),
+                     _rc("LegacyTaskDefinition", TASKDEF, action="Remove"))
+    verdict = infra_stop_rule.classify([cs])
+    assert TASKDEF in infra_stop_rule.load_rule().routine_replacements
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {(DELTASOLV, "LegacyTaskDefinition", TASKDEF, "removed")}
+
+
+def test_a_replaced_data_type_still_stops_with_hold_under_the_routine_list():
+    rule = infra_stop_rule.load_rule()
+    assert rule.routine_replacements, "the routine list is in force"
+    assert rule.holds_data
+    for rtype in rule.holds_data:
+        cs = _change_set(_rc("ApiTaskDefinition", TASKDEF), _rc("Store", rtype))
+        verdict = infra_stop_rule.classify([cs], rule=rule)
+        assert stop_keys(verdict) == {(DELTASOLV, "Store", rtype, "replaced")}, rtype
+        assert infra_stop_rule.recommend(verdict.stops, rule=rule) == "hold", rtype
+
+
+def _rule_file(tmp_path, **changes) -> Path:
+    data = json.loads(RULE.read_text())
+    data.update(changes)
+    path = tmp_path / "infra-stop-rule.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_a_type_both_routine_and_holding_data_fails_to_load_by_name(tmp_path):
+    path = _rule_file(tmp_path, routine_replacements=[TASKDEF, "AWS::S3::Bucket"])
+    with pytest.raises(infra_stop_rule.RuleError) as raised:
+        infra_stop_rule.load_rule(path)
+    assert "AWS::S3::Bucket" in str(raised.value)
+    assert TASKDEF not in str(raised.value)
+
+
+def test_a_rule_built_with_a_type_both_routine_and_holding_data_is_refused():
+    with pytest.raises(infra_stop_rule.RuleError, match="AWS::S3::Bucket"):
+        infra_stop_rule.Rule(stop_actions=("Remove",), stop_replacements=("True",),
+                             holds_data=("AWS::S3::Bucket",),
+                             routine_replacements=("AWS::S3::Bucket",))
+
+
+def test_a_rule_file_with_no_routine_list_fails_to_load(tmp_path):
+    data = json.loads(RULE.read_text())
+    data.pop("routine_replacements", None)
+    path = tmp_path / "infra-stop-rule.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(infra_stop_rule.RuleError, match="routine_replacements"):
+        infra_stop_rule.load_rule(path)
+
+
+def test_doc_says_task_definition_replacements_are_routine():
+    text = DOC.read_text()
+    lowered = text.lower()
+    assert "routine_replacements" in text
+    assert "2026-12-15" in text
+    assert "task definition" in lowered
+    assert "removing a task definition still stops" in lowered

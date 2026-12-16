@@ -104,6 +104,9 @@ def change_set(*changes, stack="ConsoleStack", cs_id="arn:cs/root"):
 ADD = {"Action": "Add", "LogicalResourceId": "NewQueue", "ResourceType": "AWS::SQS::Queue"}
 REMOVE = {"Action": "Remove", "LogicalResourceId": "LegacyQueue",
           "ResourceType": "AWS::SQS::Queue"}
+TASKDEF_REPLACED = {"Action": "Modify", "Replacement": "True",
+                    "LogicalResourceId": "ConsoleTaskDefinition",
+                    "ResourceType": "AWS::ECS::TaskDefinition"}
 
 
 class Caller:
@@ -476,6 +479,17 @@ class TestProceed:
         assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
         assert desk.on(card)[-1] == "Released as console-v1.1.0"
         assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
+
+
+    def test_a_release_whose_only_replacements_are_task_definitions_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        """DRE-10948: a new task-definition revision deploys on its own."""
+        caller.plans(change_set(TASKDEF_REPLACED, ADD))
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
+        assert questions.asked == []
+        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
 
 
 # --------------------------------------------------------------------------- #
