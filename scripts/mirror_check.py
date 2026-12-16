@@ -149,10 +149,47 @@ NO_COVERAGE = "--no-cov"
 #: What a failing test that names no candidate file reads in place of a file.
 NOT_READ = "not read from the test"
 
-#: The step's own `timeout-minutes` is 15; the check stops itself a minute
-#: earlier so it can still write a `blocked` result rather than be killed with
-#: nothing written (which `promote_channel.py` reads as blocked anyway).
-BUDGET_SECONDS = 14 * 60
+#: The slowest runner the check has been measured on (DRE-11042), and what it
+#: needs. Three runs on 2026-12-15 PT read the same 73 files in six suites —
+#: candidate `e9d29af6`, agent-bureau `931f2a4`, one `ubuntu-latest` image —
+#: and every suite slowed by about the same share from run to run, so the
+#: runner is the variable, not a test. Each suite's seconds as pytest printed
+#: them, rounded up, on run 49698990492, the slowest of the three. Its scripts
+#: suite ran past the 432 seconds it had left, so its time is estimated: the
+#: other suites took up to 1.62 times their 49711461843 time, which puts
+#: scripts (266 there) at 431 — under what it was seen to need — so the
+#: estimate is 480, 432 and a tenth more.
+SLOW_RUNNER_RUN = 49698990492
+SLOW_RUNNER_SECONDS = {"cloud": 2, "console": 255, "demo": 1, "infra": 130,
+                       "scaffold": 11, "scripts": 480}
+#: The one re-read the allowance carries: the console suite, whole, against
+#: `stable`. Run 49711461843's took about as long as its first run (182s for
+#: 180s), so it is the console's own 255.
+SLOW_RUNNER_RE_READ = {"console": 255}
+#: Starting each pytest process, over and above the seconds pytest prints:
+#: 49698990492's first five suites printed 398 and took 408 of wall clock.
+SLOW_RUNNER_PROCESS_SECONDS = 2
+SLOW_RUNNER_NEED_SECONDS = (
+    sum(SLOW_RUNNER_SECONDS.values()) + sum(SLOW_RUNNER_RE_READ.values())
+    + (len(SLOW_RUNNER_SECONDS) + len(SLOW_RUNNER_RE_READ))
+    * SLOW_RUNNER_PROCESS_SECONDS)
+
+#: The check's one shared allowance, 25 minutes: the 1148 s the slow runner
+#: above needs for a first pass and one console re-read, plus 352 s of margin
+#: — about 30% more, for a runner slower again and for the suites' growth.
+#: Measured from runs 49694534890 (blocked: its console re-read had 147s
+#: left), 49698990492 (blocked: scripts had 432s left) and 49711461843
+#: (finished in 12m10s), when it was 14 minutes. The step's own
+#: `timeout-minutes` is 26; the check stops itself a minute earlier so it can
+#: still write a `blocked` result rather than be killed with nothing written
+#: (which `promote_channel.py` reads as blocked anyway).
+BUDGET_SECONDS = 25 * 60
+BUDGET_MARGIN_SECONDS = BUDGET_SECONDS - SLOW_RUNNER_NEED_SECONDS
+
+#: A check that answers having spent this share of its allowance or more
+#: warns in the run, so the next slower runner is seen before it blocks.
+#: A blocked check already fails the run and does not warn as well.
+BUDGET_WARN_SHARE = 0.8
 
 #: The card a refusal files. A fleet agent builds it, so neither `automation`
 #: nor the CEO's `hand-built` mark.
@@ -858,6 +895,13 @@ def _cmd_run(args) -> int:
         print(f"mirror check: fails on the candidate: {describe([entry])}")
     for entry in result["already_red"]:
         print(f"mirror check: already red on stable: {describe([entry])}")
+    spent = int(result.get("seconds") or 0)
+    if (result["status"] != MIRROR_BLOCKED
+            and spent >= BUDGET_WARN_SHARE * args.budget_seconds):
+        print(f"::warning title=Mirror check near its time limit::the check "
+              f"took {spent}s of its {int(args.budget_seconds)}s "
+              f"({spent / args.budget_seconds:.0%}); a slower runner blocks "
+              f"the promotion (DRE-11042)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as fh:

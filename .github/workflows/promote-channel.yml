@@ -284,10 +284,11 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.event != 'pull_request'
     runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
-    # 10 until DRE-6496. The mirror check's own step is capped at 15, and the
-    # clone and the install before it take minutes of their own; the rest of
-    # the job is the ten it always had.
-    timeout-minutes: 35
+    # 10 until DRE-6496. The mirror check's own step is capped at 26 (15
+    # until DRE-11042), and the clone and the install before it take minutes
+    # of their own; the rest of the job is the ten it always had. 46 = 26 +
+    # those twenty, so the step's limit sits inside the job's.
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -693,12 +694,15 @@ jobs:
       # line, the harness's duration shape, so the budget is measured on live
       # runs rather than assumed, and under it one line per suite with both
       # runs' totals side by side (DRE-6670). The App token is deliberately
-      # not in this step's environment.
+      # not in this step's environment. DRE-11042: 26 minutes, for the check's
+      # 25 — a first pass and one console re-read on the slowest runner
+      # measured (run 49698990492), with margin; `BUDGET_SECONDS` in
+      # scripts/mirror_check.py carries the figures.
       - name: Run agent-bureau's mirror tests against the candidate
         id: mirror
         if: steps.proof.outputs.promote == 'true'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 26
         env:
           CANDIDATE: ${{ steps.resolve.outputs.candidate }}
           CHANNEL_HEAD: ${{ steps.ancestry.outputs.head }}

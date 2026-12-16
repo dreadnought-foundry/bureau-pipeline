@@ -459,7 +459,9 @@ promotion never clones agent-bureau. `scripts/mirror_check.py` does the work:
   one process with the console's tests that stub ended run 38072065598's
   candidate run with 1238 `'jwt' is not a package` setup errors. agent-bureau's
   own CI runs the two as separate jobs and never meets it. Each suite runs its
-  files in sorted order, inside the check's one 14-minute budget.
+  files in sorted order, inside the check's one 25-minute budget
+  (14 minutes until DRE-11042, which held `stable` when a slow runner ran out
+  of it; `BUDGET_SECONDS` names the runs it was measured from).
 - **A failure is judged against an identical run on `stable`** before it
   counts. Every suite with a red test on the candidate — a failure, or a setup,
   teardown or collection error — runs again, whole: the same files, in the same
