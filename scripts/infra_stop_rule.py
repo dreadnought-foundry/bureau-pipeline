@@ -188,6 +188,10 @@ class Verdict:
     proceed: bool
     changes: list[Change]
     stops: list[Stop]
+    #: Replacements that went ahead because their type is in
+    #: `routine_replacements` (DRE-10948) — named so a proceed never reads as
+    #: "nothing was replaced" when something was.
+    routine: list[Change] = field(default_factory=list)
 
 
 ChangeSetInput = Union[dict, Unreadable]
@@ -280,6 +284,7 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
         return Verdict(False, [], [_closed("", NO_CHANGE_SETS)])
     stops: list[Stop] = []
     changes: list[Change] = []
+    routine: list[Change] = []
     readable: list[dict] = []
     for index, cs in enumerate(change_sets):
         if isinstance(cs, Unreadable):
@@ -317,12 +322,16 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
                 stops.append(_closed(stack, "unreadable change: no ResourceChange",
                                      logical_id=f"Changes[{position}]"))
                 continue
-            changes.append(Change(stack, _text(rc, "LogicalResourceId") or "",
-                                  _text(rc, "ResourceType") or "",
-                                  _text(rc, "Action") or "",
-                                  _text(rc, "Replacement") or ""))
+            change = Change(stack, _text(rc, "LogicalResourceId") or "",
+                            _text(rc, "ResourceType") or "",
+                            _text(rc, "Action") or "",
+                            _text(rc, "Replacement") or "")
+            changes.append(change)
             stops.extend(_judge(stack, rc, rule, nested_ids))
-    return Verdict(not stops, changes, stops)
+            if (change.action == MODIFY and change.replacement in rule.stop_replacements
+                    and change.type in rule.routine_replacements):
+                routine.append(change)
+    return Verdict(not stops, changes, stops, routine)
 
 
 def _ready(cs: dict) -> bool:
@@ -379,6 +388,20 @@ def _name(stop: Stop) -> str:
         target = f"{target}/{stop.logical_id}"
     detail = ", ".join(x for x in (stop.type, stop.why) if x)
     return f"{target} ({detail})"
+
+
+def proceed_clause(verdict: Verdict) -> str:
+    """What a proceed may truthfully say it deletes and replaces.
+
+    A proceed deletes nothing, and the only replacements it can hold are the
+    routine ones `classify` recorded — so those are named, never denied.
+    """
+    if not verdict.routine:
+        return "none deletes or replaces anything"
+    count = len(verdict.routine)
+    named = ", ".join(f"{c.stack}/{c.logical_id} ({c.type})" for c in verdict.routine)
+    return (f"none deletes anything, {count} routine replacement"
+            f"{'' if count == 1 else 's'} allowed: {named}")
 
 
 def render(verdict: Verdict) -> str:
