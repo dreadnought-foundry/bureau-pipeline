@@ -22,11 +22,12 @@ the alarm for a fleet-wide outage must not itself become a fleet-wide expense.
 
 The seams it holds:
 
-  * `_open_pr_listing()` — ONE open-pull-request read for the crashed-review
-    region, memoised per sweep and shared by `recover_crashed_reviews` (which
-    re-dispatches per head) and this backstop (which counts across the fleet).
-    A listing failure records the same `_write_failures` line it always did
-    and both functions return without acting.
+  * `_open_pr_listing()` — the newest thirty open pull requests, memoised per
+    sweep, which this backstop counts across the fleet. Since DRE-10708
+    `recover_crashed_reviews` (which re-dispatches per head) reads every open
+    pull request through `_every_open_pr` instead, so a full sweep lists
+    twice. A listing failure records the same `_write_failures` line it
+    always did and both functions return without acting.
   * The fleet witness comes off `active_cards()` — already read once per sweep
     and served from the pass cache — so the backstop adds ZERO Linear requests
     to any sweep.

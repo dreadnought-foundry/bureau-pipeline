@@ -254,6 +254,19 @@ def test_two_resends_spend_the_budget():
     assert _decide(_throttled(), now_minutes=600, sent=2).action == rr.SPENT
 
 
+def test_the_sweep_line_says_spent_or_waiting():
+    """The sweep's one line for a head it leaves alone: a spent budget says
+    nothing more is sent; a cause not yet cleared names it and waits."""
+    spent = _decide(_throttled(), now_minutes=600, sent=2)
+    assert rr.log_line(7, SHA, spent, 2) == (
+        f"{rr.TAG}: PR #7 head {SHA[:8]} — 2 of 2 re-sends spent; "
+        "nothing more is sent")
+    wait = _decide(_revoked(), now_minutes=600, sent=1)
+    assert rr.log_line(7, SHA, wait, 1) == (
+        f"{rr.TAG}: PR #7 head {SHA[:8]} — could not run (revoked) and the "
+        "cause has not cleared; waiting (1 of 2 re-sends spent)")
+
+
 def test_no_bound_notice_or_no_cause_keeps_todays_path():
     assert rr.decide(None, verdict_at=_at(5), now=_now(600), sent=0).action == rr.NO_CAUSE
     assert _decide(_branch_10(), verdict_minutes=5, now_minutes=600).action == rr.NO_CAUSE
