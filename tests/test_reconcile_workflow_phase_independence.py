@@ -58,6 +58,9 @@ PHASES = (
 #: five phases after it. No other step writes it.
 LINES_FILE_STEPS = (
     SWEEP_STEP,
+    # DRE-10732: its card comment read and the filer it spawns go through
+    # the door, so their fallback and budget lines reach the alert too.
+    "Re-run a merged pull request's dead review",
     "Dispatch proof runs",
     "Close proof records that cannot merge",
     "Proof overdue",
