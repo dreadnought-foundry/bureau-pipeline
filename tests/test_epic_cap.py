@@ -835,9 +835,12 @@ def _fourteen_in_motion():
     return [_epic(f"DRE-{2000 + n}") for n in range(14)]
 
 
-def test_decide_prints_start_and_exits_0(board, capsys):
+def test_decide_prints_start_and_exits_0(board, capsys, monkeypatch):
     asked = _asked("DRE-900")
     fake = board(in_progress=_fourteen_in_motion(), epics=[asked])
+    threads = []
+    monkeypatch.setattr(linear_ops, "comment_records",
+                        lambda ident, **kw: threads.append((ident, kw)) or [])
     assert epic_cap.main(["decide", "--epic", "DRE-900"]) == 0
     out, err = capsys.readouterr()
     assert out == "start\n"
@@ -846,6 +849,8 @@ def test_decide_prints_start_and_exits_0(board, capsys):
     # read of `door_reads`' Linear copy since DRE-9557.
     epic_reads = [v for q, v in fake.queries if fake.kind(q) == "epic"]
     assert epic_reads == [{"id": "DRE-900"}] * 3
+    # ...and its whole thread, for the sweep's start receipt (DRE-10931).
+    assert threads == [("DRE-900", {"whole_thread": True})]
 
 
 def test_decide_prints_queue_and_writes_the_receipt(board, capsys, tmp_path):
