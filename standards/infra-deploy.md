@@ -217,7 +217,9 @@ A repository on the canary channel writes the ref its other stubs ride in both
   deploy and a release never run on one surface at once.
 - A change that deletes or replaces a resource applies nothing and asks the
   CEO on a Green Light card of its own (DRE-10165); it applies only on his
-  `deploy`, and that yes is spent by the release it was asked for.
+  `deploy`, and that yes is spent by the release it was asked for. A replaced
+  ECS task definition is routine and asks nothing; removing one still asks
+  (`docs/infra-stop-rule.md`, DRE-10948).
 - A failed plan or apply posts one `❌ infra-deploy-failed:` comment on the
   open deferral card saying what failed, whether production is as it was, and
   who acts next. While this path owns the surface, a hand deploy would change
