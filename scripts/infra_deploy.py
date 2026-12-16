@@ -779,7 +779,7 @@ def deploy(*, repo: str, surface: str, sha: str, base: str | None, repo_root, da
     out(infra_stop_rule.render(verdict))
     if verdict.proceed:
         out(_line(surface, f"proceed — {len(verdict.changes)} change(s) at {sha[:7]}, "
-                           "none deletes or replaces anything — applying"))
+                           f"{infra_stop_rule.proceed_clause(verdict)} — applying"))
         return apply(None)
     if _nothing_planned(verdict):
         out(_line(surface, f"nothing to apply — the plan holds no change set at {sha[:7]}"))
