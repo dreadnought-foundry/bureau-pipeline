@@ -688,8 +688,10 @@ def test_the_step_runs_directly_after_the_sweep():
 def test_the_step_never_fails_the_sweep():
     _, step = _step()
     assert step.get("continue-on-error") is True
-    # Its share of the job's 10 minutes, so the phases after it still run.
-    assert step.get("timeout-minutes") == 3
+    # Its share of the job's 10 minutes, so the phases after it still run —
+    # and no less than the read door's ask-again wait needs: every job's
+    # timeout holds that wait twice over (`test_read_door_ask_again.py`).
+    assert step.get("timeout-minutes") == 5
 
 
 def test_the_step_runs_the_sweep_command_on_this_repo():
