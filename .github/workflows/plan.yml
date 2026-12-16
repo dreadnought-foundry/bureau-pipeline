@@ -90,7 +90,7 @@ jobs:
     # planner runs on the default branch, there is no card branch yet, and on
     # 2026-09-05 every planner limit death had the gate and no card to mark.
     name: "bureau-card: ${{ github.event.client_payload.identifier }}"
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # 45, raised from 30 with DRE-2721. The plan route can now run two
     # planner passes and two critic rounds in one job:
     #
@@ -6669,7 +6669,7 @@ jobs:
   publish:
     needs: plan
     if: (needs.plan.outputs.mode == 'plan' && needs.plan.outputs.kids != '0' && needs.plan.outputs.escalated != 'true') || (needs.plan.outputs.mode == 'review' && needs.plan.outputs.replanned == 'true')
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # Same declaration, same reason (DRE-3321): this job reads the fleet key too
     # — and the planner's token first when there is one (DRE-5589).

@@ -146,14 +146,15 @@ on:
 jobs:
   card-done:
     if: github.event.pull_request.merged == true
-    # The SHORT-job lane (DRE-3887). Closing a card is seconds of Linear calls,
+    # LIGHT (DRE-3887, DRE-10979). Closing a card is seconds of Linear calls,
     # and the conflict sweep below is two `reconcile.py` passes around a 105s
-    # sleep — neither needs the pool that runs the 20-minute Claude jobs, and
-    # sharing it is what left agent-bureau's gates queued for an hour on
-    # 2026-09-13. `BUREAU_SHORT_RUNS_ON` unset renders exactly today's runner,
-    # so nothing moves until a repo sets it
-    # (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # sleep — neither runs a test suite, a product's app or a build.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends (DRE-3321) — see reconcile.yml's sweep
     # for the why. Job level, beside the job that reads secrets.LINEAR_API_KEY,
@@ -361,8 +362,8 @@ jobs:
     if: >-
       github.event.pull_request.merged == true
       && github.event.pull_request.base.ref == github.event.repository.default_branch
-    # The short lane, same as `card-done` above (DRE-3887).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `card-done` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # Same declaration, same reason (DRE-3321): this job runs the sweep too.
     env:

@@ -164,7 +164,7 @@ jobs:
   classify:
     # It files the CEO's question cards, so a pin trial run never starts it.
     if: ${{ !inputs.pin_trial_ref }}
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     outputs:
       candidate: ${{ steps.pick.outputs.candidate }}
@@ -422,7 +422,7 @@ jobs:
       !cancelled() && !inputs.pin_trial_ref && (needs.trial.outputs.outcome == 'failed'
       || (needs.pin-trial-results.outputs.candidate_outcome != ''
       && needs.pin-trial-results.outputs.candidate_outcome != 'passed'))
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
     # reads. A job-level block replaces the workflow's, so both are restated.
@@ -506,7 +506,7 @@ jobs:
   adopt:
     needs: [classify, trial]
     if: ${{ !cancelled() && !inputs.pin_trial_ref && needs.trial.outputs.outcome == 'passed' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
     # reads to resolve the trial's alert. A job-level block replaces the
@@ -650,7 +650,7 @@ jobs:
     if: >-
       !cancelled() && !inputs.pin_trial_ref && needs.classify.result == 'success'
       && (needs.classify.outputs.route == 'pin' || needs.trial.outputs.outcome == 'degraded')
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     outputs:
       branch: ${{ steps.push.outputs.branch }}
@@ -807,7 +807,7 @@ jobs:
     if: >-
       !cancelled() && (inputs.pin_trial_ref != ''
       || needs.pin-raise.outputs.branch != '')
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     outputs:
       models: ${{ steps.models.outputs.models }}
@@ -873,7 +873,7 @@ jobs:
   pin-trial-results:
     needs: [classify, pin-trial-models, pin-trial]
     if: ${{ !cancelled() && needs.pin-trial-models.result == 'success' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     outputs:
       trials: ${{ steps.gather.outputs.trials }}
@@ -985,7 +985,7 @@ jobs:
   pin-pr:
     needs: [classify, pin-raise, pin-trial-results]
     if: ${{ !cancelled() && !inputs.pin_trial_ref && needs.pin-trial-results.outputs.candidate_outcome == 'passed' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     # The workflow's two reads, and the OIDC token the console's notice door
     # reads to resolve the trial's alert. A job-level block replaces the

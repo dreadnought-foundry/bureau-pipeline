@@ -640,148 +640,111 @@ declares a default for it, if a promotion step lacks
 `BUREAU_MAX_WIP: ${{ vars.BUREAU_MAX_WIP }}`, or if this repo's own stubs
 disagree with each other.
 
-## The three runner lanes: short jobs, long jobs and builds (DRE-3887, DRE-4276, DRE-4606, DRE-4846)
+## The two runner classes: light and heavy (DRE-10979)
 
-Every job in a reusable reads the CALLER's repository variable
-`BUREAU_RUNS_ON` and runs on `ubuntu-latest` when it is unset (DRE-3350). The
-jobs that need nothing a long-job runner has read `BUREAU_SHORT_RUNS_ON`
-**in front of** that same chain,
-so a repo whose long-job runners are busy can route its bookkeeping elsewhere
-by setting one more variable — and with it unset every job renders exactly
-what it rendered before. The expression is one exact string,
-`fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON ||
-'["ubuntu-latest"]')`, so a grep finds every site. The three jobs that run a
-product's own test suite read `BUREAU_CI_RUNS_ON` in front of it the same way
-(DRE-4846), which is the variable the repo's CI already reads — so those jobs
-land wherever that repo's CI lands.
+**The rule, the CEO's of 2026-12-15.** Nothing runs on GitHub's paid runners,
+nothing is set per repository, our own machines come first, RunsOn when they
+are full, Blacksmith when RunsOn is down, and GitHub's free runners only for a
+public repository. It came out of that afternoon: eight private repositories
+had run on GitHub's paid runner all day, because every shared workflow fell
+back to `["ubuntu-latest"]` when a repository set no runner, and with the
+organizations' budgets at $0 such a job is refused, which stops the
+repository's pipeline.
 
-| lane | variable | what rides it | how long a job takes |
-|---|---|---|---|
-| short | `BUREAU_SHORT_RUNS_ON` | exactly these, by name: merge-gate's `resolve` and `evaluate`; linear-sync's `card-done` and `conflict-sweep` (DRE-3887); reconcile's `sweep`; medic's nine script jobs — `classify`, `retry`, `retry_declined`, `stall_record`, `backoff`, `upstream_outage`, `linear_rate_limited`, `standing_defect`, `environment_hold` (DRE-4276, DRE-6467); and release-train's `wait` and `plan` (DRE-4606) | seconds to a couple of minutes, and no model call at all — except release-train's `wait`, which is a SLEEP of up to seventy minutes and is on this lane for that very reason; see the rule below |
-| build | `BUREAU_CI_RUNS_ON` | exactly these three, by name: agent-task's `execute`, agent-fix's `fix` and qa-review's `review` (DRE-4846) — the jobs that run the product's own test suite, so they are bounded by that suite and belong on whatever class the repo runs CI on | up to 120 minutes each, and the memory is the binding limit rather than the clock: seven of these were SIGKILLed on a 2 GB runner at 17-26 minutes |
-| long | `BUREAU_RUNS_ON` | the default: **every reusable job the two rows above do not name.** Not enumerated here on purpose — a list would be wrong the day the next reusable lands; `test_reusable_jobs_read_the_callers_runner_variable` is the live enumeration and it fails on any job that reads none of the variables | the Claude jobs run minutes to an hour; the rest are scripts, and they sit on this lane because nothing has moved them, not because they are slow |
+**Every `runs-on:` line under `.github/workflows/` is one of two expressions,
+byte for byte, written on one line.** Which one a job takes is read off what
+the job does, never off what its line read before:
 
-**Why.** On 2026-09-13 twenty-two agent-bureau Merge Gate runs sat queued for
-about an hour behind 20-minute Claude jobs while three heavy runners sat idle
-(DRE-3875/DRE-3887). On 2026-09-18 at 13:47 PT the same thing happened one
-lane over: the mini's six runners were all busy, 38 jobs were queued, the
-oldest reviews had waited about 100 minutes, and fifteen of the queued jobs
-were agent-bureau `Pipeline Medic` runs plus three `Reconcile` sweeps — each a
-short script that reads and writes GitHub and Linear — taking a turn ahead of
-every review (DRE-4276). On 2026-09-22 between 13:00 and 13:17 PT it was the
-release train's turn (DRE-4606): Portico's `plan` job, which takes **16
-seconds**, waited **26 minutes** for a `bureau-light` slot while all three
-heavy runners sat idle and ineligible, and over 2026-09-18 22:00 PT →
-2026-09-22 13:00 PT that job's queue wait was **p90 44 minutes, max 81 minutes
-across 109 jobs**. Portico was 17 commits behind its last portal release: a
-train that cannot start is a train that does not ship.
+- **HEAVY** — a job that runs a test suite (a product's or this
+  repository's), runs a product's app, or builds or ships a product. A
+  suite-running job on a light runner (1 CPU, 2 GB, no swap) is killed for
+  memory: on 2026-09-24 four build and fix runs were SIGKILLed at 17-26
+  minutes, and the critic three more times, both attempts each (DRE-4846).
+  The HEAVY jobs, by file and job: agent-task's `execute`, agent-fix's `fix`
+  and qa-review's `review` (agents that run the product's own suite);
+  red-main-repair's `repair` (a fix agent that runs the repo's checks and the
+  tests its change touches); verify's `verify` (starts the product's app and
+  drives it with Playwright); proof-task's `execute` (starts a local run of
+  the released commit for its `Local screen:` rows); release-train's
+  `release` and infra-deploy's `deploy` (each runs the product's own release
+  or deploy script, which builds what it ships); and every job of
+  `tests.yml`, `smoke-setup-node-cached.yml` and
+  `smoke-setup-python-cached.yml`, plus harness's `harness` (this
+  repository's own suites).
+- **LIGHT** — every other job: the sweeps, the gates, the medic, the
+  groomer, the planner, the train's `wait` and `plan`, and every chore this
+  repository runs for itself. The agents among them (plan's `plan`, medic's
+  `diagnose`, the groomer's and the repair runs' agents) read code, cards and
+  logs and run only this repository's scripts, never a product's suite, app
+  or build.
 
-**And why the build lane** (DRE-4846). The queueing above is a lane too narrow;
-this is a lane too small. On 2026-09-24 a build or fix agent running a
-product's suite was SIGKILLed — exit 137, the kernel OOM killer — on a
-`bureau-mini-light-*` runner (1 CPU, **2 GB**, no swap) **four times** at 17-26
-minutes: portico run 35950845844 attempts 1 and 2, portico fix run 35954619710,
-agent-bureau run 36093192182. The first of those had reached `⏳ 3/5
-implementation green` and **that work was lost**; both pull requests arrived
-carrying only their RED tests. A read of 129 QA Review runs over 09-23 → 09-25
-added the critic: killed the same way **three times**, on both attempts each
-time (portico runs 35932479611, 36089623608, 36161433688), because the DRE-3005
-evidence rule makes it run the product's suite itself. Both lanes read
-`BUREAU_RUNS_ON`, which in both repos is the bare `bureau-mini` set, so a
-suite-running agent landed on a light runner about half the time.
-agent-bureau's `architecture/decisions/adr-owned-runner-fleet.md` named the
-trigger in advance — "a light job over 1.5 GiB" under "What would change this
-record", and "The heavy class is where suites run".
+Both expressions are the epic's contract (shared with DRE-10976 and
+agent-bureau's DRE-11060):
 
-**The rule to keep.** A job belongs on the short lane only if it makes **no
-Claude call, runs no product test suite and runs no build**. That criterion is
-the load-bearing one, not the clock: these jobs are quick, but not all of them
-are sub-minute. This repo's own `Reconcile` sweeps, sampled over 2026-09-18
-19:46–22:04 UTC, took 13 to 70 seconds across thirteen successful runs, five of
-them over a minute; the short-lane jobs carry `timeout-minutes` of five (medic's
-eight, merge-gate's `resolve`, linear-sync's `card-done`) or ten (reconcile's
-`sweep`, merge-gate's `evaluate`, linear-sync's `conflict-sweep`). What makes
-them safe to move is that none of them needs anything the long-lane runners
-have. Release-train's `wait` is the proof that the clock is not the criterion:
-it can sleep for seventy minutes, and it rides the short lane precisely
-BECAUSE holding a heavy-runner slot for an hour to do nothing is the worst use
-of one in the fleet. That is why medic's `diagnose` stays on the long lane — it is the one medic job that
-spends a Claude run, up to twenty minutes and sixty turns of it — why
-release-train's `release` stays there too, the job that assumes the caller's
-release role and cuts the release, and why the
-lane is pinned **by job name** in `tests/test_short_runs_on_lane.py`: a job
-added to one of these five files without a runner decision fails the build
-rather than inheriting one, and widening the lane to a sixth file is a card,
-not a tidy-up.
+```
+LIGHT: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+HEAVY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
+```
 
-**The build lane is that rule read the other way**: a job belongs on it exactly
-when it **runs a product's own test suite**, because then it is bounded by that
-suite's memory rather than by its own work. That is three jobs by name —
-agent-task's `execute`, agent-fix's `fix`, qa-review's `review` — pinned in
-`tests/test_build_runs_on_lane.py`, and it is deliberately **not** a fourth
-variable: the console's runner-pool fail-back deletes exactly `BUREAU_RUNS_ON`,
-`BUREAU_CI_RUNS_ON` and `BUREAU_SHORT_RUNS_ON` when no runner is online, so a
-`BUREAU_BUILD_RUNS_ON` nobody sets would have kept builds pinned to a dead
-pool. Reading the chain the fleet's CI already reads, byte for byte, is what
-makes the fail-back cover this lane too. Widening it to a fourth job is a card.
+| place | light | heavy |
+|---|---|---|
+| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` |
+| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` |
+| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` |
+| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
 
-**And the build lane asks for a machine AWS cannot take back** (DRE-8890). These
-three are the longest jobs in the fleet, so a Spot reclaim costs the most on
-them, but the variable they read is the one the repo's own CI reads, and CI
-stays on Spot. So each of the three `runs-on` values wraps the chain: when the
-value's first label opens `runs-on`, it gains RunsOn's `spot=false` — one
-`/spot=false` segment on a single-string label, one `spot=false` element on the
-array form — the shape agent-bureau's `ci.yml` uses on `push` (DRE-6879). A
-value that already carries a `spot=`, as the console's order writes it during
-Spot pressure, is used as it stands, and any other value (`ubuntu-latest`, the
-Mac pool, nothing set) renders exactly what the plain chain renders. The chain
-inside it is still the exact string above, so the grep still finds the site;
-`tests/test_build_runs_on_lane.py` evaluates the whole expression. The product
-repos reach it only through `stable`, so it takes effect there once the
-channel's promotion (the `stable` section below) advances the tag past it.
+No path through either expression gives a repository that is neither public
+nor named a GitHub-hosted label. RunsOn's heavy machine is on-demand
+(`spot=false`), because the heavy jobs are the longest in the fleet and a
+Spot reclaim costs the most on them (DRE-8890).
 
-**Setting the variable is the consuming repo's operator step**, never this
-repo's — agent-bureau's `scripts/runners/README.md` ("The two lanes") carries
-the command, the rollback and the runner-class reasoning for the fleet.
-agent-bureau and portico already carry `BUREAU_SHORT_RUNS_ON`, so their sweeps
-— and, since DRE-4606, their trains' `wait` and `plan` — move the moment this
-reaches `stable`. **That move costs money**: a sweep on the mini bills nothing
-per minute and the same sweep on `ubuntu-latest` bills GitHub-hosted minutes,
-on the meter DRE-3350 was created to shut off. `reconcile` is the
-highest-frequency job in the fleet, so it is the bulk of that spend — the trade
-is reviews waiting behind chores versus a small hosted bill, it is opt-in per
-repo, and deleting the variable puts the sweeps straight back. The train adds
-a second shape of that bill: a re-armed `wait` can burn up to seventy hosted
-minutes sleeping, where on the mini it burned nothing but a slot everything
-else wanted.
+**The switch.** `BUREAU_RUNNER_SWITCH` is an ORGANIZATION variable, the one
+fleet-wide switch: `runs-on` sends a private repository's jobs to RunsOn,
+`blacksmith` sends them to Blacksmith, and unset or any other value means our
+own machines. Each organization (dreadnought-foundry, DeltaSolv, EveryBite)
+holds its own copy under that one name. Its only writer is the console's
+switch monitor (agent-bureau DRE-11014, epic DRE-10960), which moves it on
+room and on RunsOn's health, never on one job's bad end. No repository sets
+anything to route its jobs, and nothing here reads any other runner setting.
+A private repository reads an organization variable only on GitHub's Team
+plan or above; on GitHub Free the switch reads as unset, so the job asks for
+our machines and waits there — it never falls to GitHub's paid runners.
 
-The build lane needs **nobody to set anything**. Read on 2026-09-24 at about
-22:40 PT, `BUREAU_CI_RUNS_ON` was already set on portico and agent-bureau (both
-naming `bureau-heavy`) and on agent-bureau-demo (the bare `bureau-mini` set, so
-the demo can still land on light); atlas and deltasolv set neither variable and
-stay on `ubuntu-latest`. So the two repos that lost work move the moment this
-reaches their channel, and every other repo renders exactly what it rendered
-before. **The trade, stated:** in those two repos the build, fix and review jobs
-— up to 120 minutes each — now share the three heavy runners with CI, so a
-review can queue behind CI (Portico ran 63 reviews and agent-bureau 40 over
-09-23 → 09-25). The ADR's own "heavy queueing" line is the trigger to revisit
-that; the lighter path for the critic is a separate card — have it cite CI's own
-run instead of re-running the suite, which would let it return to the light
-class.
+**The public rule.** A repository is public when
+`github.event.repository.visibility == 'public'`, or when `github.repository`
+is `dreadnought-foundry/bureau-pipeline` or
+`dreadnought-foundry/bureau-harness`. It compares `visibility`, never
+`private`: GitHub's expressions compare loosely, so a missing `private` field
+would read as `false` and send a private repository's job to the paid
+runner, while a missing `visibility` reads as not public and asks for our
+machines. The two repositories are named because a timed run carries no
+repository in its event (a shared workflow's event is its caller's), and
+they are the only public repositories that run the pipeline. A public
+repository that is not named asks for our machines on a timed run and waits
+there; it never runs on GitHub's paid runners.
 
-**This repo's own workflows read the same three chains (DRE-5948).** Until
-2026-10-05 every job bureau-pipeline runs for itself was pinned to
-`ubuntu-latest`: the repo is public and its GitHub minutes are free. The CEO
-moved it to RunsOn that evening — it was the fleet's largest GitHub user — and
-its own variables point there. The test suites (`tests.yml` and the two
-`smoke-setup-*-cached` workflows) read the build chain, the integration
-harness reads the long chain, and every other job — the sweeps, the watches,
-the channel and release gates, the model and ledger chores — reads the short
-chain. With the variables unset every one of them renders `ubuntu-latest`. A
-job that must stay GitHub-hosted keeps the literal with
-`# github-hosted: <reason>` on the same line; none does today, and a bare
-`runs-on: ubuntu-latest` anywhere under `.github/workflows/` fails
-`tests/test_own_runs_on_lane.py`.
+**The columns.** The seven env lines that hand a runner column's value to a
+script — `CI_RUNS_ON`, `SHORT_RUNS_ON` and `LONG_RUNS_ON` in `medic.yml` and
+`reconcile.yml`, and `CI_RUNS_ON` in `channel-watch.yml` — carry the same
+expressions with `fromJSON(` and its closing `)` taken off: HEAVY's in
+`CI_RUNS_ON`, LIGHT's in the other two. The retry rule
+(`scripts/runner_service.py`, DRE-10976) reads a file whose every line is
+LIGHT as the `long` column and a file with any HEAVY line as `ci`.
+
+**The trade, stated.** The verifier, proof runs, red-main repairs, releases
+and deploys now share our heavy machines with CI and the build, fix and
+review jobs, so on a busy day they queue there until the switch sends the
+fleet to RunsOn. Until the console's runner controls are on and the switch
+has landed in an organization, nothing moves a private repository's job off
+our machines. Our machines are not registered in DeltaSolv or EveryBite, so
+their repositories run only while their organization's switch names
+`runs-on` or `blacksmith`.
+
+**What this does not change.** The CI and deploy files already installed in
+each product repository are not edited here (the CEO's narrowing of
+2026-12-15). `tests/test_runner_order.py` pins every line by file and job,
+evaluates both expressions for every repository visibility, switch value and
+repository, and fails any job added on any other line.
 
 ## A dependabot pull request gets a card of its own (DRE-3665)
 
