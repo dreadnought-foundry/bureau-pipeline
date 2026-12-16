@@ -384,9 +384,12 @@ def test_a_quiet_sweep_makes_no_linear_request_at_all():
     assert len(notices.resolves) == 1
 
 
-def test_a_full_sweep_lists_the_open_pull_requests_once():
-    """ACCEPTANCE: the two functions in the crashed-review region, run in the
-    order `main()` runs them, cost ONE `gh pr list` between them."""
+def test_a_full_sweep_lists_the_open_pull_requests_once_each():
+    """The two functions in the crashed-review region, run in the order
+    `main()` runs them, cost one `gh pr list` each: since DRE-10708
+    `recover_crashed_reviews` reads every open pull request
+    (`_every_open_pr`), and the outage backstop keeps the memoised newest 30
+    (`_open_pr_listing`)."""
     reconcile.reset_sweep_cards()
     reconcile._swept_cards = []
     calls: list = []
@@ -404,8 +407,9 @@ def test_a_full_sweep_lists_the_open_pull_requests_once():
                      side_effect=AssertionError("no Linear read on a quiet sweep")):
         reconcile.recover_crashed_reviews()
         reconcile.report_fleet_reviewer_outage()
-    assert sum(1 for c in calls if c[:2] == ("pr", "list")) == 1, (
-        f"one listing per sweep, shared: {[c[:2] for c in calls]}"
+    limits = [c[c.index("--limit") + 1] for c in calls if c[:2] == ("pr", "list")]
+    assert limits == [str(reconcile.OPEN_PR_LISTING_CEILING), "30"], (
+        f"one whole listing for the recovery, one of 30 for the backstop: {limits}"
     )
 
 
