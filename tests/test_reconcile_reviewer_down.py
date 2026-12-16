@@ -485,18 +485,21 @@ def test_a_failed_listing_records_the_same_line_and_neither_function_acts():
     assert reconcile._write_failures, "an unreadable listing takes the sweep red"
 
 
-def test_recover_crashed_reviews_reads_through_the_shared_helper():
-    """With the listing already memoised `recover_crashed_reviews` issues no
-    listing of its own."""
+def test_recover_crashed_reviews_reads_every_open_pr_not_the_memo():
+    """DRE-10708: `recover_crashed_reviews` reads `_every_open_pr` — every
+    open pull request, not the newest 30 — so an older one gets its retry.
+    The memoised 30 stay the outage backstop's (`_open_pr_listing`)."""
     reconcile.reset_sweep_cards()
     reconcile._pr_listing = []
     calls: list = []
     with patch.object(reconcile, "gh",
                       side_effect=lambda *a: calls.append(a) or "[]"):
         reconcile.recover_crashed_reviews()
-    assert not any(c[:2] == ("pr", "list") for c in calls), (
-        "recover_crashed_reviews must read through _open_pr_listing()"
-    )
+    listings = [c for c in calls if c[:2] == ("pr", "list")]
+    assert len(listings) == 1, "one listing of its own per pass"
+    args = listings[0]
+    assert args[args.index("--limit") + 1] == str(reconcile.OPEN_PR_LISTING_CEILING)
+    assert reconcile._pr_listing == [], "the outage backstop's memo is untouched"
 
 
 # --------------------------------------------------------------------------

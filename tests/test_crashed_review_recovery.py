@@ -1007,3 +1007,409 @@ def test_promote_only_mode_does_not_run_it():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------
+# DRE-10708 — a review that could not run is re-sent once its cause clears
+# --------------------------------------------------------------------------
+# On 2026-12-14, after a Claude outage from 6:47 to 7:47 AM PT, about 14
+# DeltaSolv reviews were re-sent by hand. A head whose one immediate retry
+# crashed too reached `reviewer-down`, and nothing ever sent its review again;
+# and the pass read only the newest 30 open pull requests. The world below
+# keeps every write, so a replay reads back what the last pass posted.
+import pipeline_act  # noqa: E402
+import review_resend  # noqa: E402
+import reviewer_environment as renv  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+R_T0 = datetime(2026, 12, 14, 14, 47, tzinfo=UTC)  # 6:47 AM PT
+SHA2 = "e" * 40
+OTHER_SHA = "f" * 40
+TIMED_OUT = '[["completed", "timed_out"]]'
+NOTICE_LINE_1 = ("🔎 QA Critic could not run (infra error) — re-review needed, "
+                 "this is NOT a code rejection.")
+
+
+def _rt(minutes: float) -> str:
+    return (R_T0 + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+
+
+def _said(author: str, body: str, minutes: float) -> dict:
+    return {"author": {"login": author}, "body": body, "createdAt": _rt(minutes)}
+
+
+def _wall_notice(word: str, minutes: float, reset: str | None = None,
+                 author: str = "agent-bureau-qa-bot") -> dict:
+    """The could-not-run notice `scripts/post_verdict.sh` branch 9 posts."""
+    if word == "capped":
+        when = (f"The limit resets at {reset}, and a retry before then meets "
+                "the same wall." if reset else "The record does not say when it resets.")
+        why = ("The adversarial reviewer hit the account's usage limit before "
+               "it could review — death_cause.py read the execution records as "
+               f"`capped`. {when}")
+    else:
+        why = ("The adversarial reviewer stopped before it could review — "
+               f"death_cause.py read the execution records as `{word}`.")
+    return _said(author, f"{NOTICE_LINE_1}\n\n{why} No findings were produced.", minutes)
+
+
+def _retry_receipt(minutes: float, sha: str = SHA, author: str = "agent-bureau-bot") -> dict:
+    return _said(author, pipeline_act.receipt("review-retried-after-crash", (
+        f"🔁 {TAG} @{sha}: the review run for this head crashed (an infra "
+        "failure — it never produced a verdict, so this is NOT a code "
+        "rejection), and the reconcile sweep re-dispatched qa-review.yml")), minutes)
+
+
+def _resend_note(minutes: float, k: int = 1, sha: str = SHA,
+                 author: str = "agent-bureau-bot") -> dict:
+    return _said(author, pipeline_act.receipt(review_resend.ACT, (
+        f"{review_resend.TAG} @{sha}: the review of this head could not run "
+        f"(throttled) and was sent again, {k} of 2")), minutes)
+
+
+def _bound_verdict(sha: str, minutes: float) -> dict:
+    return _said("agent-bureau-qa-bot",
+                 f"🔎 QA Critic — VERDICT: APPROVE @{sha}\n\nLooks solid.", minutes)
+
+
+def _rpr(number=141, sha=SHA, comments=(), card=None):
+    return _pr(number=number, sha=sha, comments=comments,
+               branch=f"agent/{card or 'DRE-2290'}-widget")
+
+
+class _ResendWorld:
+    """One repository across passes. `gh pr list` answers newest first and
+    honours `--limit`, as gh does; every pull request comment the sweep posts
+    lands back on its thread, stamped at the world's clock."""
+
+    def __init__(self, prs, cards=None, checks=None, runs=(), fail_reads_from=None):
+        self.prs = list(prs)
+        self.cards = {k: list(v) for k, v in (cards or {}).items()}
+        self.checks = dict(checks or {})
+        self.runs = list(runs)
+        self.fail_reads_from = fail_reads_from
+        self.minutes = 0.0
+        self.check_reads: list = []
+        self.gh_calls: list = []
+        self.nudges: list = []
+        self.pr_posts: list = []
+        self.card_posts: list = []
+        self.raised: list = []
+        self.resolved: list = []
+
+    def find(self, number):
+        return next(p for p in self.prs if p["number"] == number)
+
+    def _run(self, argv, **_kw):
+        assert argv[0] == "gh", f"unexpected call: {argv}"
+        self.gh_calls.append(tuple(argv[1:]))
+        ok = lambda out="": SimpleNamespace(returncode=0, stdout=out, stderr="")  # noqa: E731
+        if argv[1:3] == ["pr", "list"]:
+            limit = int(argv[argv.index("--limit") + 1])
+            listing = sorted(self.prs, key=lambda p: p["number"], reverse=True)
+            return ok(json.dumps(listing[:limit]))
+        if argv[1] == "api" and any("/check-runs" in a for a in argv[2:]):
+            path = next(a for a in argv[2:] if "/check-runs" in a)
+            sha = path.split("/commits/")[1].split("/")[0]
+            self.check_reads.append(sha)
+            if self.fail_reads_from and len(self.check_reads) >= self.fail_reads_from:
+                return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403: rate limit")
+            return ok(_paged(self.checks.get(sha, CRASHED)))
+        if argv[1:3] == ["run", "list"]:
+            return ok(json.dumps(self.runs))
+        if argv[1:3] == ["pr", "comment"]:
+            body = argv[argv.index("--body") + 1]
+            number = int(argv[3])
+            self.pr_posts.append((number, body))
+            self.minutes += 0.01
+            self.find(number)["comments"].append(
+                _said("agent-bureau-bot", body, self.minutes))
+            return ok()
+        if argv[1:3] == ["pr", "view"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
+        if argv[1:3] == ["pr", "merge"]:
+            return ok()
+        if argv[1] == "api":
+            return ok("")
+        raise AssertionError(f"unexpected gh call: {argv}")
+
+    def sweep(self, at: float, alerts=()):
+        self.minutes = at
+        reconcile.reset_sweep_cards()
+        before = (len(self.nudges), len(self.pr_posts), len(self.card_posts),
+                  len(self.raised), len(self.resolved))
+        door = {"schema": "bureau-read/1", "read_at": _rt(at),
+                "alerts": [dict(a) for a in alerts]}
+
+        def nudge(workflow, number):
+            self.nudges.append((workflow, number))
+            return True
+
+        def comment(ident, body):
+            self.card_posts.append((ident, body))
+            self.cards.setdefault(ident, []).append(body)
+
+        with contextlib.ExitStack() as stack:
+            enter = stack.enter_context
+            enter(patch.object(reconcile.subprocess, "run", side_effect=self._run))
+            enter(patch.object(renv.subprocess, "run", side_effect=self._run))
+            enter(patch.object(reconcile, "_nudge", side_effect=nudge))
+            enter(patch.object(reconcile.linear_ops, "comment_bodies",
+                               side_effect=lambda i: list(self.cards.get(i, []))))
+            enter(patch.object(reconcile.linear_ops, "cmd_comment", side_effect=comment))
+            enter(patch.object(
+                reconcile.pipeline_notice, "raise_notice",
+                side_effect=lambda notice, **kw: self.raised.append(notice) or "raised"))
+            enter(patch.object(
+                reconcile.pipeline_notice, "resolve_notice",
+                side_effect=lambda notice, **kw: self.resolved.append(notice) or "resolved"))
+            enter(patch.object(reconcile.bureau_read, "open_alerts", side_effect=lambda: door))
+            enter(patch.object(reconcile, "active_cards", side_effect=lambda *a, **k: []))
+            enter(patch.object(reconcile, "_swept_cards", []))
+            enter(patch.object(reconcile, "_review_resend_now", create=True,
+                               side_effect=lambda: R_T0 + timedelta(minutes=at)))
+            reconcile.recover_crashed_reviews()
+        return SimpleNamespace(
+            nudges=self.nudges[before[0]:], pr_posts=self.pr_posts[before[1]:],
+            card_posts=self.card_posts[before[2]:], raised=self.raised[before[3]:],
+            resolved=self.resolved[before[4]:],
+        )
+
+
+def _resends(posts):
+    return [(n, b) for n, b in posts if b.startswith(review_resend.TAG)]
+
+
+def _the_replay_world():
+    """The 2026-12-14 shape: #141's review crashed, its one retry (receipt at
+    7:00) crashed too, and that retry's notice says `capped` with no stated
+    reset. #142, on another card, is the pull request a verdict lands on."""
+    return _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("capped", 23)]),
+         _rpr(number=142, sha=OTHER_SHA, card="DRE-2291")],
+        checks={SHA: CRASHED, OTHER_SHA: NO_REVIEW_CHECKS},
+    )
+
+
+def test_the_2026_12_14_shape_is_resent_once_a_verdict_lands():
+    """ACCEPTANCE: today's `reviewer-down` report, then — once a critic
+    verdict lands on another pull request — the head is re-sent on the next
+    pass, with ONE note opening `review-resend-after-clear @<head sha>`."""
+    world = _the_replay_world()
+    first = world.sweep(at=33)
+    assert first.nudges == [] and _resends(first.pr_posts) == []
+    assert [c for c, b in first.card_posts if reconcile.REVIEWER_DOWN_TAG in b] == ["DRE-2290"]
+    world.find(142)["comments"].append(_bound_verdict(OTHER_SHA, 38))
+    second = world.sweep(at=43)
+    assert second.nudges == [("qa-review.yml", 141)]
+    notes = _resends(second.pr_posts)
+    assert len(notes) == 1 and notes[0][0] == 141
+    assert notes[0][1].startswith(f"{review_resend.TAG} @{SHA}")
+    assert not [b for _, b in second.card_posts if reconcile.REVIEWER_DOWN_TAG in b], (
+        "the report is once per head; the re-send adds no second one")
+
+
+def test_a_resend_posts_no_redispatch_receipt_and_moves_no_hold_reading():
+    world = _the_replay_world()
+    world.sweep(at=33)
+    world.find(142)["comments"].append(_bound_verdict(OTHER_SHA, 38))
+    pr = world.find(141)
+    verdict = reconcile._newest_repo_verdict(world.prs)
+    before = (reconcile._hold_state(pr, verdict),
+              reconcile._worker_receipt_count(pr, TAG, by=reconcile.is_worker_pool_comment))
+    done = world.sweep(at=43)
+    assert len(_resends(done.pr_posts)) == 1
+    assert not any(TAG in b for _, b in done.pr_posts)
+    assert not any(renv.HOLD_TAG in b for _, b in done.pr_posts)
+    after = (reconcile._hold_state(pr, verdict),
+             reconcile._worker_receipt_count(pr, TAG, by=reconcile.is_worker_pool_comment))
+    assert after == before
+
+
+def _evidence(signature_slug, sha=SHA):
+    signature = next(s for s in renv.SIGNATURES if s.slug == signature_slug)
+    return renv.evidence_note(signature, sha, "https://github.com/x/y/runs/1")
+
+
+@pytest.mark.parametrize("slug", ["credential-refused", "native-binary-missing"])
+def test_a_head_with_an_evidence_note_is_held_and_released_as_today(slug):
+    """ACCEPTANCE: the hold stays the one owner of a head with an evidence
+    note, `revoked` included — held, released by the next verdict through the
+    existing re-dispatch, and the re-send posts nothing on it."""
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("revoked", 23)]),
+         _rpr(number=142, sha=OTHER_SHA, card="DRE-2291",
+              comments=[_bound_verdict(OTHER_SHA, 30)])],
+        cards={"DRE-2290": [_evidence(slug)]},
+        checks={SHA: CRASHED, OTHER_SHA: NO_REVIEW_CHECKS},
+    )
+    held = world.sweep(at=100)
+    assert [b for _, b in held.pr_posts if renv.HOLD_TAG in b]
+    assert held.nudges == [] and _resends(held.pr_posts) == []
+    world.find(142)["comments"].append(_bound_verdict(OTHER_SHA, 150))
+    released = world.sweep(at=160)
+    assert released.nudges == [("qa-review.yml", 141)]
+    assert [b for _, b in released.pr_posts if TAG in b], "the existing re-dispatch"
+    assert _resends(released.pr_posts) == []
+
+
+def test_a_head_resent_once_that_then_gets_an_evidence_note_is_held_not_resent():
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23),
+                        _resend_note(90), _wall_notice("throttled", 100)])],
+        cards={"DRE-2290": [_evidence("native-binary-missing")]},
+    )
+    done = world.sweep(at=170)
+    assert [b for _, b in done.pr_posts if renv.HOLD_TAG in b]
+    assert done.nudges == [] and _resends(done.pr_posts) == []
+
+
+@pytest.mark.parametrize("author, sent", [("mallory", False), ("agent-bureau-qa-bot", True)])
+def test_a_notice_by_anyone_but_the_critic_is_ignored(author, sent):
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23, author=author)])])
+    done = world.sweep(at=200)
+    assert bool(_resends(done.pr_posts)) is sent
+    assert bool(done.nudges) is sent
+
+
+def test_the_wrong_pairing_an_older_heads_notice_re_sends_nothing():
+    """ACCEPTANCE: H2's review and its retry both timed out, so the only
+    notice is an older head's `throttled` one from a day before, posted
+    before H2's receipt. Nothing is re-sent, on this pass or an hour later."""
+    world = _ResendWorld(
+        [_rpr(sha=SHA2, comments=[_wall_notice("throttled", -24 * 60),
+                                  _retry_receipt(13, sha=SHA2)])],
+        checks={SHA2: TIMED_OUT})
+    for at in (20, 80, 140):
+        done = world.sweep(at=at)
+        assert done.nudges == [] and _resends(done.pr_posts) == []
+    world.find(141)["comments"].append(_wall_notice("throttled", 145))
+    done = world.sweep(at=210)
+    assert done.nudges == [("qa-review.yml", 141)]
+    assert len(_resends(done.pr_posts)) == 1
+
+
+def test_a_resend_that_timed_out_gets_nothing_more_sent():
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23),
+                        _resend_note(90)])],
+        checks={SHA: TIMED_OUT})
+    done = world.sweep(at=400)
+    assert done.nudges == [] and _resends(done.pr_posts) == []
+
+
+def test_with_every_review_stuck_the_hour_re_sends_a_throttled_head():
+    """ACCEPTANCE: no verdict anywhere, so signal 1 can never fire; the head
+    is re-sent once 60 minutes have passed since its bound notice."""
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23)]),
+         _rpr(number=143, sha=SHA2, card="DRE-2293",
+              comments=[_retry_receipt(13, sha=SHA2), _wall_notice("revoked", 23)])])
+    early = world.sweep(at=82)
+    assert early.nudges == [] and _resends(early.pr_posts) == []
+    late = world.sweep(at=83)
+    assert late.nudges == [("qa-review.yml", 141)], "revoked waits for a verdict"
+    note = _resends(late.pr_posts)[0][1]
+    assert "throttled" in note and note.split("\n")[0].endswith("1 of 2")
+
+
+def test_at_most_two_resends_per_head_counting_any_pool_slot():
+    once = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23),
+                        _resend_note(90, author="agent-bureau-bot-3"),
+                        _wall_notice("throttled", 100)])])
+    done = once.sweep(at=170)
+    assert done.nudges == [("qa-review.yml", 141)]
+    assert _resends(done.pr_posts)[0][1].split("\n")[0].endswith("2 of 2")
+    twice = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23),
+                        _resend_note(90, author="agent-bureau-bot-3"),
+                        _wall_notice("throttled", 100),
+                        _resend_note(170, k=2), _wall_notice("throttled", 180)])])
+    assert twice.sweep(at=400).nudges == []
+    moved = _ResendWorld(
+        [_rpr(sha=SHA2, comments=[_resend_note(90), _resend_note(170, k=2),
+                                  _retry_receipt(200, sha=SHA2),
+                                  _wall_notice("throttled", 210)])])
+    fresh = moved.sweep(at=400)
+    assert fresh.nudges == [("qa-review.yml", 141)]
+    assert _resends(fresh.pr_posts)[0][1].split("\n")[0].endswith("1 of 2")
+
+
+def test_a_waiting_head_keeps_its_alert_until_a_verdict_binds():
+    world = _ResendWorld([_rpr(comments=[_retry_receipt(13), _wall_notice("revoked", 23)])])
+    waiting = world.sweep(at=33)
+    assert waiting.raised == ["reviewer-down:atlas:DRE-2290"]
+    alert = _open_alert()
+    world.checks[SHA] = REVIEW_RUNNING
+    running = world.sweep(at=50, alerts=[alert])
+    assert running.raised == [] and running.resolved == []
+    world.checks[SHA] = '[["completed", "success"]]'
+    world.find(141)["comments"].append(_bound_verdict(SHA, 60))
+    bound = world.sweep(at=70, alerts=[alert])
+    assert bound.resolved == ["reviewer-down:atlas:DRE-2290"]
+
+
+def _hex(n: int) -> str:
+    return f"{n:040x}"
+
+
+def test_the_oldest_of_45_open_prs_is_retried_and_later_resent():
+    """ACCEPTANCE: the crashed head is the oldest of 45, beyond the newest
+    30 `_open_pr_listing()` answers."""
+    prs = [_rpr(number=n, sha=_hex(n), card=f"DRE-{3000 + n}") for n in range(1, 46)]
+    checks = {_hex(n): NO_REVIEW_CHECKS for n in range(2, 46)}
+    checks[_hex(1)] = CRASHED
+    world = _ResendWorld(prs, checks=checks)
+    first = world.sweep(at=0)
+    assert first.nudges == [("qa-review.yml", 1)]
+    assert [n for n, b in first.pr_posts if TAG in b] == [1]
+    world.find(1)["comments"].append(_wall_notice("capped", 20))
+    world.find(45)["comments"].append(_bound_verdict(_hex(45), 30))
+    later = world.sweep(at=40)
+    assert later.nudges == [("qa-review.yml", 1)]
+    assert [n for n, _ in _resends(later.pr_posts)] == [1]
+    reconcile._pr_listing = None
+    try:
+        with patch.object(reconcile.subprocess, "run", side_effect=world._run):
+            assert len(reconcile._open_pr_listing()) == 30
+    finally:
+        reconcile._pr_listing = None
+
+
+def test_the_walk_is_oldest_first_so_a_spent_budget_skips_the_newest():
+    prs = [_rpr(number=n, sha=_hex(n), card=f"DRE-{3000 + n}") for n in range(1, 6)]
+    world = _ResendWorld(prs, fail_reads_from=3)
+    done = world.sweep(at=0)
+    assert world.check_reads[:2] == [_hex(1), _hex(2)]
+    assert done.nudges == [("qa-review.yml", 1), ("qa-review.yml", 2)]
+
+
+def test_a_head_with_a_bound_verdict_is_never_resent():
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("throttled", 23),
+                        _bound_verdict(SHA, 30)])])
+    done = world.sweep(at=300)
+    assert done.nudges == [] and done.pr_posts == []
+
+
+def test_a_head_limit_recovery_owns_keeps_todays_path():
+    world = _ResendWorld(
+        [_rpr(comments=[_retry_receipt(13), _wall_notice("capped", 23)])],
+        cards={"DRE-2290": [_limit_marker()]}, runs=[CRASHED_RUN])
+    done = world.sweep(at=300)
+    assert done.nudges == [] and done.pr_posts == [] and done.card_posts == []
+    assert done.raised == []
+
+
+def test_a_resend_dispatches_only_the_review():
+    world = _the_replay_world()
+    world.sweep(at=33)
+    world.find(142)["comments"].append(_bound_verdict(OTHER_SHA, 38))
+    done = world.sweep(at=43)
+    assert done.nudges and all(w == "qa-review.yml" for w, _ in done.nudges)
+    for call in world.gh_calls:
+        assert call[:2] != ("pr", "merge")
+        assert not (call[0] == "api" and call[1].endswith("/dispatches"))
+        assert not (call[:2] == ("workflow", "run") and "agent" in " ".join(call))
