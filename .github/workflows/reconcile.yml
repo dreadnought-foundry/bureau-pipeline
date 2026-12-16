@@ -442,7 +442,7 @@ jobs:
           # a re-run while the column its job reads still names the runner
           # service the job just hung, was killed or lost its runner on
           # (scripts/runner_service.py). Read when this job starts, so a
-          # console move in the minutes since is not seen.
+          # column move in the minutes since is not seen.
           CI_RUNS_ON: ${{ vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
           SHORT_RUNS_ON: ${{ vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
           LONG_RUNS_ON: ${{ vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
