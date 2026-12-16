@@ -432,7 +432,8 @@ class TestProceed:
         assert questions.asked == []
         assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
         said = decisions(lines)
-        assert any(line.startswith(f"infra-deploy: [{SURFACE}] proceed") for line in said)
+        assert f"infra-deploy: [{SURFACE}] proceed — 1 change(s) at {caller.c2[:7]}, none " \
+               "deletes or replaces anything — applying" in said
         assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
 
     def test_the_three_records_are_written_once_each_in_the_train_s_order(
@@ -489,7 +490,13 @@ class TestProceed:
         assert deploy(caller, lines=lines) == 0
         assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
         assert questions.asked == []
-        assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        said = decisions(lines)
+        assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        # The record names the replacement that went ahead, never "none replaces".
+        assert f"infra-deploy: [{SURFACE}] proceed — 2 change(s) at {caller.c2[:7]}, none " \
+               "deletes anything, 1 routine replacement allowed: " \
+               "ConsoleStack/ConsoleTaskDefinition (AWS::ECS::TaskDefinition) — applying" in said
+        assert not any("replaces anything" in line for line in said)
 
 
 # --------------------------------------------------------------------------- #

@@ -896,3 +896,68 @@ def test_doc_says_task_definition_replacements_are_routine():
     assert "2026-12-15" in text
     assert "task definition" in lowered
     assert "removing a task definition still stops" in lowered
+
+
+# --- routine replacements inside a nested stack, and what the proceed says ----
+
+def _nested_pair(*items: dict) -> list[dict]:
+    """A parent whose one change is an inner stack, and that inner stack's own
+    change set holding `items`."""
+    inner = _change_set(*items, stack=f"{DELTASOLV}-AppStack-X", name="inner-a1b2c3d")
+    stack = _rc("AppStack", "AWS::CloudFormation::Stack", replacement="False")
+    stack["ResourceChange"]["ChangeSetId"] = inner["ChangeSetId"]
+    parent = _change_set(stack)
+    inner["ParentChangeSetId"] = parent["ChangeSetId"]
+    return [parent, inner]
+
+
+def test_a_routine_replacement_inside_a_nested_stack_proceeds_and_is_named():
+    verdict = infra_stop_rule.classify(_nested_pair(_rc("ApiTaskDefinition", TASKDEF)))
+    assert verdict.proceed is True
+    assert verdict.stops == []
+    assert [(c.stack, c.logical_id, c.type) for c in verdict.routine] == [
+        (f"{DELTASOLV}-AppStack-X", "ApiTaskDefinition", TASKDEF)]
+
+
+def test_a_removed_task_definition_inside_a_nested_stack_still_stops():
+    verdict = infra_stop_rule.classify(
+        _nested_pair(_rc("ApiTaskDefinition", TASKDEF, action="Remove", replacement=None)))
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {
+        (f"{DELTASOLV}-AppStack-X", "ApiTaskDefinition", TASKDEF, "removed")}
+    assert verdict.routine == []
+
+
+def test_an_unread_nested_stack_still_stops_beside_a_routine_replacement():
+    parent, _ = _nested_pair(_rc("ApiTaskDefinition", TASKDEF))
+    parent["Changes"].append(_rc("ApiTaskDefinition", TASKDEF))
+    verdict = infra_stop_rule.classify([parent])
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {(DELTASOLV, "AppStack", "AWS::CloudFormation::Stack",
+                                   NOT_READ)}
+
+
+def test_the_proceed_clause_says_nothing_replaced_only_when_nothing_was():
+    plain = infra_stop_rule.classify([_change_set(
+        _rc("ApiService", "AWS::ECS::Service", replacement="False"))])
+    assert plain.routine == []
+    assert infra_stop_rule.proceed_clause(plain) == "none deletes or replaces anything"
+    routine = infra_stop_rule.classify([_change_set(
+        _rc("ApiTaskDefinition", TASKDEF), _rc("WorkerTaskDefinition", TASKDEF,
+                                               replacement="Conditional"))])
+    assert infra_stop_rule.proceed_clause(routine) == (
+        "none deletes anything, 2 routine replacements allowed: "
+        f"{DELTASOLV}/ApiTaskDefinition ({TASKDEF}), "
+        f"{DELTASOLV}/WorkerTaskDefinition ({TASKDEF})")
+
+
+def test_a_replacement_that_stops_is_never_counted_routine():
+    verdict = infra_stop_rule.classify([_dre_10944()])
+    assert {c.logical_id for c in verdict.routine} == {
+        "ApiTaskDefinition", "WorkerTaskDefinition"}
+
+
+def test_the_doc_s_nested_section_carves_out_the_task_definition():
+    nested = DOC.read_text().split("## Nested stacks", 1)[1].split("\n## ", 1)[0]
+    assert "task definition" in nested
+    assert "Removing" in nested or "removed" in nested
