@@ -134,7 +134,7 @@ jobs:
   # the map's order.
   owners:
     name: Read the roster
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     outputs:
       owners: ${{ steps.read.outputs.owners }}
@@ -192,7 +192,7 @@ jobs:
   read:
     name: Read ${{ matrix.owner }}
     needs: owners
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 30
     strategy:
       # One owner's missing or under-permissioned installation must not stop

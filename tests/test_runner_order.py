@@ -1,0 +1,609 @@
+"""Every shared workflow runs private jobs on our machines and public jobs on
+GitHub's free runners, with no runner variable (DRE-10979, epic contract
+shared with DRE-10976 and agent-bureau DRE-11060).
+
+Until this card every `runs-on:` line under `.github/workflows/` read a
+per-repository variable and fell back to `["ubuntu-latest"]` when none was
+set. On a private repository that fallback is GitHub's PAID runner: on
+2026-12-15 eight private repositories ran there all afternoon, and with the
+organizations' budgets at $0 such a job is refused, which stops the
+repository's pipeline. The CEO's rule of that day: nothing runs on GitHub
+paid, nothing is set per repository, our own machines come first, RunsOn when
+they are full, Blacksmith when RunsOn is down, and GitHub's free runners only
+for a public repository.
+
+The rule this file pins:
+
+* Every `runs-on:` line is, byte for byte, one of two expressions — LIGHT or
+  HEAVY — written on one line. HEAVY is a job that runs a test suite (a
+  product's or this repository's), runs a product's app, or builds or ships a
+  product; LIGHT is every other job. The class is read off what the job does,
+  never off the variable its line read before, and `HEAVY_JOBS` below names
+  every HEAVY job by file and job name, so a job moved from one class to the
+  other fails here until the list moves with it.
+* No workflow names `BUREAU_RUNS_ON`, `BUREAU_CI_RUNS_ON` or
+  `BUREAU_SHORT_RUNS_ON` any more. The one runner setting a line reads is the
+  organization's `BUREAU_RUNNER_SWITCH`.
+* Both expressions are EVALUATED below, as GitHub evaluates them, for every
+  runner line of every workflow file over every repository visibility
+  (`public`, `private`, `internal`, missing), every switch value (unset,
+  `runs-on`, `blacksmith`, an unknown word) and three repositories (the two
+  named public ones and portico, a private one). `["ubuntu-latest"]` comes out
+  only for a public repository or one of the two named ones; every other
+  repository gets the switch's place in the job's class, or our own machines.
+* The seven env lines that hand a column's value to a script carry the value
+  form — HEAVY's in `CI_RUNS_ON`, LIGHT's in `SHORT_RUNS_ON` and
+  `LONG_RUNS_ON` — and the retry rule's reader (`runner_service.column_of`,
+  DRE-10976) reads the edited files as the right column.
+* README's runner section describes the two classes, the switch and the
+  public rule, and names no per-repository runner variable.
+
+Folded in here: the three lane tests that pinned the old chains
+(`test_short_runs_on_lane.py`, `test_build_runs_on_lane.py`,
+`test_own_runs_on_lane.py`), and their `render_runs_on`, which learns `&&`,
+`==`, the one parenthesized group, `github.event.repository.visibility` and
+`github.repository`, and still refuses any other shape.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = ROOT / ".github" / "workflows"
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import runner_service  # noqa: E402
+
+# --------------------------------------------------------------------------
+# the contract, byte for byte
+# --------------------------------------------------------------------------
+_PUBLIC = (
+    "(github.event.repository.visibility == 'public' || github.repository == "
+    "'dreadnought-foundry/bureau-pipeline' || github.repository == "
+    "'dreadnought-foundry/bureau-harness') && '[\"ubuntu-latest\"]'"
+)
+LIGHT = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=2cpu-linux-arm64\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+    "'[\"self-hosted\",\"bureau-light\"]') }}"
+)
+HEAVY = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=4cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
+    "'[\"self-hosted\",\"bureau-heavy\"]') }}"
+)
+
+
+def value_form(line: str) -> str:
+    """The expression handed to a script in an env line: the same expression
+    with `fromJSON(` and its closing `)` taken off."""
+    head, tail = "${{ fromJSON(", ") }}"
+    assert line.startswith(head) and line.endswith(tail), line
+    return "${{ " + line[len(head):-len(tail)] + " }}"
+
+
+LIGHT_VALUE = value_form(LIGHT)
+HEAVY_VALUE = value_form(HEAVY)
+
+#: The label lists, one per place and class (the contract's table).
+LISTS = {
+    "ours": {"light": ["self-hosted", "bureau-light"],
+             "heavy": ["self-hosted", "bureau-heavy"]},
+    "runs-on": {"light": ["runs-on/runner=2cpu-linux-arm64"],
+                "heavy": ["runs-on/runner=4cpu-linux-arm64/spot=false"]},
+    "blacksmith": {"light": ["blacksmith-2vcpu-ubuntu-2404-arm"],
+                   "heavy": ["blacksmith-4vcpu-ubuntu-2404-arm"]},
+    "public": {"light": ["ubuntu-latest"], "heavy": ["ubuntu-latest"]},
+}
+NAMED_PUBLIC = ("dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/bureau-harness")
+PRIVATE_REPO = "dreadnought-foundry/portico"
+RETIRED = ("BUREAU_RUNS_ON", "BUREAU_CI_RUNS_ON", "BUREAU_SHORT_RUNS_ON")
+
+#: Every HEAVY job, by file and job name, with its reason (DRE-10979 item 1).
+#: `"*"` is a whole file: every job in it runs this repository's own suites.
+#: Every job not named here is LIGHT.
+HEAVY_JOBS: dict[str, set[str] | str] = {
+    # Agents that run the product's own test suite (DRE-4846): a suite on a
+    # light runner (1 CPU, 2 GB, no swap) is killed for memory.
+    "agent-task.yml": {"execute"},
+    "agent-fix.yml": {"fix"},
+    "qa-review.yml": {"review"},
+    # A fix agent told to run the repo's local checks and the test files its
+    # change touches — agent-fix's `fix` work.
+    "red-main-repair.yml": {"repair"},
+    # Starts the product's app (dev server, database, toolchains) and drives
+    # it with Playwright.
+    "verify.yml": {"verify"},
+    # Sets up the product's Node and Python and starts a local run of the
+    # released commit for its `Local screen:` rows.
+    "proof-task.yml": {"execute"},
+    # Each sets up the product's Node and runs the product's own release or
+    # deploy script, which builds what it ships.
+    "release-train.yml": {"release"},
+    "infra-deploy.yml": {"deploy"},
+    # This repository's own test suites.
+    "tests.yml": "*",
+    "smoke-setup-node-cached.yml": "*",
+    "smoke-setup-python-cached.yml": "*",
+    "harness.yml": {"harness"},
+}
+#: The count item 1 names on `main` on 2026-12-16.
+HEAVY_LINE_COUNT = 21
+
+#: The seven column env lines (DRE-10979 item 2), by file, with the class
+#: each carries.
+ENV_LINES = {
+    ("medic.yml", "CI_RUNS_ON"): HEAVY_VALUE,
+    ("medic.yml", "SHORT_RUNS_ON"): LIGHT_VALUE,
+    ("medic.yml", "LONG_RUNS_ON"): LIGHT_VALUE,
+    ("reconcile.yml", "CI_RUNS_ON"): HEAVY_VALUE,
+    ("reconcile.yml", "SHORT_RUNS_ON"): LIGHT_VALUE,
+    ("reconcile.yml", "LONG_RUNS_ON"): LIGHT_VALUE,
+    ("channel-watch.yml", "CI_RUNS_ON"): HEAVY_VALUE,
+}
+
+
+# --------------------------------------------------------------------------
+# reading the workflows
+# --------------------------------------------------------------------------
+def _workflow_files() -> list[Path]:
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
+def _runner_jobs(path: Path) -> dict[str, object]:
+    """job id -> its `runs-on` as YAML reads it, for every job that runs on a
+    runner (a job that `uses:` another workflow has none of its own)."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {job_id: job.get("runs-on")
+            for job_id, job in (doc.get("jobs") or {}).items()
+            if isinstance(job, dict) and "uses" not in job}
+
+
+def _is_heavy(name: str, job_id: str) -> bool:
+    jobs = HEAVY_JOBS.get(name, set())
+    return jobs == "*" or job_id in jobs
+
+
+def expected_line(name: str, job_id: str) -> str:
+    return HEAVY if _is_heavy(name, job_id) else LIGHT
+
+
+_RUNS_ON_TEXT = re.compile(r"^\s*(?:-\s+)?runs-on:(?P<value>.*)$")
+
+
+def _runs_on_text_lines(path: Path) -> list[tuple[int, str]]:
+    """(line number, value) for every `runs-on:` line in the file's TEXT, so a
+    block scalar (`runs-on: >-`) or a list is caught as itself."""
+    return [(n, m.group("value").strip())
+            for n, row in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if (m := _RUNS_ON_TEXT.match(row)) and not row.lstrip().startswith("#")]
+
+
+ALL_JOBS = [(path.name, job_id) for path in _workflow_files()
+            for job_id in _runner_jobs(path)]
+
+
+# --------------------------------------------------------------------------
+# the evaluator: exactly the contract's shape, as GitHub reads it
+# --------------------------------------------------------------------------
+_TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>\|\||&&|==|\(|\))"
+                    r"|(?P<ref>[A-Za-z_][A-Za-z0-9_.\-]*))")
+#: The only context reads the two expressions make.
+_REFS = {"github.event.repository.visibility", "github.repository"}
+
+
+class Shape(AssertionError):
+    """An expression outside the one shape this evaluator reads."""
+
+
+def _tokenize(text: str) -> list[tuple[str, str]]:
+    out, i = [], 0
+    while i < len(text):
+        if text[i:].strip() == "":
+            break
+        m = _TOKEN.match(text, i)
+        if not m or m.end() == i:
+            raise Shape(f"cannot read {text[i:]!r}")
+        kind = m.lastgroup
+        out.append((kind, m.group(kind)))
+        i = m.end()
+    return out
+
+
+def _falsy(value) -> bool:
+    return value is None or value is False or value == "" or value == 0
+
+
+def _equal(left, right) -> bool:
+    """GitHub's `==`: strings compare ignoring case; null against a string
+    coerces both to numbers, so null equals only an empty string."""
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if left is None and right is None:
+        return True
+    other = right if left is None else left
+    return isinstance(other, str) and other.strip() == ""
+
+
+def _evaluate(expr: str, context: dict) -> object:
+    tokens = _tokenize(expr)
+    pos = 0
+    groups = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else (None, None)
+
+    def take(kind=None, value=None):
+        nonlocal pos
+        tok = peek()
+        if tok[0] is None or (kind and tok[0] != kind) or (value and tok[1] != value):
+            raise Shape(f"expected {value or kind} at token {pos} of {expr!r}, got {tok}")
+        pos += 1
+        return tok
+
+    def primary():
+        nonlocal groups
+        kind, text = peek()
+        if kind == "op" and text == "(":
+            groups += 1
+            if groups > 1:
+                raise Shape(f"more than one parenthesized group in {expr!r}")
+            take("op", "(")
+            value = or_expr()
+            take("op", ")")
+            return value
+        if kind == "str":
+            take()
+            return text[1:-1].replace("''", "'")
+        if kind == "ref":
+            take()
+            if text.startswith("vars."):
+                name = text[len("vars."):]
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                    raise Shape(f"not a variable name: {text!r}")
+                # An unset variable reads as the empty string.
+                return context.get("vars", {}).get(name, "")
+            if text in _REFS:
+                return context.get(text)
+            raise Shape(f"reads {text!r}, which the contract's expressions never read")
+        raise Shape(f"unexpected {text!r} in {expr!r}")
+
+    def comparison():
+        left = primary()
+        if peek() == ("op", "=="):
+            take()
+            return _equal(left, primary())
+        return left
+
+    def and_expr():
+        value = comparison()
+        while peek() == ("op", "&&"):
+            take()
+            right = comparison()
+            value = value if _falsy(value) else right
+        return value
+
+    def or_expr():
+        value = and_expr()
+        while peek() == ("op", "||"):
+            take()
+            right = and_expr()
+            value = right if _falsy(value) else value
+        return value
+
+    result = or_expr()
+    if pos != len(tokens):
+        raise Shape(f"trailing {tokens[pos:]} in {expr!r}")
+    return result
+
+
+_LINE = re.compile(r"^\$\{\{ fromJSON\((?P<expr>.+)\) \}\}$")
+_VALUE = re.compile(r"^\$\{\{ (?P<expr>.+) \}\}$")
+
+
+def render_runs_on(expr: str, variables: dict[str, str], *, visibility=None,
+                   repository: str = PRIVATE_REPO) -> list[str]:
+    """Evaluate a `${{ fromJSON(...) }}` runs-on the way GitHub does: `||` and
+    `&&` return an operand, null/false/0/'' are falsy, `==` compares strings
+    ignoring case, an unset variable is '' and a missing visibility is null,
+    and `fromJSON` parses the winner. Only the `||`/`&&`/`==` operators, string
+    literals, `vars.*`, `github.event.repository.visibility`,
+    `github.repository` and one parenthesized group are read; any other shape
+    is refused rather than approximated."""
+    match = _LINE.match(expr)
+    if not match:
+        raise Shape(f"not a fromJSON runs-on expression: {expr!r}")
+    return _render(match.group("expr"), variables, visibility, repository)
+
+
+def render_value(expr: str, variables: dict[str, str], *, visibility=None,
+                 repository: str = PRIVATE_REPO) -> list[str]:
+    """The value form an env line hands a script, parsed as its reader does."""
+    match = _VALUE.match(expr)
+    if not match or match.group("expr").startswith("fromJSON("):
+        raise Shape(f"not a value-form expression: {expr!r}")
+    return _render(match.group("expr"), variables, visibility, repository)
+
+
+def _render(inner, variables, visibility, repository) -> list[str]:
+    context = {"vars": variables,
+               "github.event.repository.visibility": visibility,
+               "github.repository": repository}
+    value = _evaluate(inner, context)
+    if not isinstance(value, str) or _falsy(value):
+        raise Shape(f"rendered {value!r}, not a JSON label list")
+    labels = json.loads(value)
+    assert isinstance(labels, list) and labels, value
+    return labels
+
+
+VISIBILITIES = ["public", "private", "internal", None]
+SWITCHES = [None, "runs-on", "blacksmith", "granite"]
+REPOSITORIES = [*NAMED_PUBLIC, PRIVATE_REPO]
+
+
+def expected_labels(job_class: str, visibility, switch, repository) -> list[str]:
+    if visibility == "public" or repository in NAMED_PUBLIC:
+        return LISTS["public"][job_class]
+    if switch in ("runs-on", "blacksmith"):
+        return LISTS[switch][job_class]
+    return LISTS["ours"][job_class]
+
+
+def _switch_vars(switch) -> dict[str, str]:
+    # The retired variables are set on purpose: a line that still read one
+    # would land somewhere else and fail.
+    base = {name: '["ubuntu-latest"]' for name in RETIRED}
+    return base if switch is None else {**base, "BUREAU_RUNNER_SWITCH": switch}
+
+
+def _is_github_hosted(labels: list[str]) -> bool:
+    return any(label.startswith(("ubuntu-", "macos-", "windows-")) for label in labels)
+
+
+# --------------------------------------------------------------------------
+# the contract is the one the retry rule reads
+# --------------------------------------------------------------------------
+def test_the_two_lines_are_the_retry_rules_byte_for_byte() -> None:
+    assert runner_service.LIGHT == LIGHT
+    assert runner_service.HEAVY == HEAVY
+
+
+@pytest.mark.parametrize("line, job_class", [(LIGHT, "light"), (HEAVY, "heavy")],
+                         ids=["light", "heavy"])
+def test_each_line_renders_the_contracts_table(line: str, job_class: str) -> None:
+    for visibility in VISIBILITIES:
+        for switch in SWITCHES:
+            for repository in REPOSITORIES:
+                got = render_runs_on(line, _switch_vars(switch), visibility=visibility,
+                                     repository=repository)
+                assert got == expected_labels(job_class, visibility, switch, repository), (
+                    job_class, visibility, switch, repository)
+
+
+# --------------------------------------------------------------------------
+# every runner line is the LIGHT or the HEAVY expression, by job
+# --------------------------------------------------------------------------
+def test_there_is_a_runner_job_to_read() -> None:
+    assert len(ALL_JOBS) >= 97
+
+
+@pytest.mark.parametrize("name, job_id", ALL_JOBS,
+                         ids=[f"{n}:{j}" for n, j in ALL_JOBS])
+def test_every_runner_job_reads_its_classes_line(name: str, job_id: str) -> None:
+    got = _runner_jobs(WORKFLOWS / name)[job_id]
+    want = expected_line(name, job_id)
+    assert got == want, (
+        f"{name}:{job_id} must run on the "
+        f"{'HEAVY' if want == HEAVY else 'LIGHT'} expression byte for byte; "
+        f"it reads {got!r}. A job that runs a test suite, runs a product's app, "
+        f"or builds or ships a product is HEAVY and is named in HEAVY_JOBS; "
+        f"every other job is LIGHT.")
+
+
+@pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
+def test_every_runs_on_line_is_one_line_of_the_contract(path: Path) -> None:
+    """Read off the TEXT, so a block scalar, a list or a literal label is
+    caught as written, not as YAML folds it."""
+    wrong = [(n, value) for n, value in _runs_on_text_lines(path)
+             if value not in (LIGHT, HEAVY)]
+    assert not wrong, f"{path.name}: runs-on lines outside the contract: {wrong}"
+
+
+def test_every_named_heavy_job_exists() -> None:
+    """The list moves with the workflows: a HEAVY job that is renamed or
+    removed fails here rather than silently falling to LIGHT's name."""
+    missing = []
+    for name, jobs in HEAVY_JOBS.items():
+        present = _runner_jobs(WORKFLOWS / name)
+        if jobs == "*":
+            if not present:
+                missing.append(f"{name}:*")
+            continue
+        missing += [f"{name}:{job}" for job in sorted(jobs) if job not in present]
+    assert not missing, missing
+
+
+def test_the_heavy_lines_are_the_ones_item_1_counts() -> None:
+    heavy = [(name, job) for name, job in ALL_JOBS if _is_heavy(name, job)]
+    assert len(heavy) == HEAVY_LINE_COUNT, heavy
+    text_heavy = sum(value == HEAVY for path in _workflow_files()
+                     for _n, value in _runs_on_text_lines(path))
+    assert text_heavy == HEAVY_LINE_COUNT
+
+
+@pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
+def test_no_workflow_names_a_retired_runner_variable(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    named = [name for name in RETIRED if re.search(rf"\b{name}\b", text)]
+    assert not named, f"{path.name} still names {named}"
+
+
+# --------------------------------------------------------------------------
+# evaluated: public on GitHub's free runner, everything else never hosted
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("name, job_id", ALL_JOBS,
+                         ids=[f"{n}:{j}" for n, j in ALL_JOBS])
+def test_every_runner_line_renders_the_rule(name: str, job_id: str) -> None:
+    line = _runner_jobs(WORKFLOWS / name)[job_id]
+    job_class = "heavy" if _is_heavy(name, job_id) else "light"
+    for visibility in VISIBILITIES:
+        for switch in SWITCHES:
+            for repository in REPOSITORIES:
+                got = render_runs_on(line, _switch_vars(switch),
+                                     visibility=visibility, repository=repository)
+                want = expected_labels(job_class, visibility, switch, repository)
+                assert got == want, (
+                    f"{name}:{job_id} rendered {got} for visibility={visibility} "
+                    f"switch={switch} repository={repository}; want {want}")
+                public = visibility == "public" or repository in NAMED_PUBLIC
+                if not public:
+                    assert not _is_github_hosted(got), (
+                        f"{name}:{job_id} sends a repository that is neither public "
+                        f"nor named ({repository}, visibility={visibility}) to "
+                        f"GitHub's runner: {got}")
+
+
+@pytest.mark.parametrize("line", [LIGHT, HEAVY], ids=["light", "heavy"])
+def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
+    """A scheduled run carries no repository in its event, so visibility is
+    missing; the two named public repositories still get the free runner."""
+    for repository in NAMED_PUBLIC:
+        assert render_runs_on(line, {}, visibility=None,
+                              repository=repository) == ["ubuntu-latest"]
+
+
+@pytest.mark.parametrize("line, ours", [(LIGHT, LISTS["ours"]["light"]),
+                                        (HEAVY, LISTS["ours"]["heavy"])],
+                         ids=["light", "heavy"])
+def test_a_missing_visibility_fails_closed(line: str, ours: list[str]) -> None:
+    """Never `private == false`: a missing field must read as not public, so a
+    private repository's timed run asks for our machines."""
+    assert render_runs_on(line, {}, visibility=None, repository=PRIVATE_REPO) == ours
+    assert "repository.private" not in line
+
+
+# --------------------------------------------------------------------------
+# the evaluator refuses any other shape
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("expr", [
+    "${{ fromJSON(startsWith(vars.X, 'a') && '[\"a\"]' || '[\"b\"]') }}",
+    "${{ fromJSON(!vars.X && '[\"a\"]' || '[\"b\"]') }}",
+    "${{ fromJSON(vars.X != 'a' && '[\"a\"]' || '[\"b\"]') }}",
+    "${{ fromJSON(github.event.repository.private == false && '[\"a\"]' || '[\"b\"]') }}",
+    "${{ fromJSON((vars.X == 'a') && '[\"a\"]' || (vars.Y == 'b') && '[\"b\"]' || '[\"c\"]') }}",
+    "${{ fromJSON(inputs.runner || '[\"b\"]') }}",
+    "${{ fromJSON(matrix.os) }}",
+    "${{ vars.X || '[\"b\"]' }}",
+    "ubuntu-latest",
+], ids=["function", "not", "not-equal", "private-field", "two-groups", "inputs",
+        "matrix", "not-fromjson", "literal"])
+def test_the_evaluator_refuses_any_other_shape(expr: str) -> None:
+    with pytest.raises(Shape):
+        render_runs_on(expr, {"X": "a", "Y": "b"})
+
+
+def test_the_evaluator_reads_the_retired_chain_shape() -> None:
+    """The older chains are inside the shape (operands and `||`), so the
+    evaluator reads them as GitHub did — which is how this file shows a line
+    left on one would put a private repository on GitHub's runner."""
+    chain = "${{ fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]') }}"
+    assert render_runs_on(chain, {}) == ["ubuntu-latest"]
+    assert render_runs_on(chain, {"BUREAU_RUNS_ON": '["self-hosted"]'}) == ["self-hosted"]
+
+
+# --------------------------------------------------------------------------
+# the seven column env lines carry the value form
+# --------------------------------------------------------------------------
+_ENV_LINE = re.compile(r"^\s+(?P<name>CI_RUNS_ON|SHORT_RUNS_ON|LONG_RUNS_ON):\s*(?P<value>.*)$")
+
+
+def _env_lines() -> dict[tuple[str, str], list[str]]:
+    found: dict[tuple[str, str], list[str]] = {}
+    for path in _workflow_files():
+        for row in path.read_text(encoding="utf-8").splitlines():
+            if (m := _ENV_LINE.match(row)):
+                found.setdefault((path.name, m.group("name")), []).append(m.group("value"))
+    return found
+
+
+def test_the_column_env_lines_are_exactly_the_seven() -> None:
+    found = _env_lines()
+    assert set(found) == set(ENV_LINES)
+    assert all(len(values) == 1 for values in found.values()), found
+
+
+@pytest.mark.parametrize("key", sorted(ENV_LINES), ids=lambda k: f"{k[0]}:{k[1]}")
+def test_each_column_env_line_carries_its_classes_value(key) -> None:
+    (value,) = _env_lines()[key]
+    assert value == ENV_LINES[key], f"{key[0]} {key[1]}: {value!r}"
+
+
+@pytest.mark.parametrize("key", sorted(ENV_LINES), ids=lambda k: f"{k[0]}:{k[1]}")
+def test_each_column_env_line_renders_what_its_runner_line_renders(key) -> None:
+    (value,) = _env_lines()[key]
+    line = HEAVY if key[1] == "CI_RUNS_ON" else LIGHT
+    for visibility in VISIBILITIES:
+        for switch in SWITCHES:
+            for repository in REPOSITORIES:
+                kw = {"visibility": visibility, "repository": repository}
+                assert render_value(value, _switch_vars(switch), **kw) == \
+                    render_runs_on(line, _switch_vars(switch), **kw)
+
+
+def test_the_value_form_is_the_line_less_fromjson() -> None:
+    assert LIGHT_VALUE.startswith("${{ (github.event.repository.visibility == 'public' ")
+    assert LIGHT_VALUE.endswith("'[\"self-hosted\",\"bureau-light\"]' }}")
+    assert HEAVY_VALUE.endswith("'[\"self-hosted\",\"bureau-heavy\"]' }}")
+    assert "fromJSON" not in LIGHT_VALUE and "fromJSON" not in HEAVY_VALUE
+
+
+# --------------------------------------------------------------------------
+# the retry rule reads the edited files as the right column (DRE-10976)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("name, column", [
+    ("tests.yml", "ci"),
+    ("verify.yml", "ci"),
+    ("reconcile.yml", "long"),
+    # Mixes the two classes: `repair` HEAVY, `clear-notices` LIGHT.
+    ("red-main-repair.yml", "ci"),
+])
+def test_the_retry_rule_reads_the_edited_files_column(name: str, column: str) -> None:
+    text = (WORKFLOWS / name).read_text(encoding="utf-8")
+    assert runner_service.column_of(text) == column
+
+
+# --------------------------------------------------------------------------
+# README's runner section
+# --------------------------------------------------------------------------
+def _readme_runner_section() -> str:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    start = text.index("\n## The two runner classes")
+    end = text.find("\n## ", start + 1)
+    return text[start:end if end != -1 else len(text)]
+
+
+def test_readme_describes_the_two_classes_the_switch_and_the_public_rule() -> None:
+    section = _readme_runner_section()
+    for needed in ("LIGHT", "HEAVY", "BUREAU_RUNNER_SWITCH",
+                   "github.event.repository.visibility", *NAMED_PUBLIC,
+                   "tests/test_runner_order.py"):
+        assert needed in section, needed
+    for place in LISTS.values():
+        for labels in place.values():
+            assert json.dumps(labels, separators=(",", ":")) in section, labels
+
+
+def test_readme_names_no_per_repository_runner_variable() -> None:
+    section = _readme_runner_section()
+    named = [name for name in RETIRED if name in section]
+    assert not named, named
+    assert "The three runner lanes" not in (ROOT / "README.md").read_text(encoding="utf-8")

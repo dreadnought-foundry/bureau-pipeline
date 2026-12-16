@@ -42,9 +42,11 @@ import yaml
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import medic_retry  # noqa: E402
+import runner_service  # noqa: E402
 import medic_wake  # noqa: E402
 
 MEDIC = os.path.join(ROOT, ".github", "workflows", "medic.yml")
@@ -375,9 +377,10 @@ def _gate(*, event="push", branch=DEFAULT, tip=TIP_SHA, tip_rc=0, head_repositor
         # reads with the tip, which reads as no workflow file, so the gate
         # keeps the retry and the superseded rule alone decides here.
         "github.event.workflow_run.path": ".github/workflows/tests.yml",
-        "vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
-        "vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
-        "vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
+        # The columns' value forms (DRE-10979): HEAVY's in `ci`, LIGHT's in
+        # `short` and `long`, each as the public repository renders it.
+        runner_service.HEAVY[len("${{ fromJSON("):-len(") }}")]: '["ubuntu-latest"]',
+        runner_service.LIGHT[len("${{ fromJSON("):-len(") }}")]: '["ubuntu-latest"]',
     }
     env = {k: _render(str(v), values) for k, v in (step.get("env") or {}).items()}
     with tempfile.TemporaryDirectory() as raw:

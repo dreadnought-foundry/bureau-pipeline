@@ -104,7 +104,7 @@ concurrency:
 jobs:
   select:
     name: Select the alerts
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # The read door's OIDC token, as reconcile.yml's jobs have it. A job-level
     # block replaces the workflow's, so the read is restated.
@@ -177,7 +177,7 @@ jobs:
     name: Repair ${{ matrix.card }}
     needs: select
     if: needs.select.outputs.dry_run == 'false' && needs.select.outputs.alerts != '' && needs.select.outputs.alerts != '[]'
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # ALARM_REPAIR_MAX_TURNS is 60.
     timeout-minutes: 60
     # The door again, for `apply`'s read of the alert's title, and every

@@ -82,8 +82,8 @@ on:
 jobs:
   apply:
     name: Apply the machine steps
-    # The short lane: scripts only, no model.
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-10979): scripts only, no model.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # Above `apply`'s budget (Q4): 210 minutes for the plans, the rest for the
     # checkouts, the reads and the closes.
     timeout-minutes: 240

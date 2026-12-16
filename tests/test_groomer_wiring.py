@@ -83,6 +83,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 import groom_judgement  # noqa: E402
 import groom_lookups  # noqa: E402
 import groomer  # noqa: E402
+import runner_service  # noqa: E402
 
 PIPELINE = "dreadnought-foundry/bureau-pipeline"
 
@@ -164,8 +165,10 @@ LAST_LINE = 'exit "${DRAIN_RC:-0}"'
 RECEIPT_IF = ("inputs.mode != 'drain' && inputs.card != '' "
               "&& inputs.dry_run != 'true'")
 
-#: The `runs-on` every reusable job here carries (tests/test_runs_on_switchable.py).
-RUNS_ON = "fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]')"
+#: The `runs-on` every job here carries: the LIGHT line, inside its `${{ }}`
+#: (DRE-10979, tests/test_runner_order.py) — the groomer reads and writes cards
+#: and text, and runs no suite, app or build.
+RUNS_ON = runner_service.LIGHT[len("${{"):-len("}}")].strip()
 
 #: The two UTC cron lines of the morning proposal (DRE-4677, moved to 06:00 by
 #: DRE-4969). Every day both fire and exactly one of them is 06:00 on the

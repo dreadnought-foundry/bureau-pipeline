@@ -56,6 +56,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groom_replay_gate  # noqa: E402
 import reconcile  # noqa: E402
+import runner_service  # noqa: E402
 
 WEEK = "groom-week.yml"
 CRON = "11 10 * * 0"
@@ -63,8 +64,9 @@ MINUTE = 11
 LOCAL_GROOMER = "./.github/workflows/groomer.yml"
 CASES_DIR = "tests/fixtures/groom-replay-cases"
 REPLAY_SET = f"{CASES_DIR}/replay-set.json"
-SHORT_RUNS_ON = ("${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON "
-                 "|| '[\"ubuntu-latest\"]') }}")
+#: Every job here is a script, so it reads the LIGHT line (DRE-10979,
+#: tests/test_runner_order.py).
+LIGHT_RUNS_ON = runner_service.LIGHT
 
 WHICH_WEEK_STEP = "Which week"
 DOWNLOAD_STEP = "Download the main replay's verified proposal"
@@ -330,7 +332,7 @@ def test_the_replay_set_is_on_main_and_never_a_verify_step_path():
 def test_week_runs_always_after_both():
     job = _job("week")
     assert _expression(job["if"]) == "always()"
-    assert job["runs-on"] == SHORT_RUNS_ON
+    assert job["runs-on"] == LIGHT_RUNS_ON
     assert isinstance(job.get("timeout-minutes"), int)
 
 

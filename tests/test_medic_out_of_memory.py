@@ -71,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import medic_classify  # noqa: E402
 import medic_retry  # noqa: E402
 import out_of_memory  # noqa: E402
+import runner_service  # noqa: E402
 import stream_watchdog  # noqa: E402
 
 # The gate evaluator DRE-3430 built over medic.yml's own `if:` expressions —
@@ -850,10 +851,11 @@ def _render(text: str, values: dict) -> str:
 
 
 #: The three column expressions the gate step hands `decide` (DRE-8817), as
-#: GitHub evaluates them at re-run time.
-CI_EXPR = "vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'"
-SHORT_EXPR = "vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'"
-LONG_EXPR = "vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'"
+#: GitHub evaluates them at re-run time: since DRE-10979 the value forms of
+#: the two lines, HEAVY's in `ci` and LIGHT's in `short` and `long` — so the
+#: last two are one expression and always hand the same value.
+CI_EXPR = runner_service.HEAVY[len("${{ fromJSON("):-len(") }}")]
+SHORT_EXPR = LONG_EXPR = runner_service.LIGHT[len("${{ fromJSON("):-len(") }}")]
 
 
 def run_gate_step(log_text: str, *, attempt: str, prior: str = "",
@@ -885,8 +887,9 @@ def run_gate_step(log_text: str, *, attempt: str, prior: str = "",
         "github.event.repository.default_branch": "main",
         "github.token": "test-token",
         "github.event.workflow_run.path": ".github/workflows/ci.yml",
-        CI_EXPR: ci, SHORT_EXPR: short, LONG_EXPR: long,
+        CI_EXPR: ci, SHORT_EXPR: short,
     }
+    assert short == long, "`short` and `long` read one expression (DRE-10979)"
     env = {k: _render(str(v), values) for k, v in (step.get("env") or {}).items()}
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)

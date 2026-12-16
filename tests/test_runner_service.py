@@ -113,19 +113,20 @@ def test_no_column_says_why():
     ("tests.yml", "ci"),
     ("smoke-setup-node-cached.yml", "ci"),
     ("smoke-setup-python-cached.yml", "ci"),
-    ("hygiene.yml", "short"),
-    ("release-gate.yml", "short"),
-    ("promote-channel.yml", "short"),
-    ("nightly-watch.yml", "short"),
-    ("channel-watch.yml", "short"),
-    ("harness.yml", "long"),
-    # Their runs-on is a multi-line on-demand form, read whole, and it is
-    # neither a chain nor one of the two lines.
-    ("agent-task.yml", None),
-    ("agent-fix.yml", None),
-    ("qa-review.yml", None),
+    # Since DRE-10979 every runner line is the HEAVY or the LIGHT line: a
+    # file with a HEAVY job reads `ci`, a file of LIGHT jobs `long`.
+    ("hygiene.yml", "long"),
+    ("release-gate.yml", "long"),
+    ("promote-channel.yml", "long"),
+    ("nightly-watch.yml", "long"),
+    ("channel-watch.yml", "long"),
+    ("harness.yml", "ci"),
+    ("agent-task.yml", "ci"),
+    ("agent-fix.yml", "ci"),
+    ("qa-review.yml", "ci"),
+    ("triage-repair.yml", "long"),
+    # They call a reusable workflow.
     ("self-agent-task.yml", None),
-    ("triage-repair.yml", None),
     ("groom-replay-gate.yml", None),
     ("self-linear-sync.yml", None),
 ])

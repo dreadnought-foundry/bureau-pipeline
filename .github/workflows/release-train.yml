@@ -290,18 +290,15 @@ jobs:
   wait:
     name: Wait until ${{ github.event.inputs.not_before }}
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.not_before != ''
-    # The SHORT-job lane (DRE-4606). This job is `release_train.py wait` and
-    # nothing else — no Claude call, no build, no test suite — and it SLEEPS:
-    # on the long chain it held a 20-minute-Claude-job runner for up to seventy
-    # minutes doing nothing. `plan` below is 16 SECONDS and drew from the same
-    # pool: on 2026-09-22 between 13:00 and 13:17 PT Portico's waited 26
-    # minutes for a `bureau-light` slot while all three heavy runners sat idle
-    # and ineligible, and over 2026-09-18 22:00 PT → 2026-09-22 13:00 PT its
-    # queue wait was p90 44 minutes, max 81, across 109 jobs. A repo routes its
-    # short jobs elsewhere by setting `BUREAU_SHORT_RUNS_ON`; with it unset
-    # this is the same chain it has always been, so nothing changes until a
-    # repo opts in (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-4606, DRE-10979). This job is `release_train.py wait` and
+    # nothing else — no Claude call, no build, no test suite — and it SLEEPS,
+    # up to seventy minutes, so it must never hold a heavy machine.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # Above release_train.WAIT_CEILING_MINUTES (60) plus the slack and the two
     # checkouts; tests/test_release_train_re_arm.py holds it there.
     timeout-minutes: 70
@@ -342,10 +339,10 @@ jobs:
     # group is the collapse working, and plans nothing.
     needs: wait
     if: ${{ !cancelled() && needs.wait.result != 'cancelled' }}
-    # The short lane, same as `wait` above (DRE-4606). This job only DECIDES —
-    # two checkouts, then `release_train.py` over the caller's own
-    # `github.token`; it assumes no cloud role and cuts nothing.
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `wait` above (DRE-10979). This job only DECIDES — two
+    # checkouts, then `release_train.py` over the caller's own `github.token`;
+    # it assumes no cloud role and cuts nothing.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -514,12 +511,15 @@ jobs:
     # skipped on every run that was not re-armed. A failed plan (a refusal)
     # still releases nothing, exactly as before.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != '' }}
-    # The LONG chain, on purpose (DRE-4606). This is the job that does the
-    # work — it assumes the caller's release role and cuts the release, up to
-    # sixty minutes of it — so it belongs with the agent, critic and verifier
-    # jobs. It is what the short lane clears the way for, never a rider on it;
-    # `tests/test_short_runs_on_lane.py` pins it here by name.
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # HEAVY, on purpose (DRE-10979). This is the job that does the work — it
+    # sets up the product's Node and runs the product's own release script,
+    # which builds what it ships, up to sixty minutes of it.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
+    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
+    # else (DRE-10979, `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
