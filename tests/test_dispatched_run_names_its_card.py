@@ -128,6 +128,8 @@ record = {
     "changedFiles": 1,
     "additions": 1,
     "deletions": 0,
+    # ...and the base commit, read for a pull request that merged (DRE-10717).
+    "baseRefOid": "1" * 40,
     "createdAt": "2026-10-02T17:00:00Z",
     "author": {"is_bot": True, "login": "app/agent-bureau-bot"},
     "url": "https://github.com/o/r/pull/1",
