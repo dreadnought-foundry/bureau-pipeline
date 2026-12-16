@@ -507,12 +507,14 @@ jobs:
       # and comment on GH_TOKEN and the sweep's Linear key. Its own process,
       # so `reconcile.py` is not edited, and `continue-on-error: true`, so a
       # failure here never fails the sweep — the run log shows it red. Bounded
-      # at 3 minutes so it cannot spend the job's 10 on the phases after it;
-      # a cut pass is read again by the next full sweep.
+      # at 5 minutes so it cannot spend the job's 10 on the phases after it,
+      # and no lower: the read door's ask-again wait (90 s plus a 60 s floor
+      # lag) must fit twice in every timeout (`test_read_door_ask_again.py`).
+      # A cut pass is read again by the next full sweep.
       - name: Re-run a merged pull request's dead review
         if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 5
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
