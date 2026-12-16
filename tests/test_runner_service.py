@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,105 @@ def test_this_repos_own_workflow_files(name, column):
     assert runner_service.column_of(text) == column
 
 
+# --- the two lines the workflows write (DRE-10976) ----------------------------
+#
+# Byte for byte as the epic's contract writes them (DRE-10979 writes them into
+# the workflows; agent-bureau DRE-11060 shares the same contract).
+
+_PUBLIC = ("(github.event.repository.visibility == 'public' || github.repository == "
+           "'dreadnought-foundry/bureau-pipeline' || github.repository == "
+           "'dreadnought-foundry/bureau-harness') && '[\"ubuntu-latest\"]'")
+LIGHT = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+         "'[\"runs-on/runner=2cpu-linux-arm64\"]' || vars.BUREAU_RUNNER_SWITCH == "
+         "'blacksmith' && '[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+         "'[\"self-hosted\",\"bureau-light\"]') }}")
+HEAVY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+         "'[\"runs-on/runner=4cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+         "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
+         "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+
+#: The contract's label lists, one per place and class: (light, heavy, services).
+PLACES = {
+    "our machines": ('["self-hosted","bureau-light"]', '["self-hosted","bureau-heavy"]',
+                     {"mac-mini", "mac-studio"}),
+    "RunsOn": ('["runs-on/runner=2cpu-linux-arm64"]',
+               '["runs-on/runner=4cpu-linux-arm64/spot=false"]', {"runs-on"}),
+    "Blacksmith": ('["blacksmith-2vcpu-ubuntu-2404-arm"]',
+                   '["blacksmith-4vcpu-ubuntu-2404-arm"]', {"blacksmith"}),
+    "a public repository": ('["ubuntu-latest"]', '["ubuntu-latest"]', {"github-hosted"}),
+}
+
+
+def test_the_two_lines_are_the_contracts_byte_for_byte():
+    assert runner_service.LIGHT == LIGHT
+    assert runner_service.HEAVY == HEAVY
+
+
+def test_a_file_whose_every_line_is_light_reads_as_long():
+    assert runner_service.column_of(workflow(LIGHT)) == "long"
+    assert runner_service.column_of(workflow(LIGHT, LIGHT, LIGHT)) == "long"
+
+
+def test_a_file_whose_every_line_is_heavy_reads_as_ci():
+    assert runner_service.column_of(workflow(HEAVY)) == "ci"
+    assert runner_service.column_of(workflow(HEAVY, HEAVY)) == "ci"
+
+
+def test_a_file_mixing_heavy_and_light_reads_as_ci_never_none():
+    # The shape of red-main-repair.yml (`repair` HEAVY, `clear-notices` LIGHT)
+    # and release-train.yml (`release` HEAVY, `wait` and `plan` LIGHT) after
+    # DRE-10979.
+    assert runner_service.column_of(workflow(HEAVY, LIGHT)) == "ci"
+    assert runner_service.column_of(workflow(LIGHT, HEAVY, LIGHT)) == "ci"
+    column, why = runner_service.read_column(workflow(LIGHT, HEAVY))
+    assert column == "ci" and why
+
+
+def test_the_lines_survive_reflowed_whitespace_and_a_trailing_comment():
+    spaced = HEAVY.replace(" || ", "||").replace("fromJSON(", "fromJSON( ")
+    assert runner_service.column_of(workflow(spaced + "   # the heavy lane")) == "ci"
+
+
+@pytest.mark.parametrize("line", [LIGHT, HEAVY], ids=["light", "heavy"])
+def test_a_line_beside_one_of_todays_chains_or_a_literal_reads_no_column(line):
+    # Alone the line is attributed, so None beside anything else is the mix,
+    # not an unread line.
+    assert runner_service.column_of(workflow(line)) is not None
+    for other in (CI, SHORT, LONG, "ubuntu-latest", "[self-hosted, bureau-light]"):
+        assert runner_service.column_of(workflow(line, other)) is None, other
+        assert runner_service.column_of(workflow(other, line)) is None, other
+    assert runner_service.column_of(workflow(HEAVY, LIGHT, CI)) is None
+    column, why = runner_service.read_column(workflow(line, CI))
+    assert column is None and why
+
+
+def test_a_line_in_a_file_that_calls_a_reusable_workflow_reads_no_column():
+    text = workflow(HEAVY, extra="  call:\n    uses: ./.github/workflows/groomer.yml\n")
+    assert runner_service.column_of(workflow(HEAVY)) == "ci"
+    assert runner_service.column_of(text) is None
+
+
+def test_both_lines_name_the_same_service_for_each_place_at_every_switch_value():
+    # Read off the two lines themselves, in the order the expression tries
+    # them: public, `runs-on`, `blacksmith`, our machines. A file mixing the
+    # two classes holds the same whichever column it reads.
+    def lists(line):
+        return re.findall(r"'(\[[^']*\])'", line)
+
+    light, heavy = lists(runner_service.LIGHT), lists(runner_service.HEAVY)
+    assert len(light) == len(heavy) == 4
+    for place, light_list, heavy_list in zip(PLACES, light, heavy):
+        assert (light_list, heavy_list) == PLACES[place][:2], place
+        assert runner_service.services_named(light_list) == \
+            runner_service.services_named(heavy_list), place
+
+
+def test_the_light_and_heavy_lists_of_each_place_name_the_same_service():
+    for place, (light, heavy, services) in PLACES.items():
+        assert runner_service.services_named(light) == frozenset(services), place
+        assert runner_service.services_named(heavy) == frozenset(services), place
+
+
 # --- the service a job ran on -------------------------------------------------
 
 @pytest.mark.parametrize("job, service", [
@@ -150,6 +250,17 @@ def test_each_job_record_row_names_its_service(job, service):
 ], ids=["other", "empty", "none", "no-field", "not-a-prefix"])
 def test_a_job_record_that_matches_no_row_is_unknown(job):
     assert runner_service.service_of(job) == "unknown"
+
+
+def test_a_job_record_carrying_a_blacksmith_label_ran_on_blacksmith():
+    for labels in (["blacksmith-2vcpu-ubuntu-2404-arm"],
+                   ["blacksmith-4vcpu-ubuntu-2404-arm"],
+                   ["self-hosted", "blacksmith-2vcpu-ubuntu-2404-arm"]):
+        job = {"runner_name": "blacksmith-runner-x", "labels": labels}
+        assert runner_service.service_of(job) == "blacksmith", labels
+        assert runner_service.service_of(dict(job, runner_name="")) == "blacksmith", labels
+    # A label that only mentions the name is not one of its labels.
+    assert runner_service.service_of({"labels": ["my-blacksmith-2vcpu"]}) == "unknown"
 
 
 # --- the services a column value names ----------------------------------------
@@ -188,6 +299,25 @@ def test_each_column_value_row_names_its_services(value, services):
         "not-json", "empty", "none"])
 def test_a_column_value_that_matches_no_row_is_unknown(value):
     assert runner_service.services_named(value) == frozenset({"unknown"})
+
+
+def test_every_label_list_of_the_contract_names_one_service():
+    named = {
+        '["blacksmith-2vcpu-ubuntu-2404-arm"]': {"blacksmith"},
+        '["blacksmith-4vcpu-ubuntu-2404-arm"]': {"blacksmith"},
+        '["runs-on/runner=2cpu-linux-arm64"]': {"runs-on"},
+        '["runs-on/runner=4cpu-linux-arm64/spot=false"]': {"runs-on"},
+        '["self-hosted","bureau-light"]': {"mac-mini", "mac-studio"},
+        '["self-hosted","bureau-heavy"]': {"mac-mini", "mac-studio"},
+        '["ubuntu-latest"]': {"github-hosted"},
+    }
+    for value, services in named.items():
+        assert runner_service.services_named(value) == frozenset(services), value
+    # Any label opening `blacksmith-` names it, whatever its neighbors.
+    assert runner_service.services_named('["blacksmith-8vcpu-ubuntu-2204"]') == \
+        frozenset({"blacksmith"})
+    assert runner_service.services_named('["ubuntu-latest", "blacksmith-2vcpu"]') == \
+        frozenset({"blacksmith"})
 
 
 # --- the bad ends -------------------------------------------------------------
@@ -291,6 +421,45 @@ def test_either_mac_pool_holds_a_job_on_either_mac():
         assert runner_service.gate([(job, runner_service.HANG)], "ci", columns).allow is False
 
 
+def test_a_hang_on_blacksmith_is_held_while_the_column_names_blacksmith():
+    job = {"name": "Pipeline Tests", "conclusion": "cancelled",
+           "runner_name": "blacksmith-runner-1",
+           "labels": ["blacksmith-4vcpu-ubuntu-2404-arm"]}
+    for value in PLACES["Blacksmith"][:2]:
+        held = runner_service.gate([(job, runner_service.HANG)], "ci", dict(COLUMNS, ci=value))
+        assert held.allow is False and held.service == "blacksmith", value
+        assert "still the service" in held.why
+    moved = runner_service.gate([(job, runner_service.HANG)], "ci",
+                                dict(COLUMNS, ci='["self-hosted","bureau-heavy"]'))
+    assert moved.allow is True and moved.service == "blacksmith"
+
+
+# The decision of DRE-10976: the organization's switch is the column, and
+# `gate` keeps holding a re-run while it still names the service the job just
+# failed on. These pin what `gate` already does; the switch here is unset, so
+# every private job's column reads our machines.
+
+def test_switch_unset_a_heavy_hang_on_studio_is_held_until_the_column_moves():
+    job = {"name": "Pipeline Tests", "conclusion": "cancelled",
+           "runner_name": "bureau-studio-1", "labels": ["self-hosted", "bureau-heavy"]}
+    held = runner_service.gate([(job, runner_service.HANG)], "ci",
+                               dict(COLUMNS, ci='["self-hosted","bureau-heavy"]'))
+    assert held.allow is False and held.service == "mac-studio"
+    assert "mac-studio" in held.why
+    moved = runner_service.gate([(job, runner_service.HANG)], "ci",
+                                dict(COLUMNS, ci='["runs-on/runner=4cpu-linux-arm64/spot=false"]'))
+    assert moved.allow is True and moved.service == "mac-studio"
+
+
+def test_switch_unset_a_lost_runner_on_a_mini_is_held_on_the_light_column():
+    job = {"name": "hygiene", "conclusion": "failure", "runner_name": "bureau-mini-1",
+           "labels": ["self-hosted", "bureau-light"]}
+    held = runner_service.gate([(job, runner_service.LOST_RUNNER)], "long",
+                               dict(COLUMNS, long='["self-hosted","bureau-light"]'))
+    assert held.allow is False and held.service == "mac-mini"
+    assert "lost runner" in held.why
+
+
 def test_the_columns_are_read_from_the_three_env_vars():
     env = {"CI_RUNS_ON": "a", "SHORT_RUNS_ON": "b", "LONG_RUNS_ON": "c", "OTHER": "d"}
     assert runner_service.columns_from_env(env) == {"ci": "a", "short": "b", "long": "c"}
@@ -318,6 +487,16 @@ def test_the_docstring_names_both_open_gaps():
     doc = ast.get_docstring(ast.parse(
         (ROOT / "scripts" / "runner_service.py").read_text(encoding="utf-8"))) or ""
     assert "minutes" in doc and "head_sha" in doc
+
+
+def test_the_docstring_says_who_moves_the_column_now():
+    doc = ast.get_docstring(ast.parse(
+        (ROOT / "scripts" / "runner_service.py").read_text(encoding="utf-8"))) or ""
+    flat = " ".join(doc.split())
+    assert "Moving the column is the console's" not in flat
+    for part in ("BUREAU_RUNNER_SWITCH", "DRE-11014", "room", "health", "bad end",
+                 "HELD_HOURS", "operator's", "LIGHT", "HEAVY"):
+        assert part in flat, part
 
 
 def test_the_columns_are_the_three_pinned_chains_byte_for_byte():
