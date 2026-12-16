@@ -49,9 +49,14 @@ file whose every `runs-on:` line is LIGHT reads `long`; one whose every line
 is HEAVY or LIGHT, at least one of them HEAVY, reads `ci`. A file mixing the
 two classes — `red-main-repair.yml` and `release-train.yml`, which class each
 job by what it does — reads `ci`: both lists of a place name the same
-service, so the hold is the same whichever column it reads. The handed values
-follow (`ENV`): `CI_RUNS_ON` carries HEAVY's value, `SHORT_RUNS_ON` and
-`LONG_RUNS_ON` LIGHT's.
+service, so the hold is the same whichever column it reads. That holds only
+once the handed values (`ENV`) are the two lines' values too: DRE-10979 item 2
+makes `CI_RUNS_ON` carry HEAVY's value and `SHORT_RUNS_ON` and `LONG_RUNS_ON`
+LIGHT's, in the same change that writes the lines into the workflows. Until it
+lands the callers still hand the three chains' values, which is right while
+every workflow still writes a chain. A line is read whole, however many lines
+the file writes it over: a block (`runs-on: >-`) or a value carried onto the
+lines below reads as the same line written on one.
 
 The three older chains (`CHAINS`, the README's "The three runner lanes") still
 read as `ci`, `short` and `long`, and they stay: a retry path reads a run's
@@ -128,8 +133,9 @@ HEAVY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on'
          "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
          "'[\"self-hosted\",\"bureau-heavy\"]') }}")
 
-#: The env var each caller hands a column's effective value in. With the two
-#: lines, `CI_RUNS_ON` carries HEAVY's value and the other two LIGHT's.
+#: The env var each caller hands a column's effective value in. Today each
+#: carries its chain's value; once DRE-10979 item 2 lands, `CI_RUNS_ON`
+#: carries HEAVY's value and the other two LIGHT's.
 ENV = {"ci": "CI_RUNS_ON", "short": "SHORT_RUNS_ON", "long": "LONG_RUNS_ON"}
 
 RUNS_ON = "runs-on"
@@ -149,7 +155,9 @@ FAILED = ("failure", "cancelled", "timed_out")
 #: GitHub's annotation for a self-hosted runner that went away mid-job.
 LOST_WORDING = "lost communication with the server"
 
-_RUNS_ON_LINE = re.compile(r"^\s*(?:-\s+)?runs-on:(?P<value>.*)$", re.MULTILINE)
+_RUNS_ON_LINE = re.compile(r"^(?P<key>\s*(?:-\s+)?)runs-on:(?P<value>.*)$")
+#: A block scalar's header: `>`, `|`, with a chomping and an indent indicator.
+_BLOCK_HEADER = re.compile(r"^[>|](?:[+-]?[1-9]?|[1-9][+-])$")
 _REUSABLE_CALL = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?[^\s'\"#]*\.github/workflows/", re.MULTILINE)
 _COMMENT = re.compile(r"\s+#.*$")
@@ -176,30 +184,59 @@ def unread(why: str) -> Gate:
 
 # --- the column a run's jobs read ---------------------------------------------
 
+def _runs_on_values(text: str) -> list:
+    """Every `runs-on:` value of a workflow file, read whole. A value written
+    over several lines — a block (`>-`, `>`, `|-`, `|`) or a plain value
+    carried onto the lines below — takes every line indented past its key
+    up to the job's next key, the form this repository writes a long
+    expression in (`agent-task.yml`, `agent-fix.yml`). Whitespace is
+    normalized away afterwards, so a block reads as the same line on one."""
+    rows = text.splitlines()
+    values = []
+    for n, row in enumerate(rows):
+        match = _RUNS_ON_LINE.match(row)
+        if match is None:
+            continue
+        key = len(match.group("key"))
+        head = _COMMENT.sub("", match.group("value")).strip()
+        block = bool(_BLOCK_HEADER.match(head))
+        parts = [] if block else [head]
+        for more in rows[n + 1:]:
+            if not more.strip():
+                continue
+            if len(more) - len(more.lstrip()) <= key:
+                break
+            if not block and more.lstrip().startswith("#"):
+                break
+            parts.append(more.strip() if block else _COMMENT.sub("", more).strip())
+        values.append(" ".join(part for part in parts if part))
+    return values
+
+
 def read_column(workflow_text) -> tuple:
     """(the column every `runs-on:` line of the file reads, or None; why)."""
     text = str(workflow_text or "")
     if _REUSABLE_CALL.search(text):
         return None, "it calls a reusable workflow, whose jobs' runners this rule cannot read"
-    values = [_COMMENT.sub("", m.group("value")).strip()
-              for m in _RUNS_ON_LINE.finditer(text)]
+    values = _runs_on_values(text)
     if not values:
         return None, "it has no runs-on line"
     found, lines = set(), set()
     for value in values:
         normal = re.sub(r"\s+", "", value)
-        line = next((k for k, text in _LINES.items() if normal == text), None)
+        line = next((k for k, pinned in _LINES.items() if normal == pinned), None)
         if line is not None:
             lines.add(line)
             continue
         column = next((c for c, chain in _NORMAL.items() if normal == chain), None)
         if column is None:
-            return None, (f"its runs-on {value or '(a block)'} reads none of the three "
+            return None, (f"its runs-on {value or '(empty)'} reads none of the three "
                           "columns and neither the LIGHT nor the HEAVY line")
         found.add(column)
     if found and lines:
+        named = " and ".join(line.upper() for line in sorted(lines))
         return None, (f"its jobs read a chain ({', '.join(sorted(found))}) beside the "
-                      f"{' and '.join(sorted(lines)).upper()} line")
+                      f"{named} line{'s' if len(lines) > 1 else ''}")
     if lines:
         if "heavy" in lines:
             return "ci", ("every runs-on line is the HEAVY or the LIGHT line, at least "
@@ -233,7 +270,16 @@ def _is_runs_on_label(label: str) -> bool:
 
 
 def _is_blacksmith_label(label: str) -> bool:
-    """`blacksmith-<size>-<image>`, the form Blacksmith's labels take."""
+    """`blacksmith-<size>-<image>`, the form Blacksmith's labels take.
+
+    Read off `labels` only. A job record's `labels` are the labels its
+    `runs-on` asked for, written by GitHub whatever service took the job:
+    976 agent-bureau jobs carried their RunsOn line's label there
+    (`docs/red-main-proof-2026-10.md`), and hosted jobs carry
+    `ubuntu-latest`. No job in the organization had run on Blacksmith when
+    this was written (DRE-10976), so its runner name and group are not
+    known and not read; a record whose labels do not carry the label reads
+    `unknown`, which holds."""
     return label.startswith(_BLACKSMITH_PREFIX)
 
 
