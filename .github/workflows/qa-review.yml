@@ -867,6 +867,23 @@ jobs:
           if [ "$SHADOW" = "true" ]; then
             BASE=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields baseRefOid --field baseRefOid)
           fi
+          # DRE-10717: a LIVE review of a pull request whose record reads
+          # merged has the same empty compare — in a `prelaunch` repo the gate
+          # merges on a green build, so a review often finishes after the
+          # merge, and sometimes starts after it. Whenever the record reads
+          # MERGED, the compare, the content id and the TDD range use the base
+          # commit the pull request recorded, exactly as a replay's do. One
+          # soft read of its own: a state that cannot be read is an open pull
+          # request, whose compare is unchanged.
+          MERGED=false
+          if [ "$SHADOW" != "true" ]; then
+            STATE=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields state,baseRefOid --field state 2>/dev/null || true)
+            if [ "$STATE" = "MERGED" ] && OID=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields state,baseRefOid --field baseRefOid 2>/dev/null) && [ -n "$OID" ]; then
+              MERGED=true
+              BASE="$OID"
+            fi
+          fi
+          echo "merged=$MERGED" >> "$GITHUB_OUTPUT"
           python3 "$PIPELINE_DIR"/scripts/read_once.py once "compare-$BASE...$SHA" -- \
             gh api "repos/${{ github.repository }}/compare/$BASE...$SHA" > /tmp/qa-compare.json 2>/dev/null \
             || echo '{}' > /tmp/qa-compare.json
@@ -901,6 +918,36 @@ jobs:
               echo "Do not read the pull request's comments — judge the change, not an earlier verdict on it."
               echo "Write your verdict file exactly as below — nothing is posted."
               echo "SHADOW_EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$MERGED" = "true" ]; then
+            # DRE-10717: the critic is told the pull request has merged and
+            # that its diff is the base commit's compare, on disk, as a
+            # replay is. A verdict asking for changes is still posted: the
+            # step after the post files it as one follow-up card.
+            DIFF=/tmp/qa-merged.diff
+            gh api -H "Accept: application/vnd.github.diff" \
+              "repos/${{ github.repository }}/compare/$BASE...$SHA" > "$DIFF" 2>/dev/null \
+              || : > "$DIFF"
+            echo "diff_file=$DIFF" >> "$GITHUB_OUTPUT"
+            echo "merged diff: $(wc -l < "$DIFF") lines of $BASE...$SHA"
+            {
+              echo "merged_context<<MERGED_EOF"
+              echo
+              echo
+              echo "THIS PULL REQUEST HAS ALREADY MERGED (DRE-10717). PR #$PR merged before this review"
+              echo "finished, so its head is already in the base branch and \`<base branch>...<head>\`"
+              echo "is empty. Its diff is the compare $BASE...$SHA — the base commit the pull request"
+              echo "recorded and its head — on disk as the file $DIFF. Read it wherever the REVIEW"
+              echo "STRATEGY block below says \`gh pr diff\`. If the file is empty, fetch both commits"
+              echo "and run \`git diff $BASE...$SHA\` yourself."
+              echo "The TDD check runs against that base commit too, not origin/<base branch>:"
+              echo "\`git fetch --unshallow origin $BASE\`, then"
+              echo "\`python3 \"\$PIPELINE_DIR\"/scripts/check_tdd_commits.py $BASE HEAD\`."
+              echo "Its exit code is the TDD verdict, as your brief says. Judge the change exactly as"
+              echo "you would an open pull request: nothing can fix a merged one, so a verdict that"
+              echo "requests changes is filed as one follow-up card after it is posted."
+              echo "MERGED_EOF"
             } >> "$GITHUB_OUTPUT"
           fi
           # DRE-2466: the PR's own size totals, for the review-strategy step
@@ -1906,7 +1953,7 @@ jobs:
             You are an adversarial code reviewer. Review PR #${{ steps.pr.outputs.number }}
             in this repo (use `gh pr view ${{ steps.pr.outputs.number }}`;
             for the diff itself follow the REVIEW STRATEGY block below —
-            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}
+            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}${{ steps.pr.outputs.merged_context }}
 
             REVIEW STRATEGY (DRE-2466 — chosen from this PR's measured diff
             size; follow it exactly). Fallback if the block below is empty:
@@ -2311,7 +2358,7 @@ jobs:
             You are an adversarial code reviewer. Review PR #${{ steps.pr.outputs.number }}
             in this repo (use `gh pr view ${{ steps.pr.outputs.number }}`;
             for the diff itself follow the REVIEW STRATEGY block below —
-            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}
+            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}${{ steps.pr.outputs.merged_context }}
 
             REVIEW STRATEGY (DRE-2466 — chosen from this PR's measured diff
             size; follow it exactly). Fallback if the block below is empty:
@@ -2945,6 +2992,45 @@ jobs:
           BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
           BUREAU_READ_CARD_MAX_AGE: 120
         run: bash "$PIPELINE_DIR/scripts/post_verdict.sh"
+
+      # ── A merged pull request's requested changes, as work (DRE-10717) ────
+      # Nothing fixes a pull request that has merged, so a verdict asking for
+      # changes on one went nowhere. scripts/review_follow_up.py is the one
+      # writer that turns it into ONE follow-up card in Intake and one comment
+      # on the pull request naming it. It reads the record and the comments
+      # itself and decides from them alone: an open pull request, or a latest
+      # verdict that does not request changes, files nothing. The merge gate
+      # (DRE-10719) and the merged-review backstop (DRE-10732) call the same
+      # command, so a verdict that lands between the gate's read and its merge
+      # is filed by whichever call reads the pull request as merged.
+      - name: File a merged pull request's requested changes as a follow-up card
+        id: followup
+        # Only after a verdict was posted: a real verdict from either attempt,
+        # a post step that succeeded, and no hold at the name guard. Never on a
+        # shadow replay (DRE-7193), which posts nothing.
+        #
+        # This step never changes the posted verdict and
+        # never fails the review run: the verdict and its comment are already
+        # written above, nothing after this step reads what it did, and
+        # `continue-on-error` keeps a
+        # failure here — a GitHub or Linear blip, a repo the map does not
+        # carry — out of the job's result. The backstop (DRE-10732) files what
+        # a failed run here did not.
+        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.post.outcome == 'success' && steps.post.outputs.held != 'true' && (steps.gate1.outputs.real == 'true' || steps.gate2.outputs.real == 'true') && !inputs.shadow
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          # The same App identity the verdict was posted under — the author
+          # the writer trusts, as merge-gate does.
+          QA_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+        run: |
+          python3 "$PIPELINE_DIR"/scripts/review_follow_up.py file \
+            --repo "$REPO" --pr "$PR" --qa-login "$QA_LOGIN"
 
       # ── The card's lane, written from the PR side (DRE-4179) ──────────────
       # A card whose pull request was opened OUTSIDE the relay's dispatch never

@@ -1805,6 +1805,24 @@
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
       }
+    },
+    {
+      "name": "review-follow-up",
+      "tag": "review-follow-up",
+      "adopted": false,
+      "kind": "progress",
+      "means": "A pull request merged and its latest critic verdict requests changes, or, with `--unreviewed`, it merged and no critic verdict is bound to the head it merged, so scripts/review_follow_up.py filed ONE follow-up card for it in Intake — titled `<repo slug>: review findings on #<pr> after it merged — <card>` or `<repo slug>: review never finished on #<pr> after it merged — <card>`, labeled `repo:<slug>` and `agent:engineer` — and posted one comment on the pull request whose first line opens `📋 review-follow-up: <DRE-n> — the critic's review of #<pr> ` and names that card. The card quotes the verdict's findings word for word, or asks for the merged change to be read against its card's acceptance criteria.",
+      "state": "unchanged",
+      "next_actor": "groomer.py",
+      "discharges": null,
+      "subscriber": "groomer.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is expected to follow the comment on the pull request — the pull request has merged, and the card it names waits in Intake for scripts/groomer.py to propose it and the CEO to approve that batch, which nothing bounds; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10717, epic DRE-10701. In a `prelaunch` repo the gate merges a pull request on its green build, so the critic's review often finishes after the merge, and a verdict requesting changes on a merged pull request went nowhere: nothing fixes a merged pull request, so the findings were lost. PROGRESS: it holds nothing and repairs nothing on the pull request; the work goes on as a new card. Three callers run the one writer, and each decides only from what it reads when it runs: qa-review.yml after it posts a verdict, the merge gate after a prelaunch merge that skipped the review (DRE-10719), and the merged-review backstop (DRE-10732), which reads this act off the comment's trailer (`pipeline_act.read_trailer`) to know the follow-up was made. One card per pull request and title, by `linear_ops.find_open`; a failed lookup files nothing. `adopted: false`: the tag is not a suppression key, and the writer reads its act off this row by its path, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/review_follow_up.py",
+        "anchor": "OPENER = \"{mark} {tag}: {card} — the critic's review of #{pr} \""
+      }
     }
   ],
   "console": {
