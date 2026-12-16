@@ -1307,7 +1307,7 @@ def test_with_every_review_stuck_the_hour_re_sends_a_throttled_head():
          _rpr(number=143, sha=SHA2, card="DRE-2293",
               comments=[_retry_receipt(13, sha=SHA2), _wall_notice("revoked", 23)])])
     early = world.sweep(at=82)
-    assert early.nudges == [] and _resends(early.pr_posts) == []
+    assert early.nudges == [] and early.pr_posts == [], "a wait posts nothing"
     late = world.sweep(at=83)
     assert late.nudges == [("qa-review.yml", 141)], "revoked waits for a verdict"
     note = _resends(late.pr_posts)[0][1]
