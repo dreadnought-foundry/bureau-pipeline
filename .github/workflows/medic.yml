@@ -90,7 +90,11 @@
 # `standing_defect` the medic neither retries (the rerun reports the same
 # defect) nor diagnoses (there is no crash to diagnose): one ::notice::, and
 # the medic run ENDS GREEN. The sweep's own run stays red — a board that is
-# stuck must still say so.
+# stuck must still say so. DRE-10930 gives Promote Channel's stale-channel
+# alarm the same shape: on class `channel_stale` (its `::error::` line opens
+# with `promote_channel.STALE_MARKER`) no retry, no diagnosis, one ::notice::
+# from the `channel_stale` job, and the Promote Channel run stays red. Any
+# other Promote Channel failure keeps its retry and diagnosis.
 #
 # SEVENTH EXCEPTION (DRE-6851): A CHANGE SET REFUSED BY DESIGN. A `Model config
 # change` run that fails at "Validate the change set" with the validator's
@@ -236,7 +240,7 @@ jobs:
       infra_crash: ${{ steps.c.outputs.infra_crash }}
       # DRE-2488/DRE-2923: the failure's class — environment_crash |
       # stalled_no_stream | out_of_memory | critic_infra_crash | upstream_5xx |
-      # linear_ratelimited | standing_defect | normal. The classifier prints both lines;
+      # linear_ratelimited | standing_defect | channel_stale | normal. The classifier prints both lines;
       # infra_crash stays as-is so the DRE-1921 gates below are untouched.
       class: ${{ steps.c.outputs.class }}
       # DRE-2954: the retry gate — is this failure one the medic's single
@@ -681,6 +685,7 @@ jobs:
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
       needs.classify.outputs.class != 'standing_defect' &&
+      needs.classify.outputs.class != 'channel_stale' &&
       needs.classify.outputs.limit != 'true' &&
       needs.classify.outputs.retry != 'false'
     # The short lane, same as `classify` above (DRE-4276).
@@ -910,6 +915,7 @@ jobs:
             needs.classify.outputs.class != 'upstream_5xx' &&
             needs.classify.outputs.class != 'linear_ratelimited' &&
             needs.classify.outputs.class != 'standing_defect' &&
+            needs.classify.outputs.class != 'channel_stale' &&
             needs.classify.outputs.limit != 'true' &&
             needs.classify.outputs.retry != 'false' }}
           LIMIT: ${{ needs.classify.outputs.limit }}
@@ -1146,6 +1152,34 @@ jobs:
         run: |
           echo "::notice::Standing card defect — ${FAILED_WORKFLOW} is red because a card defect it reported is still standing, and nothing the sweep tried failed. This is the alarm, not a crash: not retrying (the rerun reports the same defect) and not diagnosing (there is no crash to diagnose). The ERROR lines in the failed run name the cards, and a person must act on them; the run goes green once they are fixed. Failed run: ${RUN_URL}"
 
+  # A stale channel (DRE-10930). Promote Channel is red because `stable` has
+  # stood more than a day behind `main` with no proven commit — the alarm
+  # working as designed, not a crash, the shape `standing_defect` has above.
+  # There is nothing to retry (the rerun reads the same channel and goes red
+  # again) and nothing to diagnose (a diagnosis agent would spend up to twenty
+  # minutes of Claude to repeat the error line). One ::notice::, and this job
+  # ENDS GREEN. The Promote Channel run itself stays red: that red is the
+  # signal. Any other failure of Promote Channel classifies as before and
+  # keeps its retry and diagnosis. No attempt gate: a notice is a per-run
+  # annotation.
+  channel_stale:
+    needs: classify
+    if: >
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
+      needs.classify.outputs.class == 'channel_stale'
+    # The short lane, same as `classify` above (DRE-4276).
+    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Note the stale channel — no rerun, no diagnosis
+        env:
+          # env, not inline ${{ }} (DRE-1996): keep run-supplied text out of
+          # the shell line.
+          FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          echo "::notice::Stale channel — the stable channel is stale: ${FAILED_WORKFLOW} is red because stable has stood more than a day behind main with no commit the harness proved. This is the alarm, not a crash: not retrying (the rerun reads the same channel) and not diagnosing (there is no crash to diagnose). The run goes green once a proven commit moves stable. Failed run: ${RUN_URL}"
+
   # A change set refused by design (DRE-6851). The retry gate read a `Model
   # config change` run that failed at "Validate the change set" with the
   # validator's refusal in its log, and declined the retry; `diagnose` is gated
@@ -1298,6 +1332,7 @@ jobs:
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
       needs.classify.outputs.class != 'standing_defect' &&
+      needs.classify.outputs.class != 'channel_stale' &&
       needs.classify.outputs.rule != 'refused-by-design' &&
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.rule != 'credential-rotation-rerun' &&

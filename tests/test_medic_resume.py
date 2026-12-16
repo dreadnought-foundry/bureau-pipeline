@@ -204,6 +204,7 @@ class TheDiagnoseGateIsUnchangedTest(unittest.TestCase):
             "needs.classify.outputs.class != 'upstream_5xx' && "
             "needs.classify.outputs.class != 'linear_ratelimited' && "
             "needs.classify.outputs.class != 'standing_defect' && "
+            "needs.classify.outputs.class != 'channel_stale' && "
             "needs.classify.outputs.rule != 'refused-by-design' && "
             "needs.classify.outputs.rule != 'superseded-on-default' && "
             # DRE-9487: a credential-rotation rerun is already re-running.

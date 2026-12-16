@@ -698,7 +698,7 @@ def _rules() -> tuple:
 
 _CLASSES = ("normal", "out_of_memory", "stalled_no_stream", "environment_crash",
             "critic_infra_crash", "upstream_5xx", "linear_ratelimited",
-            "standing_defect", "")
+            "standing_defect", "channel_stale", "")
 
 
 def _retry_contexts(attempts):
