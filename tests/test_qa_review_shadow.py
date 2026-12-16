@@ -132,6 +132,10 @@ PRE_CHANGE_STEPS = [
     ('Record the GitHub calls per pool login', 'always()'),
     ("Keep the run's working log", 'always()'),
     ('Post verdict or neutral status', "always() && !cancelled() && steps.decide.outputs.review == 'true'"),
+    # DRE-10717: added after afa91e9f — the writer that files a merged pull
+    # request's requested changes as one follow-up card, after a posted
+    # verdict only, and never on a replay (its gate ends `&& !inputs.shadow`).
+    ("File a merged pull request's requested changes as a follow-up card", "always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.post.outcome == 'success' && steps.post.outputs.held != 'true' && (steps.gate1.outputs.real == 'true' || steps.gate2.outputs.real == 'true')"),
     ('Card → In Review (a pull request opened outside the dispatch)', "always() && !cancelled() && (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'ready_for_review') && !github.event.pull_request.draft"),
     ('Mint dispatch-bot token (checks:write — qa-bot has checks:read)', "always() && !cancelled() && (steps.decide.outputs.review == 'true' || steps.decide.outputs.carried_sha != '')"),
     ('Publish review check on the reviewed head', "always() && !cancelled() && steps.decide.outputs.review == 'true'"),
