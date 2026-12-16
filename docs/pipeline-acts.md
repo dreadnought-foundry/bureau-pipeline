@@ -253,8 +253,10 @@ longer posted anywhere — `check_act_receipts.pending_acts()` now reads this
 act as one nothing posts, which lifts by itself if a poster spells it again.
 
 The backstop still runs on full sweeps only, immediately after
-`recover_crashed_reviews`, because the two read the same open pull requests —
-that one re-dispatching per head, this one counting across the fleet. To clear
+`recover_crashed_reviews` — that one re-dispatching per head, this one counting
+across the fleet. Since DRE-10708 they no longer read one listing: the recovery
+reads every open pull request (`_every_open_pr`) so an older head is never
+missed, and the memoised newest 30 (`_open_pr_listing`) are the backstop's. To clear
 the alert it may also read the pull requests closed or merged since the last
 crash, when no open one holds a verdict after it (DRE-9867). When the
 threshold is met it raises the alert `reviewer_outage:fleet` at CRITICAL

@@ -1771,6 +1771,24 @@
       }
     },
     {
+      "name": "review-resent-after-cause-cleared",
+      "tag": "review-resend-after-clear",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "The review for this head could not run — a rate limit, the account's usage limit, a refused credential or a token renewed mid-review — and its one immediate retry could not run either. The cause has since cleared, so the sweep sent the review again.",
+      "state": "dispatched",
+      "next_actor": "qa-review.yml",
+      "discharges": null,
+      "subscriber": "qa-review.yml",
+      "cadence_s": 3900,
+      "cadence_why": "The re-dispatched review's own bound: .github/workflows/qa-review.yml gives its review job timeout-minutes: 65.",
+      "why": "DRE-10708, from 2026-12-14: after a Claude outage from 6:47 to 7:47 AM PT about 14 DeltaSolv reviews were re-sent by hand, because a head whose one retry also crashed got a `reviewer-down` report and nothing ever sent its review again. `reconcile.recover_crashed_reviews` consults `review_resend.decide` only for a head `_report_crashed_review_cap` returned a `Capped` row for — after the runner-environment hold, limit recovery and the report, which all run as before. The cause is read off the critic's could-not-run notice posted after the head's newest `crashed-review-redispatch` receipt and newest note of this act; it clears on a critic verdict in the repository, the stated reset passing (`capped` with a reset), or an hour since the notice (never for `revoked`). The re-send is the same re-run or dispatch the retry makes, paced by the same per-sweep cap. The tag is a live key: the note opens `review-resend-after-clear @<head sha>:` and the tag plus the full sha, posted by any worker-pool slot, counts toward REVIEW_RESEND_CAP = 2 per head, and a new commit starts afresh. The note never carries `crashed-review-redispatch` or `runner-environment-hold`, so the retry's count and the hold's reading are what they were before it. The emitter is `scripts/review_resend.py`, which owns the note's text; reconcile.py composes it with this trailer. It discharges nothing.",
+      "emits": {
+        "file": "scripts/review_resend.py",
+        "anchor": "and was sent again because"
+      }
+    },
+    {
       "name": "hand-work-overdue",
       "tag": "hand-work-overdue",
       "adopted": true,
@@ -1804,24 +1822,6 @@
       "emits": {
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
-      }
-    },
-    {
-      "name": "review-resent-after-cause-cleared",
-      "tag": "review-resend-after-clear",
-      "adopted": true,
-      "kind": "recovery",
-      "means": "The review for this head could not run — a rate limit, the account's usage limit, a refused credential or a token renewed mid-review — and its one immediate retry could not run either. The cause has since cleared, so the sweep sent the review again.",
-      "state": "dispatched",
-      "next_actor": "qa-review.yml",
-      "discharges": null,
-      "subscriber": "qa-review.yml",
-      "cadence_s": 3900,
-      "cadence_why": "The re-dispatched review's own bound: .github/workflows/qa-review.yml gives its review job timeout-minutes: 65.",
-      "why": "DRE-10708, from 2026-12-14: after a Claude outage from 6:47 to 7:47 AM PT about 14 DeltaSolv reviews were re-sent by hand, because a head whose one retry also crashed got a `reviewer-down` report and nothing ever sent its review again. `reconcile.recover_crashed_reviews` consults `review_resend.decide` only for a head `_report_crashed_review_cap` returned a `Capped` row for — after the runner-environment hold, limit recovery and the report, which all run as before. The cause is read off the critic's could-not-run notice posted after the head's newest `crashed-review-redispatch` receipt and newest note of this act; it clears on a critic verdict in the repository, the stated reset passing (`capped` with a reset), or an hour since the notice (never for `revoked`). The re-send is the same re-run or dispatch the retry makes, paced by the same per-sweep cap. The tag is a live key: the note opens `review-resend-after-clear @<head sha>:` and the tag plus the full sha, posted by any worker-pool slot, counts toward REVIEW_RESEND_CAP = 2 per head, and a new commit starts afresh. The note never carries `crashed-review-redispatch` or `runner-environment-hold`, so the retry's count and the hold's reading are what they were before it. The emitter is `scripts/review_resend.py`, which owns the note's text; reconcile.py composes it with this trailer. It discharges nothing.",
-      "emits": {
-        "file": "scripts/review_resend.py",
-        "anchor": "and was sent again because"
       }
     }
   ],

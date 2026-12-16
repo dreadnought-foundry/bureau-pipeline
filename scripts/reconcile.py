@@ -2091,11 +2091,13 @@ def drain_retiring_lanes() -> None:
 # process — which is what a test run is — never inherits the first one's board.
 _swept_cards: list[dict] | None = None
 
-# ONE open-pull-request listing per sweep for the crashed-review region
-# (DRE-3435), the board snapshot's GitHub-side twin. `recover_crashed_reviews`
-# walks it per head and re-dispatches; `report_fleet_reviewer_outage` counts
-# could-not-run outcomes across it — the same thirty pull requests, asked two
-# questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
+# ONE memoised listing of the newest thirty open pull requests per sweep
+# (DRE-3435), the board snapshot's GitHub-side twin. `report_fleet_reviewer_outage`
+# counts could-not-run outcomes across it, beside the sweep's other readers.
+# `recover_crashed_reviews` read it too until DRE-10708, which gave the recovery
+# its own listing of EVERY open pull request (`_every_open_pr`) so an older
+# head is never left without its retry and re-send; the two snapshots answer
+# different questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
 # here for the same reason `_swept_cards` is: in production a sweep is a
 # process, in a test run one process is hundreds of sweeps.
 _pr_listing: list[dict] | None = None
@@ -17159,22 +17161,29 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
 
 
 def _open_pr_listing() -> list[dict] | None:
-    """The crashed-review region's open pull requests, read ONCE per sweep.
+    """The newest thirty open pull requests, read ONCE per sweep.
 
-    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435), which is the
-    only edit this card makes inside that function: same repo, same `--state
-    open --limit 30`, the same seven `--json` fields, and the same failure path
-    — a failed listing records the same `crashed-review recovery: PR listing
-    failed: …` line on the fail-loudly rail, prints it, and answers **None**
-    rather than `[]`, so no caller can mistake unreadable for "no open pull
-    requests" (the DRE-2034 discipline).
+    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
+    same `--state open --limit 30`, the same seven `--json` fields, and the
+    same failure path — a failed listing records the same `crashed-review
+    recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
+    and answers **None** rather than `[]`, so no caller can mistake unreadable
+    for "no open pull requests" (the DRE-2034 discipline).
 
-    Two readers now ask the same thirty pull requests two different questions —
-    `recover_crashed_reviews` re-dispatches per head, `report_fleet_reviewer_outage`
-    counts could-not-run outcomes across the fleet — so a sweep that listed
-    twice would pay twice and, worse, could get two different answers about one
-    moment. The memo is the sweep's (`_pr_listing`, cleared by
+    Its readers share one snapshot so that a sweep pays for one listing and
+    gets one answer about one moment; `report_fleet_reviewer_outage`, which
+    counts could-not-run outcomes across the fleet, is the crashed-review
+    region's reader. The memo is the sweep's (`_pr_listing`, cleared by
     `reset_sweep_cards`).
+
+    `recover_crashed_reviews` is NOT a reader since DRE-10708: it lists EVERY
+    open pull request through `_every_open_pr`, because a recovery cut at the
+    newest thirty left an older head without its retry and so without its
+    re-send. The sweep therefore lists twice on purpose. Two snapshots are
+    acceptable here because the two answer different questions — the
+    recovery acts per head and must not miss an older one, the backstop
+    counts recent outcomes across the fleet — so do not restore the shared
+    memo for the recovery.
 
     A FAILURE is not memoised. Caching None would turn one transient 403 into a
     silent skip for every later reader in the sweep, and the rail already
@@ -18723,9 +18732,10 @@ FLEET_OUTAGE_RECOVERY_TITLE = "Reviewer back — reviews are running again"
 def report_fleet_reviewer_outage() -> None:
     """Is the reviewer down across the FLEET? Raise the alert, or clear it.
 
-    FULL sweeps only, immediately after `recover_crashed_reviews` — the two
-    read the SAME open-pull-request listing (`_open_pr_listing`), that one
-    re-dispatching per head, this one counting across the fleet.
+    FULL sweeps only, immediately after `recover_crashed_reviews` — that one
+    re-dispatching per head over EVERY open pull request (`_every_open_pr`,
+    DRE-10708), this one counting across the fleet over the memoised newest
+    thirty (`_open_pr_listing`).
 
     What it reads, in order:
 
