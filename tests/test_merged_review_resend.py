@@ -181,6 +181,11 @@ def world_of(monkeypatch):
     monkeypatch.setattr(reconcile, "REPO", REPO)
     monkeypatch.setattr(reconcile, "REPO_SLUG", "deltasolv")
     monkeypatch.setattr(reconcile, "_pr_listing", None)
+    # The sweep records its unreadable reads in reconcile's module-level
+    # ledgers. Fresh ones per test, restored after, or a 403 this file fakes
+    # is reported by the next file's sweep as its own red exit.
+    monkeypatch.setattr(reconcile, "_read_failures", [])
+    monkeypatch.setattr(reconcile, "_write_failures", [])
     monkeypatch.setenv("GH_DISPATCH_TOKEN", "dispatch-token")
     monkeypatch.delenv("GH_READ_TOKEN", raising=False)
     monkeypatch.setattr(mrr, "_now", lambda: NOW)
