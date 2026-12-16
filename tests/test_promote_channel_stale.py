@@ -283,9 +283,19 @@ class TheWorkflowTest(unittest.TestCase):
         self.assertIn("scripts/channel_hold.py since --repo", self.step["run"])
         self.assertEqual(self.step["env"]["GH_TOKEN"], "${{ github.token }}")
 
-    def test_the_step_comes_after_decide_and_is_last(self):
-        self.assertGreater(self.names.index(STEP), self.names.index("Decide"))
-        self.assertEqual(self.names[-1], STEP)
+    def test_the_step_comes_after_decide_and_every_receipt(self):
+        at = self.names.index(STEP)
+        for before in ("Decide", "Move the channel", "Record the release",
+                       "Record the decision", "Say what happened",
+                       "Say the summary was not written"):
+            self.assertGreater(at, self.names.index(before), before)
+        # The blocked check keeps the last word on its own two outcomes: the
+        # run it fails is red for a reason the medic still retries, so this
+        # step does not run for them and never talks over that red.
+        self.assertEqual(self.names[at + 1:], ["Fail a run the blocked check held"])
+        cond = " ".join(str(self.step["if"]).split())
+        for outcome in (pc.OUTCOME_MIRROR_BLOCKED, pc.OUTCOME_UNIT_UNPROVEN):
+            self.assertIn(f"steps.decide.outputs.outcome != '{outcome}'", cond)
 
     def test_it_hands_the_verdict_the_decision_and_the_hold(self):
         env = self.step["env"]
