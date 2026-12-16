@@ -311,6 +311,29 @@ def test_a_refused_re_run_is_printed_and_the_rest_are_still_read(world_of, capsy
         ["gh", "run", "rerun", str(RUN + 1), "--failed", "--repo", REPO],
     ]
     assert not any(c[1:3] == ["workflow", "run"] for c in world.commands)
+    # A refused re-run never comes back as a second attempt, so the `spent`
+    # path is never reached: the refusal itself files the unreviewed card
+    # (the filer is idempotent, so a repeated refusal files one card).
+    assert world.filed == [_unreviewed_call(CRASHED), _unreviewed_call(second)]
+    assert "the unreviewed card is filed" in _line(lines, CRASHED)
+
+
+def test_a_refused_re_run_whose_filer_fails_says_both(world_of, capsys):
+    world = world_of([_pr(CRASHED)], rerun_fails=True, filer_rc=1, runs={
+        _head(CRASHED): [_run(RUN, completed_minutes_ago=61)]})
+    rc, lines = _sweep(capsys)
+    assert rc == 1
+    assert world.filed == [_unreviewed_call(CRASHED)]
+    line = _line(lines, CRASHED)
+    assert "refused" in line and "the filer failed" in line, line
+
+
+def test_an_hour_old_crash_never_reads_the_open_pull_requests(world_of, capsys):
+    world = world_of([_pr(CRASHED)], runs={
+        _head(CRASHED): [_run(RUN, completed_minutes_ago=61)]})
+    _sweep(capsys)
+    assert world.reruns == [str(RUN)]
+    assert not any(c[1:3] == ["pr", "list"] and "open" in c for c in world.commands)
 
 
 # --------------------------------------------------------------------------
@@ -665,6 +688,8 @@ def test_the_step_runs_directly_after_the_sweep():
 def test_the_step_never_fails_the_sweep():
     _, step = _step()
     assert step.get("continue-on-error") is True
+    # Its share of the job's 10 minutes, so the phases after it still run.
+    assert step.get("timeout-minutes") == 3
 
 
 def test_the_step_runs_the_sweep_command_on_this_repo():
@@ -676,5 +701,7 @@ def test_the_step_runs_the_sweep_command_on_this_repo():
 def test_the_step_holds_the_sweeps_re_run_token_and_linear_key():
     _, step = _step()
     sweep = next(s for s in _steps() if s.get("name") == "Sweep")
-    for key in ("GH_TOKEN", "GH_DISPATCH_TOKEN", "LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK"):
-        assert step["env"][key] == sweep["env"][key], key
+    for key in ("GH_TOKEN", "GH_DISPATCH_TOKEN", "LINEAR_API_KEY", "LINEAR_API_KEY_FALLBACK",
+                "BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE",
+                "BUREAU_PIPELINE_REF", "BUREAU_READ_LINES_FILE"):
+        assert step["env"].get(key) == sweep["env"][key], key
