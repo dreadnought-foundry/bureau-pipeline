@@ -18015,6 +18015,15 @@ def recover_crashed_reviews() -> None:
         verdict in this repository after the hold, or the re-run act posted on
         the held pull request. A released head that crashes again is held a
         second time, never dispatched a third.
+      * cap spent, reported, and the critic's could-not-run notice bound to
+        the head's newest crash names a cause that has since CLEARED
+        (DRE-10708, `review_resend`) — `throttled`, `capped`, `revoked` or
+        `renewed`, cleared by a critic verdict in this repository, the stated
+        reset passing, or an hour since the notice (never for `revoked`) →
+        the review is sent again through the same retry, under its own
+        `review-resend-after-clear` note and never the re-dispatch receipt, at
+        most REVIEW_RESEND_CAP times per head. Only a head that reached the
+        report: the hold and limit recovery come first, unchanged.
       * a failed check whose run the evidence gate HELD (DRE-9230) — the
         critic's newest word on this head is a hold carrying the head's line
         (`held_verdict`) → not a crash, and never logged or receipted as one.
@@ -18039,8 +18048,12 @@ def recover_crashed_reviews() -> None:
         verdict bound to its head or a new head → lifted once per notice key
         (_lift_stale_verdicts), on a card in the pass's board read only.
 
-    Dispatches — the first re-dispatch and the released ones alike — are paced
-    per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
+    The listing is every open pull request (`_every_open_pr`, DRE-10708),
+    walked oldest first, so the hourly read budget running out skips the
+    newest rather than the oldest.
+
+    Dispatches — the first re-dispatch, the released ones and the re-sends
+    alike — are paced per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
     first — the DRE-2049 burst lesson) and the deferred tail is logged,
     never silently dropped. DIRTY PRs belong to unstick_conflicts; a PR
     with unreadable check runs is skipped (DRE-2034). This path never

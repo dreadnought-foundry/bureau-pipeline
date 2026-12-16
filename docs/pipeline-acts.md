@@ -1221,6 +1221,63 @@ the same one `do-close` makes (DRE-9782).
 
 The console learned this act first (DRE-9781), as for every row.
 
+## The row that re-sends a review once its cause clears — `review-resend-after-clear` (DRE-10708)
+
+| Field | Value |
+| -- | -- |
+| tag | `review-resend-after-clear` |
+| act name | `review-resent-after-cause-cleared` |
+| kind · state · next actor | `recovery` · `dispatched` · `qa-review.yml` |
+| discharges | nothing |
+| cadence | `3900` — the re-sent review's own bound, the review job's `timeout-minutes: 65` in `qa-review.yml`, the same as `crashed-review-redispatch`'s |
+| emitted by | `scripts/review_resend.py`, `note()`, which `reconcile.recover_crashed_reviews` composes through `pipeline_act.receipt` |
+
+On 2026-12-14, after a Claude outage from 6:47 to 7:47 AM PT, about 14
+DeltaSolv reviews were re-sent by hand. The crashed-review sweep re-runs a
+crashed review once per head, usually within 15 minutes, while the cause is
+still there. When that retry dies too, a head with no evidence note and no
+limit marker gets one `reviewer-down` report on its card and a WARN console
+alert, and before this row nothing ever sent its review again.
+
+Now a head on that path whose review could not run for a rate limit
+(`throttled`), the account's usage limit (`capped`), a refused credential
+(`revoked`) or a token renewed mid-review (`renewed`) is sent again once the
+cause has cleared, at most twice per head. The pull request gets one note per
+re-send:
+
+    review-resend-after-clear @<head sha>: the review of this head could not run (<cause>) and was sent again because <signal>, <k> of 2
+
+followed by the act's trailer and nothing else.
+
+- **The cause** is read off the critic's own could-not-run notice
+  (`critic_comments`), the one posted after the head's newest
+  `crashed-review-redispatch` receipt and after its newest note of this act.
+  A notice names no head sha, and a review that timed out or was cancelled
+  posts none, so a head with no such notice has no cause, and nothing is
+  sent.
+- **The cause cleared** when a critic verdict landed in the repository after
+  the notice (every cause), when the stated reset passed (`capped` with a
+  stated reset, which the hour never clears), or an hour after the notice
+  (`throttled`, `renewed` and `capped` with no stated reset). A `revoked`
+  head clears on a verdict only.
+- **Where it runs.** Only on a head `_report_crashed_review_cap` returned a
+  `Capped` row for: after the runner-environment hold, after limit recovery
+  and after the `reviewer-down` report, all of which run exactly as before.
+  A held head, a head limit recovery owns and a pull request with no card
+  never reach it. The send is the retry's own re-run or dispatch, paced by
+  the same per-sweep cap, oldest pull request first.
+- **The receipt key is live**: the tag plus the full head sha, posted by any
+  worker-pool slot, counts toward the cap of two, and a new commit starts
+  afresh. The note never carries `crashed-review-redispatch` or
+  `runner-environment-hold`, so the retry's count and the hold's reading are
+  what they were before it.
+- **The alert stands** while the re-send waits, and resolves only when a
+  verdict binds the head, as before.
+
+The same card has the sweep read every open pull request (`_every_open_pr`),
+oldest first, rather than the newest 30, so an older pull request gets its
+retry and its re-send too. The console learned this act first (DRE-10736).
+
 ## Why this exists
 
 The console has always checked this. Its
