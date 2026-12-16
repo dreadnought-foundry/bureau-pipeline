@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import machine_steps  # noqa: E402
 import proof_reach  # noqa: E402
+import runner_service  # noqa: E402
 import switch_reason  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -56,8 +57,9 @@ MINTS = {
 
 #: The values this run took from the Operator Agent's `close` job, its lane
 #: until DRE-9729 deleted that workflow, pinned here as they stood.
-SHORT_RUNS_ON = ("${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON "
-                 "|| '[\"ubuntu-latest\"]') }}")
+#: Every job here is a script, so it reads the LIGHT line (DRE-10979,
+#: tests/test_runner_order.py).
+LIGHT_RUNS_ON = runner_service.LIGHT
 JOB_ENV = {"LINEAR_IDENTITY": "fleet", "LINEAR_KEY_HOME": "planner-oauth",
            "LINEAR_PLANNER_KEY_EXPIRES_AT": "${{ vars.LINEAR_PLANNER_KEY_EXPIRES_AT }}"}
 READER_VALUES = {
@@ -249,7 +251,7 @@ class TestJob:
 
     def test_runs_on_and_identity(self):
         job = _job()
-        assert job["runs-on"] == SHORT_RUNS_ON
+        assert job["runs-on"] == LIGHT_RUNS_ON
         assert job["env"]["LINEAR_IDENTITY"] == "fleet"
         assert job["env"] == JOB_ENV
 

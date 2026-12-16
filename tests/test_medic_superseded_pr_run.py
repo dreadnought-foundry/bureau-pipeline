@@ -36,9 +36,11 @@ import yaml
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import medic_retry  # noqa: E402
+import runner_service  # noqa: E402
 
 MEDIC = os.path.join(ROOT, ".github", "workflows", "medic.yml")
 
@@ -222,9 +224,10 @@ def _gate(*, event="pull_request", branch=GATE_BRANCH, head_repository=REPO,
         "github.event.repository.default_branch": DEFAULT,
         "github.token": "test-token",
         "github.event.workflow_run.path": ".github/workflows/ci.yml",
-        "vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
-        "vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
-        "vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]'": '["ubuntu-latest"]',
+        # The columns' value forms (DRE-10979): HEAVY's in `ci`, LIGHT's in
+        # `short` and `long`, each as the public repository renders it.
+        runner_service.HEAVY[len("${{ fromJSON("):-len(") }}")]: '["ubuntu-latest"]',
+        runner_service.LIGHT[len("${{ fromJSON("):-len(") }}")]: '["ubuntu-latest"]',
     }
     proc, calls, out, _ = _execute(step, values, tip=tip, tip_rc=tip_rc)
     return proc, calls, out

@@ -59,13 +59,15 @@ import groom_replay  # noqa: E402
 import groom_replay_cases as grc  # noqa: E402
 import groom_replay_gate as gate  # noqa: E402
 import groom_verify_agent as gva  # noqa: E402
+import runner_service  # noqa: E402
 from bureau_read_fakes import FakeDoor, FakeIssuer, door_env  # noqa: E402
 
 GATE = "groom-replay-gate.yml"
 GROOMER = "groomer.yml"
 LOCAL_GROOMER = "./.github/workflows/groomer.yml"
-SHORT_RUNS_ON = ("${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON "
-                 "|| '[\"ubuntu-latest\"]') }}")
+#: Every job here is a script, so it reads the LIGHT line (DRE-10979,
+#: tests/test_runner_order.py).
+LIGHT_RUNS_ON = runner_service.LIGHT
 
 GROOM_GROUP = ("${{ inputs.replay != '' && format('groomer-replay-{0}', "
                "github.run_id) || 'groomer' }}")
@@ -336,7 +338,7 @@ def test_reach_runs_the_reach_command_with_the_base_and_head_shas():
     job = _jobs()["reach"]
     # No `if`: the job runs on every pull request, so its check run exists.
     assert "if" not in job
-    assert job["runs-on"] == SHORT_RUNS_ON
+    assert job["runs-on"] == LIGHT_RUNS_ON
     checkout = _step(job, uses="actions/checkout@")
     # `git diff <base>...<head>` needs both commits and their merge base.
     assert (checkout.get("with") or {}).get("fetch-depth") == 0
@@ -450,7 +452,7 @@ def test_replay_and_judge_carry_the_same_dependabot_condition():
 def test_judge_runs_on_the_same_condition_after_replay():
     job = _jobs()["judge"]
     assert CONDITION in job["if"]
-    assert job["runs-on"] == SHORT_RUNS_ON
+    assert job["runs-on"] == LIGHT_RUNS_ON
 
 
 def test_judge_still_runs_after_a_failed_replay_and_replay_not_after_a_failed_reach():
