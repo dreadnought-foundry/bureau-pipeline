@@ -41,7 +41,11 @@ branch (`reconcile.card_branch`), and for each its whole comment thread
    a **wait**, because a re-run inside an outage meets the same wall. The
    run's own attempt number is the budget: a run on attempt 2 or later is
    never re-run again, so nothing is posted to count it and a crashed sweep
-   cannot spend the budget twice.
+   cannot spend the budget twice. GitHub refuses a re-run it cannot make — a
+   `cancelled` run with no failed job, or a run past its re-run window — and
+   a refused re-run never reaches attempt 2, so the refusal itself runs the
+   filer with `--unreviewed`, the fallback `_retry_crashed_review` makes on a
+   refusal.
 4. **spent** / **filed** — that run is on attempt 2 or later and crashed
    again (`spent`), or no review run exists at the head and the pull request
    merged more than 60 minutes ago (`filed`): the filer runs with
@@ -55,13 +59,13 @@ Every pull request read prints one line,
 It never dispatches the review stub, a fix agent or a build agent, never
 merges, never touches an open pull request (`recover_crashed_reviews` owns
 those), and never posts to a pull request itself: the one comment that
-follows from it is the filer's own. Its only write is the re-run.
+follows from it is the filer's own. Its only write of its own is the re-run.
 
 ## Failures
 
 An unreadable listing acts on nothing and says so. A failure on one pull
-request — an unreadable thread or run listing, a refused re-run, a filer that
-exits non-zero — is printed on that pull request's line and the rest are
+request — an unreadable thread or run listing, a refused re-run (which still
+files the unreviewed card), a filer that exits non-zero — is printed on that pull request's line and the rest are
 still read. Either makes the exit 1; `reconcile.yml` runs this step with
 `continue-on-error: true`, so it never fails the sweep.
 
@@ -336,10 +340,9 @@ def read_one(repo: str, pr: dict, comments: list, *, now: datetime, qa_login: st
         return True
 
     completed = _at(crashed.get("updatedAt"))
-    landed = verdict.at()
     if completed is not None and now - completed >= timedelta(minutes=WAIT_MINUTES):
         why = f"an hour has passed since run {run_id} crashed"
-    elif completed is not None and landed is not None and landed > completed:
+    elif completed is not None and (landed := verdict.at()) is not None and landed > completed:
         why = f"a critic verdict landed in this repository since run {run_id} crashed"
     elif completed is None:
         why = f"run {run_id} names no completion time"
@@ -351,7 +354,16 @@ def read_one(repo: str, pr: dict, comments: list, *, now: datetime, qa_login: st
     try:
         reconcile.gh_dispatch("run", "rerun", run_id, "--failed", "--repo", repo)
     except reconcile.ReconcileWriteError as e:
-        _say(number, "rerun", f"the re-run of run {run_id} was refused ({e})")
+        # GitHub refuses a re-run it cannot make — a `cancelled` run with no
+        # failed job to re-run, or a run past its re-run window — and a refused
+        # re-run never comes back as attempt 2, so the `spent` path above is
+        # never reached. The refusal files the unreviewed card itself, as
+        # `reconcile._retry_crashed_review` falls back on a refusal; the filer
+        # is idempotent, so a refusal repeated every sweep files one card.
+        ok, said = _file(repo, number, qa_login, unreviewed=True)
+        _say(number, "rerun", f"the re-run of run {run_id} was refused ({e}) — "
+             + ("the unreviewed card is filed: " + said if ok
+                else f"and the filer failed ({said})"))
         return False
     _say(number, "rerun", f"re-ran the crashed review run {run_id} — {why}; its next death "
          "files a card")
