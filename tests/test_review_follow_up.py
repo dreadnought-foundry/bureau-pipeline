@@ -45,7 +45,7 @@ import notice_writers  # noqa: E402
 import pipeline_act  # noqa: E402
 from test_qa_review_shadow import (  # noqa: E402
     BASE_OID, LIVE, REPLAY_PR, TODAY_HEAD, REPO as SHADOW_REPO, _Bench, _Eval, _agent_steps,
-    _gate, _index, _pr_fixtures, _shadow, _step, _steps, _truth,
+    _doc, _gate, _index, _pr_fixtures, _shadow, _step, _steps, _truth,
 )
 
 ACT = "review-follow-up"
@@ -269,6 +269,32 @@ class FindingsModeTest(unittest.TestCase):
         self.assertEqual(len(world.posted), 1)
         self.assertRegex(out, r"(?m)^follow-up: none — ")
 
+    def test_a_closed_follow_up_card_is_not_filed_again(self):
+        # The first card was fixed (Done) or its batch rejected (Canceled), so
+        # `find_open` no longer returns it — but the pull request still carries
+        # this act's comment naming it, and a re-run (a description edit
+        # re-runs the review, DRE-6192; the backstop is a second caller) must
+        # not file a second identical card.
+        world = _World(_record(), [_verdict("REQUEST_CHANGES")])
+        _run(world)
+        world.open_cards.clear()
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(world.created), 1, out)
+        self.assertEqual(len(world.posted), 1, out)
+        self.assertRegex(out, r"(?m)^follow-up: none — ")
+
+    def test_the_unreviewed_comment_does_not_stand_for_the_findings_card(self):
+        # The backstop filed "review never finished"; a review that lands
+        # later and requests changes is a different card, and is filed.
+        world = _World(_record(), [])
+        _run(world, "--unreviewed")
+        world.comments.append(_verdict("REQUEST_CHANGES", cid=9002))
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c["title"] for c in world.created],
+                         [UNREVIEWED_TITLE, FINDINGS_TITLE])
+
     def test_a_failed_lookup_files_nothing(self):
         world = _World(_record(), [_verdict("REQUEST_CHANGES")], lookup_fails=True)
         code, out = _run(world)
@@ -356,6 +382,16 @@ class UnreviewedModeTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(len(world.created), 1)
         self.assertEqual(len(world.posted), 1)
+
+    def test_a_closed_follow_up_card_is_not_filed_again(self):
+        world = _World(_record(), [])
+        _run(world, "--unreviewed")
+        world.open_cards.clear()
+        code, out = _run(world, "--unreviewed")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(world.created), 1, out)
+        self.assertEqual(len(world.posted), 1, out)
+        self.assertRegex(out, r"(?m)^follow-up: none — ")
 
 
 # ── 4. the comment and its trailer ──────────────────────────────────────────
@@ -521,10 +557,27 @@ class MergedReviewDiffTest(unittest.TestCase):
         self.assertEqual(out["_diff"], _pr_fixtures()["compare_diff"])
 
     def test_the_tdd_range_uses_the_base_commit(self):
+        # Base commit to the pull request's HEAD COMMIT. A live review checks
+        # out the event's ref, not the reviewed commit (a replay does), so a
+        # bare `HEAD` there is the base branch and carries other pull
+        # requests' commits into this one's TDD verdict.
         out, _ = _resolve(_merged_fixtures(), LIVE_PR)
         context = out.get("merged_context", "")
-        self.assertIn(f"git fetch --unshallow origin {BASE_OID}", context)
-        self.assertIn(f"check_tdd_commits.py {BASE_OID} HEAD", context)
+        self.assertIn(f"git fetch --unshallow origin {BASE_OID} {TODAY_HEAD}", context)
+        self.assertIn(f"check_tdd_commits.py {BASE_OID} {TODAY_HEAD}", context)
+        self.assertNotRegex(context, rf"check_tdd_commits\.py {BASE_OID} HEAD\b")
+
+    def test_the_merged_read_rides_the_job_s_one_record_read(self):
+        # `state` and `baseRefOid` are fields of PR_RECORD_FIELDS, so reading
+        # them costs no `gh pr view` of its own on any live review.
+        fields = _doc()["jobs"]["review"]["env"]["PR_RECORD_FIELDS"].split(",")
+        self.assertIn("state", fields)
+        self.assertIn("baseRefOid", fields)
+        for fx in (_merged_fixtures(), _open_fixtures()):
+            with self.subTest(state=fx["pr"]["state"]):
+                _, calls = _resolve(fx, LIVE_PR)
+                views = [c for c in calls if c[:2] == ["pr", "view"]]
+                self.assertEqual(len(views), 1, views)
 
     def test_an_open_pull_request_s_compare_is_unchanged(self):
         out, calls = _resolve(_open_fixtures(), LIVE_PR)

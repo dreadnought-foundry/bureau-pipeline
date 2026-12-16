@@ -39,6 +39,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 QA_REVIEW = ROOT / ".github" / "workflows" / "qa-review.yml"
 SCRIPTS = ROOT / "scripts"
+
+sys.path.insert(0, str(SCRIPTS))
+import step_shell  # noqa: E402 — a step's shell, read through its delegation line
 
 REPO = "dreadnought-foundry/portico"
 REPLAY_PR = "1081"
@@ -485,7 +489,10 @@ class _Bench:
 
     def run(self, step: dict, env: dict, known: dict) -> subprocess.CompletedProcess:
         known = dict(BENCH_CONTEXT, **known)
-        script = _render(step["run"], known).replace("/tmp/", f"{self.tmp}/")
+        # Read through a delegation line (DRE-3488): a step whose shell moved
+        # to scripts/<name>.sh runs that script's text, its `/tmp/` paths
+        # rewritten into the temp dir like any inline block's.
+        script = _render(step_shell.step_shell(step), known).replace("/tmp/", f"{self.tmp}/")
         leftover = re.findall(r"<(?:[\w-]+(?:\.[\w-]+)+|\?|\w+\(\))>", script)
         assert not leftover, f"unresolved expressions in the block: {leftover}"
         self.out.write_text("")
