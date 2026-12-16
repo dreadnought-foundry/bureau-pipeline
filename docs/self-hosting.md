@@ -86,6 +86,17 @@ agent-bureau repo; the third clause added by DRE-2103).
     <why>`: GitHub will not say who set a variable or when, so the reason is
     the only record of who owns a hold.
 
+  - **A stale channel turns Promote Channel red (DRE-10930).** A run on
+    `main` or a dispatch that did not promote fails, with one `::error::`
+    line opening `channel-stale:`, when the oldest first-parent commit
+    `stable` lacks was committed more than `STALE_AFTER_HOURS` (24) hours
+    ago and no commit newer than `stable` carries a green
+    `integration-harness` status. The time is `channel_hold.py since`, read
+    through GitHub's API; a `CHANNEL_HOLD` pause stays green, and so does a
+    run that could not read the time (one warning). The medic reads the
+    line as `channel_stale` — the alarm, not a crash — and neither retries
+    nor diagnoses the run.
+
   - **A hung job is re-run, and a hold is diagnosed (DRE-8655).**
     `channel-watch.yml` (`Channel Watch`) runs every 10 minutes. A hung
     `Pipeline Tests` job on `main` is canceled and its run re-run once, by

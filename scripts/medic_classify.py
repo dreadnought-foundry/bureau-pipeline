@@ -151,13 +151,30 @@ and is the class only when it reads zero failures and one or more defects: one
 write or read failure beside them is a real failure and keeps the ordinary
 path. Line-anchored, and only on a Reconcile run, so an agent-task log that
 quotes the line (DRE-6467's own card body does) never classifies. It is
-checked LAST: every class ahead of it is a crash, and a sweep that crashed
-never prints the closing line.
+checked after every crash class: a sweep that crashed never prints the
+closing line.
+
+EIGHTH CLASS — A STALE CHANNEL (DRE-10930). Promote Channel goes red on
+purpose when `stable` has stood more than a day behind `main` with no proven
+commit: from 2026-12-13 the harness proved nothing for two days while every
+run concluded `success`, so a red run is now the signal. "Promote Channel" is
+in self-medic.yml's watch list, and under `normal` every such run — one per
+Pipeline Tests and Integration Harness completion on `main` — would cost a
+retry and a paid diagnosis of an alarm doing its job. So it gets the
+`standing_defect` shape: no retry, no diagnosis, one `::notice::`, the
+medic's own run green, and the Promote Channel run stays red.
+
+Detection reads the run's own error line, which opens with
+`promote_channel.STALE_MARKER` — imported, never a second copy of the text —
+once the Actions prefix (and the `##[error]` GitHub writes for `::error::`)
+is stripped, and only on a Promote Channel run. It is checked LAST, after
+every crash class, so a run that crashed is still a crash; and any other
+Promote Channel failure keeps its retry and diagnosis exactly as before.
 
 CLI:
     python3 medic_classify.py <workflow-name> <log-file>
 prints `infra_crash=true|false` (the DRE-1921 gate, unchanged),
-`class=environment_crash|stalled_no_stream|out_of_memory|critic_infra_crash|upstream_5xx|linear_ratelimited|standing_defect|normal`,
+`class=environment_crash|stalled_no_stream|out_of_memory|critic_infra_crash|upstream_5xx|linear_ratelimited|standing_defect|channel_stale|normal`,
 then `signature=`, `check=` and `meaning=` (empty unless the class is
 `environment_crash`) and `stall_step=`, `stall_last_event=` and
 `stall_silence=` (empty unless the class is `stalled_no_stream`) and
@@ -177,6 +194,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import credential_rotation  # noqa: E402
 import out_of_memory  # noqa: E402
+import promote_channel  # noqa: E402
 import reviewer_environment  # noqa: E402
 import stream_watchdog  # noqa: E402
 
@@ -309,6 +327,35 @@ def is_standing_defect(workflow_name: str, log_text: str) -> bool:
     )
 
 
+# ── a stale channel (DRE-10930) ──────────────────────────────────────────────
+# What GitHub writes in a run log for a step's `::error::` line.
+_ERROR_PREFIX = "##[error]"
+
+
+def _is_promote_channel(workflow_name: str) -> bool:
+    """Only Promote Channel prints the stale verdict. Matched the way
+    `_is_reconcile` matches its workflow."""
+    return "promote channel" in (workflow_name or "").lower()
+
+
+def is_channel_stale(workflow_name: str, log_text: str) -> bool:
+    """True iff this is a Promote Channel run whose log carries the line
+    `promote_channel.staleness` printed — the channel stale, the alarm
+    working, which the medic must neither rerun nor diagnose. The line must
+    OPEN with the marker once the Actions prefix is stripped: an echoed
+    script or a quoted card that only mentions it is not the line."""
+    if not _is_promote_channel(workflow_name):
+        return False
+    marker = promote_channel.STALE_MARKER
+    for raw in (log_text or "").splitlines():
+        line = reviewer_environment._LOG_PREFIX.sub("", raw, count=1).strip()
+        if line.startswith(_ERROR_PREFIX):
+            line = line[len(_ERROR_PREFIX):]
+        if line.startswith(marker):
+            return True
+    return False
+
+
 def classify(workflow_name: str, log_text: str) -> str:
     """The failed run's class: `environment_crash` (DRE-3428 — this runner
     cannot run Claude at all), `stalled_no_stream` (DRE-3991 — the run went
@@ -317,8 +364,9 @@ def classify(workflow_name: str, log_text: str) -> str:
     (DRE-1921 — back off, the reviewer was down), `upstream_5xx` (DRE-2488 —
     GitHub is down, back off), `linear_ratelimited` (DRE-2923 — the workspace
     quota is exhausted, back off), `standing_defect` (DRE-6467 — the sweep is
-    red on a card defect it reported, the alarm working), or `normal` (retry
-    once, then diagnose).
+    red on a card defect it reported, the alarm working), `channel_stale`
+    (DRE-10930 — Promote Channel is red because `stable` is stale, the alarm
+    working), or `normal` (retry once, then diagnose).
 
     The environment crash is checked FIRST and that ordering is the whole
     point of DRE-3428: the crashed review posts the neutral marker into the
@@ -337,9 +385,11 @@ def classify(workflow_name: str, log_text: str) -> str:
     stall because the watchdog's own line says which of the two happened
     (`out_of_memory.from_log` reads the stall and stands down).
 
-    THE STANDING DEFECT IS CHECKED LAST, after every crash class: a sweep
-    that crashed never prints its closing line, so the order cannot swallow
-    one — and were both in one log, the crash is the cause to name.
+    THE STANDING DEFECT AND THE STALE CHANNEL ARE CHECKED LAST, after every
+    crash class: a sweep that crashed never prints its closing line, so the
+    order cannot swallow one — and were a crash and either alarm in one log,
+    the crash is the cause to name (DRE-10930: a Promote Channel run that
+    crashed is still a crash).
     """
     if reviewer_environment.detect(log_text) is not None:
         return "environment_crash"
@@ -355,6 +405,8 @@ def classify(workflow_name: str, log_text: str) -> str:
         return "linear_ratelimited"
     if is_standing_defect(workflow_name, log_text):
         return "standing_defect"
+    if is_channel_stale(workflow_name, log_text):
+        return "channel_stale"
     return "normal"
 
 
@@ -509,6 +561,15 @@ def main(argv: list[str]) -> int:
             "failed. Not retrying (the rerun reports the same defect), not "
             "diagnosing (there is no crash to diagnose). The ERROR lines in "
             "the failed run name the cards; a person must act.",
+            file=sys.stderr,
+        )
+    elif kind == "channel_stale":
+        print(
+            "medic classify: CHANNEL STALE — Promote Channel is red because "
+            "stable has stood more than a day behind main with no proven "
+            "commit. This is the alarm, not a crash: not retrying (the rerun "
+            "reads the same channel) and not diagnosing (there is no crash to "
+            "diagnose).",
             file=sys.stderr,
         )
     else:
