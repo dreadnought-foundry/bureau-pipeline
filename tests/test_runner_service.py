@@ -54,6 +54,16 @@ def workflow(*runs_on: str, extra: str = "") -> str:
     return f"name: CI\non: [push]\njobs:\n{jobs}{extra}"
 
 
+def folded(line: str, header: str = ">-") -> str:
+    """`line` as a multi-line `runs-on:` value, the form this repository
+    writes a long expression in (`agent-task.yml`, `agent-fix.yml`): the
+    header after `runs-on:`, then the expression broken at each `||` onto
+    lines indented under it. `workflow(folded(HEAVY))` writes that job."""
+    parts = line.split(" || ")
+    body = "\n".join("      " + ("|| " if n else "") + part for n, part in enumerate(parts))
+    return f"{header}\n{body}"
+
+
 # --- the column a run's jobs read --------------------------------------------
 
 @pytest.mark.parametrize("line, column", [(CI, "ci"), (SHORT, "short"), (LONG, "long")])
@@ -109,6 +119,11 @@ def test_no_column_says_why():
     ("nightly-watch.yml", "short"),
     ("channel-watch.yml", "short"),
     ("harness.yml", "long"),
+    # Their runs-on is a multi-line on-demand form, read whole, and it is
+    # neither a chain nor one of the two lines.
+    ("agent-task.yml", None),
+    ("agent-fix.yml", None),
+    ("qa-review.yml", None),
     ("self-agent-task.yml", None),
     ("triage-repair.yml", None),
     ("groom-replay-gate.yml", None),
@@ -176,6 +191,42 @@ def test_a_file_mixing_heavy_and_light_reads_as_ci_never_none():
 def test_the_lines_survive_reflowed_whitespace_and_a_trailing_comment():
     spaced = HEAVY.replace(" || ", "||").replace("fromJSON(", "fromJSON( ")
     assert runner_service.column_of(workflow(spaced + "   # the heavy lane")) == "ci"
+
+
+@pytest.mark.parametrize("header", [">-", ">", "|-", "|", ">- # the heavy lane", ""],
+                         ids=["folded-strip", "folded", "literal-strip", "literal",
+                              "commented-header", "plain"])
+def test_the_lines_written_over_several_lines_read_as_on_one(header):
+    # A long `runs-on:` value is written as a block in this repository, so a
+    # line read only off its first physical line would read None and the
+    # rule would fall silent exactly where it is needed (QA, attempt 1).
+    heavy, light = folded(HEAVY, header), folded(LIGHT, header)
+    assert heavy.count("\n") >= 3
+    assert runner_service.column_of(workflow(heavy)) == "ci"
+    assert runner_service.column_of(workflow(light)) == "long"
+    assert runner_service.column_of(workflow(light, heavy, LIGHT)) == "ci"
+    assert runner_service.column_of(workflow(heavy, CI)) is None
+    assert runner_service.column_of(workflow(folded(CI, header))) == "ci"
+
+
+def test_a_block_ends_at_the_next_key_of_its_job():
+    # The job's next key (`steps:`) sits at the indent of `runs-on:`, so it is
+    # not part of the value; a key the block swallowed would read None.
+    text = workflow(folded(HEAVY), folded(LIGHT))
+    assert "    steps:" in text
+    assert runner_service.column_of(text) == "ci"
+    # A runs-on list written as a block sequence is no line and no chain.
+    listed = workflow("\n      - self-hosted\n      - bureau-heavy")
+    column, why = runner_service.read_column(listed)
+    assert column is None and "neither the LIGHT nor the HEAVY line" in why
+
+
+def test_the_beside_answer_names_both_lines_in_capitals():
+    column, why = runner_service.read_column(workflow(HEAVY, LIGHT, CI))
+    assert column is None
+    assert "beside the HEAVY and LIGHT lines" in why
+    column, why = runner_service.read_column(workflow(HEAVY, CI))
+    assert "beside the HEAVY line" in why
 
 
 @pytest.mark.parametrize("line", [LIGHT, HEAVY], ids=["light", "heavy"])
@@ -499,6 +550,18 @@ def test_the_docstring_says_who_moves_the_column_now():
     for part in ("BUREAU_RUNNER_SWITCH", "DRE-11014", "room", "health", "bad end",
                  "HELD_HOURS", "operator's", "LIGHT", "HEAVY"):
         assert part in flat, part
+
+
+def test_the_docstring_says_the_handed_values_are_still_owed():
+    # The callers still hand the three chains' values; DRE-10979 hands the
+    # two lines' values. Stated as done, a reader takes the mixed file's
+    # `ci` reading as safe today (QA, attempt 1).
+    doc = ast.get_docstring(ast.parse(
+        (ROOT / "scripts" / "runner_service.py").read_text(encoding="utf-8"))) or ""
+    flat = " ".join(doc.split())
+    assert "The handed values follow" not in flat
+    assert "DRE-10979 item 2" in flat
+    assert "still hand the three chains' values" in flat
 
 
 def test_the_columns_are_the_three_pinned_chains_byte_for_byte():
