@@ -735,8 +735,10 @@ class TestTheSiblingBackstopIsUntouched:
             names.index("recover_crashed_reviews") + 1
         ), names
 
-    def test_both_backstops_still_share_one_listing(self):
-        """One `gh pr list` between the two, run in `main()`'s order."""
+    def test_each_backstop_lists_once(self):
+        """One `gh pr list` each, run in `main()`'s order: the recovery reads
+        every open pull request since DRE-10708, and the outage backstop
+        keeps its memoised newest 30."""
         reconcile.reset_sweep_cards()
         reconcile._swept_cards = []
         calls: list = []
@@ -752,7 +754,8 @@ class TestTheSiblingBackstopIsUntouched:
             patch.object(reconcile.linear_ops, "gql", side_effect=AssertionError):
             reconcile.recover_crashed_reviews()
             reconcile.report_fleet_reviewer_outage()
-        assert sum(1 for c in calls if c[:2] == ("pr", "list")) == 1, calls
+        limits = [c[c.index("--limit") + 1] for c in calls if c[:2] == ("pr", "list")]
+        assert limits == [str(reconcile.OPEN_PR_LISTING_CEILING), "30"], calls
 
 
 # --------------------------------------------------------------------------- #

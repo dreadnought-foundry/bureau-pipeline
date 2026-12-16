@@ -22,11 +22,12 @@ the alarm for a fleet-wide outage must not itself become a fleet-wide expense.
 
 The seams it holds:
 
-  * `_open_pr_listing()` — ONE open-pull-request read for the crashed-review
-    region, memoised per sweep and shared by `recover_crashed_reviews` (which
-    re-dispatches per head) and this backstop (which counts across the fleet).
-    A listing failure records the same `_write_failures` line it always did
-    and both functions return without acting.
+  * `_open_pr_listing()` — the newest thirty open pull requests, memoised per
+    sweep, which this backstop counts across the fleet. Since DRE-10708
+    `recover_crashed_reviews` (which re-dispatches per head) reads every open
+    pull request through `_every_open_pr` instead, so a full sweep lists
+    twice. A listing failure records the same `_write_failures` line it
+    always did and both functions return without acting.
   * The fleet witness comes off `active_cards()` — already read once per sweep
     and served from the pass cache — so the backstop adds ZERO Linear requests
     to any sweep.
@@ -384,9 +385,12 @@ def test_a_quiet_sweep_makes_no_linear_request_at_all():
     assert len(notices.resolves) == 1
 
 
-def test_a_full_sweep_lists_the_open_pull_requests_once():
-    """ACCEPTANCE: the two functions in the crashed-review region, run in the
-    order `main()` runs them, cost ONE `gh pr list` between them."""
+def test_a_full_sweep_lists_the_open_pull_requests_once_each():
+    """The two functions in the crashed-review region, run in the order
+    `main()` runs them, cost one `gh pr list` each: since DRE-10708
+    `recover_crashed_reviews` reads every open pull request
+    (`_every_open_pr`), and the outage backstop keeps the memoised newest 30
+    (`_open_pr_listing`)."""
     reconcile.reset_sweep_cards()
     reconcile._swept_cards = []
     calls: list = []
@@ -404,8 +408,9 @@ def test_a_full_sweep_lists_the_open_pull_requests_once():
                      side_effect=AssertionError("no Linear read on a quiet sweep")):
         reconcile.recover_crashed_reviews()
         reconcile.report_fleet_reviewer_outage()
-    assert sum(1 for c in calls if c[:2] == ("pr", "list")) == 1, (
-        f"one listing per sweep, shared: {[c[:2] for c in calls]}"
+    limits = [c[c.index("--limit") + 1] for c in calls if c[:2] == ("pr", "list")]
+    assert limits == [str(reconcile.OPEN_PR_LISTING_CEILING), "30"], (
+        f"one whole listing for the recovery, one of 30 for the backstop: {limits}"
     )
 
 
@@ -485,18 +490,21 @@ def test_a_failed_listing_records_the_same_line_and_neither_function_acts():
     assert reconcile._write_failures, "an unreadable listing takes the sweep red"
 
 
-def test_recover_crashed_reviews_reads_through_the_shared_helper():
-    """With the listing already memoised `recover_crashed_reviews` issues no
-    listing of its own."""
+def test_recover_crashed_reviews_reads_every_open_pr_not_the_memo():
+    """DRE-10708: `recover_crashed_reviews` reads `_every_open_pr` — every
+    open pull request, not the newest 30 — so an older one gets its retry.
+    The memoised 30 stay the outage backstop's (`_open_pr_listing`)."""
     reconcile.reset_sweep_cards()
     reconcile._pr_listing = []
     calls: list = []
     with patch.object(reconcile, "gh",
                       side_effect=lambda *a: calls.append(a) or "[]"):
         reconcile.recover_crashed_reviews()
-    assert not any(c[:2] == ("pr", "list") for c in calls), (
-        "recover_crashed_reviews must read through _open_pr_listing()"
-    )
+    listings = [c for c in calls if c[:2] == ("pr", "list")]
+    assert len(listings) == 1, "one listing of its own per pass"
+    args = listings[0]
+    assert args[args.index("--limit") + 1] == str(reconcile.OPEN_PR_LISTING_CEILING)
+    assert reconcile._pr_listing == [], "the outage backstop's memo is untouched"
 
 
 # --------------------------------------------------------------------------

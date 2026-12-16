@@ -261,6 +261,8 @@ import review_rerun  # noqa: E402
 # DRE-6181: the question a spent review budget asks, built from the evidence
 # the sweep holds and never from a model call (DRE-6189).
 import review_cap_question  # noqa: E402
+# DRE-10708: a review that could not run, re-sent once its cause clears.
+import review_resend  # noqa: E402
 # DRE-2676: ONE source for "what is a dependency" — the formal `blocks`
 # relations are the gate, the description's declaring lines are evidence, and a
 # claim the board does not corroborate is a defect in the card.
@@ -2089,11 +2091,13 @@ def drain_retiring_lanes() -> None:
 # process — which is what a test run is — never inherits the first one's board.
 _swept_cards: list[dict] | None = None
 
-# ONE open-pull-request listing per sweep for the crashed-review region
-# (DRE-3435), the board snapshot's GitHub-side twin. `recover_crashed_reviews`
-# walks it per head and re-dispatches; `report_fleet_reviewer_outage` counts
-# could-not-run outcomes across it — the same thirty pull requests, asked two
-# questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
+# ONE memoised listing of the newest thirty open pull requests per sweep
+# (DRE-3435), the board snapshot's GitHub-side twin. `report_fleet_reviewer_outage`
+# counts could-not-run outcomes across it, beside the sweep's other readers.
+# `recover_crashed_reviews` read it too until DRE-10708, which gave the recovery
+# its own listing of EVERY open pull request (`_every_open_pr`) so an older
+# head is never left without its retry and re-send; the two snapshots answer
+# different questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
 # here for the same reason `_swept_cards` is: in production a sweep is a
 # process, in a test run one process is hundreds of sweeps.
 _pr_listing: list[dict] | None = None
@@ -17157,22 +17161,29 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
 
 
 def _open_pr_listing() -> list[dict] | None:
-    """The crashed-review region's open pull requests, read ONCE per sweep.
+    """The newest thirty open pull requests, read ONCE per sweep.
 
-    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435), which is the
-    only edit this card makes inside that function: same repo, same `--state
-    open --limit 30`, the same seven `--json` fields, and the same failure path
-    — a failed listing records the same `crashed-review recovery: PR listing
-    failed: …` line on the fail-loudly rail, prints it, and answers **None**
-    rather than `[]`, so no caller can mistake unreadable for "no open pull
-    requests" (the DRE-2034 discipline).
+    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
+    same `--state open --limit 30`, the same seven `--json` fields, and the
+    same failure path — a failed listing records the same `crashed-review
+    recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
+    and answers **None** rather than `[]`, so no caller can mistake unreadable
+    for "no open pull requests" (the DRE-2034 discipline).
 
-    Two readers now ask the same thirty pull requests two different questions —
-    `recover_crashed_reviews` re-dispatches per head, `report_fleet_reviewer_outage`
-    counts could-not-run outcomes across the fleet — so a sweep that listed
-    twice would pay twice and, worse, could get two different answers about one
-    moment. The memo is the sweep's (`_pr_listing`, cleared by
+    Its readers share one snapshot so that a sweep pays for one listing and
+    gets one answer about one moment; `report_fleet_reviewer_outage`, which
+    counts could-not-run outcomes across the fleet, is the crashed-review
+    region's reader. The memo is the sweep's (`_pr_listing`, cleared by
     `reset_sweep_cards`).
+
+    `recover_crashed_reviews` is NOT a reader since DRE-10708: it lists EVERY
+    open pull request through `_every_open_pr`, because a recovery cut at the
+    newest thirty left an older head without its retry and so without its
+    re-send. The sweep therefore lists twice on purpose. Two snapshots are
+    acceptable here because the two answer different questions — the
+    recovery acts per head and must not miss an older one, the backstop
+    counts recent outcomes across the fleet — so do not restore the shared
+    memo for the recovery.
 
     A FAILURE is not memoised. Caching None would turn one transient 403 into a
     silent skip for every later reader in the sweep, and the rail already
@@ -17944,6 +17955,36 @@ def _lift_stale_verdicts(pr: dict, bound: bool, swept: dict[str, dict]) -> None:
         print(f"stale-verdict: PR #{number} @{sha[:8]} lifted on {ident} — {what}")
 
 
+def _review_resend_now() -> datetime:
+    """The re-send's clock (DRE-10708) — one seam, so a test can move it."""
+    return datetime.now(UTC)
+
+
+def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.Decision:
+    """Has the cause of this capped head's could-not-run review cleared
+    (DRE-10708)? Read off the listing already in hand, for no request.
+
+    The notice is the critic's own (`critic_comments`, DRE-1998), bound to
+    the head's newest crash by time: posted after its newest
+    `crashed-review-redispatch` receipt and its newest re-send note, both
+    sha-bound and counted from any worker-pool slot (DRE-7510).
+    `verdict` is `_newest_repo_verdict`'s answer — release signal (a)."""
+    since = [
+        _newest_worker_receipt_at(pr, CRASHED_REVIEW_DISPATCH_TAG, by=is_worker_pool_comment),
+        _newest_worker_receipt_at(pr, review_resend.TAG, by=is_worker_pool_comment),
+    ]
+    notice = review_resend.bound_notice(
+        ((c.get("createdAt") or "", c.get("body") or "") for c in critic_comments(pr)),
+        since,
+    )
+    return review_resend.decide(
+        notice,
+        verdict_at=verdict[0] if verdict else "",
+        now=_review_resend_now(),
+        sent=_worker_receipt_count(pr, review_resend.TAG, by=is_worker_pool_comment),
+    )
+
+
 def recover_crashed_reviews() -> None:
     """DRE-2282 backstop: un-park agent PRs whose critic CRASHED, bounded.
 
@@ -17983,6 +18024,15 @@ def recover_crashed_reviews() -> None:
         verdict in this repository after the hold, or the re-run act posted on
         the held pull request. A released head that crashes again is held a
         second time, never dispatched a third.
+      * cap spent, reported, and the critic's could-not-run notice bound to
+        the head's newest crash names a cause that has since CLEARED
+        (DRE-10708, `review_resend`) — `throttled`, `capped`, `revoked` or
+        `renewed`, cleared by a critic verdict in this repository, the stated
+        reset passing, or an hour since the notice (never for `revoked`) →
+        the review is sent again through the same retry, under its own
+        `review-resend-after-clear` note and never the re-dispatch receipt, at
+        most REVIEW_RESEND_CAP times per head. Only a head that reached the
+        report: the hold and limit recovery come first, unchanged.
       * a failed check whose run the evidence gate HELD (DRE-9230) — the
         critic's newest word on this head is a hold carrying the head's line
         (`held_verdict`) → not a crash, and never logged or receipted as one.
@@ -18007,8 +18057,12 @@ def recover_crashed_reviews() -> None:
         verdict bound to its head or a new head → lifted once per notice key
         (_lift_stale_verdicts), on a card in the pass's board read only.
 
-    Dispatches — the first re-dispatch and the released ones alike — are paced
-    per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
+    The listing is every open pull request (`_every_open_pr`, DRE-10708),
+    walked oldest first, so the hourly read budget running out skips the
+    newest rather than the oldest.
+
+    Dispatches — the first re-dispatch, the released ones and the re-sends
+    alike — are paced per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
     first — the DRE-2049 burst lesson) and the deferred tail is logged,
     never silently dropped. DIRTY PRs belong to unstick_conflicts; a PR
     with unreadable check runs is skipped (DRE-2034). This path never
@@ -18021,7 +18075,9 @@ def recover_crashed_reviews() -> None:
     A backstop must never take the sweep down with it: per-PR failures are
     recorded on the fail-loudly rail and the sweep continues (the DRE-2035
     isolation discipline)."""
-    prs = _open_pr_listing()
+    # DRE-10708: every open pull request, threads read whole — the newest 30
+    # left an older one without its retry, and so without its re-send.
+    prs = _every_open_pr("crashed-review recovery")
     if prs is None:
         return  # unreadable listing — recorded there, never acted on here
     in_flight = None  # lazy — one workflow_dispatch listing per sweep, only if needed
@@ -18037,10 +18093,14 @@ def recover_crashed_reviews() -> None:
     capped = []  # heads that reached `_report_reviewer_down` (DRE-8690)
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
+    resends = {}  # PR number -> the re-send decision it answers (DRE-10708)
     # DRE-9273: the lift re-checks only what an earlier phase already read.
     swept = {c["identifier"]: c for c in board_read_cards() or ()
              if card_repo(c) == REPO_SLUG}
-    for pr in prs:
+    # DRE-10708: oldest first. A head whose check runs cannot be read is
+    # skipped, which is what every read after the hourly budget runs out
+    # answers — gh's newest-first order would skip exactly the oldest.
+    for pr in sorted(prs, key=lambda p: p.get("number") or 0):
         try:
             if not card_branch(pr.get("headRefName")) or pr.get("isDraft"):
                 continue
@@ -18146,6 +18206,16 @@ def recover_crashed_reviews() -> None:
                     stuck = _report_crashed_review_cap(pr, receipts)
                     if stuck is not None:
                         capped.append(stuck)
+                        # DRE-10708: only a head that reached the report —
+                        # never one held or owned by limit recovery.
+                        resend = _review_resend_decision(pr, verdict)
+                        if resend.action == review_resend.RESEND:
+                            resends[pr["number"]] = resend
+                            eligible.append(pr)
+                        elif resend.action != review_resend.NO_CAUSE:
+                            print(review_resend.log_line(
+                                pr["number"], sha, resend, _worker_receipt_count(
+                                    pr, review_resend.TAG, by=is_worker_pool_comment)))
                     continue
                 if standing and _hold_without_spending_the_retry(pr):
                     continue  # the crash next door already spent this retry
@@ -18191,6 +18261,24 @@ def recover_crashed_reviews() -> None:
             if how:
                 print(f"held-verdict: PR #{pr['number']} — {how}")
                 _post_pr_note(pr["number"], held_verdict.reask_notice(pr["headRefOid"], how, hold))
+            continue
+        resend = resends.get(pr["number"])
+        if resend is not None:
+            # DRE-10708: its own note, never the `crashed-review-redispatch`
+            # receipt — the retry's count and the hold read what they did.
+            k = _worker_receipt_count(
+                pr, review_resend.TAG, by=is_worker_pool_comment) + 1
+            print(
+                f"{review_resend.TAG}: PR #{pr['number']} head "
+                f"{pr['headRefOid'][:8]} — could not run ({resend.cause.word}) "
+                f"and cleared on the {resend.signal} signal; sending the review "
+                f"again ({k} of {review_resend.REVIEW_RESEND_CAP})"
+            )
+            how = _retry_crashed_review(pr)
+            if how:
+                print(f"{review_resend.TAG}: PR #{pr['number']} — {how}")
+                _post_pr_note(pr["number"], pipeline_act.receipt(
+                    review_resend.ACT, review_resend.note(pr["headRefOid"], resend, k)))
             continue
         # A released head is NOT on its first re-dispatch, and a line saying
         # so would be the kind of reassuring log DRE-1254 was made of.
@@ -18644,9 +18732,10 @@ FLEET_OUTAGE_RECOVERY_TITLE = "Reviewer back — reviews are running again"
 def report_fleet_reviewer_outage() -> None:
     """Is the reviewer down across the FLEET? Raise the alert, or clear it.
 
-    FULL sweeps only, immediately after `recover_crashed_reviews` — the two
-    read the SAME open-pull-request listing (`_open_pr_listing`), that one
-    re-dispatching per head, this one counting across the fleet.
+    FULL sweeps only, immediately after `recover_crashed_reviews` — that one
+    re-dispatching per head over EVERY open pull request (`_every_open_pr`,
+    DRE-10708), this one counting across the fleet over the memoised newest
+    thirty (`_open_pr_listing`).
 
     What it reads, in order:
 
