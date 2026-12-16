@@ -39,6 +39,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 QA_REVIEW = ROOT / ".github" / "workflows" / "qa-review.yml"
 SCRIPTS = ROOT / "scripts"
+
+sys.path.insert(0, str(SCRIPTS))
+import step_shell  # noqa: E402 — a step's shell, read through its delegation line
 
 REPO = "dreadnought-foundry/portico"
 REPLAY_PR = "1081"
@@ -132,6 +136,10 @@ PRE_CHANGE_STEPS = [
     ('Record the GitHub calls per pool login', 'always()'),
     ("Keep the run's working log", 'always()'),
     ('Post verdict or neutral status', "always() && !cancelled() && steps.decide.outputs.review == 'true'"),
+    # DRE-10717: added after afa91e9f — the writer that files a merged pull
+    # request's requested changes as one follow-up card, after a posted
+    # verdict only, and never on a replay (its gate ends `&& !inputs.shadow`).
+    ("File a merged pull request's requested changes as a follow-up card", "always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.post.outcome == 'success' && steps.post.outputs.held != 'true' && (steps.gate1.outputs.real == 'true' || steps.gate2.outputs.real == 'true')"),
     ('Card → In Review (a pull request opened outside the dispatch)', "always() && !cancelled() && (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'ready_for_review') && !github.event.pull_request.draft"),
     ('Mint dispatch-bot token (checks:write — qa-bot has checks:read)', "always() && !cancelled() && (steps.decide.outputs.review == 'true' || steps.decide.outputs.carried_sha != '')"),
     ('Publish review check on the reviewed head', "always() && !cancelled() && steps.decide.outputs.review == 'true'"),
@@ -481,7 +489,10 @@ class _Bench:
 
     def run(self, step: dict, env: dict, known: dict) -> subprocess.CompletedProcess:
         known = dict(BENCH_CONTEXT, **known)
-        script = _render(step["run"], known).replace("/tmp/", f"{self.tmp}/")
+        # Read through a delegation line (DRE-3488): a step whose shell moved
+        # to scripts/<name>.sh runs that script's text, its `/tmp/` paths
+        # rewritten into the temp dir like any inline block's.
+        script = _render(step_shell.step_shell(step), known).replace("/tmp/", f"{self.tmp}/")
         leftover = re.findall(r"<(?:[\w-]+(?:\.[\w-]+)+|\?|\w+\(\))>", script)
         assert not leftover, f"unresolved expressions in the block: {leftover}"
         self.out.write_text("")
