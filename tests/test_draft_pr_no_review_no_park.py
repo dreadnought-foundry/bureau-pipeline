@@ -159,7 +159,10 @@ def _run_decide(event: str, is_draft: bool) -> dict:
     assert "${{" not in run, "an expression this test does not expand"
     record = {"headRefName": "agent/DRE-5600-x", "headRefOid": "a" * 40,
               "baseRefName": "main", "changedFiles": 1, "additions": 1,
-              "deletions": 0, "isDraft": is_draft}
+              "deletions": 0, "isDraft": is_draft,
+              # Every field the job's one read asks for (PR_RECORD_FIELDS):
+              # `state` and `baseRefOid` joined it in DRE-10717.
+              "state": "OPEN", "baseRefOid": "b" * 40}
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         (td / "bin").mkdir()
