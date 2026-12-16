@@ -491,6 +491,40 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
 
+      # ---- A merged pull request's dead review (DRE-10732) ----
+      # In a `prelaunch` repo the gate merges before the review, so a review
+      # usually runs on a merged pull request, and `recover_crashed_reviews`
+      # reads only open ones. This phase reads the card-branch pull requests
+      # merged in the last 72 hours: a crashed review run on its first attempt
+      # is re-run once (`gh run rerun --failed`) after an hour or a critic
+      # verdict in this repository, a second death or no review at all files
+      # one card through `review_follow_up.py --unreviewed`, and a bound
+      # REQUEST_CHANGES with no follow-up comment runs the findings filer.
+      # It never dispatches, merges or comments itself.
+      #
+      # The Sweep's own tokens: the re-run and the Actions reads on
+      # GH_DISPATCH_TOKEN (the stub grants `actions: write`), the filer's card
+      # and comment on GH_TOKEN and the sweep's Linear key. Its own process,
+      # so `reconcile.py` is not edited, and `continue-on-error: true`, so a
+      # failure here never fails the sweep — the run log shows it red. Bounded
+      # at 3 minutes so it cannot spend the job's 10 on the phases after it;
+      # a cut pass is read again by the next full sweep.
+      - name: Re-run a merged pull request's dead review
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          LINEAR_API_KEY: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          GH_DISPATCH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          python3 .bureau-pipeline/scripts/merged_review_resend.py sweep --repo "$REPO"
+
       # ---- The proof run's dispatch (DRE-5926) ----
       # An epic whose build cards are Done and whose release is live gets its
       # PROOF card's run started here, the way the sweep starts builds — a
