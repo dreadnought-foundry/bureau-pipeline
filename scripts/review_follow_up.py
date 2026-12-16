@@ -61,8 +61,10 @@ names, or `no card`. Labeled `repo:<slug>` and `agent:engineer`, filed through
 `linear_ops.create_card` into Intake, the front door, where the groomer reads
 it like any new work.
 
-ONE card per pull request and title: before filing, `linear_ops.find_open`
-looks up the exact title. An open card gets nothing new. A failed lookup files
+ONE card per pull request and title. A pull request already carrying this
+act's comment for the same mode gets nothing new, even after the card it names
+has closed (`filed_already`). Otherwise `linear_ops.find_open` looks up the
+exact title, and an open card gets nothing new. A failed lookup files
 nothing — the medic's rule, because a card filed blind is the duplicate the
 lookup exists to prevent.
 
@@ -114,6 +116,12 @@ MARK = "📋"
 #: The comment's first line, up to what each mode says. The act row's
 #: `emits.anchor` pins this line.
 OPENER = "{mark} {tag}: {card} — the critic's review of #{pr} "
+#: What each mode's first line says next, after OPENER. `filed_already` reads
+#: it back to tell the two modes' comments apart.
+SAID = {
+    False: "asked for changes after it merged",
+    True: "never finished after it merged",
+}
 
 PR_FIELDS = "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName"
 _CARD_RE = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
@@ -295,10 +303,10 @@ def comment_detail(record: dict, card: dict, *, unreviewed: bool) -> str:
     opener = OPENER.format(mark=MARK, tag=pipeline_act.tag(ACT), card=ident,
                            pr=record.get("number"))
     if unreviewed:
-        said = (f"never finished after it merged, so reading the merged change "
+        said = (f"{SAID[True]}, so reading the merged change "
                 f"against its card is filed as {ident} in {LANE}.")
     else:
-        said = (f"asked for changes after it merged, so its findings are filed as "
+        said = (f"{SAID[False]}, so its findings are filed as "
                 f"{ident} in {LANE} — nothing fixes a merged pull request, and the "
                 "fix comes in a new one.")
     lines = [opener + said]
@@ -307,12 +315,16 @@ def comment_detail(record: dict, card: dict, *, unreviewed: bool) -> str:
     return "\n".join(lines)
 
 
-def already_named(comments: list, ident: str) -> bool:
-    """Does the thread already carry this act's comment naming `ident`?"""
+def filed_already(comments: list, *, unreviewed: bool) -> bool:
+    """Does the thread already carry this act's comment for this mode?
+
+    The one check that still holds once the follow-up card has closed:
+    `linear_ops.find_open` stops returning a card that is Done or Canceled,
+    while the comment naming it stays on the pull request."""
     for c in comments:
         body = c.get("body") or ""
         fields = pipeline_act.read_trailer(body)
-        if fields and fields.get("act") == ACT and ident in merge_gate.first_line(body):
+        if fields and fields.get("act") == ACT and SAID[unreviewed] in merge_gate.first_line(body):
             return True
     return False
 
@@ -360,6 +372,9 @@ def file(repo: str, pr: str, *, qa_login: str, unreviewed: bool) -> int:
         return 1
 
     named = title(record, slug, unreviewed=unreviewed)
+    if filed_already(comments, unreviewed=unreviewed):
+        print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")
+        return 0
     try:
         found = linear_ops.find_open(named)
     except Exception as e:  # noqa: BLE001 — any Linear or transport failure
@@ -367,9 +382,6 @@ def file(repo: str, pr: str, *, qa_login: str, unreviewed: bool) -> int:
         return 1
 
     if found:
-        if already_named(comments, found):
-            print(f"{NONE}{found} is already open as {named!r} and named on #{pr}")
-            return 0
         card = {"identifier": found, "url": None}
         print(f"follow-up: {found} is already open as {named!r} — naming it on #{pr}")
     else:
