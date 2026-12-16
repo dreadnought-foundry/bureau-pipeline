@@ -8,8 +8,22 @@ in the failover order, never the one that just failed it. This module is the
 half of that rule this repository can enforce: a refusal. None of the three
 retry paths — `canceled_check` through the sweep, `hung_job` and the medic's
 `decide` — re-runs a job while the column that job reads still names the
-service it just had a hang, an out-of-memory kill or a lost runner on. Moving
-the column is the console's (agent-bureau DRE-8816).
+service it just had a hang, an out-of-memory kill or a lost runner on.
+
+WHO MOVES THE COLUMN (decided in DRE-10976). Once the workflows write the two
+lines below (DRE-10979), the column a private repository's job reads is its
+organization's `BUREAU_RUNNER_SWITCH`, not a per-repository variable. Its one
+writer, the console's switch monitor (agent-bureau DRE-11014), moves it on
+room and on RunsOn's health — a job waiting 5 minutes, no runner online,
+RunsOn down — and never on one job's bad end. The console's per-repository
+move (agent-bureau DRE-8816) writes variables nothing reads any more. The
+CEO's rule of 2026-11-01 stands unchanged, and `gate` keeps holding a re-run
+while the column still names the service the job just had a hang, an
+out-of-memory kill or a lost runner on. So a re-run held on our machines while
+the switch rests at our machines waits for the switch to move. That happens
+when our machines fill up or go offline, which a lost runner often means. If
+the switch has not moved within `canceled_check.HELD_HOURS` (6 hours), the run
+is the operator's, as every held run is.
 
 THE INCIDENT. agent-bureau #4499, CI run 41379620566: `Console backend shard
 3` hung to its 40-minute cap on a RunsOn runner (attempt 1, 6:48-7:33 PM PT).
@@ -21,18 +35,43 @@ and the repository's current variables — so the re-run lands wherever the
 console's order rests at that moment, and at 7:47 PM PT it had put the CI
 column back on mac-studio.
 
-THE COLUMNS. A `runs-on:` line in this fleet reads one of three chains
-(`CHAINS`, the README's "The three runner lanes"). `column_of` reads which one
-a run's workflow file reads: the column only when the file has at least one
-`runs-on:` line, every one is that same column's line, and the file calls no
-reusable workflow. Anything else — a literal label, a matrix value, two
-columns in one file, a reusable call, no `runs-on:` at all — is None, which is
-not a hold: the job reads no column the order moves, or one this rule cannot
-attribute, so the path re-runs exactly as before and says why.
+THE LINES. The workflows write one of two `runs-on:` lines, `LIGHT` and
+`HEAVY` (DRE-10979). Both read the organization's switch and the repository's
+visibility: a public repository gets `["ubuntu-latest"]`; otherwise the switch
+`runs-on` gets RunsOn, `blacksmith` gets Blacksmith, and unset or anything
+else gets our own machines. HEAVY is a job that runs a test suite, runs a
+product's app, or builds or ships a product; LIGHT is every other job. Each
+place has a light and a heavy label list, and the two lists of one place name
+the same service (`services_named`), at every switch value.
+
+THE COLUMNS. `column_of` reads which column a run's workflow file reads. A
+file whose every `runs-on:` line is LIGHT reads `long`; one whose every line
+is HEAVY or LIGHT, at least one of them HEAVY, reads `ci`. A file mixing the
+two classes — `red-main-repair.yml` and `release-train.yml`, which class each
+job by what it does — reads `ci`: both lists of a place name the same
+service, so the hold is the same whichever column it reads. The handed values
+follow (`ENV`): `CI_RUNS_ON` carries HEAVY's value, `SHORT_RUNS_ON` and
+`LONG_RUNS_ON` LIGHT's.
+
+The three older chains (`CHAINS`, the README's "The three runner lanes") still
+read as `ci`, `short` and `long`, and they stay: a retry path reads a run's
+workflow file at the run's own head commit, so a re-run of a run started
+before DRE-10979 reads a chain. A file reads a column only when it has at
+least one `runs-on:` line, every line is the same column's chain or every
+line is one of the two lines, and the file calls no reusable workflow.
+Anything else — a literal label, a matrix value, two chains in one file, a
+chain beside one of the two lines, a reusable call, no `runs-on:` at all — is
+None, which is not a hold: the job reads no column the order moves, or one
+this rule cannot attribute, so the path re-runs exactly as before and says
+why.
 
 THE SERVICES. `service_of` names the service a job ran on off its Jobs API
 record; `services_named` names the services a column's effective value, a
-JSON label list, can land a job on. Anything neither places is `unknown`, and
+JSON label list, can land a job on. A label opening `blacksmith-` is
+Blacksmith's, in either. Every label list the two lines hold names one
+service: our two lists name `mac-mini` and `mac-studio` (a `self-hosted` list
+can land on either), RunsOn's `runs-on`, Blacksmith's `blacksmith`, and
+`["ubuntu-latest"]` `github-hosted`. Anything neither places is `unknown`, and
 `unknown` holds.
 
 THE BAD ENDS (`bad_end`), the three DRE-8816 counts, read with readers this
@@ -49,7 +88,7 @@ value names `unknown`, or that value's services include the job's.
 
 TWO GAPS STAY OPEN. The callers read the three columns when their job starts
 (env vars on the sweep step, the hung-jobs step and the medic's gate step),
-so a console move in the minutes between that read and the re-run is not
+so a column move in the minutes between that read and the re-run is not
 seen. And the workflow file is read at the run's `head_sha`, so a pull
 request whose base changed that same file since is read at the head's text.
 """
@@ -73,10 +112,28 @@ CHAINS = {
     "long": "${{ fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]') }}",
 }
 
-#: The env var each caller hands a column's effective value in.
+_PUBLIC = ("(github.event.repository.visibility == 'public' || github.repository == "
+           "'dreadnought-foundry/bureau-pipeline' || github.repository == "
+           "'dreadnought-foundry/bureau-harness') && '[\"ubuntu-latest\"]'")
+
+#: The two `runs-on:` lines the workflows write (DRE-10979), byte for byte as
+#: the epic's contract writes them: a public repository's job, or the place
+#: the organization's `BUREAU_RUNNER_SWITCH` names, or our own machines.
+LIGHT = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+         "'[\"runs-on/runner=2cpu-linux-arm64\"]' || vars.BUREAU_RUNNER_SWITCH == "
+         "'blacksmith' && '[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+         "'[\"self-hosted\",\"bureau-light\"]') }}")
+HEAVY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+         "'[\"runs-on/runner=4cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+         "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
+         "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+
+#: The env var each caller hands a column's effective value in. With the two
+#: lines, `CI_RUNS_ON` carries HEAVY's value and the other two LIGHT's.
 ENV = {"ci": "CI_RUNS_ON", "short": "SHORT_RUNS_ON", "long": "LONG_RUNS_ON"}
 
 RUNS_ON = "runs-on"
+BLACKSMITH = "blacksmith"
 MAC_STUDIO = "mac-studio"
 MAC_MINI = "mac-mini"
 GITHUB_HOSTED = "github-hosted"
@@ -97,7 +154,9 @@ _REUSABLE_CALL = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?[^\s'\"#]*\.github/workflows/", re.MULTILINE)
 _COMMENT = re.compile(r"\s+#.*$")
 _NORMAL = {column: re.sub(r"\s+", "", chain) for column, chain in CHAINS.items()}
+_LINES = {"heavy": re.sub(r"\s+", "", HEAVY), "light": re.sub(r"\s+", "", LIGHT)}
 _HOSTED_PREFIXES = ("ubuntu-", "macos-", "windows-")
+_BLACKSMITH_PREFIX = "blacksmith-"
 
 
 class Gate(NamedTuple):
@@ -126,13 +185,26 @@ def read_column(workflow_text) -> tuple:
               for m in _RUNS_ON_LINE.finditer(text)]
     if not values:
         return None, "it has no runs-on line"
-    found = set()
+    found, lines = set(), set()
     for value in values:
         normal = re.sub(r"\s+", "", value)
+        line = next((k for k, text in _LINES.items() if normal == text), None)
+        if line is not None:
+            lines.add(line)
+            continue
         column = next((c for c, chain in _NORMAL.items() if normal == chain), None)
         if column is None:
-            return None, f"its runs-on {value or '(a block)'} reads none of the three columns"
+            return None, (f"its runs-on {value or '(a block)'} reads none of the three "
+                          "columns and neither the LIGHT nor the HEAVY line")
         found.add(column)
+    if found and lines:
+        return None, (f"its jobs read a chain ({', '.join(sorted(found))}) beside the "
+                      f"{' and '.join(sorted(lines)).upper()} line")
+    if lines:
+        if "heavy" in lines:
+            return "ci", ("every runs-on line is the HEAVY or the LIGHT line, at least "
+                          "one HEAVY, so it reads the `ci` column")
+        return "long", "every runs-on line is the LIGHT line, so it reads the `long` column"
     if len(found) > 1:
         return None, f"its jobs read two or more columns ({', '.join(sorted(found))})"
     (column,) = found
@@ -141,7 +213,8 @@ def read_column(workflow_text) -> tuple:
 
 def column_of(workflow_text) -> str | None:
     """`ci`, `short` or `long` — the column a run's workflow file reads — or
-    None (see the module docstring)."""
+    None (see the module docstring). The two lines read `ci` (HEAVY, alone or
+    with LIGHT) or `long` (LIGHT alone)."""
     return read_column(workflow_text)[0]
 
 
@@ -159,6 +232,11 @@ def _is_runs_on_label(label: str) -> bool:
     return label == RUNS_ON or label.startswith(("runs-on=", "runs-on/"))
 
 
+def _is_blacksmith_label(label: str) -> bool:
+    """`blacksmith-<size>-<image>`, the form Blacksmith's labels take."""
+    return label.startswith(_BLACKSMITH_PREFIX)
+
+
 def service_of(job: dict) -> str:
     """The service a job ran on, off its Jobs API record. First match wins."""
     job = job if isinstance(job, dict) else {}
@@ -168,6 +246,8 @@ def service_of(job: dict) -> str:
     if group == "RunsOn" or name.startswith("runs-on-") or any(
             _is_runs_on_label(label) for label in labels):
         return RUNS_ON
+    if any(_is_blacksmith_label(label) for label in labels):
+        return BLACKSMITH
     if name.startswith("bureau-studio-"):
         return MAC_STUDIO
     if name.startswith("bureau-mini-"):
@@ -188,6 +268,8 @@ def services_named(value) -> frozenset:
         return frozenset({UNKNOWN})
     if any(_is_runs_on_label(label) for label in labels):
         return frozenset({RUNS_ON})
+    if any(_is_blacksmith_label(label) for label in labels):
+        return frozenset({BLACKSMITH})
     if "self-hosted" in labels:
         if any(label == MAC_STUDIO or label.startswith("machine-studio") for label in labels):
             return frozenset({MAC_STUDIO})

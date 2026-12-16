@@ -6,8 +6,9 @@ next runner service in the failover order, never the one that just failed it.
 `scripts/runner_service.py` is the one rule the three retry paths ask —
 `canceled_check` through the sweep, `hung_job` and the medic's `decide`:
 
-  * `column_of` — which of the three `runs-on:` chains a run's workflow file
-    reads (`ci`, `short`, `long`), or None;
+  * `column_of` — which column a run's workflow file reads (`ci`, `short`,
+    `long`), off the three older `runs-on:` chains or the LIGHT and HEAVY
+    lines (DRE-10976), or None;
   * `service_of` — which service a job ran on, off its Jobs API record;
   * `services_named` — which services a column's effective value names;
   * `bad_end` — a hang, an out-of-memory kill or a lost runner;
@@ -203,9 +204,10 @@ def test_both_lines_name_the_same_service_for_each_place_at_every_switch_value()
     def lists(line):
         return re.findall(r"'(\[[^']*\])'", line)
 
+    order = ("a public repository", "RunsOn", "Blacksmith", "our machines")
     light, heavy = lists(runner_service.LIGHT), lists(runner_service.HEAVY)
     assert len(light) == len(heavy) == 4
-    for place, light_list, heavy_list in zip(PLACES, light, heavy):
+    for place, light_list, heavy_list in zip(order, light, heavy):
         assert (light_list, heavy_list) == PLACES[place][:2], place
         assert runner_service.services_named(light_list) == \
             runner_service.services_named(heavy_list), place
