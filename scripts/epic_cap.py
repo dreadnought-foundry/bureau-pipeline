@@ -47,7 +47,11 @@ Five things live here and nowhere else:
     record (DRE-6618, `reconcile.ask_cap_for_released_epic`). Rule 5 is the
     admission limit's (DRE-10075): it is asked only while the automatic
     start's switch is live (`auto_start_switch.gate`), and queues an approval
-    the limit has no room for. Rule 0 is a confirmed P0 or P1 bug's
+    the limit has no room for. `decide` does not ask it for an epic the sweep
+    already started — a pipeline-authored `▶️ epic-started:` receipt newer
+    than the epic's newest entry into In Progress (`sweep_start_on_record`,
+    DRE-10931): the sweep asked the limit on `main`, and a checkout trailing
+    it must not send that start back to Green Light. Rule 0 is a confirmed P0 or P1 bug's
     (DRE-10068): asked first, only when the caller names who this run is
     (`viewer`), it starts a Bug epic whose level `bug_level` confirms at a
     level that skips the limits, with the cap and the admission limit full.
@@ -571,6 +575,21 @@ def _approval_entry(epic: dict) -> str | None:
     return approved
 
 
+def _newest_entry_into(epic: dict, lane: str) -> str | None:
+    """The `createdAt` of the NEWEST history entry into `lane`, or None.
+
+    Read off the same window `_approval_entry` reads. With `IN_PROGRESS` it is
+    the move a plan run was dispatched on: the sweep's start advances the epic
+    and then posts its receipt, so a receipt that belongs to THIS start is
+    newer than this entry, and one from an earlier start, since bounced, is
+    not (DRE-10931)."""
+    entries = (((epic or {}).get("history") or {}).get("nodes")) or []
+    times = [entry["createdAt"] for entry in entries
+             if ((entry.get("toState") or {}).get("name")) == lane
+             and entry.get("createdAt")]
+    return max(times) if times else None
+
+
 def approval_time(epic: dict) -> str:
     """When this epic was approved in its current planning attempt, falling
     back to its own `createdAt` when no such entry is in the window."""
@@ -800,6 +819,21 @@ def start_on_record(thread: list, green_lit_at: str | None) -> bool:
     A note whose time cannot be read does not follow an approval that can."""
     return _pipeline_note_since(thread, green_lit_at,
                                 (ACTIVATED_NOTE, f"▶️ {STARTED_TAG}:"))
+
+
+def sweep_start_on_record(thread: list, since: str | None) -> bool:
+    """The sweep's own `▶️ epic-started:` receipt, pipeline-authored and newer
+    than `since` — the epic's newest entry into In Progress
+    (`_newest_entry_into`). The one start that is an admission decision the
+    sweep made against the limit on `main` (DRE-10931).
+
+    Narrower than `start_on_record` on purpose: the activate route's
+    `ACTIVATED_NOTE` is the plan run's own earlier answer, never a decision
+    made anywhere else. With no `since` nothing counts, and a receipt whose
+    time cannot be read never does."""
+    if not since:
+        return False
+    return _pipeline_note_since(thread, since, (f"▶️ {STARTED_TAG}:",))
 
 
 def promotion_refusal(identifier: str, epic: str, record: dict | None,
@@ -1176,6 +1210,34 @@ def _unreadable(e: BaseException) -> str | None:
     return str(e)
 
 
+def _swept_in(identifier: str, epic: dict) -> bool:
+    """True when the sweep's `▶️ epic-started:` receipt is on `identifier`'s
+    thread, newer than its newest entry into In Progress — the move this plan
+    run was dispatched on (DRE-10931). Says so on stderr.
+
+    No In Progress entry in the window reads no thread. A thread that cannot
+    be read is said and is never a start: the epic is decided as before."""
+    since = _newest_entry_into(epic, IN_PROGRESS)
+    if since is None:
+        return False
+    try:
+        # Whole: a receipt can sit behind fifty later comments
+        # (`reconcile.whole_epic_thread`).
+        thread = linear_ops.comment_records(identifier, whole_thread=True)
+    except Exception as e:  # noqa: BLE001 — an unread thread is never a start
+        why = " ".join(str(e).split()) or type(e).__name__
+        print(f"epic-cap: the thread of {identifier} could not be read — {why}; "
+              "deciding as before", file=sys.stderr)
+        return False
+    started = [row for row in thread or [] if sweep_start_on_record([row], since)]
+    if not started:
+        return False
+    print(f"epic-cap: {identifier} was started by the sweep at "
+          f"{started[-1].get('created_at')} — the admission limit is not "
+          "asked again", file=sys.stderr)
+    return True
+
+
 def _cmd_decide(args) -> int:
     identifier = args.epic
     load()  # exit 2 before any Linear read when the cap is unreadable (and `_paged`
@@ -1220,7 +1282,11 @@ def _cmd_decide(args) -> int:
     gate = None
     # A confirmed P0 or P1 makes no admission read: rule 0 starts it, so a
     # count that cannot be read never holds one.
-    if not bug_level.skips_limits(epic, viewer):
+    # Nor does an epic the sweep already started (DRE-10931): the sweep asked
+    # the admission limit on `main`, so this checkout's limit — older while
+    # `stable` trails — is not asked again, and `gate` stays None. Rules 1 to
+    # 4 still answer.
+    if not bug_level.skips_limits(epic, viewer) and not _swept_in(identifier, epic):
         # The admission limit (DRE-10075), read only while the automatic
         # start's switch is live — `gate` answers None, with no read, while it
         # is off. Imported here: `admission` imports this module.
