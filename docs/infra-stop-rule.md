@@ -21,9 +21,19 @@ be undone, and stops for the CEO when one cannot.
   and rolling back is deploying the old one again, so replacing one goes
   ahead on its own, and the deploy's proceed line names each one that went
   ahead. That is the CEO's decision
-  of 2026-12-15. Removing a task definition still stops. Nothing that holds
-  data can be on this list: a rule that names a type both here and among the
-  types that hold data is refused when it is read.
+  of 2026-12-15. Removing a task definition still stops.
+- **And CDK's own metadata record, which goes ahead too.** CDK keeps one
+  record per stack (`AWS::CDK::Metadata`) of which kinds of resource the
+  stack uses. It holds no data, nothing reads it at run time, and it changes
+  whenever a stack gains a new kind of resource, so the cloud may report a
+  replacement of it on an ordinary release. Replacing it goes ahead on its
+  own, and the proceed line names it as routine, as it does a task
+  definition. That is the CEO's decision of 2026-12-17 (DRE-11244), after
+  a DeltaSolv release waited on it alone (DRE-11243). Removing CDK's
+  metadata record still stops, and so does anything else removed or replaced
+  beside it — the stop then names only that other resource.
+- **Nothing that holds data can be on this list:** a rule that names a type
+  both here and among the types that hold data is refused when it is read.
 - **When it stops, the stop names every resource that stopped it** — which
   stack, which resource, what kind, and whether it would be removed or
   replaced.
@@ -43,9 +53,9 @@ that looks safe, and it is not.
 So every inner stack's own list of changes is read by the same rule:
 
 - **A removal or replacement inside an inner stack stops the deploy**, naming
-  the inner stack and the resource. The task definition is the same exception
-  there as anywhere: a replaced one inside an inner stack goes ahead, and a
-  removed one still stops.
+  the inner stack and the resource. The task definition and CDK's metadata
+  record are the same exceptions there as anywhere: a replaced one inside an
+  inner stack goes ahead, and a removed one still stops.
 - **An inner stack whose list of changes was not read stops the deploy too**,
   with the reason `nested change set not read`. The deploy tooling owes every
   inner stack's list; when it does not hand one over, the deploy stops rather
@@ -83,7 +93,8 @@ seen what is inside it:
 four lists say which kinds of change stop (`stop_actions`), which replacement
 answers stop (`stop_replacements`), which resource types hold data
 (`holds_data`), and which resource types are replaced routinely and go ahead
-(`routine_replacements`, holding only `AWS::ECS::TaskDefinition`). `scripts/infra_stop_rule.py` is the one reader of it, and
+(`routine_replacements`, holding only `AWS::ECS::TaskDefinition` and
+`AWS::CDK::Metadata`). `scripts/infra_stop_rule.py` is the one reader of it, and
 writes no stop condition of its own. No product repository carries a copy: the
 deploy workflow reads this file from the pipeline's own checkout. Changing the
 rule is a one-line edit to that file, reviewed like any other change.

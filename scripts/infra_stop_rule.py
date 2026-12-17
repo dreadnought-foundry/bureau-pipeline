@@ -11,7 +11,8 @@ The rule is data in `config/infra-stop-rule.json` and nowhere else: its
 `stop_actions` and `stop_replacements` say what stops, its
 `routine_replacements` names the resource types whose replacement is routine
 and does not stop (DRE-10948, the CEO's decision of 2026-12-15: a new ECS
-task-definition revision), and its `holds_data` says which resource types hold
+task-definition revision; DRE-11244, the CEO's decision of 2026-12-17: CDK's
+own metadata record), and its `holds_data` says which resource types hold
 data. A type in both `routine_replacements` and `holds_data` is refused when
 the rule loads. A `Remove` of a routine type still stops: only its
 replacement is routine. This module holds no stop condition of
