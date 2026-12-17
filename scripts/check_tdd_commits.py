@@ -697,6 +697,12 @@ def _drop_docstrings(tokens: list) -> list:
         elif at_body_start and tok.type not in (
                 tokenize.NEWLINE, tokenize.INDENT):
             at_body_start = False
+        if tok.type == tokenize.NEWLINE:
+            # A header's colon is always on its keyword's own logical line
+            # (newlines inside brackets are NL, filtered out upstream). A
+            # `def`/`class` with no colon there (`obj.class = 1`, source the
+            # parser refused) must not arm a colon on a later line.
+            header_depth = None
         i += 1
     return out
 
@@ -809,10 +815,12 @@ def is_generated_region_change(
     two versions differ ONLY inside those regions (DRE-3896).
 
     `before`/`after` are the file's contents on either side of the commit, or
-    None when the file does not exist there. Same contract and the same
-    fail-closed edges as `is_docs_only_python_change`: a missing counterpart
-    is False, and source that will not parse on either side is False — a
-    syntax error is never waved through as "generated".
+    None when the file does not exist there. Same contract as
+    `is_docs_only_python_change` — a missing counterpart is False — and
+    stricter at the parse edge: there is no token fallback here, so source
+    that will not parse on either side is False and a syntax error is never
+    waved through as "generated". (The docstring rule, since DRE-11199,
+    compares unparseable source by its tokens instead.)
 
     Everything outside the regions is compared line for line, markers
     included, so a change that touches one line outside a region, or a marker
