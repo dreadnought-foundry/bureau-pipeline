@@ -651,9 +651,10 @@ back to `["ubuntu-latest"]` when a repository set no runner, and with the
 organizations' budgets at $0 such a job is refused, which stops the
 repository's pipeline.
 
-**Every `runs-on:` line under `.github/workflows/` is one of two expressions,
-byte for byte, written on one line.** Which one a job takes is read off what
-the job does, never off what its line read before:
+**Every `runs-on:` line under `.github/workflows/` is one of three
+expressions, byte for byte, written on one line: LIGHT, HEAVY, or
+LIGHT_ON_DEMAND, a variant of the light class.** Which one a job takes is
+read off what the job does, never off what its line read before:
 
 - **HEAVY** — a job that runs a test suite (a product's or this
   repository's), runs a product's app, or builds or ships a product. A
@@ -677,23 +678,35 @@ the job does, never off what its line read before:
   `diagnose`, the groomer's and the repair runs' agents) read code, cards and
   logs and run only this repository's scripts, never a product's suite, app
   or build.
+- **LIGHT_ON_DEMAND** (DRE-11209) — still the light class, written by exactly
+  two jobs: plan's `plan` and medic's `diagnose`. It is LIGHT with one label
+  changed, RunsOn's, which asks for an on-demand machine
+  (`runs-on/runner=2cpu-linux-arm64/spot=false`). RunsOn serves LIGHT's label
+  from spot machines, and when AWS takes one back the job starts again from
+  nothing: for a job that runs a model, that spends its tokens twice. The
+  CEO's decision of 2026-12-16 moved these two jobs, and only these two; every
+  other light job, model or not, keeps LIGHT, and neither is raised to HEAVY,
+  because neither runs a test suite. Our machines, Blacksmith and a public
+  repository are LIGHT's places, in LIGHT's order.
 
-Both expressions are the epic's contract (shared with DRE-10976 and
-agent-bureau's DRE-11060):
+LIGHT and HEAVY are the epic's contract (shared with DRE-10976 and
+agent-bureau's DRE-11060); LIGHT_ON_DEMAND is LIGHT with RunsOn's label
+changed:
 
 ```
 LIGHT: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 HEAVY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
+LIGHT_ON_DEMAND: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 ```
 
-| place | light | heavy |
-|---|---|---|
-| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` |
-| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` |
-| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` |
-| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
+| place | light | heavy | light on-demand |
+|---|---|---|---|
+| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` | `["self-hosted","bureau-light"]` |
+| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` |
+| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` |
+| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
 
-No path through either expression gives a repository that is neither public
+No path through any of the three expressions gives a repository that is neither public
 nor named a GitHub-hosted label. RunsOn's heavy machine is on-demand
 (`spot=false`), because the heavy jobs are the longest in the fleet and a
 Spot reclaim costs the most on them (DRE-8890).
@@ -729,7 +742,11 @@ script — `CI_RUNS_ON`, `SHORT_RUNS_ON` and `LONG_RUNS_ON` in `medic.yml` and
 expressions with `fromJSON(` and its closing `)` taken off: HEAVY's in
 `CI_RUNS_ON`, LIGHT's in the other two. The retry rule
 (`scripts/runner_service.py`, DRE-10976) reads a file whose every line is
-LIGHT as the `long` column and a file with any HEAVY line as `ci`.
+LIGHT or LIGHT_ON_DEMAND as the `long` column and a file with any HEAVY line
+as `ci`. It reads LIGHT_ON_DEMAND as LIGHT because, at every switch value,
+its label names the same service as LIGHT's, so the re-run hold for a
+`plan.yml` or `medic.yml` run compares the same services as before; a line
+it did not know would read as no column, which re-runs unchecked.
 
 **The trade, stated.** The verifier, proof runs, red-main repairs, releases
 and deploys now share our heavy machines with CI and the build, fix and

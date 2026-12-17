@@ -90,7 +90,12 @@ jobs:
     # planner runs on the default branch, there is no card branch yet, and on
     # 2026-09-05 every planner limit death had the gate and no card to mark.
     name: "bureau-card: ${{ github.event.client_payload.identifier }}"
-    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    # LIGHT_ON_DEMAND (DRE-11209): LIGHT byte for byte except that RunsOn
+    # gives the planner an on-demand machine (`spot=false`). It runs a model,
+    # and a spot machine AWS takes back would start it again from nothing and
+    # spend its tokens twice. Our machines, Blacksmith and a public
+    # repository are LIGHT's places.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # 45, raised from 30 with DRE-2721. The plan route can now run two
     # planner passes and two critic rounds in one job:
     #

@@ -1336,11 +1336,14 @@ jobs:
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.rule != 'credential-rotation-rerun' &&
       needs.classify.outputs.limit != 'true'
-    # LIGHT (DRE-10979): the one job in the file that spends a Claude run — the
-    # diagnosis agent below, up to twenty minutes and sixty turns of it — reads
-    # code, cards and logs and runs only this repository's scripts, never a
-    # product's suite, app or build. Same expression as `classify` above.
-    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    # LIGHT class (DRE-10979): the one job in the file that spends a Claude
+    # run — the diagnosis agent below, up to twenty minutes and sixty turns of
+    # it — reads code, cards and logs and runs only this repository's
+    # scripts, never a product's suite, app or build. LIGHT_ON_DEMAND
+    # (DRE-11209): `classify`'s expression except that RunsOn gives it an
+    # on-demand machine (`spot=false`), because a spot machine AWS takes back
+    # would start the diagnosis again and spend its tokens twice.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 20
     # Whose Linear hour this job spends: see `classify`.
     env:
