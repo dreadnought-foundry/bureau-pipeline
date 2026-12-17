@@ -1330,19 +1330,20 @@ class DocstringOnlyPythonChangeTest(unittest.TestCase):
     def test_both_versions_missing_is_not_documentation(self):
         self.assertFalse(check_tdd_commits.is_docs_only_python_change(None, None))
 
-    def test_unparseable_base_fails_closed_to_code(self):
+    def test_untokenizable_base_fails_closed_to_code(self):
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change("def (\n", _PY_BASE)
         )
 
-    def test_unparseable_head_fails_closed_to_code(self):
-        # Also the shape that matters most: a syntax error must never be
-        # waved through as "no AST difference we could find".
+    def test_untokenizable_head_fails_closed_to_code(self):
+        # `def (` leaves a bracket open at end of file, so neither `ast` nor
+        # `tokenize` can read it. Source that only fails to parse is compared
+        # by its tokens (DRE-11199); source neither reader can read is code.
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change(_PY_BASE, "def (\n")
         )
 
-    def test_both_unparseable_fails_closed_to_code(self):
+    def test_both_untokenizable_fails_closed_to_code(self):
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change("def (\n", "def (\n")
         )
@@ -1521,6 +1522,13 @@ class UnparseableEverywherePythonFallbackTest(unittest.TestCase):
     def test_logic_change_is_code(self):
         self.assertFalse(check_tdd_commits.is_docs_only_python_change(
             self._BASE, '"""Old prose."""\nx = = 2\n'))
+
+    def test_a_dangling_def_or_class_keyword_does_not_arm_a_later_colon(self):
+        # `obj.class = 1` holds a `class` keyword with no header colon on its
+        # line. The `:` on the next line is an annotation, not a body start,
+        # so the string after it is a plain statement and its edit is code.
+        self.assertFalse(check_tdd_commits.is_docs_only_python_change(
+            'obj.class = 1\nwidth: "old"\n', 'obj.class = 1\nwidth: "new"\n'))
 
 
 class ClassifyPathWithContentTest(unittest.TestCase):
