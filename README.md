@@ -678,7 +678,8 @@ what its line read before:
   repository runs for itself. The agents among them (plan's `plan`, medic's
   `diagnose`, the groomer's and the repair runs' agents) read code, cards and
   logs and run only this repository's scripts, never a product's suite, app
-  or build.
+  or build. Two of them, plan's `plan` and medic's `diagnose`, write the
+  LIGHT_ON_DEMAND line below rather than the LIGHT line.
 - **LIGHT_ON_DEMAND** (DRE-11189) — a LIGHT job that runs a model agent
   session in a shared workflow a private repository calls: plan's `plan` and
   medic's `diagnose`. The Program Manager's ruling (DRE-11182), under the
