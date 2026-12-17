@@ -107,6 +107,9 @@ REMOVE = {"Action": "Remove", "LogicalResourceId": "LegacyQueue",
 TASKDEF_REPLACED = {"Action": "Modify", "Replacement": "True",
                     "LogicalResourceId": "ConsoleTaskDefinition",
                     "ResourceType": "AWS::ECS::TaskDefinition"}
+CDK_METADATA_REPLACED = {"Action": "Modify", "Replacement": "Conditional",
+                         "LogicalResourceId": "CDKMetadata",
+                         "ResourceType": "AWS::CDK::Metadata"}
 
 
 class Caller:
@@ -497,6 +500,21 @@ class TestProceed:
                "deletes anything, 1 routine replacement allowed: " \
                "ConsoleStack/ConsoleTaskDefinition (AWS::ECS::TaskDefinition) — applying" in said
         assert not any("replaces anything" in line for line in said)
+
+    def test_a_release_whose_only_replacement_is_cdk_metadata_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        """DRE-11244: CDK's own metadata record, replaced `Conditional` as in
+        DRE-11243, deploys on its own and the proceed names it as routine."""
+        caller.plans(change_set(CDK_METADATA_REPLACED, ADD))
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
+        assert questions.asked == []
+        said = decisions(lines)
+        assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        assert f"infra-deploy: [{SURFACE}] proceed — 2 change(s) at {caller.c2[:7]}, none " \
+               "deletes anything, 1 routine replacement allowed: " \
+               "ConsoleStack/CDKMetadata (AWS::CDK::Metadata) — applying" in said
 
 
 # --------------------------------------------------------------------------- #

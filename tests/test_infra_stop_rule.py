@@ -724,6 +724,7 @@ def test_the_doc_and_docstring_say_an_empty_list_stops_on_its_own():
 # A removed task definition, and any replaced type in `holds_data`, still stop.
 
 TASKDEF = "AWS::ECS::TaskDefinition"
+CDK_METADATA = "AWS::CDK::Metadata"
 WAF_ASSOC = "AWS::WAFv2::WebACLAssociation"
 DELTASOLV = "deltasolv-app"
 
@@ -761,9 +762,9 @@ def _dre_10944() -> dict:
     )
 
 
-def test_rule_file_lists_task_definitions_as_routine_and_nothing_else():
+def test_rule_file_lists_task_definitions_and_cdk_metadata_as_routine_and_nothing_else():
     rule = json.loads(RULE.read_text())
-    assert rule["routine_replacements"] == [TASKDEF]
+    assert rule["routine_replacements"] == [TASKDEF, CDK_METADATA]
     readme = rule["_readme"]
     assert "routine_replacements" in readme
     assert "2026-12-15" in readme
@@ -779,8 +780,9 @@ def test_the_rule_file_names_no_person():
 
 def test_module_reads_routine_replacements_from_the_file():
     assert "routine_replacements" in infra_stop_rule.RULE_KEYS
-    assert infra_stop_rule.load_rule().routine_replacements == (TASKDEF,)
-    assert TASKDEF not in SCRIPT.read_text(), "a routine type written in code"
+    assert infra_stop_rule.load_rule().routine_replacements == (TASKDEF, CDK_METADATA)
+    for rtype in (TASKDEF, CDK_METADATA):
+        assert rtype not in SCRIPT.read_text(), f"a routine type written in code: {rtype}"
 
 
 @pytest.mark.parametrize("replacement", ["True", "Conditional"])
@@ -961,3 +963,144 @@ def test_the_doc_s_nested_section_carves_out_the_task_definition():
     nested = DOC.read_text().split("## Nested stacks", 1)[1].split("\n## ", 1)[0]
     assert "task definition" in nested
     assert "Removing" in nested or "removed" in nested
+
+
+# --- CDK's own metadata record is routine too (DRE-11244) --------------------
+# The CEO's decision of 2026-12-17 ("yes on 11244"): `AWS::CDK::Metadata` is
+# the record CDK keeps of which construct types a stack uses. It holds no
+# data, nothing reads it at run time, and it changes whenever a stack gains a
+# new kind of resource, so replacing it deploys on its own. DRE-11243 is the
+# stop it caused: DeltaSolv's deploy of 2026-12-16 waited on
+# `deltasolv/CDKMetadata`, `Modify`, `Replacement` `Conditional`, beside
+# adds and in-place modifies. A Remove of it, and any other replaced or
+# removed resource beside it, still stop.
+
+def _dre_11243(replacement: str = "Conditional", *extra: dict) -> dict:
+    """DRE-11243's change set, rebuilt from what that card names: adds and
+    in-place modifies, plus the one replaced `CDKMetadata`. No copy of the
+    original is in the repository."""
+    return _change_set(
+        _rc("ApiQueue", "AWS::SQS::Queue", action="Add"),
+        _rc("ApiAlarm", "AWS::CloudWatch::Alarm", action="Add"),
+        _rc("ApiService", "AWS::ECS::Service", replacement="False"),
+        _rc("ApiRole", "AWS::IAM::Role", replacement="False"),
+        _rc("CDKMetadata", CDK_METADATA, replacement=replacement),
+        *extra,
+        stack="deltasolv")
+
+
+def _without_cdk_metadata() -> "infra_stop_rule.Rule":
+    """The rule as it stood before DRE-11244: the task definition alone."""
+    rule = infra_stop_rule.load_rule()
+    return infra_stop_rule.Rule(
+        stop_actions=rule.stop_actions, stop_replacements=rule.stop_replacements,
+        holds_data=rule.holds_data,
+        routine_replacements=tuple(t for t in rule.routine_replacements
+                                   if t != CDK_METADATA))
+
+
+@pytest.mark.parametrize("replacement", ["Conditional", "True"])
+def test_dre_11243_replayed_stopped_before_the_change(replacement):
+    verdict = infra_stop_rule.classify([_dre_11243(replacement)],
+                                       rule=_without_cdk_metadata())
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {("deltasolv", "CDKMetadata", CDK_METADATA, "replaced")}
+
+
+@pytest.mark.parametrize("replacement", ["Conditional", "True"])
+def test_dre_11243_replayed_proceeds_after_the_change(replacement):
+    verdict = infra_stop_rule.classify([_dre_11243(replacement)])
+    assert verdict.proceed is True
+    assert verdict.stops == []
+    assert len(verdict.changes) == 5
+    assert [(c.stack, c.logical_id, c.type) for c in verdict.routine] == [
+        ("deltasolv", "CDKMetadata", CDK_METADATA)]
+
+
+@pytest.mark.parametrize("replacement", ["Conditional", "True"])
+def test_the_proceed_names_the_cdk_metadata_replacement_as_routine(replacement):
+    verdict = infra_stop_rule.classify([_dre_11243(replacement)])
+    assert infra_stop_rule.proceed_clause(verdict) == (
+        "none deletes anything, 1 routine replacement allowed: "
+        f"deltasolv/CDKMetadata ({CDK_METADATA})")
+
+
+def test_cli_dre_11243_replayed_proceeds(tmp_path):
+    path = tmp_path / "dre-11243.json"
+    path.write_text(json.dumps(_dre_11243()))
+    proc = run_cli(path)
+    assert proc.returncode == 0, proc.stderr
+    assert _one_line(proc) == "infra-change: proceed — 5 changes (2 added, 3 modified)"
+
+
+@pytest.mark.parametrize("other", [
+    _rc("ApiWebAclAssociation", WAF_ASSOC),
+    _rc("ApiWebAclAssociation", WAF_ASSOC, replacement="Conditional"),
+    _rc("ApiWebAclAssociation", WAF_ASSOC, action="Remove"),
+    _rc("SessionsTable", "AWS::DynamoDB::Table"),
+    _rc("SessionsTable", "AWS::DynamoDB::Table", action="Remove"),
+], ids=["waf-replaced", "waf-conditional", "waf-removed", "table-replaced",
+        "table-removed"])
+def test_another_replaced_or_removed_resource_beside_it_stops_naming_only_that(other):
+    verdict = infra_stop_rule.classify([_dre_11243("Conditional", other)])
+    assert verdict.proceed is False
+    rc = other["ResourceChange"]
+    why = "removed" if rc["Action"] == "Remove" else "replaced"
+    assert stop_keys(verdict) == {
+        ("deltasolv", rc["LogicalResourceId"], rc["ResourceType"], why)}
+
+
+def test_cli_another_replacement_beside_it_names_only_that(tmp_path):
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps(_dre_11243("True", _rc("ApiWebAclAssociation", WAF_ASSOC))))
+    proc = run_cli(path)
+    assert proc.returncode == 3, proc.stderr
+    assert _one_line(proc) == (
+        "infra-change: stop — 1 would delete: "
+        f"deltasolv/ApiWebAclAssociation ({WAF_ASSOC}, replaced)")
+
+
+def test_a_removed_cdk_metadata_record_still_stops():
+    assert CDK_METADATA in infra_stop_rule.load_rule().routine_replacements
+    cs = _change_set(_rc("ApiService", "AWS::ECS::Service", replacement="False"),
+                     _rc("CDKMetadata", CDK_METADATA, action="Remove"),
+                     stack="deltasolv")
+    verdict = infra_stop_rule.classify([cs])
+    assert verdict.proceed is False
+    assert stop_keys(verdict) == {("deltasolv", "CDKMetadata", CDK_METADATA, "removed")}
+    assert verdict.routine == []
+
+
+def test_a_replaced_cdk_metadata_record_inside_a_nested_stack_proceeds():
+    verdict = infra_stop_rule.classify(_nested_pair(_rc("CDKMetadata", CDK_METADATA,
+                                                        replacement="Conditional")))
+    assert verdict.proceed is True
+    assert [(c.stack, c.logical_id, c.type) for c in verdict.routine] == [
+        (f"{DELTASOLV}-AppStack-X", "CDKMetadata", CDK_METADATA)]
+
+
+def test_cdk_metadata_holds_no_data_by_the_rule():
+    assert CDK_METADATA not in infra_stop_rule.load_rule().holds_data
+
+
+def _exemption_text(text: str) -> None:
+    assert CDK_METADATA in text
+    assert "2026-12-17" in text
+    assert "DRE-11244" in text
+    lowered = " ".join(text.lower().split())
+    assert "holds no data" in lowered
+    assert "nothing reads it at run time" in lowered
+
+
+def test_the_rule_file_readme_names_the_cdk_metadata_exemption():
+    _exemption_text(json.loads(RULE.read_text())["_readme"])
+
+
+def test_the_doc_names_the_cdk_metadata_exemption():
+    text = DOC.read_text()
+    _exemption_text(text)
+    assert "removing cdk's metadata record still stops" in " ".join(text.lower().split())
+
+
+def test_the_standard_names_the_cdk_metadata_exemption():
+    _exemption_text((ROOT / "standards" / "infra-deploy.md").read_text())
