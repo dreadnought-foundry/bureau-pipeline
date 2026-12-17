@@ -219,7 +219,11 @@ A repository on the canary channel writes the ref its other stubs ride in both
   CEO on a Green Light card of its own (DRE-10165); it applies only on his
   `deploy`, and that yes is spent by the release it was asked for. A replaced
   ECS task definition is routine and asks nothing; removing one still asks
-  (`docs/infra-stop-rule.md`, DRE-10948).
+  (`docs/infra-stop-rule.md`, DRE-10948). So is a replaced
+  `AWS::CDK::Metadata`, CDK's record of which construct types a stack uses:
+  it holds no data and nothing reads it at run time, so the CEO's decision of
+  2026-12-17 (DRE-11244) lets it go ahead; removing it still asks, and so
+  does anything else deleted or replaced beside it.
 - A failed plan or apply posts one `❌ infra-deploy-failed:` comment on the
   open deferral card saying what failed, whether production is as it was, and
   who acts next. While this path owns the surface, a hand deploy would change
