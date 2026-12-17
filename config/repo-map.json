@@ -13,5 +13,6 @@
   "onboard-sandbox-7": "dreadnought-foundry/onboard-sandbox-7",
   "deploy-trial-sandbox": "dreadnought-foundry/deploy-trial-sandbox",
   "drydock": "dreadnought-foundry/drydock",
-  "quartermaster": "dreadnought-foundry/quartermaster"
+  "quartermaster": "dreadnought-foundry/quartermaster",
+  "test-sandbox-trial": "dreadnought-foundry/test-sandbox-trial"
 }
