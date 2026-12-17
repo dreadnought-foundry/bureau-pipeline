@@ -44,9 +44,18 @@ product's app, or builds or ships a product; LIGHT is every other job. Each
 place has a light and a heavy label list, and the two lists of one place name
 the same service (`services_named`), at every switch value.
 
+A third line, `LIGHT_ON_DEMAND` (DRE-11189), is LIGHT byte for byte except
+that its RunsOn label asks for an on-demand machine (`spot=false`): a light
+job that runs a model agent session — plan.yml's `plan`, medic.yml's
+`diagnose` — whose re-run after a spot reclaim would spend the agent's tokens
+again. It is still a LIGHT job, and its RunsOn label names the same service
+with or without `spot=false`, so it reads as LIGHT reads and the handed values
+stay LIGHT's.
+
 THE COLUMNS. `column_of` reads which column a run's workflow file reads. A
-file whose every `runs-on:` line is LIGHT reads `long`; one whose every line
-is HEAVY or LIGHT, at least one of them HEAVY, reads `ci`. A file mixing the
+file whose every `runs-on:` line is LIGHT or LIGHT_ON_DEMAND reads `long`; one
+whose every line is one of the three lines, at least one of them HEAVY, reads
+`ci`. A file mixing the
 two classes — `red-main-repair.yml` and `release-train.yml`, which class each
 job by what it does — reads `ci`: both lists of a place name the same
 service, so the hold is the same whichever column it reads. That holds only
@@ -63,7 +72,7 @@ read as `ci`, `short` and `long`, and they stay: a retry path reads a run's
 workflow file at the run's own head commit, so a re-run of a run started
 before DRE-10979 reads a chain. A file reads a column only when it has at
 least one `runs-on:` line, every line is the same column's chain or every
-line is one of the two lines, and the file calls no reusable workflow.
+line is one of the three lines, and the file calls no reusable workflow.
 Anything else — a literal label, a matrix value, two chains in one file, a
 chain beside one of the two lines, a reusable call, no `runs-on:` at all — is
 None, which is not a hold: the job reads no column the order moves, or one
@@ -132,6 +141,14 @@ HEAVY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on'
          "'[\"runs-on/runner=4cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
          "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
          "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+#: LIGHT byte for byte, except that its RunsOn label is on-demand
+#: (`spot=false`) — the line a light job running a model agent session
+#: writes (DRE-11189). Every other place is LIGHT's.
+LIGHT_ON_DEMAND = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+                   "'[\"runs-on/runner=2cpu-linux-arm64/spot=false\"]' || "
+                   "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
+                   "'[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+                   "'[\"self-hosted\",\"bureau-light\"]') }}")
 
 #: The env var each caller hands a column's effective value in. Today each
 #: carries its chain's value; once DRE-10979 item 2 lands, `CI_RUNS_ON`
@@ -162,7 +179,8 @@ _REUSABLE_CALL = re.compile(
     r"^\s*(?:-\s+)?uses:\s*['\"]?[^\s'\"#]*\.github/workflows/", re.MULTILINE)
 _COMMENT = re.compile(r"\s+#.*$")
 _NORMAL = {column: re.sub(r"\s+", "", chain) for column, chain in CHAINS.items()}
-_LINES = {"heavy": re.sub(r"\s+", "", HEAVY), "light": re.sub(r"\s+", "", LIGHT)}
+_LINES = {"heavy": re.sub(r"\s+", "", HEAVY), "light": re.sub(r"\s+", "", LIGHT),
+          "light_on_demand": re.sub(r"\s+", "", LIGHT_ON_DEMAND)}
 _HOSTED_PREFIXES = ("ubuntu-", "macos-", "windows-")
 _BLACKSMITH_PREFIX = "blacksmith-"
 
@@ -231,7 +249,8 @@ def read_column(workflow_text) -> tuple:
         column = next((c for c, chain in _NORMAL.items() if normal == chain), None)
         if column is None:
             return None, (f"its runs-on {value or '(empty)'} reads none of the three "
-                          "columns and neither the LIGHT nor the HEAVY line")
+                          "columns and neither the LIGHT nor the HEAVY line, nor the "
+                          "LIGHT_ON_DEMAND line")
         found.add(column)
     if found and lines:
         named = " and ".join(line.upper() for line in sorted(lines))
@@ -239,9 +258,11 @@ def read_column(workflow_text) -> tuple:
                       f"{named} line{'s' if len(lines) > 1 else ''}")
     if lines:
         if "heavy" in lines:
-            return "ci", ("every runs-on line is the HEAVY or the LIGHT line, at least "
-                          "one HEAVY, so it reads the `ci` column")
-        return "long", "every runs-on line is the LIGHT line, so it reads the `long` column"
+            return "ci", ("every runs-on line is the HEAVY, the LIGHT or the "
+                          "LIGHT_ON_DEMAND line, at least one HEAVY, so it reads the "
+                          "`ci` column")
+        return "long", ("every runs-on line is the LIGHT or the LIGHT_ON_DEMAND line, "
+                        "so it reads the `long` column")
     if len(found) > 1:
         return None, f"its jobs read two or more columns ({', '.join(sorted(found))})"
     (column,) = found
@@ -250,8 +271,8 @@ def read_column(workflow_text) -> tuple:
 
 def column_of(workflow_text) -> str | None:
     """`ci`, `short` or `long` — the column a run's workflow file reads — or
-    None (see the module docstring). The two lines read `ci` (HEAVY, alone or
-    with LIGHT) or `long` (LIGHT alone)."""
+    None (see the module docstring). The three lines read `ci` (HEAVY, alone or
+    with the others) or `long` (LIGHT or LIGHT_ON_DEMAND, without HEAVY)."""
     return read_column(workflow_text)[0]
 
 

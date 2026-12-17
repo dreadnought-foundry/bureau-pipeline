@@ -38,6 +38,17 @@ The rule this file pins:
 * README's runner section describes the two classes, the switch and the
   public rule, and names no per-repository runner variable.
 
+A third expression, LIGHT_ON_DEMAND (DRE-11189): the Program Manager's ruling
+under the CEO's rule of 2026-12-16 ("optimize for not losing any jobs and
+optimize for reduced costs") puts a job that runs a model agent on an
+on-demand RunsOn machine, whatever its class (DRE-11182). RunsOn re-runs a
+spot job AWS takes back, but the re-run spends the agent's tokens again. So
+the two LIGHT jobs a private repository runs that hold an agent session —
+plan.yml's `plan` and medic.yml's `diagnose`, named in `ON_DEMAND_JOBS` —
+take LIGHT byte for byte except that the RunsOn label carries `spot=false`.
+They stay LIGHT: our machines, Blacksmith and a public repository put them
+exactly where LIGHT does, and neither is in `HEAVY_JOBS`.
+
 Folded in here: the three lane tests that pinned the old chains
 (`test_short_runs_on_lane.py`, `test_build_runs_on_lane.py`,
 `test_own_runs_on_lane.py`), and their `render_runs_on`, which learns `&&`,
@@ -90,19 +101,35 @@ def value_form(line: str) -> str:
     return "${{ " + line[len(head):-len(tail)] + " }}"
 
 
+#: LIGHT byte for byte, except that its RunsOn label asks for an on-demand
+#: machine (DRE-11189): a light job that runs a model agent session.
+LIGHT_ON_DEMAND = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=2cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+    "'[\"self-hosted\",\"bureau-light\"]') }}"
+)
+
+
 LIGHT_VALUE = value_form(LIGHT)
 HEAVY_VALUE = value_form(HEAVY)
 
 #: The label lists, one per place and class (the contract's table).
 LISTS = {
     "ours": {"light": ["self-hosted", "bureau-light"],
+             "light_on_demand": ["self-hosted", "bureau-light"],
              "heavy": ["self-hosted", "bureau-heavy"]},
     "runs-on": {"light": ["runs-on/runner=2cpu-linux-arm64"],
+                "light_on_demand": ["runs-on/runner=2cpu-linux-arm64/spot=false"],
                 "heavy": ["runs-on/runner=4cpu-linux-arm64/spot=false"]},
     "blacksmith": {"light": ["blacksmith-2vcpu-ubuntu-2404-arm"],
+                   "light_on_demand": ["blacksmith-2vcpu-ubuntu-2404-arm"],
                    "heavy": ["blacksmith-4vcpu-ubuntu-2404-arm"]},
-    "public": {"light": ["ubuntu-latest"], "heavy": ["ubuntu-latest"]},
+    "public": {"light": ["ubuntu-latest"], "light_on_demand": ["ubuntu-latest"],
+               "heavy": ["ubuntu-latest"]},
 }
+#: Each expression and the column of `LISTS` it renders.
+LINES = {"light": LIGHT, "light_on_demand": LIGHT_ON_DEMAND, "heavy": HEAVY}
 NAMED_PUBLIC = ("dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/bureau-harness")
 PRIVATE_REPO = "dreadnought-foundry/portico"
 RETIRED = ("BUREAU_RUNS_ON", "BUREAU_CI_RUNS_ON", "BUREAU_SHORT_RUNS_ON")
@@ -138,6 +165,18 @@ HEAVY_JOBS: dict[str, set[str] | str] = {
 #: The count item 1 names on `main` on 2026-12-16.
 HEAVY_LINE_COUNT = 21
 
+#: Every LIGHT job that runs a model agent session in a shared workflow a
+#: private repository calls, by file and job name (DRE-11189). Each takes
+#: LIGHT_ON_DEMAND: an agent's re-run after a spot reclaim spends its tokens
+#: again, which costs more than the spot machine saves. Every job not named
+#: here or in `HEAVY_JOBS` is LIGHT.
+ON_DEMAND_JOBS: dict[str, set[str]] = {
+    # The planner's agent session.
+    "plan.yml": {"plan"},
+    # The medic's diagnosis agent.
+    "medic.yml": {"diagnose"},
+}
+
 #: The seven column env lines (DRE-10979 item 2), by file, with the class
 #: each carries.
 ENV_LINES = {
@@ -172,8 +211,21 @@ def _is_heavy(name: str, job_id: str) -> bool:
     return jobs == "*" or job_id in jobs
 
 
+def _is_on_demand(name: str, job_id: str) -> bool:
+    return job_id in ON_DEMAND_JOBS.get(name, set())
+
+
+def job_class(name: str, job_id: str) -> str:
+    """`heavy`, `light_on_demand` or `light` — the column of `LISTS`."""
+    if _is_heavy(name, job_id):
+        return "heavy"
+    if _is_on_demand(name, job_id):
+        return "light_on_demand"
+    return "light"
+
+
 def expected_line(name: str, job_id: str) -> str:
-    return HEAVY if _is_heavy(name, job_id) else LIGHT
+    return LINES[job_class(name, job_id)]
 
 
 _RUNS_ON_TEXT = re.compile(r"^\s*(?:-\s+)?runs-on:(?P<value>.*)$")
@@ -372,13 +424,22 @@ def _is_github_hosted(labels: list[str]) -> bool:
 # --------------------------------------------------------------------------
 # the contract is the one the retry rule reads
 # --------------------------------------------------------------------------
-def test_the_two_lines_are_the_retry_rules_byte_for_byte() -> None:
+def test_the_three_lines_are_the_retry_rules_byte_for_byte() -> None:
     assert runner_service.LIGHT == LIGHT
+    assert runner_service.LIGHT_ON_DEMAND == LIGHT_ON_DEMAND
     assert runner_service.HEAVY == HEAVY
 
 
-@pytest.mark.parametrize("line, job_class", [(LIGHT, "light"), (HEAVY, "heavy")],
-                         ids=["light", "heavy"])
+def test_light_on_demand_is_light_but_for_the_runs_on_label() -> None:
+    assert LIGHT_ON_DEMAND != LIGHT
+    assert LIGHT_ON_DEMAND.replace("/spot=false", "", 1) == LIGHT
+    assert LIGHT_ON_DEMAND.count("spot=false") == 1
+
+
+@pytest.mark.parametrize("line, job_class", [(LIGHT, "light"),
+                                             (LIGHT_ON_DEMAND, "light_on_demand"),
+                                             (HEAVY, "heavy")],
+                         ids=["light", "light-on-demand", "heavy"])
 def test_each_line_renders_the_contracts_table(line: str, job_class: str) -> None:
     for visibility in VISIBILITIES:
         for switch in SWITCHES:
@@ -403,10 +464,11 @@ def test_every_runner_job_reads_its_classes_line(name: str, job_id: str) -> None
     want = expected_line(name, job_id)
     assert got == want, (
         f"{name}:{job_id} must run on the "
-        f"{'HEAVY' if want == HEAVY else 'LIGHT'} expression byte for byte; "
+        f"{job_class(name, job_id).upper()} expression byte for byte; "
         f"it reads {got!r}. A job that runs a test suite, runs a product's app, "
-        f"or builds or ships a product is HEAVY and is named in HEAVY_JOBS; "
-        f"every other job is LIGHT.")
+        f"or builds or ships a product is HEAVY and is named in HEAVY_JOBS; a "
+        f"light job that runs a model agent session is LIGHT_ON_DEMAND and is "
+        f"named in ON_DEMAND_JOBS; every other job is LIGHT.")
 
 
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
@@ -414,7 +476,7 @@ def test_every_runs_on_line_is_one_line_of_the_contract(path: Path) -> None:
     """Read off the TEXT, so a block scalar, a list or a literal label is
     caught as written, not as YAML folds it."""
     wrong = [(n, value) for n, value in _runs_on_text_lines(path)
-             if value not in (LIGHT, HEAVY)]
+             if value not in LINES.values()]
     assert not wrong, f"{path.name}: runs-on lines outside the contract: {wrong}"
 
 
@@ -430,6 +492,45 @@ def test_every_named_heavy_job_exists() -> None:
             continue
         missing += [f"{name}:{job}" for job in sorted(jobs) if job not in present]
     assert not missing, missing
+
+
+def test_every_named_on_demand_job_exists_and_is_not_heavy() -> None:
+    missing = [f"{name}:{job}" for name, jobs in ON_DEMAND_JOBS.items()
+               for job in sorted(jobs) if job not in _runner_jobs(WORKFLOWS / name)]
+    assert not missing, missing
+    both = [f"{name}:{job}" for name, jobs in ON_DEMAND_JOBS.items()
+            for job in sorted(jobs) if _is_heavy(name, job)]
+    assert not both, both
+
+
+def test_the_on_demand_lines_are_exactly_the_planner_and_the_diagnosis() -> None:
+    on_demand = sorted((name, job) for name, job in ALL_JOBS
+                       if _runner_jobs(WORKFLOWS / name)[job] == LIGHT_ON_DEMAND)
+    assert on_demand == [("medic.yml", "diagnose"), ("plan.yml", "plan")]
+    text_on_demand = sum(value == LIGHT_ON_DEMAND for path in _workflow_files()
+                         for _n, value in _runs_on_text_lines(path))
+    assert text_on_demand == 2
+
+
+@pytest.mark.parametrize("name, job_id", [("plan.yml", "plan"), ("medic.yml", "diagnose")],
+                         ids=["plan", "diagnose"])
+def test_the_agent_jobs_ask_runs_on_for_an_on_demand_machine(name: str, job_id: str) -> None:
+    """On a private repository with the switch at `runs-on`, the planner and
+    the medic's diagnosis ask RunsOn for `spot=false`; everywhere else they
+    land where LIGHT puts them (DRE-11189)."""
+    line = _runner_jobs(WORKFLOWS / name)[job_id]
+    for visibility in ("private", "internal", None):
+        got = render_runs_on(line, _switch_vars("runs-on"), visibility=visibility,
+                             repository=PRIVATE_REPO)
+        assert got == ["runs-on/runner=2cpu-linux-arm64/spot=false"], (name, visibility)
+    for switch in (None, "blacksmith", "granite"):
+        for visibility in VISIBILITIES:
+            for repository in REPOSITORIES:
+                kw = {"visibility": visibility, "repository": repository}
+                assert render_runs_on(line, _switch_vars(switch), **kw) == \
+                    render_runs_on(LIGHT, _switch_vars(switch), **kw), (name, switch, kw)
+    assert render_runs_on(line, _switch_vars("runs-on"), visibility="public") == \
+        ["ubuntu-latest"]
 
 
 def test_the_heavy_lines_are_the_ones_item_1_counts() -> None:
@@ -454,13 +555,13 @@ def test_no_workflow_names_a_retired_runner_variable(path: Path) -> None:
                          ids=[f"{n}:{j}" for n, j in ALL_JOBS])
 def test_every_runner_line_renders_the_rule(name: str, job_id: str) -> None:
     line = _runner_jobs(WORKFLOWS / name)[job_id]
-    job_class = "heavy" if _is_heavy(name, job_id) else "light"
+    column = job_class(name, job_id)
     for visibility in VISIBILITIES:
         for switch in SWITCHES:
             for repository in REPOSITORIES:
                 got = render_runs_on(line, _switch_vars(switch),
                                      visibility=visibility, repository=repository)
-                want = expected_labels(job_class, visibility, switch, repository)
+                want = expected_labels(column, visibility, switch, repository)
                 assert got == want, (
                     f"{name}:{job_id} rendered {got} for visibility={visibility} "
                     f"switch={switch} repository={repository}; want {want}")
@@ -472,7 +573,8 @@ def test_every_runner_line_renders_the_rule(name: str, job_id: str) -> None:
                         f"GitHub's runner: {got}")
 
 
-@pytest.mark.parametrize("line", [LIGHT, HEAVY], ids=["light", "heavy"])
+@pytest.mark.parametrize("line", [LIGHT, LIGHT_ON_DEMAND, HEAVY],
+                         ids=["light", "light-on-demand", "heavy"])
 def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
     """A scheduled run carries no repository in its event, so visibility is
     missing; the two named public repositories still get the free runner."""
@@ -482,8 +584,9 @@ def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
 
 
 @pytest.mark.parametrize("line, ours", [(LIGHT, LISTS["ours"]["light"]),
+                                        (LIGHT_ON_DEMAND, LISTS["ours"]["light_on_demand"]),
                                         (HEAVY, LISTS["ours"]["heavy"])],
-                         ids=["light", "heavy"])
+                         ids=["light", "light-on-demand", "heavy"])
 def test_a_missing_visibility_fails_closed(line: str, ours: list[str]) -> None:
     """Never `private == false`: a missing field must read as not public, so a
     private repository's timed run asks for our machines."""
@@ -575,6 +678,10 @@ def test_the_value_form_is_the_line_less_fromjson() -> None:
     ("reconcile.yml", "long"),
     # Mixes the two classes: `repair` HEAVY, `clear-notices` LIGHT.
     ("red-main-repair.yml", "ci"),
+    # LIGHT_ON_DEMAND reads as LIGHT does (DRE-11189): `plan` and `diagnose`
+    # beside LIGHT jobs, so `long`, never None.
+    ("plan.yml", "long"),
+    ("medic.yml", "long"),
 ])
 def test_the_retry_rule_reads_the_edited_files_column(name: str, column: str) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
@@ -593,13 +700,18 @@ def _readme_runner_section() -> str:
 
 def test_readme_describes_the_two_classes_the_switch_and_the_public_rule() -> None:
     section = _readme_runner_section()
-    for needed in ("LIGHT", "HEAVY", "BUREAU_RUNNER_SWITCH",
+    for needed in ("LIGHT", "HEAVY", "LIGHT_ON_DEMAND", "BUREAU_RUNNER_SWITCH",
                    "github.event.repository.visibility", *NAMED_PUBLIC,
                    "tests/test_runner_order.py"):
         assert needed in section, needed
     for place in LISTS.values():
         for labels in place.values():
             assert json.dumps(labels, separators=(",", ":")) in section, labels
+    # The third expression is written out whole, with the jobs that take it.
+    assert LIGHT_ON_DEMAND in section
+    for name, jobs in ON_DEMAND_JOBS.items():
+        for job in jobs:
+            assert f"`{job}`" in section and name.removesuffix(".yml") in section, (name, job)
 
 
 def test_readme_names_no_per_repository_runner_variable() -> None:

@@ -651,9 +651,11 @@ back to `["ubuntu-latest"]` when a repository set no runner, and with the
 organizations' budgets at $0 such a job is refused, which stops the
 repository's pipeline.
 
-**Every `runs-on:` line under `.github/workflows/` is one of two expressions,
-byte for byte, written on one line.** Which one a job takes is read off what
-the job does, never off what its line read before:
+**Every `runs-on:` line under `.github/workflows/` is one of three
+expressions, byte for byte, written on one line: LIGHT, HEAVY, or
+LIGHT_ON_DEMAND, a LIGHT job's line that asks RunsOn for an on-demand
+machine.** Which one a job takes is read off what the job does, never off
+what its line read before:
 
 - **HEAVY** — a job that runs a test suite (a product's or this
   repository's), runs a product's app, or builds or ships a product. A
@@ -676,27 +678,45 @@ the job does, never off what its line read before:
   repository runs for itself. The agents among them (plan's `plan`, medic's
   `diagnose`, the groomer's and the repair runs' agents) read code, cards and
   logs and run only this repository's scripts, never a product's suite, app
-  or build.
+  or build. Two of them, plan's `plan` and medic's `diagnose`, write the
+  LIGHT_ON_DEMAND line below rather than the LIGHT line.
+- **LIGHT_ON_DEMAND** (DRE-11189) — a LIGHT job that runs a model agent
+  session in a shared workflow a private repository calls: plan's `plan` and
+  medic's `diagnose`. The Program Manager's ruling (DRE-11182), under the
+  CEO's rule of 2026-12-16 ("optimize for not losing any jobs and optimize
+  for reduced costs"), is that a job running a model agent runs on an
+  on-demand RunsOn machine, whatever its class: RunsOn re-runs a spot job AWS
+  takes back, so the job is not lost, but the re-run spends the agent's
+  tokens again, which costs more than the spot machine saves. The two jobs
+  stay LIGHT — they are not HEAVY and are not in `HEAVY_JOBS` — so the line
+  is LIGHT byte for byte except that its RunsOn label carries `spot=false`;
+  our machines, Blacksmith and a public repository put them where LIGHT
+  does. The groomer's `verify` agent, model-trial's `trial` and this
+  repository's own agent workflows run only here, a public repository, so
+  they never reach RunsOn and stay LIGHT.
 
-Both expressions are the epic's contract (shared with DRE-10976 and
-agent-bureau's DRE-11060):
+LIGHT and HEAVY are the epic's contract (shared with DRE-10976 and
+agent-bureau's DRE-11060); LIGHT_ON_DEMAND is DRE-11189's:
 
 ```
 LIGHT: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 HEAVY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
+LIGHT_ON_DEMAND: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 ```
 
-| place | light | heavy |
-|---|---|---|
-| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` |
-| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` |
-| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` |
-| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
+| place | light | light on demand | heavy |
+|---|---|---|---|
+| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` |
+| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` |
+| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` |
+| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
 
-No path through either expression gives a repository that is neither public
-nor named a GitHub-hosted label. RunsOn's heavy machine is on-demand
-(`spot=false`), because the heavy jobs are the longest in the fleet and a
-Spot reclaim costs the most on them (DRE-8890).
+No path through any of the three expressions gives a repository that is
+neither public nor named a GitHub-hosted label. RunsOn's heavy machine is
+on-demand (`spot=false`), because the heavy jobs are the longest in the fleet
+and a Spot reclaim costs the most on them (DRE-8890); its light-on-demand
+machine is on-demand because a Spot reclaim re-runs an agent session
+(DRE-11189).
 
 **The switch.** `BUREAU_RUNNER_SWITCH` is an ORGANIZATION variable, the one
 fleet-wide switch: `runs-on` sends a private repository's jobs to RunsOn,
@@ -729,7 +749,9 @@ script — `CI_RUNS_ON`, `SHORT_RUNS_ON` and `LONG_RUNS_ON` in `medic.yml` and
 expressions with `fromJSON(` and its closing `)` taken off: HEAVY's in
 `CI_RUNS_ON`, LIGHT's in the other two. The retry rule
 (`scripts/runner_service.py`, DRE-10976) reads a file whose every line is
-LIGHT as the `long` column and a file with any HEAVY line as `ci`.
+LIGHT or LIGHT_ON_DEMAND as the `long` column and a file with any HEAVY
+line as `ci`. LIGHT_ON_DEMAND's RunsOn label names the same service as
+LIGHT's, so the env lines stay LIGHT's value and the hold is unchanged.
 
 **The trade, stated.** The verifier, proof runs, red-main repairs, releases
 and deploys now share our heavy machines with CI and the build, fix and
@@ -743,8 +765,8 @@ their repositories run only while their organization's switch names
 **What this does not change.** The CI and deploy files already installed in
 each product repository are not edited here (the CEO's narrowing of
 2026-12-15). `tests/test_runner_order.py` pins every line by file and job,
-evaluates both expressions for every repository visibility, switch value and
-repository, and fails any job added on any other line.
+evaluates all three expressions for every repository visibility, switch value
+and repository, and fails any job added on any other line.
 
 ## A dependabot pull request gets a card of its own (DRE-3665)
 

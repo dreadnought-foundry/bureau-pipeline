@@ -125,6 +125,9 @@ def test_no_column_says_why():
     ("agent-fix.yml", "ci"),
     ("qa-review.yml", "ci"),
     ("triage-repair.yml", "long"),
+    # LIGHT_ON_DEMAND (DRE-11189) beside LIGHT.
+    ("plan.yml", "long"),
+    ("medic.yml", "long"),
     # They call a reusable workflow.
     ("self-agent-task.yml", None),
     ("groom-replay-gate.yml", None),
@@ -151,6 +154,13 @@ HEAVY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on'
          "'[\"runs-on/runner=4cpu-linux-arm64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
          "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
          "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+#: LIGHT but for an on-demand RunsOn label (DRE-11189): the planner's and the
+#: medic's diagnosis agents.
+LIGHT_ON_DEMAND = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+                   "'[\"runs-on/runner=2cpu-linux-arm64/spot=false\"]' || "
+                   "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
+                   "'[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
+                   "'[\"self-hosted\",\"bureau-light\"]') }}")
 
 #: The contract's label lists, one per place and class: (light, heavy, services).
 PLACES = {
@@ -241,6 +251,62 @@ def test_a_line_beside_one_of_todays_chains_or_a_literal_reads_no_column(line):
     assert runner_service.column_of(workflow(HEAVY, LIGHT, CI)) is None
     column, why = runner_service.read_column(workflow(line, CI))
     assert column is None and why
+
+
+# --- the third line, LIGHT_ON_DEMAND (DRE-11189) ------------------------------
+#
+# A line the reader did not know would read None — no hold — for any file
+# carrying it, and the rule would fall silent with nothing failing. It reads
+# as LIGHT does.
+
+def test_light_on_demand_is_pinned_byte_for_byte():
+    assert runner_service.LIGHT_ON_DEMAND == LIGHT_ON_DEMAND
+    assert LIGHT_ON_DEMAND.replace("/spot=false", "", 1) == LIGHT
+
+
+def test_light_on_demand_alone_reads_as_long():
+    assert runner_service.column_of(workflow(LIGHT_ON_DEMAND)) == "long"
+    assert runner_service.column_of(workflow(LIGHT_ON_DEMAND, LIGHT_ON_DEMAND)) == "long"
+    column, why = runner_service.read_column(workflow(LIGHT_ON_DEMAND))
+    assert column == "long" and "LIGHT_ON_DEMAND" in why
+
+
+def test_light_on_demand_beside_light_reads_as_long():
+    # The shape of plan.yml (`plan` on demand, `publish` LIGHT) and medic.yml
+    # (`diagnose` on demand, every other job LIGHT).
+    assert runner_service.column_of(workflow(LIGHT, LIGHT_ON_DEMAND)) == "long"
+    assert runner_service.column_of(workflow(LIGHT_ON_DEMAND, LIGHT, LIGHT)) == "long"
+
+
+def test_light_on_demand_beside_heavy_reads_as_ci():
+    assert runner_service.column_of(workflow(LIGHT_ON_DEMAND, HEAVY)) == "ci"
+    assert runner_service.column_of(workflow(HEAVY, LIGHT, LIGHT_ON_DEMAND)) == "ci"
+
+
+def test_light_on_demand_survives_a_block_and_reflowed_whitespace():
+    assert runner_service.column_of(workflow(folded(LIGHT_ON_DEMAND))) == "long"
+    spaced = LIGHT_ON_DEMAND.replace(" || ", "||") + "   # the agent lane"
+    assert runner_service.column_of(workflow(spaced)) == "long"
+
+
+def test_light_on_demand_beside_a_chain_reads_no_column_and_names_it():
+    for other in (CI, SHORT, LONG, "ubuntu-latest"):
+        assert runner_service.column_of(workflow(LIGHT_ON_DEMAND, other)) is None, other
+    column, why = runner_service.read_column(workflow(LIGHT_ON_DEMAND, CI))
+    assert column is None and "LIGHT_ON_DEMAND" in why
+
+
+def test_light_on_demand_names_the_same_services_as_light_at_every_place():
+    def lists(line):
+        return re.findall(r"'(\[[^']*\])'", line)
+
+    light, on_demand = lists(runner_service.LIGHT), lists(runner_service.LIGHT_ON_DEMAND)
+    assert len(on_demand) == 4
+    for light_list, on_demand_list in zip(light, on_demand):
+        assert runner_service.services_named(on_demand_list) == \
+            runner_service.services_named(light_list), on_demand_list
+    assert runner_service.services_named('["runs-on/runner=2cpu-linux-arm64/spot=false"]') \
+        == frozenset({"runs-on"})
 
 
 def test_a_line_in_a_file_that_calls_a_reusable_workflow_reads_no_column():
@@ -360,6 +426,7 @@ def test_every_label_list_of_the_contract_names_one_service():
         '["blacksmith-2vcpu-ubuntu-2404-arm"]': {"blacksmith"},
         '["blacksmith-4vcpu-ubuntu-2404-arm"]': {"blacksmith"},
         '["runs-on/runner=2cpu-linux-arm64"]': {"runs-on"},
+        '["runs-on/runner=2cpu-linux-arm64/spot=false"]': {"runs-on"},
         '["runs-on/runner=4cpu-linux-arm64/spot=false"]': {"runs-on"},
         '["self-hosted","bureau-light"]': {"mac-mini", "mac-studio"},
         '["self-hosted","bureau-heavy"]': {"mac-mini", "mac-studio"},
