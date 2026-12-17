@@ -511,15 +511,18 @@ jobs:
     # skipped on every run that was not re-armed. A failed plan (a refusal)
     # still releases nothing, exactly as before.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != '' }}
-    # HEAVY, on purpose (DRE-10979). This is the job that does the work — it
+    # HEAVY_INTEL, on purpose (DRE-10979, DRE-11233). This is the job that
+    # does the work — it
     # sets up the product's Node and runs the product's own release script,
     # which builds what it ships, up to sixty minutes of it.
     # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
     # repository variable: GitHub's free runner for a public repository,
-    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
-    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
-    # else (DRE-10979, `tests/test_runner_order.py`).
-    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
+    # otherwise RunsOn's on-demand 4-CPU Intel machine at `runs-on`,
+    # Blacksmith's 4-vCPU Intel machine at `blacksmith`, and our own heavy
+    # machines at anything else (`tests/test_runner_order.py`). Intel, because
+    # a product's release may build an Intel image or run an Intel program:
+    # on 2026-12-16 an ARM machine here failed every DeltaSolv release.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false

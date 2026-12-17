@@ -651,10 +651,10 @@ back to `["ubuntu-latest"]` when a repository set no runner, and with the
 organizations' budgets at $0 such a job is refused, which stops the
 repository's pipeline.
 
-**Every `runs-on:` line under `.github/workflows/` is one of three
-expressions, byte for byte, written on one line: LIGHT, HEAVY, or
+**Every `runs-on:` line under `.github/workflows/` is one of four
+expressions, byte for byte, written on one line: LIGHT, HEAVY,
 LIGHT_ON_DEMAND, a LIGHT job's line that asks RunsOn for an on-demand
-machine.** Which one a job takes is read off what the job does, never off
+machine, or HEAVY_INTEL, a HEAVY job's line that asks for an Intel one.** Which one a job takes is read off what the job does, never off
 what its line read before:
 
 - **HEAVY** — a job that runs a test suite (a product's or this
@@ -694,24 +694,34 @@ what its line read before:
   does. The groomer's `verify` agent, model-trial's `trial` and this
   repository's own agent workflows run only here, a public repository, so
   they never reach RunsOn and stay LIGHT.
+- **HEAVY_INTEL** (DRE-11233) — a HEAVY job that runs a product's own release
+  or deploy script: release-train's `release` and infra-deploy's `deploy`. It
+  is HEAVY byte for byte except that RunsOn's and Blacksmith's labels name an
+  Intel machine, because that script may build an Intel image or run an Intel
+  program. On 2026-12-16 HEAVY's ARM machine failed every DeltaSolv release.
+  Our own machines are ARM and stay in HEAVY's place, so an organization whose
+  release needs Intel must not leave RunsOn until its release surface can say
+  so.
 
 LIGHT and HEAVY are the epic's contract (shared with DRE-10976 and
-agent-bureau's DRE-11060); LIGHT_ON_DEMAND is DRE-11189's:
+agent-bureau's DRE-11060); LIGHT_ON_DEMAND is DRE-11189's and HEAVY_INTEL is
+DRE-11233's:
 
 ```
 LIGHT: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 HEAVY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
 LIGHT_ON_DEMAND: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+HEAVY_INTEL: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || '["self-hosted","bureau-heavy"]') }}
 ```
 
-| place | light | light on demand | heavy |
-|---|---|---|---|
-| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` |
-| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` |
-| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` |
-| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
+| place | light | light on demand | heavy | heavy Intel |
+|---|---|---|---|---|
+| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` | `["self-hosted","bureau-heavy"]` |
+| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-x64/spot=false"]` |
+| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404"]` |
+| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
 
-No path through any of the three expressions gives a repository that is
+No path through any of the four expressions gives a repository that is
 neither public nor named a GitHub-hosted label. RunsOn's heavy machine is
 on-demand (`spot=false`), because the heavy jobs are the longest in the fleet
 and a Spot reclaim costs the most on them (DRE-8890); its light-on-demand
