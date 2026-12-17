@@ -49,6 +49,13 @@ take LIGHT byte for byte except that the RunsOn label carries `spot=false`.
 They stay LIGHT: our machines, Blacksmith and a public repository put them
 exactly where LIGHT does, and neither is in `HEAVY_JOBS`.
 
+HEAVY_INTEL (DRE-11233) is HEAVY with RunsOn's and Blacksmith's labels naming
+an Intel machine. The two jobs that run a product's own release or deploy
+script write it, named in `INTEL_JOBS`. On 2026-12-16 HEAVY put them on ARM
+there, and DeltaSolv's releases failed all evening: its image is built for
+Intel ("exec format error"), and its phone export runs an Intel program. They
+are still in `HEAVY_JOBS`: the class is HEAVY, and only the chip differs.
+
 Folded in here: the three lane tests that pinned the old chains
 (`test_short_runs_on_lane.py`, `test_build_runs_on_lane.py`,
 `test_own_runs_on_lane.py`), and their `render_runs_on`, which learns `&&`,
@@ -91,6 +98,13 @@ HEAVY = (
     "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
     "'[\"self-hosted\",\"bureau-heavy\"]') }}"
 )
+#: HEAVY on an Intel machine wherever a service offers one (DRE-11233).
+HEAVY_INTEL = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
+    "'[\"self-hosted\",\"bureau-heavy\"]') }}"
+)
 
 
 def value_form(line: str) -> str:
@@ -118,18 +132,22 @@ HEAVY_VALUE = value_form(HEAVY)
 LISTS = {
     "ours": {"light": ["self-hosted", "bureau-light"],
              "light_on_demand": ["self-hosted", "bureau-light"],
-             "heavy": ["self-hosted", "bureau-heavy"]},
+             "heavy": ["self-hosted", "bureau-heavy"],
+             "heavy_intel": ["self-hosted", "bureau-heavy"]},
     "runs-on": {"light": ["runs-on/runner=2cpu-linux-arm64"],
                 "light_on_demand": ["runs-on/runner=2cpu-linux-arm64/spot=false"],
-                "heavy": ["runs-on/runner=4cpu-linux-arm64/spot=false"]},
+                "heavy": ["runs-on/runner=4cpu-linux-arm64/spot=false"],
+                "heavy_intel": ["runs-on/runner=4cpu-linux-x64/spot=false"]},
     "blacksmith": {"light": ["blacksmith-2vcpu-ubuntu-2404-arm"],
                    "light_on_demand": ["blacksmith-2vcpu-ubuntu-2404-arm"],
-                   "heavy": ["blacksmith-4vcpu-ubuntu-2404-arm"]},
+                   "heavy": ["blacksmith-4vcpu-ubuntu-2404-arm"],
+                   "heavy_intel": ["blacksmith-4vcpu-ubuntu-2404"]},
     "public": {"light": ["ubuntu-latest"], "light_on_demand": ["ubuntu-latest"],
-               "heavy": ["ubuntu-latest"]},
+               "heavy": ["ubuntu-latest"], "heavy_intel": ["ubuntu-latest"]},
 }
 #: Each expression and the column of `LISTS` it renders.
-LINES = {"light": LIGHT, "light_on_demand": LIGHT_ON_DEMAND, "heavy": HEAVY}
+LINES = {"light": LIGHT, "light_on_demand": LIGHT_ON_DEMAND, "heavy": HEAVY,
+         "heavy_intel": HEAVY_INTEL}
 NAMED_PUBLIC = ("dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/bureau-harness")
 PRIVATE_REPO = "dreadnought-foundry/portico"
 RETIRED = ("BUREAU_RUNS_ON", "BUREAU_CI_RUNS_ON", "BUREAU_SHORT_RUNS_ON")
@@ -162,6 +180,9 @@ HEAVY_JOBS: dict[str, set[str] | str] = {
     "smoke-setup-python-cached.yml": "*",
     "harness.yml": {"harness"},
 }
+#: The HEAVY jobs that run a product's own release or deploy script, which may
+#: build an Intel image or run an Intel program (DRE-11233).
+INTEL_JOBS = {("release-train.yml", "release"), ("infra-deploy.yml", "deploy")}
 #: The count item 1 names on `main` on 2026-12-16.
 HEAVY_LINE_COUNT = 21
 
@@ -216,7 +237,10 @@ def _is_on_demand(name: str, job_id: str) -> bool:
 
 
 def job_class(name: str, job_id: str) -> str:
-    """`heavy`, `light_on_demand` or `light` — the column of `LISTS`."""
+    """`heavy_intel`, `heavy`, `light_on_demand` or `light` — the column of
+    `LISTS`."""
+    if (name, job_id) in INTEL_JOBS:
+        return "heavy_intel"
     if _is_heavy(name, job_id):
         return "heavy"
     if _is_on_demand(name, job_id):
@@ -424,6 +448,26 @@ def _is_github_hosted(labels: list[str]) -> bool:
 # --------------------------------------------------------------------------
 # the contract is the one the retry rule reads
 # --------------------------------------------------------------------------
+def test_the_intel_line_is_heavy_with_two_labels_changed() -> None:
+    assert runner_service.HEAVY_INTEL == HEAVY_INTEL
+    assert HEAVY_INTEL == HEAVY.replace(
+        "4cpu-linux-arm64", "4cpu-linux-x64").replace(
+        "blacksmith-4vcpu-ubuntu-2404-arm", "blacksmith-4vcpu-ubuntu-2404")
+
+
+def test_the_jobs_that_ship_a_product_write_the_intel_line() -> None:
+    """DeltaSolv, 2026-12-16: its image is built for Intel and its phone
+    export runs an Intel program, so ARM at either service fails a release."""
+    wrote = {(name, job) for name, job in ALL_JOBS
+             if _runner_jobs(WORKFLOWS / name)[job] == HEAVY_INTEL}
+    assert wrote == INTEL_JOBS
+    assert all(_is_heavy(*job) for job in INTEL_JOBS)
+    for switch in ("runs-on", "blacksmith"):
+        (label,) = render_runs_on(HEAVY_INTEL, {"BUREAU_RUNNER_SWITCH": switch},
+                                  visibility="private")
+        assert "arm" not in label, label
+
+
 def test_the_three_lines_are_the_retry_rules_byte_for_byte() -> None:
     assert runner_service.LIGHT == LIGHT
     assert runner_service.LIGHT_ON_DEMAND == LIGHT_ON_DEMAND
@@ -438,8 +482,9 @@ def test_light_on_demand_is_light_but_for_the_runs_on_label() -> None:
 
 @pytest.mark.parametrize("line, job_class", [(LIGHT, "light"),
                                              (LIGHT_ON_DEMAND, "light_on_demand"),
-                                             (HEAVY, "heavy")],
-                         ids=["light", "light-on-demand", "heavy"])
+                                             (HEAVY, "heavy"),
+                                             (HEAVY_INTEL, "heavy_intel")],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
 def test_each_line_renders_the_contracts_table(line: str, job_class: str) -> None:
     for visibility in VISIBILITIES:
         for switch in SWITCHES:
@@ -536,7 +581,7 @@ def test_the_agent_jobs_ask_runs_on_for_an_on_demand_machine(name: str, job_id: 
 def test_the_heavy_lines_are_the_ones_item_1_counts() -> None:
     heavy = [(name, job) for name, job in ALL_JOBS if _is_heavy(name, job)]
     assert len(heavy) == HEAVY_LINE_COUNT, heavy
-    text_heavy = sum(value == HEAVY for path in _workflow_files()
+    text_heavy = sum(value in (HEAVY, HEAVY_INTEL) for path in _workflow_files()
                      for _n, value in _runs_on_text_lines(path))
     assert text_heavy == HEAVY_LINE_COUNT
 
@@ -573,8 +618,8 @@ def test_every_runner_line_renders_the_rule(name: str, job_id: str) -> None:
                         f"GitHub's runner: {got}")
 
 
-@pytest.mark.parametrize("line", [LIGHT, LIGHT_ON_DEMAND, HEAVY],
-                         ids=["light", "light-on-demand", "heavy"])
+@pytest.mark.parametrize("line", [LIGHT, LIGHT_ON_DEMAND, HEAVY, HEAVY_INTEL],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
 def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
     """A scheduled run carries no repository in its event, so visibility is
     missing; the two named public repositories still get the free runner."""
@@ -585,8 +630,9 @@ def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
 
 @pytest.mark.parametrize("line, ours", [(LIGHT, LISTS["ours"]["light"]),
                                         (LIGHT_ON_DEMAND, LISTS["ours"]["light_on_demand"]),
-                                        (HEAVY, LISTS["ours"]["heavy"])],
-                         ids=["light", "light-on-demand", "heavy"])
+                                        (HEAVY, LISTS["ours"]["heavy"]),
+                                        (HEAVY_INTEL, LISTS["ours"]["heavy_intel"])],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
 def test_a_missing_visibility_fails_closed(line: str, ours: list[str]) -> None:
     """Never `private == false`: a missing field must read as not public, so a
     private repository's timed run asks for our machines."""
@@ -678,6 +724,10 @@ def test_the_value_form_is_the_line_less_fromjson() -> None:
     ("reconcile.yml", "long"),
     # Mixes the two classes: `repair` HEAVY, `clear-notices` LIGHT.
     ("red-main-repair.yml", "ci"),
+    # `release` HEAVY_INTEL, `wait` and `plan` LIGHT.
+    ("release-train.yml", "ci"),
+    # One job, HEAVY_INTEL.
+    ("infra-deploy.yml", "ci"),
     # LIGHT_ON_DEMAND reads as LIGHT does (DRE-11189): `plan` and `diagnose`
     # beside LIGHT jobs, so `long`, never None.
     ("plan.yml", "long"),
@@ -700,7 +750,8 @@ def _readme_runner_section() -> str:
 
 def test_readme_describes_the_two_classes_the_switch_and_the_public_rule() -> None:
     section = _readme_runner_section()
-    for needed in ("LIGHT", "HEAVY", "LIGHT_ON_DEMAND", "BUREAU_RUNNER_SWITCH",
+    for needed in ("LIGHT", "HEAVY", "LIGHT_ON_DEMAND", "HEAVY_INTEL",
+                   "BUREAU_RUNNER_SWITCH",
                    "github.event.repository.visibility", *NAMED_PUBLIC,
                    "tests/test_runner_order.py"):
         assert needed in section, needed
