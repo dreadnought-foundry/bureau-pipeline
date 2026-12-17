@@ -118,14 +118,14 @@ on:
 jobs:
   deploy:
     name: Infra deploy ${{ inputs.surface }}
-    # HEAVY (DRE-10979), as the train's release job: it sets up the product's
+    # HEAVY_INTEL (DRE-10979, DRE-11233), as the train's release job: it sets up the product's
     # Node and runs the product's own deploy script, which builds what it ships.
     # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
     # repository variable: GitHub's free runner for a public repository,
-    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
-    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
-    # else (DRE-10979, `tests/test_runner_order.py`).
-    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
+    # otherwise RunsOn's on-demand 4-CPU Intel machine at `runs-on`,
+    # Blacksmith's 4-vCPU Intel machine at `blacksmith`, and our own heavy
+    # machines at anything else (`tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     environment: infra-deploy
     concurrency:

@@ -52,6 +52,11 @@ again. It is still a LIGHT job, and its RunsOn label names the same service
 with or without `spot=false`, so it reads as LIGHT reads and the handed values
 stay LIGHT's.
 
+A fourth line, `HEAVY_INTEL` (DRE-11233), is HEAVY byte for byte except that
+its RunsOn and Blacksmith labels name an Intel machine: release-train.yml's
+`release` and infra-deploy.yml's `deploy`, whose product script may build an
+Intel image. It reads as HEAVY reads, for the same reason.
+
 THE COLUMNS. `column_of` reads which column a run's workflow file reads. A
 file whose every `runs-on:` line is LIGHT or LIGHT_ON_DEMAND reads `long`; one
 whose every line is one of the three lines, at least one of them HEAVY, reads
@@ -149,6 +154,15 @@ LIGHT_ON_DEMAND = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH ==
                    "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
                    "'[\"blacksmith-2vcpu-ubuntu-2404-arm\"]' || "
                    "'[\"self-hosted\",\"bureau-light\"]') }}")
+#: HEAVY byte for byte, except that RunsOn's and Blacksmith's labels name an
+#: Intel machine — the line of the two jobs that run a product's own release
+#: or deploy script (DRE-11233). At every switch value it names the same
+#: service as HEAVY, so it reads as HEAVY reads.
+HEAVY_INTEL = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+               "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+               "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
+               "'[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
+               "'[\"self-hosted\",\"bureau-heavy\"]') }}")
 
 #: The env var each caller hands a column's effective value in. Today each
 #: carries its chain's value; once DRE-10979 item 2 lands, `CI_RUNS_ON`
@@ -180,7 +194,8 @@ _REUSABLE_CALL = re.compile(
 _COMMENT = re.compile(r"\s+#.*$")
 _NORMAL = {column: re.sub(r"\s+", "", chain) for column, chain in CHAINS.items()}
 _LINES = {"heavy": re.sub(r"\s+", "", HEAVY), "light": re.sub(r"\s+", "", LIGHT),
-          "light_on_demand": re.sub(r"\s+", "", LIGHT_ON_DEMAND)}
+          "light_on_demand": re.sub(r"\s+", "", LIGHT_ON_DEMAND),
+          "heavy_intel": re.sub(r"\s+", "", HEAVY_INTEL)}
 _HOSTED_PREFIXES = ("ubuntu-", "macos-", "windows-")
 _BLACKSMITH_PREFIX = "blacksmith-"
 
@@ -257,7 +272,7 @@ def read_column(workflow_text) -> tuple:
         return None, (f"its jobs read a chain ({', '.join(sorted(found))}) beside the "
                       f"{named} line{'s' if len(lines) > 1 else ''}")
     if lines:
-        if "heavy" in lines:
+        if lines & {"heavy", "heavy_intel"}:
             return "ci", ("every runs-on line is the HEAVY, the LIGHT or the "
                           "LIGHT_ON_DEMAND line, at least one HEAVY, so it reads the "
                           "`ci` column")
