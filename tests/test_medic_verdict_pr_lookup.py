@@ -152,10 +152,13 @@ def _run_verdict(*, target, head_branch, event="pull_request", verdict="bad-code
 
     def render(text):
         def sub(m):
-            key = m.group(1).strip()
-            if key not in values:
-                raise AssertionError(f"the step reads {key!r}, which this test does not fake")
-            return values[key]
+            # `a || b` as Actions reads it: the first operand that is not
+            # empty — every operand still has to be one this test fakes.
+            parts = [p.strip() for p in m.group(1).split("||")]
+            for key in parts:
+                if key not in values:
+                    raise AssertionError(f"the step reads {key!r}, which this test does not fake")
+            return next((values[k] for k in parts if values[k]), "")
         return re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", sub, text)
 
     env = {k: render(str(v)) for k, v in (step.get("env") or {}).items()}
@@ -424,14 +427,14 @@ class TheStepWiringTest(unittest.TestCase):
         # DRE-8004: the workflow's GITHUB_TOKEN holds only what the product
         # repo's medic stub grants, and no stub grants `pull-requests` read.
         # DRE-11450: the reads ride the read pool's login, not the worker's.
-        self.assertEqual("${{ steps.reader.outputs.token }}", self.env.get("GH_TOKEN"))
+        self.assertEqual("${{ steps.reader.outputs.token || steps.app.outputs.token }}", self.env.get("GH_TOKEN"))
 
     def test_the_fix_path_receipts_lookup_runs_on_the_reader_token(self):
         with open(MEDIC, encoding="utf-8") as f:
             steps = yaml.safe_load(f)["jobs"]["diagnose"]["steps"]
         receipt = next(s for s in steps if s.get("id") == "receipt")
         self.assertIn('card_pr.py" find "$TARGET"', receipt["run"])
-        self.assertEqual("${{ steps.reader.outputs.token }}",
+        self.assertEqual("${{ steps.reader.outputs.token || steps.app.outputs.token }}",
                          (receipt.get("env") or {}).get("GH_TOKEN"))
 
     def test_the_bot_token_is_the_one_the_job_mints(self):

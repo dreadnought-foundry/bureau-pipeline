@@ -1199,7 +1199,42 @@ MEDIC_PR_READERS = ("Read the diagnosis verdict", "Hold the card on an inherited
 MEDIC_GITHUB_CALLS = ("github_calls_reading.py before", "github_calls_reading.py emit")
 GITHUB_TOKEN = "${{ github.token }}"
 READER_REF = "steps.reader.outputs.token"
+#: The three readers' `GH_TOKEN`: the read pool's token, or — when the reader
+#: mint failed, which is soft in `diagnose` (DRE-11450 review) — the worker's,
+#: exactly what those steps read on before this card.
+READER_OR_APP = "${{ steps.reader.outputs.token || steps.app.outputs.token }}"
+#: A write through `gh api`: a method other than GET, or a body.
+GH_API_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
 LOGIN_TOKEN_VAR = re.compile(r'--login\s+"\$\w+:\$\w+:(\w+)"')
+
+
+def gh_api_write_flags(run: str) -> list[str]:
+    """Every write flag a `gh api` invocation in a `run:` script carries.
+
+    Read as the shell reads it, not line by line: continuation lines are
+    joined (`gh api … \\` with `-X POST` on the next line is ONE invocation),
+    quoting is honoured, and an invocation ends at the shell's own `|`, `;`,
+    `&` or `)`, so a flag of a later command is not charged to it. A script
+    the tokenizer cannot read is a finding, never a pass."""
+    import shlex
+    lexer = shlex.shlex(re.sub(r"\\\n", " ", run or ""), posix=True,
+                        punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError as exc:
+        return [f"unreadable script: {exc}"]
+    found, in_api = [], False
+    for prev, tok in zip([""] + tokens, tokens):
+        if tok and set(tok) <= set("|;&()"):
+            in_api = False
+        elif prev.rsplit("(", 1)[-1] == "gh" and tok == "api":
+            in_api = True
+        elif in_api and (tok in GH_API_WRITE_FLAGS
+                         or tok.split("=", 1)[0] in GH_API_WRITE_FLAGS
+                         or (tok.startswith("-X") and len(tok) > 2)):
+            found.append(tok)
+    return found
 
 
 def _is_github_calls_step(step: dict) -> bool:
@@ -1299,7 +1334,7 @@ class PoolNeverReachesAWriteOrTheDiagnosisAgentTest(unittest.TestCase):
         for name in MEDIC_PR_READERS:
             with self.subTest(step=name):
                 step = next(s for s in steps if s.get("name") == name)
-                self.assertEqual((step.get("env") or {}).get("GH_TOKEN"), READER)
+                self.assertEqual((step.get("env") or {}).get("GH_TOKEN"), READER_OR_APP)
         calls = [s for s in steps if _is_github_calls_step(s)]
         self.assertEqual(len(calls), 2)
         for step in calls:
@@ -1314,10 +1349,37 @@ class PoolNeverReachesAWriteOrTheDiagnosisAgentTest(unittest.TestCase):
                 run = next(s for s in steps if s.get("name") == name)["run"]
                 self.assertNotRegex(run, r"gh\s+pr\s+(comment|create|edit|merge|close|review)")
                 self.assertNotRegex(run, r"gh\s+(issue|workflow|run|label|release)\s")
-                for flag in ("-X", "--method", " -f ", " -F ", "--field", "--input"):
-                    for line in run.splitlines():
-                        if "gh api" in line:
-                            self.assertNotIn(flag, line, f"{name}: {line.strip()}")
+                self.assertEqual(gh_api_write_flags(run), [], name)
+
+    def test_control_a_write_flag_on_a_continued_line_is_seen(self):
+        # The scan once read only lines that themselves said `gh api`, so a
+        # flag on the next line of the same invocation went unseen.
+        for run in ('gh api "repos/$REPO/issues/1/comments" \\\n  -X POST -f body=hi\n',
+                    'gh api "repos/$REPO/pulls/1" \\\n  --method PATCH\n',
+                    'out=$(gh api repos/$REPO/labels --input body.json)\n',
+                    'gh api repos/$REPO/issues/1/labels -f "labels[]=x" || true\n'):
+            with self.subTest(run=run):
+                self.assertTrue(gh_api_write_flags(run))
+        for run in ('gh api "repos/$REPO/pulls/$PR" --jq .head.sha\n',
+                    'gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \\\n'
+                    '  --jq \'.check_runs[] | .name\' 2>/dev/null || true\n',
+                    'X=$(gh api repos/$REPO/compare/a...b --jq .status) && echo "-f"\n'):
+            with self.subTest(run=run):
+                self.assertEqual(gh_api_write_flags(run), [])
+
+    def test_a_failed_reader_mint_does_not_fail_the_diagnosis(self):
+        # `diagnose` diagnoses every other failed run, and nothing re-runs a
+        # red medic (self-medic.yml omits Pipeline Medic on purpose). A mint
+        # that 5xxs, or a spare whose installation changed after its probe,
+        # is a read on the worker as before — never a diagnosis lost.
+        steps = self.medic["jobs"][MEDIC_JOB]["steps"]
+        reader = next(s for s in steps if s.get("id") == "reader")
+        self.assertIs(reader.get("continue-on-error"), True)
+        for name in MEDIC_PR_READERS:
+            with self.subTest(step=name):
+                step = next(s for s in steps if s.get("name") == name)
+                self.assertTrue((step.get("env") or {}).get("GH_TOKEN", "").endswith(
+                    "|| steps.app.outputs.token }}"))
 
     # -- the diagnosis agent -------------------------------------------------- #
 
