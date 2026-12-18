@@ -10,15 +10,36 @@ Each assertion is content-shaped on purpose: a document is the only consumer
 of this change, and a rule nothing reads back is a rule that gets edited away.
 The strings checked are the ones the sibling cards share, so a section that
 drifts from them is caught here rather than in six apps at once.
+
+The server half — the `built_at` field on `GET /health`, who stamps it, and
+what a rollback does to it — lives in `standards/architecture.md`, not in the
+design standard: `design.md` reaches only the frontend and verifier agents,
+and the field is built by engineer and devops agents and judged by the critic,
+who carry the architecture standard instead (DRE-11220 review). The design
+section keeps the display half and points at the field.
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD = ROOT / "standards" / "design.md"
+ARCHITECTURE = ROOT / "standards" / "architecture.md"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import assemble_context  # noqa: E402
+
+ARCH_HEADING = "## The release time on `/health` (DRE-11220)"
+ARCH_BEFORE = "## Settled stack decisions"
+
+# The roles that build the field (engineer, frontend, devops) or judge a pull
+# request that builds it (critic): each must be handed the file that holds it.
+FIELD_ROLES = ("engineer", "frontend", "devops", "critic")
+# The roles that build or check the block on screen.
+BLOCK_ROLES = ("frontend", "verifier")
 
 HEADING = "## The account block"
 BEFORE = "## The quality bar (every brand inherits these)"
@@ -48,18 +69,22 @@ def _loose(needle: str) -> re.Pattern:
     return re.compile(r"\s+".join(re.escape(w) for w in needle.split()), re.I)
 
 
-def _headings() -> list[str]:
-    return [line for line in _read(STANDARD).splitlines() if line.startswith("## ")]
+def _headings(path: Path = STANDARD) -> list[str]:
+    return [line for line in _read(path).splitlines() if line.startswith("## ")]
 
 
-def _section() -> str:
+def _section(path: Path = STANDARD, heading: str = HEADING) -> str:
     """The section, heading to the next `## `."""
-    body = _read(STANDARD)
-    at = body.find(HEADING + "\n")
-    assert at >= 0, f"standards/design.md carries no {HEADING!r} heading"
+    body = _read(path)
+    at = body.find(heading + "\n")
+    assert at >= 0, f"{path.relative_to(ROOT)} carries no {heading!r} heading"
     rest = body[at:]
     end = re.compile(r"^## ", re.M).search(rest, 1)
     return rest[: end.start()] if end else rest
+
+
+def _field_section() -> str:
+    return _section(ARCHITECTURE, ARCH_HEADING)
 
 
 def _list_item(lead: str) -> str:
@@ -117,6 +142,11 @@ def test_version_line_and_release_time_strings():
     assert "`v{version} (build {build})`" in section
     assert "`v83 (build 6ba22d6b)`" in section
     assert _loose("reads `v{version}` alone").search(section)
+    # Both halves of the version line are sourced, so six apps give one answer.
+    assert _loose(
+        "`{version}` is the release and `{build}` the short commit the app "
+        "already serves on `GET /health`"
+    ).search(section)
     assert "`Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`" in section
     assert "`Released Dec 16, 2026, 11:35 AM PT`" in section
     assert _loose("in the viewer's own time zone").search(section)
@@ -131,20 +161,66 @@ def test_release_time_shows_on_hover_or_focus_and_as_a_row_on_touch():
     assert _loose("keyboard focus can reach the version line").search(section)
     assert "`(hover: none)`" in section
     assert _loose("a row of its own under the version line").search(section)
-    assert _loose("always shown").search(section)
+    assert _loose(
+        "a row of its own under the version line instead, always shown"
+    ).search(section)
 
 
 def test_the_word_is_released():
     assert _loose('The word is "Released" in every app').search(_section())
 
 
-def test_the_field_is_built_at_on_health():
+def test_the_block_reads_the_release_time_from_built_at_on_health():
     section = _section()
+    assert _loose(
+        "The release time is read from `built_at` on the app's `GET /health`"
+    ).search(section)
+    # The field's contract is pointed at, not restated.
+    assert _loose("its contract is the architecture standard's").search(section)
+    assert "architecture.md" in section
+
+
+def test_the_field_contract_lives_once_in_the_architecture_standard():
+    section = _field_section()
     assert "`built_at`" in section
     assert "`GET /health`" in section
     assert _loose("ISO 8601 time with its offset").search(section)
     assert '`"built_at": "2026-12-16T19:35:12Z"`' in section
     assert _loose("never at request time").search(section)
+    # And it is not restated in the design standard, so it cannot drift.
+    design = _section()
+    for phrase in (
+        "ISO 8601 time with its offset",
+        "there is no exception to the rule",
+        "as a setting on the running service",
+        "the rollback step clears",
+    ):
+        assert not _loose(phrase).search(design), (
+            f"design.md restates the field contract ({phrase!r}); it lives in "
+            "architecture.md alone"
+        )
+
+
+def test_field_section_sits_directly_after_the_settled_stack():
+    headings = _headings(ARCHITECTURE)
+    assert headings.count(ARCH_HEADING) == 1
+    at = headings.index(ARCH_HEADING)
+    assert headings[at - 1] == ARCH_BEFORE
+
+
+def test_every_role_that_builds_or_judges_the_field_is_handed_it():
+    """A rule that reaches nobody still goes green on a content test; this
+    reads the routing, so it fails the day a role stops carrying the file."""
+    for role in FIELD_ROLES:
+        assert "architecture.md" in assemble_context.standards_for(role), (
+            f"{role} builds or judges built_at but is not handed "
+            "architecture.md, where its contract lives"
+        )
+    for role in BLOCK_ROLES:
+        assert "design.md" in assemble_context.standards_for(role), (
+            f"{role} builds or checks the account block but is not handed "
+            "design.md"
+        )
 
 
 def test_missing_built_at_means_no_time_held_by_a_test():
@@ -157,8 +233,14 @@ def test_missing_built_at_means_no_time_held_by_a_test():
     assert _loose("Each app holds this with a test").search(section)
 
 
+def test_a_server_without_the_time_omits_the_field():
+    section = _field_section()
+    assert _loose("omits the field").search(section)
+    assert _loose("never a request-time or made-up value").search(section)
+
+
 def test_build_and_release_apart_names_two_cases_and_no_exception():
-    section = _section()
+    section = _field_section()
     assert _loose("when the build and the release are apart").search(section)
     assert _loose("as a setting on the running service, not when the image was built").search(
         section
@@ -169,9 +251,28 @@ def test_build_and_release_apart_names_two_cases_and_no_exception():
     assert _loose("there is no exception to the rule").search(section)
 
 
-def test_a_rollback_that_cuts_no_release_clears_the_time():
-    section = _section()
-    assert _loose("A rollback that cuts no release clears the time").search(section)
+def test_a_rollback_that_restores_its_own_built_at_keeps_that_time():
+    section = _field_section()
+    assert _loose(
+        "Where a rollback restores a release that carries its own `built_at`"
+    ).search(section)
+    assert _loose("a per-release image").search(section)
+    assert _loose("a revision whose `BUILT_AT` setting is restored with it").search(
+        section
+    )
+    assert _loose("that earlier release's time stands").search(section)
+
+
+def test_a_rollback_that_leaves_the_newer_time_behind_is_cleared_by_the_rollback_step():
+    section = _field_section()
+    assert _loose(
+        "Where a rollback replaces the running release without cutting a new "
+        "one and without restoring that release's own setting"
+    ).search(section)
+    # The actor is named, as it is for every other stamp.
+    assert _loose("the rollback step clears `BUILT_AT` on the running service").search(
+        section
+    )
     assert _loose("never left at the newer release's time").search(section)
     assert _loose("The version shows with no time until the next release").search(section)
 
@@ -182,6 +283,16 @@ def test_never_a_dead_control_and_extras_kept():
     assert _loose("never a button that does nothing").search(section)
     assert _loose("branch pill").search(section)
     assert _loose("as long as the six pieces read as above").search(section)
+
+
+def test_avatar_initials_are_derived_one_way():
+    section = _section()
+    assert _loose(
+        "the first letter of the first word and the first letter of the last "
+        "word of the person's full name, uppercased"
+    ).search(section)
+    assert _loose("the first letter alone when the name is one word").search(section)
+    assert _loose("a person glyph when the app knows no name").search(section)
 
 
 def test_list_names_every_app_with_how_it_gets_the_block():
@@ -209,6 +320,8 @@ def test_list_says_what_drydock_and_vericorr_wait_on():
 def test_no_person_is_named_and_the_example_uses_a_placeholder():
     """This repository is public: an example person is a placeholder."""
     section = _section()
-    assert "`Alex`" in section and "`AM`" in section
+    assert "`AM` for `Alex Morgan`" in section
+    # One name known gives one letter; no name known gives the glyph.
+    assert _loose("`A` when only `Alex` is known").search(section)
     # The CEO is named in the request this section came from; never here.
     assert not re.search(r"\bSid\b", section)
