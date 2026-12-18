@@ -277,6 +277,13 @@ gating_check_runs = merge_gate.gating_check_runs
 TRAIN_WORKFLOW = ".github/workflows/release-train.yml"
 IGNORED_WORKFLOWS = merge_gate.DEFAULT_REVIEW_WORKFLOWS + (TRAIN_WORKFLOW,)
 
+#: The most workflow runs `fetch_checks` reads one by one for a SHA
+#: (DRE-11486): a check run whose suite no run in the commit's listing
+#: carries is tied to the run its `details_url` names, and a run the listing
+#: left out costs one `gh api` read. Past this many the rest stay counted —
+#: fail closed, as an unattributed check run always has.
+DIRECT_RUN_READ_LIMIT = 25
+
 #: How many candidates a walk READS, newest first, before the surface is
 #: too far behind to walk (DRE-3266). It caps commits evaluated, not the
 #: distance to the tag: a surface ninety commits behind whose head's parent
@@ -1035,23 +1042,112 @@ def _gh_lines(path: str, jq: str, what: str, sha: str) -> list:
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
+def _unrecorded_suites(check_runs, workflow_runs) -> dict:
+    """`{suite id: run id}` for each check suite no run in the record
+    carries, whose check runs all name one and the same run in their
+    `details_url` (DRE-11486). A suite with a check run that names no run,
+    or whose check runs name more than one, is left out: it stays counted.
+    A check run with no suite id is never here either."""
+    recorded = {r.get("check_suite_id") for r in workflow_runs
+                if r.get("check_suite_id") is not None}
+    named: dict = {}
+    for run in check_runs:
+        suite = (run.get("check_suite") or {}).get("id")
+        if suite is None or suite in recorded:
+            continue
+        m = merge_gate._RUN_URL_RE.search(run.get("details_url") or "")
+        named.setdefault(suite, set()).add(m.group(1) if m else None)
+    return {suite: next(iter(ids)) for suite, ids in named.items()
+            if len(ids) == 1 and None not in ids}
+
+
+def run_ids_to_read(check_runs, workflow_runs,
+                    limit: int = DIRECT_RUN_READ_LIMIT) -> list:
+    """The run ids `fetch_checks` reads directly (DRE-11486, case a — the
+    listing left the run out): those named by unrecorded suites only, not
+    already in the record, distinct, in the order first met, at most
+    `limit`."""
+    listed = {str(r.get("id")) for r in workflow_runs}
+    wanted: list = []
+    for run_id in _unrecorded_suites(check_runs, workflow_runs).values():
+        if run_id not in listed and run_id not in wanted:
+            wanted.append(run_id)
+    return wanted[:limit]
+
+
+def attributed_record(check_runs, workflow_runs, read_runs) -> list:
+    """The workflow-runs record with one entry added per unrecorded suite
+    whose owning run is known (DRE-11486): a copy of that run — its own
+    `path` and `event` — whose `check_suite_id` is the CHECK RUN's suite id,
+    so the classifier finds it by suite as it does every other run.
+
+    The owner is the run the suite's check runs name in their `details_url`,
+    looked up in the record (case b — listed under another suite id, which a
+    run read back would report again, so adding it by its own id would
+    match nothing) and then among `read_runs` (case a — left out of the
+    listing). A suite whose owner is in neither adds nothing and stays
+    counted. The record passed in is never edited."""
+    record = list(workflow_runs)
+    known = list(workflow_runs) + list(read_runs)
+    for suite, run_id in _unrecorded_suites(check_runs, workflow_runs).items():
+        owner = next((r for r in known if str(r.get("id")) == run_id), None)
+        if owner is not None:
+            record.append({**owner, "check_suite_id": suite})
+    return record
+
+
+def _gh_run(repo: str, run_id: str, sha: str):
+    """One workflow run read directly, or None. Never raises: a read that
+    fails, an answer that does not parse, or a run that is not on `sha`
+    leaves its check runs counted, exactly as before DRE-11486."""
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq",
+             "{id, name, path, event, status, conclusion, check_suite_id, head_sha}"],
+            capture_output=True, text=True,
+        )
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        run = json.loads(out.stdout)
+    except ValueError:
+        return None
+    if (not isinstance(run, dict) or str(run.get("id")) != str(run_id)
+            or not sha or not str(run.get("head_sha") or "").startswith(sha)):
+        return None
+    return run
+
+
 def fetch_checks(repo: str, sha: str) -> Checks:
     """Green-at-SHA from GitHub, read ONCE: the check runs on the SHA and the
     workflow-runs record that ties each check suite to the workflow file and
     event that produced it — the two payloads the merge gate reads, in the
     same shapes. There is no loop and no wait; a pending answer is a pending
-    answer."""
+    answer.
+
+    A check run whose suite no listed run carries is tied to the run its
+    `details_url` names before the classifier reads the record (DRE-11486:
+    two jobs of a scheduled Reconcile run held Portico's portals release
+    4h 37m on 2026-12-18). That run is found in the listing, else read
+    directly — at most `DIRECT_RUN_READ_LIMIT` reads per SHA. When every
+    suite is listed, nothing more is read: still two `gh api` reads."""
     # per_page=100 on both: the default page of check runs is 30, and main's
     # head carries ~150, so the one logical read is two pages, not five.
     check_runs = _gh_lines(
         f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
-        ".check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}",
+        ".check_runs[] | {name, status, conclusion, details_url, check_suite: {id: .check_suite.id}}",
         "the checks", sha)
     workflow_runs = _gh_lines(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
         ".workflow_runs[] | {id, name, path, event, status, conclusion, check_suite_id}",
         "the workflow runs", sha)
-    return read_checks(check_runs, workflow_runs)
+    read_runs = [run for run in (_gh_run(repo, run_id, sha) for run_id
+                                 in run_ids_to_read(check_runs, workflow_runs))
+                 if run is not None]
+    return read_checks(check_runs,
+                       attributed_record(check_runs, workflow_runs, read_runs))
 
 
 # ---------------------------------------------------------------------------
@@ -3370,6 +3466,28 @@ def render_markdown() -> str:
         "default branch's head without being about it, and are ignored by "
         "that origin — never by name. Every no-op and refusal line names what "
         "was read and what was ignored, by producing workflow file."
+    )
+    w("")
+    w(
+        "**DRE-11486.** GitHub's `actions/runs?head_sha=` listing does not "
+        "always tie a check run to its run: it can leave a new run out, or "
+        "list it under a `check_suite_id` its check runs do not carry. On "
+        "2026-12-18 two jobs of a scheduled Reconcile run, `call / arm` and "
+        "`call / sweep`, were counted that way and held Portico's portals "
+        "release for 4h 37m. So before the classifier reads the record, "
+        "`fetch_checks` ties each check run whose suite no listed run carries "
+        "to the run its `details_url` names: the listed run with that id, "
+        "else one direct read of `actions/runs/<id>`, at most "
+        f"{DIRECT_RUN_READ_LIMIT} per SHA (`DIRECT_RUN_READ_LIMIT`). It adds "
+        "a copy of that run to the record under the check run's own suite "
+        "id, keeping the run's `path` and `event`, and the classifier decides "
+        "as it does for every other run. A check run with no suite, a "
+        "`details_url` that names no run, a suite whose check runs name more "
+        "than one run, a direct read that fails, a run read back that is not "
+        "on the commit, and a read past the limit all stay counted, as "
+        "before. When every suite is listed, nothing more is read. The "
+        "infrastructure deploy's green-at-SHA gate calls the same "
+        "`fetch_checks`, so it gets the same answer."
     )
     w("")
     w("## A no-op that names a minute re-arms itself")
