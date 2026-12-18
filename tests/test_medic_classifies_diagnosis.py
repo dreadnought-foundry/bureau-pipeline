@@ -138,8 +138,10 @@ class TheVerdictStepTest(unittest.TestCase):
         self.assertEqual("${{ steps.claude.outcome }}", self.env["AGENT_OUTCOME"])
 
     def test_it_carries_the_tokens_its_two_lookups_need(self):
-        # The bot's: no medic stub grants GITHUB_TOKEN `pull-requests` read (DRE-8004).
-        self.assertEqual("${{ steps.app.outputs.token }}", self.env["GH_TOKEN"])
+        # No medic stub grants GITHUB_TOKEN `pull-requests` read (DRE-8004), and
+        # the step only reads GitHub, so it reads on the read pool's login
+        # (DRE-11450).
+        self.assertEqual("${{ steps.reader.outputs.token }}", self.env["GH_TOKEN"])
         self.assertEqual("${{ github.repository }}", self.env["REPO"])
         self.assertEqual("${{ secrets.LINEAR_API_KEY }}", self.env["LINEAR_API_KEY"])
 
@@ -281,6 +283,7 @@ def _run_verdict(*, verdict="bad-code", report="The tests fail on the branch.",
         "github.event.workflow_run.event": "workflow_dispatch",
         "github.token": "test-token",
         "steps.app.outputs.token": "test-bot-token",
+        "steps.reader.outputs.token": "test-reader-token",
         "github.repository": "dreadnought-foundry/atlas",
         "secrets.LINEAR_API_KEY": "test-linear-key",
     }

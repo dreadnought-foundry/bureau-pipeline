@@ -24,19 +24,19 @@ WHAT THIS SUITE PINS.
     nothing else is — a last resort, never an exclusion that fails a run.
   * The `dispatch-pool:` log line says `(read pool, slot 1 held back)` on that
     path, and the `reason=` output stays the same space-free rule vocabulary
-    seven workflows append to `$GITHUB_OUTPUT`.
+    every consumer appends to `$GITHUB_OUTPUT`.
   * Without the flag every rule is exactly today's.
   * `_probe_real` samples each candidate `BUREAU_POOL_PROBE_SAMPLES` times
     (default `PROBE_SAMPLES` = 2): any refused sample marks the slot refused,
     otherwise the SMALLEST `x-ratelimit-remaining` is the reading.
-  * The flag is set on the three selector sites whose token only ever reads,
+  * The flag is set on the five selector sites whose token only ever reads,
     and on Verify's separate read pick. The check that it is nowhere else
     reads EVERY pick in every consumer, whatever its id, against a named map,
     and a pick that also feeds a write-capable mint fails this suite if it
     carries the flag — DISCOVERED from the workflows, whatever anybody
     remembers about it.
 
-THE SEVEN READER-MINT SITES, in or out:
+THE NINE READER-MINT SITES, in or out:
 
   | workflow             | flag | why                                          |
   | -------------------- | ---- | -------------------------------------------- |
@@ -57,8 +57,14 @@ THE SEVEN READER-MINT SITES, in or out:
   |                      |      | `reader` alone (DRE-9545)                     |
   | red-main-repair.yml  | no   | no separate reading step — the pick IS the    |
   |                      |      | repair worker's token                         |
+  | medic.yml            | yes  | the pick feeds `reader` only, for the three   |
+  |                      |      | pull-request readers (DRE-11450); every write |
+  |                      |      | and the diagnosis agent stay on github.token  |
+  | linear-sync.yml      | yes  | the pick feeds `reader` only, the conflict    |
+  |                      |      | sweep's GH_READ_TOKEN (DRE-11450); its        |
+  |                      |      | comments stay on GH_TOKEN, the worker         |
 
-(`agent-task.yml` is the eighth consumer and the original worker mint; it is
+(`agent-task.yml` is the tenth consumer and the original worker mint; it is
 covered here only by the "nothing else carries the flag" direction.)
 """
 
@@ -98,10 +104,13 @@ CONSUMERS = (
     "agent-fix.yml",
     "plan.yml",
     "harness.yml",
+    "medic.yml",
+    "linear-sync.yml",
 )
 
-#: The three whose `Select dispatch-pool app` pick is used for reads alone.
-READ_ONLY_SITES = ("harness.yml", "qa-review.yml", "reconcile.yml")
+#: The five whose `Select dispatch-pool app` pick is used for reads alone.
+READ_ONLY_SITES = ("harness.yml", "qa-review.yml", "reconcile.yml", "medic.yml",
+                   "linear-sync.yml")
 
 MINT = "actions/create-github-app-token"
 
@@ -307,7 +316,7 @@ class LogLineSaysTheSlotWasHeldBackTest(unittest.TestCase):
         self.assertIn("slot2=4,997", line)
         self.assertRegex(line, r"→ selected slot [234] \(spread\) ")
 
-    def test_the_output_lines_keep_the_space_free_shape_seven_workflows_append(self):
+    def test_the_output_lines_keep_the_space_free_shape_every_consumer_appends(self):
         result = run_cli(pool_env(
             BUREAU_POOL_KEY="harness:35664409350-1",
             BUREAU_POOL_READ_ONLY="1",
@@ -479,7 +488,7 @@ class ProbeSamplesTwiceTest(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# AC 4 — the flag is on the three read-only sites and nowhere else              #
+# AC 4 — the flag is on the five read-only sites and nowhere else               #
 # --------------------------------------------------------------------------- #
 
 def load(name: str) -> dict:
@@ -537,9 +546,9 @@ def write_capable_mints(name: str) -> dict[str, str]:
     return {i: n for i, n in pool_fed_mints(name).items() if i not in READ_MINT_IDS}
 
 
-class TheSevenSitesTest(unittest.TestCase):
+class TheNineSitesTest(unittest.TestCase):
 
-    def test_exactly_the_three_read_only_sites_carry_the_flag(self):
+    def test_exactly_the_five_read_only_sites_carry_the_flag(self):
         for name in CONSUMERS:
             with self.subTest(workflow=name):
                 self.assertEqual(
@@ -599,7 +608,8 @@ class TheSevenSitesTest(unittest.TestCase):
 
     def test_each_flagged_site_feeds_a_read_mint_and_only_a_read_mint(self):
         expected = {"harness.yml": ["reader"], "qa-review.yml": ["reader"],
-                    "reconcile.yml": ["reader", "sibling_reader"]}
+                    "reconcile.yml": ["reader", "sibling_reader"],
+                    "medic.yml": ["reader"], "linear-sync.yml": ["reader"]}
         self.assertEqual(sorted(expected), sorted(READ_ONLY_SITES))
         for name in READ_ONLY_SITES:
             with self.subTest(workflow=name):
