@@ -1229,11 +1229,15 @@ def gh_api_write_flags(run: str) -> list[str]:
     Read as the shell reads it, not line by line: continuation lines are
     joined (`gh api … \\` with `-X POST` on the next line is ONE invocation),
     quoting is honoured, and an invocation ends at the shell's own `|`, `;`,
-    `&` or `)`, so a flag of a later command is not charged to it. A script
-    the tokenizer cannot read is a finding, never a pass."""
+    `&`, `)` or an unescaped newline, so a flag of a later command is not
+    charged to it. A script the tokenizer cannot read is a finding, never a
+    pass."""
     import shlex
-    lexer = shlex.shlex(re.sub(r"\\\n", " ", run or ""), posix=True,
-                        punctuation_chars=True)
+    # Genuine continuations are folded first, so every newline left is a
+    # command boundary: it becomes a `;` of its own line (on its own line, so
+    # a `#` comment, which ends at the newline, cannot swallow it).
+    folded = re.sub(r"\\\n", " ", run or "").replace("\n", "\n;\n")
+    lexer = shlex.shlex(folded, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
@@ -1378,7 +1382,11 @@ class PoolNeverReachesAWriteOrTheDiagnosisAgentTest(unittest.TestCase):
         for run in ('gh api "repos/$REPO/pulls/$PR" --jq .head.sha\n',
                     'gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \\\n'
                     '  --jq \'.check_runs[] | .name\' 2>/dev/null || true\n',
-                    'X=$(gh api repos/$REPO/compare/a...b --jq .status) && echo "-f"\n'):
+                    'X=$(gh api repos/$REPO/compare/a...b --jq .status) && echo "-f"\n',
+                    # A later command's flag, on its own line, is not this
+                    # invocation's (DRE-11450 review).
+                    'gh api "repos/$REPO/pulls/1" --jq .head.sha\ngh pr comment 1 -F body.txt\n',
+                    'gh api "repos/$REPO/pulls/1" --jq .head.sha  # read\ncat -f x\n'):
             with self.subTest(run=run):
                 self.assertEqual(gh_api_write_flags(run), [])
 
