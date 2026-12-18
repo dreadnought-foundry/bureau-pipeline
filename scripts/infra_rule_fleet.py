@@ -93,10 +93,14 @@ Nightly Watch leg red.
 Onboarding retires a project by a pull request that drops its slug from
 `config/repo-map.json` (agent-bureau's `50_retire_route`). Its entry here
 would then fail `data_problems` and turn that pull request red, so the same
-pull request runs `prune`: it takes out every `not_yet` entry whose slug the
-map no longer holds, rewrites the file in its own shape only when one went,
-and prints one line per slug it removed, or that it removed none. Every other
-entry, and `_readme`, is kept byte for byte.
+pull request is to run `prune`: it takes out every `not_yet` entry whose slug
+the map no longer holds, rewrites the file in its own shape only when one
+went, and prints one line per slug it removed, or that it removed none. Every
+other entry, and `_readme`, is kept byte for byte.
+
+`50_retire_route` does not run it yet: agent-bureau's DRE-11362 adds that
+call, and it can land only after this command is on main. Until then,
+whoever retires a project runs `prune` on the retirement's pull request.
 
     python3 scripts/infra_rule_fleet.py prune [--map <file>] [--data <file>]
 """
@@ -217,7 +221,11 @@ def pruned_line(slug: str) -> str:
 
 def prune(doc: dict, repo_map: dict) -> dict:
     """The data with every `not_yet` entry whose slug the map no longer holds
-    taken out — a copy; every other key and entry is kept, in order."""
+    taken out — a copy; every other key and entry is kept, in order.
+
+    ValueError when `doc` is not an object with a `not_yet` object."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("not_yet"), dict):
+        raise ValueError("the data is not an object with a `not_yet` object")
     out = dict(doc)
     out["not_yet"] = {slug: reason for slug, reason in doc["not_yet"].items()
                       if slug in repo_map}
