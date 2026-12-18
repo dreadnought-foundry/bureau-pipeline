@@ -1,0 +1,300 @@
+"""A pre-launch project builds one pull request per batch (DRE-10830, epic DRE-10828).
+
+The CEO, 2026-12-14, under `group-prs`: "I don't think we need to be as
+granular as one code, one card = one PR. Definitely not in the pre-launch
+phase." He then agreed to "group and freeze". This card writes both rules into
+the standards once, and reaches the roles that plan, build and review by
+putting them where those roles already read:
+
+- `standards/card-quality.md` carries the one full statement of the rule.
+  The planner and the three build roles read it.
+- `standards/engineering.md` carries the short form, the definition of a
+  first-version flow and the fix agent's rule. The critic and the fix agent
+  read that standard and not card-quality.md (`assemble_context.ROLE_STANDARDS`).
+- The three build briefs carry a section right after their hand-back rule,
+  because that rule's words describe a batch exactly.
+- The critic brief carries the verdict's two finding headings, which
+  `scripts/review_follow_up.py` (DRE-10842) reads.
+
+Every assertion reads the shipped text, so a section removed or a contract
+sentence reworded goes red here, and not in a sibling card's reader.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CARD_QUALITY = ROOT / "standards" / "card-quality.md"
+ENGINEERING = ROOT / "standards" / "engineering.md"
+BRIEFS = ROOT / "briefs"
+SCRIPT = ROOT / "scripts" / "assemble_context.py"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import planning_classify  # noqa: E402
+
+CQ_HEADING = "## A pre-launch project builds in batches (DRE-10828)"
+CQ_AFTER = "## Body"
+CQ_BEFORE = "## When a card is too big for one run"
+
+ENG_HEADING = "## A pre-launch project: one pull request per batch (DRE-10828)"
+ENG_AFTER = "## Build discipline"
+
+BRIEF_HEADING = "### A pre-launch batch is one card, not an epic you found (DRE-10828)"
+HAND_BACK = "### The hand-back rule — you opened a one-off and found an epic"
+RECORD = "### Record that you acted, machine-readably"
+BUILD_BRIEFS = ("engineer.md", "devops.md", "frontend.md")
+
+CRITIC_HEADING = "## A pre-launch pull request (DRE-10828)"
+
+NEEDED = "### Needed for the first version"
+POLISH = "### Polish"
+
+# The contract sentences, word for word.
+SIZE_SENTENCE = (
+    "The size limit binds only a batch: a card holding one ruling and no "
+    "Batch closes: line is built and reviewed as it is today, whatever its size."
+)
+INTAKE_SENTENCE = "Absorb only cards still in Intake."
+REPO_SENTENCE = "Absorb only a card that carries the batch card's repo: label."
+FLOW_SENTENCE = (
+    "A first-version flow is what the cards filed for the project's first "
+    "version ask for, read from their acceptance criteria."
+)
+FIX_SENTENCE = (
+    "A fix run on a prelaunch pull request builds only the findings under "
+    "### Needed for the first version."
+)
+CRITERION_SENTENCE = (
+    "An acceptance criterion of the branch's card, or of a card the Batch "
+    "closes: line names, that the pull request does not meet always goes under "
+    "### Needed for the first version."
+)
+APPROVE_SENTENCE = (
+    "In a prelaunch repo an APPROVE whose findings sit under ### Polish still "
+    "carries the ## For the fixing agent section, with ### Polish under it."
+)
+
+# What `planning_classify` reads from card-quality.md on main before this card.
+# The new section sits between `## Body` and the too-big section, so a heading
+# that matched `_TOO_BIG_HEADING` or `_SEAM_HEADING` would silently replace
+# these with nothing.
+SIZE_TELLS = {
+    1: "Contracts between the pieces.",
+    2: "Two languages or two tiers.",
+    3: "A criterion counting something never enumerated.",
+    4: "An unbounded quantifier",
+    5: "Specific is not small.",
+    6: "Cut on FILE FOOTPRINT, not only on concern.",
+}
+SEAM_TELLS = {
+    1: "A clean-days or clean-releases criterion.",
+    2: "An operator card in the middle of the chain.",
+    3: 'A second surface or repo that joins "after the first is proven".',
+    4: "More than about eight build cards under one parent.",
+}
+
+
+def _words(text: str) -> str:
+    """Whitespace collapsed, so a sentence wrapped across lines still reads
+    word for word."""
+    return re.sub(r"\s+", " ", text)
+
+
+def _flat(text: str) -> str:
+    """Whitespace collapsed and inline markdown dropped, for names and phrases
+    that may be set in code or bold."""
+    return _words(text.replace("`", "").replace("**", ""))
+
+
+def _lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _index(lines: list[str], heading: str) -> int:
+    for i, line in enumerate(lines):
+        if line.rstrip() == heading or line.startswith(heading + " "):
+            return i
+    raise AssertionError(f"no heading {heading!r}")
+
+
+def _section(path: Path, heading: str) -> str:
+    """From `heading` to the next heading of the same or a higher level."""
+    lines = _lines(path)
+    start = _index(lines, heading)
+    level = len(heading) - len(heading.lstrip("#"))
+    stop = re.compile(r"^#{1,%d} " % level)
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if stop.match(lines[j]):
+            end = j
+            break
+    return "\n".join(lines[start:end])
+
+
+def _next_heading(path: Path, heading: str) -> str:
+    lines = _lines(path)
+    start = _index(lines, heading)
+    level = len(heading) - len(heading.lstrip("#"))
+    stop = re.compile(r"^#{1,%d} " % level)
+    for line in lines[start + 1:]:
+        if stop.match(line):
+            return line
+    raise AssertionError(f"nothing follows {heading!r}")
+
+
+def _assemble(role: str) -> str:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "assemble", role, "--root", str(ROOT)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Who reads the rule
+# ---------------------------------------------------------------------------
+
+class TestEveryRoleReadsTheRule:
+    def test_every_planning_building_and_reviewing_role_reads_both_sections(self):
+        for role in ("planner", "engineer", "devops", "frontend", "critic", "fix"):
+            text = _assemble(role)
+            assert ENG_HEADING in text, f"{role} does not read {ENG_HEADING!r}"
+            if role in ("planner", "engineer", "devops", "frontend"):
+                assert CQ_HEADING in text, f"{role} does not read {CQ_HEADING!r}"
+
+    def test_fix_prints_its_sentence(self):
+        assert FIX_SENTENCE in _words(_assemble("fix"))
+
+    def test_critic_and_fix_print_the_first_version_flow(self):
+        for role in ("critic", "fix"):
+            assert FLOW_SENTENCE in _words(_assemble(role)), role
+
+
+# ---------------------------------------------------------------------------
+# standards/card-quality.md
+# ---------------------------------------------------------------------------
+
+class TestCardQualitySection:
+    def test_sits_after_body_and_before_the_size_section(self):
+        lines = _lines(CARD_QUALITY)
+        body = _index(lines, CQ_AFTER)
+        here = _index(lines, CQ_HEADING)
+        size = _index(lines, CQ_BEFORE)
+        assert body < here < size
+        assert _next_heading(CARD_QUALITY, CQ_AFTER) == CQ_HEADING
+
+    def test_names_the_batch_and_its_parts(self):
+        section = _section(CARD_QUALITY, CQ_HEADING)
+        flat = _flat(section)
+        for name in (
+            "LARGE_FILES", "LARGE_LINES", "pr_size_strategy",
+            "Batch closes:", "scripts/batch_cards.py",
+            "scripts/review_follow_up.py", "scripts/polish_list.py",
+            "polish-list", "one pull request per lane per batch",
+            "repo:", "agent:", "standards/release-stage.md",
+        ):
+            assert name in flat, name
+
+    def test_carries_the_three_sentences_word_for_word(self):
+        words = _words(_section(CARD_QUALITY, CQ_HEADING))
+        for sentence in (INTAKE_SENTENCE, REPO_SENTENCE, SIZE_SENTENCE):
+            assert sentence in words, sentence
+
+    def test_says_a_partial_review_makes_two_batches(self):
+        flat = _flat(_section(CARD_QUALITY, CQ_HEADING))
+        assert re.search(r"\blarge\b", flat)
+        assert "two batches" in flat
+
+    def test_carries_no_subheading(self):
+        for line in _section(CARD_QUALITY, CQ_HEADING).splitlines():
+            assert not line.startswith("### "), (
+                f"the batch section opens a subheading, which batch_block() "
+                f"stops at: {line!r}"
+            )
+
+    def test_heading_does_not_read_as_a_size_or_seam_section(self):
+        assert "too big" not in CQ_HEADING.lower()
+        assert "observation-gated seam" not in CQ_HEADING.lower()
+        heading = next(
+            line for line in _lines(CARD_QUALITY) if line.startswith(CQ_HEADING))
+        assert not planning_classify._TOO_BIG_HEADING.match(heading)
+        assert not planning_classify._SEAM_HEADING.match(heading)
+
+    def test_classifier_tells_are_unchanged(self):
+        assert planning_classify.size_tells() == SIZE_TELLS
+        assert planning_classify.seam_tells() == SEAM_TELLS
+
+
+# ---------------------------------------------------------------------------
+# standards/engineering.md
+# ---------------------------------------------------------------------------
+
+class TestEngineeringSection:
+    def test_sits_right_after_build_discipline(self):
+        assert _next_heading(ENGINEERING, ENG_AFTER) == ENG_HEADING
+
+    def test_defines_the_flow_and_the_fix_rule(self):
+        words = _words(_section(ENGINEERING, ENG_HEADING))
+        assert FLOW_SENTENCE in words
+        assert FIX_SENTENCE in words
+
+    def test_names_both_headings_and_the_unclear_rule(self):
+        flat = _flat(_section(ENGINEERING, ENG_HEADING))
+        assert NEEDED in flat
+        assert POLISH in flat
+        assert "When it is unclear, it is needed." in flat
+        assert CQ_HEADING.lstrip("# ") in flat
+
+
+# ---------------------------------------------------------------------------
+# The three build briefs
+# ---------------------------------------------------------------------------
+
+class TestBuildBriefs:
+    def test_batch_section_sits_between_hand_back_and_record(self):
+        for name in BUILD_BRIEFS:
+            path = BRIEFS / name
+            lines = _lines(path)
+            assert _index(lines, HAND_BACK) < _index(lines, BRIEF_HEADING) < _index(lines, RECORD), name
+            assert _next_heading(path, HAND_BACK) == BRIEF_HEADING, name
+            assert _next_heading(path, BRIEF_HEADING) == RECORD, name
+
+    def test_batch_section_names_the_rule(self):
+        for name in BUILD_BRIEFS:
+            flat = _flat(_section(BRIEFS / name, BRIEF_HEADING))
+            for word in ("prelaunch", "Batch closes:", "one ruling",
+                         "batch_cards.py check --body-file",
+                         ".github/bureau/release.json"):
+                assert word in flat, f"{name}: {word}"
+            assert "never handed back for its size" in flat, name
+
+
+# ---------------------------------------------------------------------------
+# The critic brief
+# ---------------------------------------------------------------------------
+
+class TestCriticBrief:
+    def test_names_the_headings_and_the_line(self):
+        flat = _flat(_section(BRIEFS / "critic.md", CRITIC_HEADING))
+        for word in ("prelaunch", "Batch closes:", NEEDED, POLISH,
+                     "DRE-<n>:", "REQUEST_CHANGES"):
+            assert word in flat, word
+        assert re.search(
+            r"A verdict whose every finding sits under ### Polish is APPROVE", flat)
+
+    def test_carries_the_two_sentences_word_for_word(self):
+        words = _words(_section(BRIEFS / "critic.md", CRITIC_HEADING))
+        assert CRITERION_SENTENCE in words
+        assert APPROVE_SENTENCE in words
+
+    def test_no_line_of_the_section_opens_an_accidental_heading(self):
+        # The section quotes `## For the fixing agent` and `### Polish` in
+        # prose. Wrapped onto the start of a line, either would end it.
+        section = _section(BRIEFS / "critic.md", CRITIC_HEADING)
+        for line in section.splitlines()[1:]:
+            assert not line.startswith("#"), line
