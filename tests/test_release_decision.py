@@ -15,7 +15,7 @@ What this file pins:
      state that does not follow from the act or a description over the cap is
      refused with the problem NAMED;
   3. `hand_act` answers with the one command a person's hand clears the
-     decision with for the nine codes a hand clears, and `None` for every
+     decision with for the ten codes a hand clears, and `None` for every
      other — walked over all of `CODES`;
   4. `write` posts the deployment first and its status second with the exact
      bodies the contract names, and NEVER raises: a refused post is one
@@ -205,7 +205,10 @@ def test_a_surface_object_carries_its_rollback_into_the_hand_act():
         decision("script-failed"), repo="o/r", surface=surface, phase="release",
         sha="a" * 40, head="b" * 40, deployed="console/v41", now=NOW, env=ENV)
     assert made["surface"] == "console"
-    assert made["hand_act"] == "make rollback-console VERSION=<tag>"
+    assert made["hand_act"] == (
+        "if the release left console changed: make rollback-console "
+        "VERSION=<tag> — the surface script's last lines in this run's log "
+        "say what state it left")
 
 
 def test_a_record_with_no_run_in_the_environment_still_has_every_key():
@@ -299,7 +302,7 @@ def test_a_record_that_is_not_an_object_is_refused():
 #: nobody's hand clears a spacing hold or a commit that is still checking.
 BY_HAND = ("held", "auto-false", "walk-bound", "deferred",
            "script-failed", "no-tag", "tag-not-annotated", "tag-elsewhere",
-           "rollback-failed")
+           "rollback-failed", "repeat-failure")
 
 
 @pytest.mark.parametrize("code", release_decision.CODES)
@@ -325,16 +328,48 @@ def test_the_brake_names_the_repository_variable_and_the_organization():
     assert "--org dreadnought-foundry" in act
 
 
-@pytest.mark.parametrize("code", ("auto-false", "walk-bound"))
+@pytest.mark.parametrize("code", ("auto-false", "walk-bound",
+                                  "repeat-failure"))
 def test_a_skipped_or_unwalkable_surface_is_cleared_by_a_hand_dispatch(code):
     act = release_decision.hand_act(code, repo="o/r", surface="console",
                                     rollback="make rollback-console")
     assert act == "gh workflow run release-train.yml --repo o/r -f surface=console"
 
 
-@pytest.mark.parametrize("code", ("script-failed", "no-tag",
-                                  "tag-not-annotated", "tag-elsewhere"))
+def test_a_repeat_failure_is_re_armed_by_a_hand_dispatch_naming_the_surface():
+    """DRE-11343: the train stopped retrying; a run a person starts naming
+    the surface tries once."""
+    assert "repeat-failure" in release_decision.CODES
+    assert release_decision.hand_act(
+        "repeat-failure", repo="DeltaSolv/deltasolv", surface="app",
+        rollback="bash release.sh --surface app --rollback"
+    ) == "gh workflow run release-train.yml --repo DeltaSolv/deltasolv -f surface=app"
+    assert release_decision.hand_act(
+        "repeat-failure", repo="o/r", surface="console", rollback=None
+    ) == "gh workflow run release-train.yml --repo o/r -f surface=console"
+
+
+def test_a_failed_script_names_its_rollback_only_conditionally():
+    """DRE-11343: a script that exited non-zero may have left the surface
+    unchanged (CloudFormation already rolled back) or in a state the rollback
+    cannot run against — so the rollback is never stated as the fix."""
+    act = release_decision.hand_act(
+        "script-failed", repo="DeltaSolv/deltasolv", surface="app",
+        rollback="bash release.sh --surface app --rollback")
+    assert act == (
+        "if the release left app changed: bash release.sh --surface app "
+        "--rollback — the surface script's last lines in this run's log say "
+        "what state it left")
+    # A surface that declares no rollback has no command to name.
+    assert release_decision.hand_act(
+        "script-failed", repo="o/r", surface="console", rollback=None) is None
+
+
+@pytest.mark.parametrize("code", ("no-tag", "tag-not-annotated",
+                                  "tag-elsewhere"))
 def test_the_failure_codes_hand_back_the_surfaces_declared_rollback(code):
+    """In each of these the script exited 0, so the surface did change and
+    the rollback is the right act."""
     assert release_decision.hand_act(
         code, repo="o/r", surface="console",
         rollback="make rollback-console VERSION=<tag>"

@@ -2236,10 +2236,20 @@ def run_surface(surface, *, repo_root, sha, before=None, env=None,
             out(f"{TAG}: [{surface.name}] {line}")
 
     if done.returncode != 0:
+        # The train knows the script failed and that no tag was cut — never
+        # what state it left (DRE-11343): CloudFormation may already have
+        # rolled the update back, or left a stack the rollback cannot run
+        # against. So the rollback is named only conditionally, never as the
+        # fix, and the script's own last lines are what say which it was.
+        rollback = (f"if the release left it changed, its rollback is "
+                    f"`{surface.rollback}`"
+                    if (surface.rollback or "").strip()
+                    else "the surface declares no rollback")
         return Decision(
             REFUSE, "script-failed",
             f"{surface.script} exited {done.returncode} — the surface is not "
-            f"released and the rollback is `{surface.rollback}`")
+            f"released and no tag was cut; {rollback} — the script's last "
+            f"lines above say what state it left")
 
     for line in (done.stdout or "").splitlines():
         if line.strip().startswith(DEFERRAL_PREFIX):
@@ -2278,9 +2288,145 @@ def run_surface(surface, *, repo_root, sha, before=None, env=None,
                     tag=after)
 
 
+# ---------------------------------------------------------------------------
+# The failure stop (DRE-11343)
+# ---------------------------------------------------------------------------
+
+#: The codes `run_surface` returns once the script has RUN and failed — the
+#: only refusals the failure stop counts. Every refusal that comes before any
+#: script runs (`ci-red`, `ci-absent`, `walk-bound`, `unreadable`) is skipped:
+#: every `refuse` is a `failure` status, so a count by state would let two red
+#: CI runs halt a product.
+FAILED_RELEASES = ("script-failed", "no-tag", "tag-not-annotated",
+                   "tag-elsewhere")
+#: The one code that counts as a successful release and clears the stop.
+SUCCESSFUL_RELEASE = "released"
+#: How many pages of decision records the stop reads, newest first, before it
+#: gives up: the plan records a no-op for every surface on almost every run,
+#: so the history is long. 3 pages of 100 is at most 300 records, 3 reads.
+FAILURE_STOP_PAGES = 3
+FAILURE_STOP_PER_PAGE = 100
+#: How many failed releases in a row stop a surface.
+FAILURE_STOP_AFTER = 2
+
+
+class FailureStop(NamedTuple):
+    """What the stop read: the counted records it found, newest first, as
+    `(run_id, code)`, and — when it has nothing to stand on — the one line
+    that says why the surface is tried as today."""
+
+    counted: tuple
+    note: str = ""
+
+    @property
+    def stopped(self) -> bool:
+        return (len(self.counted) >= FAILURE_STOP_AFTER
+                and all(code in FAILED_RELEASES
+                        for _, code in self.counted[:FAILURE_STOP_AFTER]))
+
+
+def _payload(deployment):
+    """A deployment's payload as a dict, or `None`. GitHub answers with the
+    object it was given, but a payload posted as a string comes back as one."""
+    if not isinstance(deployment, dict):
+        return None
+    payload = deployment.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return None
+    return payload if isinstance(payload, dict) else None
+
+
+def counted_release(deployment, surface_name: str):
+    """`(run_id, code)` when this decision record counts toward the stop —
+    a failed or a successful release of this surface, phase `release` —
+    and `None` for every other record, which neither counts nor resets."""
+    payload = _payload(deployment)
+    if payload is None:
+        return None
+    if payload.get("surface") != surface_name or payload.get("phase") != "release":
+        return None
+    code = payload.get("code")
+    if code not in FAILED_RELEASES and code != SUCCESSFUL_RELEASE:
+        return None
+    return (payload.get("run_id"), code)
+
+
+def read_failure_stop(surface_name: str, page, *,
+                      pages: int = FAILURE_STOP_PAGES) -> FailureStop:
+    """Read the stop from the train's own decision records: `page(n)` answers
+    page `n` of the decision deployments, newest first. The read ends at the
+    second counted record, at a page shorter than a full one (the end of the
+    history), or after `pages` pages, whichever comes first.
+
+    Never remembered and never fail-closed: whatever `page` raises is a stop
+    that stands on nothing, and the surface is tried as today.
+    """
+    counted: list = []
+    read = 0
+    try:
+        for n in range(1, pages + 1):
+            records = page(n)
+            if not isinstance(records, list):
+                raise RuntimeError(f"page {n} is not a list of deployments")
+            for deployment in records:
+                read += 1
+                found = counted_release(deployment, surface_name)
+                if found is None:
+                    continue
+                counted.append(found)
+                if len(counted) == FAILURE_STOP_AFTER:
+                    return FailureStop(tuple(counted))
+            if len(records) < FAILURE_STOP_PER_PAGE:
+                break
+    except Exception as error:  # noqa: BLE001 — a failed read stops nothing
+        return FailureStop(tuple(counted), (
+            f"the failure stop could not be read ({_why(error)}) — "
+            f"{surface_name} is tried as today"))
+    bound = (f", the bound of {pages} pages" if read >= pages * FAILURE_STOP_PER_PAGE
+             else "")
+    return FailureStop(tuple(counted), (
+        f"the failure stop read {read} decisions{bound} and found fewer than "
+        f"two releases of {surface_name} — {surface_name} is tried as today"))
+
+
+def failure_stop_decision(surface_name: str, stop: FailureStop, *,
+                          repo: str) -> Decision:
+    """The refusal a stopped surface gets: it names the two failed releases,
+    oldest first, and the hand dispatch that re-arms it."""
+    older, newer = stop.counted[1], stop.counted[0]
+    return Decision(
+        REFUSE, "repeat-failure",
+        f"{surface_name} stopped after two failed releases in a row — "
+        f"run {older[0]} ({older[1]}) and run {newer[0]} ({newer[1]}); a run "
+        f"started by hand naming this surface tries once: gh workflow run "
+        f"release-train.yml --repo {repo} -f surface={surface_name}")
+
+
+def fetch_decision_page(repo: str, page: int) -> list:
+    """Page `page` of the train's decision deployments, newest first — one
+    `gh api` read under the release job's own `GH_TOKEN`. A `RuntimeError`
+    on refusal, which the stop reports and steps past."""
+    path = (f"repos/{repo}/deployments?environment=release-train"
+            f"&task=release-train-decision&per_page={FAILURE_STOP_PER_PAGE}"
+            f"&page={page}")
+    out = subprocess.run(["gh", "api", path], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"gh could not read the decision deployments: "
+                           f"{(out.stderr or '').strip() or out.returncode}")
+    text = (out.stdout or "").strip()
+    try:
+        return json.loads(text) if text else []
+    except ValueError as error:
+        raise RuntimeError(f"the decision deployments are not JSON: {error}")
+
+
 def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
             dispatched=False, env=None, out=print, on_released=None,
-            on_decided=None, re_arm=None) -> Decision:
+            on_decided=None, re_arm=None, decisions=None) -> Decision:
     """Decide about ONE surface with the real checks, then act — and print the
     one receipt line either way.
 
@@ -2310,6 +2456,14 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
     rides after the decision's own sentence in what `on_decided` records and
     what the receipt prints, exactly as the plan shows a spacing re-arm; the
     decision this returns is the one made, its act and code unchanged.
+
+    `decisions(page)` is the failure stop's read (DRE-11343): page `page` of
+    the train's own decision deployments, newest first (`fetch_decision_page`
+    in the CLI). Asked only once the rules and green-at-SHA have said the
+    surface would release, and immediately before its script: when the
+    surface's two newest counted records are failed releases, it is refused
+    `repeat-failure` and the script is never called. A hand dispatch naming
+    the surface (`dispatched`) skips it and tries once. `None` reads nothing.
     """
     tag, tag_at = newest_tag(repo_root, surface.tag_series)
     lag = lag_state(repo_root, tag, sha, surface.paths, ignore=surface.ignore)
@@ -2322,6 +2476,12 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
         settled = checks() if callable(checks) else checks
         decision = decide(surface, now, tag_at, lag, settled, brake,
                           dispatched=dispatched)
+    if decision.releases and decisions is not None and not dispatched:
+        stop = read_failure_stop(surface.name, decisions)
+        if stop.stopped:
+            decision = failure_stop_decision(surface.name, stop, repo=repo)
+        elif stop.note:
+            out(f"{TAG}: [{surface.name}] {stop.note}")
     if decision.releases:
         decision = run_surface(surface, repo_root=repo_root, sha=sha,
                                before=tag, env=env, out=out, now=now)
@@ -3333,6 +3493,19 @@ _ORDER = (
      f"{WALK_BOUND} candidates read newest-first and none green, with more "
      "behind them — the surface is too far behind to walk; release it by "
      "hand, or raise the bound"),
+    ("repeat-failure", REFUSE,
+     "asked in the surface's own `Release <surface>` job, after the rules "
+     "above and green-at-SHA said it would release and before its script "
+     "runs (DRE-11343): the surface's two newest counted decision records "
+     "are both failed releases (`script-failed`, `no-tag`, "
+     "`tag-not-annotated`, `tag-elsewhere`), so the script is not called. "
+     "Only `released` and those four count, phase `release`; every other "
+     "record, this one included, is skipped. The line names the two failed "
+     "runs and the hand dispatch naming the surface that tries once — the "
+     "train's own wake-up, a `schedule` and a `workflow_run` all get the "
+     f"stop. The records are read newest first, at most {FAILURE_STOP_PAGES} "
+     f"pages of {FAILURE_STOP_PER_PAGE}; a read that fails or finds fewer "
+     "than two releases stops nothing and says so in one line"),
     ("deferred", NO_OP, "the script exited 0 printing `deferred: …` — the "
                         "deployment is owed to a person, and that is not a "
                         "failure; a line that ends `— re-arm in <N> minutes` "
@@ -3808,6 +3981,9 @@ def _cmd_release(args) -> int:
             entry, repo=args.repo, repo_root=args.repo_root, sha=args.sha,
             now=now, brake=brake(), dispatched=args.dispatched,
             checks=lambda: fetch_checks(args.repo, args.sha),
+            # The failure stop (DRE-11343) reads the train's own decision
+            # records under this step's GH_TOKEN; a failed read stops nothing.
+            decisions=lambda page: fetch_decision_page(args.repo, page),
             on_released=after_release,
             on_decided=decided_hook,
             # A deferral that names its minute re-arms the train from here

@@ -94,6 +94,8 @@ CODES = (
     "channel-current", "channel-advancing", "channel-blocked", "channel-unknown",
     "no-script", "auto-false", "current", "spacing", "window",
     "ci-pending", "ci-red", "ci-absent", "walk-bound",
+    # The failure stop (DRE-11343): two failed releases in a row.
+    "repeat-failure",
     "deferred", "release", "released",
     "script-failed", "no-tag", "tag-not-annotated", "tag-elsewhere",
     "unreadable",
@@ -191,6 +193,13 @@ _ROLLBACK_REFUSED = (
     "person's decision, which the train never makes), then run {rollback} "
     "from a terminal with it")
 _DISPATCH = "gh workflow run release-train.yml --repo {repo} -f surface={surface}"
+#: A surface script that exited non-zero (DRE-11343). Never the bare
+#: `_ROLLBACK`: the train knows the script failed, never what state it left —
+#: CloudFormation may already have rolled the update back, or left a stack the
+#: rollback cannot run against. The script's own last lines say which.
+_ROLLBACK_IF_CHANGED = (
+    "if the release left {surface} changed: {rollback} — the surface "
+    "script's last lines in this run's log say what state it left")
 _HAND_ACTS = {
     # The brake resolves against the CALLER repo and the organization, and
     # which one is set is invisible from here — so the one string names both
@@ -203,11 +212,15 @@ _HAND_ACTS = {
     "deferred": (f"{DEFERRAL_PREFIX} the line {{surface}}'s own script printed "
                  f"— this record's reason carries it verbatim, and it names "
                  f"the person the deployment is owed to"),
-    "script-failed": _ROLLBACK,
+    "script-failed": _ROLLBACK_IF_CHANGED,
+    # In these three the script exited 0, so the surface did change and the
+    # declared rollback is the right act.
     "no-tag": _ROLLBACK,
     "tag-not-annotated": _ROLLBACK,
     "tag-elsewhere": _ROLLBACK,
     "rollback-failed": _ROLLBACK_REFUSED,
+    # The stop clears on a run a person starts naming the surface (DRE-11343).
+    "repeat-failure": _DISPATCH,
 }
 
 
