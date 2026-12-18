@@ -73,6 +73,10 @@ MINT = "actions/create-github-app-token"
 MODEL = "anthropics/claude-code-action"
 POOL_SLOTS = [2, 3, 4]
 READER = "${{ steps.reader.outputs.token }}"
+#: A soft reader mint's readers take this `GH_TOKEN`: the read pool's token, or,
+#: when that mint failed (soft in medic's `diagnose`, DRE-11450 review), the worker's —
+#: exactly what those steps read on before this card.
+READER_OR_APP = "${{ steps.reader.outputs.token || steps.app.outputs.token }}"
 APP = "${{ steps.app.outputs.token }}"
 #: agent-fix's Report: the boot App again, minted fresh after the model step
 #: (DRE-4320), falling back to the boot token itself.
@@ -205,6 +209,12 @@ CONSUMERS = {
         # every step inherits job `env:`, the diagnosis agent's included
         # (DRE-11450, module doc).
         "gate": "step",
+        # The one SOFT reader mint (DRE-11450 review): `diagnose` diagnoses
+        # every other failed run and nothing re-runs a red medic, so a mint
+        # that fails leaves the readers on the worker's token
+        # (`|| steps.app.outputs.token`) — what they read on before — rather
+        # than losing the diagnosis. Every other consumer goes red at the mint.
+        "soft_reader": True,
         # The DRE-8004 pull-request readers. Each one's GitHub calls are reads
         # (`card_pr.py find`, `gh pr list`, `gh api` GETs of a pull request, a
         # compare and check runs); their writes go to Linear.
@@ -481,10 +491,16 @@ class ReaderMintTest(unittest.TestCase):
                     with_.get("private-key", ""),
                     rf"\|\|\s*secrets\.{original_key}\s*}}}}\s*$",
                 )
-                self.assertFalse(
-                    reader.get("continue-on-error"),
-                    "a reader that cannot mint should go red AT the mint",
-                )
+                if spec.get("soft_reader"):
+                    self.assertIs(
+                        reader.get("continue-on-error"), True,
+                        "a soft reader mint must not fail the job",
+                    )
+                else:
+                    self.assertFalse(
+                        reader.get("continue-on-error"),
+                        "a reader that cannot mint should go red AT the mint",
+                    )
 
     def test_every_pool_mint_renders_the_original_pair_without_pool_secrets(self):
         """DRE-2013's degradation, evaluated: with no pool secrets the probes
@@ -555,7 +571,10 @@ class ReadsMoveWritesStayTest(unittest.TestCase):
             for step_name, (where, key) in spec["readers"].items():
                 with self.subTest(workflow=name, step=step_name):
                     i, step = named(name, step_name)
-                    self.assertEqual(token_of(step, where, key), READER)
+                    # A soft reader mint's readers fall back to the boot token
+                    # — the very token they read on before the pool.
+                    expected = READER_OR_APP if spec.get("soft_reader") else READER
+                    self.assertEqual(token_of(step, where, key), expected)
                     reader_i, _ = reader_mint(name)
                     self.assertGreater(i, reader_i, "reads before the mint that feeds them")
 
@@ -1199,10 +1218,6 @@ MEDIC_PR_READERS = ("Read the diagnosis verdict", "Hold the card on an inherited
 MEDIC_GITHUB_CALLS = ("github_calls_reading.py before", "github_calls_reading.py emit")
 GITHUB_TOKEN = "${{ github.token }}"
 READER_REF = "steps.reader.outputs.token"
-#: The three readers' `GH_TOKEN`: the read pool's token, or — when the reader
-#: mint failed, which is soft in `diagnose` (DRE-11450 review) — the worker's,
-#: exactly what those steps read on before this card.
-READER_OR_APP = "${{ steps.reader.outputs.token || steps.app.outputs.token }}"
 #: A write through `gh api`: a method other than GET, or a body.
 GH_API_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
 LOGIN_TOKEN_VAR = re.compile(r'--login\s+"\$\w+:\$\w+:(\w+)"')
