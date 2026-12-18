@@ -14,8 +14,11 @@ batch, closing several cards. Until this module `linear-sync.yml`'s
 so that a passing mention could never close a card. That rule still holds for
 every `live` or unmarked repo. A `prelaunch` repo's pull request body may
 carry one declared, checked line naming the other cards it closes. This
-module is the one reader of that line: the groomer, the sweep and the standard
-import it or name it, and never parse the line themselves.
+module is the one reader of that line, and nothing else parses it.
+`standards/release-stage.md` ("What `prelaunch` changes") describes it. The
+epic's later cards import it or name it rather than parse the line: the
+standards and briefs card (DRE-10830), the sweep's hold (DRE-10831) and the
+groomer's (DRE-10833).
 
 ## The line
 
@@ -24,7 +27,8 @@ inside a list item:
 
     **Batch closes:** DRE-101, DRE-102, DRE-103
 
-It is read outside fenced code only. After the colon it holds only card ids,
+It is read outside fenced code only, a fence opened as a list item's first
+line included. After the colon it holds only card ids,
 `DRE-<n>`, separated by commas, spaces or both, read case-insensitively and
 normalized to uppercase. Repeats count once, and order is kept. It is refused,
 and nothing is read from it, when the text after the colon holds anything but
@@ -36,25 +40,38 @@ the body — prose, a quote, a fenced block — is never read.
 
 It runs in the `Card → Done` step, after the branch's own `card-done` and
 before the stacked-landing closer, so it runs only on a merge into the default
-branch on a card's own branch. It reads this repository's effective stage the
-way the merge gate does, off the default branch's head, through
-`release_stage.read_repo`. Anything but `prelaunch` prints one line and closes
-nothing more. In a `prelaunch` repo it reads each named card from Linear
+branch on a card's own branch. A body with no line prints one line and reads
+nothing more, so the ordinary merge spends no GitHub read on it. Otherwise it
+reads this repository's effective stage off the default branch's head,
+through `release_stage.read_repo`. Anything but `prelaunch` prints one line and
+closes nothing more. A refused line in a `prelaunch` repo closes nothing more
+either, and the refusal is commented on the branch's own card, so a person
+reads it there and not only in a job log. In a `prelaunch` repo it reads each
+named card from Linear
 (`linear_ops.get_issue(..., fresh=True)` — a function whose read row is
 already kept in `config/linear-direct-reads.json`, so this module adds no read
 site) and closes it through `linear_ops.cmd_card_done`, imported, so every
 guard that path holds still holds: it keeps `no-code` and `DEMO:` cards open
 and comments the merge on them, and posts the same `✅ Merged: <url>` comment
-on each card it closes.
+on each card it closes. The line it prints for each card is the outcome
+`card-done` returns (`linear_ops.CardDone`), never one predicted beside it: a
+break-glass card it returns to review is reported there, not as closed.
 
 A named card is skipped, with one `batch-close:` line saying why, before
 `card-done` is called, when it is the branch's own card (closed above), carries
 no `repo:` label, is labeled for another repository than this one (the
 `config/repo-map.json` key whose value is `--repo`), is an epic
 (`mid_epic.is_epic`), is a `PROOF:` card (a proof closes only on its own
-approved record, DRE-5919), is already Done, Canceled or Duplicate, is in one
-of `lane_contract.START_LANES` or In Review — a build or a pull request of its
-own is under way, so a line naming it is stale or wrong — or cannot be read.
+approved record, DRE-5919), is already Done, Canceled or Duplicate, sits in a lane
+this line does not close from (`lane_hold`), or cannot be read.
+
+Every lane is read from the lane contract (`config/lane-contract.json`), and
+none is named here. The line closes a card only from the queue
+(`lane_contract.QUEUE_LANES`) or a planning lane before the planning exit.
+Every other lane holds it: a start lane or any later work lane (a person
+building it by hand, a build or a pull request of its own under way), the
+planning exit's own lane (a decision waiting on the CEO), an off-flow lane
+(a card too malformed to proceed), and any lane the contract does not carry.
 
 ## Never fails a merge
 
@@ -82,21 +99,20 @@ MAX_CARDS = 12
 #: The log line opener a person greps the job log for.
 LOG = "batch-close:"
 
-#: The one lane besides the start lanes whose card has work of its own under
-#: way: a pull request is open and being checked (`config/lane-contract.json`).
-REVIEW_LANE = "In Review"
+#: Why a card in a start lane or a later work lane is not this line's to close.
+UNDER_WAY = "it is being built or reviewed on its own"
 
 # A line opening with the opener: optional indent and list marker, optional
 # bold around the opener (the colon inside the bold, as `**What's new:**`).
 _LINE = re.compile(
     r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(\*\*)?" + re.escape(OPENER) + r"(?(1)\*\*)(?P<rest>.*)$"
 )
-# A fence opens or closes fenced code. Any indent counts, so a fence inside a
-# list item hides its lines too: a line read as fenced is a line never read.
-_FENCE = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})")
+# A fence opens or closes fenced code. Any indent counts, and so does a list
+# marker before it, the way `_LINE` admits one: a fence inside or opening a
+# list item hides its lines too, and a line read as fenced is never read.
+_FENCE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?P<fence>`{3,}|~{3,})")
 _ID = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
 _SEPARATORS = re.compile(r"[,\s]+")
-_PROOF_TITLE = re.compile(r"^\s*proof:", re.IGNORECASE)
 
 
 class BatchLine(NamedTuple):
@@ -165,9 +181,36 @@ def _why(exc: BaseException) -> str:
     return " ".join(f"{type(exc).__name__}: {exc}".split())
 
 
+def lane_hold(state: str) -> str | None:
+    """Why a card in `state` is not this line's to close, or None when it is a
+    lane the line closes from. Read from the lane contract every time, so a
+    lane renamed or added there is read the same day."""
+    import lane_contract
+
+    lane = lane_contract.aliases().get(state, state)
+    if state in lane_contract.START_LANES or lane in lane_contract.START_LANES:
+        return UNDER_WAY
+    if state in lane_contract.QUEUE_LANES or lane in lane_contract.QUEUE_LANES:
+        return None
+    if lane == lane_contract.planning_exit()[0]:
+        return ("it waits on the CEO's decision there, and another card's merge "
+                "answers no decision")
+    segment = {entry["name"]: entry.get("segment")
+               for entry in lane_contract.lanes()}.get(lane)
+    if segment == "planning":
+        return None
+    if segment == "work":
+        return UNDER_WAY
+    if segment == "off-flow":
+        why = " ".join(str(lane_contract.off_flow().get(lane) or "").split())
+        return f"it is off the flow ({why})" if why else "it is off the flow"
+    return ("a lane config/lane-contract.json does not carry, so nothing says a "
+            "batch may close a card there")
+
+
 def skip_reason(issue: dict, slug: str | None) -> str | None:
     """Why a batch line must not close this card, or None to close it."""
-    import lane_contract
+    import linear_ops
     import mid_epic
     import prose_blockers
 
@@ -183,17 +226,34 @@ def skip_reason(issue: dict, slug: str | None) -> str | None:
     has_children = bool((issue.get("children") or {}).get("nodes"))
     if mid_epic.is_epic(title, has_children):
         return "an epic: it reaches Done when its children do, never on a merge"
-    if _PROOF_TITLE.match(title):
+    if linear_ops._PROOF_TITLE_RE.match(title):
         return ("a PROOF: card, which closes only on its own approved record "
                 "(DRE-5919)")
     state = (issue.get("state") or {}).get("name") or ""
     state_type = (issue.get("state") or {}).get("type") or ""
     if state in prose_blockers.TERMINAL or state_type in ("completed", "canceled"):
         return f"already {state or state_type}"
-    if state in lane_contract.START_LANES or state == REVIEW_LANE:
-        return (f"{state}: it is being built or reviewed on its own, so this line "
-                "does not close it")
+    held = lane_hold(state)
+    if held:
+        return f"{state}: {held}, so this line does not close it"
     return None
+
+
+def _say_refused(card: str, problem: str, pr_url: str) -> None:
+    """Comment a refused line on the branch's own card. The problem quotes the
+    body, which is untrusted text, so every verdict marker is taken out
+    before it is posted (standards/untrusted-content.md)."""
+    import linear_ops
+    import merge_gate
+
+    text = (f"The `{OPENER}` line in {pr_url} was refused, so its merge closed "
+            f"this card and no other: {merge_gate.without_verdict_markers(problem)}. "
+            "The cards it meant to name are still open — close each one that this "
+            "merge delivered by hand.")
+    try:
+        linear_ops.cmd_comment(card, text)
+    except Exception as exc:  # noqa: BLE001 — a failed comment never fails a merge
+        print(f"{LOG} the refusal could not be commented on {card} ({_why(exc)})")
 
 
 def close(repo: str, card: str, pr_url: str, body: str | None) -> list[str]:
@@ -204,6 +264,10 @@ def close(repo: str, card: str, pr_url: str, body: str | None) -> list[str]:
     import release_stage
 
     line = parse(body)
+    if not line.ids and line.problem is None:
+        print(f"{LOG} the body has no `{OPENER}` line outside fenced code — closing "
+              f"nothing beyond {card}")
+        return []
     reading = release_stage.read_repo(repo)
     if reading.stage != release_stage.PRELAUNCH:
         print(f"{LOG} {repo} is {reading.stage} — {len(line.ids)} named, 0 closed: "
@@ -213,6 +277,7 @@ def close(repo: str, card: str, pr_url: str, body: str | None) -> list[str]:
     if line.problem:
         print(f"{LOG} the `{OPENER}` line is refused — {line.problem}; closing nothing "
               f"beyond {card}")
+        _say_refused(card, line.problem, pr_url)
     slug = release_stage.slug_for(repo)
     closed: list[str] = []
     for named in line.ids:
@@ -231,20 +296,22 @@ def close(repo: str, card: str, pr_url: str, body: str | None) -> list[str]:
         if reason:
             print(f"{LOG} {named} skipped — {reason}")
             continue
-        kept = linear_ops.auto_done_skip_reason(
-            issue.get("title") or "", _labels(issue),
-            bool((issue.get("children") or {}).get("nodes")))
         try:
-            linear_ops.cmd_card_done(named, pr_url)
+            done = linear_ops.cmd_card_done(named, pr_url)
         except Exception as exc:  # noqa: BLE001 — one card's close never stops the rest
             print(f"{LOG} {named} skipped — card-done failed ({_why(exc)}), so it was "
                   "not closed; the reconcile sweep is the backstop")
             continue
-        if kept:
-            print(f"{LOG} {named} skipped — card-done kept it open and commented the "
-                  f"merge: {' '.join(kept.split())}")
+        kept = " ".join(str(done.kept or "").split())
+        if done.moved_to and not done.closed:
+            print(f"{LOG} {named} skipped — card-done moved it to {done.moved_to}, "
+                  f"not closed: {kept}")
             continue
-        print(f"{LOG} {named} closed — ✅ Merged: {pr_url}")
+        if not done.closed:
+            print(f"{LOG} {named} skipped — card-done kept it open and commented the "
+                  f"merge: {kept}")
+            continue
+        print(f"{LOG} {named} closed — card-done moved it to {done.moved_to}: {pr_url}")
         closed.append(named)
     print(f"{LOG} {repo} is {reading.stage} — {len(line.ids)} named, {len(closed)} closed")
     return closed

@@ -30,8 +30,8 @@ repo's pull request may carry ONE declared line:
 5. **No new Linear read site** — `scripts/batch_cards.py` calls no `gql`.
 6. **A refused line is said on the card** — in a `prelaunch` repo the
    refusal is commented on the branch's own card, verdict markers taken out.
-7. **The documents** — the release-stage standard and the engineer brief
-   name the line.
+7. **The documents** — the release-stage standard names the line. The build
+   and critic briefs are DRE-10830's files, and that card names it there.
 
 Run: python3 -m pytest tests/test_batch_cards.py -v
 """
@@ -1045,10 +1045,6 @@ class TheLineIsDocumented(unittest.TestCase):
                                 "## What `prelaunch` changes")
         self.assertIn(f"`{batch_cards.OPENER}`", section)
         self.assertIn(str(batch_cards.MAX_CARDS), section)
-
-    def test_the_engineer_brief_names_the_line(self):
-        self.assertIn(f"`{batch_cards.OPENER}`",
-                      (ROOT / "briefs" / "engineer.md").read_text(encoding="utf-8"))
 
     def test_the_docstring_claims_no_reader_that_does_not_exist(self):
         doc = batch_cards.__doc__
