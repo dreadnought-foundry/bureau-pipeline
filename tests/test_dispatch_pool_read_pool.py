@@ -488,9 +488,51 @@ class ProbeSamplesTwiceTest(unittest.TestCase):
                 self.assertNotIn("one real, counted call per candidate", text)
                 self.assertNotIn("with one real call", text)
 
+    def test_no_document_still_describes_the_read_pool_before_dre_11450(self):
+        # standards/engineering.md: a change that contradicts a document
+        # updates that document in the SAME PR. DRE-11450 made medic.yml a
+        # read-pool consumer and stopped a flagged pick probing slot 1 while a
+        # spare is readable; the audit's pool section said the opposite of
+        # both, and counted the flagged sites at three.
+        audit = (ROOT / "docs" / "vendor-boundary-audit-2026-07.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("is deliberately not a", audit)
+        self.assertNotIn("probes every slot with", audit)
+        self.assertNotIn("three sites whose pick", audit)
+        self.assertIn("not-probed", audit, "Q3 must say slot 1 is held back from the probe")
+        self.assertIn("--with-headroom", audit, "Q3 must name the one site that still probes it")
+
+        # Every flagged workflow is named in the read-pool paragraph — read
+        # off the workflows, so the next flagged site cannot leave it behind.
+        start = audit.index("**The main App left the read pool")
+        end = audit.index("**Which identity a fix commit", start)
+        section = audit[start:end]
+        flagged = sorted(
+            path.name for path in WORKFLOWS.glob("*.yml")
+            if "BUREAU_POOL_READ_ONLY" in path.read_text(encoding="utf-8")
+        )
+        self.assertIn("medic.yml", flagged)
+        for name in flagged:
+            with self.subTest(workflow=name):
+                self.assertIn(f"`{name}`", section)
+
+    def test_the_sweep_proof_record_scopes_slot_ones_probe_cost(self):
+        # docs/sweep-calls-per-token-proof-2026-12.md is a dated record, but
+        # it is the line DRE-11450's round 1 cited as the cost this card
+        # removed; it must say the cost is gone, not leave it standing.
+        record = (ROOT / "docs" / "sweep-calls-per-token-proof-2026-12.md").read_text(
+            encoding="utf-8"
+        )
+        line = next(
+            ln for ln in record.splitlines()
+            if "slot 1's probes go out on the `Mint bot token` token" in ln
+        )
+        self.assertIn("DRE-11450", line)
+
 
 # --------------------------------------------------------------------------- #
-# AC 4 — the flag is on the five read-only sites and nowhere else               #
+# AC 4 — the flag is on the read-only sites and nowhere else                    #
 # --------------------------------------------------------------------------- #
 
 def load(name: str) -> dict:
