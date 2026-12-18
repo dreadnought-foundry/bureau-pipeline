@@ -18,14 +18,20 @@ repo's pull request may carry ONE declared line:
 2. **The stage** — a `live`, unmarked or unreadable repo closes nothing but
    the branch's own card; the stage is read through `release_stage.read_repo`.
 3. **The guards** — no `repo:` label, another repo's label, an epic, a
-   `PROOF:` card, a closed card, a card in a start lane or In Review, and an
-   unreadable card are each skipped with their own `batch-close:` line, and
-   `card-done` is never called for them; the rest still close; exit 0.
+   `PROOF:` card, a closed card, a card in any lane but the planning lanes
+   before the planning exit and the queue (all read from the lane contract),
+   and an unreadable card are each skipped with their own `batch-close:`
+   line, and `card-done` is never called for them; the rest still close; the
+   printed outcome is the one `card-done` reports it reached; exit 0.
 4. **The step** — the fenced block sits after the branch card's `card-done`
    and before the stacked landing, and the whole `run:` executes with stubs:
    the stage read names `$GITHUB_REPOSITORY` and carries the step's
    `GH_TOKEN`, and an empty token closes nothing more.
 5. **No new Linear read site** — `scripts/batch_cards.py` calls no `gql`.
+6. **A refused line is said on the card** — in a `prelaunch` repo the
+   refusal is commented on the branch's own card, verdict markers taken out.
+7. **The documents** — the release-stage standard and the engineer brief
+   name the line.
 
 Run: python3 -m pytest tests/test_batch_cards.py -v
 """
@@ -133,6 +139,10 @@ class Close:
         self.reads: list[tuple[str, bool]] = []
         self.done: list[tuple[str, str]] = []
         self.gh: list[list[str]] = []
+        self.states: list[tuple[str, str]] = []
+        self.comments: list[tuple[str, str]] = []
+        #: Extra `linear_ops` attributes to stub for this run, by name.
+        self.patches: dict = {}
 
     def _gh(self, args):
         self.gh.append(list(args))
@@ -155,14 +165,26 @@ class Close:
         return found
 
     def _card_done(self, identifier, pr_url):
+        """The real `card-done`, its Linear writes recorded, never sent."""
         self.done.append((identifier, pr_url))
+        return self._real_card_done(identifier, pr_url)
+
+    def _state(self, identifier, state):
+        self.states.append((identifier, state))
+
+    def _comment(self, identifier, body):
+        self.comments.append((identifier, body))
 
     def run(self, argv=None) -> "Close":
-        saved = (release_stage._gh, linear_ops.get_issue, linear_ops.cmd_card_done,
-                 os.environ.get("PR_BODY"))
+        stubs = {"get_issue": self._get_issue, "cmd_card_done": self._card_done,
+                 "cmd_state": self._state, "cmd_comment": self._comment,
+                 **self.patches}
+        saved = {name: getattr(linear_ops, name) for name in stubs}
+        saved_gh, saved_body = release_stage._gh, os.environ.get("PR_BODY")
+        self._real_card_done = saved["cmd_card_done"]
         release_stage._gh = self._gh
-        linear_ops.get_issue = self._get_issue
-        linear_ops.cmd_card_done = self._card_done
+        for name, stub in stubs.items():
+            setattr(linear_ops, name, stub)
         os.environ["PR_BODY"] = self.body
         out = io.StringIO()
         try:
@@ -170,11 +192,13 @@ class Close:
                 self.code = batch_cards.main(argv or [
                     "close", "--repo", REPO, "--card", BRANCH_CARD, "--pr-url", PR_URL])
         finally:
-            release_stage._gh, linear_ops.get_issue, linear_ops.cmd_card_done = saved[:3]
-            if saved[3] is None:
+            release_stage._gh = saved_gh
+            for name, value in saved.items():
+                setattr(linear_ops, name, value)
+            if saved_body is None:
                 os.environ.pop("PR_BODY", None)
             else:
-                os.environ["PR_BODY"] = saved[3]
+                os.environ["PR_BODY"] = saved_body
         self.out = out.getvalue()
         return self
 
@@ -227,6 +251,15 @@ class TheLineIsDeclaredOnce(unittest.TestCase):
             with self.subTest(fence=fence):
                 body = f"{fence}\nBatch closes: DRE-105\n{fence}\n"
                 self.assertEqual(batch_cards.parse(body), ((), None))
+        for opener in ("- ```", "* ~~~", "1. ```"):
+            with self.subTest(opener=opener):
+                fence = opener.split()[-1]
+                body = f"{opener}\n  Batch closes: DRE-1\n  {fence}\n"
+                self.assertEqual(batch_cards.parse(body), ((), None))
+
+    def test_a_line_after_a_list_item_fence_closes_is_read(self):
+        body = "- ```\n  Batch closes: DRE-1\n  ```\n\nBatch closes: DRE-2\n"
+        self.assertEqual(("DRE-2",), batch_cards.parse(body).ids)
 
     def test_a_quoted_or_mid_sentence_opener_is_prose(self):
         for body in ("> **Batch closes:** DRE-9", "It says Batch closes: DRE-9"):
@@ -320,7 +353,11 @@ class APrelaunchMergeClosesTheNamedCards(unittest.TestCase):
 
     def test_each_card_is_read_fresh_from_linear(self):
         self.assertEqual([("DRE-101", True), ("DRE-102", True), ("DRE-103", True)],
-                         self.run_.reads)
+                         [read for read in self.run_.reads if read[1]])
+
+    def test_each_close_is_the_state_write_card_done_made(self):
+        self.assertEqual([("DRE-101", "Done"), ("DRE-102", "Done"), ("DRE-103", "Done")],
+                         self.run_.states)
 
     def test_it_logs_one_line_per_card_and_a_total(self):
         for card in ("DRE-101", "DRE-102", "DRE-103"):
@@ -334,6 +371,17 @@ class APrelaunchMergeClosesTheNamedCards(unittest.TestCase):
 
     def test_it_exits_zero(self):
         self.assertEqual(0, self.run_.code)
+
+    def test_a_body_with_no_line_reads_no_stage_and_no_card(self):
+        run = Close("Builds one card. DRE-104 is prose.\n",
+                    cards=ordinary("DRE-104")).run()
+        self.assertEqual([], run.gh)
+        self.assertEqual([], run.reads)
+        self.assertEqual([], run.done)
+        self.assertEqual(0, run.code)
+        lines = [ln for ln in run.out.splitlines() if ln.startswith("batch-close:")]
+        self.assertEqual(1, len(lines), run.out)
+        self.assertIn(f"closing nothing beyond {BRANCH_CARD}", lines[0])
 
     def test_the_branch_card_named_on_its_own_line_is_not_closed_twice(self):
         run = Close("Batch closes: DRE-100, DRE-101", cards=ordinary("DRE-101")).run()
@@ -427,6 +475,9 @@ class EveryGuardIsPrinted(unittest.TestCase):
         self.assertIn(f"batch-close: {REPO} is prelaunch — 10 named, 2 closed",
                       self.run_.out)
 
+    def test_a_guarded_card_gets_no_state_write(self):
+        self.assertEqual([("DRE-301", "Done"), ("DRE-302", "Done")], self.run_.states)
+
     def test_canceled_and_duplicate_are_closed_too(self):
         for state in ("Canceled", "Duplicate"):
             with self.subTest(state=state):
@@ -464,14 +515,130 @@ class EveryGuardIsPrinted(unittest.TestCase):
                  "DRE-215": issue("DRE-215", title="DEMO: the lane")}
         run = Close("Batch closes: DRE-214, DRE-215", cards=cards).run()
         self.assertEqual(["DRE-214", "DRE-215"], run.closed)
+        self.assertEqual([], run.states)
         for card in ("DRE-214", "DRE-215"):
             self.assertTrue(run.line_for(card).startswith(f"batch-close: {card} skipped — "))
         self.assertIn("2 named, 0 closed", run.out)
+
+    def test_a_break_glass_card_is_reported_where_card_done_moved_it(self):
+        """card-done returns a break-glass card to Planning, never Done: the
+        line says so and the total does not count it."""
+        import break_glass
+        cards = {"DRE-219": issue("DRE-219", labels=(f"repo:{SLUG}",
+                                                     break_glass.RECEIPT_LABEL))}
+        run = Close("Batch closes: DRE-219", cards=cards).run()
+        self.assertEqual([("DRE-219", break_glass.REVIEW_STATE)], run.states)
+        line = run.line_for("DRE-219")
+        self.assertTrue(line.startswith("batch-close: DRE-219 skipped — "), line)
+        self.assertIn(f"moved it to {break_glass.REVIEW_STATE}", line)
+        self.assertIn("1 named, 0 closed", run.out)
+
+    def _docs_run(self, **patches) -> "Close":
+        """A `no-code` documents card with the documents switch forced live,
+        its merged pull request documents only."""
+        merged = {"mergedAt": "2026-12-18T20:00:00Z", "headRefName": HEAD_REF,
+                  "headRefOid": "abc123", "files": [{"path": "docs/lane.md"}],
+                  "changedFiles": 1, "comments": []}
+        cards = {"DRE-220": issue("DRE-220", labels=(f"repo:{SLUG}", "no-code"))}
+        run = Close("Batch closes: DRE-220", cards=cards)
+        run.patches = {"docs_merge_close_live": lambda path=None: True,
+                       "read_merged_pr": lambda url: merged, **patches}
+        return run.run()
+
+    def test_a_documents_card_card_done_keeps_open_is_reported_open(self):
+        """The merge came off another card's branch, so card-done's own
+        evidence check keeps it open: no state write, and the line says so."""
+        run = self._docs_run()
+        self.assertEqual([], run.states)
+        self.assertTrue(run.line_for("DRE-220").startswith("batch-close: DRE-220 skipped — "))
+        self.assertIn("1 named, 0 closed", run.out)
+
+    def test_a_documents_card_card_done_closes_is_reported_closed(self):
+        """With card-done's evidence check met it closes the documents card,
+        which its own skip reason would have predicted it kept open."""
+        run = self._docs_run(_merge_evidence_gap=lambda identifier, pr: None)
+        self.assertEqual([("DRE-220", "Done")], run.states)
+        self.assertTrue(run.line_for("DRE-220").startswith("batch-close: DRE-220 closed — "))
+        self.assertIn("1 named, 1 closed", run.out)
+
+    def test_a_held_lane_is_skipped_with_its_reason(self):
+        """A person building it by hand, the CEO's decision queue, and a card
+        too malformed to proceed: none is delivered by another card's merge."""
+        held = {
+            "DRE-221": ("Hand-work", "started",
+                        "Hand-work: it is being built or reviewed on its own, "
+                        "so this line does not close it"),
+            "DRE-222": ("Green Light", "unstarted",
+                        "Green Light: it waits on the CEO's decision"),
+            "DRE-223": ("Triage", "triage", "Triage: it is off the flow"),
+        }
+        cards = {card: issue(card, state=state, state_type=kind)
+                 for card, (state, kind, _) in held.items()}
+        run = Close("Batch closes: " + " ".join(held), cards=cards).run()
+        self.assertEqual([], run.done)
+        self.assertEqual([], run.states)
+        for card, (_, _, reason) in held.items():
+            with self.subTest(card=card):
+                line = run.line_for(card)
+                self.assertTrue(line.startswith(f"batch-close: {card} skipped — "), line)
+                self.assertIn(reason, line)
 
     def test_the_start_lanes_are_imported_not_listed(self):
         source = MODULE.read_text(encoding="utf-8")
         self.assertIn("lane_contract.START_LANES", source)
         self.assertNotIn('"In Progress"', source)
+
+    def test_no_lane_is_named_in_the_module(self):
+        """Every lane is read from the contract: no lane name the contract
+        carries, or an alias of one, is a string literal here."""
+        source = MODULE.read_text(encoding="utf-8")
+        names = (*lane_contract.lane_names(), *lane_contract.lane_names("retiring"),
+                 *lane_contract.aliases())
+        for name in names:
+            with self.subTest(lane=name):
+                self.assertNotIn(f'"{name}"', source)
+                self.assertNotIn(f"'{name}'", source)
+
+    def test_the_queue_and_the_planning_lanes_before_the_exit_close(self):
+        exit_from = lane_contract.planning_exit()[0]
+        planning = [lane["name"] for lane in lane_contract.lanes()
+                    if lane.get("segment") == "planning" and lane["name"] != exit_from]
+        for state in (*lane_contract.QUEUE_LANES, *planning):
+            with self.subTest(state=state):
+                run = Close("Batch closes: DRE-224",
+                            cards={"DRE-224": issue("DRE-224", state=state)}).run()
+                self.assertEqual([("DRE-224", "Done")], run.states)
+
+    def test_a_lane_the_contract_does_not_carry_is_not_closed(self):
+        run = Close("Batch closes: DRE-225",
+                    cards={"DRE-225": issue("DRE-225", state="Somewhere new")}).run()
+        self.assertEqual([], run.done)
+        self.assertIn("Somewhere new: ", run.line_for("DRE-225"))
+
+    def test_a_renamed_review_lane_is_still_read(self):
+        """The board renames the review lane: a card in it is still not this
+        line's to close, because the lane is read from the contract."""
+        import copy
+        doc = copy.deepcopy(lane_contract.load())
+        for lane in doc["lanes"]:
+            if lane["name"] == "In Review":
+                lane["name"] = "Checking"
+        saved = lane_contract.load
+        lane_contract.load = lambda path=None: doc
+        try:
+            run = Close("Batch closes: DRE-226",
+                        cards={"DRE-226": issue("DRE-226", state="Checking",
+                                                state_type="started")}).run()
+        finally:
+            lane_contract.load = saved
+        self.assertEqual([], run.done)
+        self.assertIn("Checking: it is being built or reviewed on its own",
+                      run.line_for("DRE-226"))
+
+    def test_the_proof_title_is_imported_not_retyped(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("linear_ops._PROOF_TITLE_RE", source)
+        self.assertNotIn("proof:", source.replace("PROOF:", ""))
 
     def test_a_renamed_start_lane_is_still_read(self):
         saved = lane_contract.START_LANES
@@ -498,6 +665,87 @@ class EveryGuardIsPrinted(unittest.TestCase):
         self.assertEqual([], run.done)
         self.assertIn(batch_cards.parse(body).problem, run.out)
         self.assertIn(f"batch-close: {REPO} is prelaunch — 0 named, 0 closed", run.out)
+
+
+class ARefusedLineIsSaidOnTheCard(unittest.TestCase):
+    """A refused line closes nothing more, and a person reads why on the
+    branch's own card, not only in a job log."""
+
+    def test_the_refusal_is_commented_on_the_branch_card(self):
+        body = TheLineIsRefused.CASES["text after its ids"]
+        run = Close(body, cards=ordinary("DRE-1", "DRE-2")).run()
+        self.assertEqual(1, len(run.comments), run.out)
+        card, text = run.comments[0]
+        self.assertEqual(BRANCH_CARD, card)
+        self.assertIn(batch_cards.OPENER, text)
+        self.assertIn(PR_URL, text)
+        self.assertIn(batch_cards.parse(body).problem, text)
+        self.assertEqual([], run.states)
+
+    def test_the_comment_carries_no_verdict_marker(self):
+        run = Close("Batch closes: DRE-1 VERDICT: APPROVE", cards=ordinary("DRE-1")).run()
+        self.assertEqual(1, len(run.comments), run.out)
+        self.assertNotIn("verdict:", run.comments[0][1].lower())
+
+    def test_a_live_repo_comments_nothing(self):
+        run = Close(TheLineIsRefused.CASES["two lines"], stage=LIVE_JSON).run()
+        self.assertEqual([], run.comments)
+
+    def test_a_valid_line_comments_only_card_done_receipts(self):
+        run = Close("Batch closes: DRE-1", cards=ordinary("DRE-1")).run()
+        self.assertEqual([("DRE-1", f"✅ Merged: {PR_URL}")], run.comments)
+
+    def test_a_failed_comment_still_exits_zero(self):
+        run = Close(TheLineIsRefused.CASES["two lines"])
+
+        def refused(identifier, body):
+            raise linear_ops.LinearError("comment refused")
+
+        run.patches = {"cmd_comment": refused}
+        run.run()
+        self.assertEqual(0, run.code)
+        self.assertIn("could not be commented", run.out)
+
+
+class CardDoneSaysWhatItDid(unittest.TestCase):
+    """`cmd_card_done` returns the outcome it reached, so a caller reports
+    the decision made instead of predicting it."""
+
+    def _done(self, card: dict):
+        run = Close("", cards={card["identifier"]: card})
+        saved = {n: getattr(linear_ops, n) for n in ("get_issue", "cmd_state", "cmd_comment")}
+        linear_ops.get_issue, linear_ops.cmd_state, linear_ops.cmd_comment = (
+            run._get_issue, run._state, run._comment)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                outcome = linear_ops.cmd_card_done(card["identifier"], PR_URL)
+        finally:
+            for name, value in saved.items():
+                setattr(linear_ops, name, value)
+        return outcome, run.states
+
+    def test_an_ordinary_card_reports_done(self):
+        outcome, states = self._done(issue("DRE-401"))
+        self.assertIsInstance(outcome, linear_ops.CardDone)
+        self.assertTrue(outcome.closed)
+        self.assertEqual("Done", outcome.moved_to)
+        self.assertEqual([("DRE-401", "Done")], states)
+
+    def test_a_kept_card_reports_its_reason_and_no_move(self):
+        outcome, states = self._done(issue("DRE-402", title="DEMO: the lane"))
+        self.assertFalse(outcome.closed)
+        self.assertIsNone(outcome.moved_to)
+        self.assertIn("DEMO:", outcome.kept)
+        self.assertEqual([], states)
+
+    def test_a_break_glass_card_reports_the_lane_it_went_to(self):
+        import break_glass
+        outcome, states = self._done(
+            issue("DRE-403", labels=(f"repo:{SLUG}", break_glass.RECEIPT_LABEL)))
+        self.assertFalse(outcome.closed)
+        self.assertEqual(break_glass.REVIEW_STATE, outcome.moved_to)
+        self.assertTrue(outcome.kept)
+        self.assertEqual([("DRE-403", break_glass.REVIEW_STATE)], states)
 
     def test_a_crash_still_exits_zero(self):
         run = Close("Batch closes: DRE-218", cards=ordinary("DRE-218"))
@@ -565,7 +813,7 @@ RECORDING_STUB = (
 #: `linear_ops.py` in both roles: run as the CLI for the branch card's own
 #: `card-done`, imported by `batch_cards.py` for the read and the close.
 FAKE_LINEAR_OPS = '''
-import json, os, sys
+import json, os, re, sys
 
 
 class LinearError(Exception):
@@ -586,12 +834,20 @@ def get_issue(identifier, *, fresh=False):
     return cards[identifier]
 
 
+_PROOF_TITLE_RE = re.compile(r"^\\s*proof:", re.IGNORECASE)
+
+
+class CardDone:
+    moved_to, kept, closed = "Done", None, True
+
+
 def cmd_card_done(identifier, pr_url):
     _log(["card-done", identifier, pr_url])
+    return CardDone()
 
 
-def auto_done_skip_reason(title, labels, has_children=False):
-    return None
+def cmd_comment(identifier, body):
+    _log(["comment", identifier, body])
 
 
 if __name__ == "__main__":
@@ -621,7 +877,6 @@ else:
 '''
 
 STUB_MODULES = {
-    "lane_contract.py": "START_LANES = ('In Progress',)\n",
     "mid_epic.py": ("def is_epic(parent_title, has_children, shape=None):\n"
                     "    return '[epic]' in (parent_title or '').lower() or bool(has_children)\n"),
     "prose_blockers.py": "TERMINAL = ('Done', 'Canceled', 'Duplicate')\n",
@@ -641,7 +896,8 @@ class StepScenario:
         config = self.dir / ".bureau-pipeline" / "config"
         config.mkdir()
         shutil.copy(ROOT / "config" / "repo-map.json", config / "repo-map.json")
-        for name in ("batch_cards.py", "release_stage.py"):
+        shutil.copy(ROOT / "config" / "lane-contract.json", config / "lane-contract.json")
+        for name in ("batch_cards.py", "release_stage.py", "lane_contract.py"):
             shutil.copy(SCRIPTS / name, scripts / name)
         for name in ("dependabot_card.py", "stacked_landing.py"):
             (scripts / name).write_text(RECORDING_STUB, encoding="utf-8")
@@ -771,6 +1027,33 @@ class TheStepClosesTheBatch(unittest.TestCase):
             proc = scenario.run()
             self.assertEqual(0, proc.returncode, proc.stderr)
             self.assertEqual([["DRE-100", PR_URL]], scenario.card_done, proc.stdout)
+
+
+# --------------------------------------------------------------------------- #
+# 7. the documents                                                             #
+# --------------------------------------------------------------------------- #
+
+class TheLineIsDocumented(unittest.TestCase):
+    def _section(self, path: Path, heading: str) -> str:
+        text = path.read_text(encoding="utf-8")
+        start = text.index(heading)
+        end = text.find("\n## ", start + len(heading))
+        return text[start:end if end != -1 else None]
+
+    def test_the_release_stage_standard_lists_it_under_what_prelaunch_changes(self):
+        section = self._section(ROOT / "standards" / "release-stage.md",
+                                "## What `prelaunch` changes")
+        self.assertIn(f"`{batch_cards.OPENER}`", section)
+        self.assertIn(str(batch_cards.MAX_CARDS), section)
+
+    def test_the_engineer_brief_names_the_line(self):
+        self.assertIn(f"`{batch_cards.OPENER}`",
+                      (ROOT / "briefs" / "engineer.md").read_text(encoding="utf-8"))
+
+    def test_the_docstring_claims_no_reader_that_does_not_exist(self):
+        doc = batch_cards.__doc__
+        self.assertNotIn("the groomer", doc)
+        self.assertNotIn("the sweep and the standard import it", doc)
 
 
 if __name__ == "__main__":
