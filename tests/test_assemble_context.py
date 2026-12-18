@@ -69,14 +69,16 @@ class MappingTest(unittest.TestCase):
         # that adds a missing line when the critic sends a pull request back.
         # sign-in.md (DRE-10359) goes to the nine roles that plan, build, fix
         # or judge sign-in — just before whats-new.md where a role carries
-        # it, and last where it does not.
+        # it, and last where it does not. release-stage.md (DRE-10716) goes
+        # to the seven roles that plan, build, review or fix — immediately
+        # after sign-in.md and before whats-new.md, and last for the planner.
         expected = {
-            "engineer": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md"],
-            "frontend": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "whats-new.md"],
-            "devops": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "whats-new.md"],
-            "database-architect": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "whats-new.md"],
-            "planner": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md"],
-            "critic": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "whats-new.md"],
+            "engineer": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "console-honesty.md", "design-system.md", "sign-in.md", "release-stage.md", "whats-new.md"],
+            "frontend": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "design.md", "design-system.md", "vendor-boundaries.md", "console-honesty.md", "sign-in.md", "release-stage.md", "whats-new.md"],
+            "devops": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "sign-in.md", "release-stage.md", "whats-new.md"],
+            "database-architect": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "card-quality.md", "vendor-boundaries.md", "release-stage.md", "whats-new.md"],
+            "planner": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "vendor-boundaries.md", "design-parity.md", "plan-artifact.md", "sign-in.md", "release-stage.md"],
+            "critic": ["comms.md", "untrusted-content.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "console-honesty.md", "design-parity.md", "design-system.md", "plan-artifact.md", "verdict-evidence.md", "sign-in.md", "release-stage.md", "whats-new.md"],
             "verifier": ["comms.md", "untrusted-content.md", "design.md", "design-parity.md", "sign-in.md"],
             # The two plan critics (DRE-2721). Different questions, so
             # different context: the pre stage judges the SHAPE of a plan that
@@ -86,7 +88,7 @@ class MappingTest(unittest.TestCase):
             # to, plus the vendor premortem that catches a false claim.
             "plan-critic-pre": ["comms.md", "untrusted-content.md", "card-quality.md", "design-parity.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
             "plan-critic-post": ["comms.md", "untrusted-content.md", "card-quality.md", "engineering.md", "architecture.md", "vendor-boundaries.md", "plan-artifact.md", "plan-critic.md", "sign-in.md"],
-            "fix": ["comms.md", "untrusted-content.md", "engineering.md", "design-system.md", "sign-in.md", "whats-new.md"],
+            "fix": ["comms.md", "untrusted-content.md", "engineering.md", "design-system.md", "sign-in.md", "release-stage.md", "whats-new.md"],
             "medic": ["comms.md", "untrusted-content.md", "engineering.md"],
             # The proof runner (DRE-5921) writes a record against a proof
             # card's criteria (card-quality) to the engineering floor.
@@ -168,10 +170,11 @@ class MappingTest(unittest.TestCase):
                 f"{role} must receive the design-system standard",
             )
         for role in ("engineer", "fix"):
-            # Immediately before sign-in.md (DRE-10359), which sits just
-            # before whats-new.md, which stays last.
-            self.assertEqual(ac.standards_for(role)[-3:],
-                             ["design-system.md", "sign-in.md", "whats-new.md"],
+            # Immediately before sign-in.md (DRE-10359), then
+            # release-stage.md (DRE-10716), then whats-new.md, which stays last.
+            self.assertEqual(ac.standards_for(role)[-4:],
+                             ["design-system.md", "sign-in.md", "release-stage.md",
+                              "whats-new.md"],
                              role)
         for role in ("devops", "planner", "verifier", "medic",
                      "database-architect"):
@@ -219,8 +222,8 @@ class AssembleTest(unittest.TestCase):
         expected = [
             "comms.md", "untrusted-content.md", "engineering.md",
             "architecture.md", "card-quality.md", "vendor-boundaries.md",
-            "console-honesty.md", "design-system.md", "sign-in.md", "whats-new.md",
-            "engineer.md",
+            "console-honesty.md", "design-system.md", "sign-in.md", "release-stage.md",
+            "whats-new.md", "engineer.md",
         ]
         self.assertEqual([os.path.basename(p) for p in seen], expected)
         for name in expected:
@@ -627,8 +630,11 @@ class SignInStandardTest(unittest.TestCase):
             self.assertNotIn("sign-in.md", ac.standards_for(role), role)
 
     def test_it_sits_just_before_whats_new_or_last(self):
+        # release-stage.md (DRE-10716) is the one entry allowed between
+        # sign-in.md and whats-new.md, or after sign-in.md where a role
+        # carries no whats-new.md — and only in a role that carries it.
         for role in SIGN_IN_ROLES:
-            got = ac.standards_for(role)
+            got = [s for s in ac.standards_for(role) if s != "release-stage.md"]
             if "whats-new.md" in got:
                 self.assertEqual(got[-2:], ["sign-in.md", "whats-new.md"], role)
             else:
@@ -895,6 +901,117 @@ class SignInStandardTextTest(unittest.TestCase):
         self.assertSays("Lockout reads as lockout, on the password step.** "
                         "On the password step, the user pool's lockout and "
                         "throttling answers read")
+
+
+
+# The seven roles that plan, build, review or fix (DRE-10716), and the rest.
+# The CEO's stage decision of 2026-12-14 changes how a pull request is gated,
+# so every role that writes or judges one is handed what each stage means.
+RELEASE_STAGE_ROLES = ("planner", "engineer", "frontend", "devops",
+                       "database-architect", "critic", "fix")
+NO_RELEASE_STAGE_ROLES = ("verifier", "plan-critic-pre", "plan-critic-post",
+                          "medic", "proof")
+RELEASE_STAGE_FENCE = "===== BEGIN standards/release-stage.md ====="
+
+
+class ReleaseStageStandardTest(unittest.TestCase):
+    """DRE-10716: what `prelaunch` and `live` mean is written once, in
+    standards/release-stage.md, and reaches the seven roles named."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = _read_repo("standards", "release-stage.md")
+        cls.flat = " ".join(cls.text.split())
+
+    def test_every_role_is_named_in_exactly_one_list(self):
+        self.assertEqual(set(RELEASE_STAGE_ROLES) | set(NO_RELEASE_STAGE_ROLES),
+                         set(ac.ROLE_STANDARDS))
+        self.assertFalse(set(RELEASE_STAGE_ROLES) & set(NO_RELEASE_STAGE_ROLES))
+
+    def test_the_seven_roles_carry_it_and_the_others_do_not(self):
+        for role in RELEASE_STAGE_ROLES:
+            self.assertIn("release-stage.md", ac.standards_for(role), role)
+            self.assertEqual(ac.standards_for(role).count("release-stage.md"), 1, role)
+        for role in NO_RELEASE_STAGE_ROLES:
+            self.assertNotIn("release-stage.md", ac.standards_for(role), role)
+
+    def test_it_sits_immediately_before_whats_new_after_sign_in_or_last(self):
+        for role in RELEASE_STAGE_ROLES:
+            got = ac.standards_for(role)
+            at = got.index("release-stage.md")
+            if "whats-new.md" in got:
+                self.assertEqual(got[at + 1:], ["whats-new.md"], role)
+            else:
+                self.assertEqual(got[-1], "release-stage.md", role)
+            if "sign-in.md" in got:
+                self.assertEqual(got[at - 1], "sign-in.md", role)
+
+    def test_every_entry_sign_in_added_is_still_there(self):
+        for role in SIGN_IN_ROLES:
+            self.assertIn("sign-in.md", ac.standards_for(role), role)
+        for role in ("planner", "engineer", "frontend", "devops", "critic", "fix"):
+            got = ac.standards_for(role)
+            self.assertLess(got.index("sign-in.md"), got.index("release-stage.md"), role)
+
+    def test_cli_assemble_fences_it_in_for_exactly_the_seven_roles(self):
+        import subprocess
+
+        for role in RELEASE_STAGE_ROLES + NO_RELEASE_STAGE_ROLES:
+            run = subprocess.run(
+                [sys.executable, os.path.join(SCRIPTS, "assemble_context.py"),
+                 "assemble", role, "--root", REPO],
+                capture_output=True, text=True, check=True,
+            )
+            if role in RELEASE_STAGE_ROLES:
+                self.assertIn(RELEASE_STAGE_FENCE, run.stdout, role)
+                self.assertIn("Release-stage standard", run.stdout, role)
+            else:
+                self.assertNotIn(RELEASE_STAGE_FENCE, run.stdout, role)
+
+    def test_the_standards_index_lists_it_with_its_seven_roles(self):
+        rows = [line for line in _read_repo("standards", "README.md").splitlines()
+                if line.startswith("| `release-stage.md` |")]
+        self.assertEqual(len(rows), 1)
+        for role in RELEASE_STAGE_ROLES:
+            self.assertIn(role, rows[0], role)
+        for role in ("verifier", "medic", "proof", "plan-critic"):
+            self.assertNotIn(role, rows[0], role)
+
+    def test_it_states_the_two_stages_the_default_and_the_mark(self):
+        for words in ("`prelaunch`", "`live`", "`.github/bureau/release.json`",
+                      "`stage_decisions`", "default branch", "live by default"):
+            self.assertIn(words, self.flat, words)
+        for words in ('`decided_by` is exactly `"CEO"`', "LAST entry",
+                      "Everything else reads `live`"):
+            self.assertIn(words, self.flat, words)
+
+    def test_it_states_what_prelaunch_changes(self):
+        for words in ("green required build", "after the merge",
+                      "one follow-up card that blocks nothing",
+                      "only the suites a pull request's paths can reach",
+                      "cross-checks", "names the merge that broke it and its author",
+                      "merges the repair and nothing else",
+                      "sends every pull request it held back to the gate",
+                      "agents keep building",
+                      "never a scheduled or dispatched run",
+                      "Red-Main Repair",
+                      "two attempts", "paused for a person",
+                      "an earlier commit holds nothing",
+                      "does not repair"):
+            self.assertIn(words, self.flat, words)
+
+    def test_it_states_what_holds_in_both_stages(self):
+        for words in ("Tests first", "No secrets in git", "row-level security",
+                      "No agent migrates a live database or deploys"):
+            self.assertIn(words, self.flat, words)
+
+    def test_it_states_who_changes_the_mark(self):
+        for words in ("Only the CEO", "always gated as `live`",
+                      "the critic's approval", "`verified`",
+                      "signed as his", "epic he approved",
+                      "does not judge the decision", "announced by the gate",
+                      "today's gate, unchanged"):
+            self.assertIn(words, self.flat, words)
 
 
 if __name__ == "__main__":
