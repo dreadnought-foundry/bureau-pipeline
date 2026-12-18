@@ -3,9 +3,10 @@
 The CEO, 2026-12-14: a product with no customers runs "hot and fast" — its
 pull requests merge as soon as their required build is green, and the critic
 reviews them after (`standards/release-stage.md`). `merge_gate._decide` takes
-the repo's effective stage as `stage`: under `prelaunch` conditions 2 (critic)
-and 3 (verifier) are not required, and every other condition decides exactly
-as it does under `live`. Three pull requests are always gated as `live`:
+the repo's effective stage as `stage`: under `prelaunch` condition 2 (critic)
+is not required, condition 3 (verifier) never merges past a FAIL bound to the
+head, and every other condition decides exactly as it does under `live`.
+Three pull requests are always gated as `live`:
 
   1. one that changes `stage` or `stage_decisions` in its release.json — and
      it merges only on a `verified` CEO decision, else it waits for a person;
@@ -82,17 +83,18 @@ def check(name="unit", status="completed", conclusion="success"):
 
 GREEN = [check("unit"), check("lint")]
 
-# The four inputs the prelaunch rule stops waiting on, each with every check green.
+# The three inputs the prelaunch rule stops waiting on, each with every check green.
 NO_VERDICT = []
 STALE_VERDICT = [critic("APPROVE", STALE)]
 REQUEST_CHANGES = [critic("REQUEST_CHANGES")]
 VERIFIER_FAIL = [critic("APPROVE"), verifier("FAIL")]
-FOUR = {
+THREE = {
     "no verdict": NO_VERDICT,
     "stale verdict": STALE_VERDICT,
     "bound REQUEST_CHANGES": REQUEST_CHANGES,
-    "verifier FAIL": VERIFIER_FAIL,
 }
+# ... and the one it never merges past, in either stage.
+FOUR = {**THREE, "verifier FAIL": VERIFIER_FAIL}
 # What each decides on `main` today, the `live` gate.
 TODAY = {
     "no verdict": "wait",
@@ -116,8 +118,8 @@ def decide(comments=(), checks=None, **kw):
 # 1. The rule: under prelaunch, 2 and 3 do not wait or hold
 # --------------------------------------------------------------------------
 class PrelaunchMergesOnAGreenBuildTest(unittest.TestCase):
-    def test_each_of_the_four_merges_under_prelaunch(self):
-        for name, comments in FOUR.items():
+    def test_each_of_the_three_merges_under_prelaunch(self):
+        for name, comments in THREE.items():
             with self.subTest(case=name):
                 d = decide(comments, stage=PRELAUNCH)
                 self.assertEqual(d.action, "merge", d.reason)
@@ -160,10 +162,12 @@ class WithNoVerdictAtAllTest(unittest.TestCase):
                    proof={"applies": False, "text": None, "detail": "not a record branch"})
         self.assertEqual(d.action, "merge", d.reason)
 
-    def test_a_standing_verdict_is_named_by_its_first_line(self):
+    def test_a_standing_verdict_is_named_by_its_first_line_with_no_marker(self):
         d = decide(REQUEST_CHANGES, stage=PRELAUNCH)
         self.assertIn(SKIPPED, d.reason)
-        self.assertIn(f"(critic: 🔎 QA Critic — VERDICT: REQUEST_CHANGES @{HEAD})", d.reason)
+        self.assertIn(f"(critic: 🔎 — REQUEST_CHANGES @{HEAD})", d.reason)
+        for marker in merge_gate.VERDICT_MARKERS:
+            self.assertNotIn(marker.lower(), d.reason.lower())
         self.assertTrue(d.skipped_review)
 
     def test_a_carried_verifier_pass_is_not_reported_when_the_review_was_skipped(self):
@@ -195,11 +199,45 @@ class ABoundApproveKeepsTodaysReasonTest(unittest.TestCase):
         self.assertEqual((pre.reason, pre.carried, pre.content_id),
                          (live.reason, live.carried, live.content_id))
 
-    def test_an_approve_with_a_verifier_fail_merges_with_todays_reason(self):
-        d = decide(VERIFIER_FAIL, stage=PRELAUNCH)
-        self.assertEqual(d.action, "merge")
-        self.assertIn(BOUND, d.reason)
-        self.assertFalse(d.skipped_review)
+
+class AVerifierFailIsNeverMergedPastTest(unittest.TestCase):
+    """The standard lets a prelaunch merge go without the critic, never past
+    the Verifier: a FAIL bound to the head holds in both stages, so no merge
+    overrides one with nothing on the record (the critic's finding 2)."""
+
+    def test_an_approve_with_a_verifier_fail_holds_as_under_live(self):
+        pre, live = decide(VERIFIER_FAIL, stage=PRELAUNCH), decide(VERIFIER_FAIL)
+        self.assertEqual(pre.action, "hold", pre.reason)
+        self.assertEqual((pre.action, pre.reason), (live.action, live.reason))
+        self.assertFalse(pre.skipped_review)
+
+    def test_a_bound_fail_with_no_approve_holds_too(self):
+        for comments in ([verifier("FAIL")], [critic("REQUEST_CHANGES"), verifier("FAIL")],
+                         [critic("APPROVE", STALE), verifier("FAIL")]):
+            with self.subTest(comments=[c["body"].splitlines()[0] for c in comments]):
+                d = decide(comments, stage=PRELAUNCH)
+                self.assertEqual(d.action, "hold", d.reason)
+                self.assertIn("verifier", d.reason)
+                self.assertFalse(d.skipped_review)
+
+    def test_a_carried_fail_with_no_approve_holds(self):
+        cid = "e" * 64
+        comments = [comment(f"🧪 QA Verifier — VERDICT: FAIL @{STALE} content:{cid}")]
+        d = decide(comments, stage=PRELAUNCH, head_content_id=cid,
+                   pr_commits=[{"sha": STALE}, {"sha": HEAD}])
+        self.assertEqual(d.action, "hold", d.reason)
+
+    def test_a_fail_for_an_earlier_head_does_not_wait_for_a_fresh_verify(self):
+        """With no APPROVE the Verifier has not been asked about this head,
+        so a verdict for an earlier one is the review not yet done."""
+        d = decide([critic("APPROVE", STALE), verifier("FAIL", STALE)], stage=PRELAUNCH)
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertTrue(d.skipped_review)
+
+    def test_a_bound_pass_with_no_approve_merges_as_a_skipped_review(self):
+        d = decide([verifier("PASS")], stage=PRELAUNCH)
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertTrue(d.skipped_review)
 
 
 # --------------------------------------------------------------------------
@@ -272,6 +310,21 @@ class AStageChangeIsAlwaysGatedAsLiveTest(unittest.TestCase):
                            stage_decision="verified")
                 self.assertEqual(d.action, TODAY[name], d.reason)
 
+    def test_an_unread_mark_holds_and_never_waits_for_a_person(self):
+        """A side of the release.json could not be read: whether it changes
+        the stage is unknown, which the next evaluation can settle — a hold."""
+        for stage in (LIVE, PRELAUNCH, None):
+            with self.subTest(stage=stage):
+                d = decide([critic("APPROVE")], stage=stage, stage_unread=True,
+                           stage_decision_reason="the file could not be read")
+                self.assertEqual(d.action, "hold", d.reason)
+                self.assertTrue(d.reason.startswith(
+                    "stage mark unread: the file could not be read"), d.reason)
+                self.assertFalse(d.skipped_review)
+        # Gated as a stage change: no prelaunch skip of the critic.
+        d = decide(NO_VERDICT, stage=PRELAUNCH, stage_unread=True)
+        self.assertEqual(d.action, "wait", d.reason)
+
     def test_with_an_approve_it_merges_only_on_a_verified_decision(self):
         for stage in (LIVE, PRELAUNCH):
             with self.subTest(stage=stage, decision="verified"):
@@ -317,10 +370,15 @@ class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase)
     (`ask_stage`), so the workflow reads the stage once and decides again —
     and on every other evaluation the read would change nothing."""
 
-    def test_a_stop_at_the_critic_or_the_verifier_asks(self):
-        for name, comments in FOUR.items():
+    def test_a_stop_at_the_critic_asks(self):
+        for name, comments in THREE.items():
             with self.subTest(case=name):
                 self.assertTrue(decide(comments).ask_stage)
+
+    def test_a_stop_at_the_verifier_does_not_ask(self):
+        """With the APPROVE bound, condition 3 decides alike in both stages,
+        so reading the stage there would change nothing."""
+        self.assertFalse(decide(VERIFIER_FAIL).ask_stage)
 
     def test_nothing_else_asks(self):
         cases = {
@@ -330,6 +388,7 @@ class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase)
             "draft": decide([critic("APPROVE")], is_draft=True),
             "proof record": decide(NO_VERDICT, head_branch=PROOF_BRANCH),
             "stage change": decide(NO_VERDICT, stage_change=True),
+            "stage unread": decide(NO_VERDICT, stage_unread=True),
         }
         for name, d in cases.items():
             with self.subTest(case=name):
@@ -387,6 +446,13 @@ class TheCommandLineTest(unittest.TestCase):
                                         "— Linear could not be read")
         out = self.run_main([approve], "--stage-decision", "verified")
         self.assertEqual(out["decision"], "merge")
+
+    def test_an_unread_stage_mark_holds(self):
+        out = self.run_main([critic("APPROVE")], "--stage-unread",
+                            "--stage-decision-reason", "release.json could not be read")
+        self.assertEqual(out["decision"], "hold")
+        self.assertTrue(out["reason"].startswith(
+            "stage mark unread: release.json could not be read"), out["reason"])
 
 
 # --------------------------------------------------------------------------
@@ -594,6 +660,24 @@ def stage_reads(gate):
 
 
 class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
+    def test_one_decision_is_printed_when_the_stage_is_read(self):
+        """The first pass is a probe: the run prints the decision it acts on,
+        once (tests/test_fix_lane_recheck_scenario.py's invariant)."""
+        for release in ({"main": PRELAUNCH_TEXT}, {}):
+            with self.subTest(release=release):
+                gate = run_gate(fixture(release=release))
+                self.assertEqual(len(stage_reads(gate)), 1, gate.explain())
+                printed = [ln for ln in gate.proc.stdout.splitlines()
+                           if ln.startswith("decision=")]
+                self.assertEqual(len(printed), 1, gate.explain())
+
+    def test_a_stop_at_the_verifier_reads_no_stage(self):
+        fail = "🧪 QA Verifier — VERDICT: FAIL @" + GATE_HEAD
+        gate = run_gate(fixture(release={"main": PRELAUNCH_TEXT}), seed=(APPROVE_HEAD, fail))
+        self.assertEqual(gate.decision(), "hold", gate.explain())
+        self.assertEqual(stage_reads(gate), [], gate.explain())
+        self.assertEqual(gate.merges, [], gate.explain())
+
     def test_the_read_asks_for_the_default_branch_ref(self):
         gate = run_gate(fixture(release={"main": PRELAUNCH_TEXT}))
         self.assertEqual(gate.proc.returncode, 0, gate.explain())
@@ -674,18 +758,64 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
 
     def test_a_file_list_that_may_be_cut_short_is_asked(self):
         many = [{"path": f"f{i}.py"} for i in range(100)]
-        gate = run_gate(fixture(files=many), seed=(APPROVE_HEAD,), stub_reader=True,
+        fx = fixture(files=many)
+        fx["compare"]["files"] = [{"filename": f"f{i}.py"} for i in range(300)]
+        gate = run_gate(fx, seed=(APPROVE_HEAD,), stub_reader=True,
                         env={"CHANGES_STAGE": "true", "STAGE_DECISION": "unknown"})
         self.assertEqual(len(self.verify_calls(gate)), 1, gate.explain())
         self.assertEqual(gate.decision(), "human", gate.explain())
 
-    def test_an_unreadable_side_is_unknown_and_does_not_merge(self):
+    def test_a_whole_compare_list_answers_for_a_cut_short_one(self):
+        """The one read's list stops at 100 entries and the compare record's
+        at 300: a compare list under its cap that does not name the file
+        says the pull request does not touch it."""
+        many = [{"path": f"f{i}.py"} for i in range(100)]
+        gate = run_gate(fixture(files=many), seed=(APPROVE_HEAD,), stub_reader=True,
+                        env={"CHANGES_STAGE": "true"})
+        self.assertEqual(gate.index(["<changes_stage>"]), [], gate.explain())
+        self.assertEqual(stage_reads(gate), [], gate.explain())
+        self.assertEqual(gate.decision(), "merge", gate.explain())
+
+    def test_a_compare_list_naming_the_file_is_asked(self):
+        for entry in ({"filename": RELEASE_PATH},
+                      {"filename": "x.json", "previous_filename": RELEASE_PATH}):
+            with self.subTest(entry=entry):
+                fx = fixture(files=[{"path": f"f{i}.py"} for i in range(100)])
+                fx["compare"]["files"] = [entry]
+                gate = run_gate(fx, seed=(APPROVE_HEAD,), stub_reader=True,
+                                env={"CHANGES_STAGE": "true", "STAGE_DECISION": "unverified"})
+                self.assertEqual(len(self.verify_calls(gate)), 1, gate.explain())
+
+    def test_no_file_list_in_the_view_falls_back_to_the_compare_list(self):
+        """The shape of every pre-DRE-10719 fixture, and of a one read whose
+        `files` came back absent: the compare record still answers, so a
+        failing contents read never turns an approved merge into a hold."""
+        fx = fixture()
+        del fx["view"]["files"]
+        fx["release_fails"] = ["main", MERGE_BASE, GATE_HEAD]
+        gate = run_gate(fx, seed=(APPROVE_HEAD,))
+        self.assertEqual(stage_reads(gate), [], gate.explain())
+        self.assertEqual(gate.decision(), "merge", gate.explain())
+        self.assertEqual(len(gate.merges), 1, gate.explain())
+
+    def test_an_unreadable_side_holds_and_does_not_merge(self):
         fx = fixture(release={GATE_HEAD: PRELAUNCH_TEXT}, files=self.TOUCHES)
         fx["release_fails"] = [MERGE_BASE]
         gate = run_gate(fx, seed=(APPROVE_HEAD,), stub_reader=True)
         self.assertEqual(self.verify_calls(gate), [], gate.explain())
-        self.assertEqual(gate.decision(), "human", gate.explain())
-        self.assertIn("the CEO's decision is unknown", gate.proc.stdout)
+        self.assertEqual(gate.decision(), "hold", gate.explain())
+        self.assertIn("reason=stage mark unread:", gate.proc.stdout)
+        self.assertNotIn("decision=human", gate.proc.stdout)
+        self.assertEqual(gate.merges, [], gate.explain())
+
+    def test_no_list_anywhere_and_an_unreadable_side_holds(self):
+        fx = fixture()
+        del fx["view"]["files"]
+        del fx["compare"]["files"]
+        fx["release_fails"] = [MERGE_BASE]
+        gate = run_gate(fx, seed=(APPROVE_HEAD,))
+        self.assertEqual(gate.decision(), "hold", gate.explain())
+        self.assertEqual(gate.merges, [], gate.explain())
 
 
 class APrelaunchMergeIsFollowedUpTest(unittest.TestCase):
@@ -794,14 +924,16 @@ class TheActRowsTest(unittest.TestCase):
                 row = pipeline_act.record(name)
                 self.assertEqual(row["tag"], tag)
                 self.assertEqual(row["kind"], "progress")
-                self.assertFalse(row["adopted"])
                 self.assertEqual(row["state"], "unchanged")
                 self.assertIsNone(row["discharges"])
                 self.assertIsNone(row["cadence_s"])
                 self.assertTrue(row["cadence_why"].strip())
-                self.assertEqual(row["emits"]["file"], "scripts/evaluate_and_merge.sh")
-                text = (ROOT / row["emits"]["file"]).read_text()
+                self.assertTrue(row["adopted"])
+                self.assertEqual(row["emits"]["file"], ".github/workflows/merge-gate.yml")
+                # The workflow's step is scripts/evaluate_and_merge.sh, read through.
+                text = SCRIPT.read_text()
                 self.assertEqual(text.count(row["emits"]["anchor"]), 1)
+                self.assertIn(f"={tag}\n", text)
 
     def test_the_registry_checks_clean(self):
         self.assertEqual(pipeline_act.problems(), [])
