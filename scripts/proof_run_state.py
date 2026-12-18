@@ -29,7 +29,10 @@ applies to round records).
 
   none           no receipt, no open pull request or remote branch in the
                  card's family `agent/DRE-<n>-`, no `⏳`/`🧠 model-attempt`
-                 line in the last 24 hours. Nobody is on it.
+                 line in the last 24 hours. Nobody is on it. The overdue
+                 sweep's own daily `⏳` note (`proof_overdue_sweep.MARK`)
+                 is a mark, not a run's step line, and is no sign
+                 (DRE-11336).
   someone-else   no receipt, but one of those signs — the line names it.
   running        the newest `🧠 model-attempt` after the receipt names a run
                  GitHub has not completed, or the receipt is younger than 30
@@ -183,6 +186,20 @@ def _unknown(what: str, error, receipts, dispatches, record=None) -> State:
                  dispatches, None, receipts, record)
 
 
+def is_heartbeat(body: str) -> bool:
+    """Is this comment body a run's heartbeat — a `⏳` step line — and not the
+    overdue sweep's own daily `⏳` note on the proof (DRE-11336)?
+
+    The note's wording is the sweep's `MARK`, read here, never restated. It
+    is imported inside the function because `proof_overdue` imports this
+    module before it sets the `TAG` the sweep checks its own against: a
+    top-level import makes a loop that breaks all three overdue modules."""
+    import proof_overdue_sweep  # noqa: PLC0415 — proof_overdue_sweep imports proof_overdue, which imports this
+
+    body = (body or "").strip()
+    return body.startswith(HEARTBEAT) and not body.startswith(proof_overdue_sweep.MARK)
+
+
 def _unclaimed(repo, identifier, own, now, read, receipts, record) -> State:
     """No receipt: is anybody else on the card?"""
     family = f"agent/{identifier}-"
@@ -206,7 +223,7 @@ def _unclaimed(repo, identifier, own, now, read, receipts, record) -> State:
             lines.append(f"someone-else — branch {branch} exists on the remote "
                          "and no proof-run receipt names it")
     fresh = [c for c in own
-             if _body(c).startswith((HEARTBEAT, RUN_MARKER))
+             if (is_heartbeat(_body(c)) or _body(c).startswith(RUN_MARKER))
              and (when := _when(c.get("createdAt"))) and now - when < FRESH]
     if fresh:
         newest = fresh[-1]
