@@ -3744,12 +3744,14 @@ MERGED_NOT_CLOSED_MARKER = "Merged — card deliberately left open"
 # Its last sentence says how to close by hand (DRE-11324): agent-bureau's relay
 # lane guard (DRE-7327) sends a `no-code` card that reaches Done with no
 # record in the hour before back to Queued, and a person's comment is a record.
+# The sentence names the label because the guard reads no other card, and a
+# left-open card need not carry it (a `DEMO:` card, say).
 CLOSED_BY_OPERATOR = (
     "This card is operator-closed / closes-on-evidence and was deliberately "
     "NOT auto-closed — close it by hand when the real work is done. "
     "To close it by hand, say in a comment what was done, then move it to "
-    "Done — a card moved to Done with no comment from a person in the hour "
-    "before is sent back to Queued."
+    "Done — a card labeled no-code that is moved to Done with no comment from "
+    "a person in the hour before is sent back to Queued."
 )
 CLOSED_BY_ITS_CHILDREN = (
     "This epic was deliberately NOT auto-closed, and it should not be closed "
@@ -3918,8 +3920,11 @@ def merged_not_closed_comment(
 # waiting row beside the gaps still holds the card, and files nothing.
 
 #: What `read_merged_pr` asks GitHub for, and all `proof_evidence_gap` reads.
-#: `files` names the record the pull request added (DRE-6141).
-MERGED_PR_FIELDS = "headRefName,headRefOid,mergedAt,state,comments,files"
+#: `files` names the record the pull request added (DRE-6141). `changedFiles`
+#: is GitHub's own count of them: the documents close (DRE-11324) refuses a
+#: `files` list shorter than it, because `gh` may cap that list and the close
+#: has to see every file, where the PROOF reader only has to find one.
+MERGED_PR_FIELDS = "headRefName,headRefOid,mergedAt,state,comments,files,changedFiles"
 
 
 def read_merged_pr(pr_url: str) -> dict | None:
@@ -4231,9 +4236,11 @@ def merge_close_ruling(
 # card closes when (1) it is not a person's step — none of the labels below,
 # no break-glass review owed, no operator/`DEMO:`/`PROOF:` title, not an epic;
 # (2) every file its merged pull request changed is `docs` to
-# `check_tdd_commits.classify_path`, path alone; and (3) `_merge_evidence_gap`
-# finds no gap. Rule 1 is what keeps the six portico false closes out: each was
-# an operator card whose runbook — a document — merged.
+# `check_tdd_commits.classify_path`, path alone, read off a `files` list as
+# long as GitHub's `changedFiles` (a capped list is refused); and (3)
+# `_merge_evidence_gap` finds no gap. Rule 1 is what keeps the portico false
+# closes out: each `no-code` one was an operator card whose runbook — a
+# document — merged; the two `DEMO:` ones never carried `no-code`.
 #
 # The case is asked only while `config/docs-merge-close.json` says `live:
 # true`. It ships off: until the lane guard treats the close note as a record,
@@ -4262,7 +4269,7 @@ DOCS_MERGE_CLOSE_NOTE = (
 
 #: A card carrying any of these is a person's step, whatever it merged.
 _PERSON_STEP_LABELS = frozenset(
-    ("agent:ops", "operator-step", "needs-human", "hand-built", "break-glass")
+    ("agent:ops", "operator-step", _HOLD_LABEL, "hand-built", "break-glass")
 )
 #: `[OPERATOR]`, or the word OPERATOR (`OPERATOR:`, `OPERATOR MILESTONE …`).
 _OPERATOR_TITLE_RE = re.compile(r"^\s*(\[operator\]|operator\b)", re.IGNORECASE)
@@ -4307,13 +4314,28 @@ def _persons_step(title: str, labels: list[str], has_children: bool) -> bool:
     )
 
 
-def documents_only(files) -> bool:
+def files_listed_whole(files, changed_files) -> bool:
+    """Is `files` every file GitHub counts in `changed_files`? Fails closed: a
+    count that is missing or not a number, or a list of another length, is
+    not whole — `gh pr view --json files` may cap the list."""
+    return (
+        isinstance(files, list)
+        and isinstance(changed_files, int)
+        and not isinstance(changed_files, bool)
+        and len(files) == changed_files
+    )
+
+
+def documents_only(files, changed_files) -> bool:
     """Rule 2: did the pull request change documents and nothing else? Each
     path is classified alone — the strict answer, so a docstring-only Python
-    edit is code. No file list, or an empty one, is not documents."""
+    edit is code. No file list, an empty one, or one short of GitHub's
+    `changedFiles` (`files_listed_whole`) is not documents."""
     import check_tdd_commits  # lazy: the one docs classifier the TDD gate uses
 
-    paths = [(f or {}).get("path") for f in files or [] if isinstance(f, dict)]
+    if not files_listed_whole(files, changed_files):
+        return False
+    paths = [(f or {}).get("path") for f in files if isinstance(f, dict)]
     if not paths or len(paths) != len(files) or not all(paths):
         return False
     return all(check_tdd_commits.classify_path(p) == "docs" for p in paths)
@@ -4330,8 +4352,16 @@ def _docs_close_note(
     if not docs_merge_close_live() or _persons_step(title, labels, has_children):
         return None
     pr = read_merged_pr(pr_url)
-    if not documents_only((pr or {}).get("files")):
-        gap = "the merged pull request changed more than documents, or could not be read"
+    if pr is None:
+        # The read failure names itself, never as "more than documents".
+        gap = _merge_evidence_gap(identifier, pr)
+    elif not files_listed_whole(pr.get("files"), pr.get("changedFiles")):
+        files = pr.get("files")
+        gap = (f"the merged pull request listed "
+               f"{len(files) if isinstance(files, list) else 'no'} of its "
+               f"{pr.get('changedFiles')!r} changed files")
+    elif not documents_only(pr["files"], pr["changedFiles"]):
+        gap = "the merged pull request changed more than documents"
     else:
         gap = _merge_evidence_gap(identifier, pr)
     if gap is not None:
