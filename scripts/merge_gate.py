@@ -692,7 +692,7 @@ class Decision:
     #: again with it (`verifier_scope=ask`).
     ask_verifier_scope: bool = False
     #: The release stage (DRE-10719): True only when the caller passed no
-    #: stage and the decision stopped at condition 2 or 3, the only place a
+    #: stage and the decision stopped at condition 2, the only place a
     #: `prelaunch` reading could change it. The workflow then reads the stage
     #: once and asks again with it (`stage=ask`).
     ask_stage: bool = False
@@ -2072,7 +2072,8 @@ def gated_as_prelaunch(stage, stage_change: bool, head_branch) -> bool:
     return not proof_record.proof_record_branch(head_branch)
 
 
-def evaluate_stage_decision(stage_decision, reason="") -> Optional[Decision]:
+def evaluate_stage_decision(stage_decision, reason="",
+                            unread: bool = False) -> Optional[Decision]:
     """Condition G (DRE-10719): a pull request that changes `stage` or
     `stage_decisions` merges only when the CEO's decision it proposes reads
     `verified` (`release_stage.py verify-decision`). None = proceed.
@@ -2082,7 +2083,18 @@ def evaluate_stage_decision(stage_decision, reason="") -> Optional[Decision]:
     waits for a person: the critic judges the change as code and holds no
     Linear key, so no verdict and no wake changes this answer. The reader's
     reason is quoted on one line, and the pull request supplies part of what
-    it quotes (the decision's words), so no verdict marker survives in it."""
+    it quotes (the decision's words), so no verdict marker survives in it.
+
+    `unread` is a pull request whose file list may name the release.json and
+    one side of which could not be read, so whether it changes the stage is
+    not known. That is a `hold`, never `human`: nothing needs a person, and
+    the next evaluation reads both sides again (as condition 3's unreadable
+    scope holds)."""
+    if unread:
+        why = " ".join(without_verdict_markers(reason or "").split())
+        return Decision("hold", "stage mark unread: "
+                        + (why or "the release.json could not be read")
+                        + " — holding; the next evaluation reads it again")
     if stage_decision == STAGE_DECISION_VERIFIED:
         return None
     status = (STAGE_DECISION_UNVERIFIED if stage_decision == STAGE_DECISION_UNVERIFIED
@@ -2138,6 +2150,7 @@ def _decide(
     stage_change: bool = False,
     stage_decision=None,
     stage_decision_reason: str = "",
+    stage_unread: bool = False,
 ) -> Decision:
     """The whole gate: conditions 0 → D → 1 → 2 → 3 → B → P → S → F → 4 → W
     → O → G, first blocker wins.
@@ -2235,23 +2248,28 @@ def _decide(
 
     `stage` is the repo's effective release stage (DRE-10719), as
     `release_stage.py read` prints it from the default branch. `prelaunch`
-    makes conditions 2 and 3 not required — their absence, staleness or a
-    standing rejection neither waits nor holds — and leaves every other
-    condition as it is, in its place; `gated_as_prelaunch` names the pull
-    requests always gated as `live` whatever the stage. Any other value is
-    `live`. The default (None) is `live` too, and a decision that stopped at
-    condition 2 or 3 then asks for the stage (`ask_stage`), because there and
-    only there a `prelaunch` reading changes the answer: past 2 and 3 the
-    two stages decide alike, reason and carry included.
+    makes condition 2 not required — the critic verdict's absence,
+    staleness or a standing rejection neither waits nor holds — and leaves
+    every other condition as it is, in its place. Condition 3 decides as
+    under `live` once the critic's APPROVE is bound; with none, only a
+    Verifier verdict bound to the head is read, and one that does not pass
+    holds. `gated_as_prelaunch` names the pull requests always gated as
+    `live` whatever the stage. Any other value is `live`. The default (None)
+    is `live` too, and a decision that stopped at condition 2 then asks for
+    the stage (`ask_stage`), because there and only there a `prelaunch`
+    reading changes the answer: past 2 the two stages decide alike, reason
+    and carry included.
 
     `stage_change` / `stage_decision` / `stage_decision_reason` are condition
     G's record: whether the pull request changes `stage` or
     `stage_decisions` in its release.json (`release_stage.changes_stage`), and
     the decision check's answer for the decision it proposes. A decision
-    passed alone is a stage change. Evaluated LAST, after O, so a stage
+    passed alone is a stage change. `stage_unread` is one whose release.json
+    could not be read on both sides: gated as a stage change, and held. Evaluated LAST, after O, so a stage
     change waits for a person only once every other condition said merge.
     The defaults reproduce the pre-DRE-10719 behavior."""
-    stage_change = bool(stage_change or stage_decision is not None)
+    stage_change = bool(stage_change or stage_unread
+                        or stage_decision is not None)
     prelaunch = gated_as_prelaunch(stage, stage_change, head_branch)
     blocked = evaluate_conflict(merge_state)
     if blocked:
@@ -2284,8 +2302,10 @@ def _decide(
     late_notes = []
 
     def _unread_stage(decision: Decision) -> Decision:
-        """DRE-10719: a stop at 2 or 3 with no stage read asks for it — the
-        one place a `prelaunch` reading would decide differently."""
+        """DRE-10719: a stop at condition 2 with no stage read asks for it —
+        the one place a `prelaunch` reading would decide differently. A stop
+        at 3 never asks: condition 3 decides alike in both stages whenever
+        the critic's APPROVE is bound to the head."""
         if stage is None and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change,
                                                 head_branch):
             decision.ask_stage = True
@@ -2296,38 +2316,51 @@ def _decide(
     blocked = evaluate_critic(
         critic_line, head_sha, head_content_id, pr_commit_shas
     )
-    # DRE-10719: under `prelaunch` neither 2 nor 3 is required. A critic
+    # DRE-10719: under `prelaunch` condition 2 is not required. A critic
     # APPROVE bound to the head is still honoured exactly as under `live`;
     # anything short of one is a merge that skipped the review, which honours
-    # no verdict, so nothing is carried and condition 3 is not read.
+    # no critic verdict, so nothing is carried.
     reviewed = blocked is None
     if blocked and not prelaunch:
         return _unread_stage(blocked)
+    verifier_line = first_line(
+        latest_verdict_comment(comments, qa_login, VERIFIER_MARKER)
+    )
+    verifier_sha = verdict_sha(verifier_line)
     note = ""
     if reviewed:
         critic_sha = verdict_sha(critic_line)
         if critic_sha and critic_sha != head_sha:
             carried.append(f"critic@{critic_sha}")
 
-        verifier_line = first_line(
-            latest_verdict_comment(comments, qa_login, VERIFIER_MARKER)
-        )
+        # Condition 3 decides exactly as under `live` in both stages once the
+        # critic's APPROVE is bound: `standards/release-stage.md` lets a
+        # prelaunch merge go without the critic, never past a Verifier FAIL.
         blocked, note = evaluate_verifier(
             verifier_line, head_sha, head_content_id, pr_commit_shas,
             scope=verifier_scope,
         )
-        if blocked and not prelaunch:
-            return _unread_stage(blocked)
-        verifier_sha = verdict_sha(verifier_line)
-        # Only a verdict that CARRIED is reported as carried: one the Verifier
-        # no longer gates was ignored, not honoured (DRE-7165) — and under
-        # `prelaunch` a verifier verdict that does not pass is not read at all.
         if blocked:
-            note = ""
-        elif verifier_sha and verifier_sha != head_sha and carries_content(
+            return _noted(blocked)
+        # Only a verdict that CARRIED is reported as carried: one the Verifier
+        # no longer gates was ignored, not honoured (DRE-7165).
+        if verifier_sha and verifier_sha != head_sha and carries_content(
             verifier_line, verifier_sha, head_content_id, pr_commit_shas
         ):
             carried.append(f"verifier@{verifier_sha}")
+    elif verifier_sha and (verifier_sha == head_sha or carries_content(
+            verifier_line, verifier_sha, head_content_id, pr_commit_shas)):
+        # A prelaunch merge that skipped the review still stops at a Verifier
+        # verdict bound to this head that does not pass: the review is not
+        # waited for, but a standing FAIL of this very head is never merged
+        # past. A verdict for an earlier head, or none, is the review not yet
+        # done — the Verifier verifies an approved head — and is not read.
+        blocked, _ = evaluate_verifier(
+            verifier_line, head_sha, head_content_id, pr_commit_shas,
+            scope=verifier_scope,
+        )
+        if blocked:
+            return _noted(blocked)
 
     def _decided(decision: Decision) -> Decision:
         """Attach the carry record to whatever the gate finally decides —
@@ -2402,14 +2435,18 @@ def _decide(
     # Condition G (DRE-10719), last: a change to the stage mark merges only
     # on a verified CEO decision, in every repo, whatever its stage.
     if stage_change:
-        blocked = evaluate_stage_decision(stage_decision, stage_decision_reason)
+        blocked = evaluate_stage_decision(stage_decision, stage_decision_reason,
+                                          unread=stage_unread)
         if blocked:
             return _decided(blocked)
 
     if not reviewed:
+        # The verdict is named by its first line with every verdict marker
+        # taken out: this reason may be quoted into a comment the gate reads.
+        named = " ".join(without_verdict_markers(critic_line or "").split())
         reason = (
             "CI green — prelaunch: merged without waiting for review "
-            f"(critic: {critic_line or 'no verdict'}) — merge as qa-bot"
+            f"(critic: {named or 'no verdict'}) — merge as qa-bot"
         )
     elif carried:
         reason = (
@@ -2559,12 +2596,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "reports it. Empty or unreadable with --base-ref "
                              "passed is UNKNOWN, and holds")
     # The release stage (DRE-10719) — optional; omitting it decides as
-    # `live` and, on a stop at condition 2 or 3, prints `stage=ask`.
+    # `live` and, on a stop at condition 2, prints `stage=ask`.
     parser.add_argument("--stage", default=None,
                         help="the repo's effective stage as `release_stage.py "
                              "read --repo` prints it from the default branch: "
-                             "prelaunch does not wait for the critic or the "
-                             "verifier; anything else is live")
+                             "prelaunch does not wait for the critic; "
+                             "anything else is live")
     parser.add_argument("--stage-change", action="store_true",
                         help="the pull request changes `stage` or "
                              "`stage_decisions` in its release.json "
@@ -2579,6 +2616,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage-decision-reason", default="",
                         help="the decision check's own reason= line, quoted "
                              "in the decision's reason")
+    parser.add_argument("--stage-unread", action="store_true",
+                        help="the pull request's release.json could not be "
+                             "read on both sides, so whether it changes the "
+                             "stage is unknown — gated as a stage change, and "
+                             "held until a read succeeds")
     return parser
 
 
@@ -2939,6 +2981,7 @@ def main(argv=None) -> int:
         stage=args.stage, stage_change=args.stage_change,
         stage_decision=args.stage_decision,
         stage_decision_reason=args.stage_decision_reason,
+        stage_unread=args.stage_unread,
     )
     if body_note:
         decision.notes.append(body_note)
@@ -2969,7 +3012,7 @@ def main(argv=None) -> int:
     # The workflow reads the card once and runs the decision again with it.
     if decision.ask_verifier_scope:
         print("verifier_scope=ask")
-    # DRE-10719: only on a stop at condition 2 or 3 decided with no --stage.
+    # DRE-10719: only on a stop at condition 2 decided with no --stage.
     # The workflow reads the stage once and runs the decision again with it.
     if decision.ask_stage:
         print("stage=ask")

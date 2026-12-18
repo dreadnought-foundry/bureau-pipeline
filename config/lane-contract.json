@@ -148,7 +148,7 @@
       "path": ".github/workflows/qa-review.yml"
     },
     "merge-gate.yml": {
-      "what": "the gate — merges on CI green plus a bound APPROVE",
+      "what": "the gate — merges on CI green plus a bound APPROVE (in a prelaunch repo on CI green, reviewed after — standards/release-stage.md)",
       "path": ".github/workflows/merge-gate.yml"
     },
     "linear-sync.yml": {

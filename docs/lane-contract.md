@@ -238,7 +238,7 @@ _Waiting on: the routing verdict exists and is readable (DRE-2724); still needed
 | `agent-task.yml` | the build run — starts a card's build in its start lane and reports where it landed | `.github/workflows/agent-task.yml` |
 | `agent-fix.yml` | the fix run — REQUEST_CHANGES or a merge conflict | `.github/workflows/agent-fix.yml` |
 | `qa-review.yml` | the adversarial critic — writes the verdict the gate reads | `.github/workflows/qa-review.yml` |
-| `merge-gate.yml` | the gate — merges on CI green plus a bound APPROVE | `.github/workflows/merge-gate.yml` |
+| `merge-gate.yml` | the gate — merges on CI green plus a bound APPROVE (in a prelaunch repo on CI green, reviewed after — standards/release-stage.md) | `.github/workflows/merge-gate.yml` |
 | `linear-sync.yml` | the merge seam — closes the card off GitHub's merge event | `.github/workflows/linear-sync.yml` |
 | `reconcile.py` | the ~15-minute sweep — promotion, staleness nudges, unsticking | `scripts/reconcile.py` |
 | `linear_ops.py` | the guarded write layer every other writer goes through | `scripts/linear_ops.py` |

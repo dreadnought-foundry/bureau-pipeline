@@ -621,8 +621,11 @@ python3 .bureau-pipeline/scripts/proof_record.py gather \
 
 # The stage mark (DRE-10719): does this pull request change `stage` or
 # `stage_decisions` in its own release.json? Read at its merge base and its
-# head, only where its files may include the file: the one read's list names
-# it, or is not a list, or holds 100 entries and may be cut short.
+# head, only where its files may include the file. Two lists answer that: the
+# one read's (`files[].path`, cut at 100) and the compare record's
+# (`files[].filename` or `previous_filename`, cut at 300). A list that names
+# the file is a yes; else a whole list that does not is a no; else — neither
+# is a list, or each may be cut short — it is a yes, and the file is read.
 RELEASE_PATH=.github/bureau/release.json
 STAGE_CHANGE=no
 STAGE_CHANGE_ARGS=()
@@ -640,7 +643,19 @@ release_at() {
     echo unreadable
   fi
 }
-TOUCHES_RELEASE=$(python3 -c 'import json, sys; f = json.load(open(sys.argv[1])).get("files"); print("yes" if not isinstance(f, list) or len(f) >= 100 or any(isinstance(x, dict) and x.get("path") == sys.argv[2] for x in f) else "no")' /tmp/pr-view.json "$RELEASE_PATH" 2>/dev/null || echo yes)
+TOUCHES_RELEASE=$(python3 -c 'import json, sys
+def listed(path, keys, cap):
+    try:
+        f = json.load(open(path)).get("files")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(f, list):
+        return None
+    if any(isinstance(x, dict) and sys.argv[3] in (x.get(k) for k in keys) for x in f):
+        return True
+    return None if len(f) >= cap else False
+said = [listed(sys.argv[1], ("path",), 100), listed(sys.argv[2], ("filename", "previous_filename"), 300)]
+print("yes" if True in said or False not in said else "no")' /tmp/pr-view.json /tmp/compare.json "$RELEASE_PATH" 2>/dev/null || echo yes)
 if [ "$TOUCHES_RELEASE" = yes ]; then
   BEFORE_REF=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   [ -n "$BEFORE_REF" ] || BEFORE_REF=$BASE
@@ -667,7 +682,8 @@ print("yes" if release_stage.changes_stage(*sides) else "no")' \
     STAGE_CHANGE_ARGS=(--stage-change --stage-decision "${CHECKED:-unknown}"
                        --stage-decision-reason "${CHECKED_WHY:-the decision check printed no answer}")
   elif [ "$STAGE_CHANGE" != no ]; then
-    STAGE_CHANGE_ARGS=(--stage-change --stage-decision unknown
+    # Unread is a hold, not a person's call: the next wake reads it again.
+    STAGE_CHANGE_ARGS=(--stage-unread
                        --stage-decision-reason "$RELEASE_PATH could not be read on both sides of this pull request, so whether it changes the stage is unknown")
   fi
 fi
@@ -704,12 +720,16 @@ gate_decision() {
     ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \
     ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 }
-gate_decision | tee /tmp/gate-decision
+gate_decision > /tmp/gate-decision
 
-# The stage look (DRE-10719): only on a stop at the critic or the verifier
-# (`stage=ask`), the one place a prelaunch stage changes the answer, the
-# repo's stage is read ONCE, from its default branch, and the decision runs
-# again with it. A read that fails, or prints anything but prelaunch, is live.
+# The stage look (DRE-10719): only on a stop at the critic (`stage=ask`), the
+# one place a prelaunch stage changes the answer, the repo's stage is read
+# ONCE, from its default branch, and the decision runs again with it. A read
+# that fails, or prints anything but prelaunch, is live. The first pass is
+# never printed, so a run still prints ONE decision before its second looks
+# (tests/test_fix_lane_recheck_scenario.py): the look costs one contents
+# read and one local evaluation, on a stop at the critic only — an approved
+# pull request, and a stop at any other condition, reads no stage.
 if grep -qx 'stage=ask' /tmp/gate-decision; then
   python3 .bureau-pipeline/scripts/release_stage.py read --repo "$REPO_FULL" \
     > /tmp/release-stage.txt 2>/dev/null || true
@@ -719,8 +739,8 @@ if grep -qx 'stage=ask' /tmp/gate-decision; then
   echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
   STAGE_ARGS=(--stage "$STAGE")
   gate_decision > /tmp/gate-decision
-  cat /tmp/gate-decision
 fi
+cat /tmp/gate-decision
 
 # The Verifier scope second look (DRE-7165): only after the stale-verifier
 # hold (`verifier_scope=ask`), the card is read ONCE, the read the Verifier
@@ -874,14 +894,14 @@ if [ "$DECISION" = "hold" ] && [ -z "$STACKED" ] && [ -z "$OWNER_HOLD" ]; then
     --body-file /tmp/hold-note.md \
     || echo "the hold note did not post — the hold stands; the next evaluation tries again"
 fi
-# An act's tag, read off the registry, never spelled here (DRE-10719).
-act_tag() {
-  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import pipeline_act; print(pipeline_act.tag(sys.argv[1]))' "$1"
-}
+# The two acts' tags (DRE-10719), ADOPTED: each is the per-head idempotency
+# key of its note, `<tag> @<head>` — gate_note.py's marker, counted before it
+# posts, so a second wake on a merged head posts nothing twice.
+PRELAUNCH_MERGE_TAG=merged-before-review
+STAGE_CHANGE_TAG=stage-changed
 # The note a merge that skipped the review leaves, once per head (DRE-10719).
 prelaunch_note() {
-  local tag
-  tag=$(act_tag prelaunch-merge) || return 1
+  local tag=$PRELAUNCH_MERGE_TAG
   printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
     "$tag" "$SHA" "$REPO_FULL" \
     "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
@@ -898,8 +918,7 @@ prelaunch_note() {
 # A merged change to the stage mark, announced on the pull request and on its
 # card (DRE-10719). The two sides are the ones read before the decision.
 announce_stage_change() {
-  local tag
-  tag=$(act_tag stage-change) || return 1
+  local tag=$STAGE_CHANGE_TAG
   python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
 def text(path):
     try:

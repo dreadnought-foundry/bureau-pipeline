@@ -10,7 +10,8 @@ Linear card → relay Lambda → repository_dispatch on the product repo
       agent-task   card → engineer/frontend/devops agent → PR (author = bureau-bot)
       qa-review    PR → adversarial critic → plain-English verdict
       verify       UI/multi-system PR → independent scenario test → PASS/FAIL
-      merge-gate   CI green + verdict APPROVE → qa-bot merges
+      merge-gate   CI green + verdict APPROVE → qa-bot merges (prelaunch: CI green
+                   → merges, reviewed after — standards/release-stage.md)
       linear-sync  merge event → card Done (GitHub's truth, not an agent claim)
       plan         epic → collision-free sub-issues + plan comment
       medic        failed run → classify → retry once (never into a park or a
@@ -94,8 +95,9 @@ critic verdicts.** Nobody human reads a diff or clicks merge in the normal flow.
 ## Two-robot safety (enforced by identity)
 `agent-bureau-bot` **authors** PRs; `agent-bureau-qa-bot` **merges**. Author ≠
 merger is enforced by *different GitHub identities*, not a policy a bot could
-ignore. Merge happens only on **CI green AND critic verdict APPROVE**; the card
-goes Done off GitHub's merge event.
+ignore. Merge happens only on **CI green AND critic verdict APPROVE** — in a
+`live` repo; a `prelaunch` repo merges on CI green and is reviewed after
+(`standards/release-stage.md`) — and the card goes Done off GitHub's merge event.
 
 ## Operator does DevOps (the load-bearing boundary)
 Agents have **no cloud credentials.** The DevOps agent *authors* CDK / CI /
