@@ -99,10 +99,11 @@ A hold and a no-op are the train working, so both are `inactive` — reported, n
 | `ci-red` | — nobody's hand clears it |
 | `ci-absent` | — nobody's hand clears it |
 | `walk-bound` | `gh workflow run release-train.yml --repo <owner>/<name> -f surface=<surface>` |
+| `repeat-failure` | `gh workflow run release-train.yml --repo <owner>/<name> -f surface=<surface>` |
 | `deferred` | `deferred: the line <surface>'s own script printed — this record's reason carries it verbatim, and it names the person the deployment is owed to` |
 | `release` | — nobody's hand clears it |
 | `released` | — nobody's hand clears it |
-| `script-failed` | `<the surface's declared rollback>` |
+| `script-failed` | `if the release left <surface> changed: <the surface's declared rollback> — the surface script's last lines in this run's log say what state it left` |
 | `no-tag` | `<the surface's declared rollback>` |
 | `tag-not-annotated` | `<the surface's declared rollback>` |
 | `tag-elsewhere` | `<the surface's declared rollback>` |
