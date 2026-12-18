@@ -26,9 +26,11 @@ find the record in the hour before the Done. Anything short of that, or the
 switch off, is today's behavior exactly.
 
 THE REPLAY: the six portico false closes the guard was written for
-(`tests/fixtures/portico-false-closes.json`) all stay open with the switch on
-and a documents-only, approved stand-in pull request — rule 1 alone has to
-hold each one.
+(`tests/fixtures/portico-false-closes.json`, seven rows) all stay open with
+the switch on and a documents-only, approved stand-in pull request. Rule 1
+alone holds the five `OPERATOR` rows, which carry `no-code`; the two `DEMO:`
+rows carry no `no-code` label, so the documents case is never asked for them
+and the `DEMO:` arm of the guard holds them, as it does today.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_card_done_documents_close.py -v
 """
@@ -74,8 +76,8 @@ CLOSE_NOTE = (
 )
 HAND_CLOSE = (
     "To close it by hand, say in a comment what was done, then move it to "
-    "Done — a card moved to Done with no comment from a person in the hour "
-    "before is sent back to Queued."
+    "Done — a card labeled no-code that is moved to Done with no comment from "
+    "a person in the hour before is sent back to Queued."
 )
 NO_CODE_SENTENCE = f"carries the '{linear_ops.NO_CODE_LABEL}' label"
 
@@ -88,8 +90,17 @@ def _verdict(token: str, sha: str, login: str = QA) -> dict:
     }
 
 
-def _merged_pr(comments=None, head_ref=None, head=HEAD, files=DOCS, card=CARD) -> dict:
-    return {
+_COUNT = object()
+
+
+def _merged_pr(
+    comments=None, head_ref=None, head=HEAD, files=DOCS, card=CARD, changed=_COUNT
+) -> dict:
+    """`changed` is GitHub's `changedFiles`: by default the length of `files`,
+    so the list is whole; None leaves the key out."""
+    if changed is _COUNT:
+        changed = len(files) if isinstance(files, list) else None
+    pr = {
         "url": PR_URL,
         "headRefName": head_ref or f"agent/{card}-brand-readme",
         "headRefOid": head,
@@ -98,6 +109,9 @@ def _merged_pr(comments=None, head_ref=None, head=HEAD, files=DOCS, card=CARD) -
         "comments": [_verdict("APPROVE", HEAD)] if comments is None else comments,
         "files": files,
     }
+    if changed is not None:
+        pr["changedFiles"] = changed
+    return pr
 
 
 APPROVED = _merged_pr()
@@ -289,6 +303,14 @@ def test_a_persons_step_stays_open_exactly_as_today(switch, title, labels, child
         assert linear_ops.CLOSED_BY_ITS_CHILDREN in writes.order[-1][1][1]
 
 
+def test_the_replay_rows_split_five_by_rule_one_and_two_by_the_label():
+    """The docstrings above say which rows rule 1 holds; this pins the split."""
+    with_label = [c for c in FALSE_CLOSES if linear_ops.NO_CODE_LABEL in c["labels"]]
+    without = [c for c in FALSE_CLOSES if linear_ops.NO_CODE_LABEL not in c["labels"]]
+    assert len(with_label) == 5 and all(c["title"].startswith("OPERATOR") for c in with_label)
+    assert len(without) == 2 and all(c["title"].startswith("DEMO:") for c in without)
+
+
 # --------------------------------------------------------------------------
 # rules 2 and 3: the pull request and the merge
 # --------------------------------------------------------------------------
@@ -297,6 +319,9 @@ NOT_ELIGIBLE = [
     pytest.param(_merged_pr(files=DOCS + [{"path": "tests/test_brand.py"}]), id="a-test-file"),
     pytest.param(_merged_pr(files=[]), id="no-files"),
     pytest.param(_merged_pr(files=None), id="files-not-read"),
+    pytest.param(_merged_pr(changed=len(DOCS) + 1), id="files-short-of-changed-files"),
+    pytest.param(_merged_pr(changed=None), id="changed-files-not-read"),
+    pytest.param(_merged_pr(changed="2"), id="changed-files-not-a-number"),
     pytest.param(_merged_pr(comments=[]), id="no-critic-verdict"),
     pytest.param(
         _merged_pr(comments=[_verdict("APPROVE", HEAD), _verdict("REQUEST_CHANGES", HEAD)]),
@@ -318,6 +343,37 @@ def test_an_ineligible_merge_stays_open_with_todays_comment(switch, pr):
     assert "AUTO-DONE SKIPPED" in out
 
 
+def test_a_file_list_short_of_changed_files_is_not_documents():
+    """`gh pr view --json files` may cap the list; a merged pull request whose
+    first files are documents and whose rest is source must not read as
+    documents. Only a list as long as GitHub's own `changedFiles` counts."""
+    assert linear_ops.documents_only(DOCS, len(DOCS)) is True
+    assert linear_ops.documents_only(DOCS, len(DOCS) + 1) is False
+    assert linear_ops.documents_only(DOCS, None) is False
+    assert linear_ops.documents_only(DOCS, True) is False
+    assert "changedFiles" in linear_ops.MERGED_PR_FIELDS.split(",")
+
+
+@pytest.mark.parametrize(
+    ("pr", "said", "not_said"),
+    [
+        pytest.param(None, "could not be read from GitHub", "more than documents",
+                     id="read-failed"),
+        pytest.param(_merged_pr(files=DOCS + [{"path": "scripts/brand.py"}]),
+                     "changed more than documents", "could not be read",
+                     id="not-documents"),
+        pytest.param(_merged_pr(changed=len(DOCS) + 1),
+                     "listed 2 of its 3 changed files", "could not be read",
+                     id="list-short"),
+    ],
+)
+def test_the_refusal_line_names_its_one_cause(switch, pr, said, not_said):
+    switch(ON)
+    out, _, _ = _run_card_done(pr=pr)
+    line = next(l for l in out.splitlines() if l.startswith(f"documents card {CARD} stays open"))
+    assert said in line and not_said not in line
+
+
 def test_files_are_classified_by_path_alone():
     """A docstring-only Python edit is code here: the strict, path-only
     answer, with no file content passed."""
@@ -331,8 +387,8 @@ def test_files_are_classified_by_path_alone():
         return real(*args, **kwargs)
 
     with patch.object(check_tdd_commits, "classify_path", spy):
-        assert linear_ops.documents_only(DOCS) is True
-        assert linear_ops.documents_only([{"path": "scripts/brand.py"}]) is False
+        assert linear_ops.documents_only(DOCS, len(DOCS)) is True
+        assert linear_ops.documents_only([{"path": "scripts/brand.py"}], 1) is False
     assert calls and all(len(a) == 1 and not k for a, k in calls)
 
 
@@ -478,12 +534,14 @@ def test_the_fixture_holds_the_six_closes_and_both_dre_2241_shapes():
 )
 def test_each_portico_false_close_stays_open(switch, close):
     """The switch on, a stand-in pull request on the card's own branch that is
-    documents-only and approved at the merged head: rules 2 and 3 hold, so
-    rule 1 alone has to keep each card open."""
+    documents-only and approved at the merged head: rules 2 and 3 hold. For
+    the five `OPERATOR` rows, which carry `no-code`, rule 1 alone keeps the
+    card open; the two `DEMO:` rows carry no `no-code`, so the documents case
+    is never asked and the guard's `DEMO:` arm holds them."""
     switch(ON)
     ident = close["card"]
     pr = _merged_pr(card=ident, files=[{"path": "docs/runbooks/operator.md"}])
-    assert linear_ops.documents_only(pr["files"])
+    assert linear_ops.documents_only(pr["files"], pr["changedFiles"])
     assert linear_ops._merge_evidence_gap(ident, pr) is None
     out, writes, read = _run_card_done(close["title"], close["labels"], pr=pr, ident=ident)
     writes.state.assert_not_called()
