@@ -211,8 +211,8 @@ A repository on the canary channel writes the ref its other stubs ride in both
 - It sets up the surface's Node from its `node_dir` in release.json, as the
   train's release job does, and installs nothing: `Read the surface's node`
   and `Set up the surface's node`, after the gates and before the role. A
-  surface with no `node_dir` gets no Node step, and a failed Node step never
-  stops the deploy.
+  surface with no `node_dir`, or one that declares it null, gets no Node
+  step, and a failed Node step never stops the deploy.
 - It shares the train's `release:<repo>:<surface>` concurrency lane, so a
   deploy and a release never run on one surface at once.
 - A change that deletes or replaces a resource applies nothing and asks the

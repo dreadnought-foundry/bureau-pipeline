@@ -965,7 +965,8 @@ def _node_dir_problems(node_dir, repo_root=None) -> list:
     — when the caller is read — a directory whose `.nvmrc` is actually there.
     """
     if not isinstance(node_dir, str) or not node_dir:
-        return ["must be a non-empty string naming a directory in this repository"]
+        return ["must be a non-empty string naming a directory in this "
+                "repository, or null"]
     if not node_dir.isprintable():
         return ["must be one line of printable characters"]
     if PurePosixPath(node_dir).is_absolute():
@@ -3751,9 +3752,10 @@ def _cmd_sandbox_repo(args) -> int:
 def _cmd_node_dir(args) -> int:
     """The surface's `node_dir` as ONE line, `node_dir=<value>`, for the
     release job's `$GITHUB_OUTPUT` (DRE-8463) — empty when the surface
-    declares none, or declares null (DRE-11490). A surface the file does not declare, or a value the schema
-    refuses, prints the empty line too, with the reason on stderr and exit 1:
-    the line is always there, and a refused value never reaches the output."""
+    declares none, or declares null (DRE-11490). A surface the file does not
+    declare, or a value the schema refuses, prints the empty line too, with
+    the reason on stderr and exit 1: the line is always there, and a refused
+    value never reaches the output."""
     entry = (load(args.file).get("surfaces") or {}).get(args.surface)
     if not isinstance(entry, dict):
         print("node_dir=")
