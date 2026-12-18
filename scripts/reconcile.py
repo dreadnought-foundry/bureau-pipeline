@@ -22439,6 +22439,18 @@ def main(
                     # From-lane-conditional on the door's reading (item 33).
                     linear_ops.cmd_state(ident, break_glass.REVIEW_STATE, **_door_guard(card))
                     continue
+                if linear_ops.is_docs_merge_close_note(proof_note):
+                    # A documents card's close (DRE-11324): the note lands
+                    # BEFORE the Done, so agent-bureau's lane guard finds a
+                    # record in the hour before the move — and at most once,
+                    # counted first, since card-done may already have posted
+                    # it and failed only its Done.
+                    if not linear_ops.count_comments(
+                        ident, linear_ops.DOCS_MERGE_CLOSE_OPENING
+                    ):
+                        linear_ops.cmd_comment(ident, proof_note)
+                    linear_ops.cmd_state(ident, "Done")
+                    continue
                 # Unconditional on purpose, door or not: the merge is GitHub's
                 # ground truth and Done is terminal — the same close the cron
                 # makes on Linear's read, which also re-reads nothing first.
