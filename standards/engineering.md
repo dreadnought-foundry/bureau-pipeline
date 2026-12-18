@@ -144,8 +144,8 @@ follow-ups those flows need, and which are polish:
 
 **For the fix agent.** A fix run on a prelaunch pull request builds only the findings under ### Needed for the first version.
 The fix agent's prompt (`.github/workflows/agent-fix.yml`) makes the verdict's
-`For the fixing agent` section its spec, and in a `prelaunch` repo the merge
-gate waits while a fix run is in flight (DRE-10719, condition F). So a fix run
+`For the fixing agent` section its spec, and the merge gate waits while a fix
+run is in flight, in every stage (condition F, DRE-4486). So a fix run
 that built the Polish findings would build polish and hold the merge for it,
 which is the freeze broken on its costliest path. The findings under the
 Polish heading are not the fix run's work: the review follow-up writer,

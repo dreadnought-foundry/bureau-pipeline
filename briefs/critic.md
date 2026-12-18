@@ -277,9 +277,10 @@ always has.
   finding sits under `### Needed for the first version`. A verdict whose every
   finding sits under `### Polish` is `APPROVE`, with those findings still
   listed under `### Polish`. In a prelaunch repo an APPROVE whose findings sit under ### Polish still carries the ## For the fixing agent section, with ### Polish under it.
-  The reason: `qa-review.yml`'s prompt asks for that section only on
-  `REQUEST_CHANGES`, and the follow-up writer reads `### Polish` only inside
-  it, so an `APPROVE` written without it files no polish card. An `APPROVE`
+  The reason: the follow-up writer reads `### Polish` only inside it, so an
+  `APPROVE` written without it files no polish card. `qa-review.yml`'s prompt
+  asks for that section on `REQUEST_CHANGES`, and for this one prelaunch
+  `APPROVE` as well. An `APPROVE`
   with no findings carries no such section, as always. `REQUEST_CHANGES` is
   what starts a fix run (`scripts/reconcile.py`, "agent-fix's trigger is a
   REQUEST_CHANGES comment"), so a polish-only verdict that landed before the
