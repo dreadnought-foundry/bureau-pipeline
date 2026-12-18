@@ -88,7 +88,7 @@ def test_a_surface_declaring_node_dir_with_its_nvmrc_is_well_formed(tmp_path):
 
 
 @pytest.mark.parametrize("value", ["/infra", "../infra", "infra/../..", "", 7,
-                                   None, ["infra"], "infra\nsetup=true"])
+                                   ["infra"], "infra\nsetup=true"])
 def test_a_malformed_node_dir_is_refused_by_name(tmp_path, value):
     root = _caller(tmp_path)
     data = {"surfaces": {"console": _surface_data(node_dir=value)}}
@@ -117,6 +117,20 @@ def test_a_surface_without_node_dir_still_passes(tmp_path):
     assert release_train.surface("console", data["surfaces"]["console"]).node_dir == ""
 
 
+@pytest.mark.parametrize("nvmrc", [True, False])
+def test_a_surface_declaring_node_dir_null_is_well_formed(tmp_path, nvmrc):
+    """`"node_dir": null` says on purpose that the script runs no Node
+    (DRE-11490): accepted with the caller read and without it, whether or not
+    the caller carries a `.nvmrc` anywhere."""
+    root = _caller(tmp_path, nvmrc=nvmrc)
+    if nvmrc:
+        (root / ".nvmrc").write_text("24\n")
+    data = {"surfaces": {"relay": _surface_data(node_dir=None)}}
+    assert release_train.check_schema(data, repo_root=root) == []
+    assert release_train.check_schema(data) == []
+    assert release_train.surface("relay", data["surfaces"]["relay"]).node_dir == ""
+
+
 def test_this_repos_own_release_json_still_passes():
     data = json.loads(OWN_DATA.read_text())
     assert release_train.check_schema(data, repo_root=ROOT) == []
@@ -131,6 +145,14 @@ def test_node_dir_is_an_optional_field_of_the_schema():
     (field,) = [f for f in release_train.SCHEMA if f.name == "node_dir"]
     assert field.optional
     assert "node_dir" not in release_train.REQUIRED_FIELDS
+
+
+def test_node_dir_is_nullable_and_says_what_null_means():
+    (field,) = [f for f in release_train.SCHEMA if f.name == "node_dir"]
+    assert field.nullable and field.optional
+    assert field.kind == "directory in the caller, or null"
+    assert "declare it `null`" in field.means
+    assert "runs no Node" in field.means
 
 
 # --------------------------------------------------------------------------
@@ -178,6 +200,19 @@ def test_node_dir_for_an_undeclared_surface_prints_empty_and_says_why(
     assert code == 1
     assert out.out == "node_dir=\n"
     assert "nope" in out.err
+
+
+def test_node_dir_prints_an_empty_value_for_a_surface_that_declares_null(
+        tmp_path, capsys):
+    """A null reads as an omitted field: the empty line, exit 0, nothing on
+    stderr — never `node_dir=None` (DRE-11490)."""
+    root = _caller(tmp_path)
+    path = _release_json(root, {"console": _surface_data(node_dir="infra"),
+                                "relay": _surface_data(node_dir=None)})
+    code, out = _node_dir(root, path, "relay", capsys)
+    assert code == 0
+    assert out.out == "node_dir=\n"
+    assert out.err == ""
 
 
 def test_node_dir_never_prints_a_malformed_value(tmp_path, capsys):
@@ -272,12 +307,13 @@ def test_the_read_step_keeps_every_caller_value_out_of_the_shell_line():
 # The read step's shell, run for real against a caller checkout.
 # --------------------------------------------------------------------------
 
-def _run_read_step(tmp_path, surface_name):
+def _run_read_step(tmp_path, surface_name, **extra):
     caller = tmp_path / "caller"
     caller.mkdir()
     _caller(caller)
     _release_json(caller, {"console": _surface_data(node_dir="infra"),
-                           "docs": _surface_data(script=None, auto=False)})
+                           "docs": _surface_data(script=None, auto=False),
+                           **extra})
     (caller / ".bureau-pipeline").symlink_to(ROOT)
     output = tmp_path / "github_output"
     output.write_text("")
@@ -308,6 +344,14 @@ def test_the_read_step_hands_the_setup_the_callers_nvmrc(tmp_path):
 
 def test_the_read_step_turns_nothing_on_for_a_surface_that_declares_none(tmp_path):
     outputs, lines = _run_read_step(tmp_path, "docs")
+    assert lines == ["node_dir="]
+
+
+def test_the_read_step_turns_nothing_on_for_a_surface_that_declares_null(tmp_path):
+    """Run for real: a null exits 0 and writes only `node_dir=` (DRE-11490).
+    Before it, the read refused the null and the step exited 1."""
+    outputs, lines = _run_read_step(
+        tmp_path, "relay", relay=_surface_data(node_dir=None))
     assert lines == ["node_dir="]
 
 
