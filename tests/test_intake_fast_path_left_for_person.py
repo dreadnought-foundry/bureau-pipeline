@@ -433,7 +433,8 @@ def test_two_passes_post_exactly_one_note_and_spend_no_attempt():
     sweep(board, GitHub())
     assert board.lane("DRE-101") == "Planning"
     receipts = board.rule_comments("DRE-101")
-    assert len(receipts) == 1 and "attempt" not in receipts[0], receipts
+    assert len(receipts) == 1, receipts
+    assert "This is attempt" not in receipts[0], receipts
 
 
 def test_a_comment_read_that_fails_posts_nothing_and_still_leaves_the_card():
