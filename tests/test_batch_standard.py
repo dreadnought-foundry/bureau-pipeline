@@ -37,8 +37,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import planning_classify  # noqa: E402
 
 CQ_HEADING = "## A pre-launch project builds in batches (DRE-10828)"
-CQ_AFTER = "## Body"
-CQ_BEFORE = "## When a card is too big for one run"
+# The section follows the size tells, not `## Body` directly:
+# `tests/test_card_too_big_tells.py` pins `## Body`'s one-PR rule and its
+# tells as neighbors, with no section between them (DRE-2893).
+CQ_AFTER = "## When a card is too big for one run"
+CQ_BEFORE = "## An acceptance criterion the card cannot satisfy before merge"
+CQ_BODY = "## Body"
 
 ENG_HEADING = "## A pre-launch project: one pull request per batch (DRE-10828)"
 ENG_AFTER = "## Build discipline"
@@ -79,8 +83,8 @@ APPROVE_SENTENCE = (
 )
 
 # What `planning_classify` reads from card-quality.md on main before this card.
-# The new section sits between `## Body` and the too-big section, so a heading
-# that matched `_TOO_BIG_HEADING` or `_SEAM_HEADING` would silently replace
+# The new section sits right after the too-big section, so a heading that
+# matched `_TOO_BIG_HEADING` or `_SEAM_HEADING` would silently replace
 # these with nothing.
 SIZE_TELLS = {
     1: "Contracts between the pieces.",
@@ -180,13 +184,20 @@ class TestEveryRoleReadsTheRule:
 # ---------------------------------------------------------------------------
 
 class TestCardQualitySection:
-    def test_sits_after_body_and_before_the_size_section(self):
+    def test_sits_after_the_size_section_and_before_dre_3075(self):
         lines = _lines(CARD_QUALITY)
-        body = _index(lines, CQ_AFTER)
+        body = _index(lines, CQ_BODY)
+        size = _index(lines, CQ_AFTER)
         here = _index(lines, CQ_HEADING)
-        size = _index(lines, CQ_BEFORE)
-        assert body < here < size
+        after = _index(lines, CQ_BEFORE)
+        assert body < size < here < after
         assert _next_heading(CARD_QUALITY, CQ_AFTER) == CQ_HEADING
+        assert _next_heading(CARD_QUALITY, CQ_HEADING).startswith(CQ_BEFORE)
+
+    def test_names_the_size_section_without_a_position(self):
+        words = _words(_section(CARD_QUALITY, CQ_HEADING))
+        assert "the section after this one" not in words
+        assert "The size tells in `## When a card is too big for one run` still apply" in words
 
     def test_names_the_batch_and_its_parts(self):
         section = _section(CARD_QUALITY, CQ_HEADING)
@@ -213,8 +224,8 @@ class TestCardQualitySection:
     def test_carries_no_subheading(self):
         for line in _section(CARD_QUALITY, CQ_HEADING).splitlines():
             assert not line.startswith("### "), (
-                f"the batch section opens a subheading, which batch_block() "
-                f"stops at: {line!r}"
+                f"the batch section opens a subheading, and its reader "
+                f"(DRE-10832) stops at the first one: {line!r}"
             )
 
     def test_heading_does_not_read_as_a_size_or_seam_section(self):
