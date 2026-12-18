@@ -16,10 +16,13 @@ What this file proves, one section per acceptance criterion:
      change to `surfaces` alone.
   4. `read --repo` reads the default branch's head, never a pull request's,
      and a failed `gh` prints `stage=live` with the error, exit 0.
-  5. `verify_decision`: the signed console comment, the approved epic, and
-     every way short of them.
-  6. The press author check (`ceo_identity_acts._check_anchor`) gates the
-     console Approve, and only the Approve.
+  5. `verify_decision`: the signed console comment, the epic the CEO moved
+     to `In Progress`, and every way short of them.
+  6. The CEO's ruling of 2026-12-18 — only his signed answer counts: a
+     console Approve never verifies a decision, the press author check and
+     `CONSOLE_APPROVE_LINE` are gone, the quoted words have a floor and match
+     on word boundaries, and `release_train.check_schema` accepts the two
+     new keys.
   7. `verify-decision --file` with no `LINEAR_API_KEY` prints
      `decision=unknown`, exit 0.
 
@@ -43,9 +46,9 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import ceo_identity_acts  # noqa: E402
 import green_light_reply  # noqa: E402
 import release_stage as rs  # noqa: E402
+import release_train  # noqa: E402
 import spoken_thread  # noqa: E402
 
 SCRIPT = str(SCRIPTS / "release_stage.py")
@@ -334,8 +337,8 @@ class ReadRepo(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 SLUG = "deltasolv"
-APPROVE = "Approved by Sid Conklin (sid@example.invalid) via the console"
-PARKED = "Parked by Sid Conklin (sid@example.invalid) via the console"
+APPROVE = "Approved by Pat Example (pat@example.invalid) via the console"
+PARKED = "Parked by Pat Example (pat@example.invalid) via the console"
 CEO_ID = "ceo-user-1"
 
 
@@ -366,20 +369,13 @@ def moved_by(actor, to="In Progress"):
 
 class VerifyHarness(unittest.TestCase):
     """Stubs every read `verify_decision` makes: the card, its history, its
-    children's labels, its thread, the CEO's ids and the press author check."""
+    children's labels, its thread and the CEO's ids."""
 
     def setUp(self):
         self.card = card()
         self.history = []
         self.child_labels = []
         self.thread = []
-        self.anchor_calls = 0
-        self.anchor = None  # None passes; an exception is raised
-
-        def check_anchor():
-            self.anchor_calls += 1
-            if self.anchor is not None:
-                raise self.anchor
 
         def read_card(source):
             if isinstance(self.card, BaseException):
@@ -406,7 +402,6 @@ class VerifyHarness(unittest.TestCase):
         self._patch(rs, "read_child_labels", read_child_labels)
         self._patch(spoken_thread, "read", read_thread)
         self._patch(green_light_reply, "ceo_user_ids", lambda *a, **k: frozenset({CEO_ID}))
-        self._patch(ceo_identity_acts, "_check_anchor", check_anchor)
 
     def _patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -429,7 +424,7 @@ class VerifyDecision(VerifyHarness):
     # ---- verified ---------------------------------------------------------
 
     def test_a_signed_console_comment_containing_the_words(self):
-        self.thread = [signed(f"Answer from Sid\n\n{WORDS.replace(' ', '  ')}\n\n— receipt")]
+        self.thread = [signed(f"Answer from Pat\n\n{WORDS.replace(' ', '  ')}\n\n— receipt")]
         got = self.verify()
         self.assertEqual(got.status, rs.VERIFIED, got)
 
@@ -443,7 +438,20 @@ class VerifyDecision(VerifyHarness):
         self.epic(description=f"Decision:\n{WORDS.replace(' ', chr(10))}")
         self.thread = [pipeline(f"\n  {APPROVE}\n\nmore")]
         got = self.verify()
-        self.assertNotEqual(got.status, rs.VERIFIED, got)
+        self.assertEqual(got.status, rs.UNVERIFIED, got)
+        self.assertIn(f"no move to {rs.IN_PROGRESS} by him", got.reason)
+        self.assertNotIn("Approve", got.reason)
+
+    def test_an_approve_never_verifies_whoever_s_key_reads_it(self):
+        # The Approve is the pipeline's own user's comment, or a comment whose
+        # author this key cannot name; under the ruling neither proves a thing,
+        # and no press author check is made to tell them apart.
+        self.epic()
+        for kind in (spoken_thread.PIPELINE, spoken_thread.UNKNOWN):
+            with self.subTest(kind=kind):
+                self.thread = [voice(kind, APPROVE)]
+                got = self.verify()
+                self.assertEqual(got.status, rs.UNVERIFIED, got)
 
     def test_an_epic_the_ceo_moved_to_in_progress(self):
         self.epic()
@@ -476,12 +484,9 @@ class VerifyDecision(VerifyHarness):
 
     def test_an_epic_whose_only_console_press_is_not_an_approve(self):
         self.epic()
-        self.thread = [pipeline(PARKED), pipeline("Started by Sid Conklin (…) via the console")]
+        self.thread = [pipeline(PARKED), pipeline("Started by Pat Example (…) via the console")]
         got = self.verify()
         self.assertEqual(got.status, rs.UNVERIFIED, got)
-        # The wide count pattern would have matched it; the gate's must not.
-        self.assertTrue(ceo_identity_acts.CONSOLE_PRESS_LINE.match(PARKED))
-        self.assertFalse(rs.CONSOLE_APPROVE_LINE.match(PARKED))
 
     def test_an_approval_whose_description_lacks_the_words(self):
         self.epic(description="We are going prelaunch.")
@@ -570,62 +575,108 @@ class VerifyDecision(VerifyHarness):
             self.assertNotEqual(got.status, rs.VERIFIED, got)
 
 
-class PressAuthorCheck(VerifyHarness):
-    """The console Approve counts only after `ceo_identity_acts._check_anchor`
-    says the key this gate holds is the user the console posts as."""
+class OnlyHisSignedAnswerCounts(VerifyHarness):
+    """The CEO's ruling of 2026-12-18 (DRE-10716's closing section): the
+    console Approve path, and the press author check that guarded it, are
+    gone. A decision verifies from his signed answer, or his own move of the
+    epic to `In Progress`, and from nothing else."""
 
-    def setUp(self):
-        super().setUp()
+    def test_the_ceos_move_verifies(self):
         self.epic()
         self.thread = [pipeline(APPROVE)]
-
-    def test_another_users_key_makes_the_approve_unknown(self):
-        self.anchor = ceo_identity_acts.Unread(ceo_identity_acts.ANCHOR_OTHER_USER)
-        got = self.verify()
-        self.assertEqual(got.status, rs.UNKNOWN, got)
-        self.assertIn(ceo_identity_acts.ANCHOR_OTHER_USER, got.reason)
-        self.assertIn("key", got.reason)
-        self.assertEqual(self.anchor_calls, 1)
-
-    def test_an_anchor_not_found_makes_the_approve_unknown(self):
-        self.anchor = ceo_identity_acts.Unread(ceo_identity_acts.ANCHOR_NOT_FOUND)
-        got = self.verify()
-        self.assertEqual(got.status, rs.UNKNOWN, got)
-        self.assertIn(ceo_identity_acts.ANCHOR_NOT_FOUND, got.reason)
-
-    def test_the_press_is_never_counted_without_the_check(self):
-        self.anchor = None
-        self.assertEqual(self.verify().status, rs.VERIFIED)
-        self.assertEqual(self.anchor_calls, 1)
-
-    def test_the_ceos_move_verifies_whatever_the_anchor_answers(self):
         self.history = [moved_by(CEO_ID)]
-        for anchor in (None, ceo_identity_acts.Unread(ceo_identity_acts.ANCHOR_OTHER_USER),
-                       ceo_identity_acts.Unread(ceo_identity_acts.ANCHOR_NOT_FOUND)):
-            with self.subTest(anchor=anchor):
-                self.anchor = anchor
-                self.assertEqual(self.verify().status, rs.VERIFIED)
+        got = self.verify()
+        self.assertEqual(got.status, rs.VERIFIED, got)
+        self.assertIn(f"the CEO moved it to {rs.IN_PROGRESS}", got.reason)
 
-    def test_a_signed_console_comment_verifies_whatever_the_anchor_answers(self):
-        self.card = card()
+    def test_a_signed_console_comment_verifies(self):
         self.thread = [signed(WORDS)]
-        self.anchor = ceo_identity_acts.Unread(ceo_identity_acts.ANCHOR_OTHER_USER)
-        self.assertEqual(self.verify().status, rs.VERIFIED)
+        got = self.verify()
+        self.assertEqual(got.status, rs.VERIFIED, got)
+        self.assertIn("signed as the CEO's", got.reason)
 
-    def test_the_gate_matches_the_approve_line_never_the_wide_press_line(self):
-        self.assertEqual(rs.CONSOLE_APPROVE_LINE.pattern,
-                         r"^Approved by .+ via the console\.?$")
-        self.assertIsNot(rs.CONSOLE_APPROVE_LINE, ceo_identity_acts.CONSOLE_PRESS_LINE)
-        self.thread = [pipeline(PARKED)]
-        self.assertEqual(self.verify().status, rs.UNVERIFIED)
-        self.assertEqual(self.anchor_calls, 0)
-
-    def test_the_check_is_imported_not_copied(self):
+    def test_the_approve_line_and_the_press_author_check_are_gone(self):
+        self.assertFalse(hasattr(rs, "CONSOLE_APPROVE_LINE"))
         source = (SCRIPTS / "release_stage.py").read_text()
-        self.assertIn("ceo_identity_acts._check_anchor()", source)
-        self.assertNotIn("PRESS_ANCHOR_CARD =", source)
-        self.assertNotIn("def _check_anchor", source)
-        self.assertNotIn("CONSOLE_PRESS_LINE", source.split('"""', 2)[2])
+        self.assertNotIn("CONSOLE_APPROVE_LINE", source)
+        self.assertNotIn("_check_anchor", source)
+        self.assertNotIn("ceo_identity_acts", source)
+        self.assertNotIn("CONSOLE_PRESS_LINE", source)
+
+
+class TheWordsHaveAFloor(VerifyHarness):
+    """In the decision check only, the quoted words must be at least
+    `WORDS_FLOOR_CHARS` characters and `WORDS_FLOOR_WORDS` words once
+    whitespace is collapsed, and must match on word boundaries."""
+
+    def assertFloored(self, words):
+        # Every source that could otherwise verify carries the short quote.
+        self.epic(description=f"The CEO said: {WORDS}. we a")
+        self.history = [moved_by(CEO_ID)]
+        self.thread = [signed(f"{WORDS} — we, a, I")]
+        got = self.verify(_with(words=words))
+        self.assertEqual(got.status, rs.UNVERIFIED, got)
+        self.assertIn(f"{rs.WORDS_FLOOR_CHARS} characters", got.reason)
+        self.assertIn(f"{rs.WORDS_FLOOR_WORDS} words", got.reason)
+        return got
+
+    def test_the_floor(self):
+        self.assertEqual((rs.WORDS_FLOOR_CHARS, rs.WORDS_FLOOR_WORDS), (40, 6))
+
+    def test_a_one_letter_quote(self):
+        self.assertFloored("a")
+
+    def test_a_two_word_quote(self):
+        self.assertFloored("we  should")
+
+    def test_a_long_quote_of_too_few_words(self):
+        self.assertFloored("Supercalifragilistic expialidocious-and-more-and-more")
+
+    def test_many_short_words_under_the_character_floor(self):
+        self.assertFloored("we a I it be on")
+
+    def test_a_quote_landing_mid_word(self):
+        # Long enough, but it starts inside "If" and ends inside "fast".
+        mid = WORDS[1:-1]
+        self.assertGreaterEqual(len(mid), rs.WORDS_FLOOR_CHARS)
+        self.thread = [signed(WORDS)]
+        got = self.verify(_with(words=mid))
+        self.assertEqual(got.status, rs.UNVERIFIED, got)
+        self.assertIn("word boundaries", got.reason)
+        self.epic()
+        self.thread = []
+        self.history = [moved_by(CEO_ID)]
+        got = self.verify(_with(words=mid))
+        self.assertEqual(got.status, rs.UNVERIFIED, got)
+        self.assertIn("word boundaries", got.reason)
+
+    def test_a_whole_word_quote_at_the_floor_still_verifies(self):
+        quote = "we should be running it hot and fast"
+        self.assertGreaterEqual(len(quote.split()), rs.WORDS_FLOOR_WORDS)
+        quote = "production we should be running it hot and fast"
+        self.assertGreaterEqual(len(quote), rs.WORDS_FLOOR_CHARS)
+        self.thread = [signed(f"He said: {WORDS}.")]
+        self.assertEqual(self.verify(_with(words=quote)).status, rs.VERIFIED)
+
+    def test_the_shared_reader_has_no_floor(self):
+        # `read` and `changes_stage` are the contract the epic's other cards
+        # read; the floor is the decision check's alone.
+        reading = rs.read(_doc(stage="prelaunch", stage_decisions=[_with(words="go")]))
+        self.assertEqual(reading.stage, rs.PRELAUNCH, reading)
+
+
+class TheReleaseTrainIgnoresTheStageKeys(unittest.TestCase):
+    """The module's claim that adding `stage` and `stage_decisions` breaks no
+    repo's train, pinned against `release_train.check_schema` itself."""
+
+    def test_check_schema_names_neither_key(self):
+        for doc in (_doc(stage="prelaunch", stage_decisions=[DECISION]),
+                    _doc(stage="live", stage_decisions=[DECISION, _with(stage="live")])):
+            with self.subTest(doc=doc):
+                problems = release_train.check_schema(json.loads(doc))
+                self.assertEqual(problems, [], problems)
+                for problem in problems:
+                    self.assertNotIn("stage", problem)
 
 
 # --------------------------------------------------------------------------- #
