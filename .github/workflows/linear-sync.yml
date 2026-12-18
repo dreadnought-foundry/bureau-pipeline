@@ -13,6 +13,19 @@
 # branches (ops/..., chore/...) auto-Done NOTHING: the operator closes those
 # cards by hand, which was already the real behavior for operator work.
 #
+# Batch close (DRE-10829, epic DRE-10828): the one exception to "bodies are
+# prose", and only in a `prelaunch` repo. The CEO decided on 2026-12-14
+# (`group-prs`) that a product nobody uses yet is built in batches, one pull
+# request closing several cards. Such a body may carry ONE declared line,
+# `**Batch closes:** DRE-101, DRE-102`, read outside fenced code by
+# `scripts/batch_cards.py` and nothing else; an id anywhere else in the body
+# still closes nothing. It runs only after the branch's own card closed, reads
+# the repo's stage off its default branch (`release_stage.read_repo`), and in
+# a `live` or unmarked repo closes nothing more. In a `prelaunch` repo each
+# named card goes through the same `card-done` guard below, and one that is
+# another repo's, an epic, a `PROOF:` card, closed, or being built or reviewed
+# on its own is skipped with a `batch-close:` line saying why.
+#
 # Operator/demo guard (six false closes in portico — DRE-2242 ×2, DRE-2241,
 # DRE-2218, DRE-2253, DRE-2252, cascading to epic DRE-2169): an agent branch
 # pointing at a `no-code` operator card or a `DEMO:`-titled card defeated the
@@ -327,6 +340,26 @@ jobs:
           # skipped card still gets the merge commented so the state never
           # lies in either direction.
           python3 .bureau-pipeline/scripts/linear_ops.py card-done "$CARD" "$PR_URL"
+          # >>> DRE-10828 batch close — executed verbatim by tests/test_batch_cards.py
+          # A `prelaunch` repo builds in batches (the CEO, 2026-12-14, epic
+          # DRE-10828, `group-prs`): one pull request may close several cards,
+          # named on ONE declared `Batch closes:` line of its body. The closer
+          # reads this repository's stage off its default branch through
+          # `release_stage.read_repo`, with the step's GH_TOKEN (the qa-bot
+          # token minted above, which can read this repository); anything but
+          # `prelaunch` — a `live` or unmarked repo, or an empty token whose
+          # `gh` read fails — prints one line and closes nothing beyond the
+          # branch's card above. In a `prelaunch` repo each named card goes
+          # through the same `card-done`, guards included, unless it is
+          # another repo's, an epic, a `PROOF:` card, closed, or being built
+          # or reviewed on its own. HERE, below the DRE-4647 gate's `exit 0`,
+          # so it runs only on a default-branch merge on a card's own branch.
+          # The body reaches it through PR_BODY in the step env, never this
+          # shell, and only the declared line is read — never prose. It exits
+          # 0 by construction; `|| true` keeps an interpreter that could not
+          # even start it from failing a merge that succeeded.
+          python3 .bureau-pipeline/scripts/batch_cards.py close --repo "$GITHUB_REPOSITORY" --card "$CARD" --pr-url "$PR_URL" || true
+          # <<< DRE-10828 batch close
           # >>> DRE-4650 stacked landing — executed verbatim by tests/test_stacked_landing.py
           # The other half of the gate above. This merge reached the default
           # branch, so every pull request that had merged into THIS head ref is

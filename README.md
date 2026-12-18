@@ -824,7 +824,11 @@ by prepending one machine-written line to the pull request body:
 is the one reader). `linear-sync`'s Card → Done step reads that line only when
 the head ref gave no card and the head is a dependabot-authored `dependabot/*`
 branch — the DRE-2027 rule that a body is prose still holds for every branch a
-person can name. Merge → Done through that path (the sweep backstops it);
+person can name. One other line in a body is read: in a `prelaunch` repository
+a single `Batch closes:` line names the other cards a batch pull request
+delivers, and `scripts/batch_cards.py` closes those after the branch's own card
+(DRE-10829, `standards/release-stage.md`). Merge → Done through that path
+(the sweep backstops it);
 closed unmerged → the sweep cancels the card with the reason on it; a re-opened
 pull request keeps the same card (idempotent on the pull request URL, looked up
 in Linear across every state, so a body dependabot regenerated is re-stamped,
