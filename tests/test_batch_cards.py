@@ -773,6 +773,25 @@ class NoNewLinearReadSite(unittest.TestCase):
         self.assertNotIn("subprocess", source)
 
 
+class TheRefusalCommentIsDeclared(unittest.TestCase):
+    """The refusal comment is a `linear_ops.cmd_comment` receipt site, so
+    scripts/check_act_receipts.py must find it composed or declared."""
+
+    def test_the_receipt_guard_is_clean(self):
+        import check_act_receipts
+        self.assertEqual([], check_act_receipts.problems())
+
+    def test_the_site_is_declared_as_an_undeclared_act_with_a_reason(self):
+        import pipeline_act
+        rows = [row for row in pipeline_act.load().get("unconverted") or ()
+                if row.get("file") == "scripts/batch_cards.py"]
+        self.assertEqual(1, len(rows))
+        self.assertEqual("undeclared-act", rows[0]["kind"])
+        self.assertIn("cmd_comment", rows[0]["anchor"])
+        self.assertTrue(rows[0]["means"].strip())
+        self.assertTrue(rows[0]["why"].strip())
+
+
 # --------------------------------------------------------------------------- #
 # 4. the step                                                                  #
 # --------------------------------------------------------------------------- #
