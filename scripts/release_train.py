@@ -520,7 +520,29 @@ SCHEMA: tuple[Field, ...] = (
           "missing `script` or a script this repository does not carry is "
           "refused, naming `infra`.",
           optional=True),
+    Field("arch", "`x64` or `arm64`",
+          "The chip the surface's release and infrastructure deploy need "
+          "(DRE-11236). `x64` sends the train's `Release <surface>` job and "
+          "`infra-deploy.yml`'s `deploy` job to an Intel machine: "
+          "Blacksmith's when the organization's `BUREAU_RUNNER_SWITCH` names "
+          "`blacksmith`, RunsOn's at every other value, and never our own "
+          "machines, which are ARM. Where the service it asks for is not "
+          "installed, no machine answers: the job waits until GitHub gives up "
+          "on it, no tag is cut, and the next lap tries again. The plan's "
+          "matrix entry for the surface carries `\"arch\": \"x64\"`, and the "
+          "plan says on its own line where the job is sent. **Optional** — "
+          "omit it, or declare `arm64`, and the surface asks nothing of the "
+          "chip: its jobs run where they ran before. Any other value is "
+          "refused, naming the surface and the value, before a release or "
+          "deploy job starts.",
+          optional=True),
 )
+
+#: The chips a surface may declare (DRE-11236). `x64` asks for an Intel
+#: machine; `arm64`, like no `arch` at all, asks for nothing.
+ARCHES = ("x64", "arm64")
+#: The one chip a runner line reads.
+INTEL = "x64"
 
 REQUIRED_FIELDS = tuple(f.name for f in SCHEMA
                         if f.name != "record" and not f.optional)
@@ -556,6 +578,9 @@ class Surface(NamedTuple):
     #: The script a hand-dispatched rollback runs (DRE-10627), or `""` when
     #: the surface declares none and the train never rolls it back.
     rollback_script: str = ""
+    #: The chip the surface's jobs need (DRE-11236): `x64`, `arm64`, or `""`
+    #: when it declares none. Only `x64` changes where a job runs.
+    arch: str = ""
 
 
 class Channel(NamedTuple):
@@ -708,6 +733,7 @@ def surface(name: str, data: dict) -> Surface:
         rollback_script=(data["rollback_script"]
                          if isinstance(data.get("rollback_script"), str)
                          else ""),
+        arch=data["arch"] if data.get("arch") in ARCHES else "",
     )
 
 
@@ -885,7 +911,30 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
         for said in _infra_problems(entry["infra"], repo_root):
             bad("infra", said)
 
+    if "arch" in entry:
+        for said in _arch_problems(entry["arch"]):
+            bad("arch", said)
+
     return problems
+
+
+def _arch_problems(arch) -> list:
+    """What is wrong with a surface's `arch` (DRE-11236), unprefixed: one of
+    `ARCHES`, exactly. `schema` and the `arch` subcommand both read this."""
+    if isinstance(arch, str) and arch in ARCHES:
+        return []
+    return [f"must be `x64` or `arm64`, not {arch!r}"]
+
+
+def intel_note(name: str) -> str:
+    """The one plain line printed for an x64 surface (DRE-11236), by the
+    train's plan and by infra-deploy's `chip` job. It says where the job is
+    sent and what happens where that service is missing; nothing here can
+    tell whether RunsOn is installed in an organization, and nothing tries."""
+    return (f"[{name}] needs an Intel machine: its job asks for Blacksmith's "
+            "when the organization's switch names blacksmith and RunsOn's "
+            "otherwise; where that service is not installed, the job waits for "
+            "a machine and does not start")
 
 
 def _infra_problems(infra, repo_root=None) -> list:
@@ -2367,8 +2416,11 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
 
 def matrix(planned) -> list:
     """The surfaces that get a job — one lane each, at the commit the plan
-    chose for it, and nothing else runs."""
-    return [{"surface": entry.name, "sha": decision.sha}
+    chose for it, and nothing else runs. An x64 surface's entry also carries
+    `"arch": "x64"`, which the `release` job's runner line reads as
+    `matrix.arch` (DRE-11236); every other entry is exactly `{surface, sha}`."""
+    return [{"surface": entry.name, "sha": decision.sha,
+             **({"arch": INTEL} if entry.arch == INTEL else {})}
             for entry, decision in planned if decision.releases]
 
 
@@ -3545,6 +3597,41 @@ def _cmd_node_dir(args) -> int:
     return 0
 
 
+def _cmd_arch(args) -> int:
+    """The surface's chip as ONE line, `arch=<value>`, for infra-deploy's
+    `chip` job's output (DRE-11236) — empty when it declares none. The value
+    is checked as `schema` checks it; an unknown one prints the empty line,
+    the refusal naming the surface and the value on stderr, and exits 1, so
+    `deploy` never starts. Only this surface's `arch` is read: a surface the
+    file does not declare is the gate's refusal to make, in its own words."""
+    try:
+        entry = (load(args.file).get("surfaces") or {}).get(args.surface)
+    except (OSError, ValueError, AttributeError) as err:
+        print("arch=")
+        print(f"{TAG}: {args.file} could not be read ({err}); the gate reads it next",
+              file=sys.stderr)
+        return 0
+    if not isinstance(entry, dict):
+        print("arch=")
+        print(f"{TAG}: {args.file} declares no surface {args.surface!r}; the "
+              f"gate refuses it next")
+        return 0
+    if "arch" not in entry:
+        print("arch=")
+        return 0
+    problems = _arch_problems(entry["arch"])
+    if problems:
+        print("arch=")
+        for problem in problems:
+            print(f"{TAG}: refusing to deploy — {args.surface}.arch: {problem}",
+                  file=sys.stderr)
+        return 1
+    print(f"arch={entry['arch']}")
+    if entry["arch"] == INTEL:
+        print(f"{TAG}: {intel_note(args.surface)}")
+    return 0
+
+
 def _cmd_plan(args) -> int:
     # `rollback_to` is read only beside a non-empty `surface` (DRE-10627). On
     # its own it decides no surface, so nothing is recorded: the plan says so,
@@ -3583,6 +3670,10 @@ def _cmd_plan(args) -> int:
                    rollback_to=args.rollback_to)
     note, armed = _re_arm(args, data, planned, now) if args.re_arm else ("", "")
     for entry, decision in planned:
+        if entry.arch == INTEL:
+            # Where an x64 surface's job is sent (DRE-11236), so a person
+            # reading a run whose job waits is not left guessing.
+            print(f"{TAG}: {intel_note(entry.name)}")
         shown = decision
         if note and decision.re_arm_at is not None:
             # The clause rides on the no-op's own line, after the sentence the
@@ -3847,6 +3938,12 @@ def main(argv=None) -> int:
                          "empty when it declares none (DRE-8463)")
     node.add_argument("--surface", required=True)
 
+    chip = sub.add_parser(
+        "arch", help="the one line `arch=<value>` a surface declares, empty "
+                     "when it declares none; an unknown value is refused "
+                     "(DRE-11236)")
+    chip.add_argument("--surface", required=True)
+
     sub.add_parser(
         "sandbox-repo", help="the declared sandbox as `repo=` and `name=` "
                              "outputs, both empty when none (DRE-9831)")
@@ -3880,6 +3977,7 @@ def main(argv=None) -> int:
         "plan": _cmd_plan,
         "release": _cmd_release,
         "node-dir": _cmd_node_dir,
+        "arch": _cmd_arch,
         "sandbox-repo": _cmd_sandbox_repo,
         "render": _cmd_render,
         "channel": _cmd_channel,

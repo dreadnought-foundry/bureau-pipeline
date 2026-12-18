@@ -53,14 +53,28 @@ with or without `spot=false`, so it reads as LIGHT reads and the handed values
 stay LIGHT's.
 
 A fourth line, `HEAVY_INTEL` (DRE-11233), is HEAVY byte for byte except that
-its RunsOn and Blacksmith labels name an Intel machine: release-train.yml's
-`release` and infra-deploy.yml's `deploy`, whose product script may build an
-Intel image. It reads as HEAVY reads, for the same reason.
+its RunsOn and Blacksmith labels name an Intel machine. It reads as HEAVY
+reads, for the same reason. Since DRE-11236 no job writes it: it is the
+reference the two release lines below are measured against.
+
+The two release lines, `HEAVY_RELEASE` and `HEAVY_DEPLOY` (DRE-11236), are
+HEAVY_INTEL with one more clause: a surface whose release.json says `"arch":
+"x64"` gets RunsOn's Intel label wherever the switch does not name
+Blacksmith, never our own machines, which are ARM. release-train.yml's
+`release` writes HEAVY_RELEASE and reads the chip from `matrix.arch`;
+infra-deploy.yml's `deploy` writes HEAVY_DEPLOY and reads it from
+`needs.chip.outputs.arch`. With the chip empty or `arm64` each renders what
+HEAVY_INTEL renders. Each reads as HEAVY reads (`ci`), as HEAVY_INTEL did.
+That leaves one case the column does not see, named here so nobody assumes it
+is covered: an x64 job lands on RunsOn at every switch value but
+`blacksmith`, while the `ci` column names our own machines when the switch
+is unset or unknown. A hang on RunsOn there is not held, and the re-run goes
+back to RunsOn, the only service that switch value sends an x64 job to.
 
 THE COLUMNS. `column_of` reads which column a run's workflow file reads. A
 file whose every `runs-on:` line is LIGHT or LIGHT_ON_DEMAND reads `long`; one
 whose every line is one of the three lines, at least one of them HEAVY, reads
-`ci`. A file mixing the
+`ci` (the two release lines count as HEAVY). A file mixing the
 two classes — `red-main-repair.yml` and `release-train.yml`, which class each
 job by what it does — reads `ci`: both lists of a place name the same
 service, so the hold is the same whichever column it reads. That holds only
@@ -163,6 +177,24 @@ HEAVY_INTEL = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'ru
                "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
                "'[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
                "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+#: HEAVY_INTEL, and an x64 surface on RunsOn's Intel machine wherever the
+#: switch does not name Blacksmith — release-train.yml's `release`, which
+#: reads the surface's chip from its matrix entry (DRE-11236).
+HEAVY_RELEASE = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+                 "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+                 "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
+                 "'[\"blacksmith-4vcpu-ubuntu-2404\"]' || matrix.arch == 'x64' && "
+                 "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+                 "'[\"self-hosted\",\"bureau-heavy\"]') }}")
+#: The same for infra-deploy.yml's `deploy`, which reads the chip from its
+#: `chip` job's output (DRE-11236).
+HEAVY_DEPLOY = ("${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+                "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+                "vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && "
+                "'[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
+                "needs.chip.outputs.arch == 'x64' && "
+                "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+                "'[\"self-hosted\",\"bureau-heavy\"]') }}")
 
 #: The env var each caller hands a column's effective value in. Today each
 #: carries its chain's value; once DRE-10979 item 2 lands, `CI_RUNS_ON`
@@ -195,7 +227,11 @@ _COMMENT = re.compile(r"\s+#.*$")
 _NORMAL = {column: re.sub(r"\s+", "", chain) for column, chain in CHAINS.items()}
 _LINES = {"heavy": re.sub(r"\s+", "", HEAVY), "light": re.sub(r"\s+", "", LIGHT),
           "light_on_demand": re.sub(r"\s+", "", LIGHT_ON_DEMAND),
-          "heavy_intel": re.sub(r"\s+", "", HEAVY_INTEL)}
+          "heavy_intel": re.sub(r"\s+", "", HEAVY_INTEL),
+          "heavy_release": re.sub(r"\s+", "", HEAVY_RELEASE),
+          "heavy_deploy": re.sub(r"\s+", "", HEAVY_DEPLOY)}
+#: The lines that read as HEAVY reads: the `ci` column.
+_HEAVY_LINES = {"heavy", "heavy_intel", "heavy_release", "heavy_deploy"}
 _HOSTED_PREFIXES = ("ubuntu-", "macos-", "windows-")
 _BLACKSMITH_PREFIX = "blacksmith-"
 
@@ -272,7 +308,7 @@ def read_column(workflow_text) -> tuple:
         return None, (f"its jobs read a chain ({', '.join(sorted(found))}) beside the "
                       f"{named} line{'s' if len(lines) > 1 else ''}")
     if lines:
-        if lines & {"heavy", "heavy_intel"}:
+        if lines & _HEAVY_LINES:
             return "ci", ("every runs-on line is the HEAVY, the LIGHT or the "
                           "LIGHT_ON_DEMAND line, at least one HEAVY, so it reads the "
                           "`ci` column")

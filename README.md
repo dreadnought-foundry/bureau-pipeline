@@ -651,10 +651,14 @@ back to `["ubuntu-latest"]` when a repository set no runner, and with the
 organizations' budgets at $0 such a job is refused, which stops the
 repository's pipeline.
 
-**Every `runs-on:` line under `.github/workflows/` is one of four
+**Every `runs-on:` line under `.github/workflows/` is one of five
 expressions, byte for byte, written on one line: LIGHT, HEAVY,
 LIGHT_ON_DEMAND, a LIGHT job's line that asks RunsOn for an on-demand
-machine, or HEAVY_INTEL, a HEAVY job's line that asks for an Intel one.** Which one a job takes is read off what the job does, never off
+machine, or one of the two release lines, HEAVY_RELEASE and HEAVY_DEPLOY,
+the HEAVY lines of the two jobs that ship a product, which ask for an Intel
+machine and read the surface's chip.** A sixth, HEAVY_INTEL, is written out
+below as the reference the two release lines are measured against; no job
+writes it. Which one a job takes is read off what the job does, never off
 what its line read before:
 
 - **HEAVY** — a job that runs a test suite (a product's or this
@@ -669,12 +673,14 @@ what its line read before:
   drives it with Playwright); proof-task's `execute` (starts a local run of
   the released commit for its `Local screen:` rows); release-train's
   `release` and infra-deploy's `deploy` (each runs the product's own release
-  or deploy script, which builds what it ships); and every job of
+  or deploy script, which builds what it ships, and writes one of the two
+  release lines below); and every job of
   `tests.yml`, `smoke-setup-node-cached.yml` and
   `smoke-setup-python-cached.yml`, plus harness's `harness` (this
   repository's own suites).
 - **LIGHT** — every other job: the sweeps, the gates, the medic, the
-  groomer, the planner, the train's `wait` and `plan`, and every chore this
+  groomer, the planner, the train's `wait` and `plan`, infra-deploy's `chip`,
+  and every chore this
   repository runs for itself. The agents among them (plan's `plan`, medic's
   `diagnose`, the groomer's and the repair runs' agents) read code, cards and
   logs and run only this repository's scripts, never a product's suite, app
@@ -694,34 +700,57 @@ what its line read before:
   does. The groomer's `verify` agent, model-trial's `trial` and this
   repository's own agent workflows run only here, a public repository, so
   they never reach RunsOn and stay LIGHT.
-- **HEAVY_INTEL** (DRE-11233) — a HEAVY job that runs a product's own release
-  or deploy script: release-train's `release` and infra-deploy's `deploy`. It
-  is HEAVY byte for byte except that RunsOn's and Blacksmith's labels name an
-  Intel machine, because that script may build an Intel image or run an Intel
-  program. On 2026-12-16 HEAVY's ARM machine failed every DeltaSolv release.
-  Our own machines are ARM and stay in HEAVY's place, so an organization whose
-  release needs Intel must not leave RunsOn until its release surface can say
-  so.
+- **HEAVY_INTEL** (DRE-11233) — HEAVY byte for byte except that RunsOn's and
+  Blacksmith's labels name an Intel machine, because a product's release or
+  deploy script may build an Intel image or run an Intel program. On
+  2026-12-16 HEAVY's ARM machine failed every DeltaSolv release. Our own
+  machines are ARM and stay in HEAVY's place. Since DRE-11236 it is the
+  reference for the two release lines below, and no job uses it directly.
+  No job's `runs-on:` is HEAVY_INTEL itself: `tests/test_runner_order.py`
+  fails one that is, and holds each release line equal to it, list for list,
+  whenever the surface's chip is empty or `arm64`.
+- **HEAVY_RELEASE** and **HEAVY_DEPLOY** (DRE-11236) — release-train's
+  `release` and infra-deploy's `deploy`, the two jobs that run a product's
+  own release or deploy script. Each is HEAVY_INTEL with one more clause: a
+  surface whose `.github/bureau/release.json` entry says `"arch": "x64"`
+  (`docs/release-train.md`) asks for RunsOn's Intel machine wherever the
+  switch does not name `blacksmith` — `runs-on`, unset, or any other value —
+  and Blacksmith's Intel machine at `blacksmith`, so it never lands on our
+  own machines. `release` reads the chip from `matrix.arch`, the plan's
+  matrix entry; `deploy` reads it from `needs.chip.outputs.arch`, the output
+  of infra-deploy's LIGHT `chip` job, which runs first and refuses an
+  unknown value before `deploy` starts. A surface with no `arch`, or with
+  `arm64`, runs exactly where HEAVY_INTEL puts it. Nothing here can tell
+  whether RunsOn is installed in an organization: where it is not, an x64
+  job asks for its label anyway, no machine answers, the job waits until
+  GitHub gives up on it, no tag is cut, and the next train lap tries again.
+  The train's `plan` and infra-deploy's `chip` each print one line saying so
+  for an x64 surface.
 
 LIGHT and HEAVY are the epic's contract (shared with DRE-10976 and
-agent-bureau's DRE-11060); LIGHT_ON_DEMAND is DRE-11189's and HEAVY_INTEL is
-DRE-11233's:
+agent-bureau's DRE-11060); LIGHT_ON_DEMAND is DRE-11189's, HEAVY_INTEL is
+DRE-11233's, and HEAVY_RELEASE and HEAVY_DEPLOY are DRE-11236's:
 
 ```
 LIGHT: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 HEAVY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
 LIGHT_ON_DEMAND: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
 HEAVY_INTEL: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || '["self-hosted","bureau-heavy"]') }}
+HEAVY_RELEASE: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || matrix.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
+HEAVY_DEPLOY: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || needs.chip.outputs.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
 ```
 
-| place | light | light on demand | heavy | heavy Intel |
-|---|---|---|---|---|
-| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` | `["self-hosted","bureau-heavy"]` |
-| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-x64/spot=false"]` |
-| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404"]` |
-| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
+| place | light | light on demand | heavy | heavy Intel | heavy release | heavy deploy |
+|---|---|---|---|---|---|---|
+| our machines | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-light"]` | `["self-hosted","bureau-heavy"]` | `["self-hosted","bureau-heavy"]` | `["self-hosted","bureau-heavy"]`; x64 surface: `["runs-on/runner=4cpu-linux-x64/spot=false"]` | `["self-hosted","bureau-heavy"]`; x64 surface: `["runs-on/runner=4cpu-linux-x64/spot=false"]` |
+| RunsOn | `["runs-on/runner=2cpu-linux-arm64"]` | `["runs-on/runner=2cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-arm64/spot=false"]` | `["runs-on/runner=4cpu-linux-x64/spot=false"]` | `["runs-on/runner=4cpu-linux-x64/spot=false"]` | `["runs-on/runner=4cpu-linux-x64/spot=false"]` |
+| Blacksmith | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-2vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404-arm"]` | `["blacksmith-4vcpu-ubuntu-2404"]` | `["blacksmith-4vcpu-ubuntu-2404"]` | `["blacksmith-4vcpu-ubuntu-2404"]` |
+| a public repository | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` | `["ubuntu-latest"]` |
 
-No path through any of the four expressions gives a repository that is
+"Our machines" is the row for the switch unset or any other value; there an
+x64 surface's release or deploy goes to RunsOn's Intel machine instead.
+
+No path through any of the expressions gives a repository that is
 neither public nor named a GitHub-hosted label. RunsOn's heavy machine is
 on-demand (`spot=false`), because the heavy jobs are the longest in the fleet
 and a Spot reclaim costs the most on them (DRE-8890); its light-on-demand
@@ -775,8 +804,9 @@ their repositories run only while their organization's switch names
 **What this does not change.** The CI and deploy files already installed in
 each product repository are not edited here (the CEO's narrowing of
 2026-12-15). `tests/test_runner_order.py` pins every line by file and job,
-evaluates all three expressions for every repository visibility, switch value
-and repository, and fails any job added on any other line.
+evaluates every expression for every repository visibility, switch value
+and repository — the two release lines at every chip too — and fails any job
+added on any other line.
 
 ## A dependabot pull request gets a card of its own (DRE-3665)
 

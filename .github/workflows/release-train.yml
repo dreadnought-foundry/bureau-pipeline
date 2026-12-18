@@ -502,7 +502,8 @@ jobs:
             --not-before "$NOT_BEFORE" --rollback-to "$ROLLBACK_TO"
 
   # One job per surface that is actually releasing, each in its own lane, at
-  # the commit the plan chose for it: the matrix is `[{surface, sha}, …]`.
+  # the commit the plan chose for it: the matrix is `[{surface, sha}, …]`,
+  # and an x64 surface's entry also carries `"arch": "x64"` (DRE-11236).
   release:
     name: Release ${{ matrix.surface }}
     needs: plan
@@ -511,8 +512,8 @@ jobs:
     # skipped on every run that was not re-armed. A failed plan (a refusal)
     # still releases nothing, exactly as before.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != '' }}
-    # HEAVY_INTEL, on purpose (DRE-10979, DRE-11233). This is the job that
-    # does the work — it
+    # HEAVY_RELEASE, on purpose (DRE-10979, DRE-11233, DRE-11236). This is
+    # the job that does the work — it
     # sets up the product's Node and runs the product's own release script,
     # which builds what it ships, up to sixty minutes of it.
     # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
@@ -522,7 +523,12 @@ jobs:
     # machines at anything else (`tests/test_runner_order.py`). Intel, because
     # a product's release may build an Intel image or run an Intel program:
     # on 2026-12-16 an ARM machine here failed every DeltaSolv release.
-    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || '["self-hosted","bureau-heavy"]') }}
+    # Our own machines are ARM, so a surface whose release.json says
+    # `"arch": "x64"` — its matrix entry carries it as `matrix.arch` — asks
+    # for RunsOn's Intel machine wherever the switch does not name Blacksmith,
+    # and never lands on ours. With no `arch`, or `arm64`, this line puts the
+    # job exactly where HEAVY_INTEL does.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || matrix.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
