@@ -786,7 +786,9 @@ def with_mirror(
       * `mirror` is `scripts/mirror_check.py`'s result. A green one promotes
         under the outcome the proof gave, unchanged. A failed one refuses as
         `mirror-tests-failed`; one that could not run refuses as
-        `mirror-check-blocked`, which proves nothing either way. ABSENT means
+        `mirror-check-blocked`, which proves nothing either way. Only the
+        blocked refusal says a person's force is the way past it: a failed
+        check ran, and forcing past it promotes the break (DRE-11449). ABSENT means
         the check did not run, which is legal only on a forced promote — on
         any other promoting route it is a blocked check.
       * `force` is the by-hand operator's force, and the caller passes it only
@@ -809,12 +811,13 @@ def with_mirror(
             f"{summary}. Mover: {actor}. Reason: {(reason or '').strip()}."
         ), OUTCOME_BY_HAND_FORCED)
     if status == mirror_check.MIRROR_FAILED:
+        # No force here (DRE-11449): the tests ran and failed, so forcing
+        # promotes the break. Force is offered only where nothing is proven.
         return Decision(False, (
             f"not promoting {sha}: agent-bureau's mirror tests pass on "
             f"{CHANNEL} and fail on this candidate — {summary}. agent-bureau's "
             f"mirror follows first; the next run on {TRUNK} (or an ordinary "
-            f"by-hand promote) re-evaluates, and a person's force is the way "
-            f"past it."
+            f"by-hand promote) re-evaluates."
         ), OUTCOME_MIRROR_FAILED)
     return Decision(False, (
         f"not promoting {sha}: the agent-bureau mirror check could not run — "
