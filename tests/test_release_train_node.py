@@ -9,11 +9,14 @@ The contract this file pins, and nothing more:
 
 * `release.json`'s surface schema gains an optional `node_dir`: a directory
   in the caller, relative to its root, whose `.nvmrc` names the Node major the
-  surface's script needs. Omitted, nothing changes. A value that is not a
-  non-empty string, is absolute, climbs out with `..`, or (when the caller is
-  read) has no `.nvmrc` under it is refused, naming `<surface>.node_dir`.
+  surface's script needs, or null. Omitted, nothing changes. A null says on
+  purpose that the script runs no Node (DRE-11490) and is accepted with or
+  without the caller read. A value that is neither null nor a non-empty
+  string, is absolute, climbs out with `..`, or (when the caller is read) has
+  no `.nvmrc` under it is refused, naming `<surface>.node_dir`.
 * `release_train.py node-dir --surface <name>` prints exactly one line,
-  `node_dir=<value>`, empty when the surface declares none.
+  `node_dir=<value>`, empty when the surface omits the field or declares it
+  null.
 * The `release` job reads it (`Read the surface's node`) and, when declared,
   sets that Node up through the in-tree shared node action with no install
   (`Set up the surface's node`), after the pipeline checkout and before the
@@ -97,6 +100,18 @@ def test_a_malformed_node_dir_is_refused_by_name(tmp_path, value):
     assert all(p.startswith("console.node_dir:") for p in problems), problems
     # Refused for its value, never because the field is unknown.
     assert not any("is not a field" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("value", ["", 7, ["infra"]])
+def test_a_node_dir_of_the_wrong_type_is_told_null_is_legal(value):
+    """The refusal is the one caller-facing text saying what the field takes,
+    so it names null as the alternative (DRE-11490), as its nullable
+    neighbours `script` and `rollback` do."""
+    data = {"surfaces": {"console": _surface_data(node_dir=value)}}
+    problems = release_train.check_schema(data)
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("console.node_dir:"), problems
+    assert "or null" in problems[0], problems
 
 
 def test_a_node_dir_with_no_nvmrc_under_it_is_refused_naming_the_path(tmp_path):
