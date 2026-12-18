@@ -339,6 +339,56 @@ jobs:
           permission-metadata: read
           permission-pull-requests: read
 
+      # THE OPEN-PULL-REQUEST READS' TOKENS (DRE-11319). The Urgent fast path
+      # leaves a card in Intake when an open pull request in ANY repository of
+      # config/repo-map.json already names it — a person is building it — and
+      # every repo's sweep reads the same Intake, so each one searches every
+      # owner. None of the Sweep step's tokens can: GH_TOKEN is its WRITE
+      # token and stays so, GH_READ_TOKEN sees this repository alone and
+      # GH_SIBLING_READ_TOKEN this organization alone. So one read-only mint
+      # per owner in the map, exactly as groomer.yml mints them for its
+      # merged-PR reads (DRE-5746), handed to the Sweep step under
+      # `groom_context.token_env(owner, base="GH_OPEN_PR_TOKEN")` —
+      # GH_OPEN_PR_TOKEN_<OWNER> for every owner, this one's included.
+      # tests/test_reconcile_open_pr_tokens.py reads the map and fails when an
+      # owner has no mint here or no name on the Sweep step.
+      #
+      # `continue-on-error`: a mint that fails renders an empty token, the
+      # sweep names that owner unread on a DEGRADED line, leaves the card in
+      # Intake for that pass, and the run stays green.
+      - name: Mint a read-only token for dreadnought-foundry (open-PR reads)
+        id: open_pr_dreadnought_foundry
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint a read-only token for EveryBite (open-PR reads)
+        id: open_pr_everybite
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: EveryBite
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint a read-only token for DeltaSolv (open-PR reads)
+        id: open_pr_deltasolv
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: DeltaSolv
+          permission-contents: read
+          permission-pull-requests: read
+
       # The read door's identity check (Stage 2 item 38, review M1). The door
       # trusts this job's OIDC token for `reconcile.yml@<the ref the stub
       # called>`, but the scripts below were checked out at `pipeline_ref`.
@@ -398,6 +448,13 @@ jobs:
           # declared sandbox. Only reconcile.py's `sandbox_of` reads it, and
           # only when a stall entry is to be filed.
           GH_SIBLING_READ_TOKEN: ${{ steps.sibling_reader.outputs.token }}
+          # The open-pull-request reads (DRE-11319), one read-only token per
+          # owner in config/repo-map.json, minted above. Only the fast path out
+          # of Intake reads them, only for a card still eligible to move, and
+          # never in place of each other or of the three tokens above.
+          GH_OPEN_PR_TOKEN_DREADNOUGHT_FOUNDRY: ${{ steps.open_pr_dreadnought_foundry.outputs.token }}
+          GH_OPEN_PR_TOKEN_EVERYBITE: ${{ steps.open_pr_everybite.outputs.token }}
+          GH_OPEN_PR_TOKEN_DELTASOLV: ${{ steps.open_pr_deltasolv.outputs.token }}
           # Workflow-dispatch needs actions:write, which the calling stub
           # grants to the workflow's own token — the App token gets HTTP 403
           # on the dispatch API (the silent DRE-1254 stall, 2026-06-12).
