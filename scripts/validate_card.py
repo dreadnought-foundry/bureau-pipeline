@@ -348,7 +348,6 @@ _FALLBACK_REPO_MAP = {
     "pause-sandbox": "dreadnought-foundry/pause-sandbox",
     "onboard-sandbox-6": "dreadnought-foundry/onboard-sandbox-6",
     "onboard-sandbox-7": "dreadnought-foundry/onboard-sandbox-7",
-    "deploy-trial-sandbox": "dreadnought-foundry/deploy-trial-sandbox",
     "drydock": "dreadnought-foundry/drydock",
     "quartermaster": "dreadnought-foundry/quartermaster",
     "test-sandbox-trial": "dreadnought-foundry/test-sandbox-trial",
