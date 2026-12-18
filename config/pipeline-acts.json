@@ -3717,10 +3717,10 @@
     },
     {
       "file": "scripts/reconcile.py",
-      "anchor": "cmd_comment(ident, left_for_person_note(ident, reason))",
+      "anchor": "linear_ops.cmd_comment(ident, note)",
       "kind": "not-an-act",
-      "means": "A confirmed P0 to P2 bug, or a card raised to Urgent, that the Intake fast path would otherwise move is left in Intake for the person building it — it carries `hand-built`, an open pull request in a repository of config/repo-map.json already names it, or an owner's open pull requests could not be read — and the card is told why, once, ever (DRE-11319).",
-      "why": "A REPORT that the fast path did nothing, not something the pipeline did on its own: it moves no lane, adds or removes no label, dispatches nobody and creates no obligation — the card stays exactly where the person put it. Its key is the fixed phrase reconcile.LEFT_FOR_PERSON_NOTE, read back off the card's own thread before it is posted, which keeps it to one note per card across every repo's sweep. It deliberately carries no `urgent-fast-path:` opener and no trailer: that opener is the move receipt, counted toward a card's attempts and the fleet-wide cap, and a note carrying it would spend both on a move that never happened."
+      "means": "A confirmed P0 to P2 bug, or a card raised to Urgent, that the Intake fast path would otherwise move is left in Intake for the person building it — it carries `hand-built`, an open pull request in a repository of config/repo-map.json already names it, or an owner's open pull requests could not be read — and the card is told why, once, ever (DRE-11319). The unread case has a note of its own, which says the sweep could not check and never that a person is building the card.",
+      "why": "A REPORT that the fast path did nothing, not something the pipeline did on its own: it moves no lane, adds or removes no label, dispatches nobody and creates no obligation — the card stays exactly where the person put it. Its key is the fixed phrase reconcile.LEFT_FOR_PERSON_NOTE — reconcile.UNREAD_NOTE for the unread case, so that note never stands in for the one naming the pull request — read back off the card's own thread before it is posted, which keeps it to one note per card across every repo's sweep. It deliberately carries no `urgent-fast-path:` opener and no trailer: that opener is the move receipt, counted toward a card's attempts and the fleet-wide cap, and a note carrying it would spend both on a move that never happened."
     },
     {
       "file": "scripts/reconcile.py",

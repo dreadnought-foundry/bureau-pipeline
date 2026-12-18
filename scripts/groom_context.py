@@ -643,8 +643,8 @@ def installed_owners(run, token: str | None = None) -> set[str]:
     return seen
 
 
-def owner_tokens(run, owners, *,
-                 base: str = TOKEN_ENV) -> tuple[dict[str, str], dict[str, str]]:
+def owner_tokens(run, owners, *, base: str = TOKEN_ENV,
+                 step: str = "Groom step") -> tuple[dict[str, str], dict[str, str]]:
     """`({owner: its token}, {owner: why it cannot be read})` (DRE-5746).
 
     Each owner is read on ITS OWN token, the one its step handed it under
@@ -653,12 +653,13 @@ def owner_tokens(run, owners, *,
     is asked what its installation can see — never inferred from a search
     that came back empty. An owner with no token, an installation that could
     not be read, or one that cannot see the owner is named with the reason,
-    and is not searched. No other name is ever read in its place.
+    and is not searched. No other name is ever read in its place. `step` is
+    the workflow step that hands the tokens, named in a blind owner's reason
+    so its DEGRADED line points at the step to look at.
     """
     tokens: dict[str, str] = {}
     blind: dict[str, str] = {}
     seen: dict[str, set[str] | Exception] = {}
-    step = "Groom step" if base == TOKEN_ENV else "step that reads it"
     for owner in owners:
         token = owner_token(owner, base=base)
         if not token:

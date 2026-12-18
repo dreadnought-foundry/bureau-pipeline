@@ -5190,17 +5190,25 @@ def _recent_urgent_moves(now: datetime) -> set[str]:
 # see answers from public repositories: an empty "nothing found".
 #
 # A READ IT COULD NOT MAKE LEAVES THE CARD, AND THE RUN STAYS GREEN. An owner
-# with no token, a token that cannot reach it, or a search that fails leaves
-# every card still in question in Intake for this pass, on the DEGRADED ledger
-# and never on `_read_failures`: every repo's sweep runs every fifteen minutes,
-# and one owner's failed mint must not turn them all red over a card that is
-# already safe where it is. Such a card takes the groomer's route meanwhile,
-# and the fast path moves it on the first pass that reads every owner.
+# with no token, a token that cannot reach it, or a search that fails moves no
+# card this pass: the cards the pass would have moved stay in Intake, on the
+# DEGRADED ledger and never on `_read_failures`: every repo's sweep runs every
+# fifteen minutes, and one owner's failed mint must not turn them all red over
+# a card that is already safe where it is. Such a card takes the groomer's
+# route meanwhile, and the fast path moves it on the first pass that reads
+# every owner. Its note says the sweep could not check, under UNREAD_NOTE —
+# never that a person is building it, and never under LEFT_FOR_PERSON_NOTE,
+# so the note naming the pull request that really holds it can still land.
 #
-# COST. The reach check and the searches run only when a card is still
-# eligible after the CEO's exclusions and the window's recent moves — and
-# before the cap's budget is split, so a card left for a person takes no slot.
-# The reach check is once per pass; a pass with no eligible card asks nothing.
+# COST. GitHub allows 30 searches a minute on a token, and URGENT_SWEEP_CAP
+# bounds the moves, not the eligible list, so the read goes only as far down
+# the ordered list as the pass could move: a card is read when it would take
+# a slot, or is a P0/P1 that moves past the count. A card left for a person
+# takes no slot, so the next card is read in its place; a card never reached
+# is neither read nor noted. Once one owner is unread no card can move, so no
+# further search is made. The reach check is once per pass, on the first card
+# read; a pass that reads no card asks nothing. Two searches per card per
+# owner, so three cards read is six searches on each owner's token.
 
 #: The env-name base of the Sweep step's per-owner read-only tokens —
 #: `GH_OPEN_PR_TOKEN_DREADNOUGHT_FOUNDRY`, `GH_OPEN_PR_TOKEN_EVERYBITE`, … —
@@ -5215,6 +5223,16 @@ OPEN_PR_TOKEN_BASE = "GH_OPEN_PR_TOKEN"
 #: `_URGENT_RECEIPTS_QUERY` toward the fleet-wide URGENT_SWEEP_CAP, and this
 #: note is for a move that never happened.
 LEFT_FOR_PERSON_NOTE = "left in Intake for the person building it"
+
+#: The fixed phrase that keys the note a card gets when an owner could not be
+#: read — its own key, so a pass that could not look never takes the place of
+#: the note that names the pull request actually holding the card. Like that
+#: note, it never carries `URGENT_FAST_PATH_OPENER`.
+UNREAD_NOTE = "left in Intake because the sweep could not check every repository"
+
+#: The workflow step that hands the per-owner tokens, named in a blind
+#: owner's reason (`groom_context.owner_tokens`).
+OPEN_PR_TOKEN_STEP = "Sweep step"
 
 
 def _open_pr_name(item: dict) -> str:
@@ -5256,42 +5274,65 @@ def _open_pr_for(run, owner: str, identifier: str, token: str,
     return None
 
 
-def urgent_open_prs(identifiers) -> tuple[dict[str, str], dict[str, str]]:
-    """`({card: "owner/repo#n" of an open pull request for it},
-    {owner: why it could not be read})` over every owner in
-    config/repo-map.json (DRE-11319).
+class OpenPrReader:
+    """Whether an open pull request in any owner of config/repo-map.json is
+    FOR a card (DRE-11319), read one card at a time so the sweep reads only
+    the cards it could move.
 
     Each owner is searched on its own token, `token_env(owner,
     base=OPEN_PR_TOKEN_BASE)`, once `groom_context.owner_tokens` has shown
-    that token reaches it — one reach check per token, once a call. An owner
-    with no token, one its token cannot reach, and one whose search fails is
-    named with the reason, and is never searched on any other token. A card
-    found in one owner is not searched for again."""
-    identifiers = list(identifiers)
-    found: dict[str, str] = {}
-    if not identifiers:
-        return found, {}
-    run = groom_context._gh_json
-    try:
-        owners = groom_context.fleet_owners()
-    except Exception as e:  # noqa: BLE001 — an unread roster leaves every card
-        return found, {"config/repo-map.json": f"the fleet's owners could not "
-                                               f"be read: {e}"}
-    tokens, unread = groom_context.owner_tokens(run, owners, base=OPEN_PR_TOKEN_BASE)
-    heads: dict[str, str] = {}
-    for owner in owners:
-        if owner not in tokens:
-            continue
+    that token reaches it — one reach check per token, made on the first
+    card read, never at construction. `unread` maps each owner that could not
+    be read — no token, no reach, a failed search — to the reason; such an
+    owner is never searched on any other token. Once `unread` is non-empty no
+    card can move this pass, so `held` makes no further request."""
+
+    def __init__(self):
+        self.unread: dict[str, str] = {}
+        self._run = groom_context._gh_json
+        self._owners: list[str] | None = None
+        self._tokens: dict[str, str] = {}
+        self._heads: dict[str, str] = {}
+
+    def _reach(self) -> None:
+        if self._owners is not None:
+            return
+        self._owners = []
         try:
-            for ident in identifiers:
-                if ident in found:
-                    continue
-                hit = _open_pr_for(run, owner, ident, tokens[owner], heads)
-                if hit:
-                    found[ident] = hit
-        except Exception as e:  # noqa: BLE001 — one owner is one named gap
-            unread[owner] = f"its search failed: {e}"
-    return found, unread
+            owners = groom_context.fleet_owners()
+        except Exception as e:  # noqa: BLE001 — an unread roster leaves every card
+            self.unread["config/repo-map.json"] = (
+                f"the fleet's owners could not be read: {e}")
+            return
+        self._owners = list(owners)
+        self._tokens, blind = groom_context.owner_tokens(
+            self._run, self._owners, base=OPEN_PR_TOKEN_BASE,
+            step=OPEN_PR_TOKEN_STEP)
+        self.unread.update(blind)
+
+    def held(self, identifier: str) -> str | None:
+        """`owner/repo#number` of the first open pull request for
+        `identifier`, or None — None too when an owner is unread, which the
+        caller reads off `unread`."""
+        self._reach()
+        for owner in self._owners:
+            if self.unread:
+                return None
+            try:
+                hit = _open_pr_for(self._run, owner, identifier,
+                                   self._tokens[owner], self._heads)
+            except Exception as e:  # noqa: BLE001 — one owner is one named gap
+                self.unread[owner] = f"its search failed: {e}"
+                return None
+            if hit:
+                return hit
+        return None
+
+
+def urgent_open_pr_reader() -> OpenPrReader:
+    """A fresh `OpenPrReader` for one pass — the seam tests/conftest.py
+    replaces with one that reads every owner and finds nothing."""
+    return OpenPrReader()
 
 
 def left_for_person_note(identifier: str, reason: str) -> str:
@@ -5309,19 +5350,30 @@ def left_for_person_note(identifier: str, reason: str) -> str:
     )
 
 
-def _leave_for_person(card: dict, reason: str) -> None:
-    """Say on the run log, every pass, that `card` is left in Intake for the
-    person building it and why; and say it on the card ONCE, for ever.
+def unread_note(identifier: str, owners: str) -> str:
+    """The note a card gets when the sweep could not check every owner. It
+    says what the sweep does not know — never that a person is building the
+    card — and opens with the card, never with `URGENT_FAST_PATH_OPENER`."""
+    return (
+        f"{identifier} is {UNREAD_NOTE}: the open pull requests of {owners} "
+        "could not be read, so whether one names this card is unknown, and the "
+        "sweep never moves a card on a read that did not look everywhere. The "
+        "sweep moves a bug with a confirmed P0, P1 or P2, or a card raised to "
+        "Urgent, from Intake to Planning on its own unless a person is already "
+        f"building it — it carries the `{HAND_BUILT_LABEL}` label, or an open "
+        "pull request names it. The next sweep that reads every repository "
+        "decides the card again (DRE-11319)."
+    )
 
-    The note is keyed on LEFT_FOR_PERSON_NOTE: none is posted when the
-    board's comment window or a fresh read of the card's comments
-    (`linear_ops.comment_bodies`, as `move_hand_built_to_review` reads them)
-    already has it, and none when that read fails, because whether it was
-    already said is then unknown."""
+
+def _post_once(card: dict, phrase: str, note: str) -> None:
+    """Post `note` on `card` unless a comment carrying `phrase` is already
+    there — in the board's comment window or a fresh read of the card's
+    comments (`linear_ops.comment_bodies`, as `move_hand_built_to_review`
+    reads them). Nothing is posted when that read fails, because whether it
+    was already said is then unknown."""
     ident = card["identifier"]
-    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {LEFT_FOR_PERSON_NOTE} — "
-          f"{reason}; not moved")
-    if any(LEFT_FOR_PERSON_NOTE in body for body in card_comment_bodies(card)):
+    if any(phrase in body for body in card_comment_bodies(card)):
         return
     try:
         said = linear_ops.comment_bodies(ident)
@@ -5331,16 +5383,39 @@ def _leave_for_person(card: dict, reason: str) -> None:
         _degrade("urgent-fast-path", f"{ident}'s comments", e,
                  then="no note posted; the card is still left in Intake")
         return
-    if any(LEFT_FOR_PERSON_NOTE in body for body in said):
+    if any(phrase in body for body in said):
         return
     try:
-        linear_ops.cmd_comment(ident, left_for_person_note(ident, reason))
+        linear_ops.cmd_comment(ident, note)
     except linear_ops.LinearRateLimited:
         raise
     except linear_ops.LinearError as e:
-        _write_failures.append(f"{ident} left for a person: the note: {e}")
+        _write_failures.append(f"{ident} left in Intake: the note: {e}")
         print(f"ERROR: {URGENT_FAST_PATH_OPENER}: {ident}'s note could not be "
               f"posted: {e}", file=sys.stderr)
+
+
+def _leave_for_person(card: dict, reason: str) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake for the
+    person building it and why; and say it on the card ONCE, for ever.
+
+    The note is keyed on LEFT_FOR_PERSON_NOTE (`_post_once`)."""
+    ident = card["identifier"]
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {LEFT_FOR_PERSON_NOTE} — "
+          f"{reason}; not moved")
+    _post_once(card, LEFT_FOR_PERSON_NOTE, left_for_person_note(ident, reason))
+
+
+def _leave_unread(card: dict, unread: dict[str, str]) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake because
+    an owner could not be read; and say it on the card ONCE, keyed on
+    UNREAD_NOTE — never as a person building it."""
+    ident = card["identifier"]
+    owners = "; ".join(f"{owner} ({why})" for owner, why in sorted(unread.items()))
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {UNREAD_NOTE} — the open pull "
+          f"requests of {owners} could not be read, and a card is never moved "
+          "on a read that did not look everywhere; not moved")
+    _post_once(card, UNREAD_NOTE, unread_note(ident, ", ".join(sorted(unread))))
 
 
 def _hand_built_label(card: dict) -> bool:
@@ -5349,38 +5424,6 @@ def _hand_built_label(card: dict) -> bool:
     return HAND_BUILT_LABEL.lower() in {
         (lbl.get("name") or "").lower()
         for lbl in (card.get("labels") or {}).get("nodes", [])}
-
-
-def _leave_cards_being_built(eligible: list, by_ident: dict) -> list:
-    """`eligible` without each card an open pull request already names, and
-    without every card at all when an owner could not be read (DRE-11319).
-    Each card left is said on the run log and, once, on the card; each owner
-    unread goes on the DEGRADED ledger, never `_read_failures`."""
-    if not eligible:
-        return eligible
-    found, unread = urgent_open_prs([ident for _raised, ident in eligible])
-    for owner, why in sorted(unread.items()):
-        _degrade("urgent-fast-path", f"open pull requests of {owner}", why,
-                 then="the card is left in Intake and read again next sweep")
-    kept = []
-    for entry in eligible:
-        ident = entry[1]
-        if ident in found:
-            _leave_for_person(by_ident[ident],
-                              f"an open pull request already names it, "
-                              f"{found[ident]}")
-        elif unread:
-            owners = "; ".join(f"{owner} ({why})"
-                               for owner, why in sorted(unread.items()))
-            _leave_for_person(by_ident[ident],
-                              "whether an open pull request names it is "
-                              "unknown, because the open pull requests of "
-                              f"{owners} could not be read, and a card is "
-                              "never moved on a read that did not look "
-                              "everywhere")
-        else:
-            kept.append(entry)
-    return kept
 
 
 def _card_number(identifier: str) -> int:
@@ -5577,9 +5620,6 @@ def advance_urgent_intake() -> set[str]:
     recent = _recent_urgent_moves(datetime.now(UTC))
     eligible = [e for e in eligible if e[1] not in recent]
     by_ident = {card["identifier"]: card for card in candidates}
-    # A card a person is already building is left where they put it
-    # (DRE-11319) — before the budget is split, so it takes no slot.
-    eligible = _leave_cards_being_built(eligible, by_ident)
     budget = max(0, URGENT_SWEEP_CAP - len(recent))
     # A confirmed P0 or P1 skips the per-sweep count (DRE-10069): it takes a
     # slot while one is left, as any card does, and is moved past the count
@@ -5591,16 +5631,43 @@ def advance_urgent_intake() -> set[str]:
     taking: list[tuple[datetime, str]] = []
     waiting: list[tuple[datetime, str]] = []
     past: set[str] = set()  # of `taking` — moved past the count
+    # A card a person is already building is left where they put it
+    # (DRE-11319), read only for a card this pass would move — GitHub's
+    # search limit is per minute, and the cap bounds the moves, not this
+    # list. A card left for a person takes no slot, so the next is read in
+    # its place. Once an owner is unread nothing moves; a card that would
+    # have taken a slot is left and holds it, so the walk still ends.
+    reader: OpenPrReader | None = None
+    said_unread: set[str] = set()  # owners already on the DEGRADED ledger
+    held_slots = 0  # slots held by cards left on an unread owner
     for entry in eligible:
-        if len(taking) - len(past) < budget:
-            taking.append(entry)
-        elif entry[1] in skips:
-            taking.append(entry)
-            past.add(entry[1])
-        else:
+        ident = entry[1]
+        in_slot = len(taking) - len(past) + held_slots < budget
+        if not in_slot and ident not in skips:
             waiting.append(entry)
-            if entry[1] in kept:
-                print(bug_skip_kept_line(entry[1], *kept[entry[1]]))
+            if ident in kept:
+                print(bug_skip_kept_line(ident, *kept[ident]))
+            continue
+        if reader is None:
+            reader = urgent_open_pr_reader()
+        held = reader.held(ident)
+        for owner in sorted(set(reader.unread) - said_unread):
+            _degrade("urgent-fast-path", f"open pull requests of {owner}",
+                     reader.unread[owner],
+                     then="no card is moved this pass; read again next sweep")
+            said_unread.add(owner)
+        if held:
+            _leave_for_person(by_ident[ident],
+                              f"an open pull request already names it, {held}")
+            continue
+        if reader.unread:
+            _leave_unread(by_ident[ident], reader.unread)
+            if in_slot:
+                held_slots += 1
+            continue
+        taking.append(entry)
+        if not in_slot:
+            past.add(ident)
     posted = 0  # receipts this sweep posted, each one counted in the window
     for raised, ident in taking:
         # The receipt is a claim the cap counts, so a card the door's fleet

@@ -84,10 +84,12 @@ so Urgent on a Bug card moves nothing.**
   `config/repo-map.json` — its head branch `agent/DRE-<n>-…`, or a closing
   line (`Closes`/`Fixes`/`Resolves DRE-<n>`) in its description. Every owner
   is searched on its own read-only token (`GH_OPEN_PR_TOKEN_<OWNER>`), and
-  while any owner cannot be read the card stays in Intake for that pass: a
-  `DEGRADED:` line names the owner, and the run stays green. A card left this
-  way takes no slot under the cap, spends no attempt, and gets one note, once,
-  saying why.
+  while any owner cannot be read no card moves that pass: a `DEGRADED:` line
+  names the owner, the run stays green, and each card the pass would have
+  moved gets one note saying the sweep could not check. Only the cards a pass
+  could move are read, so the searches stay inside GitHub's 30-a-minute search
+  limit however many cards wait. A card left for a person takes no slot under
+  the cap, spends no attempt, and gets one note, once, saying why.
 
 Every doubt in the list above therefore also keeps a bug out of both front
 routes until its level is confirmed (or carried forward). When the sweep
