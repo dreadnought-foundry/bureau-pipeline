@@ -1,0 +1,47 @@
+{
+  "_readme": "The six portico false closes the merge-close guard was written for (DRE-3119), one replay per close. Each holds the labels and the title the card had at the moment it was closed, copied from those cards' Linear issue history, read 2026-12-18: no title changed, and no label was added or removed other than needs-human. DRE-2241 lost needs-human in the same change that closed it, so it is replayed both with and without that label. Replayed by tests/test_card_done_documents_close.py with the documents-close switch on (DRE-11324).",
+  "closes": [
+    {
+      "card": "DRE-2242",
+      "closed": "2026-07-30 02:21 UTC",
+      "labels": ["repo:portico", "no-code", "agent:ops", "size:M"],
+      "title": "OPERATOR: CloudFront key pair, trusted key group and the content signing key — what makes `/_content/*` not world-readable"
+    },
+    {
+      "card": "DRE-2242",
+      "closed": "2026-07-30 03:16 UTC",
+      "labels": ["repo:portico", "no-code", "agent:ops", "size:M", "needs-human"],
+      "title": "OPERATOR: CloudFront key pair, trusted key group and the content signing key — what makes `/_content/*` not world-readable"
+    },
+    {
+      "card": "DRE-2241",
+      "closed": "2026-07-29 22:58 UTC",
+      "labels": ["repo:portico", "no-code", "agent:ops", "size:S"],
+      "title": "OPERATOR: provision the `board` portal and attach its gate BEFORE any content lands"
+    },
+    {
+      "card": "DRE-2241",
+      "closed": "2026-07-29 22:58 UTC",
+      "labels": ["repo:portico", "no-code", "agent:ops", "size:S", "needs-human"],
+      "title": "OPERATOR: provision the `board` portal and attach its gate BEFORE any content lands"
+    },
+    {
+      "card": "DRE-2218",
+      "closed": "2026-08-04 15:13 UTC",
+      "labels": ["repo:portico", "no-code", "agent:ops", "size:L"],
+      "title": "OPERATOR MILESTONE 2 · Deploy Phase 2 dark; run M1→M5→M2→M3→M4; PITR restore rehearsal"
+    },
+    {
+      "card": "DRE-2253",
+      "closed": "2026-08-04 15:31 UTC",
+      "labels": ["repo:portico", "agent:engineer", "size:M"],
+      "title": "DEMO: Phase 2 — prove grants, the resolver, the directory and the change log are correct while nothing enforces yet"
+    },
+    {
+      "card": "DRE-2252",
+      "closed": "2026-07-30 00:11 UTC",
+      "labels": ["repo:portico", "agent:engineer", "size:M"],
+      "title": "DEMO: Phase 1 — prove the repo can carry five parallel workstreams and every portal has a front door"
+    }
+  ]
+}
