@@ -11,10 +11,11 @@ on the project's polish list. The list's home is one label, `polish-list`
 
 ## Who reads it
 
-This module, and nothing else. The sweep (`scripts/reconcile.py`), the
-follow-up writer (`scripts/review_follow_up.py`, DRE-10842) and the groomer
-(DRE-10833) import it rather than compare the label themselves, so the three
-cannot disagree about what is on the list.
+This module, and nothing else. The sweep (`scripts/reconcile.py`) imports
+it today. The follow-up writer (`scripts/review_follow_up.py`, DRE-10842) and
+the groomer (DRE-10833) are owed the same import by their own cards, rather
+than comparing the label themselves, so the three cannot disagree about what
+is on the list.
 
   * `labeled(labels)` — the card wears `LABEL`, compared case-insensitively.
     The Urgent fast path reads only this: it never moves a polish card, in
