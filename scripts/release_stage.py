@@ -19,7 +19,7 @@ decisions, oldest first:
     ]
 
 `release_train.check_schema` ignores any top-level key it does not know, so
-the two keys break no repo's train.
+the two keys break no repo's train (`tests/test_release_stage.py` pins it).
 
 FAIL-CLOSED IN ONE DIRECTION. The effective stage is `prelaunch` only when the
 file is a JSON object, `stage` is exactly `"prelaunch"`, and the LAST entry of
@@ -40,23 +40,24 @@ of the repo whose file this is, and either
   1. a comment on the source card that `spoken_thread.read` labels
      `ceo-via-console` — the console's signature checked — contains his
      `words`, or
-  2. the source card is an epic whose description contains his `words` and
-     he approved it: its history shows one of `green_light_reply.ceo_user_ids()`
-     moving it to `In Progress`, or its thread carries the console's Green
-     Light Approve — a comment by the pipeline's own Linear user whose first
-     non-blank line matches `CONSOLE_APPROVE_LINE`, never the wider
-     `ceo_identity_acts` press line, under which a Parked press would pass.
+  2. the source card is an epic whose description contains his `words`, and
+     its history shows one of `green_light_reply.ceo_user_ids()` moving it to
+     `In Progress`.
 
-The Approve is counted only after `ceo_identity_acts._check_anchor()` — the
-press author check, imported and never copied — says the key this gate holds
-is the user the console posts as. When it raises `Unread`, the Approve is not
-counted, and a decision only it would have verified is `unknown`, never
-`unverified`, with the check's reason. The signed comment and the CEO's move
-do not depend on whose key it is.
+Nothing else proves he decided. The CEO, 2026-12-18: "(a) only my signed
+answer counts". The console's Green Light Approve is posted unsigned, as the
+pipeline's own Linear user, the user every agent posts as, so an Approve on
+the epic's thread is never counted, whoever's key reads it.
 
-"Contains the words" compares after collapsing runs of whitespace. A Linear
-read that fails is `unknown`; anything else short of `verified` is
-`unverified`, with the reason naming what was missing.
+His `words` must be at least `WORDS_FLOOR_CHARS` characters and
+`WORDS_FLOOR_WORDS` words once runs of whitespace are collapsed, or the
+decision is `unverified` with the floor named: a quote of "we" would be found
+in almost anything he ever wrote. "Contains the words" compares after
+collapsing runs of whitespace, on word boundaries, so a quote cannot begin or
+end inside one of his words. The floor is the decision check's alone; `read`
+and `changes_stage` do not apply it. A Linear read that fails is `unknown`;
+anything else short of `verified` is `unverified`, with the reason naming
+what was missing.
 
 THE READS. The thread is `spoken_thread.read`. The source card, its history
 and its children's labels are read through existing read sites, so this module
@@ -111,9 +112,10 @@ VERIFIED = "verified"
 UNVERIFIED = "unverified"
 UNKNOWN = "unknown"
 
-#: The first line of the console's Green Light Approve, and nothing wider:
-#: `Approved by Sid Conklin (…) via the console` (DRE-9943).
-CONSOLE_APPROVE_LINE = re.compile(r"^Approved by .+ via the console\.?$")
+#: The floor on the CEO's quoted `words`, in the decision check only: after
+#: runs of whitespace are collapsed, at least this many characters and words.
+WORDS_FLOOR_CHARS = 40
+WORDS_FLOOR_WORDS = 6
 
 #: The lane an approved epic is moved into.
 IN_PROGRESS = "In Progress"
@@ -370,15 +372,23 @@ def _flat(text) -> str:
 
 
 def _contains(text, words) -> bool:
+    """`words` in `text`, whitespace collapsed, starting and ending on a word
+    boundary: never inside one of his words."""
     wanted = _flat(words)
-    return bool(wanted) and wanted in _flat(text)
+    if not wanted:
+        return False
+    found = re.search(r"(?<!\w)" + re.escape(wanted) + r"(?!\w)", _flat(text))
+    return found is not None
 
 
-def _first_line(body) -> str:
-    for line in str(body or "").splitlines():
-        if line.strip():
-            return line.strip()
-    return ""
+def words_problem(words) -> str | None:
+    """Why the quoted words are too short to prove anything, or None."""
+    flat = _flat(words)
+    if len(flat) < WORDS_FLOOR_CHARS or len(flat.split()) < WORDS_FLOOR_WORDS:
+        return (f"its words {_shown(flat)} are under the floor of {WORDS_FLOOR_CHARS} "
+                f"characters and {WORDS_FLOOR_WORDS} words, short enough to be found in "
+                "almost anything the CEO wrote")
+    return None
 
 
 def _why(exc: BaseException) -> str:
@@ -388,13 +398,15 @@ def _why(exc: BaseException) -> str:
 def verify_decision(entry, repo_slug: str) -> Verification:
     """Did the CEO make this stage decision, for this repo? See the module
     docstring for the rule; every Linear read that fails is `unknown`."""
-    import ceo_identity_acts
     import green_light_reply
     import spoken_thread
 
     problem = decision_problem(entry)
     if problem:
         return Verification(UNVERIFIED, f"the stage decision is malformed: {problem}")
+    short = words_problem(entry["words"])
+    if short:
+        return Verification(UNVERIFIED, f"the stage decision proves nothing: {short}")
     source = entry["source"].strip()
     words = entry["words"]
     if not CARD_ID.match(source):
@@ -431,7 +443,7 @@ def verify_decision(entry, repo_slug: str) -> Verification:
     for voice in voices:
         if voice.kind == spoken_thread.CEO_VIA_CONSOLE and _contains(voice.body, words):
             return Verification(VERIFIED, f"a comment on {source} the console signed as the "
-                                          "CEO's contains his words")
+                                          "CEO's contains his words on word boundaries")
 
     doubts = []
     if any(v.kind == spoken_thread.UNCHECKED for v in voices):
@@ -441,16 +453,18 @@ def verify_decision(entry, repo_slug: str) -> Verification:
         if doubts:
             return Verification(UNKNOWN, "; ".join(doubts))
         return Verification(UNVERIFIED, f"no comment on {source} that the console signed as "
-                                        f"the CEO's contains his words, and {source} is not "
-                                        "an epic")
+                                        f"the CEO's contains his words on word boundaries, "
+                                        f"and {source} is not an epic")
     if not _contains(card["description"], words):
         if doubts:
             return Verification(UNKNOWN, "; ".join(doubts))
         return Verification(UNVERIFIED, f"no comment on {source} that the console signed as "
                                         f"the CEO's contains his words, and the description "
-                                        f"of epic {source} does not contain them")
+                                        f"of epic {source} does not contain them, both read "
+                                        "on word boundaries")
 
-    # The CEO's own move to In Progress: no key's user is involved.
+    # The CEO's own move to In Progress. A console Approve on the thread is
+    # never counted: it is unsigned, posted as the user every agent posts as.
     try:
         ceo_ids = green_light_reply.ceo_user_ids()
     except Exception as exc:  # noqa: BLE001
@@ -474,33 +488,12 @@ def verify_decision(entry, repo_slug: str) -> Verification:
                 doubts.append(f"{source}'s history holds more than the {HISTORY_WINDOW} "
                               "newest entries read, so the CEO's move may lie past them")
 
-    # The console's Green Light Approve: counted only after the press author check.
-    approves = [v for v in voices
-                if v.kind in (spoken_thread.PIPELINE, spoken_thread.UNKNOWN)
-                and CONSOLE_APPROVE_LINE.match(_first_line(v.body))]
-    if any(v.kind == spoken_thread.PIPELINE for v in approves):
-        try:
-            ceo_identity_acts._check_anchor()
-        except ceo_identity_acts.Unread as exc:
-            doubts.append(f"the console Approve on {source} was not counted, because the "
-                          f"press author check failed: {exc.reason}")
-        except Exception as exc:  # noqa: BLE001
-            doubts.append(f"the console Approve on {source} was not counted, because the "
-                          f"press author check could not run: {_why(exc)}")
-        else:
-            return Verification(VERIFIED, f"epic {source}'s description contains his words, "
-                                          "and its thread carries the console's Green Light "
-                                          "Approve")
-    elif approves:
-        doubts.append(f"Linear did not say who this key is, so the Approve-shaped comment on "
-                      f"{source} cannot be told apart from anyone's")
-
     if doubts:
         return Verification(UNKNOWN, "; ".join(doubts))
     return Verification(UNVERIFIED, f"epic {source}'s description contains his words, but "
-                                    "nothing shows the CEO approved it: no console Approve "
-                                    f"on its thread and no move to {IN_PROGRESS} by him in "
-                                    "its history")
+                                    "nothing shows the CEO approved it: no comment the "
+                                    f"console signed as his, and no move to {IN_PROGRESS} by "
+                                    "him in its history")
 
 
 # --------------------------------------------------------------------------- #

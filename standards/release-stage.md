@@ -87,10 +87,16 @@ A pull request that changes `stage` or `stage_decisions` is always gated as
 `live` pull request. The gate merges it only when the decision check reads
 `verified` for its new last decision: the CEO's words found on the card its
 `source` names, either in a comment the console signed as his, or in the
-description of an epic he approved. The check is a machine reading the gate
-makes (`python3 scripts/release_stage.py verify-decision`). The critic reviews
-the change as code and does not judge the decision, because it holds no
-Linear key and cannot read either source.
+description of an epic he approved by moving it to `In Progress` from his own
+Linear user. Nothing else counts. A console Approve on the epic's thread
+never does, because the console posts it unsigned, as the same Linear user
+every agent posts as (the CEO's ruling of 2026-12-18: only his signed answer
+counts). The recorded words must be at least 40 characters and 6 words long,
+and are matched as whole words, so a short quote cannot match almost anything
+he ever wrote. The check is a machine reading the gate makes
+(`python3 scripts/release_stage.py verify-decision`). The critic reviews the
+change as code and does not judge the decision, because it holds no Linear key
+and cannot read either source.
 
 Every change is announced by the gate when it merges.
 
