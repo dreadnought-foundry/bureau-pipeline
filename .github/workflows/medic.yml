@@ -1476,8 +1476,14 @@ jobs:
       # Read token: minted from the SELECTED pool app. Explicit per-N map
       # (Actions can't index secrets dynamically); each clause yields '' when
       # not selected, so the chain always falls through to the original pair.
+      # The one SOFT reader mint (DRE-11450 review): `diagnose` diagnoses every
+      # other failed run and nothing re-runs a red medic, so a mint that fails
+      # (a 5xx, a spare whose installation changed after its probe) leaves the
+      # three readers on the worker's token — `|| steps.app.outputs.token`,
+      # what they read on before this card — rather than losing the diagnosis.
       - name: Mint read token (selected pool app)
         id: reader
+        continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: >-
@@ -2025,9 +2031,10 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RETRY: ${{ needs.classify.outputs.retry }}
           # An App token, not GITHUB_TOKEN: no medic stub grants
-          # `pull-requests` read (DRE-8004). The read pool's (DRE-11450): this
-          # step only reads GitHub; its writes go to Linear.
-          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          # `pull-requests` read (DRE-8004). The read pool's (DRE-11450), or the
+          # worker's when that soft mint failed: this step only reads GitHub;
+          # its writes go to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # env, not inline (DRE-1996): the branch name is agent-influenced text.
@@ -2523,9 +2530,9 @@ jobs:
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # The read pool's App token, for the pull-request, compare and
-          # check-run reads (DRE-8004, DRE-11450); the hold is written to
-          # Linear.
-          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          # check-run reads (DRE-8004, DRE-11450) — the worker's when that soft
+          # mint failed; the hold is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           # The commit whose checks failed: the failed run's own head.
@@ -2764,8 +2771,9 @@ jobs:
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # The read pool's App token, for the `fix-path` pull-request read
-          # (DRE-8004, DRE-11450); the receipt is written to Linear.
-          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          # (DRE-8004, DRE-11450) — the worker's when that soft mint failed;
+          # the receipt is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           CLASS: ${{ steps.verdict.outputs.class }}

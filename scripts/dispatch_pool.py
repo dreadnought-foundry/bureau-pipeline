@@ -175,7 +175,16 @@ slot 1 is never returned while any other slot is readable, and it is returned
 only when nothing else is. A held-back run says so in the log line, after the
 rule — ``→ selected slot 3 (spread) (read pool, slot 1 held back)``. The
 ``reason=`` output is untouched: it stays the same space-free rule vocabulary
-seven workflows append to ``$GITHUB_OUTPUT``.
+every consumer appends to ``$GITHUB_OUTPUT``.
+
+A held-back slot is not probed either (DRE-11450 review). Its reading decides
+nothing while a spare is readable, and probing it spent ``PROBE_SAMPLES``
+calls of the worker's own REST ``core`` hour — the counter the pool exists to
+spare — on every read-only pick. So a flagged pick probes the spares first and
+slot 1 only when none of them is readable; the choice is the one a full probe
+would have made in every case. Its reading is then ``NOT_PROBED`` and the log
+line says ``slot1=not-probed``. ``--with-headroom`` (harness.yml) still probes
+every slot, because it reports slot 1's reading as an output.
 
 Last resort, NOT exclusion: a run whose spares have all refused or gone
 unreadable still gets slot 1, and still gets a token. And holding slot 1 back
@@ -183,10 +192,12 @@ never collapses the pool into ``single-app`` — that reason means "no pool at
 all", and a pool of two minus slot 1 is ``only-readable``.
 
 The flag is set only on the picks whose token is used for READS ALONE — the
-``Select dispatch-pool app`` steps of ``harness.yml``, ``qa-review.yml`` and
-``reconcile.yml``, and ``verify.yml``'s ``Select read-pool app (changed-files
-read)``, which feeds only the ``reader`` token the scope step reads the pull
-request's changed files with (DRE-9545). ``verify.yml``'s worker pick is not
+``Select dispatch-pool app`` steps of ``harness.yml``, ``qa-review.yml``,
+``reconcile.yml``, ``medic.yml`` and ``linear-sync.yml`` (DRE-11450), and
+``verify.yml``'s ``Select read-pool app (changed-files read)``, which feeds
+only the ``reader`` token the scope step reads the pull request's changed
+files with (DRE-9545), and ``proof-task.yml``'s ``Select the read-only proof
+identity's pool app``. ``verify.yml``'s worker pick is not
 flagged: it IS the verifier's worker token. ``red-main-repair.yml`` has no
 separate reading step (the pick IS the worker token); ``agent-fix.yml`` and
 ``plan.yml`` re-use the reading pick for a write (DRE-4412's model step,
@@ -202,7 +213,7 @@ stdout is appended VERBATIM to ``$GITHUB_OUTPUT`` by the workflow, so it
 carries only ``n=<slot>`` and ``reason=<why>`` lines — plus, with
 ``--with-headroom``, one ``headroom=1:4812,2:refused,3:unreadable,4:4990``
 line naming what the probe read off every slot. That flag is opt-in BECAUSE
-the default shape is a contract seven workflows append to: only harness.yml
+the default shape is a contract every consumer appends to: only harness.yml
 asks for it, so the reader's mid-run fallbacks can be ordered roomiest-first
 instead of by slot number (DRE-4575). Humans read stderr:
 one greppable line per run, every slot's reading and the rule —
@@ -311,6 +322,9 @@ class Reading:
     remaining: int | None
     reset: int | None = None
     refused: bool = False
+    #: True only on `NOT_PROBED`: a read-only pick skipped this slot's probe
+    #: because a spare was readable (DRE-11450 review).
+    skipped: bool = False
 
     @property
     def readable(self) -> bool:
@@ -318,6 +332,10 @@ class Reading:
 
 
 UNREADABLE = Reading(None)
+
+#: Slot 1's reading on a read-only pick that held it back without probing it:
+#: neither readable nor refused, and never chosen while a spare reads.
+NOT_PROBED = Reading(None, skipped=True)
 
 
 def _header(headers, name: str) -> str | None:
@@ -517,9 +535,16 @@ def choose(readings: dict, key: str | None, read_only: bool = False) -> tuple[in
     return hash_pick(key, tied), "max-remaining"
 
 
-def decide(env=None, reader=None) -> tuple[int, str, dict[int, Reading]]:
+def decide(env=None, reader=None, probe_all: bool = False
+           ) -> tuple[int, str, dict[int, Reading]]:
     """(slot, reason, readings) for this run; readings is empty when nothing
-    was probed (no pool, a pool of one)."""
+    was probed (no pool, a pool of one).
+
+    A read-only pick probes the spares first and slot 1 only when none of
+    them is readable — its reading would decide nothing, and the probe would
+    spend the worker's own hour (DRE-11450 review). `probe_all` (the CLI's
+    `--with-headroom`, which reports every slot's reading) probes every slot.
+    """
     env = os.environ if env is None else env
     slots = configured_slots(env)
     if not slots:
@@ -530,19 +555,30 @@ def decide(env=None, reader=None) -> tuple[int, str, dict[int, Reading]]:
         # Degradation path (repo without the new secrets): exactly today's
         # behavior, and no probes for a choice of one.
         return slots[0], "single-app", {}
-    readings = _fake_readings_from_env(env, slots)
-    if readings is None:
+    fake = _fake_readings_from_env(env, slots)
+    if fake is not None:
+        def read_slot(slot: int) -> Reading:
+            return fake[slot]
+    else:
         if reader is None:
             reader = _probe_real
         repo = probe_repo(env)
-        readings = {}
-        for slot in slots:
+
+        def read_slot(slot: int) -> Reading:
             token = (env.get(token_env_name(slot)) or "").strip()
-            readings[slot] = reader(token, repo) if (token and repo) else UNREADABLE
+            return reader(token, repo) if (token and repo) else UNREADABLE
+    read_only = read_only_pool(env)
+    if read_only and 1 in slots and not probe_all:
+        spares = {s: read_slot(s) for s in slots if s != 1}
+        first = (NOT_PROBED if any(r.readable for r in spares.values())
+                 else read_slot(1))
+        readings = {1: first, **spares}
+    else:
+        readings = {s: read_slot(s) for s in slots}
     slot, reason = choose(
         readings,
         (env.get("BUREAU_POOL_KEY") or "").strip(),
-        read_only=read_only_pool(env),
+        read_only=read_only,
     )
     return slot, reason, readings
 
@@ -559,6 +595,8 @@ def select(env=None, reader=None) -> tuple[int, str]:
 
 def _describe(reading: Reading, now: float) -> str:
     """One slot's reading as the log line prints it."""
+    if reading.skipped:
+        return "not-probed"
     if reading.refused:
         if reading.reset:
             minutes = max(0, int((reading.reset - now) // 60))
@@ -574,7 +612,7 @@ def log_line(slot: int, reason: str, readings: dict[int, Reading], now: float,
     """The one greppable human line per run.
 
     `held_back` is its own parenthetical rather than part of `reason` on
-    purpose: `reason` is an OUTPUT seven workflows append to `$GITHUB_OUTPUT`
+    purpose: `reason` is an OUTPUT every consumer appends to `$GITHUB_OUTPUT`
     and its vocabulary is a fixed, space-free contract (DRE-4575's
     `headroom=` line is pinned to the same shape).
     """
@@ -623,7 +661,7 @@ def main(argv: list[str]) -> int:
         return 2
     with_headroom = "--with-headroom" in argv[1:]
     try:
-        slot, reason, readings = decide()
+        slot, reason, readings = decide(probe_all=with_headroom)
     except Exception as exc:  # never block a build on the selector
         print(f"dispatch-pool: selector error ({exc}) — using the original "
               "worker app (slot 1)", file=sys.stderr)
