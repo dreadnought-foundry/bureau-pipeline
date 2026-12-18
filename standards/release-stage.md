@@ -74,6 +74,23 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   Red-Main Repair backed off, spent its two attempts, or its agent paused for
   a person, an exit that opens no pull request. It also happens when the
   failing workflow is one Red-Main Repair does not repair.
+- **One pull request may close a batch of cards.** Its body may carry one
+  `Batch closes:` line, bold or not, naming the other cards it delivers:
+  `**Batch closes:** DRE-101, DRE-102`. After the colon it holds card ids and
+  nothing else, at most 12 of them, and it is read outside fenced code only.
+  When the pull request merges, each named card closes the way the branch's
+  own card does, with the same merge comment. A named card in any lane but
+  the queue or a planning lane before Green Light stays open: a person
+  building it by hand, a build or review of its own, a decision waiting on
+  the CEO, or a card in Triage. So does an epic, a `PROOF:` card, a card
+  labeled for another repository, and a card the merge would not close on its
+  own branch, such as a `no-code` or `DEMO:` card. A line that names more than
+  12 cards, holds anything but ids, or appears twice is refused and closes
+  nothing beyond the branch's own card, and the refusal is commented on that
+  card. Check the line before the pull request opens:
+  `python3 .bureau-pipeline/scripts/batch_cards.py check --body-file <file>`
+  exits 1 and says why when it would be refused. A `live` repository never
+  reads the line. `scripts/batch_cards.py` is its one reader (DRE-10829).
 
 ## What holds in both stages
 

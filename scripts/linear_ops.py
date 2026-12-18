@@ -171,6 +171,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4408,7 +4409,23 @@ def read_card_voices(identifier: str) -> list | None:
     return spoken_thread.voices(nodes, viewer, card=identifier)
 
 
-def cmd_card_done(identifier: str, pr_url: str) -> None:
+class CardDone(NamedTuple):
+    """What `cmd_card_done` did to the card (DRE-10829), so a caller reports
+    the decision made rather than predicting it from a ruling of its own.
+
+    `moved_to` is the lane the command wrote — Done, or the break-glass
+    review lane — or None when the state was left alone. `kept` says why the
+    card was not closed, and is None when it was."""
+
+    moved_to: str | None
+    kept: str | None
+
+    @property
+    def closed(self) -> bool:
+        return self.moved_to == "Done"
+
+
+def cmd_card_done(identifier: str, pr_url: str) -> CardDone:
     """linear-sync's merge→Done seam, guard included (see block comment above).
 
     Ordinary code cards: → Done + "✅ Merged" comment, byte-identical to the
@@ -4426,16 +4443,18 @@ def cmd_card_done(identifier: str, pr_url: str) -> None:
     it skipped instead of going Done. The decision reads the `break-glass:used`
     RECEIPT, never the live marker, so an operator who tidies the marker off
     mid-flight neither strands the card nor erases what it owes.
+
+    Returns the `CardDone` it reached; the CLI ignores it.
     """
     import break_glass
 
     # ONE read of the merged card for the whole command (DRE-3236): the state
     # write and the comment below each used to read it again.
     with _card_read_once(identifier) as issue:
-        _card_done(identifier, pr_url, issue, break_glass)
+        return _card_done(identifier, pr_url, issue, break_glass)
 
 
-def _card_done(identifier: str, pr_url: str, issue: dict, break_glass) -> None:
+def _card_done(identifier: str, pr_url: str, issue: dict, break_glass) -> CardDone:
     labels = _label_names(issue)
     title = issue.get("title") or ""
     # The fact the epic arm needs, off the query above — no second request.
@@ -4465,7 +4484,7 @@ def _card_done(identifier: str, pr_url: str, issue: dict, break_glass) -> None:
                 pr_url, reason, skip_closing_sentence(title, labels, has_children)
             ),
         )
-        return
+        return CardDone(None, reason)
     if break_glass.owes_review(labels):
         # The comment lands BEFORE the move: the Planning transition is what
         # queues the skipped classification, and the run it starts should find
@@ -4477,15 +4496,20 @@ def _card_done(identifier: str, pr_url: str, issue: dict, break_glass) -> None:
         )
         cmd_comment(identifier, break_glass.review_notice(pr_url))
         cmd_state(identifier, break_glass.REVIEW_STATE)
-        return
+        return CardDone(
+            break_glass.REVIEW_STATE,
+            "the gate was bypassed on this card, so its merge returns it for the "
+            "classification it skipped (break-glass debt, DRE-2737)",
+        )
     if is_docs_merge_close_note(proof_note):
         # The note lands BEFORE the Done (DRE-11324): agent-bureau's lane guard
         # looks for a record in the hour before a `no-code` card reaches Done.
         cmd_comment(identifier, proof_note)
         cmd_state(identifier, "Done")
-        return
+        return CardDone("Done", None)
     cmd_state(identifier, "Done")
     cmd_comment(identifier, proof_note or f"✅ Merged: {pr_url}")
+    return CardDone("Done", None)
 
 
 # --- Sub-issue body / dependency guards (DRE-1715) ---------------------------

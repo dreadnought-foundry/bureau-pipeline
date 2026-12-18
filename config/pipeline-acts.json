@@ -2180,6 +2180,13 @@
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible. Its debt is already counted a second way — `report_break_glass()` in the sweep reads these notices as a KPI — so a trailer here would need to agree with that reader rather than replace it."
     },
     {
+      "file": "scripts/batch_cards.py",
+      "anchor": "linear_ops.cmd_comment(card, text)",
+      "kind": "undeclared-act",
+      "means": "A `prelaunch` merge whose `Batch closes:` line was refused (more than one such line, no card named, text that is not a card id, or more cards than the ceiling) closes only the branch's own card, and that card is told why, with the body's verdict markers stripped, so a person closes by hand whatever the merge delivered (DRE-10829).",
+      "why": "Act-shaped — a refusal that hands the named cards to a person — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md): a tag, a kind, a state, a next actor and a subscriber. It is not an emission change, and this card owns the closer, not the registry. It posts at most once per merge, because the step runs once when the pull request merges, so it needs no idempotency key a trailer would have to agree with. Named here so the debt is countable rather than invisible."
+    },
+    {
       "file": "scripts/critic_score.py",
       "anchor": "lops.cmd_comment(row[\"card\"], alert(row))",
       "kind": "undeclared-act",
