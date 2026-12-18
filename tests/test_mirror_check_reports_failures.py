@@ -156,6 +156,30 @@ class ProseIsNotAPathTest(unittest.TestCase):
                     mirror_check.mirrored_files(tree.test_file, tree.candidate),
                     [])
 
+    def test_a_genuine_io_fault_is_reported_not_swallowed(self):
+        """A permission error on the candidate checkout is a real fault, not
+        a name the file system refuses: the entry still degrades, but the
+        fault reaches the log rather than the silent list."""
+        tree = _Tree(self)
+        fault = OSError(errno.EACCES, "Permission denied")
+        err = io.StringIO()
+        with mock.patch.object(Path, "is_file", side_effect=fault), \
+                contextlib.redirect_stderr(err):
+            found = mirror_check.mirrored_files(tree.test_file, tree.candidate)
+        self.assertEqual(found, [])
+        self.assertIn("Permission denied", err.getvalue())
+
+    def test_a_name_too_long_is_not_reported_as_a_fault(self):
+        """Prose that is too long to be a file name is expected, every run;
+        logging it would bury the real faults."""
+        tree = _Tree(self)
+        refused = OSError(errno.ENAMETOOLONG, "File name too long")
+        err = io.StringIO()
+        with mock.patch.object(Path, "is_file", side_effect=refused), \
+                contextlib.redirect_stderr(err):
+            mirror_check.mirrored_files(tree.test_file, tree.candidate)
+        self.assertEqual(err.getvalue(), "")
+
 
 class FailedNotBlockedTest(unittest.TestCase):
     def _assert_failed_naming_both(self, result):
@@ -250,6 +274,33 @@ class RefusalWordingTest(unittest.TestCase):
         self.assertNotEqual(failed.outcome, blocked.outcome)
         self.assertIn(FORCE, blocked.reason)
         self.assertNotIn(FORCE, failed.reason)
+
+    def test_a_crash_building_the_result_reaches_the_refusal(self):
+        """The sentence a crash while building the result writes into `why`
+        is carried into the summary every reader sees, not left in stdout
+        and the artifact alone."""
+        why = ("the tests ran; building the result crashed "
+               "(OSError: [Errno 36] File name too long)")
+        mirror = _mirror(mirror_check.MIRROR_FAILED, failing=FAILING, why=why)
+        summary = promote_channel.mirror_summary(mirror)
+        self.assertIn(why, summary)
+        for nodeid in FAILING:
+            self.assertIn(nodeid, summary)
+        self.assertLessEqual(len(summary.encode("utf-8")),
+                             promote_channel.MIRROR_SUMMARY_MAX_BYTES)
+        d = _refusal(mirror)
+        self.assertIn(why, d.reason)
+        self.assertNotIn(FORCE, d.reason)
+
+    def test_a_crash_sentence_of_any_length_stays_inside_the_bound(self):
+        mirror = _mirror(mirror_check.MIRROR_FAILED, failing=FAILING,
+                         why="the tests ran; building the result crashed (" +
+                             "x" * 5000 + ")")
+        summary = promote_channel.mirror_summary(mirror)
+        self.assertIn(promote_channel.OUTCOME_MIRROR_FAILED, summary)
+        self.assertIn(promote_channel.MIRROR_RESULT_FILE, summary)
+        self.assertLessEqual(len(summary.encode("utf-8")),
+                             promote_channel.MIRROR_SUMMARY_MAX_BYTES)
 
 
 if __name__ == "__main__":
