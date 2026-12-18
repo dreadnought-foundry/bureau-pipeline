@@ -87,6 +87,22 @@ The command exits 0 whatever it finds, so a finding never turns an owner's
 Nightly Watch leg red.
 
     python3 scripts/infra_rule_fleet.py check --owner <owner> [--map <file>] [--data <file>]
+
+## An entry leaves with its route — `prune` (DRE-11360)
+
+Onboarding retires a project by a pull request that drops its slug from
+`config/repo-map.json` (agent-bureau's `50_retire_route`). Its entry here
+would then fail `data_problems` and turn that pull request red, so the same
+pull request is to run `prune`: it takes out every `not_yet` entry whose slug
+the map no longer holds, rewrites the file in its own shape only when one
+went, and prints one line per slug it removed, or that it removed none. Every
+other entry, and `_readme`, is kept byte for byte.
+
+`50_retire_route` does not run it yet: agent-bureau's DRE-11362 adds that
+call, and it can land only after this command is on main. Until then,
+whoever retires a project runs `prune` on the retirement's pull request.
+
+    python3 scripts/infra_rule_fleet.py prune [--map <file>] [--data <file>]
 """
 from __future__ import annotations
 
@@ -190,6 +206,29 @@ def data_problems(doc, repo_map: dict) -> list:
                        "config/repo-map.json")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"`not_yet` gives {slug!r} no reason")
+    return out
+
+
+#: What `prune` prints when every slug is still mapped.
+PRUNED_NONE = ("removed none: every slug in `not_yet` is a key of "
+               "config/repo-map.json")
+
+
+def pruned_line(slug: str) -> str:
+    """What `prune` prints for one entry it took out."""
+    return f"removed {slug}: config/repo-map.json no longer holds it"
+
+
+def prune(doc: dict, repo_map: dict) -> dict:
+    """The data with every `not_yet` entry whose slug the map no longer holds
+    taken out — a copy; every other key and entry is kept, in order.
+
+    ValueError when `doc` is not an object with a `not_yet` object."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("not_yet"), dict):
+        raise ValueError("the data is not an object with a `not_yet` object")
+    out = dict(doc)
+    out["not_yet"] = {slug: reason for slug, reason in doc["not_yet"].items()
+                      if slug in repo_map}
     return out
 
 
@@ -422,6 +461,30 @@ def _cmd_check(args, api=None, notices=None) -> int:
     return 0
 
 
+def _cmd_prune(args) -> int:
+    path = Path(args.data) if args.data else DATA
+    try:
+        repo_map = fleet_roster(args.map or None)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"cannot prune: {e}", file=sys.stderr)
+        return 1
+    if not isinstance(doc, dict) or not isinstance(doc.get("not_yet"), dict):
+        print(f"cannot prune: {path} is not an object with a `not_yet` object",
+              file=sys.stderr)
+        return 1
+    pruned = prune(doc, repo_map)
+    gone = [slug for slug in doc["not_yet"] if slug not in pruned["not_yet"]]
+    if not gone:
+        print(PRUNED_NONE)
+        return 0
+    path.write_text(json.dumps(pruned, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    for slug in gone:
+        print(pruned_line(slug))
+    return 0
+
+
 def main(argv: list | None = None, *, api=None, notices=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -432,7 +495,14 @@ def main(argv: list | None = None, *, api=None, notices=None) -> int:
     check.add_argument("--map", default="", help="the roster; the fleet map by default")
     check.add_argument("--data", default="",
                        help=f"the exceptions; {DATA_NAME} by default")
+    drop = sub.add_parser("prune", help="take out every entry whose slug "
+                                         "the map no longer holds")
+    drop.add_argument("--map", default="", help="the roster; the fleet map by default")
+    drop.add_argument("--data", default="",
+                      help=f"the exceptions, rewritten in place; {DATA_NAME} by default")
     args = parser.parse_args(argv)
+    if args.command == "prune":
+        return _cmd_prune(args)
     return _cmd_check(args, api=api, notices=notices)
 
 

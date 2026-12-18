@@ -17,11 +17,17 @@ WHAT THESE TESTS PIN.
   * The owner scoping: `--owner` is required, only that owner's repos are
     read, and with no token every one of its slugs is `cannot read — no token
     for <owner>`, without a read.
-  * The data file `config/infra-rule-fleet.json`: the twelve planned
-    entries, each with a non-empty reason, none a slug the map does not hold.
-    It is never compared with the map itself: a slug that joins the map with
-    a train and no entry is `not adopted`, which is the check doing its job,
-    so onboarding a repo never turns these tests red.
+  * The data file `config/infra-rule-fleet.json`: the six products that are
+    staying are among its entries, each with a non-empty reason, none a slug
+    the map does not hold. It is never compared with the map itself: a slug
+    that joins the map with a train and no entry is `not adopted`, which is
+    the check doing its job, so onboarding a repo never turns these tests red.
+    No throwaway project is named as an entry it must hold (DRE-11360), so
+    retiring one never turns them red either.
+  * `prune` (DRE-11360): an entry leaves with its route. Given the map, it
+    drops every `not_yet` entry whose slug the map no longer holds, touches
+    nothing else, and a retirement replayed on copies of the real files
+    leaves `data_problems` with nothing to say.
   * GitHub's hourly budget: once a read is refused as throttled, no further
     repo is asked that run (DRE-6461), and each prints `cannot read`.
   * The alert's remedy never tells a repo to make an edit its release train
@@ -554,17 +560,19 @@ NINE = ("not moved: no infrastructure hold in the 60 days to 2026-12-11 "
         "holds for infrastructure, its hold card asks a person as it does now")
 
 
+#: The products that are staying. The file may hold other entries — each
+#: still a key of the map with a reason, which
+#: `test_the_real_data_file_has_no_problems` holds — so a retired throwaway's
+#: entry can leave with its route without turning this red (DRE-11360).
 PLANNED = {"deltasolv", "agent-bureau", "portico", "atlas",
-           "agent-bureau-demo", "foundry", "handover-sandbox", "pause-sandbox",
-           "onboard-sandbox-6", "onboard-sandbox-7", "deploy-trial",
-           "deploy-trial-sandbox"}
+           "agent-bureau-demo", "foundry"}
 
 
-def test_the_data_file_holds_the_twelve_planned_entries():
+def test_the_data_file_holds_the_planned_entries():
     doc = json.loads(DATA.read_text())
     assert set(doc) == {"_readme", "not_yet"}
     assert doc["_readme"].strip()
-    assert set(doc["not_yet"]) == PLANNED
+    assert PLANNED <= set(doc["not_yet"])
 
 
 def test_a_mapped_slug_the_data_file_does_not_name_is_no_problem():
@@ -577,9 +585,8 @@ def test_the_data_file_carries_the_planned_reasons():
     assert not_yet["deltasolv"] == PART_TWO
     assert not_yet["agent-bureau"] == PART_TWO
     assert not_yet["portico"] == PORTICO
-    for slug in ("atlas", "agent-bureau-demo", "foundry", "handover-sandbox",
-                 "pause-sandbox", "onboard-sandbox-6", "onboard-sandbox-7",
-                 "deploy-trial", "deploy-trial-sandbox"):
+    # Derived from PLANNED, so the throwaway guard below watches it too.
+    for slug in sorted(PLANNED - {"deltasolv", "agent-bureau", "portico"}):
         assert not_yet[slug] == NINE, slug
 
 
@@ -598,6 +605,159 @@ def test_the_validator_refuses_a_slug_the_map_does_not_hold():
 def test_the_real_data_file_has_no_problems():
     assert fleet.data_problems(json.loads(DATA.read_text()),
                                json.loads(REPO_MAP.read_text())) == []
+
+
+# ── prune: an entry leaves with its route (DRE-11360) ─────────────────── #
+
+
+def _prune(tmp_path, repo_map: dict, data_text: str, capsys) -> tuple:
+    """Run `prune` on copies; return (exit code, file text after, stdout)."""
+    map_file = tmp_path / "repo-map.json"
+    map_file.write_text(json.dumps(repo_map))
+    data_file = tmp_path / "infra-rule-fleet.json"
+    data_file.write_text(data_text, encoding="utf-8")
+    code = fleet.main(["prune", "--map", str(map_file),
+                       "--data", str(data_file)])
+    return code, data_file.read_text(encoding="utf-8"), capsys.readouterr().out
+
+
+# The fixtures below are built here, never read off the real files' throwaway
+# entries: a test that needed `pause-sandbox` in the real file would go red the
+# day it is retired, which is the failure `prune` exists to end.
+FIXTURE_MAP = {"atlas": "EveryBite/atlas", "portico": "acme/portico",
+               "foundry": "acme/foundry"}
+FIXTURE = {"_readme": "Only the deliberate exceptions — each slug mapped.",
+           "not_yet": {"atlas": "reason one", "pause-sandbox": "reason two",
+                       "portico": "reason — three", "deploy-trial": "four",
+                       "foundry": "reason five"}}
+
+
+def test_prune_drops_an_entry_whose_slug_the_map_no_longer_holds():
+    doc = {"_readme": FIXTURE["_readme"],
+           "not_yet": {k: v for k, v in FIXTURE["not_yet"].items()
+                       if k != "deploy-trial"}}
+    before = json.dumps(doc)
+    pruned = fleet.prune(doc, FIXTURE_MAP)
+    assert "pause-sandbox" not in pruned["not_yet"]
+    assert list(pruned) == ["_readme", "not_yet"]
+    assert pruned["_readme"] == doc["_readme"]
+    # Every other entry kept, in order, reason byte for byte.
+    assert list(pruned["not_yet"].items()) == [
+        ("atlas", "reason one"), ("portico", "reason — three"),
+        ("foundry", "reason five")]
+    # The data handed in is not changed under the caller.
+    assert json.dumps(doc) == before
+
+
+def test_prune_keeps_every_entry_the_map_still_holds():
+    doc = json.loads(DATA.read_text())
+    assert fleet.prune(doc, json.loads(REPO_MAP.read_text())) == doc
+
+
+def test_prune_on_a_fully_mapped_file_changes_nothing_and_says_so(
+        tmp_path, capsys):
+    text = DATA.read_text(encoding="utf-8")
+    code, after, out = _prune(tmp_path, json.loads(REPO_MAP.read_text()),
+                              text, capsys)
+    assert code == 0
+    assert after == text
+    assert out.strip() == fleet.PRUNED_NONE
+
+
+def test_prune_leaves_a_hand_formatted_file_alone_when_nothing_went(
+        tmp_path, capsys):
+    # A shape json.dumps(indent=2) would not write: four-space indent and no
+    # trailing newline. Removing nothing must not reformat it.
+    text = json.dumps(FIXTURE, indent=4, ensure_ascii=False)
+    code, after, out = _prune(tmp_path, dict(FIXTURE_MAP, **{
+        "pause-sandbox": "x/p", "deploy-trial": "x/d"}), text, capsys)
+    assert code == 0
+    assert after == text
+    assert out.strip() == fleet.PRUNED_NONE
+
+
+def test_prune_refuses_data_without_a_not_yet_object():
+    for doc in ({"_readme": "x"}, {"not_yet": []}):
+        with pytest.raises(ValueError, match="not_yet"):
+            fleet.prune(doc, FIXTURE_MAP)
+
+
+def test_prune_rewrites_the_file_and_prints_each_slug_it_removed(
+        tmp_path, capsys):
+    text = json.dumps(FIXTURE, indent=2, ensure_ascii=False) + "\n"
+    code, after, out = _prune(tmp_path, FIXTURE_MAP, text, capsys)
+    assert code == 0
+    assert out.splitlines() == [fleet.pruned_line("pause-sandbox"),
+                                fleet.pruned_line("deploy-trial")]
+    # Written in the file's own shape, so the diff is the removed lines only.
+    gone = ('    "pause-sandbox": "reason two",\n',
+            '    "deploy-trial": "four",\n')
+    assert all(line in text for line in gone)
+    assert after == text.replace(gone[0], "").replace(gone[1], "")
+
+
+def test_a_retirement_replayed_on_the_real_files_leaves_no_problem(
+        tmp_path, capsys):
+    repo_map = json.loads(REPO_MAP.read_text())
+    doc = json.loads(DATA.read_text())
+    # Once handover-sandbox is really retired, its entry is gone from both
+    # files; the replay puts it back in the copy, so it still has one to prune.
+    repo_map.setdefault("handover-sandbox",
+                        "dreadnought-foundry/handover-sandbox")
+    doc["not_yet"].setdefault("handover-sandbox", NINE)
+    assert fleet.data_problems(doc, repo_map) == []
+    del repo_map["handover-sandbox"]  # what 50_retire_route does to the map
+    # Without the prune, the retirement's own pull request goes red.
+    assert fleet.data_problems(doc, repo_map)
+    code, after, out = _prune(
+        tmp_path, repo_map,
+        json.dumps(doc, indent=2, ensure_ascii=False) + "\n", capsys)
+    assert code == 0
+    assert out.splitlines() == [fleet.pruned_line("handover-sandbox")]
+    assert fleet.data_problems(json.loads(after), repo_map) == []
+
+
+def test_prune_refuses_a_file_that_is_not_the_data_shape(tmp_path, capsys):
+    code, after, _ = _prune(tmp_path, json.loads(REPO_MAP.read_text()),
+                            '{"not_yet": []}', capsys)
+    assert code != 0
+    assert after == '{"not_yet": []}'
+
+
+def test_prune_runs_as_a_process(tmp_path):
+    map_file = tmp_path / "repo-map.json"
+    map_file.write_text(json.dumps({"atlas": "EveryBite/atlas"}))
+    data_file = tmp_path / "data.json"
+    data_file.write_text(json.dumps(
+        {"_readme": "x", "not_yet": {"atlas": "a", "gone": "b"}}))
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "infra_rule_fleet.py"),
+         "prune", "--map", str(map_file), "--data", str(data_file)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == [fleet.pruned_line("gone")]
+    assert json.loads(data_file.read_text())["not_yet"] == {"atlas": "a"}
+
+
+def test_the_readme_says_an_entry_leaves_with_its_route_by_prune():
+    readme = json.loads(DATA.read_text())["_readme"]
+    assert "infra_rule_fleet.py prune" in readme
+    assert "50_retire_route" in readme
+    assert "same pull request" in readme
+    # The call lives in agent-bureau and is not there yet: name the card that
+    # adds it, and say who runs prune until it lands.
+    for text in (readme, " ".join(fleet.__doc__.split())):
+        assert "DRE-11362" in text
+        assert "until then" in text.lower()
+
+
+def test_no_test_pins_a_throwaway_as_an_entry_the_file_must_hold():
+    throwaways = {"handover-sandbox", "pause-sandbox", "onboard-sandbox-6",
+                  "onboard-sandbox-7", "deploy-trial", "deploy-trial-sandbox"}
+    assert not PLANNED & throwaways
+    # No hardcoded slug list may stand beside PLANNED in the reasons test.
+    source = inspect.getsource(test_the_data_file_carries_the_planned_reasons)
+    assert not any(f'"{slug}"' in source for slug in throwaways)
 
 
 # ── Nightly Watch ───────────────────────────────────────────────────────── #
