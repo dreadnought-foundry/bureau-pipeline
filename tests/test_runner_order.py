@@ -56,11 +56,22 @@ there, and DeltaSolv's releases failed all evening: its image is built for
 Intel ("exec format error"), and its phone export runs an Intel program. They
 are still in `HEAVY_JOBS`: the class is HEAVY, and only the chip differs.
 
+HEAVY_RELEASE and HEAVY_DEPLOY (DRE-11236) are HEAVY_INTEL with one more
+clause: a surface whose `release.json` entry says `"arch": "x64"` asks for
+RunsOn's Intel machine wherever the switch does not name Blacksmith, so it
+never lands on our own machines, which are ARM. The train's `release` reads
+the chip from `matrix.arch`, the plan's matrix entry; infra-deploy's `deploy`
+reads it from `needs.chip.outputs.arch`, its LIGHT `chip` job's output. With
+the chip empty or `arm64`, each renders exactly what HEAVY_INTEL renders, so
+HEAVY_INTEL stays here as the reference both are measured against, and no
+job writes it itself.
+
 Folded in here: the three lane tests that pinned the old chains
 (`test_short_runs_on_lane.py`, `test_build_runs_on_lane.py`,
 `test_own_runs_on_lane.py`), and their `render_runs_on`, which learns `&&`,
 `==`, the one parenthesized group, `github.event.repository.visibility` and
-`github.repository`, and still refuses any other shape.
+`github.repository` (and, since DRE-11236, `matrix.arch` and
+`needs.chip.outputs.arch`), and still refuses any other shape.
 """
 from __future__ import annotations
 
@@ -98,13 +109,41 @@ HEAVY = (
     "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404-arm\"]' || "
     "'[\"self-hosted\",\"bureau-heavy\"]') }}"
 )
-#: HEAVY on an Intel machine wherever a service offers one (DRE-11233).
+#: HEAVY on an Intel machine wherever a service offers one (DRE-11233). Since
+#: DRE-11236 no job writes it: it is the reference the two lines below equal
+#: whenever the surface's chip is empty or `arm64`.
 HEAVY_INTEL = (
     "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
     "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
     "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
     "'[\"self-hosted\",\"bureau-heavy\"]') }}"
 )
+#: HEAVY_INTEL, and an x64 surface on RunsOn's Intel machine wherever the
+#: switch does not name Blacksmith (DRE-11236) — release-train's `release`,
+#: which reads the chip from its matrix entry.
+HEAVY_RELEASE = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404\"]' || matrix.arch == 'x64' && "
+    "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+    "'[\"self-hosted\",\"bureau-heavy\"]') }}"
+)
+#: The same, for infra-deploy's `deploy`, which reads the chip from its
+#: `chip` job's output.
+HEAVY_DEPLOY = (
+    "${{ fromJSON(" + _PUBLIC + " || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && "
+    "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || vars.BUREAU_RUNNER_SWITCH == "
+    "'blacksmith' && '[\"blacksmith-4vcpu-ubuntu-2404\"]' || "
+    "needs.chip.outputs.arch == 'x64' && "
+    "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || "
+    "'[\"self-hosted\",\"bureau-heavy\"]') }}"
+)
+#: Where each of the two release lines reads the surface's chip.
+CHIP_REFS = {"heavy_release": "matrix.arch", "heavy_deploy": "needs.chip.outputs.arch"}
+#: The chip values a line is evaluated at: unset (a matrix entry with no
+#: `arch`), empty (the `chip` job's output for a surface with none), the two
+#: the schema accepts.
+CHIPS = [None, "", "arm64", "x64"]
 
 
 def value_form(line: str) -> str:
@@ -147,7 +186,8 @@ LISTS = {
 }
 #: Each expression and the column of `LISTS` it renders.
 LINES = {"light": LIGHT, "light_on_demand": LIGHT_ON_DEMAND, "heavy": HEAVY,
-         "heavy_intel": HEAVY_INTEL}
+         "heavy_intel": HEAVY_INTEL, "heavy_release": HEAVY_RELEASE,
+         "heavy_deploy": HEAVY_DEPLOY}
 NAMED_PUBLIC = ("dreadnought-foundry/bureau-pipeline", "dreadnought-foundry/bureau-harness")
 PRIVATE_REPO = "dreadnought-foundry/portico"
 RETIRED = ("BUREAU_RUNS_ON", "BUREAU_CI_RUNS_ON", "BUREAU_SHORT_RUNS_ON")
@@ -181,8 +221,10 @@ HEAVY_JOBS: dict[str, set[str] | str] = {
     "harness.yml": {"harness"},
 }
 #: The HEAVY jobs that run a product's own release or deploy script, which may
-#: build an Intel image or run an Intel program (DRE-11233).
-INTEL_JOBS = {("release-train.yml", "release"), ("infra-deploy.yml", "deploy")}
+#: build an Intel image or run an Intel program (DRE-11233), each with the
+#: column of its own line (DRE-11236).
+INTEL_JOBS = {("release-train.yml", "release"): "heavy_release",
+              ("infra-deploy.yml", "deploy"): "heavy_deploy"}
 #: The count item 1 names on `main` on 2026-12-16.
 HEAVY_LINE_COUNT = 21
 
@@ -237,10 +279,10 @@ def _is_on_demand(name: str, job_id: str) -> bool:
 
 
 def job_class(name: str, job_id: str) -> str:
-    """`heavy_intel`, `heavy`, `light_on_demand` or `light` — the column of
-    `LISTS`."""
+    """`heavy_release`, `heavy_deploy`, `heavy`, `light_on_demand` or `light`
+    — the key of `LINES`."""
     if (name, job_id) in INTEL_JOBS:
-        return "heavy_intel"
+        return INTEL_JOBS[(name, job_id)]
     if _is_heavy(name, job_id):
         return "heavy"
     if _is_on_demand(name, job_id):
@@ -272,8 +314,10 @@ ALL_JOBS = [(path.name, job_id) for path in _workflow_files()
 # --------------------------------------------------------------------------
 _TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>\|\||&&|==|\(|\))"
                     r"|(?P<ref>[A-Za-z_][A-Za-z0-9_.\-]*))")
-#: The only context reads the two expressions make.
-_REFS = {"github.event.repository.visibility", "github.repository"}
+#: The only context reads the expressions make: the repository's, and the
+#: surface's chip the two release lines read (DRE-11236).
+_REFS = {"github.event.repository.visibility", "github.repository",
+         "matrix.arch", "needs.chip.outputs.arch"}
 
 
 class Shape(AssertionError):
@@ -386,18 +430,19 @@ _VALUE = re.compile(r"^\$\{\{ (?P<expr>.+) \}\}$")
 
 
 def render_runs_on(expr: str, variables: dict[str, str], *, visibility=None,
-                   repository: str = PRIVATE_REPO) -> list[str]:
+                   repository: str = PRIVATE_REPO, chips=None) -> list[str]:
     """Evaluate a `${{ fromJSON(...) }}` runs-on the way GitHub does: `||` and
     `&&` return an operand, null/false/0/'' are falsy, `==` compares strings
     ignoring case, an unset variable is '' and a missing visibility is null,
     and `fromJSON` parses the winner. Only the `||`/`&&`/`==` operators, string
     literals, `vars.*`, `github.event.repository.visibility`,
-    `github.repository` and one parenthesized group are read; any other shape
-    is refused rather than approximated."""
+    `github.repository`, the two chip references (`chips`, ref -> value; an
+    absent one reads null) and one parenthesized group are read; any other
+    shape is refused rather than approximated."""
     match = _LINE.match(expr)
     if not match:
         raise Shape(f"not a fromJSON runs-on expression: {expr!r}")
-    return _render(match.group("expr"), variables, visibility, repository)
+    return _render(match.group("expr"), variables, visibility, repository, chips)
 
 
 def render_value(expr: str, variables: dict[str, str], *, visibility=None,
@@ -409,10 +454,10 @@ def render_value(expr: str, variables: dict[str, str], *, visibility=None,
     return _render(match.group("expr"), variables, visibility, repository)
 
 
-def _render(inner, variables, visibility, repository) -> list[str]:
+def _render(inner, variables, visibility, repository, chips=None) -> list[str]:
     context = {"vars": variables,
                "github.event.repository.visibility": visibility,
-               "github.repository": repository}
+               "github.repository": repository, **(chips or {})}
     value = _evaluate(inner, context)
     if not isinstance(value, str) or _falsy(value):
         raise Shape(f"rendered {value!r}, not a JSON label list")
@@ -426,12 +471,27 @@ SWITCHES = [None, "runs-on", "blacksmith", "granite"]
 REPOSITORIES = [*NAMED_PUBLIC, PRIVATE_REPO]
 
 
-def expected_labels(job_class: str, visibility, switch, repository) -> list[str]:
+def expected_labels(job_class: str, visibility, switch, repository,
+                    chip=None) -> list[str]:
+    """The contract's table. A release line is HEAVY_INTEL's column, except
+    that an x64 surface goes to RunsOn wherever the switch does not name
+    Blacksmith (DRE-11236)."""
+    if job_class in CHIP_REFS:
+        job_class = "heavy_intel"
+        if chip == "x64" and not (visibility == "public" or repository in NAMED_PUBLIC):
+            place = "blacksmith" if switch == "blacksmith" else "runs-on"
+            return LISTS[place][job_class]
     if visibility == "public" or repository in NAMED_PUBLIC:
         return LISTS["public"][job_class]
     if switch in ("runs-on", "blacksmith"):
         return LISTS[switch][job_class]
     return LISTS["ours"][job_class]
+
+
+def _chips(chip) -> dict:
+    """Both chip references at one value: a line that reads neither renders
+    the same at every chip."""
+    return {ref: chip for ref in CHIP_REFS.values()}
 
 
 def _switch_vars(switch) -> dict[str, str]:
@@ -455,17 +515,104 @@ def test_the_intel_line_is_heavy_with_two_labels_changed() -> None:
         "blacksmith-4vcpu-ubuntu-2404-arm", "blacksmith-4vcpu-ubuntu-2404")
 
 
-def test_the_jobs_that_ship_a_product_write_the_intel_line() -> None:
+def test_the_jobs_that_ship_a_product_write_their_own_release_lines() -> None:
     """DeltaSolv, 2026-12-16: its image is built for Intel and its phone
-    export runs an Intel program, so ARM at either service fails a release."""
-    wrote = {(name, job) for name, job in ALL_JOBS
-             if _runner_jobs(WORKFLOWS / name)[job] == HEAVY_INTEL}
-    assert wrote == INTEL_JOBS
-    assert all(_is_heavy(*job) for job in INTEL_JOBS)
+    export runs an Intel program, so ARM at either service fails a release.
+    Since DRE-11236 each of the two jobs writes its own line, which reads the
+    surface's chip; HEAVY_INTEL is the reference they are measured against."""
+    for (name, job), column in INTEL_JOBS.items():
+        wrote = {(n, j) for n, j in ALL_JOBS
+                 if _runner_jobs(WORKFLOWS / n)[j] == LINES[column]}
+        assert wrote == {(name, job)}, (column, wrote)
+        assert _is_heavy(name, job)
     for switch in ("runs-on", "blacksmith"):
         (label,) = render_runs_on(HEAVY_INTEL, {"BUREAU_RUNNER_SWITCH": switch},
                                   visibility="private")
         assert "arm" not in label, label
+
+
+def test_no_job_runs_on_heavy_intel_itself() -> None:
+    """HEAVY_INTEL is the reference line (DRE-11236): kept in runner_service
+    and here, written by no job."""
+    assert runner_service.HEAVY_INTEL == HEAVY_INTEL
+    direct = [(name, job) for name, job in ALL_JOBS
+              if _runner_jobs(WORKFLOWS / name)[job] == HEAVY_INTEL]
+    assert direct == []
+    text = [(path.name, n) for path in _workflow_files()
+            for n, value in _runs_on_text_lines(path) if value == HEAVY_INTEL]
+    assert text == []
+
+
+def test_the_two_release_lines_are_the_retry_rules_byte_for_byte() -> None:
+    assert runner_service.HEAVY_RELEASE == HEAVY_RELEASE
+    assert runner_service.HEAVY_DEPLOY == HEAVY_DEPLOY
+
+
+@pytest.mark.parametrize("column", sorted(CHIP_REFS))
+def test_each_release_line_is_heavy_intel_with_one_clause_for_the_chip(column: str) -> None:
+    """The RunsOn clause widened: RunsOn's Intel label when the switch is
+    `runs-on`, or when it does not name Blacksmith and the chip is x64. It is
+    written as one more clause ahead of our machines, after Blacksmith's, so
+    the evaluator learns no operator."""
+    ours = "'[\"self-hosted\",\"bureau-heavy\"]') }}"
+    clause = (f"{CHIP_REFS[column]} == 'x64' && "
+              "'[\"runs-on/runner=4cpu-linux-x64/spot=false\"]' || ")
+    assert LINES[column] == HEAVY_INTEL.replace(ours, clause + ours)
+
+
+@pytest.mark.parametrize("column", sorted(CHIP_REFS))
+def test_each_release_line_equals_heavy_intel_when_the_chip_asks_nothing(column: str) -> None:
+    """A surface with no `arch`, or with `arm64`, runs where it runs today:
+    list for list what HEAVY_INTEL renders, at every switch value, visibility
+    and repository."""
+    ref = CHIP_REFS[column]
+    for chip in (None, "", "arm64"):
+        for visibility in VISIBILITIES:
+            for switch in SWITCHES:
+                for repository in REPOSITORIES:
+                    kw = {"visibility": visibility, "repository": repository}
+                    got = render_runs_on(LINES[column], _switch_vars(switch),
+                                         chips={ref: chip}, **kw)
+                    assert got == render_runs_on(HEAVY_INTEL, _switch_vars(switch), **kw), (
+                        column, chip, switch, kw)
+
+
+@pytest.mark.parametrize("column", sorted(CHIP_REFS))
+def test_an_x64_surface_gets_an_intel_machine_and_never_ours(column: str) -> None:
+    """Blacksmith's Intel machine at `blacksmith`; RunsOn's at `runs-on`,
+    unset and any other value; never our ARM machines; `ubuntu-latest` (which
+    is Intel) for a public repository."""
+    ref = CHIP_REFS[column]
+    want = {None: ["runs-on/runner=4cpu-linux-x64/spot=false"],
+            "runs-on": ["runs-on/runner=4cpu-linux-x64/spot=false"],
+            "granite": ["runs-on/runner=4cpu-linux-x64/spot=false"],
+            "blacksmith": ["blacksmith-4vcpu-ubuntu-2404"]}
+    assert set(want) == set(SWITCHES)
+    for switch, labels in want.items():
+        for visibility in ("private", "internal", None):
+            got = render_runs_on(LINES[column], _switch_vars(switch), visibility=visibility,
+                                 repository=PRIVATE_REPO, chips={ref: "x64"})
+            assert got == labels, (column, switch, visibility)
+            assert got != ["self-hosted", "bureau-heavy"]
+        for repository in REPOSITORIES:
+            assert render_runs_on(LINES[column], _switch_vars(switch), visibility="public",
+                                  repository=repository, chips={ref: "x64"}) == ["ubuntu-latest"]
+
+
+@pytest.mark.parametrize("column", sorted(CHIP_REFS))
+def test_each_release_line_reads_only_its_own_chip(column: str) -> None:
+    """`release` reads its matrix entry and `deploy` its `chip` job: an x64
+    on the other reference changes nothing."""
+    other = next(ref for c, ref in CHIP_REFS.items() if c != column)
+    got = render_runs_on(LINES[column], _switch_vars(None), visibility="private",
+                         chips={other: "x64"})
+    assert got == ["self-hosted", "bureau-heavy"]
+
+
+def test_the_chip_job_is_light() -> None:
+    """infra-deploy's `chip` job only reads release.json (DRE-11236)."""
+    assert _runner_jobs(WORKFLOWS / "infra-deploy.yml")["chip"] == LIGHT
+    assert job_class("infra-deploy.yml", "chip") == "light"
 
 
 def test_the_three_lines_are_the_retry_rules_byte_for_byte() -> None:
@@ -483,16 +630,21 @@ def test_light_on_demand_is_light_but_for_the_runs_on_label() -> None:
 @pytest.mark.parametrize("line, job_class", [(LIGHT, "light"),
                                              (LIGHT_ON_DEMAND, "light_on_demand"),
                                              (HEAVY, "heavy"),
-                                             (HEAVY_INTEL, "heavy_intel")],
-                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
+                                             (HEAVY_INTEL, "heavy_intel"),
+                                             (HEAVY_RELEASE, "heavy_release"),
+                                             (HEAVY_DEPLOY, "heavy_deploy")],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel",
+                              "heavy-release", "heavy-deploy"])
 def test_each_line_renders_the_contracts_table(line: str, job_class: str) -> None:
-    for visibility in VISIBILITIES:
-        for switch in SWITCHES:
-            for repository in REPOSITORIES:
-                got = render_runs_on(line, _switch_vars(switch), visibility=visibility,
-                                     repository=repository)
-                assert got == expected_labels(job_class, visibility, switch, repository), (
-                    job_class, visibility, switch, repository)
+    for chip in CHIPS:
+        for visibility in VISIBILITIES:
+            for switch in SWITCHES:
+                for repository in REPOSITORIES:
+                    got = render_runs_on(line, _switch_vars(switch), visibility=visibility,
+                                         repository=repository, chips=_chips(chip))
+                    assert got == expected_labels(job_class, visibility, switch,
+                                                  repository, chip), (
+                        job_class, chip, visibility, switch, repository)
 
 
 # --------------------------------------------------------------------------
@@ -581,7 +733,8 @@ def test_the_agent_jobs_ask_runs_on_for_an_on_demand_machine(name: str, job_id: 
 def test_the_heavy_lines_are_the_ones_item_1_counts() -> None:
     heavy = [(name, job) for name, job in ALL_JOBS if _is_heavy(name, job)]
     assert len(heavy) == HEAVY_LINE_COUNT, heavy
-    text_heavy = sum(value in (HEAVY, HEAVY_INTEL) for path in _workflow_files()
+    text_heavy = sum(value in (HEAVY, HEAVY_RELEASE, HEAVY_DEPLOY)
+                     for path in _workflow_files()
                      for _n, value in _runs_on_text_lines(path))
     assert text_heavy == HEAVY_LINE_COUNT
 
@@ -601,25 +754,29 @@ def test_no_workflow_names_a_retired_runner_variable(path: Path) -> None:
 def test_every_runner_line_renders_the_rule(name: str, job_id: str) -> None:
     line = _runner_jobs(WORKFLOWS / name)[job_id]
     column = job_class(name, job_id)
-    for visibility in VISIBILITIES:
-        for switch in SWITCHES:
-            for repository in REPOSITORIES:
-                got = render_runs_on(line, _switch_vars(switch),
-                                     visibility=visibility, repository=repository)
-                want = expected_labels(column, visibility, switch, repository)
-                assert got == want, (
-                    f"{name}:{job_id} rendered {got} for visibility={visibility} "
-                    f"switch={switch} repository={repository}; want {want}")
-                public = visibility == "public" or repository in NAMED_PUBLIC
-                if not public:
-                    assert not _is_github_hosted(got), (
-                        f"{name}:{job_id} sends a repository that is neither public "
-                        f"nor named ({repository}, visibility={visibility}) to "
-                        f"GitHub's runner: {got}")
+    for chip in CHIPS:
+        for visibility in VISIBILITIES:
+            for switch in SWITCHES:
+                for repository in REPOSITORIES:
+                    got = render_runs_on(line, _switch_vars(switch), visibility=visibility,
+                                         repository=repository, chips=_chips(chip))
+                    want = expected_labels(column, visibility, switch, repository, chip)
+                    assert got == want, (
+                        f"{name}:{job_id} rendered {got} for visibility={visibility} "
+                        f"switch={switch} repository={repository} chip={chip}; "
+                        f"want {want}")
+                    public = visibility == "public" or repository in NAMED_PUBLIC
+                    if not public:
+                        assert not _is_github_hosted(got), (
+                            f"{name}:{job_id} sends a repository that is neither "
+                            f"public nor named ({repository}, visibility={visibility}) "
+                            f"to GitHub's runner: {got}")
 
 
-@pytest.mark.parametrize("line", [LIGHT, LIGHT_ON_DEMAND, HEAVY, HEAVY_INTEL],
-                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
+@pytest.mark.parametrize("line", [LIGHT, LIGHT_ON_DEMAND, HEAVY, HEAVY_INTEL,
+                                  HEAVY_RELEASE, HEAVY_DEPLOY],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel",
+                              "heavy-release", "heavy-deploy"])
 def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
     """A scheduled run carries no repository in its event, so visibility is
     missing; the two named public repositories still get the free runner."""
@@ -631,8 +788,11 @@ def test_a_timed_run_in_a_named_repository_is_public(line: str) -> None:
 @pytest.mark.parametrize("line, ours", [(LIGHT, LISTS["ours"]["light"]),
                                         (LIGHT_ON_DEMAND, LISTS["ours"]["light_on_demand"]),
                                         (HEAVY, LISTS["ours"]["heavy"]),
-                                        (HEAVY_INTEL, LISTS["ours"]["heavy_intel"])],
-                         ids=["light", "light-on-demand", "heavy", "heavy-intel"])
+                                        (HEAVY_INTEL, LISTS["ours"]["heavy_intel"]),
+                                        (HEAVY_RELEASE, LISTS["ours"]["heavy_intel"]),
+                                        (HEAVY_DEPLOY, LISTS["ours"]["heavy_intel"])],
+                         ids=["light", "light-on-demand", "heavy", "heavy-intel",
+                              "heavy-release", "heavy-deploy"])
 def test_a_missing_visibility_fails_closed(line: str, ours: list[str]) -> None:
     """Never `private == false`: a missing field must read as not public, so a
     private repository's timed run asks for our machines."""
@@ -724,9 +884,9 @@ def test_the_value_form_is_the_line_less_fromjson() -> None:
     ("reconcile.yml", "long"),
     # Mixes the two classes: `repair` HEAVY, `clear-notices` LIGHT.
     ("red-main-repair.yml", "ci"),
-    # `release` HEAVY_INTEL, `wait` and `plan` LIGHT.
+    # `release` HEAVY_RELEASE, `wait` and `plan` LIGHT.
     ("release-train.yml", "ci"),
-    # One job, HEAVY_INTEL.
+    # `deploy` HEAVY_DEPLOY, `chip` LIGHT (DRE-11236).
     ("infra-deploy.yml", "ci"),
     # LIGHT_ON_DEMAND reads as LIGHT does (DRE-11189): `plan` and `diagnose`
     # beside LIGHT jobs, so `long`, never None.
@@ -736,6 +896,16 @@ def test_the_value_form_is_the_line_less_fromjson() -> None:
 def test_the_retry_rule_reads_the_edited_files_column(name: str, column: str) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     assert runner_service.column_of(text) == column
+
+
+@pytest.mark.parametrize("line", [HEAVY_RELEASE, HEAVY_DEPLOY],
+                         ids=["heavy-release", "heavy-deploy"])
+def test_the_retry_rule_reads_each_release_line_as_ci(line: str) -> None:
+    """Alone, and beside LIGHT, as HEAVY_INTEL read (DRE-11236)."""
+    alone = f"jobs:\n  a:\n    runs-on: {line}\n"
+    mixed = alone + f"  b:\n    runs-on: {LIGHT}\n"
+    assert runner_service.column_of(alone) == "ci"
+    assert runner_service.column_of(mixed) == "ci"
 
 
 # --------------------------------------------------------------------------
@@ -751,7 +921,7 @@ def _readme_runner_section() -> str:
 def test_readme_describes_the_two_classes_the_switch_and_the_public_rule() -> None:
     section = _readme_runner_section()
     for needed in ("LIGHT", "HEAVY", "LIGHT_ON_DEMAND", "HEAVY_INTEL",
-                   "BUREAU_RUNNER_SWITCH",
+                   "HEAVY_RELEASE", "HEAVY_DEPLOY", "BUREAU_RUNNER_SWITCH",
                    "github.event.repository.visibility", *NAMED_PUBLIC,
                    "tests/test_runner_order.py"):
         assert needed in section, needed
@@ -760,6 +930,12 @@ def test_readme_describes_the_two_classes_the_switch_and_the_public_rule() -> No
             assert json.dumps(labels, separators=(",", ":")) in section, labels
     # The third expression is written out whole, with the jobs that take it.
     assert LIGHT_ON_DEMAND in section
+    # The two release lines are written out whole too (DRE-11236), and
+    # HEAVY_INTEL is named as their reference, written by no job.
+    assert f"HEAVY_RELEASE: {HEAVY_RELEASE}" in section
+    assert f"HEAVY_DEPLOY: {HEAVY_DEPLOY}" in section
+    assert "| heavy Intel | heavy release | heavy deploy |" in section
+    assert "No job's `runs-on:` is HEAVY_INTEL itself" in section
     for name, jobs in ON_DEMAND_JOBS.items():
         for job in jobs:
             assert f"`{job}`" in section and name.removesuffix(".yml") in section, (name, job)

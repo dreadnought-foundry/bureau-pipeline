@@ -2492,3 +2492,138 @@ def test_rule_6_says_an_infra_surface_deploys_itself(path):
 
 def test_the_document_is_rendered_from_the_code():
     assert DOC.read_text() == release_train.render_markdown()
+
+
+# --------------------------------------------------------------------------
+# DRE-11236: a surface can say it needs an Intel machine, and is never sent
+# to one of our ARM machines.
+# --------------------------------------------------------------------------
+
+#: The one plain line the plan job (and infra-deploy's `chip` job) prints for
+#: an x64 surface, word for word as the card writes it.
+INTEL_LINE = ("[demo] needs an Intel machine: its job asks for Blacksmith's when "
+              "the organization's switch names blacksmith and RunsOn's otherwise; "
+              "where that service is not installed, the job waits for a machine "
+              "and does not start")
+
+
+@pytest.mark.parametrize("over", [{}, {"arch": "x64"}, {"arch": "arm64"}],
+                         ids=["no-arch", "x64", "arm64"])
+def test_the_schema_accepts_both_chips_and_no_chip(over):
+    data = {"surfaces": {"console": _good_surface_data(**over)}}
+    assert release_train.check_schema(data) == []
+
+
+@pytest.mark.parametrize("value", ["amd64", "intel", "X64", "x86_64", "", 64, None,
+                                   True, ["x64"]])
+def test_any_other_chip_is_refused_naming_the_surface_and_the_value(value):
+    data = {"surfaces": {"console": _good_surface_data(arch=value)}}
+    problems = release_train.check_schema(data)
+    assert len(problems) == 1, problems
+    (problem,) = problems
+    assert problem.startswith("console.arch: "), problem
+    assert repr(value) in problem, problem
+
+
+def test_the_schema_cli_refuses_an_unknown_chip_before_any_job(tmp_path, capsys):
+    """The plan job's `The caller's release.json is well formed` step runs
+    this, so a bad value fails the plan and no `Release <surface>` job is
+    created."""
+    bad = tmp_path / "release.json"
+    bad.write_text(json.dumps({"surfaces": {"console": _good_surface_data(arch="amd64")}}))
+    assert release_train.main(["--file", str(bad), "schema"]) == 1
+    out = capsys.readouterr().out
+    assert "console.arch" in out and "'amd64'" in out
+
+
+def test_arch_is_an_optional_field_of_the_rendered_schema():
+    field = next(f for f in release_train.SCHEMA if f.name == "arch")
+    assert field.optional
+    assert "arch" not in release_train.REQUIRED_FIELDS
+    rendered = release_train.render_markdown()
+    assert "| `arch` *(optional)* |" in rendered
+    assert DOC.read_text() == rendered
+
+
+def test_a_surface_reads_its_chip():
+    assert surface(arch="x64").arch == "x64"
+    assert surface(arch="arm64").arch == "arm64"
+    assert surface().arch == ""
+
+
+def _releasing(name, sha, **over):
+    entry = release_train.surface(name, _good_surface_data(**over))
+    return entry, release_train.Decision(release_train.RELEASE, "release",
+                                         "releasing", sha=sha)
+
+
+def test_the_matrix_carries_the_chip_of_an_x64_surface_only():
+    planned = [_releasing("app", "a1", arch="x64"), _releasing("web", "b2"),
+               _releasing("api", "c3", arch="arm64")]
+    assert release_train.matrix(planned) == [
+        {"surface": "app", "sha": "a1", "arch": "x64"},
+        {"surface": "web", "sha": "b2"},
+        {"surface": "api", "sha": "c3"},
+    ]
+
+
+def test_the_intel_line_is_the_card_s_words():
+    assert release_train.intel_note("demo") == INTEL_LINE
+    # It names what the job asks for and what happens where that service is
+    # missing; it claims to have detected nothing.
+    assert "detect" not in INTEL_LINE
+
+
+def _declare_arch(repo, arch):
+    path = repo / ".github" / "bureau" / "release.json"
+    data = json.loads(path.read_text())
+    data["surfaces"]["demo"]["arch"] = arch
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", f"demo needs {arch}")
+
+
+@pytest.mark.parametrize("arch", ["x64", "arm64", None])
+def test_the_plan_cli_says_where_an_x64_surface_s_job_is_sent(arch, tmp_path,
+                                                               monkeypatch, capsys):
+    repo = _fake_repo(tmp_path)
+    if arch:
+        _declare_arch(repo, arch)
+    monkeypatch.setattr(release_train, "fetch_checks", lambda repo_, sha: green())
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    head = _head(repo)
+    code = release_train.main([
+        "--repo", "dreadnought-foundry/demo", "--repo-root", str(repo),
+        "--file", str(repo / ".github" / "bureau" / "release.json"),
+        "plan", "--head", head,
+    ])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    matrix_line = next(line for line in output.read_text().splitlines()
+                       if line.startswith("matrix="))
+    entries = json.loads(matrix_line[len("matrix="):])
+    if arch == "x64":
+        assert [line for line in out.splitlines() if INTEL_LINE in line] == [
+            f"{release_train.TAG}: {INTEL_LINE}"]
+        assert entries == [{"surface": "demo", "sha": head, "arch": "x64"}]
+    else:
+        assert "needs an Intel machine" not in out
+        assert entries == [{"surface": "demo", "sha": head}]
+
+
+def test_the_plan_job_checks_the_file_before_it_decides_and_release_needs_it():
+    """An unknown chip fails `The caller's release.json is well formed`, which
+    comes before `Decide every surface`; `release` needs a successful plan."""
+    doc = _workflow()
+    names = [s.get("name") for s in doc["jobs"]["plan"]["steps"]]
+    assert names.index("The caller's release.json is well formed") < \
+        names.index("Decide every surface")
+    schema = next(s for s in doc["jobs"]["plan"]["steps"]
+                  if s.get("name") == "The caller's release.json is well formed")
+    assert re.search(r"release_train\.py \\\n\s+--repo \"\$GITHUB_REPOSITORY\" schema",
+                     schema["run"])
+    release = doc["jobs"]["release"]
+    assert release["needs"] == "plan"
+    assert "needs.plan.result == 'success'" in release["if"]
+    assert "matrix.arch == 'x64'" in release["runs-on"]

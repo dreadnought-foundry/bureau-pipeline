@@ -924,9 +924,16 @@ def _on(doc):
 
 
 def _deploy_job(doc):
+    """`deploy`, found by name: since DRE-11236 the one other job is `chip`."""
     jobs = doc["jobs"]
-    assert len(jobs) == 1, list(jobs)
-    return next(iter(jobs.values()))
+    assert set(jobs) == {"chip", "deploy"}, list(jobs)
+    return jobs["deploy"]
+
+
+def _chip_job(doc):
+    jobs = doc["jobs"]
+    assert set(jobs) == {"chip", "deploy"}, list(jobs)
+    return jobs["chip"]
 
 
 class TestTheWorkflow:
@@ -1023,6 +1030,131 @@ class TestTheWorkflow:
             assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in blob
         env = _deploy_job(_workflow())["env"]
         assert not any(k.startswith("ACTIONS_ID_TOKEN") for k in env)
+
+
+class TestTheChipJob:
+    """DRE-11236: a LIGHT job ahead of `deploy` reads the surface's chip from
+    release.json, so `deploy` can ask for an Intel machine, and an unknown
+    value stops the run before `deploy` starts or the role is assumed."""
+
+    def _steps(self):
+        return _chip_job(_workflow())["steps"]
+
+    def _arch_step(self):
+        found = [s for s in self._steps() if "release_train.py" in (s.get("run") or "")]
+        assert len(found) == 1
+        return found[0]
+
+    def test_deploy_needs_chip(self):
+        needs = _deploy_job(_workflow())["needs"]
+        assert needs in ("chip", ["chip"]), needs
+        assert "needs" not in _chip_job(_workflow())
+
+    def test_deploy_reads_the_chip_job_s_output_where_it_runs(self):
+        assert "needs.chip.outputs.arch == 'x64'" in _deploy_job(_workflow())["runs-on"]
+
+    def test_chip_has_no_environment_and_no_secrets(self):
+        chip = _chip_job(_workflow())
+        assert "environment" not in chip
+        assert "secrets." not in json.dumps(chip)
+        assert "permissions" not in chip
+
+    def test_chip_checks_out_the_pipeline_and_the_caller_at_the_commit(self):
+        checkouts = [s for s in self._steps()
+                     if (s.get("uses") or "").startswith("actions/checkout@")]
+        internal = [s for s in checkouts
+                    if (s.get("with") or {}).get("path") == ".bureau-pipeline"]
+        assert len(internal) == 1
+        assert internal[0]["with"]["repository"] == "dreadnought-foundry/bureau-pipeline"
+        assert internal[0]["with"]["ref"] == "${{ inputs.pipeline_ref || 'main' }}"
+        caller = [s for s in checkouts if (s.get("with") or {}).get("ref") == "${{ inputs.sha }}"]
+        assert len(caller) == 1 and "path" not in caller[0]["with"]
+        arch_at = self._steps().index(self._arch_step())
+        assert all(self._steps().index(s) < arch_at for s in checkouts)
+
+    def test_chip_runs_the_arch_subcommand_naming_the_surface_through_env(self):
+        step = self._arch_step()
+        assert step["id"] == "chip"
+        assert step["env"]["SURFACE"] == "${{ inputs.surface }}"
+        run = step["run"]
+        assert "${{" not in run and "inputs.surface" not in run
+        assert re.search(r'release_train\.py \\\n\s+--repo "\$GITHUB_REPOSITORY" '
+                         r'arch --surface "\$SURFACE"', run), run
+        assert re.search(r"grep -E '\^arch=' .*>> \"\$GITHUB_OUTPUT\"", run), run
+        assert "continue-on-error" not in step
+        assert _chip_job(_workflow())["outputs"] == {"arch": "${{ steps.chip.outputs.arch }}"}
+
+    def test_the_workflow_call_contract_does_not_change(self):
+        """No product's stub changes: same inputs, same secrets."""
+        call = _on(_workflow())["workflow_call"]
+        assert set(call["inputs"]) == {"pipeline_ref", "sha", "surface", "role_arn",
+                                       "aws_region"}
+        assert set(call["secrets"]) == {"LINEAR_API_KEY", "LINEAR_RELEASE_KEY",
+                                        "BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"}
+
+
+#: The line the `chip` job prints for an x64 surface (the train's plan prints
+#: the same one, `tests/test_release_train.py`).
+_INTEL_LINE = ("[app] needs an Intel machine: its job asks for Blacksmith's when the "
+               "organization's switch names blacksmith and RunsOn's otherwise; where "
+               "that service is not installed, the job waits for a machine and does "
+               "not start")
+
+
+def _arch_cli(tmp_path, capsys, surfaces, surface="app"):
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({"surfaces": surfaces}))
+    code = release_train.main(["--repo", "dreadnought-foundry/demo",
+                               "--file", str(path), "arch", "--surface", surface])
+    out, err = capsys.readouterr()
+    return code, out.splitlines(), err
+
+
+def _surface_entry(**over):
+    entry = {"tag_series": ["app/v*"], "paths": [], "script": "infra/release.sh",
+             "rollback": "make rollback", "spacing_minutes": 0, "auto": True,
+             "identity": "app-release", "infra": {"script": "infra/deploy.sh"}}
+    entry.update(over)
+    return entry
+
+
+class TestTheArchSubcommand:
+    def test_an_x64_surface_prints_its_chip_and_the_intel_line(self, tmp_path, capsys):
+        code, out, _ = _arch_cli(tmp_path, capsys, {"app": _surface_entry(arch="x64")})
+        assert code == 0
+        assert "arch=x64" in out
+        assert f"{release_train.TAG}: {_INTEL_LINE}" in out
+
+    @pytest.mark.parametrize("over, printed", [({}, "arch="), ({"arch": "arm64"}, "arch=arm64")],
+                             ids=["no-arch", "arm64"])
+    def test_any_other_accepted_chip_prints_it_and_no_intel_line(self, tmp_path, capsys,
+                                                                 over, printed):
+        code, out, _ = _arch_cli(tmp_path, capsys, {"app": _surface_entry(**over)})
+        assert code == 0
+        assert [line for line in out if line.startswith("arch=")] == [printed]
+        assert not any("needs an Intel machine" in line for line in out)
+
+    @pytest.mark.parametrize("value", ["amd64", "intel", 64])
+    def test_an_unknown_chip_is_refused_naming_the_surface_and_the_value(
+            self, tmp_path, capsys, value):
+        code, out, err = _arch_cli(tmp_path, capsys, {"app": _surface_entry(arch=value)})
+        assert code == 1
+        assert "app.arch" in err and repr(value) in err, err
+        # The output line is there, and the refused value never reaches it.
+        assert [line for line in out if line.startswith("arch=")] == ["arch="]
+
+    def test_only_the_named_surface_s_chip_is_read(self, tmp_path, capsys):
+        code, out, _ = _arch_cli(tmp_path, capsys, {
+            "app": _surface_entry(arch="x64"), "web": _surface_entry(arch="amd64")})
+        assert code == 0 and "arch=x64" in out
+
+    def test_an_undeclared_surface_is_left_to_the_gate(self, tmp_path, capsys):
+        """`Pass the train's gates` refuses a surface release.json does not
+        declare, in its own words; the chip job does not race it."""
+        code, out, err = _arch_cli(tmp_path, capsys, {"web": _surface_entry()})
+        assert code == 0
+        assert [line for line in out if line.startswith("arch=")] == ["arch="]
+        assert "declares no surface 'app'" in "\n".join(out) + err
 
 
 # --------------------------------------------------------------------------- #
