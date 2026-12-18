@@ -178,6 +178,9 @@ def _init(repo):
 #: fake is on PATH rather than monkeypatched, and the subprocess seam is
 #: exercised for real (the `tests/test_release_train.py` pattern).
 _GH_OK = """#!/usr/bin/env bash
+# A read — the failure stop's page of decisions (DRE-11343) — is not a post:
+# answer an empty history and log nothing.
+if [ "$3" != "--method" ]; then echo '[]'; exit 0; fi
 body=$(cat)
 printf '%s\\t%s\\n' "$2" "$body" >> {log}
 case "$2" in
@@ -187,6 +190,7 @@ esac
 """
 
 _GH_REFUSES = """#!/usr/bin/env bash
+if [ "$3" != "--method" ]; then echo "{stderr}" >&2; exit 1; fi
 cat > /dev/null
 printf '%s\\t{{}}\\n' "$2" >> {log}
 echo "{stderr}" >&2

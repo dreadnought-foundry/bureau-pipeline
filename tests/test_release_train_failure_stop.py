@@ -66,7 +66,9 @@ if [ "$(cat "$here/../outcome")" = "fail" ]; then
   exit 1
 fi
 n=$(git -C "$here" tag -l 'app/v*' | wc -l)
-git -C "$here" tag -a "app/v$((n + 1))" -m "released" "$RELEASE_SHA"
+# A minute apart, so `newest_tag`'s creatordate order never ties in a test.
+GIT_COMMITTER_DATE="@$((1800000000 + n * 60)) +0000" \
+  git -C "$here" tag -a "app/v$((n + 1))" -m "released" "$RELEASE_SHA"
 """
 
 
@@ -144,10 +146,12 @@ ACTS = {
 }
 
 
-def deployment(code, run_id, *, surface=SURFACE, phase="release"):
+def deployment(code, run_id, *, surface=SURFACE, phase="release",
+               reason=None):
     """One decision record as `GET /repos/{repo}/deployments` answers it —
     built by `release_decision.record`, so the payload is the real shape."""
-    decided = release_train.Decision(ACTS[code], code, f"the {code} sentence")
+    decided = release_train.Decision(ACTS[code], code,
+                                     reason or f"the {code} sentence")
     payload = release_decision.record(
         decided, repo=REPO, surface=surface, phase=phase, sha="a" * 40,
         head="b" * 40, deployed=None, now=NOW,
@@ -171,7 +175,8 @@ class History:
 
     def write(self, decided, run_id):
         """What `release_decision.write` posts, newest first."""
-        self.records.insert(0, deployment(decided.code, run_id))
+        self.records.insert(0, deployment(decided.code, run_id,
+                                          reason=decided.reason))
 
 
 def _release(repo, history, *, dispatched=False, lines=None, on_decided=None,
