@@ -77,6 +77,17 @@ so Urgent on a Bug card moves nothing.**
   left for the groomer. A Bug card with **no confirmed level is not moved
   either, even at Urgent**: it waits for the triage pass, which
   `.github/workflows/bug-triage.yml` (DRE-9967) runs every 15 minutes.
+  **Intake is not a safe place to park a card you are building by hand if it
+  is labeled `Bug` or raised to Urgent: the fast path moves it to Planning on
+  its own unless it carries `hand-built` or an open pull request already names
+  it** (DRE-11319). The pull request may be in any repository of
+  `config/repo-map.json` — its head branch `agent/DRE-<n>-…`, or a closing
+  line (`Closes`/`Fixes`/`Resolves DRE-<n>`) in its description. Every owner
+  is searched on its own read-only token (`GH_OPEN_PR_TOKEN_<OWNER>`), and
+  while any owner cannot be read the card stays in Intake for that pass: a
+  `DEGRADED:` line names the owner, and the run stays green. A card left this
+  way takes no slot under the cap, spends no attempt, and gets one note, once,
+  saying why.
 
 Every doubt in the list above therefore also keeps a bug out of both front
 routes until its level is confirmed (or carried forward). When the sweep
@@ -227,7 +238,10 @@ P1 — starts at once, on both of the sweep's routes, unless it names a kept act
   `urgent-fast-path:` one, so it counts toward the cross-repo window. Every
   other rule still holds: an epic is never fast-pathed, a card sent back stays
   put, the CEO's exclusions on the groomer's standing card hold, a card moved
-  in the window is not moved again, and the live lane read comes first.
+  in the window is not moved again, a card that carries `hand-built` or that
+  an open pull request in any repository of `config/repo-map.json` already
+  names stays in Intake for the person building it (DRE-11319), and the live
+  lane read comes first.
 - **A kept act takes the skip away.** A confirmed P0 or P1 whose title or
   description names a kept act (`auto_start.kept_act`, the automatic start's
   condition 4) gets neither skip. It is ordered and held exactly as a P2 is,
