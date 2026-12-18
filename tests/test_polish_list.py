@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -45,11 +46,14 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
+import bureau_read  # noqa: E402
+import linear_teams  # noqa: E402
 import polish_list  # noqa: E402
 import promotion_stall  # noqa: E402
 import reconcile  # noqa: E402
 import release_stage  # noqa: E402
 import routing_verdict  # noqa: E402
+import test_reconcile_read_door as door_world  # noqa: E402 — the door-on world
 from test_intake_urgent_fast_path import (  # noqa: E402,F401 — `_standing_card` is a fixture
     Board,
     _ship,
@@ -289,6 +293,24 @@ def test_the_stage_is_read_once_per_pass_whatever_the_number_of_cards(count):
     assert len(stage.asked) == 2
 
 
+def test_a_frozen_card_is_never_counted_or_named_waiting_for_a_slot(capsys):
+    """With the cap full, the `WIP budget spent` line counts the cards waiting
+    for a slot — a frozen card waits for a launch, not a slot. DRE-7005 is
+    Urgent, so it is ordered ahead of the lower-numbered frozen DRE-7001."""
+    urgent = _queued("DRE-7005", polish=False)
+    urgent["priority"] = reconcile.URGENT_PRIORITY
+    queue = _Queue(urgent, _queued("DRE-7001"))
+    assert queue.promote(_Stage(), active_count=reconcile.MAX_WIP) == 0
+    assert queue.moved == []
+    out = capsys.readouterr().out
+    [spent] = [line for line in out.splitlines()
+               if line.startswith("promotion: WIP budget spent")]
+    assert spent.endswith(
+        "1 candidate(s) not considered this sweep, lowest-numbered DRE-7005")
+    assert "DRE-7001" not in spent
+    assert _promotion_lines(out, "DRE-7001")
+
+
 # --------------------------------------------------------------------------- #
 # 3. the Urgent fast path — every repo's Intake                                #
 # --------------------------------------------------------------------------- #
@@ -469,11 +491,64 @@ def test_the_read_is_team_wide_open_cards_and_case_insensitive():
     [read] = board.batch_reads
     query = read["query"]
     assert 'containsIgnoreCase: "Batch closes:"' in query
-    assert 'team: {key: {eq: "DRE"}}' in query
+    # Every team `config/linear-teams.json` names (DRE-7162), sent at call
+    # time — never one quoted team key, which a second company's board misses.
+    assert "team: {key: {in: $teams}}" in query
+    assert "$teams: [String!]!" in query
+    assert not re.search(r"""(["'])DRE\1""", query)
+    assert read["variables"]["teams"] == linear_teams.team_keys()
     assert '"completed"' in query and '"canceled"' in query
     for field in ("identifier", "description", "labels", "type"):
         assert field in query
     assert query is reconcile._URGENT_BATCH_LINES_QUERY
+
+
+def test_no_batch_read_when_the_exclusions_refuse_the_sweep():
+    """Nothing can move on such a pass, so the team-wide read is not spent."""
+    board = BatchBoard([_urgent("DRE-202"), _urgent("DRE-203")], [_batch()])
+    with patch.object(reconcile, "_urgent_exclusions",
+                      return_value=(None, "the standing card could not be read")):
+        assert _run(board) == set()
+    assert board.batch_reads == []
+
+
+def test_no_batch_read_when_the_fleets_count_is_spent_and_no_bug_can_skip_it():
+    """The cross-repo cap is spent and no confirmed P0 or P1 can go past it:
+    every eligible card waits, so the team-wide read is not spent."""
+    board = BatchBoard([_urgent("DRE-202"), _urgent("DRE-203")], [_batch()])
+    spent = {f"DRE-90{n}" for n in range(reconcile.URGENT_SWEEP_CAP)}
+    with patch.object(reconcile, "_recent_urgent_moves", return_value=spent):
+        assert _run(board) == set()
+    assert board.batch_reads == []
+    assert board.lane("DRE-202") == "Intake" and board.lane("DRE-203") == "Intake"
+
+
+def test_the_batch_read_comes_after_the_exclusions_and_the_recent_moves():
+    order: list[str] = []
+    board = BatchBoard([_urgent("DRE-202"), _urgent("DRE-203")], [_batch()])
+    real_paged = board.gql_paged
+
+    def paged(query, variables=None, *, connection="issues"):
+        if "Batch closes:" in query:
+            order.append("batch")
+        return real_paged(query, variables, connection=connection)
+
+    real_exclusions = reconcile._urgent_exclusions
+    real_recent = reconcile._recent_urgent_moves
+
+    def exclusions():
+        order.append("exclusions")
+        return real_exclusions()
+
+    def recent(now):
+        order.append("recent")
+        return real_recent(now)
+
+    with patch.object(board, "gql_paged", side_effect=paged), patch.object(
+            reconcile, "_urgent_exclusions", side_effect=exclusions), patch.object(
+            reconcile, "_recent_urgent_moves", side_effect=recent):
+        assert _run(board) == {"DRE-203"}
+    assert order == ["exclusions", "recent", "batch"]
 
 
 def test_a_failed_batch_read_raises_and_moves_no_card():
@@ -483,6 +558,61 @@ def test_a_failed_batch_read_raises_and_moves_no_card():
         _run(board)
     assert board.moved() == []
     assert board.posted == []
+
+
+@pytest.fixture
+def _door_world(monkeypatch):
+    """`test_reconcile_read_door`'s own clean slate: the door's mode is read
+    once per run, so it is reset either side."""
+    monkeypatch.setattr(reconcile, "REPO_SLUG", "portico")
+    monkeypatch.setattr(routing_verdict, "lane_moves", lambda ident: [])
+    bureau_read.reset_for_tests()
+    reconcile.reset_sweep_cards()
+    yield
+    bureau_read.reset_for_tests()
+    reconcile.reset_sweep_cards()
+
+
+def _door_on_pass(monkeypatch, batches):
+    """One fast-path pass with the read door ON: Intake off the door's fleet
+    read, the batch-line read answered by Linear, every batch read counted."""
+    linear, gql = door_world._urgent_linear(monkeypatch, "Intake")
+    batch_reads: list[dict] = []
+
+    def answer(query, variables=None):
+        if "Batch closes:" in query:
+            batch_reads.append(dict(variables or {}))
+            return {"issues": {"nodes": [dict(b) for b in batches],
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        return gql(query, variables)
+
+    with door_world.door_at(monkeypatch, door_world._urgent("Intake")), \
+            door_world.wired(linear), \
+            mock.patch.object(reconcile.linear_ops, "gql", side_effect=answer):
+        moved = reconcile.advance_urgent_intake()
+    return moved, linear, batch_reads
+
+
+@pytest.mark.usefixtures("_door_world")
+class TestWithTheReadDoorOn:
+    """The batch-line read is kept on Linear by name (its `kept` ledger row),
+    so with `BUREAU_READ=on` it is still Linear's, and still holds."""
+
+    def test_an_absorbed_card_is_held(self, monkeypatch, capsys):
+        moved, linear, batch_reads = _door_on_pass(
+            monkeypatch, [_batch(names=("DRE-531",), repo="portico")])
+        assert moved == set()
+        assert len(batch_reads) == 1
+        assert batch_reads[0]["teams"] == linear_teams.team_keys()
+        assert linear.comments == [] and linear.writes == []
+        assert _lines(capsys.readouterr().out,
+                      f"urgent-fast-path: DRE-531 rides in {BATCH} — ")
+
+    def test_a_card_no_batch_names_moves(self, monkeypatch):
+        moved, linear, batch_reads = _door_on_pass(monkeypatch, [])
+        assert moved == {"DRE-531"}
+        assert len(batch_reads) == 1
+        assert linear.writes == [("advance", "DRE-531", "Planning", "Intake")]
 
 
 # --------------------------------------------------------------------------- #
