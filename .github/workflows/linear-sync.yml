@@ -27,6 +27,12 @@
 # read off GitHub with the qa-bot token minted below; anything less, or a read
 # that fails, leaves it open exactly as before.
 #
+# Documents exception (DRE-11324), switched OFF in config/docs-merge-close.json
+# until agent-bureau's lane guard reads its note as a record: a `no-code` card
+# that is not a person's step, whose pull request changed documents only and
+# merged the same way, gets `✅ Merged, documents only:` and then Done, read
+# off GitHub with the same token. Off, nothing reads GitHub for it.
+#
 # Epic guard (DRE-3119): the head-ref anchor above closes "part of DRE-99 in a
 # PR title" — it assumes the branch is named for a CARD. A branch named for the
 # EPIC the work serves passes it. agent-bureau PR #2273 merged on
