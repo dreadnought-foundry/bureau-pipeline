@@ -2257,6 +2257,13 @@
     },
     {
       "file": "scripts/linear_ops.py",
+      "anchor": "cmd_comment(identifier, proof_note)",
+      "kind": "not-an-act",
+      "means": "The merge→Done seam's note that a `no-code` documents card closed on its merged document, posted before the Done.",
+      "why": "It reports an outcome of the work — a documents card's pull request merged, and its deliverable was the merged document — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself (DRE-11324). It is posted BEFORE the Done so agent-bureau's relay lane guard finds a record in the hour before the move; that guard matches the note's opening, `linear_ops.DOCS_MERGE_CLOSE_OPENING`, and nothing else reads it."
+    },
+    {
+      "file": "scripts/linear_ops.py",
       "anchor": "proof_observed_line(text)",
       "kind": "not-an-act",
       "means": "The observation a person finally made, recorded on the card — what discharges a 🔬 proof-waiting hold.",
@@ -2515,6 +2522,13 @@
       "kind": "undeclared-act",
       "means": "The sweep closes a card whose PR is already merged.",
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "linear_ops.cmd_comment(ident, proof_note)",
+      "kind": "not-an-act",
+      "means": "The sweep's backstop posts the same documents close note before it moves the card to Done, at most once — counted first by its opening.",
+      "why": "It reports an outcome of the work — a documents card's pull request merged, and its deliverable was the merged document — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself (DRE-11324). It is posted BEFORE the Done so agent-bureau's relay lane guard finds a record in the hour before the move; that guard matches the note's opening, `linear_ops.DOCS_MERGE_CLOSE_OPENING`, and nothing else reads it. The same note as the `linear_ops.py` site above, mirrored here because linear-sync can be down — one row cannot cover two files, so both are named."
     },
     {
       "file": "scripts/reconcile.py",

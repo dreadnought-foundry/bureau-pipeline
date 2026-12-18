@@ -91,7 +91,10 @@ it and that refusal never fires now. Get it right and the gate is a no-op.
   operator/non-build cards — and a card filed `needs-human` carries `no-code`
   with it (`needs-human` requires `no-code`; the create seam refuses the lone
   label, DRE-3512), because a card a person finishes by hand may not also
-  describe a diff.
+  describe a diff. `no-code` does not mean "documents only": a documents card
+  that ships as a pull request does not need the label. Without it the card
+  closes when its pull request merges, and the merge-close guard and the lane
+  guard read only `no-code` cards (DRE-11324).
 - **`break-glass`** — the ONE sanctioned way past the card-validation gate at 2am
   (DRE-2737). **Operator-only**: applied by hand, in Linear, by a person; the
   pipeline's own label writes refuse it, so **no agent may apply it**. The

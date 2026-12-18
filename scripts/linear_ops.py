@@ -184,6 +184,7 @@ from lane_contract import QUEUE_LANE, QUEUE_LANES  # noqa: E402 — the queue la
 import mid_epic  # noqa: E402 — ONE source for "a card has no children" (DRE-2739)
 import pipeline_act  # noqa: E402 — ONE writer for an act's receipt (DRE-2825)
 import plan_run  # noqa: E402 — ONE build dispatch, for a restart no lane move can fire (DRE-7109)
+import routing_verdict  # noqa: E402 — ONE spelling of the `hand-built` mark (DRE-6361)
 
 API = "https://api.linear.app/graphql"
 
@@ -3740,9 +3741,18 @@ MERGED_NOT_CLOSED_MARKER = "Merged — card deliberately left open"
 # operator one is WRONG on an epic — telling a person to hand-close a card whose
 # plan is still running is the DRE-3119 outcome wearing a different hat — so the
 # epic arm carries its own.
+#
+# Its last sentence says how to close by hand (DRE-11324): agent-bureau's relay
+# lane guard (DRE-7327) sends a `no-code` card that reaches Done with no
+# record in the hour before back to Queued, and a person's comment is a record.
+# The sentence names the label because the guard reads no other card, and a
+# left-open card need not carry it (a `DEMO:` card, say).
 CLOSED_BY_OPERATOR = (
     "This card is operator-closed / closes-on-evidence and was deliberately "
-    "NOT auto-closed — close it by hand when the real work is done."
+    "NOT auto-closed — close it by hand when the real work is done. "
+    "To close it by hand, say in a comment what was done, then move it to "
+    "Done — a card labeled no-code that is moved to Done with no comment from "
+    "a person in the hour before is sent back to Queued."
 )
 CLOSED_BY_ITS_CHILDREN = (
     "This epic was deliberately NOT auto-closed, and it should not be closed "
@@ -3911,8 +3921,11 @@ def merged_not_closed_comment(
 # waiting row beside the gaps still holds the card, and files nothing.
 
 #: What `read_merged_pr` asks GitHub for, and all `proof_evidence_gap` reads.
-#: `files` names the record the pull request added (DRE-6141).
-MERGED_PR_FIELDS = "headRefName,headRefOid,mergedAt,state,comments,files"
+#: `files` names the record the pull request added (DRE-6141). `changedFiles`
+#: is GitHub's own count of them: the documents close (DRE-11324) refuses a
+#: `files` list shorter than it, because `gh` may cap that list and the close
+#: has to see every file, where the PROOF reader only has to find one.
+MERGED_PR_FIELDS = "headRefName,headRefOid,mergedAt,state,comments,files,changedFiles"
 
 
 def read_merged_pr(pr_url: str) -> dict | None:
@@ -4142,9 +4155,12 @@ def merge_close_ruling(
     `(reason, None)`: leave the card open, with today's comment — for a
     `PROOF:` card the reason is the ruling's own gap, never the `no-code`
     sentence (DRE-6489). `(None, note)`: close it with `note` — a PROOF card
-    on its evidence. `(None, None)`: close it with the caller's ordinary
-    receipt. GitHub is asked only for a `PROOF:` card the guard refused, and
-    never for an epic.
+    on its evidence, or a documents card on its merged document
+    (DRE-11324), whose note the caller posts BEFORE the Done
+    (`is_docs_merge_close_note`). `(None, None)`: close it with the caller's
+    ordinary receipt. GitHub is asked only for a `PROOF:` card the guard
+    refused, or a `no-code` documents card while the documents switch is on,
+    and never for an epic.
 
     A PROOF record that closes with gap rows (`proof_record.gap_rows`) has its
     ONE fix card filed here, before `note` is returned and so before either
@@ -4155,6 +4171,12 @@ def merge_close_ruling(
     thread first, so a second ask files nothing.
     """
     reason = auto_done_skip_reason(title, labels, has_children)
+    if reason is not None and not _PROOF_TITLE_RE.match(title or ""):
+        # A documents card closes on its merged document (DRE-11324) — only
+        # while the switch is on, and never a person's step or an epic.
+        docs_note = _docs_close_note(identifier, title, labels, pr_url, has_children)
+        if docs_note is not None:
+            return None, docs_note
     if (
         reason is None
         or not _PROOF_TITLE_RE.match(title or "")
@@ -4199,6 +4221,160 @@ def merge_close_ruling(
             return merge_gate.without_verdict_markers(gap), None
         note = proof_close_note(identifier, title, pr_url, pr, record, voices, fix=fix)
     return None, note
+
+
+# --- A documents card closes on its merged document (DRE-11324) --------------
+#
+# On 2026-12-17 at least eleven documents cards — a spec, a record or a drawing
+# whose whole deliverable was the merged file — stayed open after their pull
+# requests merged, because each carried `no-code` (people read it as
+# "documents only") and the guard above leaves every `no-code` card open.
+# Closing them by hand then tripped agent-bureau's relay lane guard
+# (DRE-7327), which returns a `no-code` card reaching Done with no record in
+# the hour before to Queued.
+#
+# So `merge_close_ruling` asks one more case, beside `PROOF:`: a `no-code`
+# card closes when (1) it is not a person's step — none of the labels below,
+# no break-glass review owed, no operator/`DEMO:`/`PROOF:` title, not an epic;
+# (2) every file its merged pull request changed is `docs` to
+# `check_tdd_commits.classify_path`, path alone, read off a `files` list as
+# long as GitHub's `changedFiles` (a capped list is refused); and (3)
+# `_merge_evidence_gap` finds no gap. Rule 1 is what keeps the portico false
+# closes out: each `no-code` one was an operator card whose runbook — a
+# document — merged; the two `DEMO:` ones never carried `no-code`.
+#
+# The case is asked only while `config/docs-merge-close.json` says `live:
+# true`. It ships off: until the lane guard treats the close note as a record,
+# a card this rule closed would be sent back to Queued. A committed file, not
+# a repository variable, because both callers run in every product repo's
+# workflows and a variable reaches only its own repo (as `auto-start.json`).
+# Off costs nothing: no GitHub read.
+#
+# Both callers post the note BEFORE the Done, so the guard finds the record in
+# the hour before the move.
+
+#: Resolved off this script's own directory, as `auto_start_switch.SWITCH_PATH` is.
+DOCS_MERGE_CLOSE_SWITCH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config", "docs-merge-close.json",
+)
+
+#: The close note's opening — the exact text the agent-bureau lane guard
+#: matches, and the needle reconcile counts before posting it again.
+DOCS_MERGE_CLOSE_OPENING = "✅ Merged, documents only: "
+#: The one close note, `{pr_url}` filled by `docs_merge_close_note`.
+DOCS_MERGE_CLOSE_NOTE = (
+    DOCS_MERGE_CLOSE_OPENING
+    + "{pr_url}. This card's deliverable was the merged document, so it is closed."
+)
+
+#: A card carrying any of these is a person's step, whatever it merged.
+_PERSON_STEP_LABELS = frozenset(
+    (
+        "agent:ops",
+        "operator-step",
+        _HOLD_LABEL,
+        routing_verdict.HAND_BUILT_LABEL,
+        "break-glass",
+    )
+)
+#: `[OPERATOR]`, or the word OPERATOR (`OPERATOR:`, `OPERATOR MILESTONE …`).
+_OPERATOR_TITLE_RE = re.compile(r"^\s*(\[operator\]|operator\b)", re.IGNORECASE)
+
+
+def docs_merge_close_live(path: str | None = None) -> bool:
+    """True only when the switch file reads `"live": true`. Fails closed: a
+    missing file, one that will not read or parse, or any other value is off."""
+    path = path or DOCS_MERGE_CLOSE_SWITCH
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"docs-merge-close: {path} unreadable ({exc}); read as off", file=sys.stderr)
+        return False
+    return isinstance(doc, dict) and doc.get("live") is True
+
+
+def docs_merge_close_note(pr_url: str) -> str:
+    return DOCS_MERGE_CLOSE_NOTE.format(pr_url=pr_url)
+
+
+def is_docs_merge_close_note(note: str | None) -> bool:
+    """Does this Done comment close a documents card — the one a caller posts
+    BEFORE the move to Done, not after it?"""
+    return bool(note) and note.startswith(DOCS_MERGE_CLOSE_OPENING)
+
+
+def _persons_step(title: str, labels: list[str], has_children: bool) -> bool:
+    """Rule 1: is this card a person's step, or an epic, which a merged
+    document never closes?"""
+    import break_glass  # lazy: as cmd_card_done imports it
+
+    low = {l.lower() for l in labels}
+    return bool(
+        low & _PERSON_STEP_LABELS
+        or break_glass.owes_review(labels)
+        or _OPERATOR_TITLE_RE.match(title or "")
+        or _DEMO_TITLE_RE.match(title or "")
+        or _PROOF_TITLE_RE.match(title or "")
+        or epic_branch_refusal(title, labels, has_children) is not None
+    )
+
+
+def files_listed_whole(files, changed_files) -> bool:
+    """Is `files` every file GitHub counts in `changed_files`? Fails closed: a
+    count that is missing or not a number, or a list of another length, is
+    not whole — `gh pr view --json files` may cap the list."""
+    return (
+        isinstance(files, list)
+        and isinstance(changed_files, int)
+        and not isinstance(changed_files, bool)
+        and len(files) == changed_files
+    )
+
+
+def documents_only(files, changed_files) -> bool:
+    """Rule 2: did the pull request change documents and nothing else? Each
+    path is classified alone — the strict answer, so a docstring-only Python
+    edit is code. No file list, an empty one, or one short of GitHub's
+    `changedFiles` (`files_listed_whole`) is not documents."""
+    import check_tdd_commits  # lazy: the one docs classifier the TDD gate uses
+
+    if not files_listed_whole(files, changed_files):
+        return False
+    paths = [(f or {}).get("path") for f in files if isinstance(f, dict)]
+    if not paths or len(paths) != len(files) or not all(paths):
+        return False
+    return all(check_tdd_commits.classify_path(p) == "docs" for p in paths)
+
+
+def _docs_close_note(
+    identifier: str, title: str, labels: list[str], pr_url: str, has_children: bool
+) -> str | None:
+    """The documents close note for a `no-code` card, or None to leave the
+    card as the guard ruled. Asked only with the switch on; GitHub is read
+    only once rule 1 has passed."""
+    if NO_CODE_LABEL not in [l.lower() for l in labels]:
+        return None
+    if not docs_merge_close_live() or _persons_step(title, labels, has_children):
+        return None
+    pr = read_merged_pr(pr_url)
+    if pr is None:
+        # The read failure names itself, never as "more than documents".
+        gap = _merge_evidence_gap(identifier, pr)
+    elif not files_listed_whole(pr.get("files"), pr.get("changedFiles")):
+        files = pr.get("files")
+        gap = (f"the merged pull request listed "
+               f"{len(files) if isinstance(files, list) else 'no'} of its "
+               f"{pr.get('changedFiles')!r} changed files")
+    elif not documents_only(pr["files"], pr["changedFiles"]):
+        gap = "the merged pull request changed more than documents"
+    else:
+        gap = _merge_evidence_gap(identifier, pr)
+    if gap is not None:
+        print(f"documents card {identifier} stays open: {gap}.")
+        return None
+    return docs_merge_close_note(pr_url)
 
 
 _PR_REPO_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+")
@@ -4301,6 +4477,12 @@ def _card_done(identifier: str, pr_url: str, issue: dict, break_glass) -> None:
         )
         cmd_comment(identifier, break_glass.review_notice(pr_url))
         cmd_state(identifier, break_glass.REVIEW_STATE)
+        return
+    if is_docs_merge_close_note(proof_note):
+        # The note lands BEFORE the Done (DRE-11324): agent-bureau's lane guard
+        # looks for a record in the hour before a `no-code` card reaches Done.
+        cmd_comment(identifier, proof_note)
+        cmd_state(identifier, "Done")
         return
     cmd_state(identifier, "Done")
     cmd_comment(identifier, proof_note or f"✅ Merged: {pr_url}")

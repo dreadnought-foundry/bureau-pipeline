@@ -91,6 +91,18 @@ mints (see `models.yaml` below).
   CEO's go (DRE-10077). Read only through
   `scripts/auto_start_switch.py`, which reads a file it cannot read or
   refuses as off.
+- **`docs-merge-close.json`** — the documents close's switch (DRE-11324):
+  `live` and `why`. While `live` is anything but JSON `true`,
+  `merge_close_ruling` never asks the documents case and costs no GitHub
+  read. Live, a `no-code` card that is not a person's step, whose merged
+  pull request changed documents only and was approved at the merged head on
+  its own branch, gets the `✅ Merged, documents only:` note and then moves
+  to Done, through both card-done and reconcile's merged-PR backstop. A
+  committed file, not a repository variable, for the reason `auto-start.json`
+  is one: both callers run in every product repo's workflows. Shipped off:
+  it waits on agent-bureau's relay lane guard (DRE-7327) treating that note
+  as a record. Read only through `linear_ops.docs_merge_close_live`, which
+  reads a missing or unreadable file as off.
 - **`linear-teams.json`** — which Linear teams the pipeline reads
   (DRE-7162): `default`, the team every repo's cards are filed in unless
   named otherwise, and `repos`, a repo slug (a key of `repo-map.json`) to the
