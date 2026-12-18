@@ -138,6 +138,29 @@ def test_owner_tokens_passes_its_base_through(monkeypatch):
     assert asked == ["ds"], "the write token was asked for its reach"
 
 
+def test_a_blind_owners_reason_names_the_step_that_hands_its_token(monkeypatch):
+    """The DEGRADED line points an operator at the step to look at: the
+    Groom step by default, the step the caller names otherwise."""
+    monkeypatch.delenv("GH_OPEN_PR_TOKEN_DELTASOLV", raising=False)
+    monkeypatch.delenv("GH_TOKEN_DELTASOLV", raising=False)
+    _tokens, blind = groom_context.owner_tokens(
+        lambda args, token=None: "{}", ["DeltaSolv"], base=BASE, step="Sweep step")
+    assert "the Sweep step hands DeltaSolv's" in blind["DeltaSolv"], blind
+    _tokens, blind = groom_context.owner_tokens(
+        lambda args, token=None: "{}", ["DeltaSolv"])
+    assert "the Groom step hands DeltaSolv's" in blind["DeltaSolv"], blind
+
+
+def test_the_sweeps_read_names_the_sweep_step(monkeypatch):
+    import reconcile
+    monkeypatch.delenv("GH_OPEN_PR_TOKEN_DELTASOLV", raising=False)
+    monkeypatch.setattr(groom_context, "fleet_owners", lambda: ["DeltaSolv"])
+    # The class itself: conftest stubs the factory for every other suite.
+    reader = reconcile.OpenPrReader()
+    assert reader.held("DRE-1") is None
+    assert "the Sweep step hands DeltaSolv's" in reader.unread["DeltaSolv"]
+
+
 # --------------------------------------------------------------------------
 # the workflow — one read-only mint per owner, each on the Sweep step
 # --------------------------------------------------------------------------

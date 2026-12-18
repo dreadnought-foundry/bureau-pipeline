@@ -62,7 +62,7 @@ from test_intake_urgent_fast_path import (  # noqa: E402,F401 — `console_key` 
 )
 
 #: The real read, put back over conftest's "every owner read, none found".
-_REAL_READ = getattr(reconcile, "urgent_open_prs", None)
+_REAL_READ = getattr(reconcile, "urgent_open_pr_reader", None)
 
 #: Every owner in `config/repo-map.json` today, with the token each one's mint
 #: hands the Sweep step. A token is just a string the fake knows by name.
@@ -174,7 +174,7 @@ def _the_real_read(monkeypatch):
     monkeypatch.delenv("INTAKE_HOLD", raising=False)
     for owner in OWNERS:
         monkeypatch.setenv(_env(owner), _token(owner))
-    monkeypatch.setattr(reconcile, "urgent_open_prs", _REAL_READ, raising=False)
+    monkeypatch.setattr(reconcile, "urgent_open_pr_reader", _REAL_READ, raising=False)
     monkeypatch.setattr(groom_context, "fleet_owners", lambda: list(OWNERS))
     reconcile._degraded.clear()
     yield
@@ -191,6 +191,16 @@ def sweep(board, github, **kw):
 def _notes(board, identifier):
     return [n["body"] for n in board.cards[identifier]["comments"]
             if reconcile.LEFT_FOR_PERSON_NOTE in n["body"]]
+
+
+def _unread_notes(board, identifier):
+    """The note a card gets when the sweep could not check every owner — a
+    phrase of its own, so it never stands in for the note that names the
+    pull request holding the card."""
+    phrase = getattr(reconcile, "UNREAD_NOTE", None)
+    assert phrase, "no UNREAD_NOTE phrase"
+    return [n["body"] for n in board.cards[identifier]["comments"]
+            if phrase in n["body"]]
 
 
 def _hand_built(row):
@@ -348,7 +358,8 @@ def test_with_every_other_token_set_an_unset_open_pr_token_leaves_the_owner_unre
     assert any("dreadnought-foundry" in ln for ln in lines), lines
     assert any(ln.startswith("DEGRADED:") and "dreadnought-foundry" in ln
                for ln in out.splitlines()), out
-    assert "dreadnought-foundry" in _notes(board, "DRE-101")[0]
+    assert "dreadnought-foundry" in _unread_notes(board, "DRE-101")[0]
+    assert _notes(board, "DRE-101") == [], "nobody is building it"
     assert not reconcile._read_failures
 
 
@@ -374,7 +385,8 @@ def test_an_installation_that_cannot_be_read_leaves_its_owner_unread():
     sweep(board, github)
     assert board.lane("DRE-101") == "Intake"
     assert github.searches("DeltaSolv") == []
-    assert "DeltaSolv" in _notes(board, "DRE-101")[0]
+    assert "DeltaSolv" in _unread_notes(board, "DRE-101")[0]
+    assert _notes(board, "DRE-101") == []
 
 
 # --------------------------------------------------------------------------
@@ -419,7 +431,7 @@ def test_two_passes_post_exactly_one_note_and_spend_no_attempt():
     sweep(board, github)
     board.age(60)
     sweep(board, github)
-    notes = _notes(board, "DRE-101")
+    notes = _unread_notes(board, "DRE-101")
     assert len(notes) == 1, notes
     assert not notes[0].lstrip().startswith(reconcile.URGENT_FAST_PATH_OPENER)
     assert f"{reconcile.URGENT_FAST_PATH_OPENER}:" not in notes[0]
@@ -494,3 +506,90 @@ def test_a_card_left_for_a_person_takes_no_slot_under_the_cap():
     moved = sweep(board, github)
     assert board.lane("DRE-401") == "Intake"
     assert moved == {"DRE-402", "DRE-403", "DRE-404"}
+
+
+# --------------------------------------------------------------------------
+# 9: an owner that could not be read is said as that — never as a person
+# --------------------------------------------------------------------------
+def test_an_unread_pass_says_so_and_never_claims_a_person_is_building_it():
+    board = Board([bug("DRE-101", "P2")])
+    sweep(board, GitHub(failing={"DeltaSolv"}))
+    unread = _unread_notes(board, "DRE-101")
+    assert len(unread) == 1, unread
+    assert reconcile.LEFT_FOR_PERSON_NOTE not in unread[0]
+    assert "person building it" not in unread[0]
+    assert "DeltaSolv" in unread[0]
+    assert not reconcile._is_urgent_receipt(unread[0])
+    assert _notes(board, "DRE-101") == []
+
+
+def test_the_true_note_still_lands_after_an_unread_pass():
+    """The unread note is keyed on its own phrase, so the note that names the
+    pull request actually holding the card is posted once that is read."""
+    board = Board([bug("DRE-101", "P2")])
+    sweep(board, GitHub(failing={"DeltaSolv"}))
+    board.age(60)
+    sweep(board, GitHub([pr("DeltaSolv", "deltasolv", 3, head="agent/DRE-101-x")]))
+    assert board.lane("DRE-101") == "Intake"
+    notes = _notes(board, "DRE-101")
+    assert len(notes) == 1 and "DeltaSolv/deltasolv#3" in notes[0], notes
+    assert len(_unread_notes(board, "DRE-101")) == 1
+
+
+# --------------------------------------------------------------------------
+# 10: the read goes only as far down the list as the sweep could move
+# --------------------------------------------------------------------------
+def _many(count):
+    """`count` confirmed P2 bugs, DRE-401 the oldest-confirmed."""
+    return [bug(f"DRE-{n}", "P2", confirmed=_ship() + timedelta(hours=n - 400))
+            for n in range(401, 401 + count)]
+
+
+def _asked(github):
+    """The cards a search went out for, in no order."""
+    return {re.search(r"DRE-\d+", q).group(0) for q, _t in github.searches()}
+
+
+def test_sixteen_eligible_cards_are_searched_only_as_far_as_the_cap():
+    """URGENT_SWEEP_CAP bounds the moves, so it bounds the read: with sixteen
+    eligible cards the pass searches only the three it moves — at most two
+    searches per card per owner, six on each owner's token, inside GitHub's
+    30-a-minute search limit."""
+    cap = reconcile.URGENT_SWEEP_CAP
+    board = Board(_many(16))
+    github = GitHub()
+    moved = sweep(board, github)
+    assert moved == {"DRE-401", "DRE-402", "DRE-403"}
+    assert _asked(github) == moved
+    for owner in OWNERS:
+        assert len(github.searches(owner)) <= 2 * cap, (
+            owner, len(github.searches(owner)))
+    assert len(github.searches()) <= 2 * cap * len(OWNERS)
+    assert sorted(github.reach_checks()) == sorted(_token(o) for o in OWNERS)
+
+
+def test_a_card_held_by_a_person_reads_the_next_one_and_no_further():
+    board = Board(_many(16))
+    github = GitHub([pr("DeltaSolv", "deltasolv", 1, head="by-hand",
+                        body="Fixes DRE-401")])
+    moved = sweep(board, github)
+    assert moved == {"DRE-402", "DRE-403", "DRE-404"}
+    assert _asked(github) == {"DRE-401", "DRE-402", "DRE-403", "DRE-404"}
+    assert len(_notes(board, "DRE-401")) == 1
+    assert all(_notes(board, f"DRE-{n}") == [] for n in range(402, 417))
+
+
+def test_an_unread_owner_stops_the_search_and_notes_only_the_cards_in_reach(capsys):
+    """Once an owner could not be read nothing moves this pass, so no further
+    search is made; only the cards the pass would have moved hear why."""
+    board = Board(_many(16))
+    github = GitHub(failing={"DeltaSolv"})
+    assert sweep(board, github) == set()
+    assert board.advances == []
+    assert _asked(github) == {"DRE-401"}
+    assert len(github.searches("DeltaSolv")) == 1
+    noted = sorted(i for i in board.cards
+                   if i.startswith("DRE-4") and _unread_notes(board, i))
+    assert noted == ["DRE-401", "DRE-402", "DRE-403"], noted
+    assert all(_notes(board, i) == [] for i in board.cards)
+    assert not reconcile._read_failures

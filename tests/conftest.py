@@ -167,9 +167,18 @@ def _no_open_pr_read(monkeypatch) -> None:
     about it, every owner was read and none was found, at no request.
     `tests/test_intake_fast_path_left_for_person.py` puts back the real read."""
     reconcile = sys.modules.get("reconcile")
-    if getattr(reconcile, "urgent_open_prs", None) is not None:
-        monkeypatch.setattr(reconcile, "urgent_open_prs",
-                            lambda identifiers: ({}, {}))
+    if getattr(reconcile, "urgent_open_pr_reader", None) is not None:
+        monkeypatch.setattr(reconcile, "urgent_open_pr_reader", _NoneFound)
+
+
+class _NoneFound:
+    """`reconcile.OpenPrReader` with every owner read and nothing found."""
+
+    def __init__(self):
+        self.unread: dict[str, str] = {}
+
+    def held(self, identifier):
+        return None
 
 
 def _no_ambient_event(monkeypatch) -> None:
