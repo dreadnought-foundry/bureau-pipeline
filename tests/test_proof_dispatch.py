@@ -740,6 +740,48 @@ def test_condition_5_a_run_that_is_not_free_dispatches_nothing(monkeypatch, caps
     assert any("condition 5" in line and why in line for line in lines), lines
 
 
+def test_condition_5_the_overdue_note_is_not_somebody_on_it_dre_9896_replay(
+        monkeypatch, capsys):
+    """DRE-11336: DRE-9896's thread as it stood at 07:32 PT on 2026-12-18 —
+    the overdue sweep's own `⏳ proof-overdue:` note at 00:12 PT, no receipt,
+    no open pull request or branch — read through the real reader. The note
+    promises a re-run, so it must not be what holds the run back. Only
+    condition 5 is asserted: the hold, release and budget conditions are
+    not this test's."""
+    ident = "DRE-5930"
+    now = datetime(2026, 12, 18, 15, 32, tzinfo=timezone.utc)   # 07:32 PT
+
+    def said(body, when):
+        return {"body": body, "createdAt": when.isoformat().replace("+00:00", "Z"),
+                "user": {"id": VIEWER}}
+
+    thread = [
+        said("🧹 Auto-promoted Backlog → Hand-work: the proof is a person's "
+             "to confirm.", now - timedelta(days=9)),
+        said("⏳ proof-overdue: 2026-12-18 · class=release · "
+             "action=rerun-on-release · waits-on=DRE-5921 · age=9d\n\n"
+             "This proof has been open more than seven days.",
+             datetime(2026, 12, 18, 8, 12, tzinfo=timezone.utc)),   # 00:12 PT
+    ]
+    reads = {
+        f"repos/{REPO}/pulls?head=dreadnought-foundry:agent/{ident}-"
+        "proof-record&state=all&per_page=100": [],
+        f"repos/{REPO}/pulls?state=open&per_page=100": [],
+        f"repos/{REPO}/git/matching-refs/heads/agent/{ident}-": [],
+    }
+    board = Board(hand=[lane_card(ident)], threads={ident: thread})
+    h = Harness(monkeypatch, board)
+    proof_dispatch.sweep(
+        REPO, SLUG, live=True, linear=board, read=lambda path: reads[path],
+        find_pr=h.find_pr, run_state=proof_run_state.reading,
+        release=h.release, fire=h.fire, voices=fake_voices, now=now)
+    lines = _about(_lines(capsys), ident)
+    assert not any("condition 5" in line for line in lines), lines
+    got = proof_run_state.reading(REPO, ident, thread, VIEWER,
+                                  read=lambda path: reads[path], now=now)
+    assert got.state == "none", got.lines
+
+
 def test_condition_6_second_dispatch_after_a_run_that_never_started(monkeypatch, capsys):
     first = proof_run_state.Receipt("first proof run", "dispatch 1 of 2",
                                     "2026-10-06 08:00 PT")

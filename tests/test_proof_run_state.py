@@ -404,6 +404,99 @@ class Receipts(unittest.TestCase):
             "DRE-7639 shipped (re-armed 1 of 2)"))
 
 
+#: The overdue sweep's daily note on a proof (`proof_overdue_sweep.MARK`),
+#: as it stood on DRE-9896 on 2026-12-18 (DRE-11336). It is the pipeline's
+#: own mark, not a run's step line.
+OVERDUE_NOTE = ("⏳ proof-overdue: 2026-12-18 · class=release · "
+                "action=rerun-on-release · waits-on=DRE-9892 · age=9d\n\n"
+                "This proof has been open more than seven days.")
+
+
+def overdue(minutes_ago: float, user=VIEWER) -> dict:
+    return comment(OVERDUE_NOTE, minutes_ago, user)
+
+
+class OverdueNote(unittest.TestCase):
+    """DRE-11336: the overdue sweep's own `⏳ proof-overdue:` note is not a
+    run's heartbeat, so it never says somebody is on an unreceipted card."""
+
+    def test_an_overdue_note_alone_is_none(self):
+        got = read_state([overdue(60)])
+        self.assertEqual(got.state, "none", got.lines)
+        self.assertIsNone(got.run_id)
+
+    def test_a_run_step_line_beside_the_note_is_still_someone_else(self):
+        got = read_state([heartbeat(2, 60), overdue(30)])
+        self.assertEqual(got.state, "someone-else")
+        self.assertEqual(len(got.lines), 1)
+        self.assertIn("⏳ heartbeat", got.lines[0])
+        # The step line is the one named, at its own time, not the note's.
+        self.assertIn("09:00 PT", got.lines[0])
+
+    def test_a_two_of_five_an_hour_ago_alone_is_someone_else(self):
+        got = read_state([heartbeat(2, 60)])
+        self.assertEqual(got.state, "someone-else")
+
+    def test_a_model_attempt_beside_the_note_is_still_someone_else(self):
+        got = read_state([attempt(60), overdue(30)])
+        self.assertEqual(got.state, "someone-else")
+        self.assertIn("🧠 model-attempt", got.lines[0])
+        self.assertEqual(got.run_id, RUN)
+
+    def test_the_mark_is_read_from_the_sweep_not_restated(self):
+        """Patch the one copy of the wording: the same note is then an
+        ordinary `⏳` line again, and reads `someone-else`."""
+        import proof_overdue_sweep
+        from unittest import mock
+
+        self.assertEqual(read_state([overdue(60)]).state, "none")
+        with mock.patch.object(proof_overdue_sweep, "MARK", "⏳ not-this-mark:"):
+            self.assertEqual(read_state([overdue(60)]).state, "someone-else")
+
+    def test_the_module_spells_no_overdue_wording(self):
+        source = (ROOT / "scripts" / "proof_run_state.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("proof-overdue:", source)
+
+    def test_is_heartbeat_names_a_step_and_not_the_note(self):
+        self.assertTrue(proof_run_state.is_heartbeat("⏳ 2/5 failing tests"))
+        self.assertFalse(proof_run_state.is_heartbeat(OVERDUE_NOTE))
+        self.assertFalse(proof_run_state.is_heartbeat("🧠 model-attempt: x"))
+
+    def test_a_note_after_a_receipt_leaves_running_running(self):
+        read = Reads({RUN_PATH: run_answer("in_progress")})
+        got = read_state([receipt(120), attempt(110), overdue(30)], read)
+        self.assertEqual(got.state, "running")
+
+    def test_a_note_after_a_receipt_leaves_dead_dead(self):
+        read = Reads({RUN_PATH: run_answer("completed", "failure")})
+        got = read_state([receipt(120), attempt(110), heartbeat(2, 100),
+                          overdue(30)], read)
+        self.assertEqual(got.state, "dead")
+        self.assertEqual(got.lines, [
+            f"dead — run {RUN} ended failure at 09:14 PT with no record"])
+
+
+class NoImportLoop(unittest.TestCase):
+    """Each module loads on its own in a fresh process (DRE-11336):
+    `proof_overdue` imports this module before it sets its `TAG`, so this
+    module reads the sweep's mark only when a test runs."""
+
+    def test_each_module_imports_alone(self):
+        import subprocess
+
+        for name in ("proof_overdue", "proof_overdue_sweep",
+                     "proof_overdue_act", "proof_run_state"):
+            with self.subTest(module=name):
+                done = subprocess.run(
+                    [sys.executable, "-c",
+                     f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+                     f"import {name}"],
+                    capture_output=True, text=True, timeout=120, cwd=ROOT,
+                    check=False)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class Cli(unittest.TestCase):
 
     def _run(self, argv, read, comments, viewer=VIEWER):
