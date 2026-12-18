@@ -493,7 +493,10 @@ def test_a_failed_script_records_a_refusal_that_hands_back_the_rollback(
     record = deployment["payload"]
     assert release_decision.check_record(record) == [], record
     assert record["act"] == "refuse" and record["code"] == "script-failed"
-    assert record["hand_act"] == "make rollback-demo VERSION=<tag>"
+    assert record["hand_act"] == (
+        "if the release left demo changed: make rollback-demo VERSION=<tag> "
+        "— the surface script's last lines in this run's log say what state "
+        "it left")
     assert status["state"] == "failure"
 
 
