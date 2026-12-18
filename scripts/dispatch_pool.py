@@ -34,8 +34,21 @@ Who consults it
     in agent-fix, its model step, by the DRE-4412 bullet above — which does
     mean a fix commit may now be pushed under any pool member; accepted, all
     four are authors and never the merger).
-  * NOT ``medic.yml``: its reads ride ``github.token`` because the App has no
-    ``actions:read`` (DRE-1346), a bucket this pool cannot improve on.
+  * Since DRE-11450, two more READ-pool picks (``BUREAU_POOL_READ_ONLY``),
+    each feeding a ``reader`` mint alone: ``medic.yml``'s ``diagnose`` (the
+    three DRE-8004 pull-request readers — the diagnosis verdict, the hold on
+    an inherited red main and the receipt — whose writes go to Linear) and
+    ``linear-sync.yml``'s ``conflict-sweep`` (``GH_READ_TOKEN`` for
+    ``reconcile.py --conflicts-only``; its comments stay on the worker and
+    its dispatches on ``github.token``). On 2026-12-18 the worker login spent
+    5,950 of 5,950 in its hour while the three spares carried a quarter of
+    its load.
+  * ``medic.yml``'s diagnosis agent still does NOT ride the pool: its
+    ``github_token`` stays ``github.token`` because the App has no
+    ``actions:read`` (DRE-1346), and it never sees a pool secret or a pick
+    output — which is why medic's probe gate is a step-scoped
+    ``pool_slots`` step rather than the job-env mirror every other
+    consumer uses (every step inherits job ``env:``, the agent's too).
 
 Every consumer is a copy of the same shape (probe mints gated on the slot
 being configured, this selector, a mint that maps the slot to its secret
