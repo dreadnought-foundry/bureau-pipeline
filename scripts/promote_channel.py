@@ -745,6 +745,10 @@ def mirror_summary(mirror: dict | None) -> str:
     elif status == mirror_check.MIRROR_FAILED:
         head = (f"{OUTCOME_MIRROR_FAILED} — {len(failing)} failing, "
                 f"{len(red)} already red on stable, agent-bureau at {sha}")
+        if mirror.get("why"):
+            # The tests ran, but building the result crashed (DRE-11449):
+            # say so here, where every reader of the refusal sees it.
+            head += f" ({_clamp(mirror['why'], MIRROR_EXAMPLE_CHARS)})"
         examples = f"; failing: {_examples(failing)}"
         if red:
             examples += f"; already red: {_examples(red)}"

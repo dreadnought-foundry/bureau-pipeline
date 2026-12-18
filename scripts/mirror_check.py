@@ -90,6 +90,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import fnmatch
 import json
 import os
@@ -416,7 +417,14 @@ def mirrored_files(test_file: Path, candidate: Path) -> list[str]:
             if candidate not in path.parents or not path.is_file():
                 continue
             found.add(path.relative_to(candidate).as_posix())
-        except (OSError, ValueError):
+        except ValueError:
+            continue
+        except OSError as exc:
+            # A name too long is prose, every run; anything else is a real
+            # fault on the checkout and is said, not swallowed.
+            if exc.errno != errno.ENAMETOOLONG:
+                print(f"mirror check: {text[:80]!r} in {test_file} was not "
+                      f"read ({type(exc).__name__}: {exc})", file=sys.stderr)
             continue
     return sorted(found)
 
@@ -664,8 +672,11 @@ def check(root: Path, stable: Path, *, candidate: str, stable_sha: str,
             result["why"] = f"the check crashed before its tests had all run ({crash})"
             result["failing"] = []
         else:
-            # The tests ran; only the result's dressing crashed. The failing
-            # ids are the verdict, so they stand, with no file read.
+            # A backstop, not the fix: `_entries` is the layer that catches
+            # the DRE-11449 crash, one entry at a time, so this arm is reached
+            # only by a fault no one has imagined yet. The tests ran; only the
+            # result's dressing crashed. The failing ids are the verdict, so
+            # they stand, with no file read.
             result["failing"] = [{"test": n, "mirrors": []} for n in ran]
             result["status"] = MIRROR_FAILED if ran else MIRROR_PASSED
             result["why"] = f"the tests ran; building the result crashed ({crash})"
