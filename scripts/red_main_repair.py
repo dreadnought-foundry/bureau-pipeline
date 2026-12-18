@@ -121,6 +121,14 @@ CLI (stdout appends verbatim to $GITHUB_OUTPUT; humans read stderr):
 
     red_main_repair.py superseded --history-file <f>
 
+    red_main_repair.py breakers --repo <owner/name> --workflow-id <id> \
+        --default-branch <d> --head-sha <sha> --run-created-at <t> \
+        --line-out <f> --out <f>
+
+    red_main_repair.py tell-breakers --repo <owner/name> \
+        --breakers-file <f> --head-sha <sha> --run-url <url> \
+        --author <login> [--workflow-name <n>] [--card <id>] [--card-url <u>]
+
   --refs-file  raw REST payload of GET git/matching-refs/heads/repair/
   --pulls-file raw REST payload of GET pulls?state=all&per_page=100
   --workflow-name  which workflow went red; scopes the harness's
@@ -166,6 +174,29 @@ not on stderr and exits 1. A missing, marker-filled or malformed file exits 1:
 unreadable is never green. Its stdout is the run id alone, not
 $GITHUB_OUTPUT.
 
+`breakers` names the merges that broke main (DRE-10718). On 2026-12-14
+DeltaSolv's main went red twice in two days on pairs of merges (#224 with
+#226, then #245 with #246), and every open pull request stalled while people
+worked out which merge did it. It reads the newest EARLIER run of the same
+workflow on the default branch that concluded success, the comparison of its
+head with the failed head, and the pull request each landing merged
+(`commits/<sha>/pulls`). One merged pull request is named as the merge that
+broke main; two or more are all named, oldest first, as the merges that landed
+together — number, title, merge time in PT, author, and the card id off an
+`agent/DRE-<n>-…` or `repair/DRE-<n>-…` branch. It writes one `Broke main:`
+line to `--line-out` (the repair card's body, through `repair_card.py open
+--broke-main-file`, and the agent's prompt, through `line=` on stdout) and the
+named pull requests to `--out`. A read that never comes back names no one —
+`Broke main: not named — <which read failed>` — and exits 0. It runs only on
+a go and decides nothing: the dispatch is exactly what `decide` said.
+
+`tell-breakers` reads that document after the card is filed and posts one
+`broke-main` comment on each named pull request — the `red-main-breaker` act,
+composed through `pipeline_act.receipt` — saying which run went red and which
+repair card is fixing it. The act's tag and the failed head open its first
+line, and `gate_note.post_once` posts it once per failed head however often
+the run is re-run. Exit 0 on every path.
+
 Emits go=, branch=, attempt=, escalate=, reason=, the timeout_* detail
 (job / step / limit / commits), superseded_by= (the green run's id, empty
 unless the reason is `superseded`) and beside_in_flight= (the in-flight
@@ -191,6 +222,7 @@ from datetime import datetime, timezone
 import fix_dead_run
 import github_output
 import medic_classify
+import pipeline_act
 import promote_channel
 
 # The full infra fingerprint set for the repair trigger: the medic's
@@ -910,12 +942,17 @@ _HTTP_STATUS = re.compile(r"\s*\(HTTP (\d{3})\)\s*$")
 GH_TIMEOUT_SECONDS = 60
 
 
-def gh_api(path: str):
-    """`gh api <path>` as `(exit code, stdout, stderr)`; never raises."""
+def gh_api(path: str, token: str = ""):
+    """`gh api <path>` as `(exit code, stdout, stderr)`; never raises.
+
+    `token`, when given, is the one this read is made as instead of the
+    step's GH_TOKEN — the run listing `breakers` reads is an Actions read,
+    which the App deliberately lacks (DRE-1346)."""
+    env = {**os.environ, "GH_TOKEN": token} if token else None
     try:
         done = subprocess.run(["gh", "api", path], capture_output=True,
                               text=True, timeout=GH_TIMEOUT_SECONDS,
-                              check=False)
+                              check=False, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", f"gh api could not run: {type(exc).__name__}"
     return done.returncode, done.stdout or "", done.stderr or ""
@@ -1232,6 +1269,308 @@ def load_in_flight(path: str):
     return doc if isinstance(doc, dict) else None
 
 
+# --------------------------------------------------------------------------- #
+# The merges that broke main (DRE-10718)                                       #
+# --------------------------------------------------------------------------- #
+
+#: The act the comment on each named pull request is composed as. Its tag is
+#: read off the registry (`pipeline_act.tag`), never spelled here twice.
+BREAKER_ACT = "red-main-breaker"
+
+#: The label the card body, the agent's prompt and the line file all open with.
+BROKE_MAIN = "Broke main:"
+
+#: How long one pull request's title may run on the line. Titles are written
+#: by whoever opened the pull request — data, never instructions — and the line
+#: is one line in a card body and a prompt.
+TITLE_CHARS = 120
+
+#: The one conclusion a base may have, and the read the listing makes for it.
+_BREAKER_LIST = ("repos/{repo}/actions/workflows/{workflow_id}/runs"
+                 "?branch={branch}&status=success&per_page=100")
+
+#: The branch shapes a card id is read off: an agent's and a repair's.
+_CARD_BRANCH = re.compile(r"^(?:agent|repair)/(DRE-[0-9]+)(?:-|$)")
+
+#: Fewer tries and less waiting than the attempt records: naming the breaker
+#: is worth less than the repair it rides beside, and the job has 45 minutes.
+BREAKER_TRIES = 2
+BREAKER_BUDGET_SECONDS = 60
+
+
+def card_of(branch) -> str:
+    """The card id on an `agent/DRE-<n>-…` or `repair/DRE-<n>-…` branch, or ""."""
+    seen = _CARD_BRANCH.match(branch or "") if isinstance(branch, str) else None
+    return seen.group(1) if seen else ""
+
+
+def _pacific(stamp: str) -> str:
+    """An ISO-8601 time as a person reads it — `2026-12-14 09:30 PT`."""
+    when = _created(stamp)
+    if when is None:
+        return "at a time GitHub did not say"
+    import dead_run
+
+    return dead_run.pacific(when)
+
+
+def _one_line(text, limit: int = TITLE_CHARS) -> str:
+    """A title on one line: whitespace collapsed, cut at `limit`."""
+    flat = " ".join(str(text or "").split()).replace('"', "'")
+    return flat if len(flat) <= limit else flat[:limit - 1].rstrip() + "…"
+
+
+def earlier_green_run(listing, *, head_sha: str, failed_at):
+    """The newest run in a run listing created before `failed_at` that
+    concluded success on this repository's default branch — or None.
+
+    A pull request's run answers the branch filter without being a run of
+    the branch (`_NOT_THE_BRANCH_EVENTS`); a run that cannot be ordered is
+    never "earlier".
+    """
+    runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+    best = None
+    for run in runs if isinstance(runs, list) else ():
+        if not isinstance(run, dict) or run.get("conclusion") != _GREEN_CONCLUSION:
+            continue
+        if (run.get("event") or "") in _NOT_THE_BRANCH_EVENTS:
+            continue
+        created = _created(run.get("created_at"))
+        if created is None or created >= failed_at:
+            continue
+        if not _SHA_RE.match(run.get("head_sha") or ""):
+            continue
+        if best is None or created > best[0]:
+            best = (created, run)
+    return best[1] if best else None
+
+
+def mainline(commits, base_sha: str, head_sha: str) -> list[str]:
+    """The commits that LANDED on the default branch between `base_sha` and
+    `head_sha`, oldest first: the first-parent chain back from the head.
+
+    A merge commit's second parent is the merged branch's own work, which
+    landed through the merge; following first parents names each merge,
+    squash or rebased commit once, and spends one read per landing rather
+    than one per commit on every merged branch.
+    """
+    by_sha = {c.get("sha"): c for c in commits if isinstance(c, dict)}
+    chain, sha = [], head_sha
+    while sha in by_sha and sha != base_sha and sha not in chain:
+        chain.append(sha)
+        parents = by_sha[sha].get("parents") or []
+        first = parents[0] if parents and isinstance(parents[0], dict) else {}
+        sha = first.get("sha") or ""
+    return list(reversed(chain))
+
+
+def _merged_pulls(payload, landed: set, default_branch: str) -> list:
+    """The pull requests in a `commits/<sha>/pulls` payload that merged into
+    the default branch with a merge commit inside the range, or None when
+    the payload is not a list."""
+    if not isinstance(payload, list):
+        return None
+    return [p for p in payload if isinstance(p, dict)
+            and p.get("merged_at")
+            and p.get("merge_commit_sha") in landed
+            and ((p.get("base") or {}).get("ref") or "") == default_branch
+            and _is_int(p.get("number"))]
+
+
+def _named(pull) -> dict:
+    return {
+        "number": pull["number"],
+        "title": _one_line(pull.get("title")),
+        "merged_at": pull.get("merged_at") or "",
+        "merged_pt": _pacific(pull.get("merged_at") or ""),
+        "author": ((pull.get("user") or {}).get("login") or "").strip(),
+        "card": card_of((pull.get("head") or {}).get("ref")),
+    }
+
+
+def name_breakers(*, repo: str, workflow_id, default_branch: str,
+                  head_sha: str, run_created_at: str, reader, sleep, now,
+                  say, runs_reader=None) -> dict:
+    """`{"named": [<pull>, …] oldest first, "unnamed": "<why>"}`. Never raises.
+
+    The newest EARLIER green run of this workflow on the default branch is the
+    base; the comparison of its head with the failed head lists what landed
+    between; each landing's `commits/<sha>/pulls` names the pull request it
+    merged. One pull request is the merge that broke main, two or more the
+    merges that landed together. Every read that does not come back names no
+    one, and `unnamed` says which — the repair goes ahead exactly as before.
+    """
+    def nobody(why: str) -> dict:
+        say(f"broke main: not named — {why}")
+        return {"named": [], "unnamed": why}
+
+    def read(paths: dict, using=None) -> dict:
+        return gather_reads(paths, reader=using or reader, sleep=sleep,
+                            now=now, say=say, tries=BREAKER_TRIES,
+                            budget=BREAKER_BUDGET_SECONDS)
+
+    failed_at = _created(run_created_at)
+    if failed_at is None:
+        return nobody("the failed run's start time is unknown, so no green "
+                      "run can be called earlier")
+    if not _SHA_RE.match(head_sha or ""):
+        return nobody("the failed head is not a full commit sha")
+
+    listed = read({"runs": _BREAKER_LIST.format(
+        repo=repo, workflow_id=workflow_id, branch=default_branch)},
+        using=runs_reader)
+    if listed["failed"]:
+        return nobody(f"the run listing could not be read "
+                      f"({listed['failed']['runs']})")
+    listing = _json(listed["bodies"]["runs"])
+    if not isinstance(listing, dict) or not isinstance(
+            listing.get("workflow_runs"), list):
+        return nobody("the run listing could not be read (it is not a "
+                      "listing of runs)")
+    green = earlier_green_run(listing, head_sha=head_sha, failed_at=failed_at)
+    if green is None:
+        return nobody(f"no earlier green run of this workflow on "
+                      f"{default_branch} is in the listing")
+    base = green["head_sha"]
+    if base == head_sha:
+        return nobody(f"run {green.get('id')} went green at this same commit, "
+                      "so no merge broke it")
+
+    compared = read({"compare": f"repos/{repo}/compare/{base}...{head_sha}"})
+    if compared["failed"]:
+        return nobody(f"the comparison of {base[:SHA_CHARS]} with "
+                      f"{head_sha[:SHA_CHARS]} could not be read "
+                      f"({compared['failed']['compare']})")
+    compare = _json(compared["bodies"]["compare"])
+    commits = compare.get("commits") if isinstance(compare, dict) else None
+    if not isinstance(commits, list):
+        return nobody(f"the comparison of {base[:SHA_CHARS]} with "
+                      f"{head_sha[:SHA_CHARS]} could not be read (no commits)")
+    if compare.get("status") != "ahead":
+        return nobody(f"the green run's commit {base[:SHA_CHARS]} is not "
+                      f"behind the failed one (the comparison says "
+                      f"{compare.get('status')!r})")
+    total = compare.get("total_commits")
+    if _is_int(total) and total > len(commits):
+        return nobody(f"the comparison lists {len(commits)} of its {total} "
+                      "commits, too many to read whole")
+
+    landed = mainline(commits, base, head_sha)
+    pulled = read({sha: f"repos/{repo}/commits/{sha}/pulls" for sha in landed})
+    if pulled["failed"]:
+        sha, why = next(iter(pulled["failed"].items()))
+        return nobody(f"the pull requests of commit {sha[:SHA_CHARS]} could "
+                      f"not be read ({why})")
+    named: dict = {}
+    for sha in landed:
+        merged = _merged_pulls(_json(pulled["bodies"][sha]), set(landed),
+                               default_branch)
+        if merged is None:
+            return nobody(f"the pull requests of commit {sha[:SHA_CHARS]} "
+                          "could not be read (not a list)")
+        for pull in merged:
+            named.setdefault(pull["number"], _named(pull))
+    if not named:
+        return nobody(f"no merged pull request landed between run "
+                      f"{green.get('id')}'s commit {base[:SHA_CHARS]} and "
+                      f"{head_sha[:SHA_CHARS]}")
+    ordered = sorted(named.values(),
+                     key=lambda p: (str(p["merged_at"]), p["number"]))
+    say("broke main: " + ", ".join(f"#{p['number']}" for p in ordered))
+    return {"named": ordered, "unnamed": ""}
+
+
+def _breaker_entry(pull: dict) -> str:
+    card = f"card {pull['card']}" if pull.get("card") else "no card"
+    return (f"#{pull['number']} \"{pull['title']}\", merged "
+            f"{pull['merged_pt']} by {pull['author'] or 'an unknown author'}, "
+            f"{card}")
+
+
+def broke_main_line(result) -> str:
+    """The one `Broke main:` line — the card's, the prompt's and the file's."""
+    named = (result or {}).get("named") or []
+    if not named:
+        why = (result or {}).get("unnamed") or "the naming did not run"
+        return f"{BROKE_MAIN} not named — {_one_line(why, 400)}"
+    if len(named) == 1:
+        return f"{BROKE_MAIN} {_breaker_entry(named[0])}"
+    return (f"{BROKE_MAIN} {len(named)} merges landed together, oldest first: "
+            + "; ".join(_breaker_entry(p) for p in named))
+
+
+def breaker_comment(pull: dict, named: list, *, head_sha: str,
+                    workflow_name: str, run_url: str, card: str,
+                    card_url: str) -> tuple[str, str]:
+    """`(marker, body)` for one named pull request. The marker — the act's
+    tag and the failed head — is the first thing on the body's first line,
+    so `gate_note.post_once` posts it once per failed head."""
+    marker = f"{pipeline_act.tag(BREAKER_ACT)} @{head_sha[:SHA_CHARS]}"
+    others = [f"#{p['number']}" for p in named if p["number"] != pull["number"]]
+    together = ""
+    if others:
+        together = (
+            f"\n\nIt landed together with {', '.join(others)} after the last "
+            "green run, so every one of them is named, oldest first: "
+            + ", ".join(f"#{p['number']}" for p in named) + ".")
+    if card:
+        fixing = (f"The repair card fixing it is [{card}]({card_url})"
+                  if card_url else f"The repair card fixing it is {card}")
+    else:
+        fixing = ("The repair card could not be filed (Linear did not answer), "
+                  "and the repair goes ahead without one")
+    detail = (
+        f"{marker} — `main` went red after this pull request merged."
+        f"\n\n**{workflow_name or 'CI'}** failed on the default branch at "
+        f"commit `{head_sha}`: {run_url}"
+        f"{together}"
+        f"\n\n{fixing}; the repair agent starts from this change. Nothing "
+        "else is held back by this note."
+    )
+    return marker, pipeline_act.receipt(BREAKER_ACT, detail)
+
+
+def tell_breakers(doc, *, repo: str, head_sha: str, workflow_name: str,
+                  run_url: str, card: str, card_url: str, author: str,
+                  comments_for=None, say=None) -> int:
+    """One comment on each named pull request, once per failed head, through
+    `gate_note.post_once` — a re-run finds its own comment standing and
+    posts nothing. Exit 0 on every path: telling is worth less than the fix.
+    """
+    import gate_note
+
+    say = say or (lambda line: print(line, file=sys.stderr))
+    comments_for = comments_for or (
+        lambda number: gate_note.GateComments(repo, number))
+    named = (doc or {}).get("named") if isinstance(doc, dict) else None
+    if not named:
+        say("broke main: names no one, so no pull request is told")
+        return 0
+    for pull in named:
+        marker, body = breaker_comment(
+            pull, named, head_sha=head_sha, workflow_name=workflow_name,
+            run_url=run_url, card=card, card_url=card_url)
+        try:
+            result = gate_note.post_once(comments_for(pull["number"]), marker,
+                                         body, author, log=say)
+        except Exception as exc:  # noqa: BLE001 — never worth a red repair
+            say(f"broke main: #{pull['number']} could not be told ({exc})")
+            continue
+        say(f"broke main: #{pull['number']} {result['action']} "
+            f"(id={result['id']})")
+    return 0
+
+
+def load_breakers(path: str):
+    """The `breakers --out` document, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 def _workflow_id(value: str):
     """`--workflow-id` as an int, or None when it is not one."""
     return int(value) if re.fullmatch(r"[0-9]+", value or "") else None
@@ -1265,6 +1604,31 @@ def outputs(decision: dict) -> str:
         # beside. Empty on every other decision.
         ("beside_in_flight", decision.get("beside_in_flight", "")),
     ])
+
+
+def _breakers_cli(args) -> int:
+    """`breakers`: the line to `--line-out`, the document to `--out`, and
+    `line=` on stdout for $GITHUB_OUTPUT. Exit 0 on every path — a read that
+    failed is the `not named` line, never a failed step."""
+    runs_token = os.environ.get("RUNS_GH_TOKEN") or ""
+    say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
+    with github_output.only_outputs():
+        try:
+            result = name_breakers(
+                repo=args.repo, workflow_id=args.workflow_id,
+                default_branch=args.default_branch, head_sha=args.head_sha,
+                run_created_at=args.run_created_at,
+                reader=lambda path: gh_api(path),
+                runs_reader=lambda path: gh_api(path, token=runs_token),
+                sleep=time.sleep, now=time.time, say=say)
+        except Exception as exc:  # noqa: BLE001 — naming never fails a repair
+            result = {"named": [], "unnamed": f"the naming failed "
+                      f"({type(exc).__name__}: {exc})"}
+        line = broke_main_line(result)
+    _write(args.line_out, line + "\n")
+    _write(args.out, json.dumps(result) + "\n")
+    sys.stdout.write(github_output.render([("line", line)]))
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -1315,7 +1679,36 @@ def main(argv: list[str]) -> int:
     # green run's id and exits 0, or exits 1.
     s = sub.add_parser("superseded")
     s.add_argument("--history-file", required=True)
+    # DRE-10718: the merges that broke main, before the card is filed, and
+    # the comment on each of them once it is.
+    b = sub.add_parser("breakers")
+    b.add_argument("--repo", required=True)
+    b.add_argument("--workflow-id", required=True)
+    b.add_argument("--default-branch", required=True)
+    b.add_argument("--head-sha", required=True)
+    b.add_argument("--run-created-at", default="")
+    b.add_argument("--line-out", required=True)
+    b.add_argument("--out", required=True)
+    t = sub.add_parser("tell-breakers")
+    t.add_argument("--repo", required=True)
+    t.add_argument("--breakers-file", required=True)
+    t.add_argument("--head-sha", required=True)
+    t.add_argument("--workflow-name", default="")
+    t.add_argument("--run-url", required=True)
+    t.add_argument("--card", default="")
+    t.add_argument("--card-url", default="")
+    t.add_argument("--author", required=True)
     args = parser.parse_args(argv)
+
+    if args.cmd == "tell-breakers":
+        return tell_breakers(
+            load_breakers(args.breakers_file), repo=args.repo,
+            head_sha=args.head_sha, workflow_name=args.workflow_name,
+            run_url=args.run_url, card=args.card, card_url=args.card_url,
+            author=args.author)
+
+    if args.cmd == "breakers":
+        return _breakers_cli(args)
 
     if args.cmd == "superseded":
         code, green = superseded(args.history_file)

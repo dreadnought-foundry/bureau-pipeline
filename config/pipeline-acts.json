@@ -1877,6 +1877,24 @@
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
       }
+    },
+    {
+      "name": "red-main-breaker",
+      "tag": "broke-main",
+      "adopted": true,
+      "kind": "progress",
+      "means": "Red-main repair named this pull request as a merge that broke `main`: it merged after the newest earlier green run of the failed workflow on the default branch, and the failed run is at or after it. One comment on the pull request, opening with `<tag> @<failed head, 12 characters> — ` and saying `main` went red after it merged, which run, and which repair card is fixing it; two or more pull requests named together are each told, and each comment names the others. Posted once per pull request per failed head.",
+      "state": "unchanged",
+      "next_actor": "red-main-repair.yml",
+      "discharges": null,
+      "subscriber": "red-main-repair.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the repair card, not this comment, carries the work — scripts/repair_card.py files it before the repair agent starts and the repair pull request's merge closes it — so nothing is expected to follow this comment on the pull request it names; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10718, epic DRE-10701. On 2026-12-14 DeltaSolv's `main` went red twice in two days on pairs of merges (#224 with #226, then #245 with #246), and every open pull request stalled while people worked out which merge did it. `red_main_repair.py breakers` names the merges, the repair card's body and the repair agent's prompt carry the `Broke main:` line, and `tell-breakers` tells each named pull request. PROGRESS: it holds nothing and repairs nothing — it changes nothing about whether, when or how often a repair is dispatched, and holding other work back while `main` is red is the gate's (DRE-10733). ADOPTED: the tag IS a live key — `<tag> @<failed head>` is the marker `gate_note.post_once` counts before it posts, so a re-run of the workflow tells nobody twice — and the card's `--broke-main-file` flag spells it in scripts/repair_card.py and the workflow, so it could not honestly be declared as emitted nowhere. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/red_main_repair.py",
+        "anchor": "went red after this pull request merged."
+      }
     }
   ],
   "console": {
