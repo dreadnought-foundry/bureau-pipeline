@@ -216,7 +216,7 @@ MAJOR = {"sha": HEAD, "commit": {"message": (
 
 OTHERS = {
     "red check": dict(checks=[check("unit", conclusion="failure")]),
-    "queued CI run": dict(unfinished_runs=None),
+    "queued CI run": dict(unfinished_runs=[{"id": 11, "name": "CI", "status": "queued"}]),
     "conflict": dict(merge_state="DIRTY"),
     "non-default base": dict(base_ref="agent/DRE-1-parent", default_branch="main"),
     "fix run in flight": dict(fix_lane=fix_lane_busy()),
@@ -225,7 +225,8 @@ OTHERS = {
     "draft": dict(is_draft=True),
 }
 EXPECTED = {
-    "red check": "hold", "queued CI run": "wait", "conflict": "conflict",
+    # A red check is condition 1's `wait` today: it never merges.
+    "red check": "wait", "queued CI run": "wait", "conflict": "conflict",
     "non-default base": "hold", "fix run in flight": "wait",
     "dependabot major": "human", "draft": "human",
 }

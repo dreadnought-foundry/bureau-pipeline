@@ -1841,6 +1841,42 @@
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
       }
+    },
+    {
+      "name": "prelaunch-merge",
+      "tag": "merged-before-review",
+      "adopted": false,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
+      "state": "unchanged",
+      "next_actor": "qa-review.yml",
+      "discharges": null,
+      "subscriber": "qa-review.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is owed on the pull request after the note — it has merged, the critic's review of it runs on its own events as before, and a REQUEST_CHANGES it posts is filed as a card by review-follow-up rather than answered here; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. The CEO decided on 2026-12-14 that a product with no customers runs hot and fast: in a `prelaunch` repo the gate merges on the required build and the critic reviews after (standards/release-stage.md). A merge that did not wait for review has to say so on the pull request, or the thread reads as an approved merge with no approval on it. PROGRESS: it holds nothing and repairs nothing. Posted through scripts/gate_note.py, once per merged head. `adopted: false`: the tag is not a suppression key — the note's marker is the gate_note.py marker — and scripts/evaluate_and_merge.sh reads the tag off this row by the act's name, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/evaluate_and_merge.sh",
+        "anchor": "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing."
+      }
+    },
+    {
+      "name": "stage-change",
+      "tag": "stage-changed",
+      "adopted": false,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request that changes `stage` or `stage_decisions` in the repo's `.github/bureau/release.json` — one the decision check read as the CEO's `verified` decision — and announced it, opening with `<tag> @<merged head> — ` and then `release_stage.announcement`'s paragraph: the stage it now reads, the one it read before, the decision's time, words and source card, and why it reads as it does. Posted once on the pull request and once on its card.",
+      "state": "unchanged",
+      "next_actor": "merge-gate.yml",
+      "discharges": null,
+      "subscriber": "merge-gate.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: the announcement is the whole act — the merged pull request has nothing left to do, and the gate reads the new stage off the default branch on its next evaluation of any pull request, which nothing about this act bounds; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. Only the CEO changes a repo's stage, by a recorded decision (standards/release-stage.md), and every change is announced by the gate when it merges, so a repo going `prelaunch` — the gate no longer waiting for review — is never a silent edit to one JSON file. PROGRESS: it holds nothing and repairs nothing. The pull request's note goes through scripts/gate_note.py, once per merged head; the card's through `linear_ops.py comment --act=`. `adopted: false`: the tag is not a suppression key, and scripts/evaluate_and_merge.sh reads it off this row by the act's name, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/evaluate_and_merge.sh",
+        "anchor": "release_stage.announcement("
+      }
     }
   ],
   "console": {

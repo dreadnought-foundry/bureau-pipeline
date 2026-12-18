@@ -619,8 +619,63 @@ python3 .bureau-pipeline/scripts/proof_record.py gather \
   --repo "$REPO_FULL" --pr-view-file /tmp/pr-view.json \
   --head-sha "$SHA" --out /tmp/proof-record.json
 
+# The stage mark (DRE-10719): does this pull request change `stage` or
+# `stage_decisions` in its own release.json? Read at its merge base and its
+# head, only where its files may include the file: the one read's list names
+# it, or is not a list, or holds 100 entries and may be cut short.
+RELEASE_PATH=.github/bureau/release.json
+STAGE_CHANGE=no
+STAGE_CHANGE_ARGS=()
+# One side of the pull request's release.json, decoded into $2: prints
+# present, absent (GitHub's 404) or unreadable.
+release_at() {
+  rm -f "$2"
+  if gh api "repos/$REPO_FULL/contents/$RELEASE_PATH?ref=$1" > "$2.raw" 2>"$2.err"; then
+    python3 -c 'import base64, json, sys; open(sys.argv[2], "wb").write(base64.b64decode(json.load(open(sys.argv[1]))["content"]))' "$2.raw" "$2" 2>/dev/null \
+      && echo present || echo unreadable
+  elif grep -q 'HTTP 404' "$2.err"; then
+    echo absent
+  else
+    cat "$2.err" >&2
+    echo unreadable
+  fi
+}
+TOUCHES_RELEASE=$(python3 -c 'import json, sys; f = json.load(open(sys.argv[1])).get("files"); print("yes" if not isinstance(f, list) or len(f) >= 100 or any(isinstance(x, dict) and x.get("path") == sys.argv[2] for x in f) else "no")' /tmp/pr-view.json "$RELEASE_PATH" 2>/dev/null || echo yes)
+if [ "$TOUCHES_RELEASE" = yes ]; then
+  BEFORE_REF=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
+  [ -n "$BEFORE_REF" ] || BEFORE_REF=$BASE
+  RELEASE_BEFORE=$(release_at "$BEFORE_REF" /tmp/release-before.json)
+  RELEASE_AFTER=$(release_at "$SHA" /tmp/release-after.json)
+  STAGE_CHANGE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import release_stage
+sides = []
+for state, path in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    if state not in ("present", "absent"):
+        print("unknown")
+        sys.exit(0)
+    sides.append(open(path, encoding="utf-8").read() if state == "present" else None)
+print("yes" if release_stage.changes_stage(*sides) else "no")' \
+    "$RELEASE_BEFORE" /tmp/release-before.json "$RELEASE_AFTER" /tmp/release-after.json 2>/dev/null || echo unknown)
+  echo "release.json at $BEFORE_REF: $RELEASE_BEFORE; at $SHA: $RELEASE_AFTER — changes the stage: $STAGE_CHANGE"
+  if [ "$STAGE_CHANGE" = yes ]; then
+    # The decision the pull request proposes, checked against Linear with the
+    # gate's own key — nothing the pull request controls answers it.
+    python3 .bureau-pipeline/scripts/release_stage.py verify-decision \
+      --file /tmp/release-after.json --repo "$REPO_FULL" > /tmp/stage-decision.txt 2>/dev/null || true
+    CHECKED=$(grep -m1 '^decision=' /tmp/stage-decision.txt | cut -d= -f2- || true)
+    CHECKED_WHY=$(grep -m1 '^reason=' /tmp/stage-decision.txt | cut -d= -f2- || true)
+    echo "stage decision: ${CHECKED:-unknown} — ${CHECKED_WHY:-the decision check printed no answer}"
+    STAGE_CHANGE_ARGS=(--stage-change --stage-decision "${CHECKED:-unknown}"
+                       --stage-decision-reason "${CHECKED_WHY:-the decision check printed no answer}")
+  elif [ "$STAGE_CHANGE" != no ]; then
+    STAGE_CHANGE_ARGS=(--stage-change --stage-decision unknown
+                       --stage-decision-reason "$RELEASE_PATH could not be read on both sides of this pull request, so whether it changes the stage is unknown")
+  fi
+fi
+
 # Empty until the scope second look below fills it (DRE-7165).
 SCOPE_ARGS=()
+# Empty until the stage look below reads the stage (DRE-10719).
+STAGE_ARGS=()
 gate_decision() {
   python3 .bureau-pipeline/scripts/merge_gate.py \
     --head-sha "$SHA" \
@@ -645,9 +700,27 @@ gate_decision() {
     --base-ref "$BASE" \
     --default-branch "$DEFAULT_BRANCH" \
     ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
-    ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"}
+    ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} \
+    ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \
+    ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 }
 gate_decision | tee /tmp/gate-decision
+
+# The stage look (DRE-10719): only on a stop at the critic or the verifier
+# (`stage=ask`), the one place a prelaunch stage changes the answer, the
+# repo's stage is read ONCE, from its default branch, and the decision runs
+# again with it. A read that fails, or prints anything but prelaunch, is live.
+if grep -qx 'stage=ask' /tmp/gate-decision; then
+  python3 .bureau-pipeline/scripts/release_stage.py read --repo "$REPO_FULL" \
+    > /tmp/release-stage.txt 2>/dev/null || true
+  STAGE=$(grep -m1 '^stage=' /tmp/release-stage.txt | cut -d= -f2- || true)
+  STAGE_WHY=$(grep -m1 '^reason=' /tmp/release-stage.txt | cut -d= -f2- || true)
+  [ "$STAGE" = prelaunch ] || STAGE=live
+  echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
+  STAGE_ARGS=(--stage "$STAGE")
+  gate_decision > /tmp/gate-decision
+  cat /tmp/gate-decision
+fi
 
 # The Verifier scope second look (DRE-7165): only after the stale-verifier
 # hold (`verifier_scope=ask`), the card is read ONCE, the read the Verifier
@@ -707,6 +780,10 @@ if fix_lane_wait; then
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+
+# A prelaunch merge that did not wait for the critic (DRE-10719).
+SKIPPED_REVIEW=no
+grep -qx 'skipped_review=true' /tmp/gate-decision && SKIPPED_REVIEW=yes
 
 # Optional fields: `|| true`, or an absent line kills the step (DRE-2340).
 CARRIED=$(grep -m1 '^carried=' /tmp/gate-decision | cut -d= -f2- || true)
@@ -797,12 +874,77 @@ if [ "$DECISION" = "hold" ] && [ -z "$STACKED" ] && [ -z "$OWNER_HOLD" ]; then
     --body-file /tmp/hold-note.md \
     || echo "the hold note did not post — the hold stands; the next evaluation tries again"
 fi
+# An act's tag, read off the registry, never spelled here (DRE-10719).
+act_tag() {
+  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import pipeline_act; print(pipeline_act.tag(sys.argv[1]))' "$1"
+}
+# The note a merge that skipped the review leaves, once per head (DRE-10719).
+prelaunch_note() {
+  local tag
+  tag=$(act_tag prelaunch-merge) || return 1
+  printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
+    "$tag" "$SHA" "$REPO_FULL" \
+    "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
+    > /tmp/prelaunch-body.md
+  python3 .bureau-pipeline/scripts/pipeline_act.py receipt prelaunch-merge \
+    --body-file /tmp/prelaunch-body.md --out /tmp/prelaunch-note.md || return 1
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$tag @$SHA" \
+    --body-file /tmp/prelaunch-note.md
+}
+# A merged change to the stage mark, announced on the pull request and on its
+# card (DRE-10719). The two sides are the ones read before the decision.
+announce_stage_change() {
+  local tag
+  tag=$(act_tag stage-change) || return 1
+  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
+def text(path):
+    try:
+        return open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+said = release_stage.announcement(sys.argv[2], release_stage.read(text(sys.argv[3])), release_stage.read(text(sys.argv[4])))
+print(sys.argv[1] + " @" + sys.argv[5] + " — " + " ".join(merge_gate.without_verdict_markers(said).split()))' \
+    "$tag" "$REPO_FULL" /tmp/release-before.json /tmp/release-after.json "$SHA" > /tmp/stage-body.md || return 1
+  python3 .bureau-pipeline/scripts/pipeline_act.py receipt stage-change \
+    --body-file /tmp/stage-body.md --out /tmp/stage-note.md || return 1
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$tag @$SHA" \
+    --body-file /tmp/stage-note.md \
+    || echo "the stage announcement did not post on the pull request — the merge stands"
+  if [ -n "$CARD" ]; then
+    python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file=/tmp/stage-body.md --act=stage-change \
+      || echo "the stage announcement did not post on $CARD — the merge stands"
+  fi
+}
 # The merged path, from the merge or from its one second try (DRE-6242).
+# Nothing after the merge can fail the step: it has merged.
 merged() {
   cat /tmp/merge-error.txt >&2
   echo "merged PR #$PR"
+  MERGED_HOW="CI green + critic APPROVE"
+  [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
   [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🔀 Auto-merged by qa-bot: CI green + critic APPROVE. PR: $PR_URL" || true
+    "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" || true
+  if [ "$SKIPPED_REVIEW" = yes ]; then
+    prelaunch_note || echo "the prelaunch merge note did not post — the merge stands"
+    # Every merge that skipped the review, whatever this run's own read of
+    # the comments showed: the filer reads the record and the thread itself,
+    # now that the merge has landed, so a verdict posted between that read
+    # and the merge is filed here (DRE-10717, DRE-10732 is the backstop).
+    python3 .bureau-pipeline/scripts/review_follow_up.py file \
+      --repo "$REPO_FULL" --pr "$PR" --qa-login "$QA_LOGIN" \
+      || echo "the review follow-up failed (exit $?) — the merge stands; the review's own step and the merged-review backstop read this pull request again"
+  fi
+  if [ "$STAGE_CHANGE" = yes ]; then
+    announce_stage_change || echo "the stage announcement could not be composed — the merge stands"
+  fi
   exit 0
 }
 [ "$DECISION" = "merge" ] || exit 0
