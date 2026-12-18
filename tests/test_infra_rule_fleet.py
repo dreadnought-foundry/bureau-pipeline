@@ -620,20 +620,30 @@ def _prune(tmp_path, repo_map: dict, data_text: str, capsys) -> tuple:
     return code, data_file.read_text(encoding="utf-8"), capsys.readouterr().out
 
 
+# The fixtures below are built here, never read off the real files' throwaway
+# entries: a test that needed `pause-sandbox` in the real file would go red the
+# day it is retired, which is the failure `prune` exists to end.
+FIXTURE_MAP = {"atlas": "EveryBite/atlas", "portico": "acme/portico",
+               "foundry": "acme/foundry"}
+FIXTURE = {"_readme": "Only the deliberate exceptions — each slug mapped.",
+           "not_yet": {"atlas": "reason one", "pause-sandbox": "reason two",
+                       "portico": "reason — three", "deploy-trial": "four",
+                       "foundry": "reason five"}}
+
+
 def test_prune_drops_an_entry_whose_slug_the_map_no_longer_holds():
-    doc = json.loads(DATA.read_text())
-    assert "pause-sandbox" in doc["not_yet"]
+    doc = {"_readme": FIXTURE["_readme"],
+           "not_yet": {k: v for k, v in FIXTURE["not_yet"].items()
+                       if k != "deploy-trial"}}
     before = json.dumps(doc)
-    repo_map = json.loads(REPO_MAP.read_text())
-    del repo_map["pause-sandbox"]
-    pruned = fleet.prune(doc, repo_map)
+    pruned = fleet.prune(doc, FIXTURE_MAP)
     assert "pause-sandbox" not in pruned["not_yet"]
+    assert list(pruned) == ["_readme", "not_yet"]
     assert pruned["_readme"] == doc["_readme"]
-    assert set(pruned) == set(doc)
     # Every other entry kept, in order, reason byte for byte.
     assert list(pruned["not_yet"].items()) == [
-        (slug, reason) for slug, reason in doc["not_yet"].items()
-        if slug != "pause-sandbox"]
+        ("atlas", "reason one"), ("portico", "reason — three"),
+        ("foundry", "reason five")]
     # The data handed in is not changed under the caller.
     assert json.dumps(doc) == before
 
@@ -655,31 +665,34 @@ def test_prune_on_a_fully_mapped_file_changes_nothing_and_says_so(
 
 def test_prune_rewrites_the_file_and_prints_each_slug_it_removed(
         tmp_path, capsys):
-    repo_map = json.loads(REPO_MAP.read_text())
-    for slug in ("pause-sandbox", "deploy-trial"):
-        del repo_map[slug]
-    code, after, out = _prune(tmp_path, repo_map,
-                              DATA.read_text(encoding="utf-8"), capsys)
+    text = json.dumps(FIXTURE, indent=2, ensure_ascii=False) + "\n"
+    code, after, out = _prune(tmp_path, FIXTURE_MAP, text, capsys)
     assert code == 0
     assert out.splitlines() == [fleet.pruned_line("pause-sandbox"),
                                 fleet.pruned_line("deploy-trial")]
-    doc = json.loads(after)
-    assert not {"pause-sandbox", "deploy-trial"} & set(doc["not_yet"])
     # Written in the file's own shape, so the diff is the removed lines only.
-    kept = json.loads(DATA.read_text())
-    for slug in ("pause-sandbox", "deploy-trial"):
-        del kept["not_yet"][slug]
-    assert after == json.dumps(kept, indent=2, ensure_ascii=False) + "\n"
+    gone = ('    "pause-sandbox": "reason two",\n',
+            '    "deploy-trial": "four",\n')
+    assert all(line in text for line in gone)
+    assert after == text.replace(gone[0], "").replace(gone[1], "")
 
 
 def test_a_retirement_replayed_on_the_real_files_leaves_no_problem(
         tmp_path, capsys):
     repo_map = json.loads(REPO_MAP.read_text())
+    doc = json.loads(DATA.read_text())
+    # Once handover-sandbox is really retired, its entry is gone from both
+    # files; the replay puts it back in the copy, so it still has one to prune.
+    repo_map.setdefault("handover-sandbox",
+                        "dreadnought-foundry/handover-sandbox")
+    doc["not_yet"].setdefault("handover-sandbox", NINE)
+    assert fleet.data_problems(doc, repo_map) == []
     del repo_map["handover-sandbox"]  # what 50_retire_route does to the map
     # Without the prune, the retirement's own pull request goes red.
-    assert fleet.data_problems(json.loads(DATA.read_text()), repo_map)
-    code, after, out = _prune(tmp_path, repo_map,
-                              DATA.read_text(encoding="utf-8"), capsys)
+    assert fleet.data_problems(doc, repo_map)
+    code, after, out = _prune(
+        tmp_path, repo_map,
+        json.dumps(doc, indent=2, ensure_ascii=False) + "\n", capsys)
     assert code == 0
     assert out.splitlines() == [fleet.pruned_line("handover-sandbox")]
     assert fleet.data_problems(json.loads(after), repo_map) == []
