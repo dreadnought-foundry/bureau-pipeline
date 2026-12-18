@@ -43,13 +43,17 @@ with the release date-time under the version number, seen only on hover.
   names no home for it. Until an app takes the part, it keeps what its side
   menu shows today.
 - **Its six pieces, by these names:**
-  1. **avatar** — the person's initials (`AM` for a person named `Alex`); a
-     person glyph when the app knows no name;
+  1. **avatar** — the person's initials: the first letter of the first word
+     and the first letter of the last word of the person's full name,
+     uppercased (`AM` for `Alex Morgan`); the first letter alone when the name
+     is one word (`A` when only `Alex` is known); a person glyph when the app
+     knows no name;
   2. **name** — the first name: the preferred name the person set, else the
      first word of their full name; never an id;
   3. **version line** — small and gray, exactly `v{version} (build {build})`,
-     for example `v83 (build 6ba22d6b)`; `{build}` is the short commit the
-     app already shows; with no build known it reads `v{version}` alone;
+     for example `v83 (build 6ba22d6b)`; `{version}` is the release and
+     `{build}` the short commit the app already serves on `GET /health`
+     beside `built_at`; with no build known it reads `v{version}` alone;
   4. **release time** —
      `Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`, for example
      `Released Dec 16, 2026, 11:35 AM PT`, in the viewer's own time zone, the
@@ -62,36 +66,16 @@ with the release date-time under the version number, seen only on hover.
      while something is unread;
   6. **Settings button** — opens the app's settings.
 - **The word is "Released" in every app.**
-- **The field.** `built_at` on the app's unauthenticated `GET /health` JSON,
-  an ISO 8601 time with its offset, for example
-  `"built_at": "2026-12-16T19:35:12Z"`, beside whatever release and commit
-  fields the app already serves. It is stamped once, by the step that cuts the
-  release, never at request time.
+- **The field.** The release time is read from `built_at` on the app's
+  `GET /health`, the moment the release now running was cut; its contract is
+  the architecture standard's (`standards/architecture.md`, "The release time
+  on `/health`"): who stamps it, when, and what a rollback does to it. It is
+  held there, once, because the agents that serve the field and the critic
+  that judges it carry that standard and not this one.
 - **Missing means no time.** With `built_at` absent, empty, or not an ISO 8601
   time with an offset, the version line still shows and no release time shows
   anywhere — never a made-up or local-clock time. Each app holds this with a
   test.
-- **What "Released" means when the build and the release are apart.**
-  `built_at` is the moment the release now running was cut. Where an app
-  builds a fresh image inside every release and never reuses one, the build
-  and the release are minutes apart and the two words agree. Where a release
-  can reuse an image built earlier, the build time could mislead by hours or
-  days, so that app stamps `built_at` when the release is cut, as a setting on
-  the running service, not when the image was built. Two cases are named, and
-  there is no exception to the rule:
-  - **the agent-bureau console** — its release reuses the image CI already
-    built when the console's source did not change (DRE-2969 found one built
-    eight hours earlier);
-  - **the web-service release lane every new app gets** (agent-bureau's
-    `scaffold/lanes/web-service.sh`) — it builds one image per commit and
-    reuses it when the same commit is released again, as on a rerun after a
-    failed release, which can come a day later. So the lane writes `BUILT_AT`
-    onto the running service when it cuts the release, never into the image.
-- **A rollback that cuts no release clears the time.** When a rollback puts an
-  earlier release back without cutting a new one, the version line names the
-  earlier release and the time is cleared, never left at the newer release's
-  time. The version shows with no time until the next release stamps a fresh
-  one.
 - **Never a dead control.** An app that has no What's new panel or no settings
   page yet shows no button for it until it does, and is named in the list
   below — never a button that does nothing.
