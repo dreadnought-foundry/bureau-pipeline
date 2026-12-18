@@ -160,6 +160,18 @@ def _no_archived_claims(monkeypatch) -> None:
                             lambda claims: (set(), None))
 
 
+def _no_open_pr_read(monkeypatch) -> None:
+    """The fast path out of Intake asks GitHub whether an open pull request
+    anywhere in `config/repo-map.json` already names an eligible card
+    (DRE-11319), on one read-only token per owner. For the suites that are not
+    about it, every owner was read and none was found, at no request.
+    `tests/test_intake_fast_path_left_for_person.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "urgent_open_prs", None) is not None:
+        monkeypatch.setattr(reconcile, "urgent_open_prs",
+                            lambda identifiers: ({}, {}))
+
+
 def _no_ambient_event(monkeypatch) -> None:
     """The read door's client refuses to ask from a `pull_request` run (the
     door refuses those tokens by design, S7) except for the three reads of the
@@ -362,6 +374,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)
     _no_archived_claims(monkeypatch)
+    _no_open_pr_read(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _reset_sweep_board()
     _reset_linear_budget()
