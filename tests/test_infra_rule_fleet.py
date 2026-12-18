@@ -585,7 +585,8 @@ def test_the_data_file_carries_the_planned_reasons():
     assert not_yet["deltasolv"] == PART_TWO
     assert not_yet["agent-bureau"] == PART_TWO
     assert not_yet["portico"] == PORTICO
-    for slug in ("atlas", "agent-bureau-demo", "foundry"):
+    # Derived from PLANNED, so the throwaway guard below watches it too.
+    for slug in sorted(PLANNED - {"deltasolv", "agent-bureau", "portico"}):
         assert not_yet[slug] == NINE, slug
 
 
@@ -663,6 +664,24 @@ def test_prune_on_a_fully_mapped_file_changes_nothing_and_says_so(
     assert out.strip() == fleet.PRUNED_NONE
 
 
+def test_prune_leaves_a_hand_formatted_file_alone_when_nothing_went(
+        tmp_path, capsys):
+    # A shape json.dumps(indent=2) would not write: four-space indent and no
+    # trailing newline. Removing nothing must not reformat it.
+    text = json.dumps(FIXTURE, indent=4, ensure_ascii=False)
+    code, after, out = _prune(tmp_path, dict(FIXTURE_MAP, **{
+        "pause-sandbox": "x/p", "deploy-trial": "x/d"}), text, capsys)
+    assert code == 0
+    assert after == text
+    assert out.strip() == fleet.PRUNED_NONE
+
+
+def test_prune_refuses_data_without_a_not_yet_object():
+    for doc in ({"_readme": "x"}, {"not_yet": []}):
+        with pytest.raises(ValueError, match="not_yet"):
+            fleet.prune(doc, FIXTURE_MAP)
+
+
 def test_prune_rewrites_the_file_and_prints_each_slug_it_removed(
         tmp_path, capsys):
     text = json.dumps(FIXTURE, indent=2, ensure_ascii=False) + "\n"
@@ -725,12 +744,20 @@ def test_the_readme_says_an_entry_leaves_with_its_route_by_prune():
     assert "infra_rule_fleet.py prune" in readme
     assert "50_retire_route" in readme
     assert "same pull request" in readme
+    # The call lives in agent-bureau and is not there yet: name the card that
+    # adds it, and say who runs prune until it lands.
+    for text in (readme, " ".join(fleet.__doc__.split())):
+        assert "DRE-11362" in text
+        assert "until then" in text.lower()
 
 
 def test_no_test_pins_a_throwaway_as_an_entry_the_file_must_hold():
     throwaways = {"handover-sandbox", "pause-sandbox", "onboard-sandbox-6",
                   "onboard-sandbox-7", "deploy-trial", "deploy-trial-sandbox"}
     assert not PLANNED & throwaways
+    # No hardcoded slug list may stand beside PLANNED in the reasons test.
+    source = inspect.getsource(test_the_data_file_carries_the_planned_reasons)
+    assert not any(f'"{slug}"' in source for slug in throwaways)
 
 
 # ── Nightly Watch ───────────────────────────────────────────────────────── #
