@@ -193,6 +193,11 @@ import groom_lookups  # noqa: E402 — DRE-9214: the one reader of `gh api -i`'s
 # `standing_decisions`) — a second reading of his markers would be a second
 # answer to "did he exclude this card", waiting to disagree with the first.
 import groom_schedule_gate  # noqa: E402 — the standing card's variable name
+# DRE-11319: the fast path's open-pull-request read uses the groomer's own
+# per-owner token names and reach check (`groom_context.owner_tokens`) and its
+# own rule for "this pull request is FOR the card" (`groom_verify._pr_is_for`).
+import groom_context  # noqa: E402
+import groom_verify  # noqa: E402
 import groomer  # noqa: E402
 import head_desync  # noqa: E402 — DRE-6217: a pull request GitHub left behind its branch
 import hold  # noqa: E402 — DRE-6173: ONE writer of the hold's label and its stamp; DRE-6182: its one reader
@@ -5158,6 +5163,269 @@ def _recent_urgent_moves(now: datetime) -> set[str]:
     }
 
 
+# --- a card a person is already building is left in Intake (DRE-11319) ------
+#
+# On 2026-12-17 the fast path moved DRE-11311 out of Intake ten minutes after
+# its level was confirmed, while a session was building it by hand as DeltaSolv
+# pull request #542, and the fleet opened DeltaSolv #544 for the same card.
+# Intake is where people keep a card they are building, and the fast path is
+# the one thing that takes a card out of it on its own. So for a confirmed bug
+# and an Urgent card alike, it leaves a card in Intake when either holds:
+#
+#   * it carries HAND_BUILT_LABEL — read off the board snapshot the pass
+#     already holds, beside the epic and sent-back checks, for no request;
+#   * an open pull request in ANY repository of config/repo-map.json names
+#     it: its head branch is `agent/DRE-<n>-…`, or its description closes the
+#     card (`groom_verify._pr_is_for`, the groomer's own rule).
+#
+# WHY EVERY OWNER. An Intake card carries no `repo:` label and every repo's
+# sweep reads the same Intake (`report_intake_depth`), so a sweep that searched
+# only its own REPO would miss a pull request in another owner and move the
+# card — the incident itself. Each owner is searched on its OWN read-only
+# token, which the Sweep step holds under `groom_context.token_env(owner,
+# base=OPEN_PR_TOKEN_BASE)`, never on GH_TOKEN (the sweep's write token),
+# GH_READ_TOKEN (this repository alone) or GH_SIBLING_READ_TOKEN (this
+# organization alone). Each token's installation is asked what it can see first
+# (`groom_context.owner_tokens`), because a search of an owner the token cannot
+# see answers from public repositories: an empty "nothing found".
+#
+# A READ IT COULD NOT MAKE LEAVES THE CARD, AND THE RUN STAYS GREEN. An owner
+# with no token, a token that cannot reach it, or a search that fails moves no
+# card this pass: the cards the pass would have moved stay in Intake, on the
+# DEGRADED ledger and never on `_read_failures`: every repo's sweep runs every
+# fifteen minutes, and one owner's failed mint must not turn them all red over
+# a card that is already safe where it is. Such a card takes the groomer's
+# route meanwhile, and the fast path moves it on the first pass that reads
+# every owner. Its note says the sweep could not check, under UNREAD_NOTE —
+# never that a person is building it, and never under LEFT_FOR_PERSON_NOTE,
+# so the note naming the pull request that really holds it can still land.
+#
+# COST. GitHub allows 30 searches a minute on a token, and URGENT_SWEEP_CAP
+# bounds the moves, not the eligible list, so the read goes only as far down
+# the ordered list as the pass could move: a card is read when it would take
+# a slot, or is a P0/P1 that moves past the count. A card left for a person
+# takes no slot, so the next card is read in its place; a card never reached
+# is neither read nor noted. Once one owner is unread no card can move, so no
+# further search is made. The reach check is once per pass, on the first card
+# read; a pass that reads no card asks nothing. Two searches per card per
+# owner, so three cards read is six searches on each owner's token.
+
+#: The env-name base of the Sweep step's per-owner read-only tokens —
+#: `GH_OPEN_PR_TOKEN_DREADNOUGHT_FOUNDRY`, `GH_OPEN_PR_TOKEN_EVERYBITE`, … —
+#: through `groom_context.token_env`, the one place such a name is derived.
+#: tests/test_reconcile_open_pr_tokens.py holds reconcile.yml to it.
+OPEN_PR_TOKEN_BASE = "GH_OPEN_PR_TOKEN"
+
+#: The fixed phrase that keys the card's ONE note, for ever, across every
+#: repo's sweep — as `_HAND_BUILT_REVIEW_NOTE` keys its move. The note never
+#: carries `URGENT_FAST_PATH_OPENER`: that opener is the move receipt, which
+#: `_is_urgent_receipt` counts toward URGENT_MAX_ATTEMPTS and
+#: `_URGENT_RECEIPTS_QUERY` toward the fleet-wide URGENT_SWEEP_CAP, and this
+#: note is for a move that never happened.
+LEFT_FOR_PERSON_NOTE = "left in Intake for the person building it"
+
+#: The fixed phrase that keys the note a card gets when an owner could not be
+#: read — its own key, so a pass that could not look never takes the place of
+#: the note that names the pull request actually holding the card. Like that
+#: note, it never carries `URGENT_FAST_PATH_OPENER`.
+UNREAD_NOTE = "left in Intake because the sweep could not check every repository"
+
+#: The workflow step that hands the per-owner tokens, named in a blind
+#: owner's reason (`groom_context.owner_tokens`).
+OPEN_PR_TOKEN_STEP = "Sweep step"
+
+
+def _open_pr_name(item: dict) -> str:
+    """`owner/repo#number` for a search result."""
+    parts = groom_verify._PR_URL.match(item.get("html_url") or "")
+    if not parts:
+        return item.get("html_url") or "an open pull request"
+    owner, repo, number = parts.groups()
+    return f"{owner}/{repo}#{number}"
+
+
+def _open_pr_for(run, owner: str, identifier: str, token: str,
+                 heads: dict[str, str]) -> str | None:
+    """The first open pull request of `owner` that is FOR `identifier`, as
+    `owner/repo#number`, or None. Two searches, on `owner`'s own token: the
+    card's id in the text, and the `agent/<card>-` head branch. Each hit is
+    confirmed by `groom_verify._pr_is_for` — a closing line in its
+    description, or the card's own branch, read off the pull request when
+    the search result does not carry it. Raises whatever a read raises."""
+    for query in (f'"{identifier}" is:pr is:open user:{owner}',
+                  f"head:agent/{identifier}- is:pr is:open user:{owner}"):
+        for item in groom_verify._search(run, query, token):
+            if (item.get("state") or "open") != "open":
+                continue
+            if groom_verify._pr_is_for(identifier, item):
+                return _open_pr_name(item)
+            url = item.get("html_url") or ""
+            parts = groom_verify._PR_URL.match(url)
+            if not parts:
+                continue
+            if url not in heads:
+                pr_owner, repo, number = parts.groups()
+                doc = groom_context._api(
+                    run, [f"repos/{pr_owner}/{repo}/pulls/{number}"],
+                    "the pull request", token=token)
+                heads[url] = ((doc.get("head") or {}).get("ref")) or ""
+            if groom_verify._pr_is_for(identifier, item, branch=heads[url]):
+                return _open_pr_name(item)
+    return None
+
+
+class OpenPrReader:
+    """Whether an open pull request in any owner of config/repo-map.json is
+    FOR a card (DRE-11319), read one card at a time so the sweep reads only
+    the cards it could move.
+
+    Each owner is searched on its own token, `token_env(owner,
+    base=OPEN_PR_TOKEN_BASE)`, once `groom_context.owner_tokens` has shown
+    that token reaches it — one reach check per token, made on the first
+    card read, never at construction. `unread` maps each owner that could not
+    be read — no token, no reach, a failed search — to the reason; such an
+    owner is never searched on any other token. Once `unread` is non-empty no
+    card can move this pass, so `held` makes no further request."""
+
+    def __init__(self):
+        self.unread: dict[str, str] = {}
+        self._run = groom_context._gh_json
+        self._owners: list[str] | None = None
+        self._tokens: dict[str, str] = {}
+        self._heads: dict[str, str] = {}
+
+    def _reach(self) -> None:
+        if self._owners is not None:
+            return
+        self._owners = []
+        try:
+            owners = groom_context.fleet_owners()
+        except Exception as e:  # noqa: BLE001 — an unread roster leaves every card
+            self.unread["config/repo-map.json"] = (
+                f"the fleet's owners could not be read: {e}")
+            return
+        self._owners = list(owners)
+        self._tokens, blind = groom_context.owner_tokens(
+            self._run, self._owners, base=OPEN_PR_TOKEN_BASE,
+            step=OPEN_PR_TOKEN_STEP)
+        self.unread.update(blind)
+
+    def held(self, identifier: str) -> str | None:
+        """`owner/repo#number` of the first open pull request for
+        `identifier`, or None — None too when an owner is unread, which the
+        caller reads off `unread`."""
+        self._reach()
+        for owner in self._owners:
+            if self.unread:
+                return None
+            try:
+                hit = _open_pr_for(self._run, owner, identifier,
+                                   self._tokens[owner], self._heads)
+            except Exception as e:  # noqa: BLE001 — one owner is one named gap
+                self.unread[owner] = f"its search failed: {e}"
+                return None
+            if hit:
+                return hit
+        return None
+
+
+def urgent_open_pr_reader() -> OpenPrReader:
+    """A fresh `OpenPrReader` for one pass — the seam tests/conftest.py
+    replaces with one that reads every owner and finds nothing."""
+    return OpenPrReader()
+
+
+def left_for_person_note(identifier: str, reason: str) -> str:
+    """The card's one note — the first reason it was left, in plain words. It
+    opens with the card, never with `URGENT_FAST_PATH_OPENER`."""
+    return (
+        f"{identifier} is {LEFT_FOR_PERSON_NOTE}: {reason}. The sweep moves a "
+        "bug with a confirmed P0, P1 or P2, or a card raised to Urgent, from "
+        "Intake to Planning on its own, and it leaves a card alone while it "
+        f"carries the `{HAND_BUILT_LABEL}` label or an open pull request in "
+        "any of the fleet's repositories names it — and while any of those "
+        "repositories could not be read. Once neither holds and every one was "
+        "read, the next sweep treats the card as it treats any other "
+        "(DRE-11319)."
+    )
+
+
+def unread_note(identifier: str, owners: str) -> str:
+    """The note a card gets when the sweep could not check every owner. It
+    says what the sweep does not know — never that a person is building the
+    card — and opens with the card, never with `URGENT_FAST_PATH_OPENER`."""
+    return (
+        f"{identifier} is {UNREAD_NOTE}: the open pull requests of {owners} "
+        "could not be read, so whether one names this card is unknown, and the "
+        "sweep never moves a card on a read that did not look everywhere. The "
+        "sweep moves a bug with a confirmed P0, P1 or P2, or a card raised to "
+        "Urgent, from Intake to Planning on its own unless a person is already "
+        f"building it — it carries the `{HAND_BUILT_LABEL}` label, or an open "
+        "pull request names it. The next sweep that reads every repository "
+        "decides the card again (DRE-11319)."
+    )
+
+
+def _post_once(card: dict, phrase: str, note: str) -> None:
+    """Post `note` on `card` unless a comment carrying `phrase` is already
+    there — in the board's comment window or a fresh read of the card's
+    comments (`linear_ops.comment_bodies`, as `move_hand_built_to_review`
+    reads them). Nothing is posted when that read fails, because whether it
+    was already said is then unknown."""
+    ident = card["identifier"]
+    if any(phrase in body for body in card_comment_bodies(card)):
+        return
+    try:
+        said = linear_ops.comment_bodies(ident)
+    except linear_ops.LinearRateLimited:
+        raise  # the run's own exit code (DRE-2923)
+    except linear_ops.LinearError as e:
+        _degrade("urgent-fast-path", f"{ident}'s comments", e,
+                 then="no note posted; the card is still left in Intake")
+        return
+    if any(phrase in body for body in said):
+        return
+    try:
+        linear_ops.cmd_comment(ident, note)
+    except linear_ops.LinearRateLimited:
+        raise
+    except linear_ops.LinearError as e:
+        _write_failures.append(f"{ident} left in Intake: the note: {e}")
+        print(f"ERROR: {URGENT_FAST_PATH_OPENER}: {ident}'s note could not be "
+              f"posted: {e}", file=sys.stderr)
+
+
+def _leave_for_person(card: dict, reason: str) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake for the
+    person building it and why; and say it on the card ONCE, for ever.
+
+    The note is keyed on LEFT_FOR_PERSON_NOTE (`_post_once`)."""
+    ident = card["identifier"]
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {LEFT_FOR_PERSON_NOTE} — "
+          f"{reason}; not moved")
+    _post_once(card, LEFT_FOR_PERSON_NOTE, left_for_person_note(ident, reason))
+
+
+def _leave_unread(card: dict, unread: dict[str, str]) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake because
+    an owner could not be read; and say it on the card ONCE, keyed on
+    UNREAD_NOTE — never as a person building it."""
+    ident = card["identifier"]
+    owners = "; ".join(f"{owner} ({why})" for owner, why in sorted(unread.items()))
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {UNREAD_NOTE} — the open pull "
+          f"requests of {owners} could not be read, and a card is never moved "
+          "on a read that did not look everywhere; not moved")
+    _post_once(card, UNREAD_NOTE, unread_note(ident, ", ".join(sorted(unread))))
+
+
+def _hand_built_label(card: dict) -> bool:
+    """The card carries HAND_BUILT_LABEL itself — the CEO's mark, read off
+    the snapshot. Not `hand_built`, which reads every person mark."""
+    return HAND_BUILT_LABEL.lower() in {
+        (lbl.get("name") or "").lower()
+        for lbl in (card.get("labels") or {}).get("nodes", [])}
+
+
 def _card_number(identifier: str) -> int:
     tail = identifier.rsplit("-", 1)[-1]
     return int(tail) if tail.isdigit() else 0
@@ -5260,6 +5528,11 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident} was sent back from Green Light and parked "
                   "here — it waits for a person, never the fast path")
             continue
+        if _hand_built_label(card):
+            # A person is building it (DRE-11319): read off the snapshot, for
+            # no request, before the history read.
+            _leave_for_person(card, f"it carries the `{HAND_BUILT_LABEL}` label")
+            continue
         receipts = [
             _moment(node.get("createdAt"))
             for node in linear_ops.window_nodes(card.get("comments"))
@@ -5346,8 +5619,8 @@ def advance_urgent_intake() -> set[str]:
 
     recent = _recent_urgent_moves(datetime.now(UTC))
     eligible = [e for e in eligible if e[1] not in recent]
-    budget = max(0, URGENT_SWEEP_CAP - len(recent))
     by_ident = {card["identifier"]: card for card in candidates}
+    budget = max(0, URGENT_SWEEP_CAP - len(recent))
     # A confirmed P0 or P1 skips the per-sweep count (DRE-10069): it takes a
     # slot while one is left, as any card does, and is moved past the count
     # once none is. Every rule above has already decided it, and the live
@@ -5358,16 +5631,43 @@ def advance_urgent_intake() -> set[str]:
     taking: list[tuple[datetime, str]] = []
     waiting: list[tuple[datetime, str]] = []
     past: set[str] = set()  # of `taking` — moved past the count
+    # A card a person is already building is left where they put it
+    # (DRE-11319), read only for a card this pass would move — GitHub's
+    # search limit is per minute, and the cap bounds the moves, not this
+    # list. A card left for a person takes no slot, so the next is read in
+    # its place. Once an owner is unread nothing moves; a card that would
+    # have taken a slot is left and holds it, so the walk still ends.
+    reader: OpenPrReader | None = None
+    said_unread: set[str] = set()  # owners already on the DEGRADED ledger
+    held_slots = 0  # slots held by cards left on an unread owner
     for entry in eligible:
-        if len(taking) - len(past) < budget:
-            taking.append(entry)
-        elif entry[1] in skips:
-            taking.append(entry)
-            past.add(entry[1])
-        else:
+        ident = entry[1]
+        in_slot = len(taking) - len(past) + held_slots < budget
+        if not in_slot and ident not in skips:
             waiting.append(entry)
-            if entry[1] in kept:
-                print(bug_skip_kept_line(entry[1], *kept[entry[1]]))
+            if ident in kept:
+                print(bug_skip_kept_line(ident, *kept[ident]))
+            continue
+        if reader is None:
+            reader = urgent_open_pr_reader()
+        held = reader.held(ident)
+        for owner in sorted(set(reader.unread) - said_unread):
+            _degrade("urgent-fast-path", f"open pull requests of {owner}",
+                     reader.unread[owner],
+                     then="no card is moved this pass; read again next sweep")
+            said_unread.add(owner)
+        if held:
+            _leave_for_person(by_ident[ident],
+                              f"an open pull request already names it, {held}")
+            continue
+        if reader.unread:
+            _leave_unread(by_ident[ident], reader.unread)
+            if in_slot:
+                held_slots += 1
+            continue
+        taking.append(entry)
+        if not in_slot:
+            past.add(ident)
     posted = 0  # receipts this sweep posted, each one counted in the window
     for raised, ident in taking:
         # The receipt is a claim the cap counts, so a card the door's fleet
