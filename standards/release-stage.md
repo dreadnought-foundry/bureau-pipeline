@@ -47,6 +47,10 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
 
 - **The gate merges on a green required build.** It does not wait for the
   critic.
+- **A Verifier FAIL of the head still holds.** The gate never merges past a
+  Verifier verdict for the head it would merge that does not pass. A Verifier
+  verdict for an earlier head, or none, is not waited for: the Verifier checks
+  a head after the critic approves it.
 - **The critic still reviews every pull request**, after the merge. Its
   findings become one follow-up card that blocks nothing.
 - **CI runs only the suites a pull request's paths can reach**, keeping the

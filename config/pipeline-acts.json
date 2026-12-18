@@ -1807,6 +1807,42 @@
       }
     },
     {
+      "name": "prelaunch-merge",
+      "tag": "merged-before-review",
+      "adopted": true,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
+      "state": "unchanged",
+      "next_actor": "qa-review.yml",
+      "discharges": null,
+      "subscriber": "qa-review.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the merge is the end of the gate's journey for this pull request. What follows is the critic's review, which runs on its own events and is timed by its own act — `review-run`, bounded by .github/workflows/qa-review.yml's review job — and a REQUEST_CHANGES it posts is filed as a card by scripts/review_follow_up.py rather than answered here, so nothing is owed on THIS note and the console must read it as complete, never overdue; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. The CEO decided on 2026-12-14 that a product with no customers runs hot and fast: in a `prelaunch` repo the gate merges on the required build and the critic reviews after (standards/release-stage.md). A merge that did not wait for review has to say so on the pull request, or the thread reads as an approved merge with no approval on it. PROGRESS: it holds nothing and repairs nothing, and it is a terminal progress act — the last thing the gate says on a merged head. Posted through scripts/gate_note.py, once per merged head. ADOPTED, like `roll-up-activated`: the tag IS a live key — `<tag> @<merged head>` is gate_note.py's marker, counted before it posts, so a second wake on the same merged head posts nothing twice — and scripts/evaluate_and_merge.sh, the merge gate's step, spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": ".github/workflows/merge-gate.yml",
+        "anchor": "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing."
+      }
+    },
+    {
+      "name": "stage-change",
+      "tag": "stage-changed",
+      "adopted": true,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request that changes `stage` or `stage_decisions` in the repo's `.github/bureau/release.json` — one the decision check read as the CEO's `verified` decision — and announced it, opening with `<tag> @<merged head> — ` and then `release_stage.announcement`'s paragraph: the stage it now reads, the one it read before, the decision's time, words and source card, and why it reads as it does. Posted once on the pull request and once on its card.",
+      "state": "unchanged",
+      "next_actor": "merge-gate.yml",
+      "discharges": null,
+      "subscriber": "merge-gate.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the announcement is the whole act — the merged pull request has nothing left to do, and the gate reads the new stage off the default branch through scripts/release_stage.py on its next evaluation of any pull request, which nothing about this act bounds; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. Only the CEO changes a repo's stage, by a recorded decision (standards/release-stage.md), and every change is announced by the gate when it merges, so a repo going `prelaunch` — the gate no longer waiting for review — is never a silent edit to one JSON file. PROGRESS: it holds nothing and repairs nothing, and it is a terminal progress act — the last thing the gate says on a merged head. The pull request's note goes through scripts/gate_note.py, once per merged head; the card's through `linear_ops.py comment --act=`. ADOPTED: the tag IS a live key — `<tag> @<merged head>` is gate_note.py's marker, counted before it posts — and scripts/evaluate_and_merge.sh, the merge gate's step, spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": ".github/workflows/merge-gate.yml",
+        "anchor": "release_stage.announcement("
+      }
+    },
+    {
       "name": "hand-work-overdue",
       "tag": "hand-work-overdue",
       "adopted": true,
@@ -2442,7 +2478,16 @@
       "anchor": "cmd_comment(identifier, notice)",
       "kind": "not-an-act",
       "opener": "🧾 promotion-wait:",
-      "reasons": ["wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued", "observe-after", "observe-after-release", "waits-for-stable"],
+      "reasons": [
+        "wip-cap",
+        "held",
+        "epic-not-active",
+        "epic-gate",
+        "epic-cap-queued",
+        "observe-after",
+        "observe-after-release",
+        "waits-for-stable"
+      ],
       "means": "Why a Queued card whose blockers are all finished has not moved: the WIP budget is spent, a person put `needs-human` on it by hand, its epic is not active, the epic gate holds the epic, or the epic cap has queued the epic (DRE-8646) — or, for a card bound for Hand-work, its own `Observe after:` time has not come, or the release that line counts from has not happened on this repo (DRE-9882) — or its own `Waits for stable:` line names a merge bureau-pipeline's `stable` tag does not carry yet (DRE-10856). Said once per card per reason, its first line `🧾 promotion-wait: <reason> — <card id> <plain sentence>`.",
       "why": "A REPORT about a gate that was already holding the card, not something the pipeline did on its own. It moves no lane, adds or removes no label, dispatches nobody and creates no obligation. Each of the first five exits held the card before this comment existed and holds it the same way now; the sixth, `observe-after`, reports a wait the card declares on its own `Observe after:` line, which the first pass at or after that time ends, and the seventh, `observe-after-release`, reports the same line counting from a release that has not happened on this repo yet, which a build card of its epic merging here ends, and the eighth, `waits-for-stable`, reports a wait the card declares on its own `Waits for stable:` line, which `stable` carrying the named card's merge ends. The three questions a trailer answers all read 'not applicable'. It is posted through `_surface_once`, the seam declared just above, and this row names that same one site: the seam row says the site decides only whether to post, and this row declares the report that rides it, its opener and its eight reasons, which `scripts/promotion_wait.py` holds as `OPENER` and `REASONS`. The once-only key is the first line's own head, `🧾 promotion-wait: <reason> —`, read back off the card's thread, and no act's tag is inside it."
     },
