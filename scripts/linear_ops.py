@@ -184,6 +184,7 @@ from lane_contract import QUEUE_LANE, QUEUE_LANES  # noqa: E402 — the queue la
 import mid_epic  # noqa: E402 — ONE source for "a card has no children" (DRE-2739)
 import pipeline_act  # noqa: E402 — ONE writer for an act's receipt (DRE-2825)
 import plan_run  # noqa: E402 — ONE build dispatch, for a restart no lane move can fire (DRE-7109)
+import routing_verdict  # noqa: E402 — ONE spelling of the `hand-built` mark (DRE-6361)
 
 API = "https://api.linear.app/graphql"
 
@@ -4269,7 +4270,13 @@ DOCS_MERGE_CLOSE_NOTE = (
 
 #: A card carrying any of these is a person's step, whatever it merged.
 _PERSON_STEP_LABELS = frozenset(
-    ("agent:ops", "operator-step", _HOLD_LABEL, "hand-built", "break-glass")
+    (
+        "agent:ops",
+        "operator-step",
+        _HOLD_LABEL,
+        routing_verdict.HAND_BUILT_LABEL,
+        "break-glass",
+    )
 )
 #: `[OPERATOR]`, or the word OPERATOR (`OPERATOR:`, `OPERATOR MILESTONE …`).
 _OPERATOR_TITLE_RE = re.compile(r"^\s*(\[operator\]|operator\b)", re.IGNORECASE)
