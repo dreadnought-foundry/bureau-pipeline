@@ -23,7 +23,9 @@ WHAT THESE TESTS PIN.
     that joins the map with a train and no entry is `not adopted`, which is
     the check doing its job, so onboarding a repo never turns these tests red.
     No throwaway project is named as an entry it must hold (DRE-11360), so
-    retiring one never turns them red either.
+    retiring one never turns them red either — and the guard reads every
+    `tests/*.py` module, so no other test may ask the real map or data file
+    to hold one (DRE-10846).
   * `prune` (DRE-11360): an entry leaves with its route. Given the map, it
     drops every `not_yet` entry whose slug the map no longer holds, touches
     nothing else, and a retirement replayed on copies of the real files
@@ -41,6 +43,7 @@ Run: cd bureau-pipeline && python3 -m pytest tests/test_infra_rule_fleet.py -v
 """
 from __future__ import annotations
 
+import ast
 import base64
 import inspect
 import json
@@ -751,13 +754,90 @@ def test_the_readme_says_an_entry_leaves_with_its_route_by_prune():
         assert "until then" in text.lower()
 
 
+#: Projects that exist to be retired: no test may need one in a real file.
+THROWAWAYS = {"handover-sandbox", "pause-sandbox", "onboard-sandbox-6",
+              "onboard-sandbox-7", "deploy-trial", "deploy-trial-sandbox"}
+#: The real files whose entries leave when a throwaway retires.
+_LIVE_FILES = ("repo-map.json", "infra-rule-fleet.json")
+
+
+def throwaway_pins(path: Path) -> list[str]:
+    """Each place in one test module that asks a real file to hold a throwaway.
+
+    A test function reads a real file when its source names one of
+    `_LIVE_FILES`, or a module-level name bound to one (`REPO_MAP`, `DATA`).
+    Inside such a function, a throwaway literal is a pin when it is the left
+    side of an asserted `in`, or the key of a subscript read. A throwaway the
+    test supplies itself — a fixture, a regex probe, a `not in`, a key it
+    writes into a copy — is not a pin, and stays exact.
+    """
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    live_names = {
+        target.id for node in tree.body if isinstance(node, ast.Assign)
+        for target in node.targets if isinstance(target, ast.Name)
+        and any(f in ast.get_source_segment(source, node.value) or ""
+                for f in _LIVE_FILES)}
+
+    def reads_live(fn: ast.AST) -> bool:
+        text = ast.get_source_segment(source, fn) or ""
+        return any(f in text for f in _LIVE_FILES) or any(
+            isinstance(n, ast.Name) and n.id in live_names for n in ast.walk(fn))
+
+    def is_throwaway(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and node.value in THROWAWAYS
+
+    pins = []
+    for fn in ast.walk(tree):
+        if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
+                and reads_live(fn)):
+            continue
+        for node in ast.walk(fn):
+            pinned = None
+            if isinstance(node, ast.Assert):
+                pinned = next((c.left.value for c in ast.walk(node.test)
+                               if isinstance(c, ast.Compare)
+                               and isinstance(c.ops[0], ast.In)
+                               and is_throwaway(c.left)), None)
+            elif (isinstance(node, ast.Subscript)
+                  and isinstance(node.ctx, ast.Load) and is_throwaway(node.slice)):
+                pinned = node.slice.value
+            if pinned:
+                pins.append(f"{path.name}:{node.lineno} {fn.name} pins {pinned!r}")
+    return pins
+
+
 def test_no_test_pins_a_throwaway_as_an_entry_the_file_must_hold():
-    throwaways = {"handover-sandbox", "pause-sandbox", "onboard-sandbox-6",
-                  "onboard-sandbox-7", "deploy-trial", "deploy-trial-sandbox"}
-    assert not PLANNED & throwaways
+    assert not PLANNED & THROWAWAYS
     # No hardcoded slug list may stand beside PLANNED in the reasons test.
     source = inspect.getsource(test_the_data_file_carries_the_planned_reasons)
-    assert not any(f'"{slug}"' in source for slug in throwaways)
+    assert not any(f'"{slug}"' in source for slug in THROWAWAYS)
+    # Nor may any test module ask the real map or data file to hold one: it
+    # goes red the day that project retires and its route leaves (DRE-10846).
+    pins = [pin for path in sorted((ROOT / "tests").glob("*.py"))
+            for pin in throwaway_pins(path)]
+    assert pins == [], "\n".join(pins)
+
+
+def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
+    module = tmp_path / "test_probe.py"
+    module.write_text(
+        'MAP = ROOT / "config" / "repo-map.json"\n'
+        "def test_live():\n"
+        "    keys = json.loads(MAP.read_text())\n"
+        '    assert "agent-bureau-demo" in keys and "pause-sandbox" in keys\n'
+        '    assert keys["onboard-sandbox-7"]\n'
+        "def test_fixture():\n"
+        '    keys = {"pause-sandbox": "x/p"}\n'
+        '    assert "pause-sandbox" in keys and keys["pause-sandbox"]\n'
+        "def test_live_but_supplied():\n"
+        '    keys = json.loads((ROOT / "config" / "repo-map.json").read_text())\n'
+        '    assert "deploy-trial" not in keys\n'
+        '    assert PATTERN.match("onboard-sandbox-6")\n',
+        encoding="utf-8")
+    assert throwaway_pins(module) == [
+        "test_probe.py:4 test_live pins 'pause-sandbox'",
+        "test_probe.py:5 test_live pins 'onboard-sandbox-7'"]
 
 
 # ── Nightly Watch ───────────────────────────────────────────────────────── #
