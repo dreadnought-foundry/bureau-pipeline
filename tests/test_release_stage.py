@@ -433,12 +433,17 @@ class VerifyDecision(VerifyHarness):
         got = self.verify()
         self.assertEqual(got.status, rs.VERIFIED, got)
 
-    def test_an_epic_whose_description_holds_the_words_with_a_console_approve(self):
+    def test_a_console_approve_alone_never_verifies(self):
+        """The CEO's ruling of 2026-12-18: only his signed answer counts.
+
+        The console posts its Approve as the pipeline's own Linear user,
+        unsigned, so any agent holding the fleet key can post the same line.
+        An epic that holds the words and carries only that Approve is not
+        proof he decided anything."""
         self.epic(description=f"Decision:\n{WORDS.replace(' ', chr(10))}")
         self.thread = [pipeline(f"\n  {APPROVE}\n\nmore")]
         got = self.verify()
-        self.assertEqual(got.status, rs.VERIFIED, got)
-        self.assertEqual(self.anchor_calls, 1)
+        self.assertNotEqual(got.status, rs.VERIFIED, got)
 
     def test_an_epic_the_ceo_moved_to_in_progress(self):
         self.epic()
