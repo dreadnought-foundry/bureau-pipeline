@@ -132,6 +132,67 @@ class TheHoldTest(unittest.TestCase):
         self.assertNotIn("\n", d.reason)
 
 
+class TheMergePathAsksForTheStageTest(unittest.TestCase):
+    """Condition R decides on the path to a merge, so an evaluation with no
+    stage read that would merge asks for it (`ask_stage`): an approval that
+    lands before any hold has been posted must still meet the hold."""
+
+    def approved(self, **kw):
+        return decide([critic("APPROVE", sha=HEAD)], **kw)
+
+    def test_an_approved_merge_with_no_stage_asks_for_it(self):
+        d = self.approved()
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertTrue(d.ask_stage)
+
+    def test_a_stage_already_read_does_not_ask_again(self):
+        for kw in (dict(stage="live"), dict(stage="prelaunch", main="green"),
+                   dict(stage="prelaunch", main="unrepaired")):
+            with self.subTest(**kw):
+                d = self.approved(**kw)
+                self.assertEqual(d.action, "merge", d.reason)
+                self.assertFalse(d.ask_stage)
+
+    def test_the_repair_does_not_ask(self):
+        """Condition R never holds a repair, so its merge needs no stage."""
+        d = self.approved(head_branch=REPAIR)
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertFalse(d.ask_stage)
+
+    def test_a_pull_request_always_gated_as_live_does_not_ask(self):
+        for kw in (dict(head_branch="agent/DRE-123-proof-record"),
+                   dict(stage_change=True, stage_decision="verified")):
+            with self.subTest(**kw):
+                d = self.approved(**kw)
+                self.assertEqual(d.action, "merge", d.reason)
+                self.assertFalse(d.ask_stage)
+
+    def test_a_stop_before_the_merge_path_asks_only_at_the_critic(self):
+        """A stop at condition 1 is the same answer in both stages."""
+        d = self.approved(check_runs=[check("unit", "in_progress", None)])
+        self.assertEqual(d.action, "wait", d.reason)
+        self.assertFalse(d.ask_stage)
+
+
+class AlwaysGatedAsLiveIsNotHeldTest(unittest.TestCase):
+    """Condition R reads the same answer as every other prelaunch rule,
+    `gated_as_prelaunch`: a pull request that changes the stage mark and a
+    proof-record branch are always gated as `live`, so a red `main` does not
+    hold them, as it holds no pull request in a `live` repo."""
+
+    def test_a_proof_record_branch_is_not_held(self):
+        d = decide([critic("APPROVE", sha=HEAD)],
+                   **red(head_branch="agent/DRE-123-proof-record"))
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertNotIn("main is red at", d.reason)
+
+    def test_a_verified_stage_change_is_not_held(self):
+        d = decide([critic("APPROVE", sha=HEAD)],
+                   **red(stage_change=True, stage_decision="verified"))
+        self.assertEqual(d.action, "merge", d.reason)
+        self.assertNotIn("main is red at", d.reason)
+
+
 class UnknownIsLiveTest(unittest.TestCase):
     def test_no_verdict_does_not_merge_exactly_as_under_live(self):
         pre = decide([], stage="prelaunch", main="unknown")
@@ -291,10 +352,12 @@ class Thread:
         rows.append({"id": 500 + len(rows), "user": {"login": QA}, "body": body})
         (self.td / "comments.json").write_text(json.dumps(rows))
 
-    def evaluate(self, main=None, release=None):
+    def evaluate(self, main=None, release=None, release_fails=()):
         td = self.td
         fx = fixture(release=self.release if release is None else release,
                      headRefName=self.branch)
+        if release_fails:
+            fx["release_fails"] = list(release_fails)
         (td / "fixture.json").write_text(json.dumps(fx))
         for log in ("gh.log", "linear.log", "saw.log"):
             (td / log).write_text("")
@@ -455,9 +518,41 @@ class TheHeldAndLiftedNotesTest(unittest.TestCase):
         self.assertEqual(len(lifted), 1, t.explain())
         self.assertTrue(lifted[0].splitlines()[0].endswith("the repo's stage reads live"))
 
+    def test_a_stage_that_could_not_be_read_lifts_it_saying_so(self):
+        """A failed stage read is gated as live, and the lifted note says the
+        read failed rather than that the stage reads live."""
+        t = Thread(self)
+        t.evaluate(answer("red"))
+        proc, calls = t.evaluate(answer("red"), release_fails=["main"])
+        self.assertEqual(reads(calls), [], t.explain())
+        self.assertIn("release stage: live", proc.stdout, t.explain())
+        lifted = t.notes(LIFTED_MARK)
+        self.assertEqual(len(lifted), 1, t.explain())
+        self.assertTrue(lifted[0].splitlines()[0].endswith(
+            "the repo's stage could not be read, so this evaluation gated it as live"),
+            lifted[0])
+
+    def test_an_approval_before_any_hold_does_not_merge_past_it(self):
+        """No held note stands and the critic approved the head before the
+        build went green: the path to a merge reads the stage and `main`
+        anyway, so the first evaluation holds it."""
+        t = Thread(self)
+        t.comment(APPROVE)
+        proc, calls = t.evaluate(answer("red"))
+        self.assertEqual(decision(proc), "wait", t.explain())
+        self.assertIn(f"reason={REASON}", proc.stdout)
+        self.assertEqual(merges(calls), [], t.explain())
+        self.assertEqual(len(reads(calls)), 1, t.explain())
+        self.assertEqual(len(t.notes(HELD_MARK)), 1, t.explain())
+        # ... and once main is green it merges, lifting the hold.
+        proc, calls = t.evaluate(answer("green", sha=MAIN_LATER))
+        self.assertEqual(decision(proc), "merge", t.explain())
+        self.assertEqual(len(merges(calls)), 1, t.explain())
+        self.assertEqual(len(t.notes(LIFTED_MARK)), 1, t.explain())
+
     def test_an_approval_after_the_hold_does_not_merge_past_it(self):
-        """An approved pull request decides without reading the stage, so a
-        hold that stands makes the gate read it — and `main` — anyway."""
+        """An approval that lands while a held note stands still meets the
+        hold: the stage and `main` are read again on the path to the merge."""
         t = Thread(self)
         t.evaluate(answer("red"))
         t.comment(APPROVE)

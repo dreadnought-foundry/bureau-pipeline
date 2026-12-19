@@ -108,8 +108,10 @@ elif "actions/runs" in path:
         for row in fx["workflow_runs"]:
             print(json.dumps(row))
     else:
+        # One page only, as GitHub answers a read that does not paginate.
+        page = fx["workflow_runs"][:fx.get("page") or len(fx["workflow_runs"])]
         print(json.dumps({"total_count": len(fx["workflow_runs"]),
-                          "workflow_runs": fx["workflow_runs"]}))
+                          "workflow_runs": page}))
 elif "/pulls?" in path:
     print(json.dumps(fx.get("pulls", [])))
 else:
@@ -132,11 +134,12 @@ def gh(tmp_path, monkeypatch):
     monkeypatch.setenv("RMH_LOG", str(log))
     monkeypatch.setenv("GH_TOKEN", "gate-token")
 
-    def answer(check_runs, workflow_runs, pulls=(), fail=(), head=HEAD):
+    def answer(check_runs, workflow_runs, pulls=(), fail=(), head=HEAD, page=None):
         fixture = tmp_path / "fixture.json"
         fixture.write_text(json.dumps({"head": head, "check_runs": list(check_runs),
                                        "workflow_runs": list(workflow_runs),
-                                       "pulls": list(pulls), "fail": list(fail)}))
+                                       "pulls": list(pulls), "fail": list(fail),
+                                       "page": page}))
         monkeypatch.setenv("RMH_FIXTURE", str(fixture))
         return lambda: [json.loads(ln) for ln in log.read_text().splitlines() if ln]
 
@@ -258,6 +261,17 @@ class TestARepairInFlight:
         state = read()
         assert state.main == "red", state
         assert state.repair == "run 901"
+
+    def test_a_repair_run_past_the_first_page_is_still_found(self, gh):
+        """GitHub answers at most 100 runs a page, and a head that has sat a
+        while carries more: the repair's run is looked for on every page, so
+        a hundred newer runs at the head never hide it and the hold never
+        fails open (vendor-boundaries question 4)."""
+        newer = [run(1000 + i, RECONCILE, "schedule") for i in range(100)]
+        gh(RED_CHECKS, GREEN_RUNS + newer + [repair_run(run_id=904)], page=100)
+        state = read()
+        assert state.main == "red", state
+        assert state.repair == "run 904"
 
     def test_a_queued_repair_run_counts_too(self, gh):
         gh(RED_CHECKS, GREEN_RUNS + [repair_run(run_id=902, status="queued")])
@@ -514,6 +528,14 @@ class TestTheLiftedWhy:
         assert why("prelaunch", "unknown", "") == (
             "main could not be read, so this evaluation gated it as live")
         assert why("live", "", "") == "the repo's stage reads live"
+
+    def test_a_stage_that_could_not_be_read_is_not_said_to_read_live(self):
+        """The shell gates an unread stage as live, but the note says the read
+        failed rather than claim a reading nobody made (console-honesty
+        rule 2), whatever `main` was."""
+        for main in ("", "red", "green"):
+            assert red_main_hold.lifted_why("unread", main, OTHER) == (
+                "the repo's stage could not be read, so this evaluation gated it as live")
 
     def test_a_hold_still_in_force_has_no_reason_to_lift(self):
         assert red_main_hold.lifted_why("prelaunch", "red", OTHER) is None

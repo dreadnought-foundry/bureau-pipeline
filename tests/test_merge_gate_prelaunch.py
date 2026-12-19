@@ -721,11 +721,31 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
         self.assertIn("release stage: live", gate.proc.stdout, gate.explain())
         self.assertEqual(gate.decision(), "wait", gate.explain())
 
-    def test_an_approved_merge_reads_no_stage(self):
-        """The stage changes nothing once 2 and 3 have passed, so the path to
-        a merge keeps today's reads."""
-        gate = run_gate(fixture(release={"main": PRELAUNCH_TEXT}), seed=(APPROVE_HEAD,))
-        self.assertEqual(gate.decision(), "merge", gate.explain())
+    def test_an_approved_merge_reads_the_stage_once(self):
+        """DRE-10733 superseded this test's DRE-10719 premise, that the stage
+        changes nothing once 2 and 3 have passed: under `prelaunch` a red
+        `main` with its repair in flight holds an approved pull request too
+        (condition R). So the path to a merge reads the stage, once, from the
+        default branch — in a `prelaunch` repo and a `live` one alike, since
+        which one it is is what the read finds out."""
+        for release in ({"main": PRELAUNCH_TEXT}, {}):
+            with self.subTest(release=release):
+                gate = run_gate(fixture(release=release), seed=(APPROVE_HEAD,))
+                self.assertEqual(gate.decision(), "merge", gate.explain())
+                self.assertEqual(len(gate.merges), 1, gate.explain())
+                self.assertEqual(
+                    [c[1] for c in stage_reads(gate)],
+                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+
+    def test_a_stop_at_ci_reads_no_stage(self):
+        """Only the critic stop and the merge path read the stage: a head
+        whose build is still running waits alike in both stages."""
+        fx = fixture(release={"main": PRELAUNCH_TEXT})
+        fx["check_runs"] = [{"name": "Pipeline Tests", "status": "in_progress",
+                             "conclusion": None, "check_suite": {"id": 1}}]
+        fx["workflow_runs"] = [{**CI_RUN_DONE, "status": "in_progress"}]
+        gate = run_gate(fx, seed=(APPROVE_HEAD,))
+        self.assertEqual(gate.decision(), "wait", gate.explain())
         self.assertEqual(stage_reads(gate), [], gate.explain())
 
 
