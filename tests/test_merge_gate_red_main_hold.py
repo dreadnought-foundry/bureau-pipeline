@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import merge_gate  # noqa: E402
 import red_main_hold  # noqa: E402
 from test_merge_gate_prelaunch import (  # noqa: E402
-    GATE_HEAD, GREEN, LINEAR_STUB, FOLLOW_UP_STUB, PRELAUNCH_TEXT, QA, REPO, STUB,
+    GATE_HEAD, GREEN, LINEAR_STUB, FOLLOW_UP_STUB, LIVE_TEXT, PRELAUNCH_TEXT, QA, REPO, STUB,
     critic, check, fixture, verifier,
 )
 
@@ -510,9 +510,11 @@ class TheHeldAndLiftedNotesTest(unittest.TestCase):
             "main could not be read, so this evaluation gated it as live"), lifted[0])
 
     def test_a_stage_that_now_reads_live_lifts_it_with_no_read(self):
+        """A release.json that reads live. No file at all is a 404 here, which
+        the reader words as a read that failed: the case below."""
         t = Thread(self)
         t.evaluate(answer("red"))
-        proc, calls = t.evaluate(answer("red"), release={})
+        proc, calls = t.evaluate(answer("red"), release={"main": LIVE_TEXT})
         self.assertEqual(reads(calls), [], t.explain())
         lifted = t.notes(LIFTED_MARK)
         self.assertEqual(len(lifted), 1, t.explain())

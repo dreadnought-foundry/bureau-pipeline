@@ -368,7 +368,10 @@ class AProofRecordBranchIsAlwaysGatedAsLiveTest(unittest.TestCase):
 class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase):
     """An evaluation with no `stage` that stopped at condition 2 or 3 asks
     (`ask_stage`), so the workflow reads the stage once and decides again —
-    and on every other evaluation the read would change nothing."""
+    and on every other evaluation the read would change nothing. A merge
+    asks too since DRE-10733 (condition R), and
+    `test_merge_gate_red_main_hold.TheMergePathAsksForTheStageTest` covers
+    it."""
 
     def test_a_stop_at_the_critic_asks(self):
         for name, comments in THREE.items():
@@ -382,7 +385,6 @@ class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase)
 
     def test_nothing_else_asks(self):
         cases = {
-            "merge": decide([critic("APPROVE")]),
             "read live": decide(NO_VERDICT, stage=LIVE),
             "red check": decide(NO_VERDICT, checks=[check(conclusion="failure")]),
             "draft": decide([critic("APPROVE")], is_draft=True),
@@ -811,7 +813,10 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
         gate = run_gate(fixture(files=many), seed=(APPROVE_HEAD,), stub_reader=True,
                         env={"CHANGES_STAGE": "true"})
         self.assertEqual(gate.index(["<changes_stage>"]), [], gate.explain())
-        self.assertEqual(stage_reads(gate), [], gate.explain())
+        # Neither side of the pull request is read — only the default branch,
+        # the stage look every merge makes (DRE-10733).
+        self.assertEqual([c[1] for c in stage_reads(gate)],
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
 
     def test_a_compare_list_naming_the_file_is_asked(self):
@@ -832,7 +837,11 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
         del fx["view"]["files"]
         fx["release_fails"] = ["main", MERGE_BASE, GATE_HEAD]
         gate = run_gate(fx, seed=(APPROVE_HEAD,))
-        self.assertEqual(stage_reads(gate), [], gate.explain())
+        # Neither side of the pull request is read — only the default branch,
+        # the stage look every merge makes (DRE-10733), which fails here and
+        # reads live.
+        self.assertEqual([c[1] for c in stage_reads(gate)],
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
         self.assertEqual(len(gate.merges), 1, gate.explain())
 
