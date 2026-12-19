@@ -1399,7 +1399,10 @@ def test_the_data_file_carries_the_five_evaluated_rules_and_the_parked_repo():
     rules = groom_readiness.load()
     ids = [r["id"] for r in rules]
     assert ids[:5] == list(RULE_IDS)
-    assert len(ids) == 6
+    # The two pre-launch rules of DRE-10833 follow the parked repo
+    # (`tests/test_groom_batch.py`).
+    assert ids[6:] == ["rides-in-batch", "polish-list"]
+    assert len(ids) == 8
     parked = rules[5]
     assert parked["applied_by"] == "held_repo_rows"
     assert all(r["applied_by"] == "groom_readiness" for r in rules[:5])
