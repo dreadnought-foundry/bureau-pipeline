@@ -85,7 +85,8 @@ lists them in. The brake comes first and CI comes LAST of the gates:
 
 Rules 2-7 are answered from the caller's own checkout and the clock; rule 8
 costs two API reads PER CANDIDATE (the check runs, and the workflow-runs
-record that says which of them gate). Asking it first would spend those
+record that says which of them gate) when the record ties every check suite,
+and at most `DIRECT_RUN_READ_LIMIT` more when it does not (DRE-11486). Asking it first would spend those
 reads on every trigger to discover that nothing changed under any surface's
 paths, and would raise a REFUSAL about a release nobody was going to make.
 So the plan asks `decide()` optimistically at the head first — a surface
@@ -93,9 +94,12 @@ with nothing to release never reads a check — and only then walks the
 candidates to choose the commit, reading each until the first green one; the
 surface's own job asks the same `decide()` once more, for real, on the
 chosen commit inside its own concurrency lane. One function, one set of
-rules — never two copies of the order. The read bound: at most two reads per
-candidate, so a walk that exhausts `WALK_BOUND` costs at most sixty, plus
-the two the surface job spends re-reading the commit it was handed.
+rules — never two copies of the order. The read bound: at most
+2 + `DIRECT_RUN_READ_LIMIT` reads per candidate, so a walk that exhausts
+`WALK_BOUND` costs at most `WALK_BOUND` x (2 + `DIRECT_RUN_READ_LIMIT`)
+(810 today), plus the 2 + `DIRECT_RUN_READ_LIMIT` the surface job spends
+re-reading the commit it was handed. The common case, every suite listed,
+is still two reads per candidate — sixty for a whole walk.
 
 A REFUSAL IS LOUD AND A NO-OP IS NOT. `no-op` and `held` conclude the job
 `success`: they are the train working — and since DRE-3263 that includes a
@@ -277,10 +281,18 @@ gating_check_runs = merge_gate.gating_check_runs
 TRAIN_WORKFLOW = ".github/workflows/release-train.yml"
 IGNORED_WORKFLOWS = merge_gate.DEFAULT_REVIEW_WORKFLOWS + (TRAIN_WORKFLOW,)
 
+#: The most workflow runs `fetch_checks` reads one by one for a SHA
+#: (DRE-11486): a check run whose suite no run in the commit's listing
+#: carries is tied to the run its `details_url` names, and a run the listing
+#: left out costs one `gh api` read. Past this many the rest stay counted —
+#: fail closed, as an unattributed check run always has.
+DIRECT_RUN_READ_LIMIT = 25
+
 #: How many candidates a walk READS, newest first, before the surface is
 #: too far behind to walk (DRE-3266). It caps commits evaluated, not the
 #: distance to the tag: a surface ninety commits behind whose head's parent
-#: is green costs two reads. Thirty is ~2x the live fixture's twenty.
+#: is green costs two reads when its record ties every suite, and at most
+#: 2 + DIRECT_RUN_READ_LIMIT when it does not. Thirty is ~2x the live fixture's twenty.
 WALK_BOUND = 30
 
 #: The re-arm's wait (DRE-3559). A re-armed run sleeps until the minute its
@@ -1039,23 +1051,119 @@ def _gh_lines(path: str, jq: str, what: str, sha: str) -> list:
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
+def _unrecorded_suites(check_runs, workflow_runs) -> dict:
+    """`{suite id: run id}` for each check suite no run in the record
+    carries, whose check runs all name one and the same run in their
+    `details_url` (DRE-11486). A suite with a check run that names no run,
+    or whose check runs name more than one, is left out: it stays counted.
+    A check run with no suite id is never here either."""
+    recorded = {r.get("check_suite_id") for r in workflow_runs
+                if r.get("check_suite_id") is not None}
+    named: dict = {}
+    for run in check_runs:
+        suite = (run.get("check_suite") or {}).get("id")
+        if suite is None or suite in recorded:
+            continue
+        m = merge_gate._RUN_URL_RE.search(run.get("details_url") or "")
+        named.setdefault(suite, set()).add(m.group(1) if m else None)
+    return {suite: next(iter(ids)) for suite, ids in named.items()
+            if len(ids) == 1 and None not in ids}
+
+
+def run_ids_to_read(check_runs, workflow_runs,
+                    limit: int = DIRECT_RUN_READ_LIMIT) -> list:
+    """The run ids `fetch_checks` reads directly (DRE-11486, case a — the
+    listing left the run out): those named by unrecorded suites only, not
+    already in the record, distinct, in the order first met, at most
+    `limit`."""
+    listed = {str(r.get("id")) for r in workflow_runs}
+    wanted: list = []
+    for run_id in _unrecorded_suites(check_runs, workflow_runs).values():
+        if run_id not in listed and run_id not in wanted:
+            wanted.append(run_id)
+    return wanted[:limit]
+
+
+def attributed_record(check_runs, workflow_runs, read_runs) -> list:
+    """The workflow-runs record with one entry added per unrecorded suite
+    whose owning run is known (DRE-11486): a copy of that run — its own
+    `path` and `event` — whose `check_suite_id` is the CHECK RUN's suite id,
+    so the classifier finds it by suite as it does every other run.
+
+    The owner is the run the suite's check runs name in their `details_url`,
+    looked up in the record (case b — listed under another suite id, which a
+    run read back would report again, so adding it by its own id would
+    match nothing) and then among `read_runs` (case a — left out of the
+    listing). A suite whose owner is in neither adds nothing and stays
+    counted. The record passed in is never edited."""
+    record = list(workflow_runs)
+    known = list(workflow_runs) + list(read_runs)
+    for suite, run_id in _unrecorded_suites(check_runs, workflow_runs).items():
+        owner = next((r for r in known if str(r.get("id")) == run_id), None)
+        if owner is not None:
+            record.append({**owner, "check_suite_id": suite})
+    return record
+
+
+def _gh_run(repo: str, run_id: str, sha: str):
+    """One workflow run read directly, or None. Never raises: a read that
+    fails, an answer that does not parse, or a run that is not on `sha`
+    leaves its check runs counted, exactly as before DRE-11486. A refused
+    read says so on stderr with GitHub's own words, so a hold it causes is
+    never silent."""
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq",
+             "{id, name, path, event, status, conclusion, check_suite_id, head_sha}"],
+            capture_output=True, text=True,
+        )
+    except OSError as error:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({error}) — its check runs stay counted", file=sys.stderr)
+        return None
+    if out.returncode != 0:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({(out.stderr or '').strip() or out.returncode}) — its check "
+              "runs stay counted", file=sys.stderr)
+        return None
+    try:
+        run = json.loads(out.stdout)
+    except ValueError:
+        return None
+    if (not isinstance(run, dict) or str(run.get("id")) != str(run_id)
+            or not sha or not str(run.get("head_sha") or "").startswith(sha)):
+        return None
+    return run
+
+
 def fetch_checks(repo: str, sha: str) -> Checks:
     """Green-at-SHA from GitHub, read ONCE: the check runs on the SHA and the
     workflow-runs record that ties each check suite to the workflow file and
     event that produced it — the two payloads the merge gate reads, in the
     same shapes. There is no loop and no wait; a pending answer is a pending
-    answer."""
+    answer.
+
+    A check run whose suite no listed run carries is tied to the run its
+    `details_url` names before the classifier reads the record (DRE-11486:
+    two jobs of a scheduled Reconcile run held Portico's portals release
+    4h 37m on 2026-12-18). That run is found in the listing, else read
+    directly — at most `DIRECT_RUN_READ_LIMIT` reads per SHA. When every
+    suite is listed, nothing more is read: still two `gh api` reads."""
     # per_page=100 on both: the default page of check runs is 30, and main's
     # head carries ~150, so the one logical read is two pages, not five.
     check_runs = _gh_lines(
         f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
-        ".check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}",
+        ".check_runs[] | {name, status, conclusion, details_url, check_suite: {id: .check_suite.id}}",
         "the checks", sha)
     workflow_runs = _gh_lines(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
         ".workflow_runs[] | {id, name, path, event, status, conclusion, check_suite_id}",
         "the workflow runs", sha)
-    return read_checks(check_runs, workflow_runs)
+    read_runs = [run for run in (_gh_run(repo, run_id, sha) for run_id
+                                 in run_ids_to_read(check_runs, workflow_runs))
+                 if run is not None]
+    return read_checks(check_runs,
+                       attributed_record(check_runs, workflow_runs, read_runs))
 
 
 # ---------------------------------------------------------------------------
@@ -3131,8 +3239,13 @@ def render_markdown() -> str:
         "run's log names the chosen commit and every commit stepped past with "
         "its reason. The head that was stepped past rides the train its own "
         "CI completion fires. Two reads per candidate (the check runs and the "
-        "workflow-runs record that says which of them gate), so a walk that "
-        f"exhausts the bound costs at most {2 * WALK_BOUND} reads."
+        "workflow-runs record that says which of them gate) when that record "
+        "ties every check suite, and at most "
+        f"{DIRECT_RUN_READ_LIMIT} more (`DIRECT_RUN_READ_LIMIT`) when it does "
+        "not, one per workflow run the record left out — so a walk that "
+        "exhausts the bound costs at most "
+        f"{WALK_BOUND * (2 + DIRECT_RUN_READ_LIMIT)} reads, and "
+        f"{2 * WALK_BOUND} when every suite is listed."
     )
     w("")
     w("| Order | Decision | Act | Says |")
@@ -3374,6 +3487,28 @@ def render_markdown() -> str:
         "default branch's head without being about it, and are ignored by "
         "that origin — never by name. Every no-op and refusal line names what "
         "was read and what was ignored, by producing workflow file."
+    )
+    w("")
+    w(
+        "**DRE-11486.** GitHub's `actions/runs?head_sha=` listing does not "
+        "always tie a check run to its run: it can leave a new run out, or "
+        "list it under a `check_suite_id` its check runs do not carry. On "
+        "2026-12-18 two jobs of a scheduled Reconcile run, `call / arm` and "
+        "`call / sweep`, were counted that way and held Portico's portals "
+        "release for 4h 37m. So before the classifier reads the record, "
+        "`fetch_checks` ties each check run whose suite no listed run carries "
+        "to the run its `details_url` names: the listed run with that id, "
+        "else one direct read of `actions/runs/<id>`, at most "
+        f"{DIRECT_RUN_READ_LIMIT} per SHA (`DIRECT_RUN_READ_LIMIT`). It adds "
+        "a copy of that run to the record under the check run's own suite "
+        "id, keeping the run's `path` and `event`, and the classifier decides "
+        "as it does for every other run. A check run with no suite, a "
+        "`details_url` that names no run, a suite whose check runs name more "
+        "than one run, a direct read that fails, a run read back that is not "
+        "on the commit, and a read past the limit all stay counted, as "
+        "before. When every suite is listed, nothing more is read. The "
+        "infrastructure deploy's green-at-SHA gate calls the same "
+        "`fetch_checks`, so it gets the same answer."
     )
     w("")
     w("## A no-op that names a minute re-arms itself")
