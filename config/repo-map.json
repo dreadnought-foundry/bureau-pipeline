@@ -10,5 +10,6 @@
   "drydock": "dreadnought-foundry/drydock",
   "quartermaster": "dreadnought-foundry/quartermaster",
   "test-sandbox-trial": "dreadnought-foundry/test-sandbox-trial",
-  "bridge": "dreadnought-foundry/bridge"
+  "bridge": "dreadnought-foundry/bridge",
+  "helm": "dreadnought-foundry/helm"
 }
