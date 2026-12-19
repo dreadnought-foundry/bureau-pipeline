@@ -550,7 +550,7 @@
     {
       "caller": "reconcile.advance_urgent_intake",
       "class": "kept",
-      "reason": "Kept on Linear by name: the console does not serve a card's priority history, which DRE-9258 does not add.",
+      "reason": "Kept on Linear by name: the console does not serve a card's priority history, which DRE-9258 does not add, and the fast path's team-wide search of open cards' descriptions for a Batch closes: line (DRE-10831) is read fresh because another repo's batch card sits in that repo's work lanes, which the console does not serve to this sweep.",
       "card": "DRE-9551"
     },
     {

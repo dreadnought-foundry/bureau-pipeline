@@ -528,6 +528,12 @@
       "printed_by": "scripts/plan_critic.py",
       "constant": "REFUSED_TAG",
       "when": "every one-off critic decision since DRE-10531, one line on stdout in the `One-off critic — decision` step's log of a plan run, before the decision: `critic-refused: yes · is_error=true · total_cost_usd=0 · modelUsage={}` when the critic's call came back empty before it read a word, else `critic-refused: no · <the first condition it failed>`"
+    },
+    {
+      "tag": "promotion:",
+      "printed_by": "scripts/reconcile.py",
+      "constant": null,
+      "when": "since DRE-10831, on every reconcile pass in the reconcile run's log, one `promotion: <card> polish-list — <repo> is prelaunch; frozen until the project is marked live or a person removes the label` line per card the polish freeze holds (a Queued card wearing the `polish-list` label while the sweep's own repo reads `prelaunch`), among the sweep's other `promotion:` lines"
     }
   ],
   "causes": [

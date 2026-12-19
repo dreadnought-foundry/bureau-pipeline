@@ -91,8 +91,13 @@ _PROGRESS = "progress"
 # not wait for review leaves, and the announcement of a merged stage change.
 # Each is the last thing the gate says on a merged head — the review that
 # follows a prelaunch merge is timed by its own act, `review-run`.
+#
+# DRE-10718 named the sixth: the comment red-main repair leaves on a merged pull
+# request it named as a merge that broke main. The repair card carries the
+# work, and nothing on the named pull request speaks after it.
 _TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated", "review-follow-up",
-                                "prelaunch-merge", "stage-change"})
+                                "prelaunch-merge", "stage-change",
+                                "red-main-breaker"})
 
 # A dispatched act whose run reports back through acts of its own, so nothing
 # is owed after THIS receipt and the console must read it as parked, never
@@ -200,8 +205,9 @@ class TestEveryActDeclaresItsCadence:
         DRE-10717 added the comment that names the follow-up card a merged
         pull request's review findings are filed as; and ninety-four since
         DRE-10719 added the note of a prelaunch merge that did not wait for
-        review and the announcement of a merged stage change."""
-        assert len(pipeline_act.acts()) == 94
+        review and the announcement of a merged stage change; and ninety-five
+        since DRE-10718 added the comment on a merge that broke main."""
+        assert len(pipeline_act.acts()) == 95
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

@@ -503,6 +503,150 @@ class FailingTestsSectionTest(unittest.TestCase):
         self.assertIn("--log-file /tmp/red-main-log.txt", step)
 
 
+#: Today's body for (WF_NAME, RUN_URL, SHA, SLUG, attempt 1), as `card_body`
+#: wrote it before DRE-10718 — its sha256, taken on the default branch before
+#: the `broke_main` argument existed. A body with no `Broke main:` line must
+#: still be exactly this.
+TODAYS_BODY_SHA256 = (
+    "f2cbcdfb9d2991a7bf0f8cc0622a032450426729c91eb85f15e3a22a0e569192")
+
+#: One `Broke main:` line, as `red_main_repair.py breakers` writes it.
+BROKE_MAIN_LINE = (
+    'Broke main: 2 merges landed together, oldest first: #245 "Parse the '
+    'ledger", merged 2026-12-14 09:30 PT by alice, card DRE-245; #246 "Retry '
+    'the sync", merged 2026-12-14 10:10 PT by bob, no card')
+
+
+class BrokeMainLineTest(unittest.TestCase):
+    """The repair card names the merges that broke main (DRE-10718)."""
+
+    def _body(self, **extra):
+        return repair_card.card_body(workflow_name=WF_NAME, run_url=RUN_URL,
+                                     head_sha=SHA, repo_slug=SLUG, attempt=1,
+                                     **extra)
+
+    def _main(self, *extra, ops=None):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        ops = ops or FakeOps()
+        with patch.object(repair_card, "_Ops", lambda: ops), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            rc = repair_card.main([
+                "open", "--repo", SLUG, "--head-sha", SHA, "--run-url", RUN_URL,
+                "--workflow-name", WF_NAME, "--attempt", "1",
+                "--fallback-branch", red_main_repair.repair_branch(SHA, 1),
+                *extra,
+            ])
+        self.assertEqual(0, rc)
+        return ops
+
+    def _file(self, text):
+        import tempfile
+
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False, encoding="utf-8")
+        handle.write(text)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_without_a_line_the_body_is_exactly_todays(self):
+        import hashlib
+
+        for body in (self._body(), self._body(broke_main=None),
+                     self._body(broke_main=""), self._body(broke_main="  \n")):
+            self.assertEqual(
+                TODAYS_BODY_SHA256,
+                hashlib.sha256(body.encode("utf-8")).hexdigest(), body)
+            self.assertNotIn("Broke main", body)
+
+    def test_the_line_sits_on_its_own_line_under_what_happened(self):
+        body = self._body(broke_main=BROKE_MAIN_LINE)
+        lines = body.splitlines()
+        heading = lines.index("## What happened")
+        # The heading, a blank, the paragraph, a blank — and then the line.
+        paragraph = heading + 2
+        self.assertTrue(lines[paragraph].startswith("CI went red"), lines)
+        self.assertEqual("", lines[paragraph + 1])
+        named = lines[paragraph + 2]
+        self.assertTrue(named.startswith("**Broke main:** "), named)
+        self.assertEqual(
+            "**Broke main:** " + BROKE_MAIN_LINE.removeprefix("Broke main: "),
+            named)
+        self.assertEqual("", lines[paragraph + 3])
+        self.assertEqual(1, body.count("Broke main:"))
+
+    def test_the_line_adds_nothing_else(self):
+        # Everything but the line and its blank is today's body, in order.
+        body = self._body(broke_main=BROKE_MAIN_LINE)
+        named = next(l for l in body.splitlines() if l.startswith("**Broke main:**"))
+        self.assertEqual(self._body(), body.replace(named + "\n\n", "", 1))
+
+    def test_a_not_named_line_is_carried_as_written(self):
+        line = ("Broke main: not named — the run listing could not be read "
+                "(HTTP 403: Resource not accessible by integration)")
+        body = self._body(broke_main=line)
+        self.assertIn("**Broke main:** not named — the run listing could not "
+                      "be read", body)
+
+    def test_the_card_with_the_line_still_passes_the_live_card_gate(self):
+        body = self._body(broke_main=BROKE_MAIN_LINE)
+        self.assertEqual([], validate_card.missing(body, repair_card.card_labels(SLUG)))
+        self.assertEqual(
+            routing_verdict.acceptance_criteria(self._body()),
+            routing_verdict.acceptance_criteria(body))
+        self.assertEqual(SHA, repair_card.card_failing_sha(body))
+        self.assertEqual(RUN_URL, repair_card.card_run_url(body))
+
+    def test_open_writes_the_file_s_line_into_a_new_card(self):
+        ops = self._main("--broke-main-file", self._file(BROKE_MAIN_LINE + "\n"))
+        self.assertEqual(1, len(ops.created))
+        self.assertEqual(self._body(broke_main=BROKE_MAIN_LINE),
+                         ops.created[0]["description"])
+
+    def test_open_with_an_empty_file_writes_todays_body(self):
+        ops = self._main("--broke-main-file", self._file(""))
+        self.assertEqual(self._body(), ops.created[0]["description"])
+
+    def test_open_with_a_missing_file_writes_todays_body(self):
+        ops = self._main("--broke-main-file", "/nonexistent/repair-broke-main.txt")
+        self.assertEqual(self._body(), ops.created[0]["description"])
+
+    def test_open_with_no_file_writes_todays_body(self):
+        ops = self._main()
+        self.assertEqual(self._body(), ops.created[0]["description"])
+
+    def test_the_title_is_unchanged_so_the_duplicate_lookup_still_finds_it(self):
+        ops = self._main("--broke-main-file", self._file(BROKE_MAIN_LINE))
+        self.assertEqual([repair_card.card_title(WF_NAME, SHA)], ops.searched)
+        self.assertEqual(repair_card.card_title(WF_NAME, SHA),
+                         ops.created[0]["title"])
+        self.assertEqual(f"Red main repaired — CI failed at {SHA12}",
+                         repair_card.card_title("", SHA))
+
+    def test_a_card_found_open_is_reused_and_its_body_is_not_rewritten(self):
+        ops = OnlyCreates(open_card="DRE-9001")
+        self._main("--broke-main-file", self._file(BROKE_MAIN_LINE), ops=ops)
+        self.assertEqual([], ops.created)
+        # The one write is today's attempt note — the line is not posted.
+        self.assertEqual(1, len(ops.comments))
+        self.assertNotIn("Broke main", ops.comments[0][1])
+
+    def test_the_card_step_passes_the_file_the_naming_step_writes(self):
+        body = wf("red-main-repair.yml")
+        start = body.index("- name: File the repair's card")
+        step = body[start:body.index("- name:", start + 1)]
+        self.assertIn("--broke-main-file /tmp/repair-broke-main.txt", step)
+        naming = body.index("red_main_repair.py breakers")
+        self.assertLess(naming, start,
+                        "the step that writes the line runs before the card step")
+        writer = body[naming:body.index("- name:", naming)]
+        self.assertIn("--line-out /tmp/repair-broke-main.txt", writer)
+
+
 class CriticStillReadsTheFailingLogTest(unittest.TestCase):
     """qa-review.yml fetches the ORIGINAL failing run by sha. A 12-character
     sha is not a head_sha the runs API answers (it returns 0), so the short

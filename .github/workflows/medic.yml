@@ -188,6 +188,23 @@ on:
         required: false
       BUREAU_QA_APP_PRIVATE_KEY:
         required: false
+      # Dispatch-pool spares (DRE-2013), wired in here by DRE-11450: the
+      # diagnose job's pull-request READS go out as the spare login with the
+      # most headroom instead of the worker's, which ran out at 11:11 AM PT on
+      # 2026-12-18. ALL optional: a repo without these pairs reads on the
+      # worker exactly as before, with one `dispatch-pool:` log line.
+      BUREAU_APP_ID_2:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_2:
+        required: false
+      BUREAU_APP_ID_3:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_3:
+        required: false
+      BUREAU_APP_ID_4:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_4:
+        required: false
 
 jobs:
   # Classify the failed run BEFORE any retry/diagnose fires (DRE-1921). A QA
@@ -1372,26 +1389,142 @@ jobs:
           ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
 
+      # ---- Read-pool pick (DRE-2013's selector, wired here by DRE-11450) ----
+      # reconcile.yml's `sweep` shape, with ONE departure. This job's three
+      # pull-request readers (DRE-8004) — `Read the diagnosis verdict`, `Hold
+      # the card on an inherited red main` and `Write the medic's receipt` —
+      # read on the token this pick mints, because none of them writes to
+      # GitHub: their GitHub calls are `card_pr.py find`, `gh pr list` and
+      # `gh api` GETs, and their writes go to Linear. Every other step, and the
+      # diagnosis agent's `github_token`, keeps the token it had: the App has
+      # no `actions:read` (DRE-1346). No comment, rerun or dispatch changes
+      # login, so nothing that recognizes the pipeline's own writes by slot 1
+      # (`reconcile.is_worker_bot_comment`) is touched.
+      #
+      # THE DEPARTURE: the probe gate is this step, not a job-env mirror.
+      # reconcile.yml gates each probe on `BUREAU_APP_ID_<n>` in job `env:`,
+      # and every step inherits job `env:` — the `Diagnosis agent` step too.
+      # agents.yaml gives that agent exactly two credentials, and
+      # tests/test_agents_registry.py holds it to them. So the three ids live in
+      # this one step's `env:` (ids only, never a key) and leave it only as
+      # `slot_<n>=true|false` on its outputs. Nothing in the pick writes
+      # `$GITHUB_ENV`. Pinned by tests/test_readers_on_the_pool.py.
+      - name: Which pool slots are configured
+        id: pool_slots
+        env:
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+        run: |
+          for n in 2 3 4; do
+            var="BUREAU_APP_ID_$n"
+            if [ -n "${!var}" ]; then echo "slot_$n=true"; else echo "slot_$n=false"; fi
+          done >> "$GITHUB_OUTPUT"
+      # One probe token per CONFIGURED spare (an absent pair skips its probe
+      # and shrinks the pool; continue-on-error, so a broken spare can never
+      # fail the medic). dispatch_pool.py ranks each on one real call's
+      # x-ratelimit-remaining header (DRE-4290).
+      - name: Mint pool probe token (2)
+        id: probe_2
+        if: steps.pool_slots.outputs.slot_2 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+      - name: Mint pool probe token (3)
+        id: probe_3
+        if: steps.pool_slots.outputs.slot_3 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+      - name: Mint pool probe token (4)
+        id: probe_4
+        if: steps.pool_slots.outputs.slot_4 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
+
+      # The selector sees app ids and probe tokens, never keys, in its own
+      # step `env:` — never the job's.
+      - name: Select dispatch-pool app
+        id: pool
+        env:
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_POOL_TOKEN: ${{ steps.app.outputs.token }}
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_POOL_TOKEN_2: ${{ steps.probe_2.outputs.token }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_POOL_TOKEN_3: ${{ steps.probe_3.outputs.token }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+          BUREAU_POOL_TOKEN_4: ${{ steps.probe_4.outputs.token }}
+          # Deterministic fallback key on read failure: this run, so a re-run
+          # of the same diagnosis picks the same slot.
+          BUREAU_POOL_KEY: medic:${{ github.run_id }}
+          # The read pool (DRE-4576): this pick only ever feeds the `reader`
+          # mint below, and that token only reads. So slot 1 — the worker,
+          # whose hour the writes need — is held back and taken only when no
+          # spare is readable.
+          BUREAU_POOL_READ_ONLY: "1"
+        run: |
+          python3 .bureau-pipeline/scripts/dispatch_pool.py select >> "$GITHUB_OUTPUT"
+
+      # Read token: minted from the SELECTED pool app. Explicit per-N map
+      # (Actions can't index secrets dynamically); each clause yields '' when
+      # not selected, so the chain always falls through to the original pair.
+      # The one SOFT reader mint (DRE-11450 review): `diagnose` diagnoses every
+      # other failed run and nothing re-runs a red medic, so a mint that fails
+      # (a 5xx, a spare whose installation changed after its probe) leaves the
+      # three readers on the worker's token — `|| steps.app.outputs.token`,
+      # what they read on before this card — rather than losing the diagnosis.
+      - name: Mint read token (selected pool app)
+        id: reader
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       # THE GITHUB CALLS BEFORE POINT (DRE-6916, epic DRE-6911): agent-task.yml's
-      # step, on the one login this job mints — the main bot, `Mint bot token`
+      # step, on the two logins this job mints — the main bot, `Mint bot token`
       # on `BUREAU_APP_ID` (agent-bureau-bot, the login that reached 4,999 on
-      # 2026-10-10). After the checkouts rather than directly after the mint,
-      # because the script lives in the pipeline checkout. One point on the
-      # meter here and one at the end of the job (`emit`, beside the working
-      # log); the console attributes the climb between them. The token is a
-      # NAMED env var, never an argument, and every `${{ }}` is in env:.
-      # continue-on-error: a point not taken is a log line, never a red job.
-      # Pinned by tests/test_github_calls_wiring_agents.py.
+      # 2026-10-10), first, then the read pool's `reader` (DRE-11450), so the
+      # spend moved onto a spare login is recorded rather than left
+      # unattributed. When the pick falls back to slot 1 the two are one
+      # installation and the script keeps the first. After the checkouts and
+      # the pick rather than directly after the mint, because the script lives
+      # in the pipeline checkout. One point on the meter here and one at the
+      # end of the job (`emit`, beside the working log); the console
+      # attributes the climb between them. Each token is a NAMED env var,
+      # never an argument, and every `${{ }}` is in env:. continue-on-error: a
+      # point not taken is a log line, never a red job. Pinned by
+      # tests/test_github_calls_wiring_agents.py.
       - name: Take the GitHub calls before point
         continue-on-error: true
         env:
           GH_CALLS_BOT_APP: ${{ steps.app.outputs.app-slug }}
           GH_CALLS_BOT_INSTALLATION: ${{ steps.app.outputs.installation-id }}
           GH_CALLS_BOT_TOKEN: ${{ steps.app.outputs.token }}
+          GH_CALLS_READER_APP: ${{ steps.reader.outputs.app-slug }}
+          GH_CALLS_READER_INSTALLATION: ${{ steps.reader.outputs.installation-id }}
+          GH_CALLS_READER_TOKEN: ${{ steps.reader.outputs.token }}
         run: |
           python3 .bureau-pipeline/scripts/github_calls_reading.py before \
             --out "${RUNNER_TEMP:-/tmp}/github-calls-before.json" \
-            --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
+            --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN" \
+            --login "$GH_CALLS_READER_APP:$GH_CALLS_READER_INSTALLATION:GH_CALLS_READER_TOKEN"
 
       # Assemble the medic's context = the engineering standard (to ground its
       # diagnosis) + the comms standard (its report is CEO-facing) (DRE-1646).
@@ -1897,8 +2030,11 @@ jobs:
           TARGET: ${{ steps.target.outputs.target }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RETRY: ${{ needs.classify.outputs.retry }}
-          # The bot, not GITHUB_TOKEN: no medic stub grants `pull-requests` read (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # An App token, not GITHUB_TOKEN: no medic stub grants
+          # `pull-requests` read (DRE-8004). The read pool's (DRE-11450), or the
+          # worker's when that soft mint failed: this step only reads GitHub;
+          # its writes go to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # env, not inline (DRE-1996): the branch name is agent-influenced text.
@@ -2393,8 +2529,10 @@ jobs:
           github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          # The bot, for the pull-request and check-run reads (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's App token, for the pull-request, compare and
+          # check-run reads (DRE-8004, DRE-11450) — the worker's when that soft
+          # mint failed; the hold is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           # The commit whose checks failed: the failed run's own head.
@@ -2632,8 +2770,10 @@ jobs:
           steps.moved.outputs.superseded != 'true'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          # The bot, for the `fix-path` pull-request read (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's App token, for the `fix-path` pull-request read
+          # (DRE-8004, DRE-11450) — the worker's when that soft mint failed;
+          # the receipt is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           CLASS: ${{ steps.verdict.outputs.class }}
@@ -2754,10 +2894,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      # THE GITHUB CALLS READING (DRE-6916): the after point on the main bot,
-      # written as one document and put in the agent-log store over the run's
-      # OIDC login. This job is capped at twenty minutes and has no re-mint, so
-      # the bot's own token is the freshest there is. `always()` +
+      # THE GITHUB CALLS READING (DRE-6916): the after point on the main bot
+      # and the read pool's login (DRE-11450), written as one document and put
+      # in the agent-log store over the run's OIDC login. This job is capped at
+      # twenty minutes and has no re-mint, so each login's own mint is the
+      # freshest token there is. `always()` +
       # `continue-on-error`, and the script exits 0 on every path: keeping a
       # reading never changes the job's conclusion. `--workflow` names this
       # reusable, because inside a called workflow `$GITHUB_WORKFLOW_REF`
@@ -2770,11 +2911,15 @@ jobs:
           GH_CALLS_BOT_APP: ${{ steps.app.outputs.app-slug }}
           GH_CALLS_BOT_INSTALLATION: ${{ steps.app.outputs.installation-id }}
           GH_CALLS_BOT_TOKEN: ${{ steps.app.outputs.token }}
+          GH_CALLS_READER_APP: ${{ steps.reader.outputs.app-slug }}
+          GH_CALLS_READER_INSTALLATION: ${{ steps.reader.outputs.installation-id }}
+          GH_CALLS_READER_TOKEN: ${{ steps.reader.outputs.token }}
         run: |
           python3 .bureau-pipeline/scripts/github_calls_reading.py emit \
             --before "${RUNNER_TEMP:-/tmp}/github-calls-before.json" \
             --out "${RUNNER_TEMP:-/tmp}/github-calls-reading.json" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN" \
+            --login "$GH_CALLS_READER_APP:$GH_CALLS_READER_INSTALLATION:GH_CALLS_READER_TOKEN" \
             --workflow medic.yml \
             --github-output "$GITHUB_OUTPUT"
 
@@ -2814,7 +2959,13 @@ jobs:
           SCRUB_GITHUB_TOKEN: ${{ github.token }}
           SCRUB_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SCRUB_BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          SCRUB_BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          SCRUB_BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          SCRUB_BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
           SCRUB_BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_2: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_3: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_4: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
           SCRUB_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         run: |
