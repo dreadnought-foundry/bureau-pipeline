@@ -344,7 +344,6 @@ _FALLBACK_REPO_MAP = {
     "bureau-pipeline": "dreadnought-foundry/bureau-pipeline",
     "portico": "dreadnought-foundry/portico",
     "foundry": "dreadnought-foundry/foundry",
-    "handover-sandbox": "dreadnought-foundry/handover-sandbox",
     "onboard-sandbox-7": "dreadnought-foundry/onboard-sandbox-7",
     "drydock": "dreadnought-foundry/drydock",
     "quartermaster": "dreadnought-foundry/quartermaster",

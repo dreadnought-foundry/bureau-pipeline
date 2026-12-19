@@ -786,6 +786,15 @@ def throwaway_pins(path: Path) -> list[str]:
     map on its own — `reconcile.main()` refuses a slug the map no longer
     holds, so the case goes red the day the project retires (DRE-10846).
 
+    So is a module-level constant holding a throwaway's repository,
+    `<owner>/<slug>`, that a test reaches together with a live read, either
+    in its own source or through the module's helper functions it calls —
+    a `unittest.TestCase` method as much as a module-level `def test_…` —
+    `TRIAL` built into a card by one helper and checked against `REPO_MAP` by
+    another: the code under test refuses a repository the map no longer
+    holds, the day the project's route leaves. A bare slug in such a
+    constant is a roster or a fixture key, and stays exact.
+
     A throwaway the test supplies itself — a fixture, a regex probe, a
     `not in`, a key it writes into a copy, a constant no `parametrize` reads —
     is not a pin, and stays exact.
@@ -806,22 +815,60 @@ def throwaway_pins(path: Path) -> list[str]:
             for n in ast.walk(fn))
 
     def is_throwaway(node: ast.AST) -> bool:
-        return isinstance(node, ast.Constant) and node.value in THROWAWAYS
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+            node.value in THROWAWAYS
+            or ("/" in node.value and node.value.rsplit("/", 1)[1] in THROWAWAYS))
+
+    funcs = (ast.FunctionDef, ast.AsyncFunctionDef)
+    helpers = {fn.name: fn for fn in tree.body if isinstance(fn, funcs)}
+
+    def reach(fn: ast.AST) -> list[ast.AST]:
+        """`fn` and every module helper it calls, however deep."""
+        seen, todo = [], [fn]
+        while todo:
+            node = todo.pop()
+            if any(node is s for s in seen):
+                continue
+            seen.append(node)
+            todo += [helpers[n.id] for n in ast.walk(node)
+                     if isinstance(n, ast.Name) and n.id in helpers]
+        return seen
 
     fed = {n.id for call in ast.walk(tree) if _is_parametrize(call)
            for arg in (*call.args, *(k.value for k in call.keywords))
            for n in ast.walk(arg) if isinstance(n, ast.Name)}
     pins = []
     for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        # A bare annotation, `LATER: str`, binds no value to read.
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for name in (t.id for t in targets if isinstance(t, ast.Name) and t.id in fed):
             for const in (c for c in ast.walk(node.value) if is_throwaway(c)):
                 pins.append(f"{path.name}:{const.lineno} {name} pins "
                             f"{const.value!r} into parametrize")
+    # Every test, a `unittest.TestCase` method included, not only `tree.body`.
+    tests = [fn for fn in ast.walk(tree)
+             if isinstance(fn, funcs) and fn.name.startswith("test_")]
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for name in (t.id for t in targets if isinstance(t, ast.Name) and t.id not in fed):
+            consts = [c for c in ast.walk(node.value)
+                      if is_throwaway(c) and "/" in c.value]
+            if not consts:
+                continue
+            for fn in tests:
+                reached = reach(fn)
+                if any(reads_live(f) for f in reached) and any(
+                        isinstance(n, ast.Name) and n.id == name
+                        for f in reached for n in ast.walk(f)):
+                    pins += [f"{path.name}:{c.lineno} {name} pins {c.value!r} "
+                             f"through {fn.name}" for c in consts]
+                    break
     for fn in ast.walk(tree):
-        if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
+        if not (isinstance(fn, funcs) and fn.name.startswith("test_")
                 and reads_live(fn)):
             continue
         for node in ast.walk(fn):
@@ -881,10 +928,47 @@ def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
         "def test_snapshot():\n"
         '    assert "onboard-sandbox-6" in validate_card.VALID_SLUGS\n'
         "def test_snapshot_but_supplied():\n"
-        '    assert "deploy-trial" not in validate_card.VALID_SLUGS\n',
+        '    assert "deploy-trial" not in validate_card.VALID_SLUGS\n'
+        # A plain constant no test names beside the map is still a pin when
+        # one helper builds it into a card and another checks that against
+        # the map: the code under test refuses the retired project.
+        'TRIAL = "dreadnought-foundry/handover-sandbox"\n'
+        "def _trial_card():\n"
+        '    return f"on {TRIAL}"\n'
+        "def _check(text):\n"
+        "    return check_card(text, MAP)\n"
+        'NAMES = ("pause-sandbox",)\n'
+        "def test_through_helpers():\n"
+        "    assert _check(_trial_card()) == [] and NAMES\n"
+        # The same repository in a constant only a map-free test reads is a
+        # fixture.
+        'SPARE = "dreadnought-foundry/deploy-trial"\n'
+        "def test_spare():\n"
+        '    assert SPARE.endswith("trial")\n'
+        # A bare annotation binds no value: the guard reads past it rather
+        # than failing the sweep on an unrelated module.
+        "LATER: str\n"
+        # The same reach from a `unittest.TestCase` method, async or not: the
+        # class shape is as live as the module-level `def test_…` one.
+        'PAUSE = "dreadnought-foundry/pause-sandbox"\n'
+        "def _pause_card():\n"
+        '    return f"on {PAUSE}"\n'
+        "class TheRule(unittest.TestCase):\n"
+        "    def test_in_a_class(self):\n"
+        "        assert _check(_pause_card()) == []\n"
+        'GONE = "dreadnought-foundry/deploy-trial"\n'
+        "class TheAsyncRule(unittest.IsolatedAsyncioTestCase):\n"
+        "    async def test_async_in_a_class(self):\n"
+        "        assert check_card(GONE, MAP) == []\n",
         encoding="utf-8")
     assert throwaway_pins(module) == [
         "test_probe.py:13 SLUGS pins 'handover-sandbox' into parametrize",
+        "test_probe.py:25 TRIAL pins 'dreadnought-foundry/handover-sandbox' "
+        "through test_through_helpers",
+        "test_probe.py:37 PAUSE pins 'dreadnought-foundry/pause-sandbox' "
+        "through test_in_a_class",
+        "test_probe.py:43 GONE pins 'dreadnought-foundry/deploy-trial' "
+        "through test_async_in_a_class",
         "test_probe.py:4 test_live pins 'pause-sandbox'",
         "test_probe.py:5 test_live pins 'onboard-sandbox-7'",
         "test_probe.py:22 test_snapshot pins 'onboard-sandbox-6'"]
