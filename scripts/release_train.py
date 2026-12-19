@@ -1023,24 +1023,31 @@ def read_checks(check_runs, workflow_runs=None) -> Checks:
                   read, skipped)
 
 
-def _gh_lines(path: str, jq: str, what: str, sha: str) -> list:
+def _gh_lines(path: str, jq: str, what: str, sha: str, token=None) -> list:
     """`gh api --paginate` streamed one JSON object per line — a bare
-    paginate concatenates whole pages into one unparseable blob."""
+    paginate concatenates whole pages into one unparseable blob. `token`,
+    when given, is the GH_TOKEN this one read is made as."""
     out = subprocess.run(
         ["gh", "api", "--paginate", path, "--jq", jq],
         capture_output=True, text=True,
+        env=None if token is None else {**os.environ, "GH_TOKEN": token},
     )
     if out.returncode != 0:
         raise RuntimeError(f"gh could not read {what} on {sha}: {out.stderr.strip()}")
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-def fetch_checks(repo: str, sha: str) -> Checks:
+def fetch_checks(repo: str, sha: str, runs_token=None) -> Checks:
     """Green-at-SHA from GitHub, read ONCE: the check runs on the SHA and the
     workflow-runs record that ties each check suite to the workflow file and
     event that produced it — the two payloads the merge gate reads, in the
     same shapes. There is no loop and no wait; a pending answer is a pending
-    answer."""
+    answer.
+
+    `runs_token` makes the workflow-runs read as another identity (DRE-10733):
+    the merge gate's qa-bot token reads checks but holds no Actions access,
+    and the gate's workflow token holds Actions access but not checks. None,
+    the default, reads both as the ambient GH_TOKEN, as before."""
     # per_page=100 on both: the default page of check runs is 30, and main's
     # head carries ~150, so the one logical read is two pages, not five.
     check_runs = _gh_lines(
@@ -1050,7 +1057,7 @@ def fetch_checks(repo: str, sha: str) -> Checks:
     workflow_runs = _gh_lines(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
         ".workflow_runs[] | {id, name, path, event, status, conclusion, check_suite_id}",
-        "the workflow runs", sha)
+        "the workflow runs", sha, token=runs_token)
     return read_checks(check_runs, workflow_runs)
 
 

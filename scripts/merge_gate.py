@@ -711,6 +711,20 @@ STAGE_DECISION_VERIFIED = "verified"
 STAGE_DECISION_UNVERIFIED = "unverified"
 STAGE_DECISION_UNKNOWN = "unknown"
 
+#: What `red_main_hold.py read` answers about the default branch (DRE-10733).
+#: `red` is red with its repair in flight, the one answer that holds;
+#: `unrepaired` is red with no repair coming, and holds nothing; `unknown` is
+#: a failed read, and gates the pull request as `live`.
+MAIN_GREEN = "green"
+MAIN_RED = "red"
+MAIN_UNREPAIRED = "unrepaired"
+MAIN_UNKNOWN = "unknown"
+MAIN_STATES = (MAIN_GREEN, MAIN_RED, MAIN_UNREPAIRED, MAIN_UNKNOWN)
+#: The repair's head branch prefix: the one pull request the hold lets merge.
+REPAIR_BRANCH_PREFIX = "repair/"
+#: How the red-main wait's reason opens. DRE-10712's merge slot reads it.
+RED_MAIN_WAIT_OPENER = "main is red at"
+
 
 @dataclass(frozen=True)
 class VerifierScope:
@@ -2106,6 +2120,26 @@ def evaluate_stage_decision(stage_decision, reason="",
     return Decision("human", f"stage change: the CEO's decision is {status} — {why}")
 
 
+def evaluate_red_main(stage, main, main_sha="", main_check="",
+                      head_branch="") -> Optional[Decision]:
+    """The red-main hold (DRE-10733): in a `prelaunch` repo, while `main` is
+    red and its repair is in flight, the gate merges the repair and nothing
+    else. None = proceed.
+
+    Only `main` red holds. `unrepaired` holds nothing, because no repair is
+    coming to clear it, and `unknown` is gated as `live` by the caller. The
+    repair is a pull request on a `repair/` branch. The check name is GitHub's
+    and the repo's, so the reason carries no verdict marker and one line."""
+    if stage != STAGE_PRELAUNCH or main != MAIN_RED:
+        return None
+    if (head_branch or "").startswith(REPAIR_BRANCH_PREFIX):
+        return None
+    check = " ".join(without_verdict_markers(main_check or "").split())
+    named = f" ({check})" if check else ""
+    return Decision("wait", f"{RED_MAIN_WAIT_OPENER} {(main_sha or '?')[:12]}{named} — "
+                            "in a prelaunch repo only the repair merges until main is green")
+
+
 def decide(*args, owners=None, **kwargs) -> Decision:
     """The whole gate — `_decide`'s conditions, then condition O (DRE-4341)
     over `owners`, `code_owner_hold.read_owners`'s answer. Every decision
@@ -2151,9 +2185,12 @@ def _decide(
     stage_decision=None,
     stage_decision_reason: str = "",
     stage_unread: bool = False,
+    main=MAIN_GREEN,
+    main_sha: str = "",
+    main_check: str = "",
 ) -> Decision:
     """The whole gate: conditions 0 → D → 1 → 2 → 3 → B → P → S → F → 4 → W
-    → O → G, first blocker wins.
+    → O → G → R, first blocker wins.
     `review_suites` is the verified-origin record from review_suite_ids();
     the default (empty — nothing excluded) is the fail-closed direction.
     `head_branch` / `pr_author` / `pr_commits` are the dependabot-policy
@@ -2267,10 +2304,21 @@ def _decide(
     passed alone is a stage change. `stage_unread` is one whose release.json
     could not be read on both sides: gated as a stage change, and held. Evaluated LAST, after O, so a stage
     change waits for a person only once every other condition said merge.
-    The defaults reproduce the pre-DRE-10719 behavior."""
+    The defaults reproduce the pre-DRE-10719 behavior.
+
+    `main` / `main_sha` / `main_check` are condition R's record (DRE-10733),
+    what `red_main_hold.py read` answered about the default branch's head.
+    Under `prelaunch`, `red` makes every pull request but a `repair/` one
+    wait, evaluated after G so it holds only a pull request every other
+    condition would merge; `unknown`, or any value that is not one of the
+    four, gates the pull request as `live`, the way every doubt reads. Under
+    `live` it changes nothing. The default (`green`) reproduces the
+    pre-DRE-10733 behavior."""
     stage_change = bool(stage_change or stage_unread
                         or stage_decision is not None)
     prelaunch = gated_as_prelaunch(stage, stage_change, head_branch)
+    if main not in (MAIN_GREEN, MAIN_RED, MAIN_UNREPAIRED):
+        prelaunch = False
     blocked = evaluate_conflict(merge_state)
     if blocked:
         return blocked
@@ -2439,6 +2487,12 @@ def _decide(
                                           unread=stage_unread)
         if blocked:
             return _decided(blocked)
+
+    # Condition R (DRE-10733), after G: in a prelaunch repo, while main is red
+    # and its repair is in flight, only the repair merges.
+    blocked = evaluate_red_main(stage, main, main_sha, main_check, head_branch)
+    if blocked:
+        return _decided(blocked)
 
     if not reviewed:
         # The verdict is named by its first line with every verdict marker
@@ -2621,6 +2675,17 @@ def build_parser() -> argparse.ArgumentParser:
                              "read on both sides, so whether it changes the "
                              "stage is unknown — gated as a stage change, and "
                              "held until a read succeeds")
+    # The red-main hold (DRE-10733) — optional; omitted, main reads green.
+    parser.add_argument("--main", default=MAIN_GREEN, choices=MAIN_STATES,
+                        help="`red_main_hold.py read`'s answer for the default "
+                             "branch: under prelaunch, red waits every pull "
+                             "request but a repair/ one, and unknown gates it "
+                             "as live. Changes nothing under live")
+    parser.add_argument("--main-sha", default="",
+                        help="the default branch's head, named in the wait's reason")
+    parser.add_argument("--main-check", default="",
+                        help="the first failing check at that head, named in "
+                             "the wait's reason")
     return parser
 
 
@@ -2982,6 +3047,7 @@ def main(argv=None) -> int:
         stage_decision=args.stage_decision,
         stage_decision_reason=args.stage_decision_reason,
         stage_unread=args.stage_unread,
+        main=args.main, main_sha=args.main_sha, main_check=args.main_check,
     )
     if body_note:
         decision.notes.append(body_note)

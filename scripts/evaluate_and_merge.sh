@@ -722,6 +722,16 @@ gate_decision() {
 }
 gate_decision > /tmp/gate-decision
 
+# The red-main hold this head stands under, if any (DRE-10733): the `main`
+# sha12 of the gate's own held note for this head when it is newer than any
+# lift, out of the comments read above. Empty is none.
+STANDING_HOLD=$(python3 .bureau-pipeline/scripts/red_main_hold.py standing \
+  --comments-file /tmp/comments.json --head "$SHA" --author "$QA_LOGIN" 2>/dev/null || true)
+STAGE=
+MAIN=
+MAIN_SHA=
+MAIN_REPAIR=
+
 # The stage look (DRE-10719): only on a stop at the critic (`stage=ask`), the
 # one place a prelaunch stage changes the answer, the repo's stage is read
 # ONCE, from its default branch, and the decision runs again with it. A read
@@ -730,7 +740,10 @@ gate_decision > /tmp/gate-decision
 # (tests/test_fix_lane_recheck_scenario.py): the look costs one contents
 # read and one local evaluation, on a stop at the critic only — an approved
 # pull request, and a stop at any other condition, reads no stage.
-if grep -qx 'stage=ask' /tmp/gate-decision; then
+# DRE-10733: and on any evaluation of a head the gate holds while main is
+# red, so an approval that lands during the hold never merges past it, and
+# the lifted note can say why the hold lifted.
+if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
   python3 .bureau-pipeline/scripts/release_stage.py read --repo "$REPO_FULL" \
     > /tmp/release-stage.txt 2>/dev/null || true
   STAGE=$(grep -m1 '^stage=' /tmp/release-stage.txt | cut -d= -f2- || true)
@@ -738,6 +751,23 @@ if grep -qx 'stage=ask' /tmp/gate-decision; then
   [ "$STAGE" = prelaunch ] || STAGE=live
   echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
   STAGE_ARGS=(--stage "$STAGE")
+  # The red-main read (DRE-10733), under prelaunch only: `main`'s head read
+  # once, its Actions half as the workflow token (the qa-bot App has no
+  # Actions access). A read that fails, or prints no answer, is unknown, which
+  # the gate gates as live.
+  if [ "$STAGE" = prelaunch ]; then
+    python3 .bureau-pipeline/scripts/red_main_hold.py read \
+      --repo "$REPO_FULL" --default-branch "$DEFAULT_BRANCH" \
+      --actions-token-env WORKFLOW_TOKEN > /tmp/red-main.txt 2>/dev/null || true
+    MAIN=$(grep -m1 '^main=' /tmp/red-main.txt | cut -d= -f2- || true)
+    case "$MAIN" in green|red|unrepaired|unknown) ;; *) MAIN=unknown ;; esac
+    MAIN_SHA=$(grep -m1 '^sha=' /tmp/red-main.txt | cut -d= -f2- || true)
+    MAIN_CHECK=$(grep -m1 '^check=' /tmp/red-main.txt | cut -d= -f2- || true)
+    MAIN_REPAIR=$(grep -m1 '^repair=' /tmp/red-main.txt | cut -d= -f2- || true)
+    MAIN_WHY=$(grep -m1 '^reason=' /tmp/red-main.txt | cut -d= -f2- || true)
+    echo "main: $MAIN — ${MAIN_WHY:-the red-main reader printed no answer}"
+    STAGE_ARGS+=("--main=$MAIN" "--main-sha=$MAIN_SHA" "--main-check=$MAIN_CHECK")
+  fi
   gate_decision > /tmp/gate-decision
 fi
 cat /tmp/gate-decision
@@ -800,6 +830,44 @@ if fix_lane_wait; then
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+
+# The red-main notes (DRE-10733), before any decision's arm, each through
+# gate_note.py under the gate's own login. Held: once per head and main sha,
+# naming the repair it waits on. Lifted: once, when this evaluation did not
+# decide the red-main wait and the newest of this head's held and lifted
+# notes is a held one — and only when this evaluation's reading says why (a
+# reading that is still red, or none at all, lifts nothing). The sweep
+# (DRE-10737) sends a pull request whose newest note is a held one back here.
+if [ "$DECISION" = wait ] && grep -q '^reason=main is red at ' /tmp/gate-decision; then
+  HELD_MARK=$(python3 .bureau-pipeline/scripts/red_main_hold.py held-note \
+    --head "$SHA" --main-sha "$MAIN_SHA" --repair "${MAIN_REPAIR:-none}" \
+    --out /tmp/red-main-held-note.md | grep -m1 '^marker=' | cut -d= -f2- || true)
+  if [ -n "$HELD_MARK" ]; then
+    python3 .bureau-pipeline/scripts/gate_note.py \
+      --repo "$REPO_FULL" \
+      --pr "$PR" \
+      --author "$QA_LOGIN" \
+      --marker "$HELD_MARK" \
+      --body-file /tmp/red-main-held-note.md \
+      || echo "the red-main held note did not post — the hold stands; the next evaluation tries again"
+  fi
+elif [ -n "$STANDING_HOLD" ]; then
+  LIFTED_MARK=$(python3 .bureau-pipeline/scripts/red_main_hold.py lifted-note \
+    --comments-file /tmp/comments.json --head "$SHA" --author "$QA_LOGIN" \
+    --stage "$STAGE" --main "$MAIN" --main-sha "$MAIN_SHA" \
+    --out /tmp/red-main-lifted-note.md | grep -m1 '^marker=' | cut -d= -f2- || true)
+  if [ -n "$LIFTED_MARK" ]; then
+    python3 .bureau-pipeline/scripts/gate_note.py \
+      --repo "$REPO_FULL" \
+      --pr "$PR" \
+      --author "$QA_LOGIN" \
+      --marker "$LIFTED_MARK" \
+      --body-file /tmp/red-main-lifted-note.md \
+      || echo "the red-main lifted note did not post — the next evaluation tries again"
+  else
+    echo "red-main hold on $STANDING_HOLD still stands: main reads ${MAIN:-unread}"
+  fi
+fi
 
 # A prelaunch merge that did not wait for the critic (DRE-10719).
 SKIPPED_REVIEW=no
