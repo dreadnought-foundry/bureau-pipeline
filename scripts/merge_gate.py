@@ -692,9 +692,10 @@ class Decision:
     #: again with it (`verifier_scope=ask`).
     ask_verifier_scope: bool = False
     #: The release stage (DRE-10719): True only when the caller passed no
-    #: stage and the decision stopped at condition 2, the only place a
-    #: `prelaunch` reading could change it. The workflow then reads the stage
-    #: once and asks again with it (`stage=ask`).
+    #: stage and the decision stopped at condition 2 or is a merge that is
+    #: not a repair's (DRE-10733's condition R), the places a `prelaunch`
+    #: reading could change it. The workflow then reads the stage once and
+    #: asks again with it (`stage=ask`).
     ask_stage: bool = False
     #: True only on a `prelaunch` merge with no critic APPROVE bound to the
     #: head: the review was not waited for, and the workflow says so after
@@ -2126,7 +2127,11 @@ def evaluate_red_main(stage, main, main_sha="", main_check="",
     red and its repair is in flight, the gate merges the repair and nothing
     else. None = proceed.
 
-    Only `main` red holds. `unrepaired` holds nothing, because no repair is
+    `stage` is the stage the pull request is GATED as, which `_decide` passes
+    from `gated_as_prelaunch`: a pull request that changes the stage mark and
+    a proof-record branch are always gated as `live`, so the hold no more
+    holds them than any pull request in a `live` repo — one answer to "gated
+    as live" for every prelaunch rule. Only `main` red holds. `unrepaired` holds nothing, because no repair is
     coming to clear it, and `unknown` is gated as `live` by the caller. The
     repair is a pull request on a `repair/` branch. The check name is GitHub's
     and the repo's, so the reason carries no verdict marker and one line."""
@@ -2292,10 +2297,11 @@ def _decide(
     Verifier verdict bound to the head is read, and one that does not pass
     holds. `gated_as_prelaunch` names the pull requests always gated as
     `live` whatever the stage. Any other value is `live`. The default (None)
-    is `live` too, and a decision that stopped at condition 2 then asks for
-    the stage (`ask_stage`), because there and only there a `prelaunch`
-    reading changes the answer: past 2 the two stages decide alike, reason
-    and carry included.
+    is `live` too, and a decision then asks for the stage (`ask_stage`) in
+    the two places a `prelaunch` reading changes the answer: a stop at
+    condition 2, and — since DRE-10733's condition R holds a merge while
+    `main` is red — a merge, except a repair's. Every stop between them
+    decides alike in both stages.
 
     `stage_change` / `stage_decision` / `stage_decision_reason` are condition
     G's record: whether the pull request changes `stage` or
@@ -2351,7 +2357,8 @@ def _decide(
 
     def _unread_stage(decision: Decision) -> Decision:
         """DRE-10719: a stop at condition 2 with no stage read asks for it —
-        the one place a `prelaunch` reading would decide differently. A stop
+        one of the two places a `prelaunch` reading decides differently (the
+        other is the merge, DRE-10733, asked for where it is decided). A stop
         at 3 never asks: condition 3 decides alike in both stages whenever
         the critic's APPROVE is bound to the head."""
         if stage is None and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change,
@@ -2489,8 +2496,10 @@ def _decide(
             return _decided(blocked)
 
     # Condition R (DRE-10733), after G: in a prelaunch repo, while main is red
-    # and its repair is in flight, only the repair merges.
-    blocked = evaluate_red_main(stage, main, main_sha, main_check, head_branch)
+    # and its repair is in flight, only the repair merges. It reads the stage
+    # as gated — `gated_as_prelaunch`, as every other prelaunch rule does.
+    blocked = evaluate_red_main(STAGE_PRELAUNCH if prelaunch else STAGE_LIVE,
+                                main, main_sha, main_check, head_branch)
     if blocked:
         return _decided(blocked)
 
@@ -2512,6 +2521,14 @@ def _decide(
         reason = f"CI green + critic APPROVE bound to {head_sha} — merge as qa-bot"
     decision = _decided(Decision("merge", reason))
     decision.skipped_review = not reviewed
+    # DRE-10733: with no stage read, the merge path asks for it too, because
+    # condition R decides here — an approval that landed before any hold was
+    # posted would otherwise merge past a red main. Never for a repair, which
+    # R never holds, nor a pull request always gated as `live`.
+    if (stage is None
+            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)
+            and not (head_branch or "").startswith(REPAIR_BRANCH_PREFIX)):
+        decision.ask_stage = True
     if note:
         decision.notes.append(note)
     # DRE-2416: freshness is not a gate, but a behind-base merge is
@@ -2650,7 +2667,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "reports it. Empty or unreadable with --base-ref "
                              "passed is UNKNOWN, and holds")
     # The release stage (DRE-10719) — optional; omitting it decides as
-    # `live` and, on a stop at condition 2, prints `stage=ask`.
+    # `live` and, on a stop at condition 2 or a merge, prints `stage=ask`.
     parser.add_argument("--stage", default=None,
                         help="the repo's effective stage as `release_stage.py "
                              "read --repo` prints it from the default branch: "
@@ -3078,7 +3095,8 @@ def main(argv=None) -> int:
     # The workflow reads the card once and runs the decision again with it.
     if decision.ask_verifier_scope:
         print("verifier_scope=ask")
-    # DRE-10719: only on a stop at condition 2 decided with no --stage.
+    # DRE-10719: only on a stop at condition 2, or (DRE-10733) a merge that
+    # is not a repair's, decided with no --stage.
     # The workflow reads the stage once and runs the decision again with it.
     if decision.ask_stage:
         print("stage=ask")

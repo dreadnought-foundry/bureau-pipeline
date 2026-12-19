@@ -93,6 +93,10 @@ MAIN_UNKNOWN = merge_gate.MAIN_UNKNOWN
 REPAIR_REUSABLE_SUFFIX = "/.github/workflows/red-main-repair.yml"
 NO_REPAIR = "none"
 
+#: The lifted note's stage when the stage read failed (DRE-10733): gated as
+#: `live`, said as unread. The shell passes it; the gate never sees it.
+STAGE_UNREAD = "unread"
+
 HELD = "Merge gate: held while main is red"
 LIFTED = "Merge gate: red-main hold lifted"
 
@@ -115,8 +119,10 @@ class _ReadError(RuntimeError):
     """A gh read failed or answered something that is not its record."""
 
 
-def _gh_json(path: str, what: str, token=None, jq: Optional[str] = None):
-    argv = ["gh", "api", path] + (["--jq", jq] if jq else [])
+def _gh_json(path: str, what: str, token=None, jq: Optional[str] = None,
+             paginate: bool = False):
+    argv = (["gh", "api"] + (["--paginate"] if paginate else []) + [path]
+            + (["--jq", jq] if jq else []))
     p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
         argv, capture_output=True, text=True, check=False,
         env=None if token is None else {**os.environ, "GH_TOKEN": token})
@@ -126,6 +132,16 @@ def _gh_json(path: str, what: str, token=None, jq: Optional[str] = None):
         return p.stdout.strip()
     try:
         return json.loads(p.stdout)
+    except ValueError as e:
+        raise _ReadError(f"{what} is not JSON: {e}") from e
+
+
+def _gh_rows(path: str, jq: str, what: str, token=None) -> list:
+    """`gh api --paginate` over every page, one JSON object a line — the
+    shape `release_train._gh_lines` reads, raising `_ReadError` instead."""
+    out = _gh_json(path, what, token=token, jq=jq, paginate=True)
+    try:
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
     except ValueError as e:
         raise _ReadError(f"{what} is not JSON: {e}") from e
 
@@ -192,19 +208,31 @@ def read(repo: str, default_branch: str, actions_token=None) -> MainState:
         return MainState(MAIN_GREEN, sha, "", NO_REPAIR,
                          f"{default_branch} reads {checks.state} at {sha[:12]}: {checks.detail}")
     check = first_failing_check(checks)
+    # Two reads more, made only when `main` is red. The open pull requests are
+    # one page: GitHub lists them newest first by default, and the repair's
+    # pull request, opened for the head that just went red, is among the
+    # newest, so a hundred older ones never hide it. The workflow runs are
+    # every page (vendor-boundaries question 4): GitHub lists them newest
+    # first too, but a head that has sat a while carries more than a hundred,
+    # and a repair run missed there would read `unrepaired` — the hold would
+    # fail open. The runs at this head were read once already, inside
+    # `fetch_checks`, whose projection keeps neither `head_sha` nor
+    # `referenced_workflows`. Reading them again here, deliberately, leaves
+    # the release train's own read as it is.
     try:
         pulls = _gh_json(f"repos/{repo}/pulls?state=open&base={quote(default_branch, safe='')}"
                          "&per_page=100", "the open pull requests")
-        runs = _gh_json(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
-                        f"the workflow runs at {sha[:12]}", token=actions_token)
+        runs = _gh_rows(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+                        ".workflow_runs[]", f"the workflow runs at {sha[:12]}",
+                        token=actions_token)
     except _ReadError as e:
         return _unknown(sha, str(e))
     if not isinstance(pulls, list):
         return _unknown(sha, "the open pull requests are not a list")
-    if not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
+    if not all(isinstance(r, dict) for r in runs):
         return _unknown(sha, f"the workflow runs at {sha[:12]} are not a record")
     number = repair_pull(pulls, sha)
-    run_id = None if number is not None else repair_run(runs["workflow_runs"], sha)
+    run_id = None if number is not None else repair_run(runs, sha)
     if number is not None:
         repair = f"#{number}"
     elif run_id is not None:
@@ -245,7 +273,13 @@ def lifted_note(head: str, main_sha12: str, why: str) -> str:
 
 def lifted_why(stage: str, main: str, main_sha: str) -> Optional[str]:
     """Why a standing hold no longer holds, for this evaluation's reading —
-    or None when the reading still holds it, or nothing was read."""
+    or None when the reading still holds it, or nothing was read.
+
+    `stage` is `prelaunch`, `live`, or `unread` (STAGE_UNREAD): a stage read
+    that failed, which the shell gates as live but which is never said to
+    read live (console-honesty rule 2: unknown is shown as unknown)."""
+    if stage == STAGE_UNREAD:
+        return "the repo's stage could not be read, so this evaluation gated it as live"
     if stage == merge_gate.STAGE_LIVE:
         return "the repo's stage reads live"
     if stage != merge_gate.STAGE_PRELAUNCH or main == MAIN_RED:

@@ -515,9 +515,11 @@ set -e
 #   wait posts one held note per head and main sha. A later evaluation that
 #   decides anything else posts one lifted note naming why. While a held note
 #   stands for the head, the stage and main are read on every evaluation, an
-#   approved one included, so an approval during the hold never merges past
-#   it. The Actions half of the read is made as WORKFLOW_TOKEN: the qa-bot App
-#   has no Actions access.
+#   it. A merge decided with no stage asks for one too (`stage=ask`), so an
+#   approval that lands before any hold meets it as well. A stage read that
+#   failed is gated as live, and the lifted note says it was not read. The
+#   Actions half of the read is made as WORKFLOW_TOKEN: the qa-bot App has no
+#   Actions access.
 
 set -euo pipefail
 
@@ -739,18 +741,21 @@ gate_decision > /tmp/gate-decision
 STANDING_HOLD=$(python3 .bureau-pipeline/scripts/red_main_hold.py standing \
   --comments-file /tmp/comments.json --head "$SHA" --author "$QA_LOGIN" 2>/dev/null || true)
 STAGE=
+STAGE_SAID=
 MAIN=
 MAIN_SHA=
 MAIN_REPAIR=
 
-# The stage look (DRE-10719): only on a stop at the critic (`stage=ask`), the
-# one place a prelaunch stage changes the answer, the repo's stage is read
-# ONCE, from its default branch, and the decision runs again with it. A read
-# that fails, or prints anything but prelaunch, is live. The first pass is
-# never printed, so a run still prints ONE decision before its second looks
-# (tests/test_fix_lane_recheck_scenario.py): the look costs one contents
-# read and one local evaluation, on a stop at the critic only — an approved
-# pull request, and a stop at any other condition, reads no stage.
+# The stage look (DRE-10719): only on a stop at the critic or a merge
+# (`stage=ask`), the places a prelaunch stage changes the answer, the repo's
+# stage is read ONCE, from its default branch, and the decision runs again
+# with it. A read that fails, or prints anything but prelaunch, is live. The
+# first pass is never printed, so a run still prints ONE decision before its
+# second looks (tests/test_fix_lane_recheck_scenario.py): the look costs one
+# contents read and one local evaluation, on a stop at the critic or a merge
+# only — a stop at any other condition, and a repair's merge, reads no stage.
+# DRE-10733 added the merge: condition R holds an approved pull request while
+# main is red, so an approval that lands before any hold still meets it.
 # DRE-10733: and on any evaluation of a head the gate holds while main is
 # red, so an approval that lands during the hold never merges past it, and
 # the lifted note can say why the hold lifted.
@@ -759,6 +764,14 @@ if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
     > /tmp/release-stage.txt 2>/dev/null || true
   STAGE=$(grep -m1 '^stage=' /tmp/release-stage.txt | cut -d= -f2- || true)
   STAGE_WHY=$(grep -m1 '^reason=' /tmp/release-stage.txt | cut -d= -f2- || true)
+  # What the lifted note may say about the stage: the reading when there was
+  # one, `unread` when the reader printed no stage or said the read failed —
+  # gated as live all the same, but never said to read live.
+  case "$STAGE" in
+    prelaunch|live) STAGE_SAID=$STAGE ;;
+    *) STAGE_SAID=unread ;;
+  esac
+  case "$STAGE_WHY" in *"could not be read"*) STAGE_SAID=unread ;; esac
   [ "$STAGE" = prelaunch ] || STAGE=live
   echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
   STAGE_ARGS=(--stage "$STAGE")
@@ -865,7 +878,7 @@ if [ "$DECISION" = wait ] && grep -q '^reason=main is red at ' /tmp/gate-decisio
 elif [ -n "$STANDING_HOLD" ]; then
   LIFTED_MARK=$(python3 .bureau-pipeline/scripts/red_main_hold.py lifted-note \
     --comments-file /tmp/comments.json --head "$SHA" --author "$QA_LOGIN" \
-    --stage "$STAGE" --main "$MAIN" --main-sha "$MAIN_SHA" \
+    --stage "$STAGE_SAID" --main "$MAIN" --main-sha "$MAIN_SHA" \
     --out /tmp/red-main-lifted-note.md | grep -m1 '^marker=' | cut -d= -f2- || true)
   if [ -n "$LIFTED_MARK" ]; then
     python3 .bureau-pipeline/scripts/gate_note.py \
