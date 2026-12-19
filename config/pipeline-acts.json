@@ -1895,6 +1895,24 @@
         "file": "scripts/reconcile.py",
         "anchor": "promotion_stall.notice("
       }
+    },
+    {
+      "name": "polish-follow-up",
+      "tag": "polish-follow-up",
+      "adopted": false,
+      "kind": "progress",
+      "means": "In a `prelaunch` repo the latest critic verdict on a pull request sorted findings under `### Polish` inside `## For the fixing agent`, and scripts/review_follow_up.py filed ONLY the polish card for them in Intake — titled `<repo slug>: polish findings on #<pr> — <card>`, labeled `repo:<slug>`, `agent:engineer` and the polish list's label (`polish_list.LABEL`) — and posted one comment on the pull request whose first line opens `📋 polish-follow-up: <DRE-n> — the critic sorted its findings on #<pr> under Polish` and names that card. The card's body opens `Polish list: findings on #<pr> the critic sorted under Polish.` and quotes those findings word for word. A run that also files the findings card posts `review-follow-up` instead, naming both.",
+      "state": "unchanged",
+      "next_actor": "groomer.py",
+      "discharges": null,
+      "subscriber": "groomer.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is expected to follow the comment on the pull request — the polish card it names waits frozen on the polish list until the project is marked live or a person removes the label, which nothing bounds (scripts/polish_list.py); the console declares no cadence for it either (DRE-10834).",
+      "why": "DRE-10842, epic DRE-10828 (\"group and freeze\", key `group-prs`, the CEO 2026-12-14). Until a `prelaunch` project's first version ships, a follow-up is built only when a first-version flow needs it, and the rest goes on the polish list. A polish-only verdict is `APPROVE` (DRE-10830), so qa-review's own step is the one caller that meets it, often while the pull request is still open. The comment is its OWN act, never `review-follow-up`, because the merged-review backstop (DRE-10732) reads a `review-follow-up` trailer as proof that a merged pull request's findings were filed, and a polish card filed before the merge proves nothing about a later head's review: the backstop must still watch the pull request. PROGRESS: it holds nothing on the pull request; the card is frozen work. One polish card per pull request: never while a findings card or a polish card is open for it (`linear_ops.find_open`, both titles looked up before anything is filed), nor once the pull request carries this act's comment or the findings mode's `review-follow-up` comment; a failed lookup files nothing. An open polish card never stops the findings card. `adopted: false`: the tag is not a suppression key, and the writer reads its act off this row by its path and anchor, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10834).",
+      "emits": {
+        "file": "scripts/review_follow_up.py",
+        "anchor": "POLISH_LINE = \"{mark} {tag}: {card} — the critic sorted its findings on #{pr} under Polish"
+      }
     }
   ],
   "console": {
