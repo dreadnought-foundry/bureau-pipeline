@@ -108,7 +108,8 @@ def test_the_file_declares_each_op_with_its_command_and_its_writes():
     assert ops == {
         "variable": {"variable-set", "variable-delete", "variable-list"},
         "bot-pr": {"branch-create", "file-put", "pr-open", "pr-close", "branch-delete", "pr-view"},
-        "linear-admin": {"project-status", "sandbox-card-file", "sandbox-card-cancel"},
+        "linear-admin": {"project-status", "sandbox-card-file", "sandbox-card-cancel",
+                         "sandbox-initiative-mark", "sandbox-initiative-retire"},
         "script": {"script"},
         "workflow": {"workflow-dispatch"},
     }
@@ -315,6 +316,12 @@ RENDERED = [
       "a fixture."], True),
     ({"op": "sandbox-card-cancel", "title": FIXTURE_TITLE},
      ["python3", "scripts/operator_do.py", "linear", "sandbox-card-cancel", FIXTURE_TITLE], True),
+    ({"op": "sandbox-initiative-mark", "initiative": "Sandbox: Initiatives proof"},
+     ["python3", "scripts/operator_do.py", "linear", "sandbox-initiative-mark",
+      "Sandbox: Initiatives proof"], True),
+    ({"op": "sandbox-initiative-retire", "initiative": "Demo · Desk"},
+     ["python3", "scripts/operator_do.py", "linear", "sandbox-initiative-retire",
+      "Demo · Desk"], True),
     ({"op": "workflow-dispatch", "repo": PIPELINE, "workflow": SELF_RECONCILE},
      ["gh", "workflow", "run", SELF_RECONCILE, "--ref", "main", "-R", PIPELINE], True),
     ({"op": "script", "repo": "dreadnought-foundry/agent-bureau", "path": "scripts/proof_release.py",
@@ -1151,3 +1158,94 @@ def test_unmet_reads_an_unread_or_absent_repository_as_holding_nothing():
     needs = {PIPELINE: {"contents": "read"}, DEMO: {"contents": "write"}}
     assert operator_do_ops.unmet(needs, {PIPELINE: "unread 404"}) == [
         f"contents=none on {PIPELINE}, needs read", f"contents=none on {DEMO}, needs write"]
+
+
+# --- DRE-10355: a demo or proof initiative, marked sandbox or retired --------
+
+#: The text a row's card might carry; a fixture-initiative need not be quoted.
+INITIATIVE_TEXT = "Retire the demo initiatives the console shows the CEO."
+README_CARVE_OUT = (
+    "No op sets a secret or reaches an organization or an environment: a step that needs any "
+    "of them is refused by check and left for a person. An initiative is reached by exactly two "
+    "ops, sandbox-initiative-mark and sandbox-initiative-retire, and only one whose name opens "
+    "`Demo · ` or `Sandbox: ` (the `fixture-initiative` field); a step on any other initiative, "
+    "or any other change to one, is refused by check and left for a person.")
+
+
+def test_the_two_initiative_ops_are_linear_admin_writes_of_one_fixture_initiative_field():
+    doc = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    ops = doc["kinds"]["linear-admin"]["ops"]
+    for name in ("sandbox-initiative-mark", "sandbox-initiative-retire"):
+        assert ops[name]["fields"] == {"initiative": "fixture-initiative"}, name
+        assert ops[name]["writes"] is True, name
+        assert ops[name]["command"] == ["python3", "scripts/operator_do.py", "linear", name,
+                                        "{initiative}"], name
+    assert "fixture-initiative" in operator_do_ops.FIELD_TYPES
+    assert "initiative" not in doc["kinds"]
+
+
+def test_check_passes_a_demo_and_a_sandbox_initiative():
+    ok, refusals = _row_check("linear-admin",
+                              {"op": "sandbox-initiative-retire", "initiative": "Demo · Desk"},
+                              {"op": "sandbox-initiative-mark",
+                               "initiative": "Sandbox: Initiatives proof"},
+                              text=INITIATIVE_TEXT)
+    assert (ok, refusals) == (True, [])
+
+
+@pytest.mark.parametrize("name", ["Forge", "DeltaSolv MVP", "demo · Desk", "Demo - Desk",
+                                  "Sandbox Initiatives proof", " Demo · Desk", "Demo ·Desk"])
+def test_check_refuses_an_initiative_that_does_not_open_a_fixture_prefix(name):
+    for op in ("sandbox-initiative-mark", "sandbox-initiative-retire"):
+        ok, refusals = _row_check("linear-admin", {"op": op, "initiative": name},
+                                  text=f"{INITIATIVE_TEXT}\n{name}")
+        assert not ok
+        assert refusals == [f"op 1 {op}: `{name}` is not a fixture-initiative — it does not "
+                            "open `Demo · ` or `Sandbox: `"], (op, name)
+
+
+def test_check_refuses_forge_on_the_retire_op_naming_the_fixture_initiative_rule():
+    ok, refusals = _row_check("linear-admin",
+                              {"op": "sandbox-initiative-retire", "initiative": "Forge"},
+                              text="Retire `Forge`.")
+    assert not ok
+    assert _refused(refusals, 1, "sandbox-initiative-retire", "fixture-initiative")
+
+
+def test_check_refuses_a_fixture_initiative_on_more_than_one_line_or_not_text():
+    ok, refusals = _row_check("linear-admin",
+                              {"op": "sandbox-initiative-retire",
+                               "initiative": "Demo · Desk\nForge"}, text=INITIATIVE_TEXT)
+    assert not ok
+    assert _refused(refusals, 1, "sandbox-initiative-retire", "is not one line")
+    for bad in BAD_VALUES:
+        ok, refusals = _row_check("linear-admin",
+                                  {"op": "sandbox-initiative-mark", "initiative": bad},
+                                  text=INITIATIVE_TEXT)
+        assert not ok
+        assert _refused(refusals, 1, "sandbox-initiative-mark", "fixture-initiative")
+
+
+def test_check_refuses_any_other_field_on_an_initiative_op():
+    ok, refusals = _row_check("linear-admin",
+                              {"op": "sandbox-initiative-mark", "initiative": "Demo · Desk",
+                               "status": "Completed"}, text=INITIATIVE_TEXT)
+    assert not ok
+    assert _refused(refusals, 1, "sandbox-initiative-mark", "unknown field `status`")
+
+
+def test_the_initiative_ops_need_no_app_grant_and_name_no_repository():
+    plan = _plan("DRE-9731", "linear-admin",
+                 {"op": "sandbox-initiative-retire", "initiative": "Demo · Desk"})
+    assert operator_do_ops.needs(plan) == {}
+    assert operator_do_ops.plan_repos(plan) == []
+
+
+def test_the_readme_carries_the_initiative_carve_out_word_for_word():
+    readme = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["_readme"]
+    assert "an Initiative is not an op" not in readme
+    assert README_CARVE_OUT in readme
+    assert 'fixture-initiative is one line that opens exactly "Demo · " or "Sandbox: "' in readme
+    for said in ("sandbox-initiative-mark", "sandbox-initiative-retire", "non-archived",
+                 "never create a label", "never archive or delete", "`Canceled`"):
+        assert said in readme, said

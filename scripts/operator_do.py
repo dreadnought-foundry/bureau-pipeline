@@ -12,7 +12,8 @@ it. It writes nothing to Linear but the one project status the
 `linear-admin` op sets: the receipt and the close are the caller's
 (`machine_steps.py`'s, and `operator_agent_apply.py do-close`). The sandbox
 fixture card's two commands (DRE-9719) write through `linear_ops.create_card`
-and `linear_ops.cmd_state`, and nothing else.
+and `linear_ops.cmd_state`, and nothing else, and the two initiative commands
+(DRE-10355) make one `initiativeUpdate` each, and nothing else.
 
 ## check
 
@@ -133,6 +134,25 @@ cards of one title from passing silently. That card is left as it is —
 `sandbox-card-file` never files a second, so a person did. Both commands,
 with no `LINEAR_API_KEY`, send nothing and exit 1.
 
+## linear sandbox-initiative-mark and sandbox-initiative-retire
+
+`linear sandbox-initiative-mark "<initiative>"` and `linear
+sandbox-initiative-retire "<initiative>"` are what the two initiative ops
+render to (DRE-10355). Each refuses a name that opens neither `Demo · ` nor
+`Sandbox: `, then reads the initiatives named exactly that, with the
+workspace's initiative labels named `sandbox` in the same request, and
+refuses, sending nothing, when no non-archived initiative or more than one
+carries the name, or when there is no `sandbox` initiative label or more than
+one: a label is never created. Its one write is an `initiativeUpdate` whose
+`labelIds` are the initiative's own labels with `sandbox` added — retire also
+sets status `Canceled` — carrying only what is not already so; an initiative
+already so sends nothing and exits 0. It reads the initiative back, prints
+its status and labels, and exits 0 only when the read-back carries the label,
+and for retire the status `Canceled`. Nothing is archived or deleted, so a
+person undoes either in Linear by hand. An `initiativeUpdate` Linear refuses
+— the fleet's key is a member key — exits 1 with Linear's message, having
+changed nothing; with no `LINEAR_API_KEY` it sends nothing and exits 1.
+
 ## The reads, named
 
 Every Linear read here is direct, through `linear_ops.py`, and is counted
@@ -146,11 +166,14 @@ A pass makes at most:
     label ids;
   * two find_open reads per sandbox-card-cancel op, besides the reads
     `linear_ops.cmd_state` makes;
+  * two reads per sandbox-initiative-mark or sandbox-initiative-retire op
+    (the name lookup, which carries the `sandbox` initiative label in the
+    same request, and the read-back), and one when nothing needs sending;
   * one read of the key's user (`probe`).
 
 None of them goes through the console's read door, and each for a stated
 reason. The door serves no projects, so `project-status` has no door read to
-make. The door's `viewer` carries an id and not the key's `admin` or
+make, and no initiatives, so neither do the initiative commands. The door's `viewer` carries an id and not the key's `admin` or
 `guest`, so `probe` has none either. The sandbox commands add no read site: each read
 is a call to a function of `linear_ops` already in
 `config/linear-direct-reads.json`, kept, and none of their functions here
@@ -179,6 +202,9 @@ card's owner, who reads exactly what ran on the receipt.
                                                      exit 1: refused or an open card has it
     operator_do.py linear sandbox-card-cancel "<title>"
                                                      exit 1: none canceled, or another stays open
+    operator_do.py linear sandbox-initiative-mark "<initiative>"
+    operator_do.py linear sandbox-initiative-retire "<initiative>"
+                                                     exit 1: refused, or the read-back is not so
 """
 
 from __future__ import annotations
@@ -218,6 +244,10 @@ COMMAND_SECONDS = 600
 EXIT_NOT_STARTED, EXIT_TIMED_OUT = 127, 124
 PR_OPEN = "pr-open"
 PROJECT_STATUS = "project-status"
+#: The initiative label agent-bureau's console reads as a sandbox, and the
+#: status a retired one carries beside it (DRE-10355).
+SANDBOX_LABEL = "sandbox"
+RETIRED_STATUS = "Canceled"
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
@@ -608,6 +638,105 @@ def sandbox_card_cancel(title: str) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# linear sandbox-initiative-mark and sandbox-initiative-retire (DRE-10355)     #
+# --------------------------------------------------------------------------- #
+
+
+_INITIATIVES_QUERY = """query($name: String!, $label: String!) {
+  initiatives(filter: { name: { eq: $name } }, first: 10) {
+    nodes { id name status archivedAt labels { nodes { id name } } }
+  }
+  initiativeLabels(filter: { name: { eq: $label } }, first: 10) { nodes { id name } }
+}"""
+_INITIATIVE_UPDATE = """mutation($id: String!, $input: InitiativeUpdateInput!) {
+  initiativeUpdate(id: $id, input: $input) { success }
+}"""
+_INITIATIVE_QUERY = """query($id: String!) {
+  initiative(id: $id) { id name status labels { nodes { id name } } }
+}"""
+
+
+def _label_nodes(initiative: dict) -> list:
+    nodes = ((initiative or {}).get("labels") or {}).get("nodes") or []
+    return [n for n in nodes if isinstance(n, dict)]
+
+
+def _initiative_said(initiative: dict) -> str:
+    names = ", ".join(sorted(str(n.get("name")) for n in _label_nodes(initiative))) or "none"
+    return f"status {initiative.get('status') or 'unread'}, labels {names}"
+
+
+def sandbox_initiative(name: str, retire: bool) -> int:
+    """Add the existing `sandbox` initiative label to the one non-archived
+    initiative named exactly `name`, keeping its other labels; `retire` also
+    sets status `Canceled`. One `initiativeUpdate`, never an archive, a
+    delete or a new label. Exit 0 when the read-back — or, with nothing to
+    send, the lookup — shows the wanted state, 1 otherwise."""
+    command = f"sandbox-initiative-{'retire' if retire else 'mark'}"
+    prefixes = operator_do_ops.INITIATIVE_PREFIXES
+    if not name.startswith(prefixes):
+        print(f"{command} refused — {name!r} does not open "
+              f"{' or '.join(repr(p) for p in prefixes)}; nothing was sent")
+        return EXIT_REFUSED
+    if not os.environ.get("LINEAR_API_KEY"):
+        print(f"{command} refused — no LINEAR_API_KEY; nothing was sent")
+        return EXIT_REFUSED
+    try:
+        found = linear_ops.gql(_INITIATIVES_QUERY, {"name": name, "label": SANDBOX_LABEL}) or {}
+    except linear_ops.LinearError as exc:
+        print(f"{command} unread — {exc}")
+        return EXIT_REFUSED
+    named = [i for i in ((found.get("initiatives") or {}).get("nodes") or [])
+             if isinstance(i, dict) and i.get("name") == name and not i.get("archivedAt")]
+    if not named:
+        print(f"{command} refused — no initiative is named exactly {name!r}; nothing was sent")
+        return EXIT_REFUSED
+    if len(named) > 1:
+        print(f"{command} refused — {len(named)} initiatives are named exactly {name!r}; "
+              "nothing was sent")
+        return EXIT_REFUSED
+    labels = [n for n in ((found.get("initiativeLabels") or {}).get("nodes") or [])
+              if isinstance(n, dict) and n.get("name") == SANDBOX_LABEL and n.get("id")]
+    if not labels:
+        print(f"{command} refused — the workspace has no initiative label named exactly "
+              f"{SANDBOX_LABEL!r}, and none is created; nothing was sent")
+        return EXIT_REFUSED
+    if len(labels) > 1:
+        print(f"{command} refused — {len(labels)} initiative labels are named exactly "
+              f"{SANDBOX_LABEL!r}; nothing was sent")
+        return EXIT_REFUSED
+    initiative, label = named[0], labels[0]
+    own = [n.get("id") for n in _label_nodes(initiative) if n.get("id")]
+    update = {}
+    if label["id"] not in own:
+        update["labelIds"] = own + [label["id"]]
+    if retire and initiative.get("status") != RETIRED_STATUS:
+        update["status"] = RETIRED_STATUS
+    if not update:
+        print(f"{command} — initiative {name!r} is already so ({_initiative_said(initiative)}); "
+              "nothing was sent")
+        return EXIT_OK
+    try:
+        done = linear_ops.gql(_INITIATIVE_UPDATE, {"id": initiative["id"], "input": update})
+    except linear_ops.LinearError as exc:
+        print(f"{command} refused by Linear — {exc}")
+        return EXIT_REFUSED
+    if not ((done or {}).get("initiativeUpdate") or {}).get("success"):
+        print(f"{command} refused by Linear — the initiativeUpdate answered {done!r}")
+        return EXIT_REFUSED
+    try:
+        back = (linear_ops.gql(_INITIATIVE_QUERY, {"id": initiative["id"]}) or {}).get(
+            "initiative") or {}
+    except linear_ops.LinearError as exc:
+        print(f"{command} sent, and its read-back failed — {exc}")
+        return EXIT_REFUSED
+    print(f"initiative {name!r} read back: {_initiative_said(back)}")
+    labeled = label["id"] in [n.get("id") for n in _label_nodes(back)]
+    canceled = not retire or back.get("status") == RETIRED_STATUS
+    return EXIT_OK if labeled and canceled else EXIT_REFUSED
+
+
+# --------------------------------------------------------------------------- #
 # CLI                                                                          #
 # --------------------------------------------------------------------------- #
 
@@ -715,6 +844,13 @@ def main(argv: list[str] | None = None) -> int:
                             help="cancel the open sandbox fixture card with this title")
     sc.add_argument("title")
     sc.set_defaults(fn=_cmd_sandbox_card_cancel)
+    for cmd, retire, said in (("sandbox-initiative-mark", False,
+                               "add the sandbox label to one demo or proof initiative"),
+                              ("sandbox-initiative-retire", True,
+                               "add the sandbox label and set status Canceled")):
+        si = lin_sub.add_parser(cmd, help=said)
+        si.add_argument("initiative")
+        si.set_defaults(fn=lambda a, retire=retire: sandbox_initiative(a.initiative, retire))
 
     args = parser.parse_args(argv)
     return args.fn(args)
