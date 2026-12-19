@@ -1369,10 +1369,14 @@ class TheProofStageRule(_Cli):
         so it reads the one repository as a value of the repo map; the
         staging step reads its declaration before anything is minted."""
         with open(os.path.join(ROOT, "config", "repo-map.json"), encoding="utf-8") as fh:
-            sandboxes = sorted(v for v in json.load(fh).values() if v.endswith("-sandbox"))
-        # Read off the map rather than pinned, so retiring one sandbox's route
-        # cannot redden this test; the off-map refusal below keeps it biting.
-        self.assertTrue(sandboxes, "config/repo-map.json maps no `-sandbox` repository")
+            # A declared sandbox other than the demo first, the demo last.
+            sandboxes = sorted((v for v in json.load(fh).values() if ppr._sandbox_name(v)),
+                               key=lambda v: (v == SANDBOX_REPO, v))
+        # Read off the map with the production reader rather than pinned or
+        # matched by suffix, so retiring a sandbox's route — even the last one
+        # named `-sandbox` — cannot redden this test; the off-map refusal
+        # below keeps it biting.
+        self.assertTrue(sandboxes, "config/repo-map.json maps no declared sandbox")
         trial = sandboxes[0]
         block = {"stage": [{"op": "branch-create", "repo": trial,
                             "branch": "proof-stage-x", "from": "main"}],
