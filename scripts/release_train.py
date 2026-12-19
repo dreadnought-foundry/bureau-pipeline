@@ -495,7 +495,7 @@ SCHEMA: tuple[Field, ...] = (
           "set; `[]` turns the exclusion off. The globs are git's: `**/` "
           "matches any depth, including none.",
           optional=True),
-    Field("node_dir", "directory in the caller",
+    Field("node_dir", "directory in the caller, or null",
           "The directory, relative to the caller's root, whose `.nvmrc` names "
           "the Node major the surface's script needs (DRE-8463). The release "
           "job reads it in `Read the surface's node` and puts that Node on "
@@ -505,9 +505,11 @@ SCHEMA: tuple[Field, ...] = (
           "A failed Node step never stops the train — the script names its "
           "own refusal when Node is wrong. The version is never written "
           "anywhere but that `.nvmrc`. **Optional** — omit it and the surface "
-          "gets no Node step. Never absolute, never `..`, and the schema check "
-          "refuses one with no `.nvmrc` under it.",
-          optional=True),
+          "gets no Node step. Or declare it `null` to say on purpose that the "
+          "script runs no Node (DRE-11490), and the surface gets no Node "
+          "step, the same as when the field is omitted. Never absolute, never "
+          "`..`, and the schema check refuses one with no `.nvmrc` under it.",
+          nullable=True, optional=True),
     Field("infra", "object `{\"script\": \"<path>\"}`",
           "The surface's infrastructure deploy (DRE-10151, epic DRE-10145): "
           "`script` names the caller's infra script, which the shared "
@@ -903,7 +905,8 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
             bad("rollback_script",
                 f"names {value}, which this repository does not carry")
 
-    if "node_dir" in entry:
+    # A null says on purpose that the script runs no Node (DRE-11490).
+    if entry.get("node_dir") is not None:
         for said in _node_dir_problems(entry["node_dir"], repo_root):
             bad("node_dir", said)
 
@@ -962,7 +965,8 @@ def _node_dir_problems(node_dir, repo_root=None) -> list:
     — when the caller is read — a directory whose `.nvmrc` is actually there.
     """
     if not isinstance(node_dir, str) or not node_dir:
-        return ["must be a non-empty string naming a directory in this repository"]
+        return ["must be a non-empty string naming a directory in this "
+                "repository, or null"]
     if not node_dir.isprintable():
         return ["must be one line of printable characters"]
     if PurePosixPath(node_dir).is_absolute():
@@ -3748,16 +3752,17 @@ def _cmd_sandbox_repo(args) -> int:
 def _cmd_node_dir(args) -> int:
     """The surface's `node_dir` as ONE line, `node_dir=<value>`, for the
     release job's `$GITHUB_OUTPUT` (DRE-8463) — empty when the surface
-    declares none. A surface the file does not declare, or a value the schema
-    refuses, prints the empty line too, with the reason on stderr and exit 1:
-    the line is always there, and a refused value never reaches the output."""
+    declares none, or declares null (DRE-11490). A surface the file does not
+    declare, or a value the schema refuses, prints the empty line too, with
+    the reason on stderr and exit 1: the line is always there, and a refused
+    value never reaches the output."""
     entry = (load(args.file).get("surfaces") or {}).get(args.surface)
     if not isinstance(entry, dict):
         print("node_dir=")
         print(f"{TAG}: {args.file} declares no surface {args.surface!r}",
               file=sys.stderr)
         return 1
-    if "node_dir" not in entry:
+    if entry.get("node_dir") is None:
         print("node_dir=")
         return 0
     problems = _node_dir_problems(entry["node_dir"], args.repo_root)
