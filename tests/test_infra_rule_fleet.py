@@ -940,12 +940,34 @@ def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
         # fixture.
         'SPARE = "dreadnought-foundry/deploy-trial"\n'
         "def test_spare():\n"
-        '    assert SPARE.endswith("trial")\n',
+        '    assert SPARE.endswith("trial")\n'
+        # A bare annotation binds no value: the guard reads past it rather
+        # than failing the sweep on an unrelated module.
+        "LATER: str\n"
+        # The same reach from a `unittest.TestCase` method, async or not,
+        # through a helper that is itself a method: the class shape is as
+        # live as the module-level `def test_…` one.
+        'PAUSE = "dreadnought-foundry/pause-sandbox"\n'
+        "def _pause_card():\n"
+        '    return f"on {PAUSE}"\n'
+        "class TheRule(unittest.TestCase):\n"
+        "    def _ask_map(self, text):\n"
+        "        return check_card(text, MAP)\n"
+        "    def test_in_a_class(self):\n"
+        "        assert self._ask_map(_pause_card()) == []\n"
+        'GONE = "dreadnought-foundry/deploy-trial"\n'
+        "class TheAsyncRule(unittest.IsolatedAsyncioTestCase):\n"
+        "    async def test_async_in_a_class(self):\n"
+        "        assert check_card(GONE, MAP) == []\n",
         encoding="utf-8")
     assert throwaway_pins(module) == [
         "test_probe.py:13 SLUGS pins 'handover-sandbox' into parametrize",
         "test_probe.py:25 TRIAL pins 'dreadnought-foundry/handover-sandbox' "
         "through test_through_helpers",
+        "test_probe.py:37 PAUSE pins 'dreadnought-foundry/pause-sandbox' "
+        "through test_in_a_class",
+        "test_probe.py:45 GONE pins 'dreadnought-foundry/deploy-trial' "
+        "through test_async_in_a_class",
         "test_probe.py:4 test_live pins 'pause-sandbox'",
         "test_probe.py:5 test_live pins 'onboard-sandbox-7'",
         "test_probe.py:22 test_snapshot pins 'onboard-sandbox-6'"]
