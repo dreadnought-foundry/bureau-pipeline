@@ -331,14 +331,14 @@ In a `live` or unmarked repo nothing here applies. In a `prelaunch` repo cut
 one card per lane per batch, not one card per ruling. A batch card that
 absorbs cards already filed names them on its `Batch closes:` line. Absorb
 only cards still in Intake, and only a card that carries the batch card's own
-`repo:` label. An Intake card with no `repo:` label is given the batch card's
-label first, with
-`python3 .bureau-pipeline/scripts/linear_ops.py add-label <card> repo:<slug>`,
-and only then named on the line. A card labeled for another repo is not
-absorbed. The reason: the closer, the groomer's `rides-in-batch` rule and the
-Urgent fast path's hold all match a named card by its `repo:` label, so an
-unlabeled card on the line would be closed by none of them, held by none of
-them, and planned and built a second time.
+`repo:` label. Many Intake cards carry no `repo:` label at all: give such a
+card the batch card's label with
+`python3 .bureau-pipeline/scripts/linear_ops.py add-label <card> repo:<slug>`
+before you put it on the line. Leave a card labeled for a different repo off
+it. Why: three readers find a named card through its `repo:` label — the
+closer, the Urgent fast path's hold and the groomer's `rides-in-batch` rule —
+so nothing closes or holds a named card that lacks it, and it is planned and
+built twice.
 
 ## The lanes, and the verdict you owe every card (DRE-2724 / DRE-2824)
 
