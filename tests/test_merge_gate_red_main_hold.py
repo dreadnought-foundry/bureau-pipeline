@@ -38,6 +38,7 @@ from test_merge_gate_prelaunch import (  # noqa: E402
     GATE_HEAD, GREEN, LINEAR_STUB, FOLLOW_UP_STUB, LIVE_TEXT, PRELAUNCH_TEXT, QA, REPO, STUB,
     critic, check, fixture, verifier,
 )
+from test_merge_gate_verifier_scope import CARD_SNAPSHOT_STUB, NON_UI_CARD  # noqa: E402
 
 HEAD = "aa11" * 10
 MAIN = "9f" * 20
@@ -302,6 +303,21 @@ if __name__ == "__main__":
     sys.exit(_real.main(argv))
 '''
 
+# The stub `gh`, taught an Agent Fix lane: the first LANE_QUEUED_READS run
+# listings answer one queued run for this pull request, every later one none
+# (the DRE-6577 shape tests/test_fix_lane_recheck_scenario.py replays).
+LANE_STUB = STUB.replace(
+    'if args[:2] == ["run", "list"]:\n    emit([])\n',
+    'if args[:2] == ["run", "list"]:\n'
+    '    lane_reads = sum(1 for ln in open(os.environ["GH_LOG"])\n'
+    '                     if json.loads(ln)[:2] == ["run", "list"])\n'
+    '    if lane_reads > int(os.environ.get("LANE_QUEUED_READS") or 0):\n'
+    '        emit([])\n'
+    '    emit([{"status": "queued", "databaseId": 38025855568,\n'
+    '           "displayTitle": "Agent Fix #%s" % os.environ["PR"]}])\n',
+)
+assert LANE_STUB != STUB
+
 HELD_MARK = "Merge gate: held while main is red"
 LIFTED_MARK = "Merge gate: red-main hold lifted"
 APPROVE = "🔎 QA Critic — VERDICT: APPROVE @" + GATE_HEAD
@@ -327,7 +343,7 @@ class Thread:
         self.script = td / "evaluate_and_merge.sh"
         self.script.write_text(SCRIPT.read_text().replace("/tmp/", f"{td / 'scratch'}/"))
         (td / "bin").mkdir()
-        (td / "bin" / "gh").write_text(STUB)
+        (td / "bin" / "gh").write_text(LANE_STUB)
         (td / "bin" / "gh").chmod(0o755)  # nosec B103 — a test stub on PATH
         pipeline = td / ".bureau-pipeline"
         pipeline.mkdir()
@@ -336,7 +352,7 @@ class Thread:
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
         swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
-                   "red_main_hold.py": HOLD_STUB}
+                   "red_main_hold.py": HOLD_STUB, "card_snapshot.py": CARD_SNAPSHOT_STUB}
         for entry in (ROOT / "scripts").iterdir():
             if entry.name not in swapped:
                 os.symlink(entry, pipeline / "scripts" / entry.name)
@@ -352,18 +368,26 @@ class Thread:
         rows.append({"id": 500 + len(rows), "user": {"login": QA}, "body": body})
         (self.td / "comments.json").write_text(json.dumps(rows))
 
-    def evaluate(self, main=None, release=None, release_fails=()):
+    def evaluate(self, main=None, release=None, release_fails=(), lane_queued_reads=0,
+                 snapshot=None):
+        """`lane_queued_reads`: how many Agent Fix lane reads find a run
+        queued for this pull request. `snapshot`: the card the Verifier-scope
+        look reads (None: the read fails)."""
         td = self.td
         fx = fixture(release=self.release if release is None else release,
                      headRefName=self.branch)
         if release_fails:
             fx["release_fails"] = list(release_fails)
         (td / "fixture.json").write_text(json.dumps(fx))
-        for log in ("gh.log", "linear.log", "saw.log"):
+        for log in ("gh.log", "linear.log", "saw.log", "card.log"):
             (td / log).write_text("")
         proc = subprocess.run(  # nosec B603 B607 — fixed argv, our own script
             ["bash", str(self.script)], cwd=td, capture_output=True, text=True,
             env={**os.environ,
+                 "LANE_QUEUED_READS": str(lane_queued_reads),
+                 "FIX_LANE_RECHECK_SECONDS": "0", "FIX_LANE_RECHECK_CEILING_SECONDS": "0",
+                 "CARD_LOG": str(td / "card.log"),
+                 "CARD_SNAPSHOT": "" if snapshot is None else json.dumps(snapshot),
                  "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}",
                  "PR": "4242", "GH_TOKEN": "qa-token",
                  "LINEAR_API_KEY": "test-key", "REPO_FULL": REPO,
@@ -568,6 +592,42 @@ class TheHeldAndLiftedNotesTest(unittest.TestCase):
         proc, calls = t.evaluate(answer("green", sha=MAIN_LATER))
         self.assertEqual(decision(proc), "merge", t.explain())
         self.assertEqual(len(t.notes(LIFTED_MARK)), 1, t.explain())
+
+    def assert_held_on_a_second_look(self, t, proc, calls):
+        self.assertEqual(proc.returncode, 0, t.explain())
+        self.assertEqual(decision(proc), "wait", t.explain())
+        self.assertIn(f"reason={REASON}", proc.stdout, t.explain())
+        self.assertEqual(merges(calls), [], t.explain())
+        self.assertIn("release stage: prelaunch", proc.stdout, t.explain())
+        self.assertEqual(len(reads(calls)), 1, t.explain())
+        self.assertEqual(len(t.notes(HELD_MARK)), 1, t.explain())
+        self.assertEqual(t.notes(HELD_MARK)[0].splitlines()[0], self.held_line())
+
+    def test_a_merge_decided_on_the_fix_lane_recheck_does_not_merge_past_it(self):
+        """The approved head's first read of the Agent Fix lane catches the
+        fix stub's own run queued, so the first pass waits (condition F) and
+        asks for no stage. The lane's second look answers merge, and that
+        merge asks for the stage: it is read then, `main` with it, and the
+        hold stands (DRE-6577's recheck, DRE-10733's hold)."""
+        t = Thread(self)
+        t.comment(APPROVE)
+        proc, calls = t.evaluate(answer("red"), lane_queued_reads=1)
+        self.assertIn("fix-lane read 2: no Agent Fix run in flight", proc.stdout, t.explain())
+        self.assert_held_on_a_second_look(t, proc, calls)
+
+    def test_a_merge_decided_on_the_verifier_scope_look_does_not_merge_past_it(self):
+        """The Verifier passed an earlier head, so the first pass holds stale
+        at condition 3 and asks for no stage. The scope look reads a card the
+        Verifier does not gate and answers merge, and that merge asks for the
+        stage: it is read then, `main` with it, and the hold stands
+        (DRE-7165's look, DRE-10733's hold)."""
+        t = Thread(self)
+        t.comment("🧪 QA Verifier — VERDICT: PASS @" + "4a" * 20)
+        t.comment(APPROVE)
+        proc, calls = t.evaluate(answer("red"),
+                                 snapshot=dict(NON_UI_CARD, identifier="DRE-10733"))
+        self.assertIn("verifier scope: the stale verdict judged", proc.stdout, t.explain())
+        self.assert_held_on_a_second_look(t, proc, calls)
 
     def test_a_new_main_sha_is_a_new_held_note(self):
         t = Thread(self)
