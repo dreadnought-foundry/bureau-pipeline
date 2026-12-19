@@ -6027,8 +6027,12 @@ def comment_records(identifier: str, *, whole_thread: bool = False,
     the reader's clock, so a week-old decision still verifies when the drain
     reads it and a copy posted later does not. None when Linear named none.
     """
+    # `door` is passed only when it is False, so a default call reaches
+    # `_thread_and_viewer` exactly as it did before DRE-11553 — the shape
+    # every test stand-in for it was written against.
+    only_off = {} if door else {"door": False}
     nodes, me = _thread_and_viewer(identifier, "body", "user", "createdAt",
-                                   whole=whole_thread, door=door)
+                                   whole=whole_thread, **only_off)
     rows = []
     for c in nodes:
         author = (c.get("user") or {}).get("id")
