@@ -733,7 +733,16 @@ gate_decision() {
     ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \
     ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
 }
-gate_decision > /tmp/gate-decision
+# The first pass's stderr is held back: when a second look decides again, the
+# log carries the stderr of the decision acted on, and a line the gate writes
+# on every evaluation (DRE-9773's passed-over run) is not said twice. With no
+# second look it is replayed below; a pass that fails replays it at once.
+GATE_RC=0
+gate_decision > /tmp/gate-decision 2> /tmp/gate-decision-first.err || GATE_RC=$?
+if [ "$GATE_RC" -ne 0 ]; then
+  cat /tmp/gate-decision-first.err >&2
+  exit "$GATE_RC"
+fi
 
 # The red-main hold this head stands under, if any (DRE-10733): the `main`
 # sha12 of the gate's own held note for this head when it is newer than any
@@ -793,6 +802,8 @@ if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
     STAGE_ARGS+=("--main=$MAIN" "--main-sha=$MAIN_SHA" "--main-check=$MAIN_CHECK")
   fi
   gate_decision > /tmp/gate-decision
+else
+  cat /tmp/gate-decision-first.err >&2
 fi
 cat /tmp/gate-decision
 
