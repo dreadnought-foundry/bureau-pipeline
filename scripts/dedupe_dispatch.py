@@ -129,7 +129,18 @@ THREE CONDITIONS, any of which refuses (all unreadable → proceed):
     the run ahead of it has finished, so "is one live right now" sees
     nothing at exactly the moment that matters. Runs are matched to the
     card by their job name, which plan.yml sets to `bureau-card: <DRE-N>`
-    (DRE-3223).
+    (DRE-3223). A run that only refused at this guard as a duplicate is not
+    counted (DRE-11553): it planned nothing, and counting it let one skip
+    cause the next — DRE-10495 sat in Planning with no planner running, twice
+    on 2026-12-18. The signal is the duplicate-dispatch skip receipt the
+    refusing run posted, which names it: the per-card concurrency group starts
+    this run only once that run has ended, so its receipt is on the card by
+    then — on Linear, which is where it is read, never the read door's copy,
+    which is routinely older than a receipt seconds old. A receipt for any
+    other skip still counts the run: a hand-back (f) fired a build on its way
+    out. Only a receipt the pipeline's own identity wrote counts, a re-run of
+    the refusing run counts again, and a thread that cannot be read counts
+    every run, as before.
 (d) THE LANE MOVED ON — the dispatch names the lane the card ENTERED
     (`client_payload.trigger_state`); if the card is somewhere else by the
     time the run gets a runner, the entry it was fired for has already been
@@ -518,6 +529,90 @@ def sibling_on_this_card(candidates: list, identifier: str,
     return []
 
 
+#: How the skip receipt opens. `_receipt` writes it — its literal stays on
+#: that line, where the act registry's anchor finds it — and `refused_runs`
+#: reads it; a test holds that what one writes the other parses (DRE-11553).
+SKIP_RECEIPT = "🤖 Dispatch skipped:"
+
+#: How condition (c)'s reason ends — `plan_decide` writes it and
+#: `refused_runs` looks for it, the one skip that did nothing at all
+#: (DRE-11553). A hand-back (f) skips the plan but fires a build.
+DUPLICATE_DISPATCH = "— duplicate dispatch"
+
+#: The run a skip receipt names: its closing `Run: <url>` — the LAST run URL
+#: in the receipt, so a run named inside the reason is never taken for it.
+_RECEIPT_RUN = re.compile(r"Run:\s*\S*/actions/runs/(\d+)\b")
+
+
+def refused_runs(records: list) -> frozenset:
+    """The run ids the card's own duplicate-dispatch skip receipts name — the
+    runs that refused at this guard as condition (c) and did nothing at all
+    (DRE-11553). A receipt for any other reason names a run that still counts:
+    a hand-back (f) fired a build on its way out, and passing it over would
+    let a second dispatch for the same move hand it back again.
+
+    `records` is `linear_ops.comment_records`: only a receipt the pipeline's own
+    identity posted counts. Anyone with comment access can type the receipt's
+    words, and a stray one must not let a duplicate plan run; a viewer nobody
+    could name vouches for nobody, so then nothing is passed over."""
+    ids = set()
+    for record in records or []:
+        if not record.get("authored_by_pipeline"):
+            continue
+        body = (record.get("body") or "").lstrip()
+        if not body.startswith(SKIP_RECEIPT) or f"{DUPLICATE_DISPATCH}. " not in body:
+            continue
+        named = _RECEIPT_RUN.findall(body)
+        if named:
+            ids.add(named[-1])
+    return frozenset(ids)
+
+
+def _first_attempt(run: dict) -> bool:
+    """A run on its first attempt. A re-run keeps its id and passes the guard
+    (the re-run carve-out), so a receipt from its first attempt no longer says
+    what it is doing. A run that names no attempt is on its first."""
+    try:
+        return int(run.get("run_attempt") or 1) <= 1
+    except (TypeError, ValueError):
+        return False
+
+
+def planning_sibling(candidates: list, identifier: str, job_names_of,
+                     refused) -> list:
+    """`sibling_on_this_card`, passing over a run that only refused at this
+    guard as a duplicate (DRE-11553). Such a run planned nothing; counting it made one skip
+    cause the next, and on 2026-12-18 left DRE-10495 in Planning with no
+    planner running at all, twice.
+
+    `refused` is called once, and only when a candidate is this card's run —
+    a dispatch with no sibling costs no Linear read. It answers with
+    `refused_runs`. When it raises, nothing is passed over: a run whose state
+    cannot be read still counts, as before. A pass-over goes on scanning, so a
+    real planner run further down the list is still found — a double fire
+    behind a run that is planning skips twice, as it always did."""
+    remaining = list(candidates or [])
+    passed_over = None
+    while remaining:
+        found = sibling_on_this_card(remaining, identifier, job_names_of)
+        if not found:
+            return []
+        run = found[0]
+        if passed_over is None:
+            try:
+                passed_over = frozenset(str(r) for r in refused())
+            except Exception as e:  # noqa: BLE001 — unreadable counts, as today
+                print(f"skip-receipt read failed ({e}) — every in-flight run "
+                      "still counts", file=sys.stderr)
+                passed_over = frozenset()
+        if not (str(run.get("id")) in passed_over and _first_attempt(run)):
+            return found
+        print(f"run {run.get('id')} refused at this guard (its skip receipt is "
+              f"on {identifier}) and planned nothing — not counted as in flight")
+        remaining = remaining[remaining.index(run) + 1:]
+    return []
+
+
 def window_may_be_short(runs: list, own_created_at: str) -> bool:
     """Whether the run window could have cut a candidate off at its edge.
 
@@ -614,7 +709,9 @@ def plan_decide(identifier: str, trigger_state: str, current_lane: str,
     dispatch fired for the dispatch lane on a card still in it (DRE-7110): a
     one-off whose move into In Progress was sent to the planner is handed back
     as a build. It is decided last, so a second dispatch for the same move is
-    the first's duplicate (c) and never a second hand-back."""
+    the first's duplicate (c) and never a second hand-back: the first run's
+    receipt is a hand-back's, not a duplicate's, so `planning_sibling` still
+    counts it (DRE-11553)."""
     if sent_by_run:
         in_flight = [r for r in in_flight
                      if str(r.get("id")) != str(sent_by_run)]
@@ -623,7 +720,7 @@ def plan_decide(identifier: str, trigger_state: str, current_lane: str,
         return Decision(
             True,
             f"a planner run for {identifier} was already in flight when this "
-            f"dispatch arrived (run {names}) — duplicate dispatch",
+            f"dispatch arrived (run {names}) {DUPLICATE_DISPATCH}",
         )
     if lane_left_behind(trigger_state, current_lane):
         return Decision(
@@ -755,7 +852,8 @@ def _workflow_runs(workflow_id: str) -> list:
     runs = (data or {}).get("workflow_runs") if isinstance(data, dict) else None
     return [
         {"id": str(r.get("id") or ""), "created_at": r.get("created_at") or "",
-         "updated_at": r.get("updated_at") or "", "status": r.get("status") or ""}
+         "updated_at": r.get("updated_at") or "", "status": r.get("status") or "",
+         "run_attempt": r.get("run_attempt") or 1}
         for r in (runs or [])
     ]
 
@@ -897,12 +995,14 @@ def _newest_comment(identifier: str) -> str:
     return bodies[-1] if bodies else ""
 
 
-def _plan_siblings(identifier: str, own_run_id: str) -> list:
+def _plan_siblings(identifier: str, own_run_id: str,
+                   refused=frozenset) -> list:
     """The runs of this workflow, on this card, that were in flight when this
     dispatch was created. [] on any unreadable answer — fail-open.
 
     The workflow is shared by every card, so the in-flight candidates are
-    repo-wide and `sibling_on_this_card` is what narrows them to this one.
+    repo-wide and `planning_sibling` is what narrows them to this one,
+    passing over a run whose skip receipt `refused` names (DRE-11553).
     """
     meta = _run_meta(own_run_id)
     if not meta.get("created_at") or not meta.get("workflow_id"):
@@ -913,7 +1013,18 @@ def _plan_siblings(identifier: str, own_run_id: str) -> list:
               f"this dispatch — {identifier}'s own cohort is past the window's "
               "edge and a sibling there would not be seen", file=sys.stderr)
     candidates = in_flight_when_dispatched(runs, own_run_id, meta["created_at"])
-    return sibling_on_this_card(candidates, identifier, _run_job_names)
+    return planning_sibling(candidates, identifier, _run_job_names, refused)
+
+
+def _refused_on_card(identifier: str) -> frozenset:
+    """`refused_runs` off the card's thread as it is now — off Linear, never
+    the read door (`door=False`). plan.yml runs this step with the door on and
+    a 120 s card max age, and the receipt wanted is seconds old, written by
+    another job, so no floor of this one's demands it: the door's copy would
+    routinely miss it and count the run that refused, the 6:41 PM PT sequence
+    over again. Raises when Linear cannot be read, and `planning_sibling` then
+    counts every run."""
+    return refused_runs(linear_ops.comment_records(identifier, door=False))
 
 
 # --- condition (f): the hand-back's reads and its one fire (DRE-7110) ---------
@@ -1150,7 +1261,8 @@ def cmd_plan_gate(identifier: str) -> None:
                      f"{identifier} is a re-run — proceeding")
         return
     try:
-        in_flight = _plan_siblings(identifier, own_run_id)
+        in_flight = _plan_siblings(identifier, own_run_id,
+                                   lambda: _refused_on_card(identifier))
     except Exception as e:  # noqa: BLE001 — an unreadable run list proceeds
         print(f"run-overlap read failed ({e}) — proceeding on fail-open",
               file=sys.stderr)

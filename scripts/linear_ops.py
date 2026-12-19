@@ -5962,7 +5962,8 @@ def comment_bodies(identifier: str, *, whole_thread: bool = False) -> list[str]:
     return [c.get("body") or "" for c in _thread(identifier, "body", whole=whole_thread)]
 
 
-def comment_records(identifier: str, *, whole_thread: bool = False) -> list[dict]:
+def comment_records(identifier: str, *, whole_thread: bool = False,
+                    door: bool = True) -> list[dict]:
     """Every comment on the card WITH who wrote it, oldest→newest.
 
     `[{"body": str, "authored_by_pipeline": bool}]`. The one authorship fact
@@ -6016,13 +6017,22 @@ def comment_records(identifier: str, *, whole_thread: bool = False) -> list[dict
     a reader whose answer a truncated thread makes WRONG rather than stale —
     see `_fetch_thread` (DRE-3370, the groomer's drain).
 
+    `door=False` never asks the read door, whatever the step names: for a
+    reader whose comment is seconds old, younger than any copy the door holds
+    and written by another job, so no floor of this job's can demand it — the
+    plan gate's skip receipts (DRE-11553).
+
     `created_at` is Linear's own stamp on the comment (DRE-3754). The groomer
     holds a console receipt's signed time against it — the comment's time, not
     the reader's clock, so a week-old decision still verifies when the drain
     reads it and a copy posted later does not. None when Linear named none.
     """
+    # `door` is passed only when it is False, so a default call reaches
+    # `_thread_and_viewer` exactly as it did before DRE-11553 — the shape
+    # every test stand-in for it was written against.
+    only_off = {} if door else {"door": False}
     nodes, me = _thread_and_viewer(identifier, "body", "user", "createdAt",
-                                   whole=whole_thread)
+                                   whole=whole_thread, **only_off)
     rows = []
     for c in nodes:
         author = (c.get("user") or {}).get("id")

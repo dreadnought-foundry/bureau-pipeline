@@ -236,6 +236,10 @@ jobs:
       # card read. A write this job made is a floor no answer may predate.
       # An epic's children have no floor, so a step that checks the children
       # this job created reads them with `--fresh`, off Linear (DRE-9555).
+      # The duplicate-dispatch guard's skip-receipt read,
+      # `dedupe_dispatch._refused_on_card`, never asks the door: a receipt
+      # is seconds old and written by another job, so it reads
+      # `comment_records(door=False)`, off Linear (DRE-11553).
       # 120 seconds, because that is an age the store serves (DRE-9824): the
       # door's `as_of` is never within 30 s of now, and on a quiet board it
       # moves only when the webhook canary's next edit lands — every 20 s
