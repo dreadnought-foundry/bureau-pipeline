@@ -378,14 +378,20 @@ class OneReadOfThePullRequestTest(unittest.TestCase):
         self.assertNotIn(f"repos/{REPO}/pulls/{PR}", self.gate.api_paths(),
                          self.gate.explain())
 
-    def test_ten_github_reads_reach_the_merge(self):
+    def test_twelve_github_reads_reach_the_merge(self):
         """The view, check runs, runs listing, compare, comments, commits, the
         repository's default branch (condition B, DRE-8503), the fix lane,
         the open pull requests and the base branch's rules — ten where
-        sixteen were before (seven views and the REST author read)."""
+        sixteen were before (seven views and the REST author read). Then the
+        stage look a merge makes since DRE-10733, whose condition R can hold
+        an approved pull request: `release_stage.py read`'s own two reads,
+        the default branch and its release.json, last."""
         self.assertIn(["api", f"repos/{REPO}", "--jq", ".default_branch"],
                       self.gate.before_merge())
-        self.assertEqual(len(self.gate.before_merge()), 10, self.gate.explain())
+        self.assertEqual(len(self.gate.before_merge()), 12, self.gate.explain())
+        self.assertEqual(self.gate.before_merge()[-1][:2],
+                         ["api", f"repos/{REPO}/contents/.github/bureau/release.json?ref=main"],
+                         self.gate.explain())
 
     def test_the_card_comment_link_comes_from_the_one_read(self):
         """The url the merge comment carries is in the view; no read after
@@ -867,7 +873,8 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
         run = run_gate(fx)
         self.assertEqual(run.decision(), "merge", run.explain())
         self.assertFalse(any("/contents/architecture/" in p for p in run.api_paths()))
-        self.assertEqual(len(run.before_merge()), 10, run.explain())
+        # The ten reads, and the merge's stage look (DRE-10733): two more.
+        self.assertEqual(len(run.before_merge()), 12, run.explain())
 
 
 # --------------------------------------------------------------------------
