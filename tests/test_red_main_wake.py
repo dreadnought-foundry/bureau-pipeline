@@ -111,11 +111,17 @@ class World:
     of `red_main_hold.read`'s own reads: the default branch's head, its check
     runs and workflow runs, and — when red — the open pull requests into it,
     where Red-Main Repair's `repair/<sha>` pull request is the repair in
-    flight."""
+    flight.
+
+    The Actions API refuses every token but the workflow's own, as it does
+    the App token the sweep holds (`reconcile.gh_actions_read`), so a
+    `/actions/runs` read that does not carry `actions_token` is a 403 —
+    which `red_main_hold.read` turns into `main=unknown`."""
 
     def __init__(self, prs: list[dict], *, stage: str = "prelaunch", main: str = "green",
                  threads: dict | None = None, view_fails: tuple = (),
-                 listing_fails: bool = False, dispatch_fails: tuple = ()):
+                 listing_fails: bool = False, dispatch_fails: tuple = (),
+                 actions_token: str = "dispatch-token"):
         self.prs = prs
         self.stage = stage
         self.main = main
@@ -123,13 +129,19 @@ class World:
         self.view_fails = set(view_fails)
         self.listing_fails = listing_fails
         self.dispatch_fails = set(dispatch_fails)
+        self.actions_token = actions_token
         self.commands: list[list[str]] = []
+        #: Each command beside the GH_TOKEN it ran as — None when it ran
+        #: as the ambient token.
+        self.tokens: list[tuple[list[str], str | None]] = []
         self.dispatched: list[int] = []
         self.unexpected: list[list[str]] = []
 
-    def run(self, argv, **_kwargs):
+    def run(self, argv, **kwargs):
         argv = [str(a) for a in argv]
         self.commands.append(argv)
+        token = (kwargs.get("env") or {}).get("GH_TOKEN")
+        self.tokens.append((argv, token))
         if argv[1:2] and argv[1].endswith("release_stage.py"):
             assert argv[2:] == ["read", "--repo", REPO], argv
             return _ok(f"stage={self.stage}\nreason=read from the default branch\n")
@@ -153,11 +165,11 @@ class World:
             self.dispatched.append(number)
             return _ok()
         if argv[1] == "api":
-            return self._api(argv)
+            return self._api(argv, token)
         self.unexpected.append(argv)
         return _fail("unmodeled")
 
-    def _api(self, argv):
+    def _api(self, argv, token=None):
         path = next(a for a in argv[2:] if "/" in a and not a.startswith("-"))
         if path == f"repos/{REPO}":
             return _ok("main\n")
@@ -169,6 +181,8 @@ class World:
                      "check_suite": {"id": 1}}]
             return _ok("".join(json.dumps(r) + "\n" for r in rows))
         if "/actions/runs" in path:
+            if token != self.actions_token:
+                return _fail("HTTP 403: Resource not accessible by integration")
             rows = [{"id": 1, "name": "tests.yml", "path": CI, "event": "push",
                      "status": "completed", "conclusion": "success", "check_suite_id": 1,
                      "head_sha": MAIN_SHA}]
@@ -256,6 +270,34 @@ def test_the_dispatch_rides_the_dispatch_token(world_of, capsys, monkeypatch):
     monkeypatch.setattr(subprocess, "run", recording)
     _sweep(capsys)
     assert seen == {"token": "dispatch-token"}
+
+
+def test_the_actions_reads_carry_the_dispatch_token(world_of, capsys):
+    """The App token 403s on the Actions API, so `main`'s workflow-runs reads
+    ride the workflow token the step holds as GH_DISPATCH_TOKEN; its other
+    reads stay on the ambient token."""
+    world = world_of([_pr(3, [_held(3)])])
+    _sweep(capsys)
+    api = [(c, t) for c, t in world.tokens if c[:2] == ["gh", "api"]]
+    runs = [(c, t) for c, t in api if any("/actions/runs" in a for a in c)]
+    others = [(c, t) for c, t in api if not any("/actions/runs" in a for a in c)]
+    assert any(any(f"/actions/runs?head_sha={MAIN_SHA}" in a for a in c) for c, _ in runs)
+    assert all(t == "dispatch-token" for _, t in runs), runs
+    assert any(any("/branches/" in a for a in c) for c, _ in others)
+    assert all(t != "dispatch-token" for _, t in others), others
+
+
+def test_without_the_dispatch_token_main_reads_unknown_and_nothing_is_sent(
+        world_of, capsys, monkeypatch):
+    """The consequence the token is load-bearing for: without it every read of
+    `main`'s workflow runs is refused, `main` reads unknown, and the wake is a
+    no-op that says so."""
+    monkeypatch.delenv("GH_DISPATCH_TOKEN")
+    world = world_of(_stranded())
+    rc, lines = _sweep(capsys)
+    assert rc == 0
+    assert world.dispatched == []
+    assert len(lines) == 1 and "main=unknown" in lines[0], lines
 
 
 def test_the_listing_is_every_open_pull_request_with_its_comments(world_of, capsys):
