@@ -218,11 +218,24 @@ next run classifies it. The one receipt this module's branch writes is the
 transport one, and it is the budget rather than a block: at worst it costs the
 card its one free retry.
 
+## A pre-launch project's card is read against the batch rule (DRE-10832)
+
+In a `prelaunch` repo (DRE-10716) a card may hold a batch of related rulings
+for one lane, and that batch is one piece of work (epic DRE-10828, "group and
+freeze"). Read against the size and seam tests alone, such a card came out an
+epic. So `classify` reads the stage off the product checkout's
+`.github/bureau/release.json` (`--release-file`, through `release_stage`'s
+own reader — a file on disk, never a `gh` call, since this step holds no
+GitHub token), and for `prelaunch` the prompt gains the card-quality
+standard's batch section (`batch_block`), read, not copied. Every other stage
+gets the prompt byte for byte as it was.
+
 CLI:
 
     python3 scripts/planning_classify.py check
     python3 scripts/planning_classify.py classify DRE-N \\
-        [--github-output F] [--escalation-file F] [--transport-file F]
+        [--github-output F] [--escalation-file F] [--transport-file F] \\
+        [--repo R] [--release-file F]
 """
 
 from __future__ import annotations
@@ -271,6 +284,18 @@ _TOO_BIG_HEADING = re.compile(r"^## .*too big.*$", re.IGNORECASE | re.MULTILINE)
 # renamed in the prompt, never in a copy of it.
 _SEAM_HEADING = re.compile(
     r"^## .*observation-gated seam.*$", re.IGNORECASE | re.MULTILINE)
+#: The one full statement of the pre-launch batch rule (DRE-10830, epic
+#: DRE-10828). Matched by its opening words, so a card number added to or
+#: moved in the title does not lose it.
+_BATCH_HEADING = re.compile(
+    r"^## A pre-launch project builds in batches.*$", re.MULTILINE)
+#: The heading the batch rule is handed to the model under (DRE-10832).
+BATCH_PROMPT_HEADING = "## The batch rule (this project is pre-launch)"
+#: The only stage whose prompt carries it — `release_stage.PRELAUNCH`.
+PRELAUNCH = "prelaunch"
+#: Where `classify` reads the stage, relative to the working directory: the
+#: product checkout plan.yml's first `actions/checkout` puts at the root.
+RELEASE_FILE = ".github/bureau/release.json"
 _SECTION_END = re.compile(r"^## ", re.MULTILINE)
 _TELL = re.compile(r"^(\d+)\. \*\*(.+?)\*\*", re.MULTILINE)
 
@@ -611,6 +636,29 @@ def _seam_section(text: str | None = None) -> str:
     return section[: subheading.start()] if subheading else section
 
 
+def batch_block(text: str | None = None) -> str:
+    """The pre-launch batch rule as the standard writes it (DRE-10832).
+
+    From the section heading to the next `## `, bounded at the first `### `
+    as `_tells_section` is — DRE-10830 writes the section with no subheading,
+    and one added later would cut the block short there, which
+    `tests/test_planning_classify_batch.py` catches on the merged standard.
+    The heading line itself is dropped: the prompt gives the block its own.
+    """
+    text = _read(STANDARD_PATH) if text is None else text
+    heading = _BATCH_HEADING.search(text)
+    if heading is None:
+        raise ClassifyError(
+            "standards/card-quality.md no longer carries the section on how a "
+            "pre-launch project builds in batches, so the classifier has no "
+            "batch rule to give a pre-launch card"
+        )
+    section = _section(text, heading.start())
+    subheading = re.search(r"^### ", section, re.MULTILINE)
+    section = section[: subheading.start()] if subheading else section
+    return section.split("\n", 1)[1].strip() if "\n" in section else ""
+
+
 def _numbered_tells(section: str, what: str) -> dict:
     """`{number: headline}` for one of the standard's numbered tell lists."""
     found = {int(n): headline.strip() for n, headline in _TELL.findall(section)}
@@ -682,8 +730,20 @@ def shape_block(doc: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _batch_section(stage: str | None, standard: str | None) -> list:
+    """The batch rule for a pre-launch project, or nothing (DRE-10832).
+
+    Only for a stage that is exactly `prelaunch`: a `live` repo, an unmarked
+    one and a caller that names no stage get the prompt byte for byte as it
+    was before this block existed.
+    """
+    if stage != PRELAUNCH:
+        return []
+    return [BATCH_PROMPT_HEADING, "", batch_block(standard), ""]
+
+
 def prompt_for(card: dict, *, doc: dict | None = None, brief: str | None = None,
-               standard: str | None = None) -> str:
+               standard: str | None = None, stage: str | None = None) -> str:
     """The whole prompt for one card.
 
     The card's own text is DATA (standards/untrusted-content.md) and goes inside
@@ -692,6 +752,11 @@ def prompt_for(card: dict, *, doc: dict | None = None, brief: str | None = None,
     address the classifier from outside the fence. Inside the fence the body
     sits between the job's untrusted tags (`untrusted_tags.wrap`, DRE-9849),
     which add no line at all while the switch is off.
+
+    `stage` is the product repo's effective release stage (DRE-10716). When it
+    is `prelaunch` the card-quality standard's batch rule follows the seam
+    tests (DRE-10832), so a card holding several related rulings for one lane
+    is read as the one piece of work a pre-launch batch is.
     """
     title = sanitize_untrusted.sanitize_line(card.get("title") or "")
     body = sanitize_untrusted.sanitize_body(card.get("description") or "")
@@ -713,6 +778,7 @@ def prompt_for(card: dict, *, doc: dict | None = None, brief: str | None = None,
         "",
         seam_block(standard),
         "",
+        *_batch_section(stage, standard),
         "## The card",
         "",
         f"Identifier: {card.get('identifier') or 'unknown'}",
@@ -800,6 +866,16 @@ def problems() -> list:
                 f"the card-quality standard lists {len(seams)} seam test(s); "
                 "DRE-3244 wrote four and a classifier cannot read a seam it is "
                 "not given"
+            )
+    except ClassifyError as e:
+        found.append(str(e))
+    try:
+        # DRE-10832: a renamed section would hand every pre-launch card the
+        # prompt a live one gets, silently, so the check says so instead.
+        if not batch_block().strip():
+            found.append(
+                "the card-quality standard's pre-launch batch section is "
+                "empty, so a pre-launch card would be given no batch rule"
             )
     except ClassifyError as e:
         found.append(str(e))
@@ -1728,18 +1804,19 @@ def _answer_of(result) -> Answer:
 
 
 def classify(card: dict, *, call=None, model: str | None = None,
-             doc: dict | None = None, repo: str | None = None) -> Decision:
+             doc: dict | None = None, repo: str | None = None,
+             stage: str | None = None) -> Decision:
     """Classify one card. One call per rung, a second rung only when the first
     is out of capacity (DRE-3970) or ends its one turn with no answer
     (DRE-5979), and never a silent stamp. `repo` picks and falls on that
-    project's walk (DRE-6634)."""
+    project's walk (DRE-6634); `stage` is handed to the prompt (DRE-10832)."""
     if not model:
         try:
             model = _pick_model(repo=repo)
         except Exception as e:  # noqa: BLE001 — an unpicked model is a refusal
             return Decision(refusal=_unreachable(e))
     try:
-        prompt = prompt_for(card, doc=doc)
+        prompt = prompt_for(card, doc=doc, stage=stage)
     except (ClassifyError, planning_shape.ShapeError) as e:
         return Decision(model=model, asked=model, refusal=_unreachable(e))
     try:
@@ -1866,8 +1943,14 @@ def _transport(error: TransportError) -> str:
 
 
 def run(lops, identifier: str, *, call=None, model: str | None = None,
-        doc: dict | None = None, repo: str | None = None) -> Decision:
+        doc: dict | None = None, repo: str | None = None,
+        stage: str | None = None) -> Decision:
     """Classify `identifier` and stamp the answer, or return the escalation.
+
+    `stage` is the product repo's release stage, passed to the prompt and to
+    nothing else (DRE-10832): a `prelaunch` card is read against the batch
+    rule, and its stamp's **Why:** is the model's own reason, as every stamp's
+    is.
 
     A card that already carries a shape is left alone and NOT re-read: a hand
     stamp is an override, and an override the classifier could talk over is not
@@ -1912,7 +1995,8 @@ def run(lops, identifier: str, *, call=None, model: str | None = None,
         parent = roll_up_parent(lops, identifier, doc=doc)
         if parent is not None:
             card = dict(card, roll_up_parent=parent)
-        decision = classify(card, call=call, model=model, doc=doc, repo=repo)
+        decision = classify(card, call=call, model=model, doc=doc, repo=repo,
+                            stage=stage)
     if decision.transport:
         # DRE-3074. A call that never reached a model buys one more run, off the
         # count already on the card — the receipt IS the budget, so it survives
@@ -2117,15 +2201,43 @@ def _model_pairs(decision: Decision) -> list:
     ]
 
 
+def release_stage_of(path: str) -> str:
+    """The effective stage of the release.json at `path` (DRE-10832).
+
+    Read exactly as `release_stage.py read --file` reads it, through the
+    functions behind that command, so the stage rule stays in DRE-10716's
+    module: a missing, unparseable or unreadable file is `live`. A file on
+    disk only — never `read --repo`, which is a `gh api` call, and the
+    classify step holds no GitHub token, so it would read `live` every time.
+    """
+    import release_stage
+
+    try:
+        reading = release_stage.read(release_stage._read_file(path))
+    except Exception as exc:  # noqa: BLE001 — an unread file is the full gate
+        reading = release_stage.Reading(
+            release_stage.LIVE,
+            f"the release.json could not be read ({exc}) — live", None)
+    print(f"planning classify: release stage {reading.stage} — {reading.reason}",
+          file=sys.stderr)
+    return reading.stage
+
+
 def _cmd_classify(identifier: str, github_output: str | None,
                   escalation_file: str | None,
                   transport_file: str | None = None,
-                  repo: str | None = None) -> int:
+                  repo: str | None = None,
+                  release_file: str = RELEASE_FILE) -> int:
     import linear_ops
 
-    # `repo` only when one was given: with none the call is the one it always
-    # was, which is also the shape the suite's `run` stubs take.
-    decision = run(linear_ops, identifier, **({"repo": repo} if repo else {}))
+    stage = release_stage_of(release_file)
+    # `repo` only when one was given, and `stage` only when it changes the
+    # prompt: with neither the call is the one it always was, which is also
+    # the shape the suite's `run` stubs take. A `live` stage and no stage are
+    # one prompt byte for byte, so nothing is lost by not passing it.
+    decision = run(linear_ops, identifier,
+                   **({"repo": repo} if repo else {}),
+                   **({"stage": stage} if stage == PRELAUNCH else {}))
     answered = "true" if decision.answered else "false"
     if decision.requeue:
         # Not the CEO's queue and not a shape: the workflow records this and
@@ -2182,6 +2294,10 @@ def main(argv=None) -> int:
     # DRE-6634: a repo-map slug or an `owner/name` ($GITHUB_REPOSITORY) — that
     # project's `judgement` exception leads the walk the classifier picks from.
     run_cmd.add_argument("--repo", default=None)
+    # DRE-10832: the product checkout's release.json, relative to the working
+    # directory — plan.yml runs this step at the root of that checkout.
+    run_cmd.add_argument("--release-file", dest="release_file",
+                         default=RELEASE_FILE)
 
     args = parser.parse_args(argv)
     command = args.command or "check"
@@ -2201,7 +2317,7 @@ def main(argv=None) -> int:
     if command == "classify":
         return _cmd_classify(args.identifier, args.github_output,
                              args.escalation_file, args.transport_file,
-                             repo=args.repo)
+                             repo=args.repo, release_file=args.release_file)
 
     parser.print_usage(sys.stderr)
     return 2

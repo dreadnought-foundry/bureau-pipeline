@@ -319,6 +319,27 @@ the `none` and `UNKNOWN` values and why an omitted block is a defect are in
   line onto every card you write under the epic, so the engineer and the
   critic read the spec you planned from (`standards/card-quality.md`).
 
+## A pre-launch project is planned in batches (DRE-10828)
+The rule is the card-quality standard's section "A pre-launch project builds
+in batches (DRE-10828)" in `standards/card-quality.md`; read it there, because
+this section only says how you apply it. Read your repo's stage first, in the
+product checkout:
+
+    python3 .bureau-pipeline/scripts/release_stage.py read --file .github/bureau/release.json
+
+In a `live` or unmarked repo nothing here applies. In a `prelaunch` repo cut
+one card per lane per batch, not one card per ruling. A batch card that
+absorbs cards already filed names them on its `Batch closes:` line. Absorb
+only cards still in Intake, and only a card that carries the batch card's own
+`repo:` label. An Intake card with no `repo:` label is given the batch card's
+label first, with
+`python3 .bureau-pipeline/scripts/linear_ops.py add-label <card> repo:<slug>`,
+and only then named on the line. A card labeled for another repo is not
+absorbed. The reason: the closer, the groomer's `rides-in-batch` rule and the
+Urgent fast path's hold all match a named card by its `repo:` label, so an
+unlabeled card on the line would be closed by none of them, held by none of
+them, and planned and built a second time.
+
 ## The lanes, and the verdict you owe every card (DRE-2724 / DRE-2824)
 
 Read a lane in `config/lane-contract.json` (rendered to
