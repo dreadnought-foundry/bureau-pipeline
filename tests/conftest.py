@@ -367,8 +367,52 @@ def _auto_start_switch_off(monkeypatch, tmp_path_factory) -> None:
     monkeypatch.setattr(switch, "SWITCH_PATH", _SWITCH_OFF[0])
 
 
+_CAP_OF_FIFTEEN: list[str] = []
+
+
+def pytest_configure(config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "committed_epic_cap: the test reads config/epic-cap.json as committed, "
+        "not the copy holding 15 every other test reads (DRE-11631)")
+
+
+def _the_cap_of_fifteen(monkeypatch, tmp_path_factory, request) -> None:
+    """Every test reads an epic cap of 15 unless it asks for the committed
+    file (DRE-11631). The CEO capped the epics in motion at 15 on 2026-09-28,
+    and the suites written under that cap build their fleets against it:
+    fourteen in motion and one slot, fifteen and none. On 2026-12-19 the CEO
+    took the cap out of the way and `config/epic-cap.json` holds 999, a number
+    no fleet reaches. Those suites are still about a fleet at its cap, so they
+    read a copy of the committed file whose `cap` is 15, through
+    `epic_cap.CAP_PATH`. A test about the committed file itself carries the
+    `committed_epic_cap` mark and reads the real one.
+
+    `epic_cap` is patched only once a suite has imported it: unlike the
+    switch's reader it pulls the Linear client, and this file must not. A
+    suite that first imports it inside a test body reads the committed file."""
+    if request.node.get_closest_marker("committed_epic_cap"):
+        return
+    epic_cap = sys.modules.get("epic_cap")
+    if epic_cap is None or getattr(epic_cap, "CAP_PATH", None) is None:
+        return
+    if not _CAP_OF_FIFTEEN:
+        import json  # noqa: PLC0415
+
+        real = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config", "epic-cap.json")
+        with open(real, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc["cap"] = 15
+        path = tmp_path_factory.mktemp("epic-cap-15") / "epic-cap.json"
+        path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        _CAP_OF_FIFTEEN.append(str(path))
+    monkeypatch.setattr(epic_cap, "CAP_PATH", _CAP_OF_FIFTEEN[0])
+
+
 @pytest.fixture(autouse=True)
-def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
+def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files, request):
     _no_live_linear_key(monkeypatch)
     _no_live_aws(monkeypatch, _empty_aws_files)
     _no_live_sign_in(monkeypatch)
@@ -385,6 +429,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _no_archived_claims(monkeypatch)
     _no_open_pr_read(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
+    _the_cap_of_fifteen(monkeypatch, tmp_path_factory, request)
     _reset_sweep_board()
     _reset_linear_budget()
     _reset_workflow_states()

@@ -27,6 +27,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
@@ -228,7 +230,10 @@ def test_room_for_no_initiative_or_an_unmandated_one_answers_no_live_mandate():
         False, "Old Initiative has no live mandate")
 
 
-def test_the_cap_file_still_reads_15():
+@pytest.mark.committed_epic_cap
+def test_the_split_leaves_the_cap_file_as_the_ceo_set_it():
+    """The split reads the cap and never writes it. The CEO took the cap out
+    of the way on 2026-12-19 (DRE-11631), so the committed file holds 999."""
     doc = json.loads((ROOT / "config" / "epic-cap.json").read_text(encoding="utf-8"))
-    assert doc["cap"] == 15
-    assert epic_cap.load()["cap"] == 15
+    assert doc["cap"] == 999
+    assert epic_cap.load()["cap"] == 999

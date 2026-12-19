@@ -70,7 +70,9 @@ import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
 import reconcile  # noqa: E402
 
-CAP = epic_cap.load()["cap"]
+#: The cap every test reads: `tests/conftest.py` points `epic_cap.CAP_PATH` at
+#: a copy holding 15, whatever the committed file holds (DRE-11631).
+CAP = 15
 BUGS = bug_initiative.name("bureau-pipeline")
 RUN = "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/1"
 
