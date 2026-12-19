@@ -759,17 +759,36 @@ THROWAWAYS = {"handover-sandbox", "pause-sandbox", "onboard-sandbox-6",
               "onboard-sandbox-7", "deploy-trial", "deploy-trial-sandbox"}
 #: The real files whose entries leave when a throwaway retires.
 _LIVE_FILES = ("repo-map.json", "infra-rule-fleet.json")
+#: The production snapshots of the real map a test can read it through
+#: without naming the file: `scripts/validate_card.py` loads it into these.
+_LIVE_SNAPSHOTS = ("VALID_SLUGS", "live_rail_slugs")
+
+
+def _is_parametrize(node: ast.AST) -> bool:
+    """`pytest.mark.parametrize(...)`, or `parametrize(...)` imported bare."""
+    func = node.func if isinstance(node, ast.Call) else None
+    return (isinstance(func, ast.Attribute) and func.attr == "parametrize") or (
+        isinstance(func, ast.Name) and func.id == "parametrize")
 
 
 def throwaway_pins(path: Path) -> list[str]:
     """Each place in one test module that asks a real file to hold a throwaway.
 
     A test function reads a real file when its source names one of
-    `_LIVE_FILES`, or a module-level name bound to one (`REPO_MAP`, `DATA`).
-    Inside such a function, a throwaway literal is a pin when it is the left
-    side of an asserted `in`, or the key of a subscript read. A throwaway the
-    test supplies itself — a fixture, a regex probe, a `not in`, a key it
-    writes into a copy — is not a pin, and stays exact.
+    `_LIVE_FILES`, a module-level name bound to one (`REPO_MAP`, `DATA`), or
+    one of `_LIVE_SNAPSHOTS` — the map as production code loads it. Inside
+    such a function, a throwaway literal is a pin when it is the left side of
+    an asserted `in`, or the key of a subscript read.
+
+    A module-level constant holding a throwaway literal and handed to a
+    `parametrize` decorator is a pin whatever its tests read: each case runs
+    the test as that project, and the code under test may well reach the real
+    map on its own — `reconcile.main()` refuses a slug the map no longer
+    holds, so the case goes red the day the project retires (DRE-10846).
+
+    A throwaway the test supplies itself — a fixture, a regex probe, a
+    `not in`, a key it writes into a copy, a constant no `parametrize` reads —
+    is not a pin, and stays exact.
     """
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -782,12 +801,25 @@ def throwaway_pins(path: Path) -> list[str]:
     def reads_live(fn: ast.AST) -> bool:
         text = ast.get_source_segment(source, fn) or ""
         return any(f in text for f in _LIVE_FILES) or any(
-            isinstance(n, ast.Name) and n.id in live_names for n in ast.walk(fn))
+            (isinstance(n, ast.Name) and n.id in live_names | set(_LIVE_SNAPSHOTS))
+            or (isinstance(n, ast.Attribute) and n.attr in _LIVE_SNAPSHOTS)
+            for n in ast.walk(fn))
 
     def is_throwaway(node: ast.AST) -> bool:
         return isinstance(node, ast.Constant) and node.value in THROWAWAYS
 
+    fed = {n.id for call in ast.walk(tree) if _is_parametrize(call)
+           for arg in (*call.args, *(k.value for k in call.keywords))
+           for n in ast.walk(arg) if isinstance(n, ast.Name)}
     pins = []
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for name in (t.id for t in targets if isinstance(t, ast.Name) and t.id in fed):
+            for const in (c for c in ast.walk(node.value) if is_throwaway(c)):
+                pins.append(f"{path.name}:{const.lineno} {name} pins "
+                            f"{const.value!r} into parametrize")
     for fn in ast.walk(tree):
         if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
                 and reads_live(fn)):
@@ -833,11 +865,29 @@ def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
         "def test_live_but_supplied():\n"
         '    keys = json.loads((ROOT / "config" / "repo-map.json").read_text())\n'
         '    assert "deploy-trial" not in keys\n'
-        '    assert PATTERN.match("onboard-sandbox-6")\n',
+        '    assert PATTERN.match("onboard-sandbox-6")\n'
+        # A constant fed to parametrize pins every throwaway it holds, though
+        # its test never names the map: the code it drives reads it.
+        'SLUGS = ("agent-bureau-demo", "handover-sandbox")\n'
+        '@pytest.mark.parametrize("slug", SLUGS)\n'
+        "def test_fed(slug):\n"
+        "    assert run_the_sweep_as(slug)\n"
+        # The same throwaway in a constant no parametrize reads is a fixture.
+        'ROSTER = {"handover-sandbox": "x/h", "deploy-trial": "x/d"}\n'
+        '@pytest.mark.parametrize("slug", ("agent-bureau-demo",))\n'
+        "def test_fixture_roster(slug):\n"
+        '    assert ROSTER["deploy-trial"] and slug\n'
+        # The map read through production's snapshot of it is a live read.
+        "def test_snapshot():\n"
+        '    assert "onboard-sandbox-6" in validate_card.VALID_SLUGS\n'
+        "def test_snapshot_but_supplied():\n"
+        '    assert "deploy-trial" not in validate_card.VALID_SLUGS\n',
         encoding="utf-8")
     assert throwaway_pins(module) == [
+        "test_probe.py:13 SLUGS pins 'handover-sandbox' into parametrize",
         "test_probe.py:4 test_live pins 'pause-sandbox'",
-        "test_probe.py:5 test_live pins 'onboard-sandbox-7'"]
+        "test_probe.py:5 test_live pins 'onboard-sandbox-7'",
+        "test_probe.py:22 test_snapshot pins 'onboard-sandbox-6'"]
 
 
 # ── Nightly Watch ───────────────────────────────────────────────────────── #
