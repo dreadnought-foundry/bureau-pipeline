@@ -85,7 +85,8 @@ lists them in. The brake comes first and CI comes LAST of the gates:
 
 Rules 2-7 are answered from the caller's own checkout and the clock; rule 8
 costs two API reads PER CANDIDATE (the check runs, and the workflow-runs
-record that says which of them gate). Asking it first would spend those
+record that says which of them gate) when the record ties every check suite,
+and at most `DIRECT_RUN_READ_LIMIT` more when it does not (DRE-11486). Asking it first would spend those
 reads on every trigger to discover that nothing changed under any surface's
 paths, and would raise a REFUSAL about a release nobody was going to make.
 So the plan asks `decide()` optimistically at the head first — a surface
@@ -93,9 +94,12 @@ with nothing to release never reads a check — and only then walks the
 candidates to choose the commit, reading each until the first green one; the
 surface's own job asks the same `decide()` once more, for real, on the
 chosen commit inside its own concurrency lane. One function, one set of
-rules — never two copies of the order. The read bound: at most two reads per
-candidate, so a walk that exhausts `WALK_BOUND` costs at most sixty, plus
-the two the surface job spends re-reading the commit it was handed.
+rules — never two copies of the order. The read bound: at most
+2 + `DIRECT_RUN_READ_LIMIT` reads per candidate, so a walk that exhausts
+`WALK_BOUND` costs at most `WALK_BOUND` x (2 + `DIRECT_RUN_READ_LIMIT`)
+(810 today), plus the 2 + `DIRECT_RUN_READ_LIMIT` the surface job spends
+re-reading the commit it was handed. The common case, every suite listed,
+is still two reads per candidate — sixty for a whole walk.
 
 A REFUSAL IS LOUD AND A NO-OP IS NOT. `no-op` and `held` conclude the job
 `success`: they are the train working — and since DRE-3263 that includes a
@@ -287,7 +291,8 @@ DIRECT_RUN_READ_LIMIT = 25
 #: How many candidates a walk READS, newest first, before the surface is
 #: too far behind to walk (DRE-3266). It caps commits evaluated, not the
 #: distance to the tag: a surface ninety commits behind whose head's parent
-#: is green costs two reads. Thirty is ~2x the live fixture's twenty.
+#: is green costs two reads when its record ties every suite, and at most
+#: 2 + DIRECT_RUN_READ_LIMIT when it does not. Thirty is ~2x the live fixture's twenty.
 WALK_BOUND = 30
 
 #: The re-arm's wait (DRE-3559). A re-armed run sleeps until the minute its
@@ -1103,16 +1108,23 @@ def attributed_record(check_runs, workflow_runs, read_runs) -> list:
 def _gh_run(repo: str, run_id: str, sha: str):
     """One workflow run read directly, or None. Never raises: a read that
     fails, an answer that does not parse, or a run that is not on `sha`
-    leaves its check runs counted, exactly as before DRE-11486."""
+    leaves its check runs counted, exactly as before DRE-11486. A refused
+    read says so on stderr with GitHub's own words, so a hold it causes is
+    never silent."""
     try:
         out = subprocess.run(
             ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq",
              "{id, name, path, event, status, conclusion, check_suite_id, head_sha}"],
             capture_output=True, text=True,
         )
-    except OSError:
+    except OSError as error:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({error}) — its check runs stay counted", file=sys.stderr)
         return None
     if out.returncode != 0:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({(out.stderr or '').strip() or out.returncode}) — its check "
+              "runs stay counted", file=sys.stderr)
         return None
     try:
         run = json.loads(out.stdout)
@@ -3227,8 +3239,13 @@ def render_markdown() -> str:
         "run's log names the chosen commit and every commit stepped past with "
         "its reason. The head that was stepped past rides the train its own "
         "CI completion fires. Two reads per candidate (the check runs and the "
-        "workflow-runs record that says which of them gate), so a walk that "
-        f"exhausts the bound costs at most {2 * WALK_BOUND} reads."
+        "workflow-runs record that says which of them gate) when that record "
+        "ties every check suite, and at most "
+        f"{DIRECT_RUN_READ_LIMIT} more (`DIRECT_RUN_READ_LIMIT`) when it does "
+        "not, one per workflow run the record left out — so a walk that "
+        "exhausts the bound costs at most "
+        f"{WALK_BOUND * (2 + DIRECT_RUN_READ_LIMIT)} reads, and "
+        f"{2 * WALK_BOUND} when every suite is listed."
     )
     w("")
     w("| Order | Decision | Act | Says |")
