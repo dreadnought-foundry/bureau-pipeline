@@ -614,6 +614,11 @@ def todays_calls(*, base_advance):
         ["api", "--paginate", f"repos/{REPO}/pulls?state=open&per_page=100",
          "--jq", ".[] | {number, head_sha: .head.sha}"],
         ["api", "--paginate", "--slurp", f"repos/{REPO}/rules/branches/main"],
+        # The stage look a merge makes since DRE-10733, so condition R can
+        # hold an approved pull request: `release_stage.py read`'s own two
+        # reads, the default branch and its release.json.
+        ["api", f"repos/{REPO}", "--jq", ".default_branch"],
+        ["api", f"repos/{REPO}/contents/.github/bureau/release.json?ref=main"],
     ]
     if base_advance:
         calls.append(["api", f"repos/{REPO}/compare/{MERGE_BASE}...main"])

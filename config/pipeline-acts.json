@@ -3133,6 +3133,22 @@
     },
     {
       "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/red-main-held-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a prelaunch repo the gate held this PR because main is red and its repair is in flight, so only the repair merges; it says so once per head and main sha, naming the repair it waits on (DRE-10733).",
+      "why": "A status note, not an act: it records a wait the gate already decided, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the main sha, and red_main_hold.standing_hold reads it back for the gate and for the sweep (DRE-10737), so a trailer is a change to both, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/red-main-lifted-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "The red-main hold on this PR lifted: main is green, main is still red but no repair is in flight, main could not be read, the repo's stage reads live, or the repo's stage could not be read. The gate says which, once, and evaluates the PR as usual (DRE-10733).",
+      "why": "A status note, not an act: it records that a wait the gate decided no longer holds, the same standing as the held note it answers and the gate's hold note beside them, none of which shipped as a registry row. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the held note's main sha, and it is what stops the sweep (DRE-10737) sending the PR back to the gate again, so a trailer is a change to both contracts, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
       "anchor": "--body-file /tmp/update-note.md",
       "step": "Evaluate and merge",
       "kind": "undeclared-act",

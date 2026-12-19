@@ -368,7 +368,10 @@ class AProofRecordBranchIsAlwaysGatedAsLiveTest(unittest.TestCase):
 class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase):
     """An evaluation with no `stage` that stopped at condition 2 or 3 asks
     (`ask_stage`), so the workflow reads the stage once and decides again —
-    and on every other evaluation the read would change nothing."""
+    and on every other evaluation the read would change nothing. A merge
+    asks too since DRE-10733 (condition R), and
+    `test_merge_gate_red_main_hold.TheMergePathAsksForTheStageTest` covers
+    it."""
 
     def test_a_stop_at_the_critic_asks(self):
         for name, comments in THREE.items():
@@ -382,7 +385,6 @@ class TheGateAsksForTheStageOnlyWhereItCanChangeTheAnswerTest(unittest.TestCase)
 
     def test_nothing_else_asks(self):
         cases = {
-            "merge": decide([critic("APPROVE")]),
             "read live": decide(NO_VERDICT, stage=LIVE),
             "red check": decide(NO_VERDICT, checks=[check(conclusion="failure")]),
             "draft": decide([critic("APPROVE")], is_draft=True),
@@ -554,6 +556,22 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+# DRE-10733: under prelaunch the gate also reads `main` (red_main_hold.py
+# read). These tests read it green, the answer that changes nothing here;
+# tests/test_merge_gate_red_main_hold.py drives every answer. `standing` and
+# the note commands stay the real module's.
+MAIN_GREEN_STUB = r'''#!/usr/bin/env python3
+import importlib.util, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location("red_main_hold_real", os.environ["REAL_HOLD"])
+_real = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_real)
+_real.read = lambda repo, default_branch, actions_token=None: _real.MainState(
+    "green", "9f" * 20, "", "none", "the stub reads main green")
+if __name__ == "__main__":
+    sys.exit(_real.main(sys.argv[1:]))
+'''
+
 APPROVE_HEAD = "🔎 QA Critic — VERDICT: APPROVE @" + "1f" * 20
 RC_HEAD = "🔎 QA Critic — VERDICT: REQUEST_CHANGES @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
 GATE_HEAD = "1f" * 20
@@ -610,7 +628,8 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
             if entry.name != "scripts":
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
-        swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB}
+        swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
+                   "red_main_hold.py": MAIN_GREEN_STUB}
         if stub_reader:
             swapped["release_stage.py"] = READER_STUB
         for entry in (ROOT / "scripts").iterdir():
@@ -635,6 +654,7 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
                  "GH_LOG": str(td / "gh.log"), "LINEAR_LOG": str(td / "linear.log"),
                  "FOLLOW_UP_SAW": str(td / "saw.log"),
                  "REAL_READER": str(ROOT / "scripts" / "release_stage.py"),
+                 "REAL_HOLD": str(ROOT / "scripts" / "red_main_hold.py"),
                  "MERGE_RETRY_SECONDS": "0", "READ_RETRY_SECONDS": "0",
                  **(env or {})})
         read = lambda p: [json.loads(ln) for ln in p.read_text().splitlines() if ln]  # noqa: E731
@@ -703,11 +723,31 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
         self.assertIn("release stage: live", gate.proc.stdout, gate.explain())
         self.assertEqual(gate.decision(), "wait", gate.explain())
 
-    def test_an_approved_merge_reads_no_stage(self):
-        """The stage changes nothing once 2 and 3 have passed, so the path to
-        a merge keeps today's reads."""
-        gate = run_gate(fixture(release={"main": PRELAUNCH_TEXT}), seed=(APPROVE_HEAD,))
-        self.assertEqual(gate.decision(), "merge", gate.explain())
+    def test_an_approved_merge_reads_the_stage_once(self):
+        """DRE-10733 superseded this test's DRE-10719 premise, that the stage
+        changes nothing once 2 and 3 have passed: under `prelaunch` a red
+        `main` with its repair in flight holds an approved pull request too
+        (condition R). So the path to a merge reads the stage, once, from the
+        default branch — in a `prelaunch` repo and a `live` one alike, since
+        which one it is is what the read finds out."""
+        for release in ({"main": PRELAUNCH_TEXT}, {}):
+            with self.subTest(release=release):
+                gate = run_gate(fixture(release=release), seed=(APPROVE_HEAD,))
+                self.assertEqual(gate.decision(), "merge", gate.explain())
+                self.assertEqual(len(gate.merges), 1, gate.explain())
+                self.assertEqual(
+                    [c[1] for c in stage_reads(gate)],
+                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+
+    def test_a_stop_at_ci_reads_no_stage(self):
+        """Only the critic stop and the merge path read the stage: a head
+        whose build is still running waits alike in both stages."""
+        fx = fixture(release={"main": PRELAUNCH_TEXT})
+        fx["check_runs"] = [{"name": "Pipeline Tests", "status": "in_progress",
+                             "conclusion": None, "check_suite": {"id": 1}}]
+        fx["workflow_runs"] = [{**CI_RUN_DONE, "status": "in_progress"}]
+        gate = run_gate(fx, seed=(APPROVE_HEAD,))
+        self.assertEqual(gate.decision(), "wait", gate.explain())
         self.assertEqual(stage_reads(gate), [], gate.explain())
 
 
@@ -773,7 +813,10 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
         gate = run_gate(fixture(files=many), seed=(APPROVE_HEAD,), stub_reader=True,
                         env={"CHANGES_STAGE": "true"})
         self.assertEqual(gate.index(["<changes_stage>"]), [], gate.explain())
-        self.assertEqual(stage_reads(gate), [], gate.explain())
+        # Neither side of the pull request is read — only the default branch,
+        # the stage look every merge makes (DRE-10733).
+        self.assertEqual([c[1] for c in stage_reads(gate)],
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
 
     def test_a_compare_list_naming_the_file_is_asked(self):
@@ -794,7 +837,11 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
         del fx["view"]["files"]
         fx["release_fails"] = ["main", MERGE_BASE, GATE_HEAD]
         gate = run_gate(fx, seed=(APPROVE_HEAD,))
-        self.assertEqual(stage_reads(gate), [], gate.explain())
+        # Neither side of the pull request is read — only the default branch,
+        # the stage look every merge makes (DRE-10733), which fails here and
+        # reads live.
+        self.assertEqual([c[1] for c in stage_reads(gate)],
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
         self.assertEqual(len(gate.merges), 1, gate.explain())
 

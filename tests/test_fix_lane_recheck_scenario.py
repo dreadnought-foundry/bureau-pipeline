@@ -479,6 +479,18 @@ class ARunGitHubNeverStartedIsPassedOverTest(unittest.TestCase):
             f"fix-lane: passed over Agent Fix run {self.DEAD} — queued 94 min "
             "with no job, past the 30-min bound (DRE-9773)"], run.explain())
 
+    def test_the_merge_paths_stage_look_does_not_name_the_run_again(self):
+        """DRE-10733: a merge decided with no stage read looks the stage up
+        and decides once more. The run log names the passed-over run once,
+        from the decision acted on, never again for the first pass."""
+        run = run_gate([[self.dead_run(94)]], jobs={str(self.DEAD): []},
+                       knobs=KNOBS_AT_ZERO)
+        self.assertIn("release stage: ", run.proc.stdout, run.explain())
+        self.assertEqual(run.decisions(), ["merge"], run.explain())
+        named = [ln for ln in run.proc.stderr.splitlines()
+                 if ln.startswith("fix-lane: passed over")]
+        self.assertEqual(len(named), 1, run.explain())
+
     def test_inside_the_bound_the_gate_waits_as_today(self):
         run = run_gate([[self.dead_run(5)]], jobs={str(self.DEAD): []},
                        knobs=KNOBS_AT_ZERO)

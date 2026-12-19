@@ -1039,12 +1039,14 @@ def read_checks(check_runs, workflow_runs=None) -> Checks:
                   read, skipped)
 
 
-def _gh_lines(path: str, jq: str, what: str, sha: str) -> list:
+def _gh_lines(path: str, jq: str, what: str, sha: str, token=None) -> list:
     """`gh api --paginate` streamed one JSON object per line — a bare
-    paginate concatenates whole pages into one unparseable blob."""
+    paginate concatenates whole pages into one unparseable blob. `token`,
+    when given, is the GH_TOKEN this one read is made as."""
     out = subprocess.run(
         ["gh", "api", "--paginate", path, "--jq", jq],
         capture_output=True, text=True,
+        env=None if token is None else {**os.environ, "GH_TOKEN": token},
     )
     if out.returncode != 0:
         raise RuntimeError(f"gh could not read {what} on {sha}: {out.stderr.strip()}")
@@ -1105,7 +1107,7 @@ def attributed_record(check_runs, workflow_runs, read_runs) -> list:
     return record
 
 
-def _gh_run(repo: str, run_id: str, sha: str):
+def _gh_run(repo: str, run_id: str, sha: str, token=None):
     """One workflow run read directly, or None. Never raises: a read that
     fails, an answer that does not parse, or a run that is not on `sha`
     leaves its check runs counted, exactly as before DRE-11486. A refused
@@ -1116,6 +1118,7 @@ def _gh_run(repo: str, run_id: str, sha: str):
             ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq",
              "{id, name, path, event, status, conclusion, check_suite_id, head_sha}"],
             capture_output=True, text=True,
+            env=None if token is None else {**os.environ, "GH_TOKEN": token},
         )
     except OSError as error:
         print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
@@ -1136,7 +1139,7 @@ def _gh_run(repo: str, run_id: str, sha: str):
     return run
 
 
-def fetch_checks(repo: str, sha: str) -> Checks:
+def fetch_checks(repo: str, sha: str, runs_token=None) -> Checks:
     """Green-at-SHA from GitHub, read ONCE: the check runs on the SHA and the
     workflow-runs record that ties each check suite to the workflow file and
     event that produced it — the two payloads the merge gate reads, in the
@@ -1148,7 +1151,13 @@ def fetch_checks(repo: str, sha: str) -> Checks:
     two jobs of a scheduled Reconcile run held Portico's portals release
     4h 37m on 2026-12-18). That run is found in the listing, else read
     directly — at most `DIRECT_RUN_READ_LIMIT` reads per SHA. When every
-    suite is listed, nothing more is read: still two `gh api` reads."""
+    suite is listed, nothing more is read: still two `gh api` reads.
+
+    `runs_token` makes the workflow-runs reads — the listing, and each run
+    read directly — as another identity (DRE-10733): the merge gate's qa-bot
+    token reads checks but holds no Actions access, and the gate's workflow
+    token holds Actions access but not checks. None, the default, reads them
+    all as the ambient GH_TOKEN, as before."""
     # per_page=100 on both: the default page of check runs is 30, and main's
     # head carries ~150, so the one logical read is two pages, not five.
     check_runs = _gh_lines(
@@ -1158,8 +1167,9 @@ def fetch_checks(repo: str, sha: str) -> Checks:
     workflow_runs = _gh_lines(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
         ".workflow_runs[] | {id, name, path, event, status, conclusion, check_suite_id}",
-        "the workflow runs", sha)
-    read_runs = [run for run in (_gh_run(repo, run_id, sha) for run_id
+        "the workflow runs", sha, token=runs_token)
+    read_runs = [run for run in (_gh_run(repo, run_id, sha, token=runs_token)
+                                 for run_id
                                  in run_ids_to_read(check_runs, workflow_runs))
                  if run is not None]
     return read_checks(check_runs,
