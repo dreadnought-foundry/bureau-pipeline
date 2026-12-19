@@ -7,6 +7,23 @@ fits the 14 builds plus one slot. `config/epic-cap.json` is the single copy of
 that number, and this module is the single counting rule on the pipeline side.
 The operator console reads the same file over the GitHub contents API.
 
+On 2026-12-19 the CEO took the cap out of the way (DRE-11631): the file holds
+999, a number no fleet reaches, because `load` requires a positive integer.
+The rule, the line and the receipts below are unchanged, and still decide
+whatever number the file holds. Two other limits still hold, and this does
+not change them: the admission limit (`config/admission.json`, rule 5
+below), and each live initiative mandate's `epics` slots, which `room_for`
+applies AHEAD of the cap when the automatic start (`auto_start.decide`,
+condition 3) starts an epic the CEO did not approve himself — an initiative
+at its `epics` gets no slot however far the fleet is under the cap. On
+2026-12-19 the live mandates held DeltaSolv MVP 2, Forge 1 and Loops 1
+(standing), each signed by the CEO on 2026-12-12. A mandate is the console's
+record (`scripts/mandate.py`), so raising one is a re-signing there, not a
+change here. An epic the CEO approves runs through `decide`, which reads the
+cap and not the split; while the automatic start's switch is live
+(`config/auto-start.json`), the admission limit governs his approvals too
+(rule 5).
+
 Five things live here and nowhere else:
 
   * **the counting rule** — an epic counts iff it is In Progress and it has
@@ -67,8 +84,11 @@ Five things live here and nowhere else:
     initiative, or under one with no live mandate, count toward the fleet and
     hold nothing. The split never starts an epic past the cap whatever the
     mandates add up to — the fleet runs past it only when a set-aside epic
-    counts again (the set-aside rule above). The cap and the counting rule above do not change, and nothing calls
-    the split yet: the start decision and the sweep still read the cap alone.
+    counts again (the set-aside rule above). The cap and the counting rule above do not change. The automatic
+    start calls the split: `reconcile._start_auto_epics` builds it and
+    `auto_start.decide` asks `room_for` (condition 3, `fits-mandate`). The
+    approval gate's `decide` and the sweep of the waiting line read the cap,
+    not the split.
 
 The waiting line is every `Green Light` epic carrying `epic-queued`. The label
 alone is not the line: an epic that left Green Light any other way has left
