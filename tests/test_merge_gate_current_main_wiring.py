@@ -345,8 +345,9 @@ class World:
     """One repo: `main`, its pull requests, the slot and every comment,
     evaluated as many times as a test asks."""
 
-    def __init__(self, test, declaration=ON, stage="live", script=SCRIPT):
+    def __init__(self, test, declaration=ON, stage="live", script=SCRIPT, check_lines=True):
         self.test = test
+        self.check_lines = check_lines
         self.td = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.td, True)
         td = self.td
@@ -369,6 +370,11 @@ class World:
                 os.symlink(entry, pipeline / "scripts" / entry.name)
         for name, text in swapped.items():
             (pipeline / "scripts" / name).write_text(text)
+        # Every evaluation in a switched-on repo prints exactly one
+        # `current-main:` line, and one without the switch prints none:
+        # checked on every evaluation this file makes.
+        self.lines_expected = 0 if declaration is None or (
+            isinstance(declaration, dict) and declaration.get("require_current_main") is not True) else 1
         if declaration is not None:
             (td / ".github" / "bureau").mkdir(parents=True)
             (td / ".github" / "bureau" / "merge-recheck.json").write_text(
@@ -497,7 +503,10 @@ class World:
                  "RED_MAIN_ANSWER": json.dumps(answer(main) if isinstance(main, str) else main)})
         calls = [json.loads(ln) for ln in log.read_text().splitlines() if ln]
         posted = self.comments(number)[len(before):]
-        return Eval(proc, calls, posted, self.td)
+        ev = Eval(proc, calls, posted, self.td)
+        if self.check_lines:
+            self.test.assertEqual(len(ev.cm_lines), self.lines_expected, ev.explain())
+        return ev
 
 
 def decision(ev):
@@ -939,7 +948,7 @@ def off_run(test, script, declaration, stage, main, path):
         decl = {"order_sensitive_paths": ["migrations/"], "require_current_main": False}
     else:
         decl = None
-    w = World(test, declaration=decl, stage=stage, script=script)
+    w = World(test, declaration=decl, stage=stage, script=script, check_lines=False)
     w.open_pr(246, H)
     w.comment(246, approve(H))
     fx = {"main": answer(main, sha="9f" * 20)}
