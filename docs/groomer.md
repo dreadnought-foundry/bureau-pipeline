@@ -512,7 +512,8 @@ evaluators disagree on the ids. The eight rules:
    all of them: the Intake population (the whole of it, so a batch card held
    or left off the offer still holds), the in-flight lanes, and
    `groom_readiness.BATCH_LANES` — every other open lane of the contract,
-   derived, today Green Light, Queued, Hand-work, Triage and Backlog. Those
+   derived, today Green Light, Queued (under both of the queue's names,
+   `lane_contract.QUEUE_LANES`), Hand-work and Triage. Those
    are read once each, for their batch lines only, and only on a morning
    where some repo reads `prelaunch`; they never join rule 2's lanes. The
    lines ride in the facts as `batches`, so the rule reads no description
