@@ -383,6 +383,18 @@ DOOR_KEPT = {
     "reconcile.complete_inverse_relations": "a card's relations past their first page",
 }
 
+#: A row of `DOOR_KEPT` whose reason a later card extended, because the same
+#: function makes a second read the console does not serve this sweep: the
+#: card, and what replaces the sentence's closing period. The Urgent fast
+#: path's team-wide search for `Batch closes:` lines (DRE-10831).
+DOOR_KEPT_EXTENDED = {
+    "reconcile.advance_urgent_intake": ("DRE-10831", (
+        ", and the fast path's team-wide search of open cards' descriptions for a "
+        "Batch closes: line (DRE-10831) is read fresh because another repo's batch "
+        "card sits in that repo's work lanes, which the console does not serve to "
+        "this sweep.")),
+}
+
 #: The three reads the door does not serve this repo's runs today, probed
 #: from the plan workflow on 2026-12-02: each would fall back to Linear on
 #: every run were it moved.
@@ -730,6 +742,8 @@ def _sorted_row(caller: str) -> dict:
     elif caller in DOOR_KEPT:
         klass, card = "kept", LAST_SORT_CARD
         sentence = DOOR_KEPT_SENTENCE.format(what=DOOR_KEPT[caller])
+        if caller in DOOR_KEPT_EXTENDED:
+            sentence = sentence.removesuffix(".") + DOOR_KEPT_EXTENDED[caller][1]
     elif caller == SHADOW_ROW:
         klass, card, sentence = "kept", LAST_SORT_CARD, SHADOW_SENTENCE
     else:
@@ -927,9 +941,10 @@ def test_every_row_the_door_does_not_answer_is_kept_by_name_on_this_card(rows):
     for caller, what in DOOR_KEPT.items():
         row = rows[caller]
         assert (row["class"], row["card"]) == ("kept", LAST_SORT_CARD), caller
+        closing = ", and " if caller in DOOR_KEPT_EXTENDED else "."
         assert row["reason"].startswith(
             f"Kept on Linear by name: the console does not serve {what}, which DRE-9258 "
-            "does not add."), caller
+            "does not add" + closing), caller
     shadow = rows[SHADOW_ROW]
     assert shadow == {"caller": SHADOW_ROW, "class": "kept", "card": LAST_SORT_CARD,
                       "reason": SHADOW_SENTENCE}

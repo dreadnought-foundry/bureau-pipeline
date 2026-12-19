@@ -18,7 +18,7 @@ Nothing is remembered: the facts are read again every morning, so a card
 returns to the Planning list by itself on the first morning its condition
 holds.
 
-## The five rules evaluated here, by id
+## The seven rules evaluated here, by id
 
 1. `read-waits-on-open-card` — the ranked read's `depends on` line names an
    open card. A named card with no child and no `[EPIC]` title holds until it
@@ -36,9 +36,32 @@ holds.
 4. `undecided-question` — a `decide before building` section with a question
    still beneath it, and no `## Decisions from the CEO` block.
 5. `roll-up-parent` — a child of the card is an epic of its own.
+6. `rides-in-batch` — another open card in the same `prelaunch` repo names
+   the card on its `Batch closes:` line (`batch_cards.parse`, DRE-10829), so
+   that card's pull request closes it and it is never planned on its own
+   (DRE-10833). The batch card is read in every open lane: the Intake
+   population, the in-flight lanes, and `BATCH_LANES`.
+7. `polish-list` — the card wears the `polish-list` label in a `prelaunch`
+   repo (`polish_list.frozen`, DRE-10831), so it waits on the polish list.
 
-The sixth record, the parked repo, is applied by `groomer.held_repo_rows`
-before anything here runs (DRE-3403).
+The parked repo is applied by `groomer.held_repo_rows` before anything here
+runs (DRE-3403).
+
+## How the stage is read (DRE-10833)
+
+Rules 6 and 7 trip only in a `prelaunch` repo, and a repo with no mark is
+`live`. `read` reads the effective stage of each repo the Intake population's
+cards are labeled for, once a morning, through `scripts/release_stage.py read
+--repo <owner>/<name>` (DRE-10716), run as a subprocess with `GH_TOKEN` set to
+that repo's OWNER's own token (`groom_context.owner_token`, DRE-5746): one
+installation's token cannot read another's repositories, so a read for one
+owner never falls through to another owner's token. An owner with no token in
+the environment is not read, and its repos are `live`. A read that fails is
+`live`, by the reader's own rule. Every doubt fails toward today's behavior.
+
+`BATCH_LANES` are read only on a morning where some repo reads `prelaunch`:
+in a `live` repo the line is ignored, so a live morning reads exactly the
+lanes it read before.
 
 ## How the named cards are read
 
@@ -66,18 +89,24 @@ import argparse
 import json
 import os
 import re
+import subprocess  # nosec B404 — a fixed-arg stage read, argv list, never a shell
 import sys
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answer_into_card  # noqa: E402 — the CEO's decisions block, one heading
+import batch_cards  # noqa: E402 — the one reader of a `Batch closes:` line (DRE-10829)
 import bureau_read  # noqa: E402 — the board's bound, and a held read's skip
 import door_reads  # noqa: E402 — the light read, off the door first (DRE-9313)
 import epic_cap  # noqa: E402 — buildable(), counts_against_cap(), _children()
+import groom_context  # noqa: E402 — each owner's token, by its one name (DRE-5746)
 import groomer  # noqa: E402 — file references, repo labels, the boilerplate rule
+import lane_contract  # noqa: E402 — every lane, for BATCH_LANES (DRE-10833)
 import mid_epic  # noqa: E402 — the one reading of "is this card an epic"
+import polish_list  # noqa: E402 — the one reader of the polish list (DRE-10831)
 import proof_and_demo  # noqa: E402 — the one reading of "is this a PROOF card"
+import release_stage  # noqa: E402 — a repo's stage, the one reader of the mark
 from lane_contract import (  # noqa: E402 — the queue, read under either name (DRE-6742)
     DISPATCH_LANE,
     QUEUE_LANES,
@@ -102,6 +131,26 @@ OPEN_STATES = ("Planning", "Green Light", *QUEUE_LANES, *START_LANES, "In Review
 #: The lanes whose cards own the files they name, for rule 2. Each is read
 #: once a morning with `groomer.read_population` (`groomer._readiness`).
 IN_FLIGHT_LANES = ("Planning", *START_LANES, "In Review")
+
+#: Every other open lane a batch card can wait in (DRE-10833), derived and
+#: never listed: each lane of the contract, and each name of the queue, that
+#: is not closed, not the groomed lane `Intake` and not in flight. A batch
+#: card the planner cut, or the classifier routed, waits in Queued until the
+#: sweep promotes it, or in Green Light, Hand-work or Triage, while the cards
+#: it absorbs wait in Intake. Each is read once a morning with
+#: `groomer.read_population` (`groomer._readiness`) for its batch lines only,
+#: and never joins `facts(...)["lanes"]`, so rule 2 reads what it read before.
+BATCH_LANES = tuple(dict.fromkeys(
+    lane for lane in (*lane_contract.lane_names(), *QUEUE_LANES)
+    if lane not in groomer.CLOSED_STATES and lane != "Intake"
+    and lane not in IN_FLIGHT_LANES))
+
+#: The stage reader `read_stages` runs, as a subprocess, once per repo.
+STAGE_READER = ROOT / "scripts" / "release_stage.py"
+
+#: How long one stage read may take: the reader makes two `gh api` calls of
+#: at most 60 seconds each.
+STAGE_TIMEOUT = 150
 
 #: A parent epic in one of these has not started, so its child waits (rule 3).
 #: Intake is the lane itself: an epic in the same population is a member of
@@ -374,30 +423,134 @@ def _lane_rows(cards: list[dict]) -> list[dict]:
             for c in cards or []]
 
 
+def batch_rows(read_in: list[tuple[str, list[dict]]]) -> list[dict]:
+    """`{"identifier", "repo", "lane", "closes"}` for every card of
+    `read_in` — `(lane, cards)` pairs, in reading order — whose description
+    carries a valid `Batch closes:` line, read only through
+    `batch_cards.parse` (DRE-10829), sorted by identifier. A refused line
+    names nobody, a card in `groomer.CLOSED_STATES` has no entry, and a card
+    read in two lanes has one, the first lane it was read in."""
+    out: dict = {}
+    for lane, cards in read_in:
+        for c in cards or ():
+            identifier = c.get("identifier")
+            if not identifier or identifier in out \
+                    or _state(c) in groomer.CLOSED_STATES:
+                continue
+            ids = batch_cards.parse(c.get("description")).ids
+            if ids:
+                out[identifier] = {"identifier": identifier,
+                                   "repo": groomer.repo_of(c), "lane": lane,
+                                   "closes": list(ids)}
+    return [out[i] for i in sorted(out, key=groomer._card_sort_key)]
+
+
+def _repo_map() -> dict:
+    with open(release_stage.REPO_MAP, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _read_stage(full: str, token: str) -> tuple[str, str]:
+    """`(stage, reason)` for `full` (`<owner>/<name>`), read by
+    `release_stage.py read --repo` with `GH_TOKEN` set to `token`. Every
+    failure is `live`, the reader's own rule."""
+    try:
+        run = subprocess.run(  # nosec B603 — fixed argv, no shell
+            [sys.executable, str(STAGE_READER), "read", "--repo", full],
+            capture_output=True, text=True, timeout=STAGE_TIMEOUT, check=False,
+            env={**os.environ, "GH_TOKEN": token})
+    except Exception as e:  # noqa: BLE001 — a failed read is live, never a guess
+        return release_stage.LIVE, f"the stage of {full} could not be read ({_why(e)})"
+    said = dict(line.split("=", 1) for line in (run.stdout or "").splitlines()
+                if "=" in line)
+    stage = said.get("stage")
+    if run.returncode != 0 or stage not in release_stage.STAGES:
+        why = " ".join((run.stderr or run.stdout or "").split()) \
+            or f"the reader exited {run.returncode}"
+        return release_stage.LIVE, f"the stage of {full} could not be read ({why})"
+    return stage, said.get("reason") or ""
+
+
+def read_stages(repos) -> tuple[dict, dict]:
+    """`({slug: stage}, {slug: reason})` for each distinct repo slug, each
+    read once (DRE-10833). A slug `config/repo-map.json` does not carry is
+    `live`; an owner with no token in the environment is not read and its
+    repos are `live`; every other repo is read with its owner's own token."""
+    stages: dict = {}
+    reasons: dict = {}
+    slugs = sorted({r for r in repos if r and r != groomer.NO_REPO})
+    if not slugs:
+        return stages, reasons
+    try:
+        mapping = _repo_map()
+    except (OSError, ValueError) as e:
+        mapping, unread = {}, f"config/repo-map.json could not be read ({_why(e)})"
+    else:
+        unread = None
+    for slug in slugs:
+        full = mapping.get(slug)
+        if not isinstance(full, str) or "/" not in full:
+            stages[slug] = release_stage.LIVE
+            reasons[slug] = unread or f"{slug} is not in config/repo-map.json"
+            continue
+        owner = full.split("/", 1)[0]
+        token = groom_context.owner_token(owner)
+        if not token:
+            stages[slug] = release_stage.LIVE
+            reasons[slug] = f"no {groom_context.token_env(owner)} in the environment"
+            continue
+        stages[slug], reasons[slug] = _read_stage(full, token)
+    return stages, reasons
+
+
 def facts(*, lanes: dict | None = None, named: dict | None = None,
-          epics: dict | None = None) -> dict:
+          epics: dict | None = None, batches: list | None = None,
+          stages: dict | None = None, stage_reasons: dict | None = None) -> dict:
     """The morning's board facts — `propose`'s `readiness` argument: each
-    in-flight lane's file map, the named cards' light reads and the named
-    epics' records. JSON, so a proposal record or a fixture can carry it."""
+    in-flight lane's file map, the named cards' light reads, the named
+    epics' records, the batch lines read this morning (`batch_rows`) and each
+    repo's stage, with why (`read_stages`). JSON, so a proposal record or a
+    fixture can carry it, and a record with no `batches` or `stages` holds
+    no card under rules 6 and 7."""
     return {"lanes": {lane: _lane_rows((lanes or {}).get(lane) or [])
                       for lane in IN_FLIGHT_LANES},
-            "named": dict(named or {}), "epics": dict(epics or {})}
+            "named": dict(named or {}), "epics": dict(epics or {}),
+            "batches": list(batches or []), "stages": dict(stages or {}),
+            "stage_reasons": dict(stage_reasons or {})}
 
 
 def read(lops, cards: list[dict], verdicts: dict | None, *,
-         lanes: dict) -> dict:
+         lanes: dict, population: list[dict] | None = None,
+         batch_lanes=None) -> dict:
     """Read the named cards for `cards`' `depends on` lines and return
     `facts(...)` with `lanes` — the in-flight lanes, already read. Every
     in-flight card that is an epic and In Progress is read with the named
     epics (DRE-7814), so rule 2 can ask whether it is built out; one a line
-    already names is read once."""
+    already names is read once.
+
+    `population` is the whole Intake population the run read (`cards` when
+    not given): each of its repos' stage is read once (`read_stages`), and
+    its batch lines are read, so a batch card held or left off the offer
+    still holds what it absorbs. `batch_lanes` is `{lane: cards}` for
+    `BATCH_LANES`, or a callable returning it, called once and only when some
+    repo reads `prelaunch` (DRE-10833)."""
     named = read_named(lops, named_ids(cards, verdicts))
     epics = read_epics(lops, named)
     in_flight = {c.get("identifier"): c for lane in IN_FLIGHT_LANES
                  for c in (lanes or {}).get(lane) or []
                  if c.get("identifier") and c.get("identifier") not in epics}
     epics.update(read_epics(lops, in_flight))
-    return facts(lanes=lanes, named=named, epics=epics)
+    population = list(cards if population is None else population)
+    stages, reasons = read_stages(groomer.repo_of(c) for c in population)
+    waiting: dict = {}
+    if batch_lanes is not None and release_stage.PRELAUNCH in stages.values():
+        waiting = (batch_lanes() if callable(batch_lanes) else batch_lanes) or {}
+    batches = batch_rows([
+        *(((_state(c) or "Intake"), [c]) for c in population),
+        *((lane, (lanes or {}).get(lane)) for lane in IN_FLIGHT_LANES),
+        *((lane, waiting.get(lane)) for lane in BATCH_LANES)])
+    return facts(lanes=lanes, named=named, epics=epics, batches=batches,
+                 stages=stages, stage_reasons=reasons)
 
 
 def board(readiness: dict, *, population=(), verdicts: dict | None = None,
@@ -577,13 +730,51 @@ def _roll_up_parent(card: dict, board: dict, record: dict) -> dict | None:
                                  _say(record, "condition"))])
 
 
-#: The five evaluated rules, by the id their record carries.
+def _prelaunch(repo: str, board: dict) -> bool:
+    return (board.get("stages") or {}).get(repo) == release_stage.PRELAUNCH
+
+
+def _rides_in_batch(card: dict, board: dict, record: dict) -> dict | None:
+    """Another open card in the same `prelaunch` repo names `card` on its
+    `Batch closes:` line (DRE-10833). Read off `board["batches"]` only, never
+    a description, so a proposal replayed from its JSON gives the same
+    answer."""
+    repo = groomer.repo_of(card)
+    if not _prelaunch(repo, board):
+        return None
+    me = card.get("identifier")
+    names, said = [], []
+    for entry in board.get("batches") or ():
+        batch = entry.get("identifier")
+        if not batch or batch == me or entry.get("repo") != repo \
+                or me not in (entry.get("closes") or ()):
+            continue
+        said.append((_say(record, "reason", names=batch),
+                     _say(record, "condition", names=batch)))
+        names.append(batch)
+    return _row(record, names, said) if names else None
+
+
+def _on_polish_list(card: dict, board: dict, record: dict) -> dict | None:
+    """The card wears the polish list's label in a `prelaunch` repo, read
+    through `polish_list.frozen` (DRE-10831)."""
+    repo = groomer.repo_of(card)
+    labels = (card.get("labels") or {}).get("nodes")
+    if not polish_list.frozen(labels, (board.get("stages") or {}).get(repo)):
+        return None
+    return _row(record, [], [(_say(record, "reason", repo=repo),
+                              _say(record, "condition", repo=repo))])
+
+
+#: The seven evaluated rules, by the id their record carries.
 EVALUATORS = {
     "read-waits-on-open-card": _waits_on_open_card,
     "file-named-by-in-flight-card": _file_named_in_flight,
     "child-of-epic-not-in-progress": _child_of_epic_not_started,
     "undecided-question": _undecided_question,
     "roll-up-parent": _roll_up_parent,
+    "rides-in-batch": _rides_in_batch,
+    "polish-list": _on_polish_list,
 }
 
 

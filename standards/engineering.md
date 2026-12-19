@@ -109,6 +109,48 @@ is the floor. Every rule here exists because its violation shipped a bug.
   following it would have provisioned four secrets, watched them work for eight
   hours, and had the chain die silently.
 
+## A pre-launch project: one pull request per batch (DRE-10828)
+In a repo whose stage is `prelaunch` (`standards/release-stage.md`), two rules
+the CEO set on 2026-12-14 apply. A repo marked `live`, or with no mark, reads
+none of this. The whole rule is in `standards/card-quality.md`, section
+"A pre-launch project builds in batches (DRE-10828)".
+
+- **Group.** One pull request per lane per batch: a card may hold several
+  related rulings for one repo and one build role, and its pull request may
+  close the other cards its `Batch closes:` line names. A batch stays within
+  the critic's one-pass size line, and a card holding one ruling and no such
+  line is built and reviewed as it is today.
+- **Freeze.** Until the first version ships, a follow-up is built only when a
+  first-version flow needs it. Every other follow-up goes on the polish list,
+  the `polish-list` label, and waits there.
+
+A first-version flow is what the cards filed for the project's first version ask for, read from their acceptance criteria.
+There is no other list of flows, and none is needed: the cards a pull request
+closes are the first version's flows as far as that pull request goes. Which
+follow-ups those flows need, and which are polish:
+
+- **Needed for the first version** (the critic files these under
+  `### Needed for the first version`): an acceptance criterion of a card the
+  pull request closes that it does not meet; a defect in what the pull request
+  ships that a user of those flows would meet (a wrong result, a crash, lost,
+  corrupted or exposed data, a security hole, a failing test); and a test a
+  criterion asks for that is missing.
+- **Polish** (filed under `### Polish`): everything else, such as behavior no
+  criterion asks for, naming, structure, style, comments and documentation,
+  refactoring, and cases outside every criterion.
+- **When it is unclear, it is needed.** A polish card is frozen, so a needed
+  finding filed as polish leaves a closed card undelivered until launch. A
+  polish finding filed as needed costs one fix run.
+
+**For the fix agent.** A fix run on a prelaunch pull request builds only the findings under ### Needed for the first version.
+The fix agent's prompt (`.github/workflows/agent-fix.yml`) makes the verdict's
+`For the fixing agent` section its spec, and the merge gate waits while a fix
+run is in flight, in every stage (condition F, DRE-4486). So a fix run
+that built the Polish findings would build polish and hold the merge for it,
+which is the freeze broken on its costliest path. The findings under the
+Polish heading are not the fix run's work: the review follow-up writer,
+`scripts/review_follow_up.py`, files them on the polish list (DRE-10842).
+
 ## Delegating work that will commit
 **Every gate the work must pass goes in the brief, at the moment of handoff.**
 A dispatched agent receives this standard through workflow context injection.

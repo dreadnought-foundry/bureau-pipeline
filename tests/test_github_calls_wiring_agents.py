@@ -18,8 +18,10 @@ WHAT THIS FILE PINS, one class per criterion on the card:
     immediately before `Keep the run's working log`, handing the freshest
     token for each installation (`WIRED` below says which), and writing its
     key to `$GITHUB_OUTPUT`;
-  * **the medic** — its one login is the main bot, `Mint bot token` on
-    `BUREAU_APP_ID`, and nothing else; no step in the three lists a pool
+  * **the medic** — two logins: the main bot, `Mint bot token` on
+    `BUREAU_APP_ID`, first, then the read-pool login `steps.reader` mints
+    (DRE-11450), whose spare login now carries the pull-request reads and
+    would otherwise be left unattributed; no step in the three lists a pool
     probe token;
   * **the trust and the ceilings** — each file is one the agent-log upload
     role trusts, neither step references a secret, every `${{ }}` is in
@@ -87,10 +89,13 @@ WIRED = {
         # (tests/test_unfixable_check_escalation.py).
         ("steps.unfixable.outputs.escalate != 'true'",),
     ),
+    # The main bot first: when the read pool falls back to slot 1 the reader
+    # and the bot are one installation, and the script keeps the first one.
     "medic.yml": (
         "diagnose",
-        ("app",),
-        {"app": "steps.app.outputs.token"},
+        ("app", "reader"),
+        {"app": "steps.app.outputs.token",
+         "reader": "steps.reader.outputs.token"},
         (),
     ),
 }
@@ -243,19 +248,32 @@ class EmitStep(unittest.TestCase):
 
 
 class Medic(unittest.TestCase):
-    def test_the_medic_lists_the_main_bot_and_nothing_else(self):
+    def test_the_medic_lists_the_main_bot_then_the_read_pool_login(self):
         steps = _steps("medic.yml")
         app = steps[_step_id(steps, "app")]
         self.assertEqual(app.get("name"), "Mint bot token")
         # agent-bureau-bot — pool slot 1, the login that reached 4,999 on
         # 2026-10-10 — is the App behind `BUREAU_APP_ID`.
         self.assertEqual(app["with"]["app-id"], _expr("secrets.BUREAU_APP_ID"))
+        # The read pool's mint (DRE-11450): the selected spare, falling back
+        # to the main bot's own pair.
+        reader = steps[_step_id(steps, "reader")]
+        self.assertIn("steps.pool.outputs.n", reader["with"]["app-id"])
+        self.assertRegex(reader["with"]["app-id"], r"\|\|\s*secrets\.BUREAU_APP_ID\s*}}\s*$")
         for phase in ("before", "emit"):
-            step = steps[_index(steps, "medic.yml", phase)]
-            logins = _logins(step)
-            self.assertEqual(len(logins), 1, phase)
-            self.assertEqual(logins[0][:2], (_expr("steps.app.outputs.app-slug"),
-                                             _expr("steps.app.outputs.installation-id")))
+            with self.subTest(phase=phase):
+                step = steps[_index(steps, "medic.yml", phase)]
+                logins = _logins(step)
+                self.assertEqual(len(logins), 2, phase)
+                self.assertEqual([login[:2] for login in logins], [
+                    (_expr("steps.app.outputs.app-slug"),
+                     _expr("steps.app.outputs.installation-id")),
+                    (_expr("steps.reader.outputs.app-slug"),
+                     _expr("steps.reader.outputs.installation-id")),
+                ])
+                self.assertEqual([login[2] for login in logins],
+                                 [_expr("steps.app.outputs.token"),
+                                  _expr("steps.reader.outputs.token")])
 
     def test_no_step_lists_a_pool_probe_token(self):
         for name in WIRED:

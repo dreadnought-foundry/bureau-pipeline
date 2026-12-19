@@ -48,9 +48,31 @@ import reconcile  # noqa: E402
 import routing_verdict  # noqa: E402
 
 OWNER = "dreadnought-foundry"
+#: A repo-map key that names a sandbox: agent-bureau's, or one ending
+#: `-sandbox` or `-sandbox-<n>`.
+_SANDBOX_KEY = re.compile(r"^(agent-bureau-demo|.+-sandbox(-\d+)?)$")
+
+
+def _standalone_sandbox():
+    """The first standalone sandbox the real map routes, read, never named.
+
+    The sweep runs only for a slug `config/repo-map.json` holds (off a mapped
+    repo, `reconcile.off_rail()` skips the fleet-wide writers), so the case
+    must be a live route. A standalone sandbox is a throwaway that retires and
+    leaves the map; a literal here went red with it (DRE-10846). With none
+    mapped, the standalone case is skipped, not failed."""
+    keys = json.loads((ROOT / "config" / "repo-map.json").read_text(encoding="utf-8"))
+    standalone = sorted(k for k in keys
+                        if _SANDBOX_KEY.match(k) and k != "agent-bureau-demo")
+    if standalone:
+        return standalone[0]
+    return pytest.param("no-standalone-sandbox", marks=pytest.mark.skip(
+        reason="config/repo-map.json routes no standalone sandbox today"))
+
+
 #: Both kinds of declared sandbox: agent-bureau's own and a standalone one.
 #: Each is declared by its fixture declaration below, never by its name.
-SANDBOXES = ("agent-bureau-demo", "pause-sandbox")
+SANDBOXES = ("agent-bureau-demo", _standalone_sandbox())
 EPIC = "DRE-9354"
 CARD = "DRE-9382"
 APPROVED = "2026-12-01T15:27:00Z"   # after plan_critic.GATED_FROM
@@ -390,9 +412,6 @@ def test_a_planning_epic_on_a_dead_plan_run_still_reds_a_sandbox_and_raises(
 # ── no sandbox is named in the code ─────────────────────────────────────────
 
 
-#: A repo-map key that names a sandbox: agent-bureau's, or one ending
-#: `-sandbox` or `-sandbox-<n>`.
-_SANDBOX_KEY = re.compile(r"^(agent-bureau-demo|.+-sandbox(-\d+)?)$")
 _READERS = ("scripts/reconcile.py", "scripts/standing_defect_alert.py",
             "scripts/proof_stage.py")
 

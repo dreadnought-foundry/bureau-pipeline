@@ -91,6 +91,13 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   `python3 .bureau-pipeline/scripts/batch_cards.py check --body-file <file>`
   exits 1 and says why when it would be refused. A `live` repository never
   reads the line. `scripts/batch_cards.py` is its one reader (DRE-10829).
+  The sweep's Urgent fast path reads the same line on an open card's
+  description, through the same reader (DRE-10831): an Intake card named
+  there by an open card labeled for the same repository stays in Intake, for
+  the batch's pull request to close, and is not built a second time. That
+  hold reads no stage, so every repository's sweep gives the same answer.
+  The card-quality section says when a card carries the line (DRE-10830);
+  until a card does, the hold finds nothing.
 
 ## What holds in both stages
 

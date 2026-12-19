@@ -367,6 +367,34 @@ four in `.bureau-pipeline/config/blocker-classes.json`. A mechanical class
 parked silently. `/tmp/agent-handback.txt` when the card is fine but is bigger
 than one PR (→ `Planning`). Write at most ONE of the three.
 
+### A pre-launch batch is one card, not an epic you found (DRE-10828)
+This applies only in a `prelaunch` repo. Read the stage from
+`.github/bureau/release.json` in the checkout by the rule in
+`standards/release-stage.md`, or with
+`python3 .bureau-pipeline/scripts/release_stage.py read --file .github/bureau/release.json`.
+In a `live` or unmarked repo the hand-back rule above reads exactly as it
+always has.
+
+- **A card holding several related rulings for one lane is a batch** — one
+  repo, one build role (`standards/card-quality.md`, "A pre-launch project
+  builds in batches"). The hand-back rule does not send it back for that:
+  several rulings, several closed cards and a pull request touching many files
+  are what a batch is. Build it as one pull request. Hand it back only when it
+  spans more than one lane, when it would go over the size limit that section
+  names (the critic's one-pass line, `pr_size_strategy.LARGE_FILES` files and
+  `pr_size_strategy.LARGE_LINES` changed lines), or when a size tell in
+  `## When a card is too big for one run` trips for the batch as a whole.
+- **The size limit binds only a batch.** A card holding one ruling and no
+  `Batch closes:` line is built as today, whatever its size, and is never
+  handed back for its size.
+- **The `Batch closes:` line.** When the card carries one, copy it into the
+  pull request's body verbatim and run
+  `python3 .bureau-pipeline/scripts/batch_cards.py check --body-file <the body>`
+  before pushing. Quote each named card's acceptance criteria in the body,
+  under a heading per card, so the critic can judge every one of them — it
+  holds no Linear key and reads them nowhere else. The branch and the title
+  still name the batch card.
+
 ### Record that you acted, machine-readably
 As the last thing you do — after the PR is open, or on any of the stop paths —
 post the observability marker:
