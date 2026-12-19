@@ -569,10 +569,11 @@ class TestCausesEvidenceAndReads:
     def test_every_read_is_answered_from_the_fixture_and_counted(self):
         doc = fixture()
         _items, _ctx, gh = plan(doc)
-        # 3 + 3 for the two gate waits, 3 for the refresh, 1 for the green
-        # BEHIND branch's gate list, 2 + 1 + 2 for the three holds.
-        assert len(gh.calls) == 15
-        assert len(set(gh.calls)) == 15
+        # 3 + 3 for the two gate waits, 3 for the refresh and 1 for its
+        # repo's merge slot (DRE-10713, a free slot), 1 for the green BEHIND
+        # branch's gate list, 2 + 1 + 2 for the three holds.
+        assert len(gh.calls) == 16
+        assert len(set(gh.calls)) == 16
         assert set(gh.calls) == set(doc["gh"])
 
 

@@ -20,7 +20,11 @@ from what the pipeline wrote rather than guessed:
    merge base — a time limit raised on `main`, say, that the branch's own
    copy predates. The action refreshes the branch at its current head (the
    `expected_head_sha` PUT, never a push). Cause: `behind base, <file>
-   changed since the merge base, head <sha7>`.
+   changed since the merge base, head <sha7>`. Never the merge slot's
+   holder (DRE-10713): its head must not move while its tests against
+   `main` run. The slot is read through `ctx.gh` once per repo per pass, at
+   the first pull request there the lane is about to refresh; a slot that
+   cannot be read refreshes nothing in that repo this pass.
 3. **A fix-loop hold waiting on nothing.** The fix loop's newest `🛑` hold
    stands (no fix-loop comment after it), no operator decision answers it
    (`fix_context.operator_decision` — the sweep's own reading), and its named
@@ -70,6 +74,7 @@ import fix_concurrency
 import fix_context
 import hygiene
 import merge_gate
+import merge_slot
 import reconcile
 
 LANE = "Pull requests"
@@ -216,7 +221,65 @@ def _rollup_state(check: dict) -> str:
     return (check.get("conclusion") or check.get("state") or "").upper()
 
 
-def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context) -> hygiene.Action | None:
+#: What the merge slot's read answered for a repo this pass (DRE-10713).
+SLOT_FREE, SLOT_UNREADABLE = "free", "unreadable"
+
+
+def merge_slot_holder(repo: str, ctx: hygiene.Context, cache: dict):
+    """The pull request number holding `repo`'s merge slot, `SLOT_FREE`, or
+    `SLOT_UNREADABLE` — read once per repo per pass and cached.
+
+    Through `ctx.gh` only, the core's read-only seam its tests and dry run
+    record: the `matching-refs` listing, then the current slot's tag, decided
+    with `merge_slot`'s pure functions (DRE-10711). Never `merge_slot.py`,
+    which would be a reader the core cannot see. Staleness is not read: a
+    stale holder skipped here is refreshed on a later pass once the slot
+    moves."""
+    key = ("merge-slot", repo)
+    if key in cache:
+        return cache[key]
+    try:
+        generation, tag_sha = merge_slot.current(_json(ctx, [
+            "gh", "api", f"repos/{repo}/git/matching-refs/bureau/merge-slot/"]))
+        if generation == 0:
+            answer = SLOT_FREE
+        else:
+            tag = _json(ctx, ["gh", "api", f"repos/{repo}/git/tags/{tag_sha}"])
+            record = merge_slot.parse_record(
+                tag.get("message") if isinstance(tag, dict) else None)
+            if record is None:
+                answer = SLOT_UNREADABLE
+            elif record.get("held"):
+                answer = record["pr"]
+            else:
+                answer = SLOT_FREE
+    except hygiene.Forbidden:
+        raise
+    except (RuntimeError, ValueError, KeyError, TypeError) as e:
+        print(f"hygiene: {LANE} — {repo}'s merge slot could not be read, so "
+              f"no branch there is refreshed this pass: {e}", file=sys.stderr)
+        answer = SLOT_UNREADABLE
+    cache[key] = answer
+    return answer
+
+
+def _slot_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context,
+                         cache: dict | None) -> bool:
+    """False for the slot's holder — its head must not move while its tests
+    against `main` run — and for every pull request in a repo whose slot
+    could not be read."""
+    holder = merge_slot_holder(repo, ctx, cache if cache is not None else {})
+    if holder == SLOT_UNREADABLE:
+        return False
+    if holder != SLOT_FREE and holder == pull["number"]:
+        print(f"hygiene: {LANE} — {_target(repo, pull)} holds the merge slot, "
+              "not refreshed", file=sys.stderr)
+        return False
+    return True
+
+
+def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
+                   cache: dict | None = None) -> hygiene.Action | None:
     if (pull.get("mergeStateStatus") or "").upper() != "BEHIND":
         return None
     if not any(_rollup_state(c) in RED for c in pull.get("statusCheckRollup") or []):
@@ -240,6 +303,8 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context) -> hygiene.Actio
                              or {}).get("path")
         path = paths[run_id]
         if path and path.startswith(".github/workflows/") and path in files:
+            if not _slot_allows_refresh(repo, pull, ctx, cache):
+                return None
             cause = (f"behind base, {path} changed since the merge base, "
                      f"head {_sha7(pull)}")
             write = hygiene.gh_update_branch(repo, pull["number"], pull["headRefOid"])
@@ -374,11 +439,10 @@ def _plan_pull(repo: str, pull: dict, ctx: hygiene.Context, cache: dict) -> list
     held_items = held(repo, pull, ctx, cache)
     if held_items is not None:
         return held_items
-    for case in (branch_refresh, gate_wait):
-        action = case(repo, pull, ctx)
-        if action is not None:
-            return [action]
-    return []
+    action = branch_refresh(repo, pull, ctx, cache)
+    if action is None:
+        action = gate_wait(repo, pull, ctx)
+    return [action] if action is not None else []
 
 
 def plan(board: hygiene.Board, ctx: hygiene.Context) -> list:

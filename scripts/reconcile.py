@@ -216,6 +216,11 @@ import linear_teams  # noqa: E402 — the teams the batch-line read asks for (DR
 # a verdict exactly the way the gate does (DRE-1998 had to fix an
 # independent copy once already).
 import merge_gate  # noqa: E402
+# DRE-10713: the merge slot's pure readers (the waiting note's head) and the
+# current-main switch's one reading, so the sweep hands the slot on in a repo
+# that tests one pull request at a time against `main`.
+import merge_slot  # noqa: E402
+import order_sensitive_refresh  # noqa: E402
 # DRE-3236: ONE reading of "what did this merge touch" — the merged card's
 # dependents and its parent, off the query the merge-sweep gate already makes.
 # The event-driven passes are scoped to exactly that, never re-derived here.
@@ -13234,6 +13239,21 @@ def refresh_stale_merge_refs() -> None:
             "off switch; no pull request is read and none is refreshed"
         )
         return
+    # The merge slot's holder (DRE-10713), read once, before the listing, and
+    # only where the current-main switch is on: the holder's head must not
+    # move while its tests against `main` run, and a holder nobody could read
+    # might be any of them.
+    slot_holder = None
+    if current_main_on():
+        answer = merge_slot_holder()
+        if answer.get("holder") == "unreadable":
+            print(
+                "stale-merge-ref: the merge slot's holder could not be read — "
+                "no pull request is refreshed this pass"
+            )
+            return
+        if answer.get("holder") != "none":
+            slot_holder = int(answer["holder"])
     # Threads are NOT read whole here: only the pull requests this pass will
     # decide pay that read, below (DRE-10707).
     prs = _every_open_pr("stale-merge-ref", whole_threads=False)
@@ -13251,6 +13271,14 @@ def refresh_stale_merge_refs() -> None:
         and pr.get("mergeStateStatus") != "DIRTY"
         and pr.get("headRefOid") and pr.get("baseRefName")
     ]
+    # The slot's holder, among the skips and before any read (DRE-10713), so
+    # it never takes one of the pass's reads or refreshes.
+    if slot_holder is not None:
+        for pr in candidates:
+            if pr.get("number") == slot_holder:
+                print(f"stale-merge-ref: PR #{slot_holder} holds the merge "
+                      "slot — not refreshed")
+        candidates = [pr for pr in candidates if pr.get("number") != slot_holder]
     # The per-pass READ bound (DRE-10707): what a pass reads does not grow
     # with the open count. Taken approved first, then oldest first, and only
     # the pull requests taken have a cut-short thread read whole.
@@ -16154,6 +16182,293 @@ def regate_green_unmerged() -> None:
             _post_pr_note(number, f"{opener} PR #{number} "
                                   f"sent back to the merge gate — {why}.")
     print(f"regate: {candidates} candidate(s), {dispatched} dispatched")
+
+
+# ── The merge slot's hand-off (DRE-10713) ───────────────────────────────────
+# A repo that switches on `"require_current_main": true` merges one pull
+# request at a time: the merge gate claims a per-repo slot
+# (`scripts/merge_slot.py`, DRE-10711), refreshes the holder onto `main`,
+# waits for its checks and merges it. A pull request the gate decided to merge
+# while another held the slot gets one waiting note for its head and stops
+# (DRE-10712). Nothing about that note wakes it again — so the sweep does,
+# here: a free slot goes to the pull request that should have it next, and a
+# fresh holder whose checks finished goes back to the gate, so a lost
+# CI-completion wake never leaves the slot sat on.
+#
+# Neither pass judges whether a pull request may merge: the gate already did
+# when it posted the waiting note or claimed the slot, and the run dispatched
+# here decides again under whatever rule the repo's stage sets. So neither
+# reads a critic verdict, a Verifier verdict or a stage, and the branch set is
+# the gate's own (`pipeline_owns`), never `card_branch`'s `agent/` alone.
+
+#: The scoped reason the gate's wake carries after each merge, clash hold and
+#: release (`repository_dispatch` of type `reconcile`, DRE-10712), read off
+#: `SWEEP_REASON` by `sweep_scope`. reconcile.yml puts that pass in its own
+#: concurrency group by the same word.
+MERGE_SLOT_REASON = "merge-slot"
+
+#: The switch's file, read in the product checkout the sweep runs in.
+MERGE_RECHECK_DECLARATION = order_sensitive_refresh.DECLARATION_PATH
+
+#: The slot's one reader, run beside this file (`.bureau-pipeline/scripts/`
+#: in a product repo's sweep).
+MERGE_SLOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "merge_slot.py")
+
+#: A workflow run on the holder's head in any of these is still going.
+_MERGE_SLOT_FINISHED = "completed"
+
+
+def current_main_on() -> bool:
+    """Whether this repo switches the current-main rule on: its checkout's
+    `.github/bureau/merge-recheck.json` holds `"require_current_main": true`
+    (`order_sensitive_refresh.current_main_on`, the wiring's own reading).
+    Absent, `false`, a value that is not a boolean, or a file that cannot be
+    read are all off — and off reads no slot at all."""
+    try:
+        with open(MERGE_RECHECK_DECLARATION, encoding="utf-8") as fh:
+            declaration = json.load(fh)
+    except FileNotFoundError:
+        declaration = order_sensitive_refresh.NO_DECLARATION
+    except (OSError, ValueError):
+        declaration = order_sensitive_refresh.UNREADABLE
+    return order_sensitive_refresh.current_main_on(declaration) is True
+
+
+def merge_slot_holder() -> dict:
+    """`merge_slot.py holder --repo <REPO>`, read once: its `key=value` lines
+    as a dict. `holder` is `none`, `unreadable` or the holder's number; a
+    held answer carries `head`, `claimed`, `generation`, and `stale` when
+    stale or `staleness` when that could not be read. A run that fails, or
+    answers anything else, is `{"holder": "unreadable"}` — never a free slot.
+
+    It reads under the sweep's read token when the job set one, as every
+    other read of the sweep does (`_gh_as_reader`)."""
+    read_token = os.environ.get("GH_READ_TOKEN")
+    try:
+        done = subprocess.run(  # nosec B603 — fixed argv, shell=False
+            [sys.executable, MERGE_SLOT_SCRIPT, "holder", "--repo", REPO],
+            capture_output=True, text=True, check=False, timeout=300,
+            env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"holder": "unreadable"}
+    answer: dict = {}
+    for line in (done.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() and key.strip() not in answer:
+            answer[key.strip()] = value.strip()
+    holder = answer.get("holder", "")
+    if done.returncode != 0 or not (holder in ("none", "unreadable")
+                                    or holder.isdigit()):
+        return {"holder": "unreadable"}
+    return answer
+
+
+def _merge_slot_says(answer: dict) -> str:
+    """The holder answer as the summary line reads it."""
+    holder = answer.get("holder")
+    if holder in ("none", "unreadable"):
+        return f"holder={holder}"
+    if answer.get("stale"):
+        return f"holder=#{holder} stale ({answer['stale']})"
+    if answer.get("staleness"):
+        return f"holder=#{holder} staleness unreadable"
+    return f"holder=#{holder} fresh"
+
+
+def _merge_slot_handoff_opener(head: str, tip: str) -> str:
+    return f"🔁 {REGATE_KEY} @{head} for the merge slot at main {tip}:"
+
+
+def _merge_slot_holder_opener(head: str) -> str:
+    return f"🔁 {REGATE_KEY} @{head} for the merge slot holder:"
+
+
+def _worker_line_opens(pr: dict, *openers: str) -> bool:
+    """A worker-pool comment on the thread opens with one of `openers`."""
+    for c in pr.get("comments") or []:
+        if not is_worker_pool_comment(c):
+            continue
+        line = merge_gate.first_line(c.get("body") or "")
+        if any(line.startswith(opener) for opener in openers):
+            return True
+    return False
+
+
+def waiting_since(pr: dict) -> str | None:
+    """When the gate's earliest waiting note for the pull request's CURRENT
+    head was posted, or None when it carries none. A note for an older head
+    is not counted — that head is gone, and the gate never decided about
+    this one. Only the qa-bot's notes count (`is_qa_bot_comment`)."""
+    head = pr.get("headRefOid") or ""
+    found = [
+        c.get("createdAt") or ""
+        for c in pr.get("comments") or []
+        if is_qa_bot_comment(c)
+        and merge_slot.waiting_head(merge_gate.first_line(c.get("body") or "")) == head
+    ]
+    found = [at for at in found if at]
+    return min(found) if found else None
+
+
+def _merge_slot_waiters(prs: list[dict]) -> list[tuple[dict, str]]:
+    """`(pr, waiting since)` for every open pull request waiting for the
+    slot at its current head, in hand-off order: a `repair/` one first —
+    a red `main`'s fix must not wait while every build is red — then the
+    one that has waited longest, then the lower number."""
+    waiters = []
+    for pr in prs:
+        if (not pipeline_owns(pr.get("headRefName")) or pr.get("isDraft")
+                or pr.get(THREAD_UNREADABLE) or not pr.get("headRefOid")):
+            continue
+        since = waiting_since(pr)
+        if since:
+            waiters.append((pr, since))
+    return sorted(waiters, key=lambda item: (
+        not (item[0].get("headRefName") or "").startswith("repair/"),
+        item[1], _pr_number(item[0])))
+
+
+def _branch_tip(base: str, tips: dict) -> str | None:
+    """The tip of `base`, read once a pass; None when it cannot be read."""
+    if base not in tips:
+        try:
+            ref = json.loads(gh_read(
+                "api", f"repos/{REPO}/git/ref/heads/{base}") or "{}")
+            tip = ((ref.get("object") or {}).get("sha") or ""
+                   if isinstance(ref, dict) else "")
+        except (ReconcileReadError, ValueError):
+            tip = ""
+        tips[base] = tip or None
+    return tips[base]
+
+
+def _hand_off(answer: dict) -> tuple[int | None, str]:
+    """The slot is free or stale: send the gate exactly one waiting pull
+    request. Returns `(waiting count or None when unread, dispatched)`."""
+    prs = _every_open_pr("merge-slot")
+    if prs is None:
+        return None, "none — the open pull requests could not be read"
+    waiters = _merge_slot_waiters(prs)
+    if answer.get("holder") == "none":
+        slot = "the merge slot is free"
+    else:
+        slot = (f"the merge slot's holder #{answer['holder']} is stale "
+                f"({answer.get('stale')})")
+    tips: dict = {}
+    for pr, since in waiters:
+        number, head = pr["number"], pr["headRefOid"]
+        base = pr.get("baseRefName") or "main"
+        tip = _branch_tip(base, tips)
+        if tip is None:
+            print(f"merge-slot hand-off: PR #{number} — {base}'s tip could not be read; "
+                  "not sent on an unread tip")
+            continue
+        opener = _merge_slot_handoff_opener(head, tip)
+        if _worker_line_opens(pr, opener):
+            continue  # sent once already at this tip; the next one's turn
+        print(f"merge-slot hand-off: PR #{number} @{head[:8]} sent back to the merge "
+              f"gate — {slot}, and it has waited since {_pt(since)}")
+        if not _nudge(gate_workflow(), number):
+            return len(waiters), f"none — the dispatch for #{number} failed"
+        _post_pr_note(number, (
+            f"{opener} PR #{number} sent back to the merge gate — {slot}, and "
+            f"this pull request has waited for it since {_pt(since)}, so the "
+            "gate evaluates it again (DRE-10713)."))
+        return len(waiters), f"dispatched #{number}"
+    return len(waiters), "none"
+
+
+def _send_holder_back(answer: dict) -> str:
+    """The slot is held fresh: send the holder back to the gate once every
+    gating check on its current head has finished, whatever the
+    conclusions — the gate merges a green one and its clash step holds a
+    red one and frees the slot. Returns what was dispatched."""
+    number = int(answer["holder"])
+    try:
+        pr = json.loads(gh_read(
+            "pr", "view", str(number), "--repo", REPO, "--json",
+            "number,state,isDraft,headRefName,headRefOid,comments") or "{}")
+        if not isinstance(pr, dict):
+            raise ValueError(f"the pull request is {type(pr).__name__}")
+    except (ReconcileReadError, ValueError) as e:
+        print(f"merge-slot holder: PR #{number} could not be read — not sent "
+              f"on an unread pull request: {e}")
+        return "none"
+    head = pr.get("headRefOid") or ""
+    if (pr.get("state") or "").upper() != "OPEN" or pr.get("isDraft") \
+            or not pipeline_owns(pr.get("headRefName")) or not head:
+        print(f"merge-slot holder: PR #{number} is not an open pull request "
+              "on a branch the gate evaluates — not sent")
+        return "none"
+    if _worker_line_opens(pr, _merge_slot_holder_opener(head),
+                          _regate_receipt_opener(head)):
+        return "none"  # sent back once already for this head
+    checks = _head_check_runs(head)
+    runs = _head_workflow_runs(head) if checks is not None else None
+    if checks is None or runs is None:
+        print(f"merge-slot holder: PR #{number} — the checks at {head[:8]} "
+              "could not be read; not sent on an unread head")
+        return "none"
+    counted, _ignored = merge_gate.gating_check_runs(checks, runs)
+    if not counted:
+        return "none"  # nothing has reported on this head yet
+    if any(c.get("status") != _MERGE_SLOT_FINISHED for c in counted) or any(
+            r.get("status") != _MERGE_SLOT_FINISHED for r in runs):
+        return "none"  # still running; the next pass looks again
+    finished = [c.get("completed_at") for c in counted if c.get("completed_at")]
+    last = max(finished, key=lambda at: datetime.fromisoformat(
+        at.replace("Z", "+00:00"))) if finished else None
+    when = _pt(last) if last else "an unrecorded time"
+    print(f"merge-slot holder: PR #{number} @{head[:8]} sent back to the merge "
+          f"gate — its checks on this head finished at {when}")
+    if not _nudge(gate_workflow(), number):
+        return f"none — the dispatch for holder #{number} failed"
+    _post_pr_note(number, (
+        f"{_merge_slot_holder_opener(head)} PR #{number} holds the merge slot "
+        f"and every gating check on this head finished at {when}, so the "
+        "merge gate evaluates it again (DRE-10713)."))
+    return f"dispatched #{number} (the holder)"
+
+
+def hand_merge_slot() -> None:
+    """DRE-10713: hand the merge slot on, or send its holder back to the gate.
+
+    Only where the current-main switch is on (`current_main_on`); off, no
+    slot is read. Reads `merge_slot.py holder` once, then:
+
+      * held, and fresh — the holder pass (`_send_holder_back`);
+      * free, or held by a stale holder — the hand-off (`_hand_off`): one
+        dispatch for the pull request that should have the slot next, one
+        `🔁 regate @<head> for the merge slot at main <tip>:` line, once per
+        pull request per `main` tip and at most one per pass;
+      * unreadable, or a holder whose staleness could not be read — nothing.
+
+    One summary line per pass:
+    `merge-slot: <holder answer>, <n> waiting, <dispatched PR or none>`.
+    The holder pass lists nothing, so it counts no waiters."""
+    if not current_main_on():
+        print("merge-slot: the current-main switch is off in this repo — the "
+              "merge slot is not read")
+        return
+    answer = merge_slot_holder()
+    says = _merge_slot_says(answer)
+    holder = answer.get("holder")
+    if holder == "unreadable":
+        print(f"merge-slot: {says}, waiting not counted, none — the slot could "
+              "not be read; nothing is dispatched this pass")
+        return
+    if holder != "none" and answer.get("staleness"):
+        print(f"merge-slot: {says}, waiting not counted, none — whether the "
+              "holder is stale could not be read; nothing is dispatched this pass")
+        return
+    if holder != "none" and not answer.get("stale"):
+        print(f"merge-slot: {says}, waiting not counted, {_send_holder_back(answer)}")
+        return
+    waiting, dispatched = _hand_off(answer)
+    count = "waiting not counted" if waiting is None else f"{waiting} waiting"
+    print(f"merge-slot: {says}, {count}, {dispatched}")
 
 
 #: The head a committed-not-pushed marker names on its first line, in
@@ -22011,6 +22326,11 @@ def main(
             # and nothing is coming (agent-bureau #4639 and #4641 sat green
             # and CLEAN for 75 minutes after a refresh).
             regate_green_unmerged,
+            # DRE-10713, beside it because it is the same send-back asked of
+            # the merge slot: a pull request the gate stopped only because
+            # another held the slot, and a holder whose checks finished.
+            # Only where the current-main switch is on.
+            hand_merge_slot,
             # DRE-3171: a run that hit a usage or request limit comes back on
             # its own once the wall is down — the stage it died in, re-entered.
             recover_limit_deaths,
@@ -22931,6 +23251,11 @@ def sweep_scope() -> SweepScope:
     """
     raw = (os.environ.get("SWEEP_REASON") or "").strip()
     card = (os.environ.get("SWEEP_CARD") or "").strip().upper()
+    if raw.lower() == MERGE_SLOT_REASON:
+        # The gate's wake after a merge, clash hold or release (DRE-10713):
+        # the merge slot's pass and nothing else, with no Linear read.
+        print(f"sweep-scope: {MERGE_SLOT_REASON} — the merge slot's pass only")
+        return SweepScope(MERGE_SLOT_REASON, None, ())
     if raw.lower() != CARD_DONE:
         reason = raw or "schedule"
         print(f"sweep-scope: full pass ({reason})")
@@ -22969,6 +23294,25 @@ def _run_card_done(scope: SweepScope) -> None:
             os.environ["MERGED_CARD"] = before
 
 
+def _run_merge_slot() -> None:
+    """The gate's wake (DRE-10713): `hand_merge_slot` and nothing else — no
+    board read, no Linear request, no other pass. A write it claimed and did
+    not make takes the run red, as the full pass's does (DRE-1254)."""
+    try:
+        with _phase("hand_merge_slot"):
+            hand_merge_slot()
+    except ReconcileWriteError as e:
+        _write_failures.append(str(e))
+        print(f"ERROR: hand_merge_slot: {e}", file=sys.stderr)
+    _report_degraded()
+    if _write_failures or _read_failures:
+        _print_recorded_failures()
+        sys.exit(
+            f"reconcile: {len(_write_failures)} write / {len(_read_failures)} "
+            "read failure(s) in the merge slot's pass — see ERROR lines above"
+        )
+
+
 # A rate-limited sweep exits with its OWN code (DRE-2923). Non-zero, because a
 # board that has stopped being reconciled must never go quiet — but distinct
 # from the generic 1 every real failure exits, so the condition is readable
@@ -22998,6 +23342,9 @@ def run(argv: list[str]) -> None:
     try:
         if not any(flag in argv for flag in modes):
             scope = sweep_scope()
+            if scope.reason == MERGE_SLOT_REASON:
+                _run_merge_slot()
+                return
             if scope.card is not None:
                 _run_card_done(scope)
                 return
