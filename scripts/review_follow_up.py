@@ -122,8 +122,18 @@ own comments stop the same filings once the cards close, as above: the
 findings mode's comment stops both, this act's comment the polish card. Each
 card not filed prints `follow-up: none — <card> is already open …`.
 
+The section is read to the first line the post step appends below the
+verdict's body (`FOOTERS`: the snapshot line, the refutation footer, the hold
+line, the review-ended line), never past it, and a subsection that holds only
+the critic's `None.` carries no findings — so an empty `### Polish` files no
+polish card.
+
 The comment: a run that files the findings card posts the one comment above,
-naming every card it filed. A run that files only the polish card posts a
+naming every card it filed. The recovery above holds here too: when the
+verdict asks for the findings card, it is already open, and the pull request
+carries no findings-mode comment yet, the run posts that comment naming the
+open findings card (and the open polish card, when the verdict has polish
+findings) and files nothing. A run that files only the polish card posts a
 receipt of the second act this file emits, read off the registry by its
 anchor (`POLISH_LINE`), and never the findings mode's act — the merged-review
 backstop (DRE-10732) reads that one as proof the findings were filed, and a
@@ -140,7 +150,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import credential_rotation  # noqa: E402 — the review-ended footer line
 import dependabot_takeover  # noqa: E402 — the findings quote, defanged and fenced
+import held_verdict  # noqa: E402 — the hold line's footer
 import linear_ops  # noqa: E402 — the create seam and the open-card lookup
 import merge_gate  # noqa: E402 — the verdict rules, imported and never copied
 import verdict_evidence  # noqa: E402 — the findings section, read as the gate reads it
@@ -173,6 +185,19 @@ _POLISH_HEADING = re.compile(r"^\s{0,3}###\s+polish\s*#*\s*$", re.IGNORECASE)
 #: A heading that ends the `### Polish` subsection: any of levels one to three.
 _SECTION_END = re.compile(r"^\s{0,3}#{1,3}(\s|$)")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+#: The critic's word for an empty subsection: `None.`, `None` or `none`.
+_PLACEHOLDER = re.compile(r"^\s*none\.?\s*$", re.IGNORECASE)
+#: How each line `post_verdict.sh` appends BELOW the verdict's body opens —
+#: the snapshot line, the refutation footer, the hold line and the
+#: review-ended line — read off the code that writes each, never spelled here.
+#: The findings section runs to the end of the comment, so the first of them
+#: ends it.
+FOOTERS = (
+    verdict_evidence.SNAPSHOT_PREFIX,
+    verdict_evidence.REFUTATION_PREFIX,
+    held_verdict.footer(""),
+    credential_rotation.RENEWED_MID_REVIEW_LINE,
+)
 
 MARK = "📋"
 #: The comment's first line, up to what each mode says. The act row's
@@ -405,7 +430,9 @@ def sorted_findings(verdict_body: str | None) -> tuple[str, str] | None:
     `### Polish` heading — then the critic did not sort, and nothing splits.
 
     The `### Polish` subsection runs to the next heading of level one to
-    three; a heading inside a fenced block is quoted text, not a heading."""
+    three; a heading inside a fenced block is quoted text, not a heading. The
+    section ends at the first line the post step appended below the body
+    (`FOOTERS`), so no footer is ever read as a finding."""
     section = verdict_evidence.findings_section(verdict_body or "")
     rest: list[str] = []
     polish: list[str] = []
@@ -418,6 +445,8 @@ def sorted_findings(verdict_body: str | None) -> tuple[str, str] | None:
                 fence = ""
         elif m:
             fence = m.group(1)
+        elif is_footer(line):
+            break
         elif _POLISH_HEADING.match(line):
             found = in_polish = True
             continue
@@ -429,9 +458,16 @@ def sorted_findings(verdict_body: str | None) -> tuple[str, str] | None:
     return "\n".join(rest).strip(), "\n".join(polish).strip()
 
 
+def is_footer(line: str) -> bool:
+    """Is `line` one the post step appends below the verdict's body?"""
+    return line.strip().startswith(FOOTERS)
+
+
 def _carries_findings(text: str) -> bool:
-    """Is there a finding in `text`, beyond the headings that sort them?"""
-    return any(line.strip() and not _SECTION_END.match(line) for line in text.splitlines())
+    """Is there a finding in `text`, beyond the headings that sort them and
+    the critic's `None.` for a subsection with nothing in it?"""
+    return any(line.strip() and not _SECTION_END.match(line) and not _PLACEHOLDER.match(line)
+               for line in text.splitlines())
 
 
 def unreviewed_body(record: dict, repo: str) -> str:
@@ -575,6 +611,9 @@ def file_split(repo: str, pr: str, record: dict, comments: list, verdict: dict,
         return 1
 
     reported = filed_already(comments, unreviewed=False)
+    # What this verdict asks for, before an open card or a comment stops it:
+    # the comment recovery below names an open card only for a filing asked.
+    asked_findings, asked_polish = want_findings, want_polish
     if want_findings and open_findings:
         print(f"{NONE}{open_findings} is already open as {named!r}")
         want_findings = False
@@ -613,6 +652,17 @@ def file_split(repo: str, pr: str, record: dict, comments: list, verdict: dict,
                 raise
             print(f"follow-up: the polish card for #{pr} could not be filed ({e})")
             failed = True
+
+    if card is None and polish_card is None and asked_findings and open_findings \
+            and not reported:
+        # DRE-10717's recovery: the findings card is open and the pull request
+        # carries no comment naming it — the comment failed after the card was
+        # filed — so the comment is posted, naming the open card(s), and
+        # nothing is filed. Without it the backstop never stands down.
+        card = {"identifier": open_findings, "url": None}
+        if asked_polish and open_polish:
+            polish_card = {"identifier": open_polish, "url": None}
+        print(f"follow-up: {open_findings} is already open as {named!r} — naming it on #{pr}")
 
     if card is not None:
         detail, act = comment_detail(record, card, unreviewed=False, polish=polish_card), ACT
