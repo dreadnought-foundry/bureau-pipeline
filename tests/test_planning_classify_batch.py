@@ -285,7 +285,7 @@ def _classify_from(tmp_path: Path, monkeypatch, release_text: str | None,
             "outputs": out.read_text(encoding="utf-8")}
 
 
-ONE_OFF = {"shape": "one-off", "why": BATCH_WHY, "tells": [],
+ONE_OFF = {"shape": "one-off", "why": BATCH_WHY, "tells": [1, 2],
            "seam": None, "decision": False}
 
 
