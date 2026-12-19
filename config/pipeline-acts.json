@@ -3163,6 +3163,14 @@
     },
     {
       "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/current-main-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a repo that merges on the current main (DRE-10712), the gate's merge-slot notes: waiting for the slot while another pull request holds it (once per head), testing against main after it updated the branch onto main's tip (once per tip, naming the merges main gained), and held after the checks failed against main (naming the failing checks and those merges). One site posts all three.",
+      "why": "Status notes, not acts: each records a wait, a refresh or a hold the gate already decided, the same standing as the gate's hold, refresh and red-main notes beside them, none of which shipped as a registry row. Giving them a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. They are posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the markers are also read back: the waiting note is the record the sweep hands a free slot by (merge_slot.waiting_head, DRE-10713), and the testing note is the receipt order_sensitive_refresh.py's rule 7 reads to refresh once per tip, so a trailer is a change to those contracts, and the card that converts the human note owns these with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
       "anchor": "--body-file /tmp/update-note.md",
       "step": "Evaluate and merge",
       "kind": "undeclared-act",

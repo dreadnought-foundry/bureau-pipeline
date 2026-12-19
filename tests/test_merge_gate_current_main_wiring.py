@@ -578,7 +578,7 @@ class TheReplayTest(Base):
         self.assertEqual(decision(ev), "merge", ev.explain())
         self.assertEqual(len(ev.merges), 1, ev.explain())
         self.assertIn(w.load()["prs"]["246"]["heads"][-1], ev.calls[ev.merges[0]])
-        self.assertTrue(any("carried verdict content:" in b for b in ev.posted), ev.explain())
+        self.assertIn(f"carried=critic@{H}", ev.proc.stdout, ev.explain())
         self.assertFalse(w.slot()["held"])
         self.assert_one_line(ev, "current-main: merged PR #246 at main")
 
