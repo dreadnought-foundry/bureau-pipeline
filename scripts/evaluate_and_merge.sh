@@ -1377,12 +1377,13 @@ if [ "$REFRESH" = "refresh" ]; then
   TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   # By its key, never its line: `prefix=` is empty on a new-tests refresh (DRE-6872).
   REFRESH_RULE=$(grep -m1 '^rule=' /tmp/refresh-decision | cut -d= -f2- || true)
-  # The current-main rule (DRE-10712): the holder is brought onto main so its
-  # required checks run against the main it is about to join. It keeps the
-  # slot, which stays recorded at $SHA: the new head is a merge whose first
-  # parent is $SHA, which still holds it (merge_slot.holds_at).
-  if [ "$REFRESH_RULE" = "current-main" ]; then
-    if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
+  # One PUT for every rule, bound to the evaluated head.
+  if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
+    if [ "$REFRESH_RULE" = "current-main" ]; then
+      # The current-main rule (DRE-10712): the holder is brought onto main so
+      # its required checks run against the main it is about to join. It
+      # keeps the slot, which stays recorded at $SHA: the new head is a merge
+      # whose first parent is $SHA, which still holds it (merge_slot.holds_at).
       # What main gained since this branch's last test run began, or since
       # its merge base when that tip could not be read — and the note says which.
       GAINED_SINCE="since this branch's last test run began"
@@ -1403,45 +1404,44 @@ if [ "$REFRESH" = "refresh" ]; then
         > /tmp/current-main-note.md
       current_main_note "$TESTING_MARK"
       CM_LINE="refreshed PR #$PR onto $TIP"
-      echo "regate: PR #$PR refreshed onto $TIP — the sweep's merge-slot pass sends the holder back to the merge gate once the new head's checks finish (DRE-10713)"
+      REGATE_BY="the sweep's merge-slot pass sends the holder back to the merge gate once the new head's checks finish (DRE-10713)"
     else
-      echo "update-branch refused for $SHA — not merging; giving the merge slot back (slot=$(slot_release))"
-      sweep_wake
-      CM_LINE="waiting — update-branch was refused for $SHA, and the merge slot was given back"
+      if [ "$REFRESH_RULE" = "new-tests" ]; then
+        REFRESH_MARK="Merge gate: refreshed for new tests onto $TIP"
+        printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
+          "Not merged: $BASE gained a test since this pull request's last test run began, and one side's new test names a file the other side changed (DRE-6871). The branch was updated from $BASE so the tests run on the combined result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). This rule refreshes a pull request once, never a second time." \
+          > /tmp/refresh-note.md
+      else
+        REFRESH_MARK="Merge gate: refreshed onto $TIP"
+        printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
+          "Not merged: $BASE gained a file under the same order-sensitive path since this branch's merge base, so merging now could fork $BASE (DRE-4912). The branch was updated from $BASE and CI re-runs on the result, where the repo's own check sees both files together. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
+          > /tmp/refresh-note.md
+      fi
+      python3 .bureau-pipeline/scripts/gate_note.py \
+        --repo "$REPO_FULL" \
+        --pr "$PR" \
+        --author "$QA_LOGIN" \
+        --marker "$REFRESH_MARK" \
+        --body-file /tmp/refresh-note.md \
+        || echo "the refresh note did not post — the branch update stands"
+      # The note is the ask to be evaluated again, kept by the sweep (DRE-9123).
+      REGATE_BY="the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
     fi
-    exit 0
-  fi
-  if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
-    if [ "$REFRESH_RULE" = "new-tests" ]; then
-      REFRESH_MARK="Merge gate: refreshed for new tests onto $TIP"
-      printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
-        "Not merged: $BASE gained a test since this pull request's last test run began, and one side's new test names a file the other side changed (DRE-6871). The branch was updated from $BASE so the tests run on the combined result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). This rule refreshes a pull request once, never a second time." \
-        > /tmp/refresh-note.md
-    else
-      REFRESH_MARK="Merge gate: refreshed onto $TIP"
-      printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
-        "Not merged: $BASE gained a file under the same order-sensitive path since this branch's merge base, so merging now could fork $BASE (DRE-4912). The branch was updated from $BASE and CI re-runs on the result, where the repo's own check sees both files together. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
-        > /tmp/refresh-note.md
-    fi
-    python3 .bureau-pipeline/scripts/gate_note.py \
-      --repo "$REPO_FULL" \
-      --pr "$PR" \
-      --author "$QA_LOGIN" \
-      --marker "$REFRESH_MARK" \
-      --body-file /tmp/refresh-note.md \
-      || echo "the refresh note did not post — the branch update stands"
-    # The note is the ask to be evaluated again, kept by the sweep (DRE-9123).
-    echo "regate: PR #$PR refreshed onto $TIP — the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
+    echo "regate: PR #$PR refreshed onto $TIP — $REGATE_BY"
+  elif [ "$REFRESH_RULE" = "current-main" ]; then
+    echo "update-branch refused for $SHA — not merging; giving the merge slot back (slot=$(slot_release))"
+    sweep_wake
+    CM_LINE="waiting — update-branch was refused for $SHA, and the merge slot was given back"
   else
     echo "update-branch refused for $SHA — not merging; the next evaluation decides again"
   fi
   exit 0
 fi
-if [ "$REFRESH" != "proceed" ]; then
+[ "$REFRESH" = "proceed" ] || {
   echo "fork refresh: waiting — ${REFRESH_REASON:-no decision read}"
   CM_LINE="waiting — ${REFRESH_REASON:-no refresh decision read}"
   exit 0
-fi
+}
 
 # Both gates green: advance card, merge as qa-bot.
 # A proof record squashes, every other branch keeps its merge commit (DRE-8171).
