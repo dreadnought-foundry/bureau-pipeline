@@ -20,7 +20,9 @@ at its `epics` gets no slot however far the fleet is under the cap. On
 (standing), each signed by the CEO on 2026-12-12. A mandate is the console's
 record (`scripts/mandate.py`), so raising one is a re-signing there, not a
 change here. An epic the CEO approves runs through `decide`, which reads the
-cap alone.
+cap and not the split; while the automatic start's switch is live
+(`config/auto-start.json`), the admission limit governs his approvals too
+(rule 5).
 
 Five things live here and nowhere else:
 
@@ -85,8 +87,8 @@ Five things live here and nowhere else:
     counts again (the set-aside rule above). The cap and the counting rule above do not change. The automatic
     start calls the split: `reconcile._start_auto_epics` builds it and
     `auto_start.decide` asks `room_for` (condition 3, `fits-mandate`). The
-    approval gate's `decide` and the sweep of the waiting line read the cap
-    alone.
+    approval gate's `decide` and the sweep of the waiting line read the cap,
+    not the split.
 
 The waiting line is every `Green Light` epic carrying `epic-queued`. The label
 alone is not the line: an epic that left Green Light any other way has left
