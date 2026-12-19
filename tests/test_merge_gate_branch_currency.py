@@ -370,14 +370,22 @@ class WiringTest(unittest.TestCase):
         once per base tip. It is not currency either: the compare status
         never triggers it, only GitHub refusing the merge does. So the step
         holds exactly two PUTs, the second inside the merge-refusal arm,
-        after the head re-read, and bound by `expected_head_sha` too."""
+        after the head re-read, and bound by `expected_head_sha` too.
+
+        The one other mutating verb is the merge slot's sweep wake
+        (DRE-10712): a single POST to the repository's `dispatches`, which
+        writes no branch."""
         rb = self.run_block
         self.assertNotIn('"$DECISION" = "update"', rb)
         self.assertEqual(rb.count("/update-branch"), 2)
         self.assertEqual(rb.count("-X PUT"), 2)
         self.assertEqual(re.findall(r"(?:-X|--method)\s+[A-Z]+", rb),
-                         ["-X PUT", "-X PUT"],
-                         "a mutating verb besides the two updates")
+                         ["--method POST", "-X PUT", "-X PUT"],
+                         "a mutating verb besides the two updates and the wake")
+        self.assertEqual(
+            re.findall(r"--method POST\s+\"([^\"]+)\"", rb),
+            ["repos/$REPO_FULL/dispatches"],
+            "the one POST is the sweep wake's repository_dispatch")
         read = rb.find("grep -m1 '^decision=' /tmp/refresh-decision")
         self.assertGreater(read, -1, "the order-sensitive decision is not read")
         arm = _refresh_branch(rb)

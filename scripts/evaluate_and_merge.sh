@@ -54,7 +54,9 @@ set -e
 #     From the one read: mergeability, the draft flag, the head sha, the
 #     author, the body and creation time, and the files it changes. Then
 #     every page of the head's check runs and its workflow runs, and
-#     `merge_gate.py precheck` asks
+#     where the repo switched the current-main rule on, `merge_slot.py clash`
+#     asks whether this pull request holds the merge slot and its checks
+#     failed against main (DRE-10712); then `merge_gate.py precheck` asks
 #     whether condition 1 waits on those two alone; if it does, the step says
 #     `decision=wait` and stops before reading anything else. Otherwise: the
 #     three-dot compare of base against head, every page of the comments, the
@@ -98,7 +100,9 @@ set -e
 #     wait      stops quietly. A live Agent Fix run on this pull request still
 #               there after step 3's re-reads, or an unfinished CI run on the
 #               head, is a wait.
-#     Anything but merge exits 0 there.
+#     Anything but merge exits 0 there. Where the current-main rule is on,
+#     a hold, human, conflict or red-main wait gives the merge slot back
+#     first, and a merge claims it and reads the compare record again.
 #  6. Asks scripts/order_sensitive_refresh.py whether merging now could fork
 #     the base, or, where the repo switched the new-test rule on, whether a
 #     test one side added names a file the other changed since the last test
@@ -520,6 +524,21 @@ set -e
 #   failed is gated as live, and the lifted note says it was not read. The
 #   Actions half of the read is made as WORKFLOW_TOKEN: the qa-bot App has no
 #   Actions access.
+# DRE-10712 (2026-12-19). DeltaSolv #245 and #246 were each green against
+#   main at T; #245 merged, and #246 merged onto T plus #245 untested. Where
+#   a repo writes `"require_current_main": true`, every decision=merge on any
+#   branch here claims the repo's merge slot (merge_slot.py) before the
+#   currency read, and the compare record is read AGAIN after the claim — the
+#   merge pins the head, never the base. Held by another: one waiting note
+#   per head. Behind: rule 7 refreshes it with one `testing against main`
+#   note, holding the slot. Current: merge, release, one sweep wake, then the
+#   after-merge writes. A holder whose checks then fail against main
+#   (`clash`) is held with a note and gives the slot up; so does a hold, a
+#   person's call, a conflict and a red-main wait. Every give-back fires one
+#   repository_dispatch `reconcile`, reason `merge-slot`. Each evaluation
+#   prints one `current-main:` line. Off, the gh calls are today's
+#   (tests/test_merge_gate_current_main_wiring.py). The why is
+#   architecture/decisions/adr-merge-on-current-main.md.
 
 set -euo pipefail
 
@@ -570,6 +589,127 @@ gh api --paginate --slurp "repos/$REPO_FULL/commits/$SHA/check-runs?per_page=100
 GH_TOKEN="$WORKFLOW_TOKEN" gh api "repos/$REPO_FULL/actions/runs?head_sha=$SHA&per_page=100" > /tmp/workflow-runs.json 2>/dev/null \
   || echo '{"readable":false}' > /tmp/workflow-runs.json
 REVIEW_WORKFLOWS=".github/workflows/qa-review.yml,.github/workflows/pr-review.yml"
+
+# The current-main switch (DRE-10712): `"require_current_main": true` in the
+# repo's declaration, read from the checkout with the rule's own reader. It
+# is no GitHub call, so a repo without the switch makes no new read and no
+# new write. `unreadable` merges nothing.
+CURRENT_MAIN=off
+if [ -f .github/bureau/merge-recheck.json ]; then
+  CURRENT_MAIN=$(python3 .bureau-pipeline/scripts/order_sensitive_refresh.py current-main \
+    --declaration-file .github/bureau/merge-recheck.json 2>/dev/null \
+    | grep -m1 '^current_main=' | cut -d= -f2- || true)
+  case "$CURRENT_MAIN" in on|off) ;; *) CURRENT_MAIN=unreadable ;; esac
+fi
+# Every evaluation in a switched-on repo prints exactly ONE `current-main:`
+# line, on its way out, whichever exit it takes; each path sets CM_LINE.
+CM_LINE=
+current_main_line() {
+  [ "$CURRENT_MAIN" = off ] || echo "current-main: ${CM_LINE:-waiting — no decision was reached}"
+}
+trap current_main_line EXIT
+if [ "$CURRENT_MAIN" = unreadable ]; then
+  CM_LINE="waiting — .github/bureau/merge-recheck.json could not be read, so whether this repo merges on the latest main is unknown; nothing merges"
+  exit 0
+fi
+# The merge slot (DRE-10711): its one reader and writer, and the three acts
+# this script makes around it. None runs with the switch off.
+SLOT_SCRIPT=.bureau-pipeline/scripts/merge_slot.py
+# Gives the slot back when this pull request holds it; prints released,
+# not-held or unreadable — merge_slot.py decides which, never this script.
+slot_release() {
+  python3 "$SLOT_SCRIPT" release --repo "$REPO_FULL" --pr "$PR" 2>/dev/null \
+    | grep -m1 '^slot=' | cut -d= -f2- || echo unreadable
+}
+# The sweep wake: one repository_dispatch of type `reconcile` with the
+# sweep's scoped reason, reconcile.MERGE_SLOT_REASON (DRE-10713). It names no
+# workflow file: every workflow on the default branch that takes the event
+# starts. A failed wake is logged and never fails the step — the sweep's own
+# */15 cron runs the same hand-off.
+sweep_wake() {
+  if printf '%s' '{"event_type": "reconcile", "client_payload": {"reason": "merge-slot"}}' \
+      | gh api --method POST "repos/$REPO_FULL/dispatches" --input - >/dev/null 2>/tmp/wake-error.txt; then
+    echo "merge slot: the sweep was woken (repository_dispatch reconcile, reason merge-slot)"
+  else
+    echo "merge slot: the sweep wake failed — $(head -c 300 /tmp/wake-error.txt | tr '\n' ' ')— the sweep's */15 cron hands the slot on"
+  fi
+}
+# One note through gate_note.py, once per marker; the body is
+# /tmp/current-main-note.md. A failed post is logged and the act stands.
+current_main_note() {
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$1" \
+    --body-file /tmp/current-main-note.md \
+    || echo "the merge slot's note did not post — the next evaluation tries again"
+}
+# The `base_commit` sha of a compare record — main's tip — or empty.
+tip_of() {
+  python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' "$1" 2>/dev/null || true
+}
+# A `reason=` line's value, or empty; never fails the step.
+reason_of() {
+  grep -m1 '^reason=' "$1" 2>/dev/null | cut -d= -f2- || true
+}
+
+# The clash (DRE-10712): the slot's holder, refreshed onto main, whose
+# required checks then failed there. Read before the precheck can stop the
+# run, because a red check is exactly what it looks for. It is held with one
+# note naming the failing checks and the merges it was tested against, gives
+# the slot up, and wakes the sweep so the next pull request goes on.
+if [ "$CURRENT_MAIN" = on ]; then
+  python3 "$SLOT_SCRIPT" clash --repo "$REPO_FULL" --pr "$PR" --head "$SHA" \
+    --check-runs-file /tmp/check-runs.json \
+    --workflow-runs-file /tmp/workflow-runs.json \
+    --review-workflows "$REVIEW_WORKFLOWS" > /tmp/slot-clash.txt 2>/dev/null \
+    || echo 'clash=no' > /tmp/slot-clash.txt
+  sed 's/^/merge slot: /' /tmp/slot-clash.txt
+  if grep -qx 'clash=yes' /tmp/slot-clash.txt; then
+    CLASH_CHECKS=$(grep -m1 '^checks=' /tmp/slot-clash.txt | cut -d= -f2- | sed 's/,/, /g' || true)
+    CLASH_CHECKS=${CLASH_CHECKS:-a required check}
+    # main's tip now, from one compare read; a failed read is said, never guessed.
+    CLASH_TIP=
+    if gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/clash-compare.json 2>/dev/null; then
+      CLASH_TIP=$(tip_of /tmp/clash-compare.json)
+    fi
+    # The merges it was tested with: the newest `testing against main` note
+    # the gate posted here, read off this pull request's own comments.
+    gh api --paginate --slurp "repos/$REPO_FULL/issues/$PR/comments?per_page=100" \
+      > /tmp/clash-comments.json 2>/dev/null || echo 'unreadable' > /tmp/clash-comments.json
+    CLASHED=$(python3 -c 'import json, re, sys
+sys.path.insert(0, ".bureau-pipeline/scripts")
+import gate_note, merge_gate, order_sensitive_refresh
+try:
+    rows = merge_gate.flatten_pages(json.load(open(sys.argv[1])))
+except (OSError, ValueError, TypeError, AttributeError):
+    print("unread"); sys.exit(0)
+opener = order_sensitive_refresh.current_main_receipt_marker("").strip()
+notes = gate_note.matching_notes(rows, opener, sys.argv[2])
+if not notes:
+    print("unread"); sys.exit(0)
+line = merge_gate.first_line(notes[-1].get("body"))
+named = re.findall(r"#([1-9][0-9]*)", line)
+print(", ".join("#" + n for n in dict.fromkeys(named)) or "none")' /tmp/clash-comments.json "$QA_LOGIN" 2>/dev/null || echo unread)
+    case "$CLASHED" in
+      unread) CLASH_WITH="the merges it clashed with could not be read" ;;
+      none)   CLASH_WITH="main had gained no merged pull request when it was refreshed, only direct pushes" ;;
+      *)      CLASH_WITH="it clashed with $CLASHED, which main gained before it was tested" ;;
+    esac
+    CLASH_AT=${CLASH_TIP:-a tip that could not be read}
+    HELD_MARK="Merge gate: held — failed against main at $CLASH_AT @$SHA"
+    printf '⏸️ %s — %s failed; %s\n\n%s\n' "$HELD_MARK" "$CLASH_CHECKS" "$CLASH_WITH" \
+      "Not merged. This pull request held the merge slot and was refreshed onto the latest $BASE, and its required checks failed there, so it gives the slot up and the next pull request goes on (DRE-10712). A fix pushed to this branch is evaluated from the start." \
+      > /tmp/current-main-note.md
+    current_main_note "$HELD_MARK"
+    echo "merge slot: release after the clash — slot=$(slot_release)"
+    sweep_wake
+    CM_LINE="held PR #$PR — $CLASH_CHECKS failed against main at $CLASH_AT"
+    exit 0
+  fi
+fi
+
 # Condition 1's wait from its two records, before any other read (Stage 2 #19).
 # A precheck that cannot run is `evaluate`: the full decision answers as before.
 python3 .bureau-pipeline/scripts/merge_gate.py precheck \
@@ -582,6 +722,7 @@ python3 .bureau-pipeline/scripts/merge_gate.py precheck \
 if grep -qx 'precheck=wait' /tmp/precheck; then
   echo "decision=wait"
   grep -m1 '^reason=' /tmp/precheck || true
+  CM_LINE="waiting — $(reason_of /tmp/precheck)"
   echo "stopped before the compare, comment, commit, fix-lane, stack and owner reads"
   exit 0
 fi
@@ -880,6 +1021,7 @@ if fix_lane_wait; then
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 
 # The red-main notes (DRE-10733), before any decision's arm, each through
 # gate_note.py under the gate's own login. Held: once per head and main sha,
@@ -916,6 +1058,32 @@ elif [ -n "$STANDING_HOLD" ]; then
       || echo "the red-main lifted note did not post — the next evaluation tries again"
   else
     echo "red-main hold on $STANDING_HOLD still stands: main reads ${MAIN:-unread}"
+  fi
+fi
+
+# The slot given back on a stop (DRE-10712), before any arm runs: a hold, a
+# person's call or a conflict ends this pull request's turn, and so does
+# DRE-10733's red-main wait — a holder kept back by a red main cannot merge
+# until the repair has, and the repair cannot merge without the slot. Any
+# other wait keeps it. merge_slot.py frees it only when it names this pull
+# request, whatever its head, and answers `not-held` otherwise.
+if [ "$CURRENT_MAIN" = on ]; then
+  GIVE_BACK=
+  case "$DECISION" in
+    hold|human|conflict) GIVE_BACK=$DECISION ;;
+    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main; fi ;;
+  esac
+  if [ -n "$GIVE_BACK" ]; then
+    GAVE=$(slot_release)
+    echo "merge slot: release on $GIVE_BACK — slot=$GAVE"
+    if [ "$GAVE" = released ]; then
+      sweep_wake
+      if [ "$GIVE_BACK" = red-main ]; then
+        CM_LINE="released PR #$PR — main is red"
+      else
+        CM_LINE="waiting — decided $DECISION, and the merge slot was given back: $(reason_of /tmp/gate-decision)"
+      fi
+    fi
   fi
 fi
 
@@ -1065,6 +1233,14 @@ print(sys.argv[1] + " @" + sys.argv[5] + " — " + " ".join(merge_gate.without_v
 merged() {
   cat /tmp/merge-error.txt >&2
   echo "merged PR #$PR"
+  # The slot is given back and the sweep woken BEFORE any after-merge write
+  # (DRE-10712), so a slow or failed note never keeps the next pull request
+  # waiting.
+  if [ "$CURRENT_MAIN" = on ]; then
+    echo "merge slot: release after the merge — slot=$(slot_release)"
+    sweep_wake
+    CM_LINE="merged PR #$PR at main $(tip_of /tmp/compare.json)"
+  fi
   MERGED_HOW="CI green + critic APPROVE"
   [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
   [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
@@ -1086,6 +1262,52 @@ merged() {
 }
 [ "$DECISION" = "merge" ] || exit 0
 
+# The slot, then main read again (DRE-10712). Every branch the gate merges
+# claims it before anything else on the way to a merge: a merge that skipped
+# it could land while the holder is mid-test against the main before it.
+# Held by another: one waiting note for this head, the record the sweep hands
+# a free slot by (DRE-10713). Claimed: the compare record is read AGAIN and
+# replaces the one read early in the run, because main may have moved since —
+# another holder merged and released in between — and the merge pins the
+# head, never the base. Every gate merge in this repo is made by the holder,
+# which releases only after its merge has landed, so a read made after a
+# claim sees every gate merge before it.
+CURRENT_MAIN_ARGS=()
+if [ "$CURRENT_MAIN" = on ]; then
+  CURRENT_MAIN_ARGS=(--current-main on)
+  python3 "$SLOT_SCRIPT" claim --repo "$REPO_FULL" --pr "$PR" --head "$SHA" \
+    > /tmp/slot-claim.txt 2>/dev/null || true
+  sed 's/^/merge slot: /' /tmp/slot-claim.txt
+  CLAIM=$(grep -m1 '^slot=' /tmp/slot-claim.txt | cut -d= -f2- || true)
+  WAIT_MARK=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")
+  case "$CLAIM" in
+    claimed) ;;
+    held)
+      HOLDER=$(grep -m1 '^holder=' /tmp/slot-claim.txt | cut -d= -f2- || true)
+      if [[ "$HOLDER" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder "$HOLDER")" > /tmp/current-main-note.md
+        current_main_note "$WAIT_MARK"
+        CM_LINE="waiting — slot held by #$HOLDER"
+      else
+        CM_LINE="waiting — the merge slot moved while it was being claimed; the next evaluation tries again"
+      fi
+      exit 0 ;;
+    *)
+      CM_LINE="waiting — the merge slot could not be read ($(grep -m1 '^reason=' /tmp/slot-claim.txt | cut -d= -f2- || echo 'no answer')); nothing merges"
+      exit 0 ;;
+  esac
+  if ! gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/compare.json 2>/dev/null \
+      || ! python3 -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); sys.exit(0 if type(b) is int and b >= 0 else 1)' /tmp/compare.json 2>/dev/null; then
+    echo "merge slot: main could not be read after the claim — giving the slot back (slot=$(slot_release))"
+    sweep_wake
+    printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
+    current_main_note "$WAIT_MARK"
+    CM_LINE="waiting — main could not be read after the claim"
+    exit 0
+  fi
+  echo "merge slot: main read again after the claim — tip $(tip_of /tmp/compare.json)"
+fi
+
 # The fork refresh, the first of the gate's two branch writes (DRE-4912, DRE-5070),
 # and the new-test refresh through the same write (DRE-6871, DRE-6872).
 BEHIND=$(python3 -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); print(b if type(b) is int and b > 0 else 0)' /tmp/compare.json 2>/dev/null || echo 0)
@@ -1100,7 +1322,9 @@ if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
   # The new-test rule's payload, only under `"recheck_new_tests": true`
   # (DRE-6872): what $BASE gained since the last test run began. A failed
   # read leaves `{}`, which the decision answers `wait`.
-  if python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("recheck_new_tests") is True else 1)' .github/bureau/merge-recheck.json 2>/dev/null; then
+  # Read too where the current-main rule is on: its note names the merges
+  # main gained since the last test run (DRE-10712).
+  if [ "$CURRENT_MAIN" = on ] || python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("recheck_new_tests") is True else 1)' .github/bureau/merge-recheck.json 2>/dev/null; then
     ANCHOR=$(python3 .bureau-pipeline/scripts/merge_gate.py last-test-run --workflow-runs-file /tmp/workflow-runs.json --review-workflows "$REVIEW_WORKFLOWS" 2>/dev/null \
       | grep -m1 '^created_at=' | cut -d= -f2- || true)
     if [ "$ANCHOR" = "none" ]; then
@@ -1136,6 +1360,7 @@ python3 .bureau-pipeline/scripts/order_sensitive_refresh.py decide \
   --declaration-file .github/bureau/merge-recheck.json \
   --receipts-file /tmp/receipts.json \
   --since-run-file /tmp/since-run.json \
+  ${CURRENT_MAIN_ARGS[@]+"${CURRENT_MAIN_ARGS[@]}"} \
   > /tmp/refresh-decision || REFRESH_RC=$?
 # Exit 2 is an unreadable compare record, read as `wait`; any other failure is loud.
 if [ "$REFRESH_RC" = 2 ]; then
@@ -1152,33 +1377,71 @@ if [ "$REFRESH" = "refresh" ]; then
   TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   # By its key, never its line: `prefix=` is empty on a new-tests refresh (DRE-6872).
   REFRESH_RULE=$(grep -m1 '^rule=' /tmp/refresh-decision | cut -d= -f2- || true)
+  # One PUT for every rule, bound to the evaluated head.
   if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
-    if [ "$REFRESH_RULE" = "new-tests" ]; then
-      REFRESH_MARK="Merge gate: refreshed for new tests onto $TIP"
-      printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
-        "Not merged: $BASE gained a test since this pull request's last test run began, and one side's new test names a file the other side changed (DRE-6871). The branch was updated from $BASE so the tests run on the combined result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). This rule refreshes a pull request once, never a second time." \
-        > /tmp/refresh-note.md
+    if [ "$REFRESH_RULE" = "current-main" ]; then
+      # The current-main rule (DRE-10712): the holder is brought onto main so
+      # its required checks run against the main it is about to join. It
+      # keeps the slot, which stays recorded at $SHA: the new head is a merge
+      # whose first parent is $SHA, which still holds it (merge_slot.holds_at).
+      # What main gained since this branch's last test run began, or since
+      # its merge base when that tip could not be read — and the note says which.
+      GAINED_SINCE="since this branch's last test run began"
+      GAINED=$(python3 "$SLOT_SCRIPT" merged-prs --compare-file /tmp/since-run.json 2>/dev/null | grep -m1 '^prs=' | cut -d= -f2-) || {
+        GAINED_SINCE="since this branch's merge base (main's tip when its last test run began could not be read)"
+        GAINED=$(python3 "$SLOT_SCRIPT" merged-prs --compare-file /tmp/base-advance.json 2>/dev/null | grep -m1 '^prs=' | cut -d= -f2-) || GAINED_SINCE=
+      }
+      if [ -z "$GAINED_SINCE" ]; then
+        GAINED_LINE="the merges main gained since this branch was last tested could not be read"
+      elif [ -z "$GAINED" ]; then
+        GAINED_LINE="main gained no merged pull request $GAINED_SINCE, only direct pushes"
+      else
+        GAINED_LINE="main gained $(printf '%s' "$GAINED" | sed 's/^/#/; s/,/, #/g') $GAINED_SINCE"
+      fi
+      TESTING_MARK=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import order_sensitive_refresh; print(order_sensitive_refresh.current_main_receipt_marker(sys.argv[1]))' "$TIP")
+      printf '♻️ %s — %s\n\n%s\n' "$TESTING_MARK" "$GAINED_LINE" \
+        "Not merged yet: this pull request holds the merge slot, so it merges next, and the branch was updated from $BASE so its required checks run against the $BASE it is about to join (DRE-10712). Green, it merges; red, it gives the slot up with a note naming the failing checks. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
+        > /tmp/current-main-note.md
+      current_main_note "$TESTING_MARK"
+      CM_LINE="refreshed PR #$PR onto $TIP"
+      REGATE_BY="the sweep's merge-slot pass sends the holder back to the merge gate once the new head's checks finish (DRE-10713)"
     else
-      REFRESH_MARK="Merge gate: refreshed onto $TIP"
-      printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
-        "Not merged: $BASE gained a file under the same order-sensitive path since this branch's merge base, so merging now could fork $BASE (DRE-4912). The branch was updated from $BASE and CI re-runs on the result, where the repo's own check sees both files together. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
-        > /tmp/refresh-note.md
+      if [ "$REFRESH_RULE" = "new-tests" ]; then
+        REFRESH_MARK="Merge gate: refreshed for new tests onto $TIP"
+        printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
+          "Not merged: $BASE gained a test since this pull request's last test run began, and one side's new test names a file the other side changed (DRE-6871). The branch was updated from $BASE so the tests run on the combined result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). This rule refreshes a pull request once, never a second time." \
+          > /tmp/refresh-note.md
+      else
+        REFRESH_MARK="Merge gate: refreshed onto $TIP"
+        printf '♻️ %s — %s\n\n%s\n' "$REFRESH_MARK" "$REFRESH_REASON" \
+          "Not merged: $BASE gained a file under the same order-sensitive path since this branch's merge base, so merging now could fork $BASE (DRE-4912). The branch was updated from $BASE and CI re-runs on the result, where the repo's own check sees both files together. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
+          > /tmp/refresh-note.md
+      fi
+      python3 .bureau-pipeline/scripts/gate_note.py \
+        --repo "$REPO_FULL" \
+        --pr "$PR" \
+        --author "$QA_LOGIN" \
+        --marker "$REFRESH_MARK" \
+        --body-file /tmp/refresh-note.md \
+        || echo "the refresh note did not post — the branch update stands"
+      # The note is the ask to be evaluated again, kept by the sweep (DRE-9123).
+      REGATE_BY="the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
     fi
-    python3 .bureau-pipeline/scripts/gate_note.py \
-      --repo "$REPO_FULL" \
-      --pr "$PR" \
-      --author "$QA_LOGIN" \
-      --marker "$REFRESH_MARK" \
-      --body-file /tmp/refresh-note.md \
-      || echo "the refresh note did not post — the branch update stands"
-    # The note is the ask to be evaluated again, kept by the sweep (DRE-9123).
-    echo "regate: PR #$PR refreshed onto $TIP — the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
+    echo "regate: PR #$PR refreshed onto $TIP — $REGATE_BY"
+  elif [ "$REFRESH_RULE" = "current-main" ]; then
+    echo "update-branch refused for $SHA — not merging; giving the merge slot back (slot=$(slot_release))"
+    sweep_wake
+    CM_LINE="waiting — update-branch was refused for $SHA, and the merge slot was given back"
   else
     echo "update-branch refused for $SHA — not merging; the next evaluation decides again"
   fi
   exit 0
 fi
-[ "$REFRESH" = "proceed" ] || { echo "fork refresh: waiting — ${REFRESH_REASON:-no decision read}"; exit 0; }
+[ "$REFRESH" = "proceed" ] || {
+  echo "fork refresh: waiting — ${REFRESH_REASON:-no decision read}"
+  CM_LINE="waiting — ${REFRESH_REASON:-no refresh decision read}"
+  exit 0
+}
 
 # Both gates green: advance card, merge as qa-bot.
 # A proof record squashes, every other branch keeps its merge commit (DRE-8171).
@@ -1249,6 +1512,12 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --delete-branch --match-head-commit "$SHA
     python3 .bureau-pipeline/scripts/code_owner_hold.py explain \
       --owners-file /tmp/owners.json \
       --check-runs-file /tmp/check-runs.json --author "$AUTHOR" || true
+    # The slot goes back before the step goes red (DRE-10712).
+    if [ "$CURRENT_MAIN" = on ]; then
+      echo "merge slot: release after the failed merge — slot=$(slot_release)"
+      sweep_wake
+      CM_LINE="waiting — the merge failed with the head still at $SHA, and the merge slot was given back"
+    fi
     exit 1
   fi
   echo "head moved since evaluation (was $SHA, now ${NOW:-unverifiable}) — not merging; the gate re-runs on the new head's events"
