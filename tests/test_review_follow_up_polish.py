@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -34,9 +35,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
+import credential_rotation  # noqa: E402
+import held_verdict  # noqa: E402
 import pipeline_act  # noqa: E402
 import polish_list  # noqa: E402
 import release_stage  # noqa: E402
+import verdict_evidence  # noqa: E402
 import test_review_follow_up as base  # noqa: E402 — the world DRE-10717's tests drive
 
 REPO, SLUG, PR, QA_LOGIN = base.REPO, base.SLUG, base.PR, base.QA_LOGIN
@@ -346,11 +350,15 @@ class OpenCardsTest(unittest.TestCase):
         self.assertEqual((len(world.created), len(world.posted)), (1, 1), out)
 
     def test_an_open_findings_card_stops_the_polish_card(self):
+        # The pull request carries no comment naming the open card, so the
+        # run names it (DRE-10717's recovery) and files nothing.
         world = _World(_record(), [_verdict("REQUEST_CHANGES", SORTED)],
                        open_cards={FINDINGS_TITLE: "DRE-777"})
         code, out = _run(world)
         self.assertEqual(code, 0, out)
-        self.assertEqual((world.created, world.posted), ([], []), out)
+        self.assertEqual(world.created, [], out)
+        self.assertEqual(world.acts(), [FINDINGS_ACT], out)
+        self.assertIn("DRE-777", world.bodies()[0])
         self.assertIn("follow-up: none — DRE-777 is already open", out)
 
     def test_an_open_findings_card_stops_a_polish_only_approve(self):
@@ -391,6 +399,166 @@ class OpenCardsTest(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertEqual((world.created, world.posted), ([], []), out)
                 self.assertIn("lookup", out)
+
+
+# ── the lines the post step appends below the verdict ──────────────────────
+
+
+POST_VERDICT = ROOT / "scripts" / "post_verdict.sh"
+
+
+def _refutation_footer() -> str:
+    """The refutation footer, read off the post step that writes it."""
+    m = re.search(r'"(♻️ re-review after refutation[^"]*)"', POST_VERDICT.read_text())
+    assert m, "post_verdict.sh no longer writes the refutation footer"
+    return m.group(1)
+
+
+def _footers() -> dict:
+    return {
+        "snapshot": verdict_evidence.body_snapshot_footer("2026-12-16T10:00:00Z", ""),
+        "snapshot, edited after": verdict_evidence.body_snapshot_footer(
+            "2026-12-16T10:00:00Z", "2026-12-16T10:05:00Z"),
+        "refutation": _refutation_footer(),
+        "hold line": held_verdict.footer(HEAD, "123", "1"),
+        "review ended": credential_rotation.RENEWED_MID_REVIEW_LINE,
+    }
+
+
+def _posted(token: str, findings: str, *footers: str, **kw) -> dict:
+    """A verdict comment as post_verdict.sh composes it: the critic's body,
+    then each footer on its own line below it (`printf '\\n%s\\n'`)."""
+    verdict = _verdict(token, findings, **kw)
+    for footer in footers:
+        verdict["body"] = verdict["body"].rstrip("\n") + "\n\n" + footer + "\n"
+    return verdict
+
+
+EMPTY_POLISH = "### Needed for the first version\n\n" + NEEDED_ONE + "\n\n### Polish\n"
+NONE_POLISH = ("### Needed for the first version\n\n" + NEEDED_ONE
+               + "\n\n### Polish\n\nNone.\n")
+
+
+class FooterTest(unittest.TestCase):
+    def test_an_empty_polish_subsection_files_no_polish_card(self):
+        for findings in (EMPTY_POLISH, NONE_POLISH):
+            for name, footer in _footers().items():
+                with self.subTest(findings=findings[-12:], footer=name):
+                    world = _World(_record(), [_posted("REQUEST_CHANGES", findings, footer)])
+                    code, out = _run(world)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(world.titles(), [FINDINGS_TITLE], out)
+                    self.assertEqual(world.acts(), [FINDINGS_ACT], out)
+                    self.assertNotIn("polish", world.bodies()[0].lower())
+
+    def test_a_polish_only_approve_whose_polish_is_empty_files_nothing(self):
+        cases = {
+            "empty": "### Needed for the first version\n\nNone.\n\n### Polish\n",
+            "None.": "### Needed for the first version\n\nNone.\n\n### Polish\n\nNone.\n",
+            "None": "### Needed for the first version\n\nNone\n\n### Polish\n\nnone\n",
+        }
+        footer = _footers()["snapshot"]
+        for name, findings in cases.items():
+            for state in ("MERGED", "OPEN"):
+                with self.subTest(case=name, state=state):
+                    world = _World(_record(state), [_posted("APPROVE", findings, footer)])
+                    code, out = _run(world)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual((world.created, world.posted), ([], []), out)
+                    self.assertRegex(out, r"(?m)^follow-up: none — ")
+
+    def test_no_footer_is_quoted_on_either_card(self):
+        footers = _footers()
+        world = _World(_record(), [_posted("REQUEST_CHANGES", SORTED,
+                                           footers["snapshot"], footers["refutation"],
+                                           footers["hold line"])])
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [FINDINGS_TITLE, POLISH_TITLE], out)
+        polish = world.card(POLISH_TITLE)["description"]
+        self.assertIn(POLISH_ONE, polish)
+        for card in world.created:
+            for name in ("snapshot", "refutation", "hold line"):
+                self.assertNotIn(footers[name], card["description"], name)
+
+    def test_the_footers_the_writer_cuts_are_the_ones_the_post_step_writes(self):
+        mod = base._module()
+        self.assertTrue(_refutation_footer().startswith(verdict_evidence.REFUTATION_PREFIX))
+        for name, footer in _footers().items():
+            with self.subTest(footer=name):
+                self.assertTrue(mod.is_footer(footer), footer)
+        for line in (NEEDED_ONE, POLISH_ONE, "None.", "### Polish"):
+            self.assertFalse(mod.is_footer(line), line)
+
+
+# ── a comment that failed after its cards were filed ───────────────────────
+
+
+class _FlakyWorld(_World):
+    """The world above, whose `gh pr comment` fails until `comment_fails` is
+    cleared — a blip after the cards were filed."""
+
+    comment_fails = True
+
+    def run(self, argv, **kwargs):
+        argv = [str(a) for a in argv]
+        if argv[:3] == ["gh", "pr", "comment"] and self.comment_fails:
+            return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
+        return super().run(argv, **kwargs)
+
+
+class CommentRecoveryTest(unittest.TestCase):
+    def _failed_first_run(self) -> _FlakyWorld:
+        world = _FlakyWorld(_record(), [_verdict("REQUEST_CHANGES", SORTED)])
+        code, out = _run(world)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(world.titles(), [FINDINGS_TITLE, POLISH_TITLE], out)
+        self.assertEqual(world.posted, [], out)
+        world.comment_fails = False
+        return world
+
+    def test_the_next_run_names_both_open_cards_and_files_nothing(self):
+        world = self._failed_first_run()
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [FINDINGS_TITLE, POLISH_TITLE], out)
+        self.assertEqual(world.acts(), [FINDINGS_ACT], out)
+        body = world.bodies()[0]
+        for card in world.created:
+            self.assertIn(card["identifier"], body)
+        self.assertIn("naming it on #", out)
+
+    def test_the_run_after_that_posts_nothing(self):
+        world = self._failed_first_run()
+        _run(world)
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(world.created), len(world.posted)), (2, 1), out)
+
+    def test_a_polish_only_approve_never_posts_the_findings_act(self):
+        # An open findings card from an earlier head stops the polish card;
+        # an APPROVE asked for no findings card, so it names nothing.
+        world = _World(_record(), [_verdict("APPROVE", POLISH_ONLY)],
+                       open_cards={FINDINGS_TITLE: "DRE-777", POLISH_TITLE: "DRE-888"})
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((world.created, world.posted), ([], []), out)
+
+
+# ── the records that enumerate what this writer files ──────────────────────
+
+
+class RecordsTest(unittest.TestCase):
+    def test_the_card_writer_row_lists_the_polish_title(self):
+        rows = json.loads((ROOT / "config" / "notice-writers.json").read_text())["writers"]
+        [row] = [r for r in rows if r.get("file") == "scripts/review_follow_up.py"]
+        self.assertIn("<repo>: polish findings on #<pr> — <card>", row["title"])
+        self.assertIn(polish_list.LABEL, row["reason"])
+
+    def test_the_review_follow_up_row_says_the_comment_can_name_the_polish_card(self):
+        means = pipeline_act.record(FINDINGS_ACT)["means"]
+        self.assertNotIn("filed ONE follow-up card", means)
+        self.assertIn("polish card", means)
 
 
 # ── the act row and the label ──────────────────────────────────────────────
