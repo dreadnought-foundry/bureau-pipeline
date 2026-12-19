@@ -789,6 +789,7 @@ def throwaway_pins(path: Path) -> list[str]:
     So is a module-level constant holding a throwaway's repository,
     `<owner>/<slug>`, that a test reaches together with a live read, either
     in its own source or through the module's helper functions it calls —
+    a `unittest.TestCase` method as much as a module-level `def test_…` —
     `TRIAL` built into a card by one helper and checked against `REPO_MAP` by
     another: the code under test refuses a repository the map no longer
     holds, the day the project's route leaves. A bare slug in such a
@@ -818,7 +819,8 @@ def throwaway_pins(path: Path) -> list[str]:
             node.value in THROWAWAYS
             or ("/" in node.value and node.value.rsplit("/", 1)[1] in THROWAWAYS))
 
-    helpers = {fn.name: fn for fn in tree.body if isinstance(fn, ast.FunctionDef)}
+    funcs = (ast.FunctionDef, ast.AsyncFunctionDef)
+    helpers = {fn.name: fn for fn in tree.body if isinstance(fn, funcs)}
 
     def reach(fn: ast.AST) -> list[ast.AST]:
         """`fn` and every module helper it calls, however deep."""
@@ -837,17 +839,19 @@ def throwaway_pins(path: Path) -> list[str]:
            for n in ast.walk(arg) if isinstance(n, ast.Name)}
     pins = []
     for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        # A bare annotation, `LATER: str`, binds no value to read.
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for name in (t.id for t in targets if isinstance(t, ast.Name) and t.id in fed):
             for const in (c for c in ast.walk(node.value) if is_throwaway(c)):
                 pins.append(f"{path.name}:{const.lineno} {name} pins "
                             f"{const.value!r} into parametrize")
-    tests = [fn for fn in tree.body
-             if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")]
+    # Every test, a `unittest.TestCase` method included, not only `tree.body`.
+    tests = [fn for fn in ast.walk(tree)
+             if isinstance(fn, funcs) and fn.name.startswith("test_")]
     for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for name in (t.id for t in targets if isinstance(t, ast.Name) and t.id not in fed):
@@ -864,7 +868,7 @@ def throwaway_pins(path: Path) -> list[str]:
                              f"through {fn.name}" for c in consts]
                     break
     for fn in ast.walk(tree):
-        if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
+        if not (isinstance(fn, funcs) and fn.name.startswith("test_")
                 and reads_live(fn)):
             continue
         for node in ast.walk(fn):
@@ -944,17 +948,14 @@ def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
         # A bare annotation binds no value: the guard reads past it rather
         # than failing the sweep on an unrelated module.
         "LATER: str\n"
-        # The same reach from a `unittest.TestCase` method, async or not,
-        # through a helper that is itself a method: the class shape is as
-        # live as the module-level `def test_…` one.
+        # The same reach from a `unittest.TestCase` method, async or not: the
+        # class shape is as live as the module-level `def test_…` one.
         'PAUSE = "dreadnought-foundry/pause-sandbox"\n'
         "def _pause_card():\n"
         '    return f"on {PAUSE}"\n'
         "class TheRule(unittest.TestCase):\n"
-        "    def _ask_map(self, text):\n"
-        "        return check_card(text, MAP)\n"
         "    def test_in_a_class(self):\n"
-        "        assert self._ask_map(_pause_card()) == []\n"
+        "        assert _check(_pause_card()) == []\n"
         'GONE = "dreadnought-foundry/deploy-trial"\n'
         "class TheAsyncRule(unittest.IsolatedAsyncioTestCase):\n"
         "    async def test_async_in_a_class(self):\n"
@@ -966,7 +967,7 @@ def test_the_throwaway_guard_catches_a_live_pin_and_spares_a_fixture(tmp_path):
         "through test_through_helpers",
         "test_probe.py:37 PAUSE pins 'dreadnought-foundry/pause-sandbox' "
         "through test_in_a_class",
-        "test_probe.py:45 GONE pins 'dreadnought-foundry/deploy-trial' "
+        "test_probe.py:43 GONE pins 'dreadnought-foundry/deploy-trial' "
         "through test_async_in_a_class",
         "test_probe.py:4 test_live pins 'pause-sandbox'",
         "test_probe.py:5 test_live pins 'onboard-sandbox-7'",
