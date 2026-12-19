@@ -2690,6 +2690,20 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "sent back to the merge gate — {slot}, and ",
+      "kind": "undeclared-act",
+      "means": "Where the current-main switch is on, the sweep hands a free or stale merge slot to the longest-waiting pull request (DRE-10713): one waiter is sent back to the merge gate per pass, a red-main repair first. Its first line, `🔁 regate @<head> for the merge slot at main <tip>:`, is the once-per-head-and-tip key `_hand_off` reads, so a waiter is sent again only when main has moved.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt just above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own, so the receipt ships as an undeclared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "holds the merge slot \"",
+      "kind": "undeclared-act",
+      "means": "Where the current-main switch is on, the sweep sends the merge slot's fresh holder back to the merge gate once every gating check on its current head has finished, whatever the conclusions (DRE-10713). Its first line, `🔁 regate @<head> for the merge slot holder:`, is the once-per-head key `_send_holder_back` reads, beside the plain regate opener.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own, so the receipt ships as an undeclared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "linear_ops.cmd_comment(ident, epic_growth.closing_comment(",
       "kind": "undeclared-act",
       "means": "The sweep closes a growth question the CEO answered (DRE-6414): on his signed `re-approve` or `split`, the question card about an epic grown past the size he approved is moved to Done under one comment, `✅ epic-growth-question: re-approved at <M> cards on <PT time>`, or `split asked at <M> cards on <PT time> — amendment filed on <epic>`. Read back off the card's own thread before it is posted, so a pass that stopped part-way posts no second one.",
