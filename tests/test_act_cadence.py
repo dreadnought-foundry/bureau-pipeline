@@ -95,9 +95,13 @@ _PROGRESS = "progress"
 # DRE-10718 named the sixth: the comment red-main repair leaves on a merged pull
 # request it named as a merge that broke main. The repair card carries the
 # work, and nothing on the named pull request speaks after it.
+#
+# DRE-10842 named the seventh: the comment that names a polish card the follow-up
+# writer filed alone. The card waits frozen on the polish list, and nothing on
+# the pull request speaks after it.
 _TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated", "review-follow-up",
                                 "prelaunch-merge", "stage-change",
-                                "red-main-breaker"})
+                                "red-main-breaker", "polish-follow-up"})
 
 # A dispatched act whose run reports back through acts of its own, so nothing
 # is owed after THIS receipt and the console must read it as parked, never
@@ -206,8 +210,10 @@ class TestEveryActDeclaresItsCadence:
         pull request's review findings are filed as; and ninety-four since
         DRE-10719 added the note of a prelaunch merge that did not wait for
         review and the announcement of a merged stage change; and ninety-five
-        since DRE-10718 added the comment on a merge that broke main."""
-        assert len(pipeline_act.acts()) == 95
+        since DRE-10718 added the comment on a merge that broke main; and
+        ninety-six since DRE-10842 added the comment that names a polish card
+        filed alone."""
+        assert len(pipeline_act.acts()) == 96
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

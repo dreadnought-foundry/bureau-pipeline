@@ -2837,7 +2837,11 @@ jobs:
       # writer that turns it into ONE follow-up card in Intake and one comment
       # on the pull request naming it. It reads the record and the comments
       # itself and decides from them alone: an open pull request, or a latest
-      # verdict that does not request changes, files nothing. The merge gate
+      # verdict that does not request changes, files nothing — except in a
+      # `prelaunch` repo, where findings the critic sorted under `### Polish`
+      # go on a polish-list card, and a polish-only APPROVE files that card
+      # alone, merged or open; this step is the one caller that meets it
+      # (DRE-10842). The merge gate
       # (DRE-10719) and the merged-review backstop (DRE-10732) call the same
       # command, so a verdict that lands between the gate's read and its merge
       # is filed by whichever call reads the pull request as merged.

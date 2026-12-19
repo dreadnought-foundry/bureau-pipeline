@@ -714,8 +714,12 @@ def defects(text: str) -> list[Defect]:
 
 #: Stamped by the workflow, never by the agent. The critic cannot timestamp
 #: its own read honestly — that is the claim under audit — and the workflow
-#: already holds both times.
-_SNAPSHOT_PREFIX = "🕰️ PR description read at"
+#: already holds both times. Public because the footer rides below the
+#: verdict's findings section, and a reader of that section stops at it.
+SNAPSHOT_PREFIX = "🕰️ PR description read at"
+#: How the refutation footer opens: `post_verdict.sh` appends it below a
+#: re-review's body, after the snapshot line (DRE-3084).
+REFUTATION_PREFIX = "♻️ re-review after refutation"
 
 
 def body_snapshot_footer(reviewed_at: str, edited_at: str | None) -> str:
@@ -738,7 +742,7 @@ def body_snapshot_footer(reviewed_at: str, edited_at: str | None) -> str:
     reviewed = (reviewed_at or "").strip()
     if not reviewed:
         return ""
-    line = f"{_SNAPSHOT_PREFIX} {reviewed}."
+    line = f"{SNAPSHOT_PREFIX} {reviewed}."
     edited = (edited_at or "").strip()
     if edited and edited > reviewed:
         return (
