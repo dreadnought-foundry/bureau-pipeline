@@ -554,6 +554,22 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+# DRE-10733: under prelaunch the gate also reads `main` (red_main_hold.py
+# read). These tests read it green, the answer that changes nothing here;
+# tests/test_merge_gate_red_main_hold.py drives every answer. `standing` and
+# the note commands stay the real module's.
+MAIN_GREEN_STUB = r'''#!/usr/bin/env python3
+import importlib.util, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location("red_main_hold_real", os.environ["REAL_HOLD"])
+_real = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_real)
+_real.read = lambda repo, default_branch, actions_token=None: _real.MainState(
+    "green", "9f" * 20, "", "none", "the stub reads main green")
+if __name__ == "__main__":
+    sys.exit(_real.main(sys.argv[1:]))
+'''
+
 APPROVE_HEAD = "🔎 QA Critic — VERDICT: APPROVE @" + "1f" * 20
 RC_HEAD = "🔎 QA Critic — VERDICT: REQUEST_CHANGES @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
 GATE_HEAD = "1f" * 20
@@ -610,7 +626,8 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
             if entry.name != "scripts":
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
-        swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB}
+        swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
+                   "red_main_hold.py": MAIN_GREEN_STUB}
         if stub_reader:
             swapped["release_stage.py"] = READER_STUB
         for entry in (ROOT / "scripts").iterdir():
@@ -635,6 +652,7 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
                  "GH_LOG": str(td / "gh.log"), "LINEAR_LOG": str(td / "linear.log"),
                  "FOLLOW_UP_SAW": str(td / "saw.log"),
                  "REAL_READER": str(ROOT / "scripts" / "release_stage.py"),
+                 "REAL_HOLD": str(ROOT / "scripts" / "red_main_hold.py"),
                  "MERGE_RETRY_SECONDS": "0", "READ_RETRY_SECONDS": "0",
                  **(env or {})})
         read = lambda p: [json.loads(ln) for ln in p.read_text().splitlines() if ln]  # noqa: E731

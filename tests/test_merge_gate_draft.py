@@ -299,7 +299,9 @@ class WorkflowWiringTest(unittest.TestCase):
         """The draft decision rides the arm DRE-2039 built: post once
         through gate_note.py, exit before `gh pr merge` is ever reached."""
         human = self.run_block.find('"$DECISION" = "human"')
-        note = self.run_block.find("python3 .bureau-pipeline/scripts/gate_note.py")
+        # DRE-10733: the red-main notes post through gate_note.py ahead of
+        # every arm, so the human arm's post is the first one after it.
+        note = self.run_block.find("python3 .bureau-pipeline/scripts/gate_note.py", human)
         merge_guard = self.run_block.find('[ "$DECISION" = "merge" ] || exit 0')
         merge = self.run_block.find("gh pr merge")
         self.assertGreater(human, -1, "no human-decision arm")
