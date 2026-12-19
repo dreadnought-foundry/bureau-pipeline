@@ -604,6 +604,20 @@ def test_the_refresh_skips_the_holder_and_refreshes_another(switch_on, capsys):
                    for c in state["gh"]), "the holder costs no API read"
 
 
+def test_the_holder_skip_keeps_dre_10707s_approved_first_order(switch_on, capsys):
+    """ACCEPTANCE: with the approved holder skipped, the one refresh the
+    pass may make (cap 1) still goes approved first: #2242, approved, ahead
+    of the older, unapproved #2241."""
+    holder = stale._pr(number=2240, sha="a" * 40, comments=[stale._approve("a" * 40)])
+    older = stale._pr(number=2241, sha="f" * 40)
+    approved = stale._pr(number=2242, sha="e" * 40, comments=[stale._approve("e" * 40)])
+    state = _refresh(stale._state([approved, older, holder]), _held(2240, "a" * 40))
+    puts = [" ".join(p["argv"]) for p in state["puts"]]
+    assert len(puts) == 1, puts
+    assert "pulls/2242/update-branch" in puts[0], puts
+    assert "PR #2240 holds the merge slot — not refreshed" in capsys.readouterr().out
+
+
 def test_an_unreadable_holder_refreshes_nothing_and_lists_nothing(switch_on, capsys):
     """ACCEPTANCE: `holder=unreadable` makes no listing read and no refresh."""
     state = _refresh(stale._state([stale._pr(number=2241)]), UNREADABLE)
