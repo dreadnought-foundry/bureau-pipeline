@@ -1816,7 +1816,11 @@ def classify(card: dict, *, call=None, model: str | None = None,
         except Exception as e:  # noqa: BLE001 — an unpicked model is a refusal
             return Decision(refusal=_unreachable(e))
     try:
-        prompt = prompt_for(card, doc=doc, stage=stage)
+        # `stage` only when it changes the prompt, as `_cmd_classify` hands it
+        # to `run`: every other stage is today's prompt byte for byte, and a
+        # `prompt_for` stand-in with the old signature keeps working.
+        prompt = prompt_for(card, doc=doc,
+                            **({"stage": stage} if stage == PRELAUNCH else {}))
     except (ClassifyError, planning_shape.ShapeError) as e:
         return Decision(model=model, asked=model, refusal=_unreachable(e))
     try:
