@@ -346,6 +346,40 @@ class TestThePrompt:
         planning_classify.run(_Lops(BATCH_BODY), CARD_ID, call=call, model=MODEL)
         assert BLOCK_HEADING not in prompts[0]
 
+    @pytest.mark.parametrize("stage", [None, "live", "beta"])
+    def test_classify_hands_prompt_for_no_stage_it_does_not_change(
+            self, monkeypatch, stage):
+        """Only a prelaunch stage reaches `prompt_for`, the way `_cmd_classify`
+        hands it to `run`: a stand-in for `prompt_for` with the old
+        `(card, doc=None)` signature — the one DRE-6634's tree test uses —
+        keeps working for every other stage."""
+        monkeypatch.setattr(planning_classify, "prompt_for",
+                            lambda card, doc=None: "p")
+        prompts: list[str] = []
+
+        def call(model, prompt):
+            prompts.append(prompt)
+            return json.dumps(ONE_OFF)
+
+        decision = planning_classify.classify(
+            _card(), call=call, model=MODEL, stage=stage)
+        assert decision.refusal is None
+        assert decision.shape == "one-off"
+        assert prompts == ["p"]
+
+    def test_classify_hands_prompt_for_a_prelaunch_stage(self, monkeypatch):
+        got: list[dict] = []
+
+        def prompt_for(card, doc=None, **kwargs):
+            got.append(kwargs)
+            return "p"
+
+        monkeypatch.setattr(planning_classify, "prompt_for", prompt_for)
+        planning_classify.classify(
+            _card(), call=lambda model, prompt: json.dumps(ONE_OFF),
+            model=MODEL, stage="prelaunch")
+        assert got == [{"stage": "prelaunch"}]
+
 
 # ===========================================================================
 # B. the classify command reads the stage off the checkout, never gh
