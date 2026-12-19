@@ -75,9 +75,11 @@ CONTRACT_HEADINGS = (
 #: bullet with the rule for a card for a person and limits the DRE-3075
 #: follow-up card to a one-off card in the routing-verdict bullet. Re-pinned
 #: by DRE-10034, which adds the `recommendation` key to the classification
-#: section's answer list.
-FIRST_HALF_LEN = 25630
-FIRST_HALF_SHA256 = "a1a813acc403c56af170bc517623eaf1b75b9d8477f3cf8f8bff141f7d89ca88"
+#: section's answer list. Re-pinned by DRE-10832, which adds the section
+#: `## A pre-launch project is planned in batches (DRE-10828)` after
+#: `## What good decomposition looks like`.
+FIRST_HALF_LEN = 26844
+FIRST_HALF_SHA256 = "0b8ada33d62339db3b74aa57eb5e57b38bc78b6a450fe571810bc59addf21c82"
 
 #: The escalation-choices paragraph, by length and sha256 — identical at
 #: 74ee2b8 and at the merge base. `tests/test_escalation_choices.py` holds it
