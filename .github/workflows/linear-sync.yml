@@ -161,6 +161,24 @@ on:
         required: false
       BUREAU_QA_APP_PRIVATE_KEY:
         required: false
+      # Dispatch-pool spares (DRE-2013), wired into `conflict-sweep` by
+      # DRE-11450: the sweep's listing READS go out as the spare login with the
+      # most headroom instead of the worker's, which ran out at 11:11 AM PT on
+      # 2026-12-18. ALL optional: a repo without these pairs reads on the
+      # worker exactly as before, with one `dispatch-pool:` log line.
+      # `card-done` reads none of them: it mints the review bot alone.
+      BUREAU_APP_ID_2:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_2:
+        required: false
+      BUREAU_APP_ID_3:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_3:
+        required: false
+      BUREAU_APP_ID_4:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_4:
+        required: false
 
 jobs:
   card-done:
@@ -407,7 +425,19 @@ jobs:
     # Same declaration, same reason (DRE-3321): this job runs the sweep too.
     env:
       LINEAR_IDENTITY: fleet
+      # The secrets context is not readable in a step-level `if:`, so the
+      # dispatch-pool probe mints check slot PRESENCE via these job-env
+      # mirrors (app ids only — NEVER keys), as reconcile.yml's sweep does.
+      # This job runs no model, so no agent step inherits them. Empty ⇒ the
+      # probe is skipped and the pool shrinks (DRE-2013 graceful degradation).
+      BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+      BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+      BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
     steps:
+      # Boot token: the ORIGINAL app (pool slot 1). It stays the token the
+      # sweep WRITES with — its comments and the `conflict-sweep-crashed`
+      # notice, which the pipeline recognizes by the worker's login — and it
+      # is slot 1's pool probe; the reads move to the selected pool app below.
       - name: Mint bot token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -421,9 +451,89 @@ jobs:
           ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
 
+      # ---- Read-pool pick (DRE-2013's selector, wired here by DRE-11450) ----
+      # reconcile.yml's `sweep` shape, copied: a probe token per CONFIGURED
+      # pool app (absent secrets skip the step; continue-on-error so a broken
+      # pool app can never fail the sweep), dispatch_pool.py ranks each on one
+      # real call's x-ratelimit-remaining header (DRE-4290), and the sweep's
+      # READ token is minted from the chosen app. The selector only ever sees
+      # app ids and probe tokens, never keys.
+      - name: Mint pool probe token (2)
+        id: probe_2
+        if: env.BUREAU_APP_ID_2 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+      - name: Mint pool probe token (3)
+        id: probe_3
+        if: env.BUREAU_APP_ID_3 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+      - name: Mint pool probe token (4)
+        id: probe_4
+        if: env.BUREAU_APP_ID_4 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
+
+      - name: Select dispatch-pool app
+        id: pool
+        env:
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_POOL_TOKEN: ${{ steps.app.outputs.token }}
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_POOL_TOKEN_2: ${{ steps.probe_2.outputs.token }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_POOL_TOKEN_3: ${{ steps.probe_3.outputs.token }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+          BUREAU_POOL_TOKEN_4: ${{ steps.probe_4.outputs.token }}
+          # Deterministic fallback key on read failure: this run, so a re-run
+          # of the same sweep picks the same slot.
+          BUREAU_POOL_KEY: linear-sync:${{ github.run_id }}
+          # The read pool (DRE-4576): this pick only ever feeds the `reader`
+          # mint below, and the sweep consumes it as GH_READ_TOKEN — reads
+          # alone. Its comments stay on GH_TOKEN, the worker, and its
+          # dispatches on the workflow's own token, so slot 1 is held back for
+          # those writes and taken only when no spare is readable.
+          BUREAU_POOL_READ_ONLY: "1"
+        run: |
+          python3 .bureau-pipeline/scripts/dispatch_pool.py select >> "$GITHUB_OUTPUT"
+
+      # Read token: minted from the SELECTED pool app. Explicit per-N map
+      # (Actions can't index secrets dynamically); each clause yields '' when
+      # not selected, so the chain always falls through to the original pair.
+      - name: Mint read token (selected pool app)
+        id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       - name: Dispatch fix agents for newly conflicted PRs
         env:
+          # The worker (slot 1): the sweep's comments and the
+          # `conflict-sweep-crashed` notice keep the login the pipeline
+          # recognizes its own comments by.
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's token (DRE-11450): `reconcile.py` reads through it
+          # (`_gh_as_reader`, the listing reads in `unstick_conflicts`) and
+          # never writes with it.
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
           # The App token cannot dispatch workflows (HTTP 403 — same lesson
           # as reconcile.yml / DRE-1254): dispatches run under the stub's
           # github.token, which the stub grants actions:write.
