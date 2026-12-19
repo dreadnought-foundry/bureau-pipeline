@@ -1211,6 +1211,109 @@ for a ceiling to be the reading, and more turns buys more of the same.
 - **Cancel the original, never Done.** No code shipped, and `Canceled` clears
   the blocker without claiming delivery.
 
+## A pre-launch project builds in batches (DRE-10828)
+The CEO decided this on 2026-12-14, under `group-prs`: "I don't think we need to
+be as granular as one code, one card = one PR. Definitely not in the pre-launch
+phase." He then agreed to "group and freeze". Both rules apply only to a repo
+whose effective stage is `prelaunch`. A repo marked `live`, or with no mark,
+reads every other section of this standard exactly as before. This is the one
+full statement of the rule; `standards/engineering.md` carries its short form
+for the roles that do not read this standard.
+
+**How to read the stage.** By `standards/release-stage.md` (DRE-10716), and
+only by it. That standard owns the effective-stage rule, and this section does
+not restate it.
+
+**What a batch is.** The work one planning pass groups for one lane, where a
+lane is one repo and one build role: the card's `repo:` label and its `agent:`
+label. In a `prelaunch` project, "one-PR-scoped" in `## Body` reads "one pull
+request per lane per batch". A batch is one card that holds more than one
+ruling (a requirement that could have been filed as a card of its own) or
+carries a `Batch closes:` line. It is a one-off when it is one lane's work, not
+an epic. Every other card in a `prelaunch` repo is an ordinary card: the batch
+rules below, the size limit included, do not change how it is planned, built or
+reviewed.
+
+**Its size limit, for a batch only.** The size limit binds only a batch: a card
+holding one ruling and no Batch closes: line is built and reviewed as it is
+today, whatever its size.
+Such a card above the line below is reviewed with the critic's `large`
+strategy, as it is today, and is never handed back for its size, because the
+limit exists to keep a review whole across several closed cards, and a
+single-ruling card closes only itself. A batch stays within the critic's
+one-pass line: at most `pr_size_strategy.LARGE_FILES` files and
+`pr_size_strategy.LARGE_LINES` changed lines (as of writing, 10 files and 1,500
+changed lines — the constants are the rule, not these numbers). The reason:
+above that line the critic runs its `large` strategy. It reviews from the
+changed-file list, file by file, until its turn budget runs out, and names the
+files it did not review. Its refusal line, `pr_size_strategy.OVERSIZED_FILES`
+and `pr_size_strategy.OVERSIZED_LINES`, is far above that, so a batch under the
+refusal line can still get only a partial review. A batch closes several
+cards, and in a `prelaunch` repo the review is how anyone learns a closed card
+was not delivered (`briefs/critic.md`, "A pre-launch pull request"). A partial
+review would leave some closed cards unread, and that is not acceptable for a
+batch: work that would go over the one-pass line is two batches. A batch also
+still fits one build run. The size tells in
+`## When a card is too big for one run` still apply to the batch as a whole,
+and the number of rulings in it is not one of them.
+
+**The batch line.** A batch card that absorbs other cards already filed names
+them on one `Batch closes:` line, and the builder copies that line into the
+pull request's body. The line's contract, as `scripts/batch_cards.py` declares
+it: one line opening with `Batch closes:` (bold or not, optionally in a list
+item, outside fenced code), followed only by card ids `DRE-<n>` separated by
+commas or spaces, at most 12, one such line per body —
+`**Batch closes:** DRE-101, DRE-102`. `scripts/batch_cards.py` is its one
+reader (`parse(text) -> BatchLine(ids, problem)`), and
+`python3 scripts/batch_cards.py check --body-file <path>` checks it. In a
+`prelaunch` repo the merge closes every card the line names, through the same
+`card-done` guards the branch's own card passes. In a `live` or unmarked repo
+the line closes nothing.
+
+Absorb only cards still in Intake.
+Absorb only a card that carries the batch card's repo: label.
+An Intake card with no `repo:` label, which is common (the groomer lists such
+cards as "(no repo label)"), is given the batch card's `repo:` label first
+(`linear_ops.py add-label`), and only then named on the line. A card labeled
+for another repo is not absorbed. The reason: the closer, the groomer's
+`rides-in-batch` rule and the Urgent fast path's hold each match a named card
+by its `repo:` label, so an unlabeled card on the line would be closed by none
+of them, held by none of them, and proposed, planned and built a second time.
+
+Why Intake only: a card in Planning is classified and routed to Queued by the
+planning run with nothing holding it, and a card already Queued or building
+would be built twice. Two automatic moves carry a card out of Intake, and in a
+`prelaunch` repo both leave an absorbed card where it is. The groomer keeps it
+off the Planning list for as long as its batch card is open, whatever lane the
+batch card waits in — Intake, Queued, Green Light, Hand-work, Triage, Planning,
+building or in review — because it reads the batch line of every open card
+(`rides-in-batch`, DRE-10833). The sweep's Urgent fast path leaves it in Intake
+(DRE-10831). The fast path's hold reads the batch line itself and no repo's
+stage, so it holds the card whichever repo's sweep meets it, and in a `live`
+repo a held card simply goes through the groomer. The one move nothing checks
+is a person moving an absorbed card to Planning by hand. Do not. If an
+absorbed card must be built on its own, take it off the batch line first.
+
+**The freeze.** Until the first version ships, a follow-up is built only when a
+first-version flow needs it. What a first-version flow is, and which findings
+it needs, is stated once, in `standards/engineering.md`'s section "A pre-launch
+project: one pull request per batch", because the critic and the fix agent read
+that standard and not this one. Any other follow-up is filed with the
+`polish-list` label: the project's polish list. Who files into it: the review
+follow-up writer, `scripts/review_follow_up.py`, puts the findings the critic
+sorted under its Polish heading on a card wearing the label (DRE-10842), and an
+agent or person filing a follow-up by hand applies the label the same way.
+While the project's stage is `prelaunch`, the sweep does not promote a card
+wearing it (DRE-10831) and the groomer does not propose one (DRE-10833). It
+moves again when the project is marked `live`, or when a person removes the
+label. The sweep's Urgent fast path never moves a card wearing it, in any stage
+(DRE-10831), because
+whichever repo's sweep meets the card cannot always read that card's project's
+stage. So raising a polish card to Urgent does nothing until a person removes
+the label, and in a `live` project the groomer still proposes it.
+`scripts/polish_list.py` will be the one reader of the label, shared by the
+sweep and the groomer (DRE-10831).
+
 ## An acceptance criterion the card cannot satisfy before merge (DRE-3075)
 
 Some criteria can only be met by watching the change work in production, and
