@@ -117,23 +117,38 @@ def _asked(identifier="DRE-900", *, priority=3, at="2026-09-20T10:00:00.000Z",
 # config/epic-cap.json and load()
 # --------------------------------------------------------------------------
 def test_the_file_carries_the_ceos_cap():
+    """The CEO took the cap out of the way on 2026-12-19 (DRE-11631): the file
+    holds 999, a number no fleet reaches, and records his decision."""
     with open(ROOT / "config" / "epic-cap.json", encoding="utf-8") as fh:
         doc = json.load(fh)
-    assert doc["cap"] == 15
+    assert doc["cap"] == 999
     assert doc["count_rollup_parents"] is False
     for key in ("decided", "decided_by", "why"):
         assert str(doc.get(key) or "").strip(), key
+    assert doc["decided"] == "2026-12-19 08:22 PT"
+    assert "CEO" in doc["decided_by"]
+    assert "full bore" in doc["why"]
 
 
+def test_every_other_test_reads_a_cap_of_15():
+    """`tests/conftest.py` points `CAP_PATH` at a copy holding 15, so the
+    suites about a fleet at its cap keep their numbers (DRE-11631)."""
+    assert Path(epic_cap.CAP_PATH) != ROOT / "config" / "epic-cap.json"
+    doc = epic_cap.load()
+    assert doc["cap"] == 15 and doc["count_rollup_parents"] is False
+
+
+@pytest.mark.committed_epic_cap
 def test_the_path_is_resolved_off_the_scripts_own_directory():
     """A product-repo checkout finds it under `.bureau-pipeline/config/`."""
     here = Path(epic_cap.__file__).resolve().parent
     assert Path(epic_cap.CAP_PATH) == here.parent / "config" / "epic-cap.json"
 
 
+@pytest.mark.committed_epic_cap
 def test_load_reads_the_real_file():
     doc = epic_cap.load()
-    assert doc["cap"] == 15 and doc["count_rollup_parents"] is False
+    assert doc["cap"] == 999 and doc["count_rollup_parents"] is False
 
 
 def _write(tmp_path, doc) -> str:
@@ -173,9 +188,11 @@ def test_load_refuses_a_file_that_does_not_say_both_keys(tmp_path, doc, key):
     assert path in str(caught.value) and key in str(caught.value)
 
 
+@pytest.mark.committed_epic_cap
 def test_check_passes_on_the_real_file(capsys):
     assert epic_cap.main(["check"]) == 0
-    assert "15" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "cap 999" in out and str(ROOT / "config" / "epic-cap.json") in out
 
 
 @pytest.mark.parametrize("doc,key", [
