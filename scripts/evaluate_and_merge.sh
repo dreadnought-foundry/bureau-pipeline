@@ -767,8 +767,10 @@ MAIN_REPAIR=
 # main is red, so an approval that lands before any hold still meets it.
 # DRE-10733: and on any evaluation of a head the gate holds while main is
 # red, so an approval that lands during the hold never merges past it, and
-# the lifted note can say why the hold lifted.
-if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
+# the lifted note can say why the hold lifted. A second look below that
+# decides again and asks (`stage_look_if_asked`) takes the same look, once
+# per run, so a merge decided there meets the hold too.
+stage_look() {
   python3 .bureau-pipeline/scripts/release_stage.py read --repo "$REPO_FULL" \
     > /tmp/release-stage.txt 2>/dev/null || true
   STAGE=$(grep -m1 '^stage=' /tmp/release-stage.txt | cut -d= -f2- || true)
@@ -801,6 +803,17 @@ if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
     echo "main: $MAIN — ${MAIN_WHY:-the red-main reader printed no answer}"
     STAGE_ARGS+=("--main=$MAIN" "--main-sha=$MAIN_SHA" "--main-check=$MAIN_CHECK")
   fi
+}
+# After a second look's decision: the stage look and one more decision, only
+# when that decision asks (`stage=ask`) and no look has run yet this run.
+stage_look_if_asked() {
+  if [ -z "$STAGE" ] && grep -qx 'stage=ask' /tmp/gate-decision; then
+    stage_look
+    gate_decision > /tmp/gate-decision
+  fi
+}
+if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
+  stage_look
   gate_decision > /tmp/gate-decision
 else
   cat /tmp/gate-decision-first.err >&2
@@ -819,6 +832,7 @@ if grep -qx 'verifier_scope=ask' /tmp/gate-decision; then
   fi
   SCOPE_ARGS=(--card "$CARD" --card-snapshot-file /tmp/card-snapshot.json)
   gate_decision > /tmp/gate-decision
+  stage_look_if_asked
   echo "verifier scope: the stale verdict judged by the Verifier's rule at $SHA"
   cat /tmp/gate-decision
 fi
@@ -858,6 +872,7 @@ if fix_lane_wait; then
     GH_TOKEN="$WORKFLOW_TOKEN" python3 .bureau-pipeline/scripts/stranded_fix.py lane \
       --repo "$REPO_FULL" --out /tmp/fix-lane.json > /dev/null
     gate_decision > /tmp/gate-decision
+    stage_look_if_asked
     echo "fix-lane read $LANE_READ: $(fix_lane_answer) — the gate answers $(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)"
   done
   # The answer acted on, last in the log where a reader looks for it.
