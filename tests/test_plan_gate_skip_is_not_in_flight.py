@@ -394,3 +394,64 @@ def test_the_thread_is_read_only_when_a_sibling_was_found():
         [other], CARD, lambda _rid: ["call / bureau-card: DRE-1"],
         lambda: asked.append(1) or frozenset()) == []
     assert asked == []
+
+
+# --- Review round 2: the default call shape, and the door's own account ----
+
+def test_a_default_comment_records_call_passes_no_door_keyword():
+    """Nineteen test files stand in for `_thread_and_viewer` with a fake that
+    takes no `door` keyword (tests/test_proof_gap.py's `_Board.thread` among
+    them). A caller that never asked for `door=False` must reach it exactly
+    as before this card, or every one of those fakes raises a TypeError —
+    `scripts unit tests (part 3)` on 216866d."""
+    seen = []
+
+    def no_door(identifier, *needs, whole=False):
+        seen.append((identifier, whole))
+        return [{"body": "hi", "user": {"id": "me"}, "createdAt": None}], "me"
+
+    with patch.object(linear_ops, "_thread_and_viewer", no_door):
+        rows = linear_ops.comment_records(CARD)
+    assert seen == [(CARD, False)]
+    assert rows[0]["body"] == "hi" and rows[0]["authored_by_pipeline"]
+
+
+def test_door_false_still_reaches_the_thread_read():
+    asked = []
+
+    def thread(identifier, *needs, whole=False, door=True):
+        asked.append(door)
+        return [], None
+
+    with patch.object(linear_ops, "_thread_and_viewer", thread):
+        linear_ops.comment_records(CARD, door=False)
+    assert asked == [False]
+
+
+def _flat(path):
+    return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+
+
+def test_the_read_door_doc_keeps_the_skip_receipt_read_on_linear():
+    """`docs/stage2-read-door-linear-ops.md` is the account of which reads ask
+    the door. The guard's receipt read never does, so the doc names it in
+    "What stays on Linear, and why" and as the exception to "every
+    `linear_ops` thread read ... asks the door first" (DRE-11553 review,
+    round 2)."""
+    doc = (ROOT / "docs" / "stage2-read-door-linear-ops.md").read_text(encoding="utf-8")
+    stays = doc.split("## What stays on Linear, and why", 1)[1].split("\n## ", 1)[0]
+    assert "_refused_on_card" in stays and "door=False" in stays
+    flat = " ".join(doc.split())
+    opt_in = flat.split("**Agent Plan opts in (DRE-8903).**", 1)[1][:900]
+    assert "_refused_on_card" in opt_in, \
+        "the plan job's 'every thread read asks the door' carries no exception"
+    dedupe = flat.split("`dedupe_dispatch`'s lane and label reads", 1)[1][:1500]
+    assert "_refused_on_card" in dedupe
+
+
+def test_the_plan_job_env_comment_names_the_receipt_read():
+    """plan.yml's job-env comment says every thread read asks the door; the
+    guard step runs under it and its receipt read does not."""
+    plan = _flat(".github/workflows/plan.yml")
+    said = plan.split("The read door, for every reader in this job (DRE-8903)", 1)[1][:900]
+    assert "_refused_on_card" in said
