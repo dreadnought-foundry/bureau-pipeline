@@ -400,8 +400,11 @@ _READERS = ("scripts/reconcile.py", "scripts/standing_defect_alert.py",
 def test_the_sandbox_key_pattern_reads_the_map_it_is_meant_for():
     keys = json.loads((ROOT / "config" / "repo-map.json").read_text(encoding="utf-8"))
     named = {k for k in keys if _SANDBOX_KEY.match(k)}
-    assert "agent-bureau-demo" in named and "onboard-sandbox-6" in named
+    assert "agent-bureau-demo" in named
     assert "agent-bureau" not in named and "proof-trial" not in named
+    # The numbered-sandbox form is the test's own literal, never a live slug:
+    # a throwaway project retires and its route leaves the map (DRE-10846).
+    assert _SANDBOX_KEY.match("onboard-sandbox-6")
 
 
 @pytest.mark.parametrize("path", _READERS)

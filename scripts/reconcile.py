@@ -153,6 +153,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import batch_cards  # noqa: E402 — DRE-10829: the one parser of a `Batch closes:` line (DRE-10831)
 import blocker_class  # noqa: E402 — DRE-6448: ONE reader of an open blocker and its class
 import blocker_resolve  # noqa: E402 — DRE-6448: the class's action, behind one call
 import break_glass  # noqa: E402 — ONE source for the sanctioned gate bypass (DRE-2737)
@@ -210,6 +211,7 @@ from lane_contract import QUEUE_LANE, QUEUE_LANES  # noqa: E402,F401 — re-expo
 import limit_death_record  # noqa: E402 — DRE-5837: a limit death Linear would not let the medic mark
 import limit_recovery  # noqa: E402 — DRE-3171: re-enter the stage a limit death left
 import linear_ops  # noqa: E402
+import linear_teams  # noqa: E402 — the teams the batch-line read asks for (DRE-7162)
 # DRE-2340: ONE implementation of the verdict binding — the sweep must read
 # a verdict exactly the way the gate does (DRE-1998 had to fix an
 # independent copy once already).
@@ -232,6 +234,7 @@ import plan_footprint  # noqa: E402 — ONE parse of a card's `**Files:**` line 
 # DRE-3664).
 import plan_run  # noqa: E402
 import plan_restart  # noqa: E402 — DRE-9486: the one receipt for a restarted plan run
+import polish_list  # noqa: E402 — DRE-10831: the one reader of a project's polish list
 # DRE-2825/2826: ONE writer for an act's receipt. Every notice this sweep posts
 # for one of the ten acts declared in config/pipeline-acts.json goes through
 # receipt(), which returns the body BYTE-IDENTICALLY and appends the trailer.
@@ -287,6 +290,7 @@ from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E
 # its cards under, how the workflow and the failing commit read back off one,
 # and the whole four-way decision. This file is the wrapper: it supplies the
 # board snapshot and the `gh` reads and makes the two writes.
+import release_stage  # noqa: E402 — DRE-10831: a repo's stage, the one reader of the mark
 import repair_card  # noqa: E402
 import runner_service  # noqa: E402 — DRE-8817: never re-run back onto the service a job failed on
 # DRE-4492: ONE reading of "the second critic promised a re-review and nothing
@@ -4889,6 +4893,24 @@ _URGENT_HISTORY_QUERY = """query($ids: [ID!], $after: String) {
       createdAt fromPriority toPriority toState { name } } }
   } pageInfo { hasNextPage endCursor } } }"""
 
+#: Every open card whose description carries a `Batch closes:` line
+#: (DRE-10831): not Done, Canceled or Duplicate, in every team
+#: `config/linear-teams.json` names, sent as `$teams` at call time (DRE-7162).
+#: Read fresh, once per pass with an eligible card, never off the board
+#: snapshot — another repo's batch card is being built in that repo's work
+#: lanes, which this sweep's board does not hold. `containsIgnoreCase` cannot
+#: anchor, so each description is still read only through `batch_cards.parse`.
+#: The line on a card is the card-quality section's (DRE-10830, not yet on
+#: `main`): until a card carries one, this read finds nothing and holds nothing.
+_URGENT_BATCH_LINES_QUERY = """query($after: String, $teams: [String!]!) {
+  issues(first: 100, after: $after, filter: {
+    team: {key: {in: $teams}},
+    state: {type: {nin: ["completed", "canceled"]}},
+    description: {containsIgnoreCase: "Batch closes:"}
+  }) { nodes {
+    identifier description state { type } labels { nodes { name } }
+  } pageInfo { hasNextPage endCursor } } }"""
+
 _URGENT_RECEIPTS_QUERY = """query($since: DateTimeOrDuration!, $after: String) {
   comments(first: 100, after: $after, filter: {
     body: {contains: "%s:"}, createdAt: {gt: $since}
@@ -5528,6 +5550,15 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident} was sent back from Green Light and parked "
                   "here — it waits for a person, never the fast path")
             continue
+        if polish_list.labeled((card.get("labels") or {}).get("nodes")):
+            # On its project's polish list (DRE-10831): never moved by the fast
+            # path, in any stage — no stage is read here, so every repo's
+            # sweep gives the same answer. Off the snapshot, for no request,
+            # before the history read; the groomer still reads it each morning.
+            print(f"{tag}: {ident} polish-list — on its project's polish list; "
+                  "the fast path never moves a polish card, and a person "
+                  "removes the label to send it by Urgent")
+            continue
         if _hand_built_label(card):
             # A person is building it (DRE-11319): read off the snapshot, for
             # no request, before the history read.
@@ -5621,6 +5652,46 @@ def advance_urgent_intake() -> set[str]:
     eligible = [e for e in eligible if e[1] not in recent]
     by_ident = {card["identifier"]: card for card in candidates}
     budget = max(0, URGENT_SWEEP_CAP - len(recent))
+
+    # A card a batch absorbed rides in its batch's pull request (DRE-10831):
+    # held when an open card of the SAME `repo:` names it on its `Batch
+    # closes:` line. One fresh read per pass across every configured team,
+    # made only here — never off the snapshot, and never a stage read: a
+    # batch line is written only in a `prelaunch` project, so every repo's
+    # sweep holds the card alike. It waits for the exclusions and the recent
+    # moves above, so it is not spent on a pass that can move nothing: none
+    # when every card was excluded or moved lately, and none when the
+    # fleet's count is spent and no confirmed bug may go past it (each such
+    # card waits for the next sweep, which asks again). A failed read raises,
+    # as the reads above do. Decided before any receipt, so a held card
+    # spends no slot.
+    if eligible and (budget > 0 or any(e[1] in levels for e in eligible)):
+        riding: dict[tuple[str, str], str] = {}
+        for node in linear_ops.gql_paged(
+                _URGENT_BATCH_LINES_QUERY, {"teams": linear_teams.team_keys()}):
+            if ((node.get("state") or {}).get("type")) in ("completed", "canceled"):
+                continue
+            batch_repo = card_repo(node)
+            if batch_repo is None:
+                continue
+            for named in batch_cards.parse(node.get("description")).ids:
+                if named != node.get("identifier"):
+                    riding.setdefault((named, batch_repo), node.get("identifier"))
+        kept_eligible = []
+        for entry in eligible:
+            ident = entry[1]
+            repo = card_repo(by_ident[ident])
+            batch = riding.get((ident, repo)) if repo is not None else None
+            if batch:
+                print(f"{tag}: {ident} rides in {batch} — named on its Batch "
+                      "closes: line; left in Intake for the batch's pull "
+                      "request to close")
+                continue
+            kept_eligible.append(entry)
+        if not kept_eligible:
+            print(f"{tag}: every eligible card rides in a batch — nothing to move")
+            return moved
+        eligible = kept_eligible
     # A confirmed P0 or P1 skips the per-sweep count (DRE-10069): it takes a
     # slot while one is left, as any card does, and is moved past the count
     # once none is. Every rule above has already decided it, and the live
@@ -10500,6 +10571,19 @@ def promote_ready(
     this pass could not read leaves the card in Queued for the next sweep;
     a release that has not happened on this repo leaves it in Queued too,
     said once on the card as `🧾 promotion-wait: observe-after-release`.
+
+    And a polish card waits while its project is pre-launch (DRE-10831). A
+    card wearing `polish_list.LABEL` while this repo's effective stage reads
+    `prelaunch` is left in Queued: one `promotion: <card> polish-list — `
+    line, nothing posted on the card (the label is its own explanation), and
+    never recorded as refused or held — a declared wait, as `observe-after`
+    is, which can rightly last weeks. The stage is read ONCE per pass, before
+    the loop, the way the merge gate reads it (`release_stage.read_repo`, the
+    default branch's head, on the sweep's own token), and only on a pass
+    holding one of this repo's labeled cards. A stage that cannot be read
+    reads `live` by the reader's own rule, so such a pass promotes a polish
+    card as any other. The freeze ends when the CEO marks the project `live`
+    or a person removes the label.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -10633,6 +10717,19 @@ def promote_ready(
         # The same set, less what just closed, for the full sweep's return
         # pass (DRE-6653): an epic waiting on a blocker is one of these.
         _backlog_epics.update(backlog_epics - closed)
+    # The polish freeze (DRE-10831): this repo's stage, read ONCE for the
+    # pass and never per card — and only when one of this repo's candidates
+    # wears the label, since no other card's promotion depends on it. A read
+    # that failed is `live` by the reader's own rule, so it holds nothing.
+    polish_stage = None
+    if any(card_repo(c) == REPO_SLUG
+           and polish_list.labeled((c.get("labels") or {}).get("nodes"))
+           for c in candidates):
+        polish_stage = release_stage.read_repo(REPO).stage
+
+    def polish_frozen(card: dict) -> bool:
+        return polish_list.frozen((card.get("labels") or {}).get("nodes"), polish_stage)
+
     # The skip (DRE-10069), asked of this repo's cards alone: another repo's
     # card is that repo's sweep's to count. A card in `kept` is said where
     # the cap holds it, below.
@@ -10671,6 +10768,12 @@ def promote_ready(
         if card_repo(card) != REPO_SLUG:
             continue  # deliberately silent: another repo's card, see above
         labels = [lbl["name"].lower() for lbl in card["labels"]["nodes"]]
+        # The polish freeze (DRE-10831): a declared wait, never a refusal —
+        # no `stand(...)`, no receipt on the card, and no slot taken.
+        if polish_frozen(card):
+            print(f"promotion: {card['identifier']} polish-list — "
+                  f"{polish_list.reason(REPO)}")
+            continue
         # The comments come free with the candidates query (DRE-2929), and two
         # gates below read them — the epic test and the verdict. One
         # comprehension, hoisted to the first of them.
@@ -10705,6 +10808,7 @@ def promote_ready(
                 unconsidered = [
                     c for c in candidates[index:]
                     if card_repo(c) == REPO_SLUG
+                    and not polish_frozen(c)
                     and not takes_no_slot(card_comment_bodies(c))
                     and open_agent_blocker(c) is None
                     and c["identifier"] not in skips
