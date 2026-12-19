@@ -7,6 +7,11 @@ fits the 14 builds plus one slot. `config/epic-cap.json` is the single copy of
 that number, and this module is the single counting rule on the pipeline side.
 The operator console reads the same file over the GitHub contents API.
 
+On 2026-12-19 the CEO took the cap out of the way (DRE-11631): the file holds
+999, a number no fleet reaches, because `load` requires a positive integer.
+The rule, the line and the receipts below are unchanged, and still decide
+whatever number the file holds.
+
 Five things live here and nowhere else:
 
   * **the counting rule** — an epic counts iff it is In Progress and it has
