@@ -85,9 +85,10 @@ on:
       sweep_reason:
         description: >-
           WHY this pass was asked for (DRE-3640) — the scope the sweep reads
-          off `SWEEP_REASON`. The words it recognises are `card-done` and
-          `epic-activated`; anything else, EMPTY INCLUDED, means a full board
-          pass. Empty is the whole safety of it: on `schedule` and
+          off `SWEEP_REASON`. The words it recognises are `card-done`,
+          `epic-activated` and `merge-slot` (DRE-10713: the merge gate's wake,
+          the merge slot's pass alone, in its own concurrency group);
+          anything else, EMPTY INCLUDED, means a full board pass. Empty is the whole safety of it: on `schedule` and
           `workflow_dispatch` the `inputs` context is empty, both this and
           `sweep_card` interpolate to "", and the sweep does exactly what it
           does today. A caller that knows why it fired — the relay's
@@ -158,8 +159,17 @@ jobs:
     # `tests/test_runner_order.py`).
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
+    # The merge slot's wake runs in a group of its own (DRE-10713). GitHub
+    # keeps at most one PENDING run per concurrency group, and a newer
+    # pending run replaces the older one — so a `merge-slot` wake arriving
+    # while a sweep runs would otherwise replace a pending scheduled FULL
+    # pass with the scoped one, and every step gated on an empty
+    # `sweep_reason` (the proof dispatch, the Green Light replies, the deploy
+    # start) would wait for the next cron. Every other reason, empty
+    # included, stays in `reconcile` exactly as before; a pending wake
+    # replaced by a newer wake loses nothing, because both run the same pass.
     concurrency:
-      group: reconcile
+      group: ${{ inputs.sweep_reason == 'merge-slot' && 'reconcile-merge-slot' || 'reconcile' }}
       cancel-in-progress: false
     # Whose Linear hour this sweep spends (DRE-3321). Linear's 2,500/hour
     # limit is PER USER and there are three non-human users (DRE-3172,
