@@ -6250,7 +6250,8 @@ def _build(args) -> dict:
                    back_on_offer=memory["back_on_offer"],
                    recorded_cancel=memory["recorded_cancel"],
                    repo_priority=tuple(p for p in args.priority.split(",") if p),
-                   readiness=_readiness(linear_ops, on_offer, judgement))
+                   readiness=_readiness(linear_ops, on_offer, judgement,
+                                        population=cards))
     if sandbox:
         # Before either proposal is built, so `propose` — and both of
         # `verify_proposal`'s calls to it — knows it is the sandbox's and
@@ -6270,7 +6271,8 @@ def _build(args) -> dict:
     return proposal
 
 
-def _readiness(lops, on_offer: list[dict], judgement) -> dict:
+def _readiness(lops, on_offer: list[dict], judgement, *,
+               population: list[dict] | None = None) -> dict:
     """The morning's board facts for the readiness rules (DRE-6665).
 
     Each in-flight lane read once, with `read_population` — its cards' files
@@ -6280,13 +6282,22 @@ def _readiness(lops, on_offer: list[dict], judgement) -> dict:
     first proposal and the one `verify_proposal` builds read the same board.
     A named card that could not be read holds every card naming it; nothing
     is retried in the run.
+
+    `population` is the whole Intake population the run read, not only the
+    offer, so a batch card held or left off the offer still holds the cards
+    its `Batch closes:` line names (DRE-10833). Each lane of
+    `groom_readiness.BATCH_LANES` is read once, with `read_population`, for
+    its batch lines only, on a morning where some repo reads `prelaunch`.
     """
     import groom_readiness
 
     lanes = {lane: read_population(lops, lane)
              for lane in groom_readiness.IN_FLIGHT_LANES}
-    facts = groom_readiness.read(lops, on_offer, _verdicts_of(judgement),
-                                 lanes=lanes)
+    facts = groom_readiness.read(
+        lops, on_offer, _verdicts_of(judgement), lanes=lanes,
+        population=on_offer if population is None else population,
+        batch_lanes=lambda: {lane: read_population(lops, lane)
+                             for lane in groom_readiness.BATCH_LANES})
     unread = sorted((i for i, r in {**facts["named"], **facts["epics"]}.items()
                      if "unread" in r), key=_card_sort_key)
     in_flight = sum(len(cards) for cards in lanes.values())
@@ -6294,6 +6305,16 @@ def _readiness(lops, on_offer: list[dict], judgement) -> dict:
           f"and {_plural(len(facts['named']), 'named card')}"
           + (f" — could not read {', '.join(unread)}, which holds every card "
              f"naming it" if unread else ""), file=sys.stderr)
+    prelaunch = sorted(repo for repo, stage in facts["stages"].items()
+                       if stage == "prelaunch")
+    print(f"groomer: readiness read the stage of "
+          f"{_plural(len(facts['stages']), 'repo')} — pre-launch: "
+          f"{', '.join(prelaunch) or 'none'}; "
+          f"{_plural(len(facts['batches']), 'batch line')} read"
+          + "".join(f"; {r} read live: {why}"
+                    for r, why in sorted(facts["stage_reasons"].items())
+                    if facts["stages"].get(r) != "prelaunch" and why),
+          file=sys.stderr)
     return facts
 
 

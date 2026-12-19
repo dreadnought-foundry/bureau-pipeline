@@ -451,9 +451,9 @@ the same walk a declined card takes — and goes on a fourth list,
 
 **The rules are data.** `config/groom-readiness.json` holds one record per
 rule — `id`, a plain-English `reason` and `condition` with placeholders, and
-`applied_by`. `scripts/groom_readiness.py` evaluates five of them, and
+`applied_by`. `scripts/groom_readiness.py` evaluates seven of them, and
 `python3 scripts/groom_readiness.py check` fails when the data file and the
-evaluators disagree on the ids. The six rules:
+evaluators disagree on the ids. The eight rules:
 
 1. `read-waits-on-open-card` — the ranked read's `depends on` line names a
    card that is open: Planning, Green Light, Queued, a start lane
@@ -503,6 +503,32 @@ evaluators disagree on the ids. The six rules:
    never: its child epics are offered on their own.
 6. The parked repo — applied by `held_repo_rows` before any of the above
    (DRE-3403, "Switching a repo off" below), and unchanged.
+7. `rides-in-batch` (DRE-10833) — another open card (not Done, Canceled or
+   Duplicate) in the same repo names the card on its `Batch closes:` line,
+   read only through `batch_cards.parse` (DRE-10829), and the repo's stage is
+   `prelaunch`. The batch card's pull request closes the card, so it is never
+   planned on its own. Ready when the batch card is closed or drops it from
+   its line. The batch card is read in every open lane, because it waits in
+   all of them: the Intake population (the whole of it, so a batch card held
+   or left off the offer still holds), the in-flight lanes, and
+   `groom_readiness.BATCH_LANES` — every other open lane of the contract,
+   derived, today Green Light, Queued, Hand-work, Triage and Backlog. Those
+   are read once each, for their batch lines only, and only on a morning
+   where some repo reads `prelaunch`; they never join rule 2's lanes. The
+   lines ride in the facts as `batches`, so the rule reads no description
+   and a proposal replayed from its JSON gives the same answer. A refused
+   line names nobody, and in a `live` or unmarked repo the line is ignored.
+8. `polish-list` (DRE-10833) — the card wears the `polish-list` label in a
+   `prelaunch` repo, read through `polish_list.frozen` (DRE-10831). Ready when
+   the project is marked live, or a person removes the label.
+
+Rules 7 and 8 read each repo's stage once a morning, for every repo the
+Intake population's cards are labeled for, through `scripts/release_stage.py
+read --repo` (DRE-10716), run with `GH_TOKEN` set to that repo's owner's own
+token (`groom_context.owner_token`, DRE-5746), never another owner's. An
+owner with no token in the environment is not read, and its repos are `live`
+with the missing variable as the reason; a read that fails is `live`. Every
+doubt fails toward today's behavior.
 
 There is no rule for a card that leans on a Canceled, Duplicate or archived
 card. `standards/card-quality.md` says Canceled clears the blocker without
