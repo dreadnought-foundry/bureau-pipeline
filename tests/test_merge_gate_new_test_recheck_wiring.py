@@ -897,7 +897,13 @@ class TheNewTestRefreshTest(unittest.TestCase):
     def test_the_rule_is_read_by_key_whatever_prefix_carries(self):
         """A decision whose third line carries a prefix is handled exactly as
         the real one, whose `prefix=` is empty."""
-        stub = ("import sys\nprint('decision=refresh')\n"
+        # The stub answers the gate's current-main switch read too (DRE-10712)
+        # — off, as the real module answers this declaration — so the run
+        # reaches the decision under test.
+        stub = ("import sys\n"
+                "if sys.argv[1:2] == ['current-main']:\n"
+                "    print('current_main=off'); sys.exit(0)\n"
+                "print('decision=refresh')\n"
                 "print('reason=main added tests/test_x.py, which names "
                 "scripts/x_module.py, changed by this pull request')\n"
                 f"print('prefix={VERSIONS}')\nprint('rule=new-tests')\n")

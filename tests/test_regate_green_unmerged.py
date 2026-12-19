@@ -64,6 +64,7 @@ os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "test")
 
 import merge_gate  # noqa: E402
+import order_sensitive_refresh as osr  # noqa: E402
 import reconcile  # noqa: E402
 import step_shell  # noqa: E402
 import stranded_fix  # noqa: E402
@@ -367,8 +368,9 @@ class RefreshedPrIsEvaluatedAgainTest(unittest.TestCase):
 
 class EveryRefreshNoteOpensWithTheOpenerTest(unittest.TestCase):
     """The arrangement is the note's opener, so every branch write the gate
-    makes must post a note that opens with it — the two refreshes and the
-    out-of-date update (DRE-6195) — and say so in one log line."""
+    makes must post a note that opens with it — the two refreshes, the
+    current-main refresh (DRE-10712) and the out-of-date update (DRE-6195) —
+    and say so in one log line."""
 
     @classmethod
     def setUpClass(cls):
@@ -380,7 +382,13 @@ class EveryRefreshNoteOpensWithTheOpenerTest(unittest.TestCase):
                      'REFRESH_MARK="Merge gate: refreshed onto',
                      'UPDATE_MARK="Merge gate: updated onto'):
             self.assertIn(mark, self.body)
-        self.assertEqual(self.body.count("printf '♻️ %s — "), 3)
+        # The current-main note's mark is the rule's own receipt, which opens
+        # with the arrangement too.
+        self.assertTrue(("♻️ " + osr.current_main_receipt_marker("x"))
+                        .startswith(merge_gate.REFRESH_NOTE_OPENER))
+        self.assertIn("printf '♻️ %s — %s\\n\\n%s\\n' \"$TESTING_MARK\"",
+                      self.body)
+        self.assertEqual(self.body.count("printf '♻️ %s — "), 4)
 
     def test_each_branch_write_logs_one_regate_line(self):
         self.assertEqual(self.body.count('echo "regate: PR #$PR '), 2,
