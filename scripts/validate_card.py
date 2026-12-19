@@ -349,6 +349,7 @@ _FALLBACK_REPO_MAP = {
     "quartermaster": "dreadnought-foundry/quartermaster",
     "test-sandbox-trial": "dreadnought-foundry/test-sandbox-trial",
     "bridge": "dreadnought-foundry/bridge",
+    "helm": "dreadnought-foundry/helm",
 }
 # --- END generated repo mirror ---
 
