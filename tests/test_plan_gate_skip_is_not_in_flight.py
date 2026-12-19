@@ -18,7 +18,10 @@ THE FIX UNDER TEST. A run that refused at the guard says so on the card: its
 `🤖 Dispatch skipped:` receipt names the run. A later dispatch passes over a
 run whose receipt the pipeline posted. A run with no receipt, a receipt
 nobody can vouch for, or a thread that cannot be read still counts, as
-before.
+before. Only a DUPLICATE-dispatch receipt (condition (c)) passes a run over:
+a hand-back (f) fired a build on its way out and still counts, so a second
+dispatch for the same move is its duplicate. The receipt is read off Linear,
+not the read door's copy, which in plan.yml's env routinely predates it.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_plan_gate_skip_is_not_in_flight.py -v
 """
@@ -233,16 +236,154 @@ def test_refused_runs_reads_the_run_the_receipt_names():
         [other, _receipt(B), _receipt(C)]) == frozenset({B, C})
 
 
-def test_the_receipt_the_gate_writes_is_the_one_the_reader_parses(_env, monkeypatch):
-    monkeypatch.setenv("GITHUB_RUN_ID", B)
+def _written(monkeypatch, run_id, decision):
+    """The receipt `_receipt` posts for `decision` as run `run_id`."""
+    monkeypatch.setenv("GITHUB_RUN_ID", run_id)
     thread = []
     with patch.object(dedupe_dispatch.linear_ops, "cmd_comment",
                       side_effect=lambda _c, body: thread.append(
                           {"body": body, "authored_by_pipeline": True})):
-        dedupe_dispatch._receipt(CARD, dedupe_dispatch.Decision(True, "x"),
+        dedupe_dispatch._receipt(CARD, decision,
                                  "This run planned nothing and moved no lane.")
+    return thread
+
+
+def test_the_receipt_the_gate_writes_is_the_one_the_reader_parses(_env, monkeypatch):
+    """Composed through the real `_receipt` from a real `plan_decide` (c)
+    decision — the one skip this change passes over."""
+    duplicate = dedupe_dispatch.plan_decide(
+        CARD, "planning", "Planning", [_run(A, "2026-12-19T02:10:00Z", "")])
+    assert duplicate.skip and not duplicate.hand_back
+    thread = _written(monkeypatch, B, duplicate)
     assert thread[0]["body"].startswith(dedupe_dispatch.SKIP_RECEIPT)
     assert dedupe_dispatch.refused_runs(thread) == frozenset({B})
+
+
+def test_a_hand_back_receipt_is_not_passed_over(_env, monkeypatch):
+    """Condition (f) skips the plan but FIRES A BUILD: its receipt is not a
+    run that did nothing, so it never takes the run out of the count."""
+    hand_back = dedupe_dispatch.plan_decide(
+        CARD, "In Progress", "In Progress", [], one_off=True)
+    assert hand_back.skip and hand_back.hand_back
+    thread = _written(monkeypatch, B, hand_back)
+    assert thread[0]["body"].startswith(dedupe_dispatch.SKIP_RECEIPT)
+    assert dedupe_dispatch.refused_runs(thread) == frozenset()
+
+
+@pytest.mark.parametrize("decision", [
+    dedupe_dispatch.plan_decide(CARD, "planning", "Green Light", []),        # (d)
+    dedupe_dispatch.plan_decide(CARD, dedupe_dispatch.PARK_LANE,
+                                dedupe_dispatch.PARK_LANE, [],
+                                labels=[dedupe_dispatch.HOLD_LABEL]),        # (e)
+    dedupe_dispatch.Decision(True, "x"),
+], ids=["lane-moved-on", "parked", "any-other-reason"])
+def test_only_a_duplicate_dispatch_receipt_is_passed_over(_env, monkeypatch, decision):
+    assert decision.skip and not decision.hand_back
+    thread = _written(monkeypatch, B, decision)
+    assert dedupe_dispatch.refused_runs(thread) == frozenset()
+
+
+def test_two_hand_back_dispatches_fire_one_build(_env, monkeypatch):
+    """The (f) sequence: one move into In Progress dispatched twice. X1 hands
+    the one-off back as a build and posts its receipt; X2, dispatched while X1
+    ran, must count X1 — a duplicate (c) — and never fire a second build.
+    The build's own liveness reads are stubbed in their not-yet-visible case."""
+    X1, X2 = "700001", "700002"
+    monkeypatch.setenv("TRIGGER_STATE", "In Progress")
+    fired = []
+    x1_reads = [_run(X1, "2026-12-19T05:00:00Z", "2026-12-19T05:00:30Z", "in_progress")]
+    x2_reads = [
+        _run(X2, "2026-12-19T05:00:01Z", "2026-12-19T05:01:00Z", "in_progress"),
+        _run(X1, "2026-12-19T05:00:00Z", "2026-12-19T05:00:40Z"),
+    ]
+    thread = []
+    with patch.object(dedupe_dispatch, "_one_off_card",
+                      return_value={"identifier": CARD}), \
+         patch.object(dedupe_dispatch, "_build_in_flight", return_value=False), \
+         patch.object(dedupe_dispatch, "_build_started", return_value=False), \
+         patch.object(dedupe_dispatch.plan_run, "fire",
+                      side_effect=lambda *_a, **_k: fired.append(
+                          os.environ["GITHUB_RUN_ID"]) or (True, "")):
+        _gate(_env, monkeypatch, X1, x1_reads, thread, lane="In Progress")
+        _gate(_env, monkeypatch, X2, x2_reads, thread, lane="In Progress")
+    assert fired == [X1]
+    assert "duplicate dispatch" in thread[-1]["body"]
+
+
+# --------------------------------------------------------------------------
+# The receipt is read off Linear, never the read door's copy: in plan.yml the
+# door is on with a 120 s card max age, and a receipt seconds old is not in it
+# --------------------------------------------------------------------------
+import json as _json  # noqa: E402
+import urllib.request as _urlrequest  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+import linear_ops  # noqa: E402
+from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
+
+_DOOR_ENVS = ("BUREAU_READ", "BUREAU_READ_URL", "BUREAU_READ_AUDIENCE",
+              "BUREAU_PIPELINE_REF", "ACTIONS_ID_TOKEN_REQUEST_URL",
+              "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_WORKFLOW", "GITHUB_JOB",
+              "BUREAU_READ_CARD_MAX_AGE", "BUREAU_READ_CARD_SEEN_AFTER",
+              "BUREAU_LINEAR_READ_ONLY")
+
+
+class _Resp:
+    def __init__(self, body):
+        self._body = _json.dumps(body).encode()
+        self.headers = {"x-ratelimit-requests-remaining": "100"}
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def test_the_receipt_is_read_off_linear_when_the_door_copy_predates_it(monkeypatch):
+    """plan.yml's job env: `BUREAU_READ=on`, `BUREAU_READ_CARD_MAX_AGE=120`,
+    no floor. The door's copy is from before B posted its receipt; Linear has
+    it. The guard must find it — the 6:41 PM PT sequence under the real env."""
+    for name in _DOOR_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(linear_ops.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("LINEAR_API_KEY", "test-key")
+    monkeypatch.delenv(linear_ops.FALLBACK_ENV, raising=False)
+    monkeypatch.delenv(linear_ops.HOME_ENV, raising=False)
+    monkeypatch.setenv(linear_ops.IDENTITY_ENV, "fleet")
+    linear_ops.reset_pass_cache()
+    receipt = _receipt(B)["body"]
+    on_linear = card(CARD, "Planning", comments=[receipt])
+    linear_asked = []
+
+    def urlopen(req, *a, **k):
+        if not req.full_url.startswith(linear_ops.API):
+            return real(req, *a, **k)
+        query = _json.loads(req.data)["query"]
+        linear_asked.append(query)
+        if query.strip() == "query { viewer { id } }":
+            return _Resp({"data": {"viewer": {"id": "fleet-user"}}})
+        if "number: {in: $numbers}" in query:
+            return _Resp({"data": {"issues": {"nodes": [on_linear]}}})
+        raise AssertionError(f"an unstubbed Linear read: {query[:80]!r}")
+
+    real = _urlrequest.urlopen
+    monkeypatch.setattr(_urlrequest, "urlopen", urlopen)
+    door_copy = {CARD: card(CARD, "Planning", comments=[])}
+    try:
+        with FakeIssuer() as issuer, FakeDoor(
+                door_copy, as_of="2026-12-19T02:45:50.000Z", age=60.0) as door:
+            for key, value in door_env(door_url=door.url, issuer=issuer).items():
+                monkeypatch.setenv(key, value)
+            monkeypatch.setenv(linear_ops.CARD_MAX_AGE_ENV, "120")
+            assert dedupe_dispatch._refused_on_card(CARD) == frozenset({B})
+    finally:
+        linear_ops.reset_pass_cache()
+    assert any("number: {in: $numbers}" in q for q in linear_asked), \
+        "the thread was read off Linear"
 
 
 def test_the_thread_is_read_only_when_a_sibling_was_found():
