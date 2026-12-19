@@ -105,16 +105,27 @@ def _fake_gh(tmp_path, monkeypatch, check_runs, workflow_runs, runs=None):
         "args = ' '.join(sys.argv[1:])\n"
         f"open({str(calls)!r}, 'a').write(args + '\\n')\n"
         f"data = json.load(open({str(data)!r}))\n"
+        # Honor the `--jq` object projection: emit only the keys it names,
+        # so a field the live call stops asking for is absent here too.
+        "jq = sys.argv[sys.argv.index('--jq') + 1] if '--jq' in sys.argv else ''\n"
+        "body = jq.rsplit('|', 1)[-1].strip()\n"
+        "keys, depth, part = [], 0, ''\n"
+        "for ch in body[1:-1] if body.startswith('{') else '':\n"
+        "    depth += ch == '{'; depth -= ch == '}'\n"
+        "    if ch == ',' and depth == 0: keys.append(part); part = ''\n"
+        "    else: part += ch\n"
+        "keys = [k.split(':', 1)[0].strip() for k in keys + [part] if k.strip()]\n"
+        "def emit(o): print(json.dumps({k: o[k] for k in keys if k in o} if keys else o))\n"
         "if 'check-runs' in args:\n"
-        "    for c in data['check_runs']: print(json.dumps(c))\n"
+        "    for c in data['check_runs']: emit(c)\n"
         "elif 'head_sha=' in args:\n"
-        "    for r in data['workflow_runs']: print(json.dumps(r))\n"
+        "    for r in data['workflow_runs']: emit(r)\n"
         "else:\n"
         "    m = re.search(r'actions/runs/(\\d+)', args)\n"
         "    run = data['runs'].get(m.group(1)) if m else None\n"
         "    if run is None:\n"
         "        sys.stderr.write('HTTP 502\\n'); sys.exit(1)\n"
-        "    print(json.dumps(run))\n"
+        "    emit(run)\n"
     )
     (fake / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
@@ -175,6 +186,8 @@ def test_case_a_a_run_left_out_of_the_listing_is_read_once_and_ignored(
     direct = _direct_reads(calls)
     assert len(direct) == 1, direct
     assert f"repos/{REPO}/actions/runs/{RECONCILE_RUN}" in direct[0]
+    # The live projection asks GitHub for the field attribution rests on.
+    assert "details_url" in calls.read_text().splitlines()[0]
 
 
 def test_case_b_a_run_listed_under_another_suite_is_tied_without_a_read(
@@ -198,7 +211,7 @@ def test_case_b_a_run_listed_under_another_suite_is_tied_without_a_read(
 # --------------------------------------------------------------------------
 
 def test_a_failed_direct_read_leaves_the_checks_counted_and_never_raises(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, capsys):
     calls = _fake_gh(tmp_path, monkeypatch,
                      _product_checks() + _reconcile_checks(), [_ci_run()],
                      runs={})
@@ -206,6 +219,9 @@ def test_a_failed_direct_read_leaves_the_checks_counted_and_never_raises(
     assert checks.state == "pending", checks.detail
     assert {"call / arm", "call / sweep"} <= set(checks.read)
     assert len(_direct_reads(calls)) == 1
+    # A refused read leaves a breadcrumb: the run id and GitHub's own words.
+    err = capsys.readouterr().err
+    assert f"{RECONCILE_RUN}" in err and "HTTP 502" in err, err
 
 
 def test_an_unrecorded_suite_whose_details_url_names_no_run_is_counted(
@@ -391,3 +407,14 @@ def test_attributed_record_adds_one_copy_under_the_check_runs_own_suite():
     # Every suite recorded: nothing added.
     assert release_train.attributed_record(
         _product_checks(), [_ci_run()], []) == [_ci_run()]
+
+
+# --------------------------------------------------------------------------
+# The read bound the document states is the worst case, not the common one.
+# --------------------------------------------------------------------------
+
+def test_the_documented_read_bound_counts_the_direct_reads():
+    per_candidate = 2 + release_train.DIRECT_RUN_READ_LIMIT
+    text = release_train.render_markdown()
+    assert f"at most {release_train.WALK_BOUND * per_candidate} reads" in text
+    assert f"at most {2 * release_train.WALK_BOUND} reads" not in text
