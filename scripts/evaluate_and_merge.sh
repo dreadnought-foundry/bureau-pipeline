@@ -507,6 +507,17 @@ set -e
 #   dispatches the gate for the pull request once every check on the new head
 #   has finished green, and says so in one line on it. Each write also logs
 #   one `regate:` line naming the pull request. The note bodies are unchanged.
+# DRE-10733 (2026-12-19). In a prelaunch repo, while main is red and its
+#   repair is in flight, only the repair merges (standards/release-stage.md).
+#   Once the stage look reads prelaunch, `red_main_hold.py read` reads main's
+#   head once and its answer reaches merge_gate.py as --main: red waits every
+#   pull request but a repair/ one, and unknown gates it as live. A red-main
+#   wait posts one held note per head and main sha. A later evaluation that
+#   decides anything else posts one lifted note naming why. While a held note
+#   stands for the head, the stage and main are read on every evaluation, an
+#   approved one included, so an approval during the hold never merges past
+#   it. The Actions half of the read is made as WORKFLOW_TOKEN: the qa-bot App
+#   has no Actions access.
 
 set -euo pipefail
 
